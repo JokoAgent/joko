@@ -255,6 +255,7 @@ service WorkspaceService {
   rpc StreamWorkspaceSearch(StreamWorkspaceSearchRequest) returns (stream StreamWorkspaceSearchResponse);
   rpc GetGitStatus(GetGitStatusRequest) returns (GetGitStatusResponse);
   rpc GetWorkspaceDiff(GetWorkspaceDiffRequest) returns (GetWorkspaceDiffResponse);
+  rpc GetWorkspaceGitReviewSources(GetWorkspaceGitReviewSourcesRequest) returns (GetWorkspaceGitReviewSourcesResponse);
   rpc ReadWorkspaceDiffFile(ReadWorkspaceDiffFileRequest) returns (ReadWorkspaceDiffFileResponse);
   rpc ReadWorkspaceDiffImage(ReadWorkspaceDiffImageRequest) returns (ReadWorkspaceDiffImageResponse);
   rpc ListWorkspaceChangeSets(ListWorkspaceChangeSetsRequest) returns (ListWorkspaceChangeSetsResponse);
@@ -2498,6 +2499,18 @@ message GetWorkspaceDiffRequest {
 
 message GetWorkspaceDiffResponse {
   WorkspaceDiff diff = 1;
+}
+
+message GetWorkspaceGitReviewSourcesRequest {
+  string workspace_id = 1;
+  // Optional base ref used to compute mergeBase..HEAD branch_commits.
+  string base_ref = 2;
+  // Optional cap on returned commits (server clamps to [1, 200], default 50).
+  uint32 commit_limit = 3;
+}
+
+message GetWorkspaceGitReviewSourcesResponse {
+  WorkspaceGitReviewSources sources = 1;
 }
 
 message ReadWorkspaceDiffFileRequest {

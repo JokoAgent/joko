@@ -2871,6 +2871,43 @@ export interface WorkspaceDiffView {
   };
 }
 
+export type WorkspaceGitBranchBaseCandidateKindView = "remote-default" | "local" | "remote" | "upstream";
+
+export interface WorkspaceGitBranchBaseCandidateView {
+  readonly refName: string;
+  readonly oid: string;
+  readonly kind: WorkspaceGitBranchBaseCandidateKindView;
+  readonly isStaleRisk: boolean;
+  readonly remote?: string;
+}
+
+export interface WorkspaceGitReviewCommitView {
+  readonly oid: string;
+  readonly shortOid: string;
+  readonly title: string;
+  readonly authorTimeSeconds: number;
+}
+
+export type WorkspaceGitReviewSourcesWarningView = "unborn" | "no_base_candidates";
+
+export interface WorkspaceGitReviewSourcesQuery {
+  readonly baseRef?: string;
+  readonly commitLimit?: number;
+}
+
+export interface WorkspaceGitReviewSourcesView {
+  readonly workspaceId: string;
+  readonly branchCandidates: readonly WorkspaceGitBranchBaseCandidateView[];
+  readonly branchCommits: readonly WorkspaceGitReviewCommitView[];
+  readonly recentCommits: readonly WorkspaceGitReviewCommitView[];
+  readonly resolvedBaseRef?: string;
+  readonly resolvedBaseOid?: string;
+  readonly headOid?: string;
+  readonly mergeBaseOid?: string;
+  readonly branchBaseWarning?: WorkspaceDiffView["branchBaseWarning"];
+  readonly warning?: WorkspaceGitReviewSourcesWarningView;
+}
+
 export interface WorkspaceDiffQuery {
   readonly source?: WorkspaceReviewGitSourceView;
   /** A commit/ref for COMMIT or the selected base ref for BRANCH. */
@@ -7238,6 +7275,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   deleteWorkspaceEntry(draft: WorkspaceEntryDeleteDraft): Promise<void>;
   copyWorkspaceEntry(draft: WorkspaceEntryMoveDraft): Promise<void>;
   getWorkspaceDiff(workspaceId: string, query?: WorkspaceDiffQuery): Promise<WorkspaceDiffView>;
+  getWorkspaceGitReviewSources(workspaceId: string, query?: WorkspaceGitReviewSourcesQuery): Promise<WorkspaceGitReviewSourcesView>;
   readWorkspaceDiffFile(workspaceId: string, file: WorkspaceFileDiffView, diff: WorkspaceDiffView): Promise<WorkspaceFilePreviewView>;
   readWorkspaceDiffImage(workspaceId: string, file: WorkspaceFileDiffView, diff: WorkspaceDiffView): Promise<WorkspaceDiffImageView>;
   applyWorkspaceDiffHunk(workspaceId: string, draft: WorkspaceDiffHunkMutationDraft): Promise<void>;

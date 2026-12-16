@@ -4532,6 +4532,62 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
       throw invalidArgument("An exact Review source is required for this diff request.");
     },
+    getWorkspaceGitReviewSources: async (request, context) => {
+      authenticate(context);
+      try {
+        const result = await dependencies.workspaceService.gitReviewSources(request.workspaceId, {
+          ...(request.baseRef === "" ? {} : { baseRef: request.baseRef }),
+          ...(request.commitLimit > 0 ? { commitLimit: request.commitLimit } : {})
+        });
+        const mapCandidateKind = (kind: "remote-default" | "local" | "remote" | "upstream") => {
+          switch (kind) {
+            case "remote-default": return contract.WorkspaceGitBranchBaseCandidateKind.REMOTE_DEFAULT;
+            case "local": return contract.WorkspaceGitBranchBaseCandidateKind.LOCAL;
+            case "remote": return contract.WorkspaceGitBranchBaseCandidateKind.REMOTE;
+            case "upstream": return contract.WorkspaceGitBranchBaseCandidateKind.UPSTREAM;
+          }
+        };
+        const mapCommit = (commit: { readonly oid: string; readonly shortOid: string; readonly title: string; readonly authorTimeSeconds: number }) =>
+          create(contract.WorkspaceGitReviewCommitSchema, {
+            oid: commit.oid,
+            shortOid: commit.shortOid,
+            title: commit.title,
+            authorTimeSeconds: BigInt(commit.authorTimeSeconds)
+          });
+        return {
+          sources: create(contract.WorkspaceGitReviewSourcesSchema, {
+            workspaceId: result.workspaceId,
+            branchCandidates: result.branchCandidates.map((candidate) => create(contract.WorkspaceGitBranchBaseCandidateSchema, {
+              refName: candidate.ref,
+              oid: candidate.oid,
+              kind: mapCandidateKind(candidate.kind),
+              isStaleRisk: candidate.isStaleRisk === true,
+              ...(candidate.remote === undefined ? {} : { remote: candidate.remote })
+            })),
+            branchCommits: result.branchCommits.map(mapCommit),
+            recentCommits: result.recentCommits.map(mapCommit),
+            ...(result.resolvedBaseRef === undefined ? {} : { resolvedBaseRef: result.resolvedBaseRef }),
+            ...(result.resolvedBaseOid === undefined ? {} : { resolvedBaseOid: result.resolvedBaseOid }),
+            ...(result.headOid === undefined ? {} : { headOid: result.headOid }),
+            ...(result.mergeBaseOid === undefined ? {} : { mergeBaseOid: result.mergeBaseOid }),
+            ...(result.branchBaseWarning === undefined ? {} : {
+              branchBaseWarning: create(contract.WorkspaceBranchBaseWarningSchema, {
+                code: contract.WorkspaceBranchBaseWarningCode.REQUESTED_BASE_MISSING,
+                requestedBaseRef: result.branchBaseWarning.requestedBaseRef,
+                resolvedBaseRef: result.branchBaseWarning.resolvedBaseRef
+              })
+            }),
+            warning: result.warning === "unborn"
+              ? contract.WorkspaceGitReviewSourcesWarningCode.UNBORN
+              : result.warning === "no_base_candidates"
+                ? contract.WorkspaceGitReviewSourcesWarningCode.NO_BASE_CANDIDATES
+                : contract.WorkspaceGitReviewSourcesWarningCode.UNSPECIFIED
+          })
+        };
+      } catch (error) {
+        throw workspaceGitConnectError(error);
+      }
+    },
     readWorkspaceDiffFile: async (request, context) => {
       authenticate(context);
       try {

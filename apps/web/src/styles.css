@@ -2687,7 +2687,7 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .review-ref-form input:focus { border-color: var(--accent); box-shadow: none; outline: 1px solid var(--accent-edge); outline-offset: -1px; }
 .review-ref-form input[aria-invalid="true"] { border-color: var(--red); }
 .review-ref-form > .button { min-height: 28px; padding-block: 4px; }
-.review-source-controls { display: flex; align-items: end; gap: 6px; margin-top: 9px; }
+.review-source-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 6px; margin-top: 9px; }
 .review-source-controls label { min-width: 0; flex: 1; display: grid; gap: 3px; }
 .review-source-controls label > span, .review-push-target label > span { color: var(--text-faint); font-size: var(--text-10); font-weight: 650; }
 .review-source-controls .select-control, .review-source-controls input, .review-push-target input { width: 100%; min-width: 0; min-height: 28px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 4px 7px; background: var(--surface-sunken); color: var(--text); font-size: var(--text-10); outline: 0; }
@@ -2831,6 +2831,17 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .review-write-disabled svg { flex: 0 0 auto; height: 13px; margin-top: 1px; width: 13px; }
 .review-source-warning { align-items: flex-start; color: var(--amber); display: flex; font-size: var(--text-10); gap: 5px; margin: 0; }
 .review-source-warning svg { flex: 0 0 auto; height: 13px; margin-top: 1px; width: 13px; }
+.review-source-warning--stale { justify-content: space-between; margin-top: 6px; padding: 6px 8px; border: 1px solid var(--amber); border-radius: var(--radius-sm); background: var(--surface-sunken); }
+.review-source-warning__body { display: flex; align-items: flex-start; gap: 5px; min-width: 0; }
+.review-source-warning__action { flex: 0 0 auto; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 2px 7px; background: var(--surface); color: var(--text); font-size: var(--text-10); font-weight: 620; cursor: pointer; }
+@media (any-hover: hover) { .review-source-warning__action:hover { border-color: var(--accent); color: var(--accent-strong); } }
+.review-branch-commits { margin-top: 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-sunken); }
+.review-branch-commits > summary { cursor: pointer; padding: 5px 8px; font-size: var(--text-10); font-weight: 620; color: var(--text-soft); user-select: none; }
+.review-branch-commits__list { list-style: none; margin: 0; padding: 0 0 4px; border-top: 1px solid var(--line); max-height: 156px; overflow-y: auto; }
+.review-branch-commits__item { width: 100%; display: flex; align-items: baseline; gap: 6px; padding: 4px 8px; border: 0; background: transparent; color: var(--text); font-size: var(--text-10); text-align: left; cursor: pointer; }
+.review-branch-commits__item code { flex: 0 0 auto; color: var(--accent-strong); font-family: var(--app-font-code, var(--app-font-code-default)); }
+.review-branch-commits__item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (any-hover: hover) { .review-branch-commits__item:hover { background: var(--surface-hover); } }
 .review-force-confirm { display: grid; gap: 10px; }
 .review-force-confirm dl { display: grid; gap: 5px; margin: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px; background: var(--surface-sunken); }
 .review-force-confirm dl > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 6px; }

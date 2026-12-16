@@ -67,7 +67,11 @@ import {
   type WorkspaceGitImageSide,
   type WorkspaceGitMutation,
   type WorkspaceGitPushResult,
+  type WorkspaceGitBranchBaseCandidate,
+  type WorkspaceGitReviewCommit,
   type WorkspaceGitReviewDiffInput,
+  type WorkspaceGitReviewSources,
+  type WorkspaceGitReviewSourcesInput,
   type WorkspaceRegistration,
   type WorkspaceSearchOptions,
   type WorkspaceSearchPage,
@@ -88,7 +92,7 @@ const MAXIMUM_TREE_ENTRIES = 100_000;
 const MAXIMUM_COPY_BYTES = 256 * 1024 * 1024;
 const MAXIMUM_DOWNLOAD_FILE_BYTES = 64 * 1024 * 1024;
 const GIT_METHODS = new Set([
-  "gitHead", "gitState", "gitDiff", "gitReviewDiff", "readGitDiffFile", "readGitReviewFile", "readGitDiffImage",
+  "gitHead", "gitState", "gitDiff", "gitReviewDiff", "gitReviewSources", "readGitDiffFile", "readGitReviewFile", "readGitDiffImage",
   "applyGitDiffHunk", "applyGitDiff", "commitGitReview", "pushGitReview"
 ]);
 const MUTATION_METHODS = new Set([
@@ -280,6 +284,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
         case "gitState": result = await this.#gitState(registration, transports); break;
         case "gitDiff": result = await this.#gitDiff(registration, transports, args[0] as readonly string[], args[1] as Record<string, unknown>); break;
         case "gitReviewDiff": result = await this.#gitReviewDiff(registration, transports, args[0] as WorkspaceGitReviewDiffInput, "review"); break;
+        case "gitReviewSources": result = await this.#gitReviewSources(registration, transports, args[0] as WorkspaceGitReviewSourcesInput); break;
         case "readGitDiffFile": result = await this.#readGitDiffFile(registration, transports, args[0] as RemoteGitDiffFileInput); break;
         case "readGitReviewFile": result = await this.#readGitReviewFile(registration, transports, args[0] as RemoteGitReviewFileInput); break;
         case "readGitDiffImage": result = await this.#readGitDiffImage(registration, transports, args[0] as RemoteGitImageInput); break;
@@ -1120,6 +1125,174 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
         requestedBaseRef: requested,
         resolvedBaseRef: fallback.ref
       }
+    };
+  }
+
+  async #gitReviewSources(
+    registration: WorkspaceRegistration,
+    transports: RemoteTransports,
+    input: WorkspaceGitReviewSourcesInput = {}
+  ): Promise<WorkspaceGitReviewSources> {
+    const processes = transports.processes;
+    const cwd = registration.root;
+    const requested = input.baseRef?.trim() ?? "";
+    if (requested !== "" && !isSafeGitRevision(requested, false)) {
+      throw new WorkspaceGitReviewError("Branch base ref is invalid.", "invalid");
+    }
+    const commitLimit = Math.max(1, Math.min(Math.trunc(input.commitLimit ?? 50) || 50, 200));
+    const [currentResult, upstreamResult, remoteDefaultResult, configuredDefaultResult, refsResult] = await Promise.all([
+      runRemote(processes, "git", ["symbolic-ref", "--quiet", "--short", "HEAD"], cwd, 10_000, 1024 * 1024, undefined, new Set([0, 1, 128])),
+      runRemote(processes, "git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], cwd, 10_000, 1024 * 1024, undefined, new Set([0, 1, 128])),
+      runRemote(processes, "git", ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], cwd, 10_000, 1024 * 1024, undefined, new Set([0, 1, 128])),
+      runRemote(processes, "git", ["config", "--get", "init.defaultBranch"], cwd, 10_000, 1024 * 1024, undefined, new Set([0, 1, 128])),
+      runRemote(processes, "git", ["for-each-ref", "--format=%(refname)%1f%(refname:short)%1f%(objectname)%00", "refs/heads", "refs/remotes"], cwd, 20_000, MAXIMUM_PROCESS_OUTPUT)
+    ]);
+    transports.assertCurrent();
+    const normalizeRef = (raw: string): string | undefined => {
+      const value = raw.trim().replace(/^refs\/(?:heads|remotes)\//u, "");
+      return value !== "" && isSafeGitRevision(value, false) ? value : undefined;
+    };
+    const remoteOf = (ref: string): string | undefined => {
+      const slash = ref.indexOf("/");
+      return slash > 0 ? ref.slice(0, slash) : undefined;
+    };
+    const currentBranch = currentResult.exitCode === 0 ? currentResult.stdout.trim() : "";
+    const configuredDefault = configuredDefaultResult.exitCode === 0 ? normalizeRef(configuredDefaultResult.stdout) : undefined;
+    const customDefault = configuredDefault === "main" || configuredDefault === "master" ? undefined : configuredDefault;
+    const remoteDefaultFullRef = remoteDefaultResult.exitCode === 0 ? remoteDefaultResult.stdout.trim() : "";
+    const remoteDefaultRef = normalizeRef(remoteDefaultFullRef);
+    const upstreamRef = upstreamResult.exitCode === 0 ? normalizeRef(upstreamResult.stdout) : undefined;
+    const byRef = new Map<string, WorkspaceGitBranchBaseCandidate>();
+    const add = (candidate: WorkspaceGitBranchBaseCandidate) => {
+      if (candidate.ref === "" || !isSafeGitRevision(candidate.ref, false) || byRef.has(candidate.ref)) return;
+      byRef.set(candidate.ref, candidate);
+    };
+    if (remoteDefaultRef !== undefined && remoteDefaultFullRef !== "") {
+      const oid = await gitOptional(processes, cwd, ["rev-parse", "--verify", "--end-of-options", `${remoteDefaultFullRef}^{commit}`]);
+      if (oid !== undefined && immutableRevision(oid)) {
+        const remote = remoteOf(remoteDefaultRef);
+        add({ ref: remoteDefaultRef, oid, kind: "remote-default", ...(remote === undefined ? {} : { remote }) });
+      }
+    }
+    for (const record of refsResult.stdout.split("\0").map(item => item.trim()).filter(Boolean)) {
+      const [fullRef = "", fallbackRef = "", oid = ""] = record.split("\x1f");
+      const local = fullRef.startsWith("refs/heads/");
+      const remote = fullRef.startsWith("refs/remotes/");
+      if ((!local && !remote) || fullRef.endsWith("/HEAD") || !immutableRevision(oid)) continue;
+      const ref = local ? fullRef.slice("refs/heads/".length) : remote ? fullRef.slice("refs/remotes/".length) : fallbackRef;
+      if (local && ref === currentBranch) continue;
+      const remoteName = local ? undefined : remoteOf(ref);
+      add({ ref, oid, kind: local ? "local" : "remote", ...(remoteName === undefined ? {} : { remote: remoteName }) });
+    }
+    const defaultRefs = new Set([remoteDefaultRef, "origin/main", "origin/master", customDefault ? `origin/${customDefault}` : undefined, "main", "master", customDefault].filter((v): v is string => v !== undefined));
+    if (upstreamRef !== undefined && !defaultRefs.has(upstreamRef)) {
+      const existing = byRef.get(upstreamRef);
+      if (existing !== undefined) byRef.set(upstreamRef, { ...existing, kind: "upstream" });
+    }
+    const priority = (candidate: WorkspaceGitBranchBaseCandidate): number => {
+      if (candidate.kind === "remote-default") return 0;
+      if (candidate.ref === "origin/main") return 1;
+      if (candidate.ref === "origin/master") return 2;
+      if (customDefault !== undefined && candidate.ref === `origin/${customDefault}`) return 3;
+      if (candidate.ref === "main") return 4;
+      if (candidate.ref === "master") return 5;
+      if (customDefault !== undefined && candidate.ref === customDefault) return 6;
+      if (candidate.kind === "upstream") return 7;
+      if (candidate.kind === "local") return 8;
+      return 9;
+    };
+    const sorted = [...byRef.values()].sort((left, right) => priority(left) - priority(right) || left.ref.localeCompare(right.ref));
+    const branchCandidates: WorkspaceGitBranchBaseCandidate[] = [];
+    for (const candidate of sorted) {
+      if (candidate.kind !== "local") {
+        branchCandidates.push(candidate);
+        continue;
+      }
+      const remote = byRef.get(`origin/${candidate.ref}`);
+      if (remote === undefined || remote.oid === candidate.oid) {
+        branchCandidates.push(candidate);
+        continue;
+      }
+      const ancestor = await runRemote(processes, "git", ["merge-base", "--is-ancestor", candidate.oid, remote.oid], cwd, 10_000, 1024, undefined, new Set([0, 1, 128])).catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+      branchCandidates.push(ancestor.exitCode === 0 ? { ...candidate, isStaleRisk: true } : candidate);
+    }
+    transports.assertCurrent();
+    const defaultCandidate = branchCandidates.find(item => item.kind !== "upstream");
+    let resolvedBase: WorkspaceGitBranchBaseCandidate | undefined;
+    let branchBaseWarning: WorkspaceGitDiff["branchBaseWarning"];
+    if (requested !== "") {
+      const matched = branchCandidates.find(candidate => candidate.ref === requested || (immutableRevision(requested) && candidate.oid === requested));
+      if (matched !== undefined) {
+        resolvedBase = matched;
+      } else {
+        const directOid = await gitOptional(processes, cwd, ["rev-parse", "--verify", "--end-of-options", `${requested}^{commit}`]);
+        if (directOid !== undefined && immutableRevision(directOid)) {
+          resolvedBase = { ref: requested, oid: directOid, kind: "local" };
+        } else if (defaultCandidate !== undefined) {
+          resolvedBase = defaultCandidate;
+          branchBaseWarning = { kind: "requested_base_missing", requestedBaseRef: requested, resolvedBaseRef: defaultCandidate.ref };
+        }
+      }
+    } else {
+      resolvedBase = defaultCandidate;
+    }
+    const headOid = await gitOptional(processes, cwd, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    transports.assertCurrent();
+    if (headOid === undefined || !immutableRevision(headOid)) {
+      return {
+        workspaceId: registration.id,
+        branchCandidates,
+        branchCommits: [],
+        recentCommits: [],
+        ...(resolvedBase === undefined ? {} : { resolvedBaseRef: resolvedBase.ref, resolvedBaseOid: resolvedBase.oid }),
+        ...(branchBaseWarning === undefined ? {} : { branchBaseWarning }),
+        warning: "unborn"
+      };
+    }
+    const parseLog = (stdout: string): WorkspaceGitReviewCommit[] => {
+      const commits: WorkspaceGitReviewCommit[] = [];
+      for (const record of stdout.split(/\r?\n/u)) {
+        const trimmed = record.trim();
+        if (trimmed === "") continue;
+        const firstSep = trimmed.indexOf("\0");
+        const secondSep = firstSep === -1 ? -1 : trimmed.indexOf("\0", firstSep + 1);
+        if (firstSep === -1 || secondSep === -1) continue;
+        const oid = trimmed.slice(0, firstSep).trim();
+        if (!immutableRevision(oid)) continue;
+        const rawTime = Number(trimmed.slice(firstSep + 1, secondSep).trim());
+        commits.push({
+          oid,
+          shortOid: oid.slice(0, 7),
+          title: trimmed.slice(secondSep + 1),
+          authorTimeSeconds: Number.isSafeInteger(rawTime) && rawTime >= 0 ? rawTime : 0
+        });
+      }
+      return commits;
+    };
+    const recentResult = await runRemote(processes, "git", ["log", "--no-decorate", `--max-count=${commitLimit}`, "--format=%H%x00%ct%x00%s", headOid], cwd, 20_000, MAXIMUM_PROCESS_OUTPUT, undefined, new Set([0, 128]));
+    const recentCommits = recentResult.exitCode === 0 ? parseLog(recentResult.stdout) : [];
+    let mergeBaseOid: string | undefined;
+    let branchCommits: WorkspaceGitReviewCommit[] = [];
+    if (resolvedBase !== undefined) {
+      const mbResult = await runRemote(processes, "git", ["merge-base", resolvedBase.oid, headOid], cwd, 10_000, 1024, undefined, new Set([0, 1, 128]));
+      const candidateMergeBase = mbResult.exitCode === 0 ? mbResult.stdout.trim() : "";
+      if (immutableRevision(candidateMergeBase)) {
+        mergeBaseOid = candidateMergeBase;
+        const branchLog = await runRemote(processes, "git", ["log", "--no-decorate", `--max-count=${commitLimit}`, "--format=%H%x00%ct%x00%s", `${candidateMergeBase}..${headOid}`], cwd, 20_000, MAXIMUM_PROCESS_OUTPUT, undefined, new Set([0, 128]));
+        branchCommits = branchLog.exitCode === 0 ? parseLog(branchLog.stdout) : [];
+      }
+    }
+    transports.assertCurrent();
+    return {
+      workspaceId: registration.id,
+      branchCandidates,
+      branchCommits,
+      recentCommits,
+      ...(resolvedBase === undefined ? {} : { resolvedBaseRef: resolvedBase.ref, resolvedBaseOid: resolvedBase.oid }),
+      headOid,
+      ...(mergeBaseOid === undefined ? {} : { mergeBaseOid }),
+      ...(branchBaseWarning === undefined ? {} : { branchBaseWarning }),
+      ...(branchCandidates.length === 0 ? { warning: "no_base_candidates" as const } : {})
     };
   }
 

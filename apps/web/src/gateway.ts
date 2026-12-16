@@ -261,6 +261,8 @@ import {
   WorkspaceDiffAction,
   WorkspaceDiffTarget,
   WorkspaceBranchBaseWarningCode,
+  WorkspaceGitBranchBaseCandidateKind,
+  WorkspaceGitReviewSourcesWarningCode,
   WorkspaceGitPushOutcome,
   WorkspaceEntryCreateKind,
   WorkspaceEntryListingPolicy,
@@ -1020,6 +1022,9 @@ import type {
   WorkspaceSearchStreamEventView,
   WorkspaceDiffView,
   WorkspaceDiffQuery,
+  WorkspaceGitBranchBaseCandidateKindView,
+  WorkspaceGitReviewSourcesQuery,
+  WorkspaceGitReviewSourcesView,
   WorkspaceDiffHunkMutationDraft,
   WorkspaceDiffImageView,
   WorkspaceFileDiffView,
@@ -9580,6 +9585,65 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       throw new GatewayError("Orchestrator returned a different Review source than requested.");
     }
     return mapped;
+  }
+
+  async getWorkspaceGitReviewSources(
+    workspaceId: string,
+    query: WorkspaceGitReviewSourcesQuery = {}
+  ): Promise<WorkspaceGitReviewSourcesView> {
+    const client = createClient(WorkspaceService, this.requireTransport());
+    const response = await client.getWorkspaceGitReviewSources({
+      workspaceId,
+      baseRef: query.baseRef ?? "",
+      commitLimit: query.commitLimit ?? 0
+    }, this.#abort === undefined ? undefined : { signal: this.#abort.signal });
+    const sources = response.sources;
+    if (sources === undefined) throw new GatewayError("Orchestrator returned no Git review sources.");
+    const mapKind = (kind: WorkspaceGitBranchBaseCandidateKind): WorkspaceGitBranchBaseCandidateKindView => {
+      switch (kind) {
+        case WorkspaceGitBranchBaseCandidateKind.REMOTE_DEFAULT: return "remote-default";
+        case WorkspaceGitBranchBaseCandidateKind.LOCAL: return "local";
+        case WorkspaceGitBranchBaseCandidateKind.UPSTREAM: return "upstream";
+        default: return "remote";
+      }
+    };
+    const mapCommit = (commit: { readonly oid: string; readonly shortOid: string; readonly title: string; readonly authorTimeSeconds: bigint }) => ({
+      oid: commit.oid,
+      shortOid: commit.shortOid || commit.oid.slice(0, 7),
+      title: commit.title,
+      authorTimeSeconds: Number(commit.authorTimeSeconds)
+    });
+    const branchBaseWarning = sources.branchBaseWarning === undefined
+      || sources.branchBaseWarning.code !== WorkspaceBranchBaseWarningCode.REQUESTED_BASE_MISSING
+      ? undefined
+      : {
+          code: "requestedBaseMissing" as const,
+          requestedBaseRef: sources.branchBaseWarning.requestedBaseRef,
+          resolvedBaseRef: sources.branchBaseWarning.resolvedBaseRef
+        };
+    const warning = sources.warning === WorkspaceGitReviewSourcesWarningCode.UNBORN
+      ? "unborn" as const
+      : sources.warning === WorkspaceGitReviewSourcesWarningCode.NO_BASE_CANDIDATES
+        ? "no_base_candidates" as const
+        : undefined;
+    return {
+      workspaceId: sources.workspaceId || workspaceId,
+      branchCandidates: sources.branchCandidates.map((candidate) => ({
+        refName: candidate.refName,
+        oid: candidate.oid,
+        kind: mapKind(candidate.kind),
+        isStaleRisk: candidate.isStaleRisk,
+        ...(candidate.remote === undefined ? {} : { remote: candidate.remote })
+      })),
+      branchCommits: sources.branchCommits.map(mapCommit),
+      recentCommits: sources.recentCommits.map(mapCommit),
+      ...(sources.resolvedBaseRef === undefined ? {} : { resolvedBaseRef: sources.resolvedBaseRef }),
+      ...(sources.resolvedBaseOid === undefined ? {} : { resolvedBaseOid: sources.resolvedBaseOid }),
+      ...(sources.headOid === undefined ? {} : { headOid: sources.headOid }),
+      ...(sources.mergeBaseOid === undefined ? {} : { mergeBaseOid: sources.mergeBaseOid }),
+      ...(branchBaseWarning === undefined ? {} : { branchBaseWarning }),
+      ...(warning === undefined ? {} : { warning })
+    };
   }
 
   async readWorkspaceDiffFile(workspaceId: string, file: WorkspaceFileDiffView, diff: WorkspaceDiffView): Promise<WorkspaceFilePreviewView> {

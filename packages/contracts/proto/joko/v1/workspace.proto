@@ -294,6 +294,51 @@ message WorkspaceBranchBaseWarning {
   string resolved_base_ref = 3;
 }
 
+enum WorkspaceGitBranchBaseCandidateKind {
+  WORKSPACE_GIT_BRANCH_BASE_CANDIDATE_KIND_UNSPECIFIED = 0;
+  WORKSPACE_GIT_BRANCH_BASE_CANDIDATE_KIND_REMOTE_DEFAULT = 1;
+  WORKSPACE_GIT_BRANCH_BASE_CANDIDATE_KIND_LOCAL = 2;
+  WORKSPACE_GIT_BRANCH_BASE_CANDIDATE_KIND_REMOTE = 3;
+  WORKSPACE_GIT_BRANCH_BASE_CANDIDATE_KIND_UPSTREAM = 4;
+}
+
+message WorkspaceGitBranchBaseCandidate {
+  string ref_name = 1;
+  string oid = 2;
+  WorkspaceGitBranchBaseCandidateKind kind = 3;
+  // True when a local branch candidate is a strict ancestor of origin/<ref_name>.
+  bool is_stale_risk = 4;
+  optional string remote = 5;
+}
+
+message WorkspaceGitReviewCommit {
+  string oid = 1;
+  string short_oid = 2;
+  string title = 3;
+  int64 author_time_seconds = 4;
+}
+
+enum WorkspaceGitReviewSourcesWarningCode {
+  WORKSPACE_GIT_REVIEW_SOURCES_WARNING_CODE_UNSPECIFIED = 0;
+  WORKSPACE_GIT_REVIEW_SOURCES_WARNING_CODE_UNBORN = 1;
+  WORKSPACE_GIT_REVIEW_SOURCES_WARNING_CODE_NO_BASE_CANDIDATES = 2;
+}
+
+message WorkspaceGitReviewSources {
+  string workspace_id = 1;
+  repeated WorkspaceGitBranchBaseCandidate branch_candidates = 2;
+  // Commits in mergeBase..HEAD for the resolved base ref (newest first).
+  repeated WorkspaceGitReviewCommit branch_commits = 3;
+  // Recent commits reachable from HEAD (newest first).
+  repeated WorkspaceGitReviewCommit recent_commits = 4;
+  optional string resolved_base_ref = 5;
+  optional string resolved_base_oid = 6;
+  optional string head_oid = 7;
+  optional string merge_base_oid = 8;
+  WorkspaceBranchBaseWarning branch_base_warning = 9;
+  WorkspaceGitReviewSourcesWarningCode warning = 10;
+}
+
 message WorkspaceChangeSet {
   string change_set_id = 1;
   string workspace_id = 2;

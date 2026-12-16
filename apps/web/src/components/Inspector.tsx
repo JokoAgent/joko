@@ -72,7 +72,7 @@ import { randomUuid } from "../web-crypto.js";
 import { readTerminalShellPreference } from "../terminal-preferences.js";
 import { useLiveBrowserTakeover, withLiveBrowserTakeover } from "../browser-takeover-expiry.js";
 import { browserPageKey } from "../browser-page-key.js";
-import type { AppSnapshot, BackendView, BackgroundTaskHistoryView, BrowserView, ComposerFileSelectionQuoteDraft, ComposerSelectionQuoteDraft, NativeSessionTreeNodeView, NativeSessionTreeView, QueueItemView, ResourceView, RuntimeToolCatalogView, SessionView, TimelineItemView, WorkspaceChangeSetView, WorkspaceDiffHunkView, WorkspaceDiffImageView, WorkspaceDiffView, WorkspaceEntryView, WorkspaceFileDiffView, WorkspaceFilePreviewView, WorkspaceGitPushResultView, WorkspaceRewindPreviewView, WorkspaceSearchMatchView, WorkspaceSearchPageView, WorkspaceView } from "../model.js";
+import type { AppSnapshot, BackendView, BackgroundTaskHistoryView, BrowserView, ComposerFileSelectionQuoteDraft, ComposerSelectionQuoteDraft, NativeSessionTreeNodeView, NativeSessionTreeView, QueueItemView, ResourceView, RuntimeToolCatalogView, SessionView, TimelineItemView, WorkspaceChangeSetView, WorkspaceDiffHunkView, WorkspaceDiffImageView, WorkspaceDiffView, WorkspaceEntryView, WorkspaceFileDiffView, WorkspaceFilePreviewView, WorkspaceGitPushResultView, WorkspaceGitReviewSourcesView, WorkspaceRewindPreviewView, WorkspaceSearchMatchView, WorkspaceSearchPageView, WorkspaceView } from "../model.js";
 import type { RunAction, Translator } from "./types.js";
 import { INSPECTOR_DEFAULT_RATIO, INSPECTOR_MIN_WIDTH, SESSION_MAIN_MIN_WIDTH, inspectorPointerWidth, inspectorRatioForWidth, inspectorResizeDeltaForKey, inspectorWidthForRatio, normalizeInspectorRatio, type InspectorSide } from "./inspector-resize.js";
 import {
@@ -2118,6 +2118,7 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
   const [sourceKind, setSourceKind] = useState<ReviewSourceDescriptor["kind"]>("unstaged");
   const [commitRef, setCommitRef] = useState("");
   const [branchRef, setBranchRef] = useState("");
+  const [reviewSources, setReviewSources] = useState<WorkspaceGitReviewSourcesView>();
   const [turnSetId, setTurnSetId] = useState("");
   const [changeSetsLoaded, setChangeSetsLoaded] = useState(false);
   const [viewMode, setViewMode] = useState<"unified" | "split">("unified");
@@ -2196,6 +2197,21 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
     setRemote(undefined);
     setRemoteRef(undefined);
   }, [workspace?.branch, workspace?.id]);
+
+  useEffect(() => {
+    if (!canDiff || workspace === undefined || (sourceKind !== "commit" && sourceKind !== "branch")) {
+      return;
+    }
+    const loader = controllerRef.current.getWorkspaceGitReviewSources;
+    if (typeof loader !== "function") return;
+    const trimmedBase = branchRef.trim();
+    const queryBase = trimmedBase !== "" && isSafeReviewRef(trimmedBase, false) ? trimmedBase : undefined;
+    let active = true;
+    void loader(workspace.id, queryBase === undefined ? {} : { baseRef: queryBase })
+      .then((next) => { if (active) setReviewSources(next); })
+      .catch(() => { if (active) setReviewSources(undefined); });
+    return () => { active = false; };
+  }, [branchRef, canDiff, sourceKind, workspace?.branch, workspace?.head, workspace?.id]);
 
   useEffect(() => {
     const request = ++diffSequence.current;
@@ -2491,6 +2507,22 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
       }
     });
   };
+  const activeReviewSources = reviewSources?.workspaceId === workspace.id ? reviewSources : undefined;
+  const branchCommitOids = new Set((activeReviewSources?.branchCommits ?? []).map((commit) => commit.oid));
+  const extraRecentCommits = (activeReviewSources?.recentCommits ?? []).filter((commit) => !branchCommitOids.has(commit.oid));
+  const selectableCommitOids = new Set([
+    ...(activeReviewSources?.branchCommits ?? []).map((commit) => commit.oid),
+    ...extraRecentCommits.map((commit) => commit.oid)
+  ]);
+  const selectedCommitDropdownValue = selectableCommitOids.has(commitRef.trim()) ? commitRef.trim() : "";
+  const trimmedBranchRef = branchRef.trim();
+  const candidateByRef = new Map((activeReviewSources?.branchCandidates ?? []).map((candidate) => [candidate.refName, candidate]));
+  const selectedBranchDropdownValue = trimmedBranchRef === ""
+    ? ""
+    : candidateByRef.has(trimmedBranchRef) ? trimmedBranchRef : "__custom__";
+  const activeBaseRefName = trimmedBranchRef !== "" ? trimmedBranchRef : (diff?.resolvedBaseRef ?? activeReviewSources?.resolvedBaseRef);
+  const activeBaseCandidate = activeBaseRefName === undefined ? undefined : candidateByRef.get(activeBaseRefName);
+  const staleBaseRemoteRef = activeBaseCandidate?.isStaleRisk === true ? `origin/${activeBaseCandidate.refName}` : undefined;
   return (
     <>
       <div className="inspector-panel">
@@ -2512,12 +2544,71 @@ function WorkspaceChangesPanel({ controller, session, workspace, focusRequest, c
               <option value="last-turn">{t("workspace.reviewSourceLastTurn")}</option>
               <option value="turn-set">{t("workspace.reviewSourceTurnSet")}</option>
             </SelectControl></label>
+            {sourceKind === "commit" && activeReviewSources !== undefined && (activeReviewSources.branchCommits.length > 0 || extraRecentCommits.length > 0) && (
+              <label><span>{t("workspace.reviewCommitSelect")}</span><SelectControl aria-label={t("workspace.reviewCommitSelect")} value={selectedCommitDropdownValue} onChange={(event) => {
+                if (event.target.value !== "") setCommitRef(event.target.value);
+              }}>
+                <option value="">{t("workspace.reviewCommitSelectPlaceholder")}</option>
+                {activeReviewSources.branchCommits.length > 0 && (
+                  <optgroup label={t("workspace.reviewCommitGroupBranch")}>
+                    {activeReviewSources.branchCommits.map((commit) => (
+                      <option key={commit.oid} value={commit.oid}>{commit.shortOid} · {commit.title}</option>
+                    ))}
+                  </optgroup>
+                )}
+                {extraRecentCommits.length > 0 && (
+                  <optgroup label={t("workspace.reviewCommitGroupRecent")}>
+                    {extraRecentCommits.map((commit) => (
+                      <option key={commit.oid} value={commit.oid}>{commit.shortOid} · {commit.title}</option>
+                    ))}
+                  </optgroup>
+                )}
+              </SelectControl></label>
+            )}
             {sourceKind === "commit" && <label><span>{t("workspace.reviewCommitRef")}</span><input value={commitRef} onChange={(event) => setCommitRef(event.target.value)} placeholder="HEAD" aria-invalid={commitRef.length > 0 && !isSafeReviewRef(commitRef.trim(), true)} /></label>}
+            {sourceKind === "branch" && activeReviewSources !== undefined && activeReviewSources.branchCandidates.length > 0 && (
+              <label><span>{t("workspace.reviewBaseSelect")}</span><SelectControl aria-label={t("workspace.reviewBaseSelect")} value={selectedBranchDropdownValue} onChange={(event) => {
+                if (event.target.value !== "__custom__") setBranchRef(event.target.value);
+              }}>
+                <option value="">{activeReviewSources.resolvedBaseRef !== undefined ? t("workspace.reviewBaseDefaultOption", { ref: activeReviewSources.resolvedBaseRef }) : t("workspace.reviewBaseDefaultAuto")}</option>
+                {activeReviewSources.branchCandidates.map((candidate) => (
+                  <option key={candidate.refName} value={candidate.refName}>
+                    {candidate.isStaleRisk ? `${candidate.refName} (${t("workspace.reviewBaseStaleTag")})` : candidate.refName}
+                  </option>
+                ))}
+                {selectedBranchDropdownValue === "__custom__" && <option value="__custom__">{t("workspace.reviewBaseCustomOption")}</option>}
+              </SelectControl></label>
+            )}
             {sourceKind === "branch" && <label><span>{t("workspace.reviewBase")}</span><input value={branchRef} onChange={(event) => setBranchRef(event.target.value)} placeholder={t("workspace.reviewBasePlaceholder")} aria-invalid={branchRef.length > 0 && !isSafeReviewRef(branchRef.trim(), false)} /></label>}
             {sourceKind === "turn-set" && <label><span>{t("workspace.reviewTurnSet")}</span><SelectControl value={turnSetId} onChange={(event) => setTurnSetId(event.target.value)} disabled={!changeSetsLoaded || changeSets.length === 0}>{[...changeSets].sort((left, right) => right.capturedAt - left.capturedAt).map((changeSet) => <option value={changeSet.id} key={changeSet.id}>{shortValue(changeSet.turnId || changeSet.id)} · {changeSet.changeCount}</option>)}</SelectControl></label>}
           </div>
           {(sourceKind === "commit" || sourceKind === "branch") && diff !== undefined && <div className="review-comparison-meta" role="status"><Pill tone="accent">{sourceKind === "commit" ? t("workspace.reviewSourceCommit") : branchRef.trim() === "" ? t("workspace.reviewDefaultBaseResolved") : t("workspace.reviewComparison")}</Pill><code>{sourceKind === "branch" && diff.resolvedBaseRef !== undefined ? `${diff.resolvedBaseRef} (${diff.sourceRevision?.slice(0, 10)})` : diff.mergeBaseRevision?.slice(0, 10) ?? diff.baseRevision?.slice(0, 10)} → {diff.headRevision?.slice(0, 10)}</code></div>}
           {diff?.branchBaseWarning !== undefined && <p className="review-source-warning" role="status"><AlertTriangle aria-hidden="true" />{t("workspace.reviewBaseMissingWarning", { requested: diff.branchBaseWarning.requestedBaseRef, resolved: diff.branchBaseWarning.resolvedBaseRef })}</p>}
+          {sourceKind === "branch" && activeBaseCandidate !== undefined && staleBaseRemoteRef !== undefined && (
+            <div className="review-source-warning review-source-warning--stale" role="status">
+              <span className="review-source-warning__body"><AlertTriangle aria-hidden="true" />{t("workspace.reviewBaseStaleRiskWarning", { ref: activeBaseCandidate.refName, remoteRef: staleBaseRemoteRef })}</span>
+              {candidateByRef.has(staleBaseRemoteRef) && (
+                <button type="button" className="review-source-warning__action" onClick={() => setBranchRef(staleBaseRemoteRef)}>{t("workspace.reviewBaseUseRemote", { remoteRef: staleBaseRemoteRef })}</button>
+              )}
+            </div>
+          )}
+          {sourceKind === "branch" && activeReviewSources !== undefined && activeReviewSources.branchCommits.length > 0 && (
+            <details className="review-branch-commits">
+              <summary>{t("workspace.reviewBranchCommitsSummary", { count: activeReviewSources.branchCommits.length })}</summary>
+              <ul className="review-branch-commits__list">
+                {activeReviewSources.branchCommits.map((commit) => (
+                  <li key={commit.oid}>
+                    <button type="button" className="review-branch-commits__item" onClick={() => {
+                      setDiff(undefined);
+                      setError(undefined);
+                      setCommitRef(commit.oid);
+                      setSourceKind("commit");
+                    }}><code>{commit.shortOid}</code><span>{commit.title}</span></button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           <div className="review-toolbar" role="toolbar" aria-label={t("workspace.reviewOptions")}>
             <button type="button" className={viewMode === "unified" ? "is-active" : ""} aria-pressed={viewMode === "unified"} onClick={() => setViewMode("unified")}><AlignJustify aria-hidden="true" />{t("workspace.reviewUnified")}</button>
             <button type="button" className={viewMode === "split" ? "is-active" : ""} aria-pressed={viewMode === "split"} onClick={() => setViewMode("split")}><Columns2 aria-hidden="true" />{t("workspace.reviewSplit")}</button>
