@@ -848,8 +848,11 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     testStartedAt = Date.now();
     let executionError;
     try {
+      // The relay sequence already used eight minutes up to the first model
+      // change. It must still visit import, handoff, seven wallpaper frames,
+      // protected PDF and both group pickers within the same overall deadline.
       await guiCommand([...common, "test-without-building", "-resultBundlePath", xcresult,
-        "-only-testing:JokoCIUITests/JokoConnectionUITests/testConnectionPageInteractions"], logName, (verifyWorkspacePdf ? 12 : 5) * 60_000);
+        "-only-testing:JokoCIUITests/JokoConnectionUITests/testConnectionPageInteractions"], logName, (verifyWorkspacePdf ? 22 : 5) * 60_000);
     } catch (error) { executionError = error; }
     if (abort.signal.aborted) throw executionError ?? abort.signal.reason;
     const summary = await readUiTestSummary(() => {

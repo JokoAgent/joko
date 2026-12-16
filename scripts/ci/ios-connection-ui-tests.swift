@@ -742,6 +742,24 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertEqual(observed["singleRun"], "true", "The picker must not send the pending draft or start another run.")
     }
 
+    private func returnToPairedHome(from title: String) {
+        let header = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
+        let back = app.buttons.matching(NSPredicate(format: "label == %@", "Back to Tasks"))
+        let button = back.firstMatch
+        let ready = NSPredicate { _, _ in
+            header.exists && header.label == title && back.count == 1 && button.isEnabled && button.isHittable
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 15), .completed,
+                       "The original task must own one hittable Back button before leaving \(title).")
+        tap(button, atCenter: true)
+        let menu = app.buttons["Open menu"].firstMatch
+        let restored = NSPredicate { _, _ in
+            !header.exists && !button.exists && menu.exists && menu.isEnabled && menu.isHittable
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: nil)], timeout: 15), .completed,
+                       "Back from \(title) must close the original task and restore the paired Home.")
+    }
+
     private func checkPairedModelFavorites() throws {
         tapModelControl(app.buttons["Task actions"].firstMatch, "Task actions")
         let firstAction = app.buttons["Rename"].firstMatch
@@ -766,7 +784,15 @@ final class JokoConnectionUITests: XCTestCase {
         wait(app.buttons["Close task controls"].firstMatch, "exists == false", timeout: 20)
         try requireModelPickerReceipt("applied")
 
-        tapModelControl(app.buttons["Back to Tasks"].firstMatch, "Back to Tasks after applying a model")
+        returnToPairedHome(from: "Original workspace PDF task")
+        // The paired Home retains the previous search across task visits.
+        // Clear it explicitly before looking for unrelated imported and handoff tasks.
+        if #available(iOS 26.0, *) {
+            let search = app.textFields["home.search.input"].firstMatch
+            wait(search, "exists == true AND value == 'workspace PDF'")
+            tapModelControl(app.buttons["Clear search"].firstMatch, "Clear the original workspace query")
+            wait(app.buttons["Clear search"].firstMatch, "exists == false")
+        }
         let newTask = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "New task", "New")).firstMatch
         tapModelControl(newTask, "New task")
         let project = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Project Pi-like Fake target")).firstMatch
@@ -827,8 +853,7 @@ final class JokoConnectionUITests: XCTestCase {
         let photoImport = try XCTUnwrap(pdfFixtureInput("ci-wallpaper-photo", method: "POST", timeout: 165))
         XCTAssertEqual(photoImport["result"], "passed", "The original photo must reach the owned Simulator library.")
         let task = app.buttons["Open task Original workspace PDF task"].firstMatch
-        let back = app.buttons["Back to Tasks"].firstMatch
-        tapModelControl(back, "Back to Tasks from the handoff task")
+        returnToPairedHome(from: "Original mobile handoff task")
         tapModelControl(task, "the already paired workspace task")
         let composer = app.webViews.textViews["Task message"].firstMatch
         wait(composer, "exists == true AND enabled == true", timeout: 25)
@@ -836,7 +861,7 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(app.buttons["Send"].firstMatch, "Send the wallpaper reading sample")
         let code = app.staticTexts["CEDAR"].firstMatch
         wait(code, "exists == true AND hittable == true", timeout: 25)
-        tapModelControl(back, "Back to Tasks to change the reading appearance")
+        returnToPairedHome(from: "Original workspace PDF task")
 
         func openSettings() {
             tapModelControl(app.buttons["Open menu"].firstMatch, "Open menu")
@@ -870,7 +895,7 @@ final class JokoConnectionUITests: XCTestCase {
             XCTAssertFalse(app.staticTexts["Showing source. Open again to retry rendering."].firstMatch.exists)
             try captureWallpaperFrame("wallpaper-\(theme)-\(suffix)", checkReading: value == 90)
             if theme == "dark" && value == 90 { break }
-            tapModelControl(back, "Back to Tasks to check the next visibility")
+            returnToPairedHome(from: "Original workspace PDF task")
             openSettings()
         }
     }
@@ -930,7 +955,7 @@ final class JokoConnectionUITests: XCTestCase {
     private func checkOriginalGroupPhotos() throws {
         let groups = try XCTUnwrap(pdfFixtureInput("ci-group-photo/prepare", method: "POST", timeout: 45))
         XCTAssertEqual(groups["verified"], "true")
-        tapModelControl(app.buttons["Back to Tasks"].firstMatch, "Home to open the original groups")
+        returnToPairedHome(from: "Original workspace PDF task")
         for kind in ["local", "network"] {
             if kind == "network" {
                 tapModelControl(app.buttons["Back"].firstMatch, "the ordinary group from Settings")
@@ -964,7 +989,7 @@ final class JokoConnectionUITests: XCTestCase {
         let words = preview.split(whereSeparator: \.isWhitespace).map { NSRegularExpression.escapedPattern(for: String($0)) }
         let previewLabel = "\\s*" + words.joined(separator: "\\s+") + "\\s*"
         let previewText = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", previewLabel)).firstMatch
-        tapModelControl(app.buttons["Back to Tasks"].firstMatch, "Back to Tasks to open the original handoff")
+        returnToPairedHome(from: "Codex project history checkpoint")
         tapModelControl(app.buttons["Open task Original mobile handoff task"].firstMatch, "the paired task with the original handoff")
         let timeline = app.descendants(matching: .any).matching(identifier: "task.timeline").firstMatch
         wait(timeline, "exists == true AND hittable == true")
