@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MobilePartnerDirectoryScreen,
@@ -111,6 +112,7 @@ vi.mock("react-native", async () => {
     }, props.children);
   return {
     AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    Image: ({ source, testID }: { source: { uri: string }; testID?: string }) => React.createElement("img", { src: source.uri, "data-testid": testID }),
     Platform: { get OS() { return native.platform; }, select: (options: Record<string, unknown>) => options[native.platform] ?? options.default },
     ActivityIndicator: () => React.createElement("span", { "data-loading": true }),
     BackHandler: { addEventListener: (_name: string, handler: () => boolean) => {
@@ -297,6 +299,7 @@ function pairedGroupsFixture() {
   const groupRoster = new MobilePartnerGroupRoster(storage, async (id, signal) => {
     const index = id === "first" ? 0 : 1, source = sources[index]!;
     return { sourceKey: source.key, ownerKey: `readonly-${id}`, receiptScope: `receipt-${id}`, isCurrent: () => !signal.aborted,
+      readAvatar: apis[index]!.readAvatar,
       list: async caller => { if (id === "second" && secondOffline) throw new Error("Network offline"); return apis[index]!.list(caller); } };
   });
   roster.setSources(sources); groupRoster.setSources(sources);
@@ -321,6 +324,11 @@ function pairedGroupsFixture() {
 }
 it("mixes all saved-source Partners and groups in home activity order, retains collapse, searches names and blocks stale group entry", async () => {
   const f = pairedGroupsFixture(), values = new Map<string, string>(), open = vi.fn();
+  const firstJpeg = Uint8Array.of(255, 216, 255, 1, 255, 217), secondJpeg = Uint8Array.of(255, 216, 255, 2, 255, 217);
+  f.first.group.avatarSha256 = createHash("sha256").update(firstJpeg).digest("hex");
+  f.second.group.avatarSha256 = createHash("sha256").update(secondJpeg).digest("hex");
+  vi.mocked(f.apis[0]!.readAvatar).mockResolvedValue(firstJpeg);
+  vi.mocked(f.apis[1]!.readAvatar).mockResolvedValue(secondJpeg);
   const storage = { getItem: async (key: string) => values.get(key) ?? null,
     setItem: vi.fn(async (key: string, value: string) => { values.set(key, value); }) };
   container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
@@ -330,6 +338,11 @@ it("mixes all saved-source Partners and groups in home activity order, retains c
   await show();
   await act(async () => { await vi.waitFor(() => expect(f.groupRoster.snapshot.every(item => item.status === "online")
     && f.roster.snapshot.every(item => item.status === "online")).toBe(true)); });
+  const groupPhoto = (label: string) => container.querySelector(`button[aria-label="${label}"] img`)?.getAttribute("src");
+  expect(groupPhoto("First group")).toBe(groupWire.partnerGroupAvatarUri(firstJpeg));
+  expect(groupPhoto("Second group")).toBe(groupWire.partnerGroupAvatarUri(secondJpeg));
+  expect(f.apis[0]!.readAvatar).toHaveBeenCalledWith("shared-group", f.first.group.avatarSha256, expect.any(AbortSignal));
+  expect(f.apis[1]!.readAvatar).toHaveBeenCalledWith("shared-group", f.second.group.avatarSha256, expect.any(AbortSignal));
   expect(container.textContent!.indexOf("Second group")).toBeLessThan(container.textContent!.indexOf("First group"));
   expect(container.querySelectorAll('[data-testid="partnerDirectory.item.ada"]')).toHaveLength(1);
   await press("Show all"); expect(container.querySelectorAll('[data-testid="partnerDirectory.item.ada"]')).toHaveLength(2);
@@ -337,6 +350,7 @@ it("mixes all saved-source Partners and groups in home activity order, retains c
   await press(mobileMessage("en", "home.partners.create")); await press(groupWire.partnerGroupMessages("en").create);
   expect(open).toHaveBeenLastCalledWith({ kind: "create-group" });
   await press("Collapse Partners"); expect(container.querySelector('[data-testid="home.partners.strip"]')).not.toBeNull();
+  expect(groupPhoto("Second group")).toBe(groupWire.partnerGroupAvatarUri(secondJpeg));
   expect(storage.setItem).toHaveBeenLastCalledWith("joko.mobile.home-partners.v1", "collapsed");
   await show("Second group"); expect(container.querySelector('[data-testid="home.partners.strip"]')).toBeNull();
   expect(container.textContent).toContain("Second group"); expect(container.textContent).not.toContain("First group");
@@ -344,6 +358,7 @@ it("mixes all saved-source Partners and groups in home activity order, retains c
   await act(async () => second.click());
   expect(open).toHaveBeenLastCalledWith({ kind: "group", sourceKey: f.sources()[1]!.key, id: "shared-group" });
   await act(async () => { f.failSecond(); await vi.waitFor(() => expect(f.groupRoster.snapshot[1]?.status).toBe("offline")); });
+  expect(groupPhoto("Second group")).toBeUndefined();
   expect(container.textContent).toContain("Second preview"); expect(container.querySelector<HTMLButtonElement>('button[aria-label="Second group"]')!.disabled).toBe(true);
   await show(""); expect(container.querySelector('[data-testid="home.partners.strip"]')).not.toBeNull();
   await show("", false); expect(f.roster.transport(f.sources()[0]!.key)).toBeUndefined();

@@ -5,6 +5,7 @@ import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { MobilePartnerAvatar, MobilePartnerAvatarProvider } from "./MobilePartnerAvatar";
+import { MobilePartnerGroupAvatar } from "./MobilePartnerGroupAvatar";
 import { MobilePartnerDirectoryRow } from "./MobilePartnerDirectoryScreen";
 import { MobileActionSheet } from "./MobileActionSheet";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
@@ -21,6 +22,7 @@ interface HomeEntry {
   readonly kind: "partner" | "group"; readonly name: string; readonly at: number;
   readonly unread: boolean; readonly preview: string; readonly online: boolean; readonly working: boolean;
   readonly partner?: MobilePartnerDirectoryProfile; readonly group?: MobilePartnerGroupDisplay;
+  readonly groupAvatarSha256?: string;
 }
 const PREFERENCE_KEY = "joko.mobile.home-partners.v1";
 
@@ -73,7 +75,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
         if (online && !current) continue;
         result.push({ key: JSON.stringify([source.source.key, "group", group.groupId]), source,
           id: group.groupId, kind: "group", name: group.name, at: group.updatedAt, unread: group.unread,
-          preview: group.preview, online, working: !!current?.speakers.length, group });
+          preview: group.preview, online, working: !!current?.speakers.length, group, groupAvatarSha256: current?.avatarSha256 });
       }
     }
     return result.filter(entry => !search || entry.name.normalize("NFKC").toLocaleLowerCase(locale).includes(search))
@@ -100,14 +102,26 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     const next = !collapsed; changed.current = true; setCollapsed(next); setShowAll(false); setPreferenceError(false);
     saveCollapsed(next);
   };
-  const avatar = (entry: HomeEntry, size: number) => <MobilePartnerAvatarProvider transport={roster.transport(entry.source.source.key)?.avatar}>
-    {entry.group ? <View style={[styles.groupAvatars, { width: size, height: size }]}>{entry.group.members.slice(0, 4).map(member => {
-      const partner = entry.source.catalog?.partners.find(item => item.partnerId === member.partnerId);
-      const cached = entry.source.display.find(item => item.partnerId === member.partnerId);
-      return <MobilePartnerAvatar key={member.partnerId} partner={partner} preset={partner?.avatar ?? cached?.avatar ?? "orbit"} colors={colors} size={size / 2} />;
-    })}</View> : <MobilePartnerAvatar partner={entry.partner}
-      preset={entry.partner?.avatar ?? entry.source.display.find(row => row.partnerId === entry.id)?.avatar ?? "orbit"} colors={colors} size={size} />}
-  </MobilePartnerAvatarProvider>;
+  const avatar = (entry: HomeEntry, size: number) => {
+    const sourceKey = entry.source.source.key;
+    const partnerTransport = roster.transport(sourceKey)?.avatar;
+    if (!entry.group) return <MobilePartnerAvatarProvider transport={partnerTransport}>
+      <MobilePartnerAvatar partner={entry.partner}
+        preset={entry.partner?.avatar ?? entry.source.display.find(row => row.partnerId === entry.id)?.avatar ?? "orbit"} colors={colors} size={size} />
+    </MobilePartnerAvatarProvider>;
+    const fallback = <MobilePartnerAvatarProvider transport={partnerTransport}>
+      <View style={[styles.groupAvatars, { width: size, height: size }]}>{entry.group.members.slice(0, 4).map(member => {
+        const partner = entry.source.catalog?.partners.find(item => item.partnerId === member.partnerId);
+        const cached = entry.source.display.find(item => item.partnerId === member.partnerId);
+        return <MobilePartnerAvatar key={member.partnerId} partner={partner} preset={partner?.avatar ?? cached?.avatar ?? "orbit"} colors={colors} size={size / 2} />;
+      })}</View>
+    </MobilePartnerAvatarProvider>;
+    const groupTransport = active && visible ? groups.transport(sourceKey) : undefined;
+    const readAvatar = groupTransport?.readAvatar;
+    const digest = entry.groupAvatarSha256;
+    return readAvatar && digest ? <MobilePartnerGroupAvatar owner={groupTransport} groupKey={entry.key} size={size}
+      digest={digest} fallback={fallback} read={signal => readAvatar(entry.id, digest, signal)} /> : fallback;
+  };
   if (!visible || !entries.length && (!showCreate || shards.some(shard => !shard.settled && shard.status === "loading")) && !failed) return null;
   const shown = search || showAll ? entries : entries.slice(0, 3);
   return <View testID="home.partners" style={{ backgroundColor: colors.surface, borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }}>
