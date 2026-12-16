@@ -994,8 +994,10 @@ async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manag
         && visible.some(item => item.resourceId?.endsWith("task.timeline") === true)
         && visible.some(item => previousReply(item) || shows(item, recoverySeed) || timelineInput(item)
           || shows(item, "workspace Diff Produced")), "the loaded original task timeline", 40_000);
-      // Seek after the timeline mounts so a reduced viewport can be scrolled.
-      await scrollToNode(persistedReceipt, "the persistent receipt below the previous turn", "later", "task.timeline");
+      // The durable row is anchored after its predecessor. On a cold open,
+      // later activity cards can fill the viewport below that anchor.
+      await scrollToNode(persistedReceipt, "the persistent receipt below the previous turn",
+        frame === "recovered-accepted-input" ? "earlier" : "later", "task.timeline", true, true);
       const items = await waitFor(nodes, visible => visible.some(timelineInput) && visible.some(persistedReceipt)
         && visible.some(item => item.resourceId?.endsWith("task.pending-send") === true),
       "the original accepted input in the native timeline", 25_000);
