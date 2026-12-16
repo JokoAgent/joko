@@ -10,7 +10,7 @@ import {
   resolveExtensionCardMedia, extensionCardPosterMedia, extensionCardInlineImages, mailPreviewImages,
 } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import type { AppSnapshot, ExtensionCardApi, ModelView } from "../model.js";
+import type { AppSnapshot, CodeHostPullRequestView, ExtensionCardApi, ModelView } from "../model.js";
 import { modelPreferenceOwnerId } from "../model-picker-preferences.js";
 import { isRoutableConversationModel } from "../model-capabilities.js";
 import type { TaskModelGroupsApi } from "../provider-group-settings.js";
@@ -23,12 +23,17 @@ import "./extension-card.css";
 import { ExtensionMailLinkContext } from "./ExtensionMailReader.js";
 import { ExtensionCardAudioHost } from "./extension-card-audio.js";
 import { applyExtensionCardBusyVisual, updateExtensionCardDocument } from "./extension-card-document.js";
+import { extensionCardSessionLinkId, hydrateExtensionCardSlots, isExtensionCardCopyLinkAllowed } from "./extension-card-pr-slots.js";
 import { ExtensionCardMediaPreview } from "./ExtensionCardMediaPreview.js";
 import { extensionCardGalleryImages, type ExtensionCardGalleryImage } from "./extension-card-gallery.js";
 
 interface Actions { readonly ownerKey: string; readonly readOnly: boolean; readonly bind?: () => ExtensionCardApi | undefined; readonly openLink?: (url: string) => Promise<void>; readonly gallery?: () => readonly ExtensionCardGalleryImage[];
-  readonly modelOwnerId?: string; readonly models?: (groupFallback?: boolean) => readonly ModelView[]; readonly taskModels?: () => TaskModelGroupsApi | undefined }
+  readonly modelOwnerId?: string; readonly models?: (groupFallback?: boolean) => readonly ModelView[]; readonly taskModels?: () => TaskModelGroupsApi | undefined;
+  readonly archiveSession?: (sessionId: string) => Promise<void>; readonly openSession?: (sessionId: string) => void }
+interface SessionPrState { readonly pullRequests: readonly CodeHostPullRequestView[]; readonly archivable: boolean }
 const Context = createContext<Actions>({ ownerKey: "", readOnly: true });
+const SessionPrContext = createContext<ReadonlyMap<string, SessionPrState>>(new Map());
+const EMPTY_PULL_REQUESTS: readonly CodeHostPullRequestView[] = [];
 function ownerFor(controller: AppController): string {
   return JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.origin,
     controller.state.connectionGeneration, controller.state.connectionState, controller.state.navigationRevision, controller.state.route]);
@@ -54,6 +59,17 @@ export function ExtensionCardTimelineProvider({ controller, readOnly = false, ca
   const galleryImages = useMemo(() => extensionCardGalleryImages(cards ?? []), [cards]);
   const galleryCurrent = useRef(galleryImages); galleryCurrent.current = galleryImages;
   const ownerKey = ownerFor(controller), restricted = readOnly || controller.state.sessionAccess?.role === "guest";
+  const sessions = controller.state.snapshot?.sessions;
+  const sessionPrs = useMemo(() => {
+    const map = new Map<string, SessionPrState>();
+    for (const session of sessions ?? []) {
+      map.set(session.id, {
+        pullRequests: session.codeHostPullRequests ?? [],
+        archivable: !restricted && !session.archived && !session.hidden && !session.partnerSnoozeAllowed,
+      });
+    }
+    return map;
+  }, [sessions, restricted]);
   const actions = useMemo<Actions>(() => ({ ownerKey, readOnly: restricted,
     gallery: () => galleryCurrent.current,
     modelOwnerId: modelPreferenceOwnerId(current.current.state.activeProfile?.serverId),
@@ -61,9 +77,20 @@ export function ExtensionCardTimelineProvider({ controller, readOnly = false, ca
     taskModels: () => !restricted && ownerFor(current.current) === ownerKey && current.current.state.connectionState === "connected"
       && current.current.state.snapshot.settings.taskModelGroupsAvailable ? current.current.providerGroups?.taskModels : undefined,
     bind: () => restricted || ownerFor(current.current) !== ownerKey || current.current.state.connectionState !== "connected" ? undefined : current.current.extensionCardApi(),
-    openLink: async url => { if (ownerFor(current.current) !== ownerKey) throw new Error("Extension connection changed."); if (!await previewCurrent.current?.(url)) await current.current.openHttpLink(url); }
+    openLink: async url => { if (ownerFor(current.current) !== ownerKey) throw new Error("Extension connection changed."); if (!await previewCurrent.current?.(url)) await current.current.openHttpLink(url); },
+    archiveSession: async sessionId => {
+      if (restricted || ownerFor(current.current) !== ownerKey || current.current.state.connectionState !== "connected") {
+        throw new Error("Task archive is unavailable.");
+      }
+      if (typeof current.current.archiveSession !== "function") throw new Error("Task archive is unavailable.");
+      await current.current.archiveSession(sessionId, true);
+    },
+    openSession: sessionId => {
+      if (ownerFor(current.current) !== ownerKey || current.current.state.connectionState !== "connected" || current.current.state.sessionAccess?.role === "guest") return;
+      current.current.navigate?.({ kind: "session", sessionId });
+    },
   }), [ownerKey, restricted]);
-  return <Context.Provider value={actions}>{children}</Context.Provider>;
+  return <SessionPrContext.Provider value={sessionPrs}><Context.Provider value={actions}>{children}</Context.Provider></SessionPrContext.Provider>;
 }
 export function ExtensionCard({ card, t, readOnly = false }: { readonly card: Card; readonly t: Translator; readonly readOnly?: boolean }) {
   const actions = useContext(Context), api = useMemo(() => readOnly ? undefined : actions.bind?.(), [actions, readOnly]);
@@ -71,10 +98,14 @@ export function ExtensionCard({ card, t, readOnly = false }: { readonly card: Ca
     card={card} actions={readOnly ? { ...actions, readOnly: true } : actions} api={api} t={t} />;
 }
 function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api: ExtensionCardApi | undefined; t: Translator }) {
+  const sessionPrs = useContext(SessionPrContext);
+  const sessionPrState = sessionPrs.get(card.sessionId);
+  const pullRequests = sessionPrState?.pullRequests ?? EMPTY_PULL_REQUESTS;
   const root = useRef<HTMLElement>(null), lifetime = useRef(new AbortController()), tail = useRef(Promise.resolve(true));
   const authorizationOperation = useRef<AbortController | undefined>(undefined);
   const [snapshot, setSnapshot] = useState<{ html: string; animatedHtml: string; working: boolean; interactive: boolean; hostAuthorization: boolean; authorizationPhase: ExtensionAuthorizationPhase; authorizationClientConfigured: boolean; pending: ExtensionCardPendingView | null }>();
   const [visible, setVisible] = useState(false), [attempt, retry] = useState(0), [failed, setFailed] = useState(false), [busy, setBusy] = useState(false), [expanded, setExpanded] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"copied" | "failed">();
   const [localClick, setLocalClick] = useState<ExtensionCardLocalClick | null>(null);
   const inFlightClick = useRef<ExtensionCardLocalClick | null>(null);
   const [link, setLink] = useState<string>(), [prompt, setPrompt] = useState<{ action: string; placeholder: string; value: string; pendingLabel?: string }>();
@@ -257,7 +288,44 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     })();
     tail.current = delivery; trackExtensionCardFormDelivery(scope, attachmentDeliveryKey, delivery);
   };
+  const canArchiveTask = Boolean(!actions.readOnly && !locked && sessionPrState?.archivable && actions.archiveSession);
+  const archiveTask = async (): Promise<void> => {
+    if (!canArchiveTask || !actions.archiveSession) return;
+    setBusy(true);
+    try {
+      await actions.archiveSession(card.sessionId);
+      if (!lifetime.current.signal.aborted) setFailed(false);
+    } catch {
+      if (!lifetime.current.signal.aborted) setFailed(true);
+    } finally {
+      if (!lifetime.current.signal.aborted) setBusy(false);
+    }
+  };
+  const copyCardLink = (url: string): void => {
+    if (!isExtensionCardCopyLinkAllowed(url)) return;
+    const writeText = globalThis.navigator?.clipboard?.writeText;
+    if (typeof writeText !== "function") { setCopyStatus("failed"); return; }
+    void writeText.call(globalThis.navigator.clipboard, url).then(
+      () => { if (!lifetime.current.signal.aborted) setCopyStatus("copied"); },
+      () => { if (!lifetime.current.signal.aborted) setCopyStatus("failed"); },
+    );
+  };
   const click = (element: HTMLElement): void => {
+    const copyUrl = element.getAttribute("data-joko-copy-link");
+    if (copyUrl !== null) {
+      copyCardLink(copyUrl);
+      return;
+    }
+    const sessionTarget = extensionCardSessionLinkId(element.getAttribute("data-joko-session-link") ?? "")
+      ?? (!element.hasAttribute("data-joko-action") ? extensionCardSessionLinkId(element.getAttribute("data-joko-link") ?? "") : null);
+    if (sessionTarget) {
+      actions.openSession?.(sessionTarget);
+      return;
+    }
+    if (element.hasAttribute("data-joko-task-archive")) {
+      if (element.style.display !== "none") void archiveTask();
+      return;
+    }
     if (!canAct || locked) return;
     const actionId = element.getAttribute("data-joko-action"), url = element.getAttribute("data-joko-link");
     if (actionId) {
@@ -277,18 +345,22 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     {snapshot?.hostAuthorization ? <div className="extension-card__host-authorization"><p>{t(snapshot.authorizationClientConfigured ? "extensions.oauth.waitingBody" : "extensions.oauth.clientRequired")}</p>
       {snapshot.authorizationPhase !== ExtensionAuthorizationPhase.COMPLETE && <Button tone="primary" disabled={!canAct || locked || !snapshot.authorizationClientConfigured} onClick={() => { void act(EXTENSION_OAUTH_CARD_ACTION); }}>{t("extensions.oauth.connect")}</Button>}
     </div> : <Poster html={extensionCardPosterMedia(snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} form={fields.length > 0} height={card.height}
-      title={card.extensionName} disabled={!canAct || locked} busyState={busyState} mail={mail} onClick={click} api={api} card={card} t={t} onMedia={(uri, gallery, imageIndex) => {
+      title={card.extensionName} disabled={!canAct || locked} busyState={busyState} mail={mail} pullRequests={pullRequests} canArchiveTask={canArchiveTask} onClick={click} api={api} card={card} t={t} onMedia={(uri, gallery, imageIndex) => {
         const registered = actions.gallery?.().filter(image => image.sessionId === card.sessionId) ?? [];
         const index = uri.endsWith(".glb") ? -1 : registered.findIndex(image => image.cardId === card.cardId && image.imageIndex === imageIndex);
         setPreview({ uri, gallery: index < 0 ? gallery.map(uri => ({ cardId: card.cardId, uri })) : registered, index: index < 0 ? Math.max(0, imageIndex) : index });
       }} />}
-    {(busyState?.slow || pendingNotice) && (
-      <div role="status" aria-live="polite" className={`extension-card__pending-notice${pendingNotice?.kind === "rejected" ? " is-rejected" : ""}`}>
+    {(busyState?.slow || pendingNotice || copyStatus) && (
+      <div role="status" aria-live="polite" className={`extension-card__pending-notice${pendingNotice?.kind === "rejected" || copyStatus === "failed" ? " is-rejected" : ""}`}>
         {busyState?.slow
           ? t("extensionCards.actionSlow")
           : pendingNotice?.kind === "rejected"
             ? (pendingNotice.note ?? t("extensionCards.actionRejected"))
-            : t("extensionCards.actionUnconfirmed")}
+            : pendingNotice
+              ? t("extensionCards.actionUnconfirmed")
+              : copyStatus === "copied"
+                ? t("extensionCards.linkCopied")
+                : t("extensionCards.linkCopyFailed")}
       </div>
     )}
   </>;
@@ -334,9 +406,9 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     </Modal>
   </article>;
 }
-const posterShell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-width:0;background:transparent;color:var(--text);font:var(--text-14,14px)/1.5 var(--app-font-ui,system-ui,sans-serif);overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-bottom:2px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent-edge);outline-offset:1px}[data-joko-action],[data-joko-link]{cursor:pointer}div[data-joko-audio]{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0}</style><body></body>`;
+const posterShell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-width:0;background:transparent;color:var(--text);font:var(--text-14,14px)/1.5 var(--app-font-ui,system-ui,sans-serif);overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-bottom:2px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent-edge);outline-offset:1px}[data-joko-action],[data-joko-link],[data-joko-session-link],button[data-joko-copy-link],button[data-joko-task-archive]{cursor:pointer}div[data-joko-audio]{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0}</style><body></body>`;
 
-function Poster({ html, form, height, title, disabled, busyState, mail, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; busyState: ExtensionCardBusyState | null; mail: MailCardData | null; onClick(element: HTMLElement): void;
+function Poster({ html, form, height, title, disabled, busyState, mail, pullRequests, canArchiveTask, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; busyState: ExtensionCardBusyState | null; mail: MailCardData | null; pullRequests: readonly CodeHostPullRequestView[]; canArchiveTask: boolean; onClick(element: HTMLElement): void;
   api?: ExtensionCardApi; card: Card; t: Translator; onMedia(uri: string, gallery: string[], imageIndex: number): void }) {
   const frame = useRef<HTMLIFrameElement>(null), current = useRef({ disabled, onClick, onMedia }); current.current = { disabled, onClick, onMedia };
   const [document, setDocument] = useState<Document>();
@@ -349,13 +421,20 @@ function Poster({ html, form, height, title, disabled, busyState, mail, onClick,
   useLayoutEffect(() => {
     if (!document) return;
     updateExtensionCardDocument(document, content);
+    hydrateExtensionCardSlots(document, pullRequests, { taskArchiveEligible: canArchiveTask, t });
     if (busyState) applyExtensionCardBusyVisual(document, busyState);
     const slots = [...document.querySelectorAll<HTMLElement>("div[data-joko-audio]")];
     setAudioSlots(previous => previous.length === slots.length && previous.every((slot, index) => slot === slots[index]) ? previous : slots);
-  }, [document, content, busyKey]);
+  }, [document, content, busyKey, pullRequests, canArchiveTask, t]);
   useLayoutEffect(() => audio?.bind(audioSlots, t), [audio, audioSlots, t]);
   useLayoutEffect(() => {
-    document?.querySelectorAll<HTMLButtonElement>("button").forEach(button => { if (disabled) button.setAttribute("data-host-disabled", "true"); else button.removeAttribute("data-host-disabled"); });
+    document?.querySelectorAll<HTMLButtonElement>("button").forEach(button => {
+      const alwaysAllowed = button.hasAttribute("data-joko-copy-link")
+        || extensionCardSessionLinkId(button.getAttribute("data-joko-session-link") ?? "") !== null
+        || (!button.hasAttribute("data-joko-action") && extensionCardSessionLinkId(button.getAttribute("data-joko-link") ?? "") !== null);
+      if (disabled && !alwaysAllowed) button.setAttribute("data-host-disabled", "true");
+      else button.removeAttribute("data-host-disabled");
+    });
   }, [document, content, disabled, audioSlots]);
   useEffect(() => {
     const ownerWindow = frame.current?.ownerDocument.defaultView;
@@ -401,9 +480,21 @@ function Poster({ html, form, height, title, disabled, busyState, mail, onClick,
     const fit = () => { element.style.height = "0px"; element.style.height = `${Math.min(900, Math.max(form ? 44 : 120, document.documentElement.scrollHeight, document.body.scrollHeight))}px`; };
     const click = (event: Event) => {
       event.preventDefault();
-      const target = event.target as Element | null, control = target?.closest<HTMLElement>("[data-joko-action], [data-joko-link]");
-      if (!event.isTrusted || current.current.disabled) return;
-      if (control) { if (!control.hasAttribute("disabled") && control.getAttribute("aria-disabled") !== "true") current.current.onClick(control); return; }
+      if (!event.isTrusted) return;
+      const target = event.target as Element | null;
+      const control = target?.closest<HTMLElement>(
+        "button[data-joko-copy-link], button[data-joko-task-archive], [data-joko-session-link], [data-joko-action], [data-joko-link]",
+      );
+      if (control) {
+        if (control.hasAttribute("disabled") || control.getAttribute("aria-disabled") === "true") return;
+        const passiveControl = control.hasAttribute("data-joko-copy-link")
+          || extensionCardSessionLinkId(control.getAttribute("data-joko-session-link") ?? "") !== null
+          || (!control.hasAttribute("data-joko-action") && extensionCardSessionLinkId(control.getAttribute("data-joko-link") ?? "") !== null);
+        if (!passiveControl && current.current.disabled) return;
+        current.current.onClick(control);
+        return;
+      }
+      if (current.current.disabled) return;
       const image = target?.closest<HTMLImageElement>("img[data-joko-image]");
       const uri = image?.getAttribute("data-joko-model") || image?.getAttribute("data-joko-image");
       if (uri && api) {

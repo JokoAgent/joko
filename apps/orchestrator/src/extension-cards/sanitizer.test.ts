@@ -531,3 +531,78 @@ describe('sanitizeExtensionCardHtml · 卡内外链声明(v3,data-joko-link)', (
     expect(out).toBe('<a data-joko-link="https://a.com/">x</a>');
   });
 });
+
+describe('sanitizeExtensionCardHtml · 声明式 PR 槽位、归档、复制与会话跳转(D4-4C-2B)', () => {
+  it('data-joko-pr-merge-action 在无直接 action 且 merge-ready 合法时提升为 data-joko-action', () => {
+    const out = ok('<button data-joko-pr-merge-ready="acme/app#42" data-joko-pr-merge-action="pr:merge:42">Merge</button>');
+    expect(out).toContain('data-joko-action="pr:merge:42"');
+    expect(out).toContain('data-joko-pr-merge-ready="acme/app#42"');
+    expect(out).not.toContain('data-joko-pr-merge-action');
+    const invalidReady = ok('<button data-joko-pr-merge-ready="bad" data-joko-pr-merge-action="pr:merge:42">Merge</button>');
+    expect(invalidReady).not.toContain('data-joko-action');
+    expect(invalidReady).not.toContain('data-joko-pr-merge-ready');
+    const explicitAction = ok('<button data-joko-action="pr:open" data-joko-pr-merge-ready="acme/app#42" data-joko-pr-merge-action="pr:merge:42">Open</button>');
+    expect(explicitAction).toContain('data-joko-action="pr:open"');
+    expect(explicitAction).toContain('data-joko-pr-merge-ready="acme/app#42"');
+  });
+
+  it('data-joko-session-link 与 joko://session/<id> 链接仅放行 Joko 协议且拒绝非法组合', () => {
+    const out = ok(
+      '<button data-joko-action="open:worker" data-joko-session-link="joko://session/worker_123">Inspect</button>' +
+      '<a href="joko://session/task-abc">Open task</a>',
+    );
+    expect(out).toContain('data-joko-session-link="joko://session/worker_123"');
+    expect(out).toContain('<a data-joko-link="joko://session/task-abc">Open task</a>');
+    const rejected = ok(
+      '<button data-joko-action="a" data-joko-prompt="ask" data-joko-session-link="joko://session/worker_123">Bad</button>' +
+      '<button data-joko-action="b" data-joko-session-link="javascript:alert(1)">Bad2</button>' +
+      '<a href="other://session/task-abc">Bad3</a>',
+    );
+    expect(rejected).not.toContain('data-joko-session-link');
+    expect(rejected).not.toContain('data-joko-link');
+  });
+
+  it('data-joko-task-archive 保留 state 与 auto 修饰，且与 action/link 互斥', () => {
+    const out = ok(
+      '<button data-joko-task-archive="acme/app#7" data-joko-task-archive-state="merged" data-joko-task-archive-auto="">Archive</button>' +
+      '<button data-joko-task-archive="acme/app#8" data-joko-task-archive-state="invalid">Archive2</button>' +
+      '<button data-joko-action="noop" data-joko-task-archive="acme/app#9">Conflict</button>',
+    );
+    expect(out).toContain('data-joko-task-archive="acme/app#7"');
+    expect(out).toContain('data-joko-task-archive-state="merged"');
+    expect(out).toContain('data-joko-task-archive-auto=""');
+    expect(out).toContain('data-joko-task-archive="acme/app#8"');
+    expect(out).not.toContain('data-joko-task-archive-state="invalid"');
+    expect(out).not.toContain('acme/app#9');
+  });
+
+  it('data-joko-copy-link 仅放行 http/https URL 且与 action/link/archive 互斥', () => {
+    const out = ok(
+      '<button data-joko-copy-link="https://github.com/acme/app/pull/42">Copy</button>' +
+      '<button data-joko-copy-link="joko://session/task-1">RejectSession</button>' +
+      '<button data-joko-copy-link="https://user:pass@github.com/acme/app/pull/42">RejectCred</button>' +
+      '<button data-joko-task-archive="acme/app#42" data-joko-copy-link="https://github.com/acme/app/pull/42">RejectArchiveConflict</button>',
+    );
+    expect(out).toContain('data-joko-copy-link="https://github.com/acme/app/pull/42"');
+    expect(out).not.toContain('joko://session/task-1');
+    expect(out).not.toContain('user:pass');
+    expect(out.match(/data-joko-copy-link=/g)?.length).toBe(1);
+  });
+
+  it('保留声明式卡片修饰属性(live-label/toggle/disclosure/primary/selected/pr-settings/width/placement)', () => {
+    const out = ok(
+      '<div data-joko-width="full" data-joko-placement="turn-end" data-joko-pr-settings="PR Checks">' +
+      '<span data-joko-live-label="Live">Live</span>' +
+      '<button data-joko-primary="" data-joko-selected="" data-joko-toggle="on" data-joko-disclosure="open">Toggle</button>' +
+      '</div>',
+    );
+    expect(out).toContain('data-joko-width="full"');
+    expect(out).toContain('data-joko-placement="turn-end"');
+    expect(out).toContain('data-joko-pr-settings="PR Checks"');
+    expect(out).toContain('data-joko-live-label="Live"');
+    expect(out).toContain('data-joko-primary=""');
+    expect(out).toContain('data-joko-selected=""');
+    expect(out).toContain('data-joko-toggle="on"');
+    expect(out).toContain('data-joko-disclosure="open" aria-expanded="true"');
+  });
+});

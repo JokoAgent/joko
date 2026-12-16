@@ -1,6 +1,12 @@
 import type { ExtensionCardBusyState } from "@joko/contracts";
 
-const controlIdentity = ["data-joko-action", "data-joko-pending-label", "data-joko-prompt", "data-joko-submit", "data-joko-model-clear-action", "data-joko-link", "data-joko-image", "data-joko-model", "data-joko-audio"];
+const controlIdentity = [
+  "data-joko-action", "data-joko-pending-label", "data-joko-prompt", "data-joko-submit",
+  "data-joko-model-clear-action", "data-joko-link", "data-joko-session-link",
+  "data-joko-copy-link", "data-joko-task-archive", "data-joko-task-archive-state",
+  "data-joko-task-archive-auto", "data-joko-pr-status", "data-joko-pr-open-only",
+  "data-joko-pr-merge-ready", "data-joko-image", "data-joko-model", "data-joko-audio",
+];
 
 function sameNode(previous: Node, next: Node): boolean {
   if (previous.nodeType !== next.nodeType || previous.nodeName !== next.nodeName) return false;
@@ -21,13 +27,13 @@ function updateChildren(parent: Node, source: Node, document: Document): void {
     } else {
       const element = previous as Element, incoming = next as Element;
       for (const name of element.getAttributeNames()) {
-        if (name !== "data-host-disabled" && name !== "data-host-audio" && !incoming.hasAttribute(name)) element.removeAttribute(name);
+        if (name !== "data-host-disabled" && name !== "data-host-audio" && name !== "data-host-pr-hydrated" && !incoming.hasAttribute(name)) element.removeAttribute(name);
       }
       for (const attribute of incoming.attributes) {
         if (element.getAttribute(attribute.name) !== attribute.value) element.setAttribute(attribute.name, attribute.value);
       }
-      // The audio host owns the children, including the focused seek control.
-      if (!element.hasAttribute("data-host-audio")) updateChildren(element, incoming, document);
+      // The audio host and hydrated PR status slots own their children.
+      if (!element.hasAttribute("data-host-audio") && !element.hasAttribute("data-host-pr-hydrated")) updateChildren(element, incoming, document);
     }
   }
   while (parent.childNodes.length > index) parent.removeChild(parent.lastChild!);
@@ -37,8 +43,13 @@ function updateChildren(parent: Node, source: Node, document: Document): void {
 export function updateExtensionCardDocument(document: Document, html: string): void {
   const template = document.createElement("template");
   template.innerHTML = html;
-  for (const control of template.content.querySelectorAll<HTMLElement>("[data-joko-action], [data-joko-link], img[data-joko-image]")) {
-    if (control.tagName !== "BUTTON") { control.tabIndex = 0; control.setAttribute("role", "button"); }
+  for (const control of template.content.querySelectorAll<HTMLElement>("[data-joko-action], [data-joko-link], [data-joko-session-link], img[data-joko-image]")) {
+    if (control.tagName !== "BUTTON") {
+      control.tabIndex = 0;
+      const isSessionLink = control.hasAttribute("data-joko-session-link")
+        || (control.getAttribute("data-joko-link") ?? "").startsWith("joko://session/");
+      control.setAttribute("role", isSessionLink ? "link" : "button");
+    }
   }
   updateChildren(document.body, template.content, document);
 }

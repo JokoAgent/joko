@@ -14,7 +14,7 @@ import { ExtensionMailLinkContext } from "./ExtensionMailReader.js";
 beforeAll(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false }))); });
 const roots: Array<{ root: Root; element: HTMLElement }> = [];
 afterEach(async () => { for (const { root, element } of roots.splice(0)) { await act(async () => root.unmount()); element.remove(); } vi.useRealTimers(); });
-const t = (key: Parameters<typeof translate>[1]) => translate("en", key);
+const t = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate("en", key, values);
 const escape = (value: unknown) => JSON.stringify(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;");
 const html = (subject = "Draft") => `<div data-joko-form="${escape([{ name: "subject", label: "Subject", value: subject }])}" data-joko-change="save"></div><button data-joko-action="send">Send</button>`;
 const card = (subject = "Draft") => create(ExtensionCardSchema, { cardId: "extension-card:one", sessionId: "task", extensionName: "Mail", html: html(subject), height: 160 });
@@ -352,4 +352,139 @@ it("continuously updates the mail send countdown label and progress bar against 
   await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
   expect(statusSpan()?.textContent).toBe("Sending in 0s");
   expect(fill()?.style.transform).toBe("scaleX(1)");
+});
+
+it("hydrates declarative PR status, open-only, merge-ready, archive, copy-link, and session-link slots", async () => {
+  const f = mount(), api = apiFixture();
+  const archiveSession = vi.fn(async () => {});
+  const navigate = vi.fn();
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(globalThis.navigator, "clipboard", { value: { writeText }, configurable: true });
+
+  const makeOwner = (prState: "open" | "merged", overrides: {
+    hasConflicts?: boolean;
+    failedChecks?: number;
+    unresolved?: number;
+    archived?: boolean;
+    guest?: boolean;
+  } = {}) => {
+    const owner = controller(api, "one", overrides.guest === true);
+    const snapshot = emptySnapshot();
+    Object.assign(owner.state, {
+      snapshot: {
+        ...snapshot,
+        sessions: [{
+          id: "task",
+          archived: overrides.archived === true,
+          hidden: false,
+          codeHostPullRequests: [{
+            key: "github.com/acme/app#42",
+            host: "github.com",
+            repositoryOwner: "acme",
+            repositoryName: "app",
+            number: 42,
+            webUrl: "https://github.com/acme/app/pull/42",
+            projection: {
+              state: prState,
+              draft: false,
+              title: "Ship PR slots",
+              headBranch: "feat/pr-slots",
+              unresolvedReviewThreadCount: overrides.unresolved ?? 0,
+              hasConflicts: overrides.hasConflicts ?? false,
+              checks: { total: 3, passed: overrides.failedChecks ? 2 : 3, failed: overrides.failedChecks ?? 0, pending: 0, skipped: 0 },
+              observedAt: Date.now(),
+            },
+          }],
+        }],
+      },
+    });
+    Object.assign(owner, { archiveSession, navigate });
+    return owner;
+  };
+
+  const slotHtml =
+    `<div data-joko-pr-status="acme/app#42">Fallback status</div>` +
+    `<span data-joko-pr-open-only="acme/app#42">Open controls</span>` +
+    `<button data-joko-action="pr:merge" data-joko-pr-merge-ready="acme/app#42" style="display:none">Merge</button>` +
+    `<button data-joko-task-archive="acme/app#42" style="display:none">Archive</button>` +
+    `<button data-joko-copy-link="https://github.com/acme/app/pull/42" style="display:none">Copy</button>` +
+    `<button data-joko-action="open:worker" data-joko-session-link="joko://session/worker_42">Open worker</button>` +
+    `<a data-joko-link="joko://session/task_99">Open linked task</a>`;
+  const snapshotCard = create(ExtensionCardSchema, { ...card(), html: slotHtml });
+  api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: snapshotCard, interactive: true }));
+
+  const renderWith = async (owner: AppController) => {
+    await act(async () => f.root.render(
+      <ExtensionCardTimelineProvider controller={owner}>
+        <ExtensionCard card={snapshotCard} t={t} />
+      </ExtensionCardTimelineProvider>,
+    ));
+  };
+
+  await renderWith(makeOwner("open"));
+  const frame = f.element.querySelector("iframe")!, poster = frame.contentDocument!;
+  poster.open(); poster.write(frame.getAttribute("srcdoc")!); poster.close();
+  const intercept = vi.spyOn(poster, "addEventListener");
+  await act(async () => frame.dispatchEvent(new Event("load")));
+  const bridge = intercept.mock.calls.find(([type]) => type === "click")![1] as EventListener;
+  const trustedClick = (selector: string) => act(async () => {
+    const target = poster.querySelector(selector);
+    expect(target).not.toBeNull();
+    bridge.call(poster, { isTrusted: true, target, preventDefault() {} } as unknown as Event);
+  });
+
+  // Open & clean PR: status badges rendered, merge-ready visible, open-only visible, archive hidden, copy-link visible
+  const statusRow = poster.querySelector("[data-host-pr-status-row]")!;
+  expect(statusRow).not.toBeNull();
+  expect(statusRow.textContent).toContain("3 passed");
+  expect(statusRow.textContent).toContain("Threads resolved");
+  expect(statusRow.textContent).toContain("Ready to merge");
+  expect(poster.querySelector<HTMLElement>("[data-joko-pr-open-only]")!.style.display).not.toBe("none");
+  expect(poster.querySelector<HTMLElement>("button[data-joko-pr-merge-ready]")!.style.display).toBe("inline-flex");
+  expect(poster.querySelector<HTMLElement>("button[data-joko-task-archive]")!.style.display).toBe("none");
+  expect(poster.querySelector<HTMLElement>("button[data-joko-copy-link]")!.style.display).toBe("inline-flex");
+
+  // Copy link works and announces copied status
+  await trustedClick("button[data-joko-copy-link]");
+  expect(writeText).toHaveBeenCalledWith("https://github.com/acme/app/pull/42");
+  expect(f.element.textContent).toContain("Link copied.");
+
+  // Session link on button navigates in-app without dispatching card action
+  await trustedClick("button[data-joko-session-link]");
+  expect(navigate).toHaveBeenCalledWith({ kind: "session", sessionId: "worker_42" });
+  expect(api.dispatch).not.toHaveBeenCalled();
+
+  // Session link on <a data-joko-link="joko://session/..."> navigates in-app without opening external link modal
+  await trustedClick("a[data-joko-link]");
+  expect(navigate).toHaveBeenCalledWith({ kind: "session", sessionId: "task_99" });
+
+  // Open PR with conflicts hides merge-ready button and displays conflict badge
+  await renderWith(makeOwner("open", { hasConflicts: true, failedChecks: 1, unresolved: 2 }));
+  expect(poster.querySelector<HTMLElement>("button[data-joko-pr-merge-ready]")!.style.display).toBe("none");
+  expect(poster.querySelector("[data-host-pr-status-row]")!.textContent).toContain("1 failed");
+  expect(poster.querySelector("[data-host-pr-status-row]")!.textContent).toContain("Merge conflicts");
+
+  // Merged PR hides open-only and merge-ready, reveals task archive button, and clicking archives session
+  await renderWith(makeOwner("merged"));
+  expect(poster.querySelector<HTMLElement>("[data-joko-pr-open-only]")!.style.display).toBe("none");
+  expect(poster.querySelector<HTMLElement>("button[data-joko-pr-merge-ready]")!.style.display).toBe("none");
+  expect(poster.querySelector<HTMLElement>("button[data-joko-task-archive]")!.style.display).toBe("inline-flex");
+  expect(poster.querySelector("[data-host-pr-status-row]")!.textContent).toContain("Merged");
+
+  await trustedClick("button[data-joko-task-archive]");
+  expect(archiveSession).toHaveBeenCalledWith("task", true);
+
+  // Guest session hides archive button and blocks session navigation
+  navigate.mockClear();
+  await renderWith(makeOwner("merged", { guest: true }));
+  const guestFrame = f.element.querySelector("iframe")!, guestPoster = guestFrame.contentDocument!;
+  guestPoster.open(); guestPoster.write(guestFrame.getAttribute("srcdoc")!); guestPoster.close();
+  const guestIntercept = vi.spyOn(guestPoster, "addEventListener");
+  await act(async () => guestFrame.dispatchEvent(new Event("load")));
+  expect(guestPoster.querySelector<HTMLElement>("button[data-joko-task-archive]")!.style.display).toBe("none");
+  const guestBridge = guestIntercept.mock.calls.find(([type]) => type === "click")![1] as EventListener;
+  await act(async () => {
+    guestBridge.call(guestPoster, { isTrusted: true, target: guestPoster.querySelector("button[data-joko-session-link]"), preventDefault() {} } as unknown as Event);
+  });
+  expect(navigate).not.toHaveBeenCalled();
 });

@@ -24,7 +24,9 @@ import {
   EXTENSION_CARD_ACTION_ID_RE,
   EXTENSION_CARD_HTML_MAX_BYTES,
   EXTENSION_CARD_PROMPT_PLACEHOLDER_MAX_LEN,
-  isExtensionCardLinkAllowed,
+  extensionCardSessionLinkId,
+  isExtensionCardCopyLinkAllowed,
+  isExtensionCardLinkTargetAllowed,
 } from './protocol.js';
 
 /** 允许保留(含子树)的标签。仅结构/排版/图片 + 交互按钮(v2,零脚本:
@@ -292,15 +294,34 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
       if (AUDIO_DURATION_RE.test(dur)) parts.push(` data-joko-audio-duration="${dur}"`);
     }
   }
-  // 交互卡(v2):data-joko-action 声明可点区域(任意允许标签都可挂)。
-  // 值过 EXTENSION_CARD_ACTION_ID_RE 才落地——不合法只丢这条属性(元素与文字
-  // 保留,只是点不动),不牵连整个元素。点击由宿主受信桥委托回传,卡内零脚本。
-  const action = audioSlot ? '' : (attrs['data-joko-action'] ?? '').trim();
-  const actionValid = EXTENSION_CARD_ACTION_ID_RE.test(action);
-  for (const [field, value] of Object.entries(attrs)) {
-    if (field === 'data-joko-pr-merge-ready' && !actionValid || field === 'data-joko-task-archive' && (actionValid || attrs['data-joko-link'])) continue;
-    if (cardPullRequestUrl(tag, field, value)) parts.push(' ' + field + '="' + escapeAttr(value.trim()) + '"');
+  if (tag === 'div' && attrs['data-joko-placement']?.trim() === 'turn-end') parts.push(' data-joko-placement="turn-end"');
+  if (tag === 'div' && attrs['data-joko-width']?.trim() === 'full') parts.push(' data-joko-width="full"');
+  if (tag === 'div' && attrs['data-joko-pr-settings'] !== undefined) {
+    const label = attrs['data-joko-pr-settings'].trim();
+    if (label.length <= 64) parts.push(` data-joko-pr-settings="${escapeAttr(label)}"`);
   }
+  if (tag === 'button' && attrs['data-joko-primary'] !== undefined) parts.push(' data-joko-primary=""');
+  if (tag === 'button' && attrs['data-joko-selected'] !== undefined) parts.push(' data-joko-selected=""');
+  const disclosure = tag === 'button' ? (attrs['data-joko-disclosure'] ?? '').trim() : '';
+  if (disclosure === 'open' || disclosure === 'closed') {
+    parts.push(` data-joko-disclosure="${disclosure}" aria-expanded="${disclosure === 'open'}"`);
+  }
+  const liveLabel = tag === 'div' || tag === 'span' ? (attrs['data-joko-live-label'] ?? '').trim() : '';
+  if (liveLabel && liveLabel.length <= 64) parts.push(` data-joko-live-label="${escapeAttr(liveLabel)}"`);
+  const toggle = tag === 'button' ? (attrs['data-joko-toggle'] ?? '').trim() : '';
+  if (toggle === 'on' || toggle === 'off') parts.push(` data-joko-toggle="${toggle}"`);
+  const prStatus = tag === 'div' ? (attrs['data-joko-pr-status'] ?? '').trim() : '';
+  if (cardPullRequestUrl(tag, 'data-joko-pr-status', prStatus)) parts.push(` data-joko-pr-status="${escapeAttr(prStatus)}"`);
+  const prOpenOnly = tag === 'div' || tag === 'span' || tag === 'button' ? (attrs['data-joko-pr-open-only'] ?? '').trim() : '';
+  if (cardPullRequestUrl(tag, 'data-joko-pr-open-only', prOpenOnly)) parts.push(` data-joko-pr-open-only="${escapeAttr(prOpenOnly)}"`);
+  // 交互卡(v2):data-joko-action 声明可点区域(任意允许标签都可挂)。
+  // 合并就绪按钮支持 data-joko-pr-merge-action 延后动作声明:无直接 action 且 merge-ready 合法时提升为 data-joko-action。
+  const mergeReady = tag === 'button' && !audioSlot ? (attrs['data-joko-pr-merge-ready'] ?? '').trim() : '';
+  const mergeReadyValid = Boolean(cardPullRequestUrl(tag, 'data-joko-pr-merge-ready', mergeReady));
+  const rawAction = audioSlot ? '' : (attrs['data-joko-action'] ?? '').trim();
+  const deferredMergeAction = !rawAction && mergeReadyValid ? (attrs['data-joko-pr-merge-action'] ?? '').trim() : '';
+  const action = rawAction || deferredMergeAction;
+  const actionValid = EXTENSION_CARD_ACTION_ID_RE.test(action);
   if (actionValid) {
     parts.push(` data-joko-action="${escapeAttr(action)}"`);
     const modelPicker = tag === 'button' && 'data-joko-model-select' in attrs;
@@ -322,16 +343,42 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
     if (pendingLabel !== undefined) {
       parts.push(` data-joko-pending-label="${escapeAttr(pendingLabel)}"`);
     }
+    if (mergeReadyValid) parts.push(` data-joko-pr-merge-ready="${escapeAttr(mergeReady)}"`);
   }
-  // 卡内外链(v3):data-joko-link 声明"点击经宿主确认框后 openExternal"。
-  // <a href> 转写为同一声明——真实 href 不落地(无脚本 iframe 里点真链接会把
-  // 外部页面导航进卡片画布)。一元素一行为:合法动作/音频插槽在场即忽略;
-  // 值必须整串 http/https(isExtensionCardLinkAllowed),不合法只丢属性。
+  // 卡内外链/会话链接(v3):data-joko-link 声明外链(经宿主确认后 openExternal)或
+  // joko://session/<id> 应用内会话跳转。<a href> 转写为同一声明,真实 href 不落地。
   if (!audioSlot && !actionValid) {
     const explicit = (attrs['data-joko-link'] ?? '').trim();
     const linkDecl = explicit !== '' || tag !== 'a' ? explicit : (attrs['href'] ?? '').trim();
-    if (isExtensionCardLinkAllowed(linkDecl)) {
+    if (isExtensionCardLinkTargetAllowed(linkDecl)) {
       parts.push(` data-joko-link="${escapeAttr(linkDecl)}"`);
+    }
+  }
+  const sessionLink = (attrs['data-joko-session-link'] ?? '').trim();
+  if (tag === 'button' && actionValid && !audioSlot && extensionCardSessionLinkId(sessionLink)
+    && attrs['data-joko-prompt'] === undefined && attrs['data-joko-submit'] === undefined
+    && attrs['data-joko-model-select'] === undefined) {
+    parts.push(` data-joko-session-link="${escapeAttr(sessionLink)}"`);
+  }
+  const hasLinkAttr = parts.some(p => p.startsWith(' data-joko-link='));
+  if (tag === 'button' && !actionValid && !hasLinkAttr) {
+    const archive = (attrs['data-joko-task-archive'] ?? '').trim();
+    if (cardPullRequestUrl(tag, 'data-joko-task-archive', archive)) {
+      parts.push(` data-joko-task-archive="${escapeAttr(archive)}"`);
+      const archiveState = (attrs['data-joko-task-archive-state'] ?? '').trim();
+      if (archiveState === 'merged' || archiveState === 'closed') {
+        parts.push(` data-joko-task-archive-state="${archiveState}"`);
+      }
+      if (attrs['data-joko-task-archive-auto'] !== undefined) {
+        parts.push(' data-joko-task-archive-auto=""');
+      }
+    }
+  }
+  const hasTaskArchiveAttr = parts.some(p => p.startsWith(' data-joko-task-archive='));
+  if (tag === 'button' && !actionValid && !hasLinkAttr && !hasTaskArchiveAttr) {
+    const copyLink = (attrs['data-joko-copy-link'] ?? '').trim();
+    if (isExtensionCardCopyLinkAllowed(copyLink)) {
+      parts.push(` data-joko-copy-link="${escapeAttr(copyLink)}"`);
     }
   }
   if (tag === 'button') {
