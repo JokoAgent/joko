@@ -4161,18 +4161,39 @@ export class MessagingManager {
     if (!event.speaker.isOwner) return "Only the connection owner can run commands in this thread.";
     const sessionId = conversation.sessionId;
     if (sessionId === undefined) throw invalid("Slack command task binding is missing.");
-    if (command === "/help") return "In a thread, use !new, !stop, !status, !model, !effort, !permission or !help. In a DM, use /joko followed by a command.";
-    if (command === "/status") {
+    const action = command.split(/\s+/u, 1)[0]?.toLowerCase() ?? "";
+    if (action === "/help") return "In a thread, use !new, !stop, !status, !workdir, !model, !effort, !permission or !help. In a DM, use /joko followed by a command.";
+    const partnerBinding = this.#partnerRuntime?.binding(connection.id);
+    const isPartnerTakeover = conversation.partnerId !== undefined || partnerBinding?.partnerId !== undefined;
+    const partnerInfo = isPartnerTakeover ? this.#partnerRuntime?.takeoverSummary?.(connection.id) : undefined;
+    const session = this.#store.getSession(sessionId);
+    const target = this.#store.findTarget(session.descriptor.targetId)?.descriptor;
+    const workspaceLabel = partnerInfo?.workspaceLabel ?? target?.displayName ?? session.descriptor.targetId;
+    const workspaceRoot = redactSecrets(partnerInfo?.workspaceRoot || target?.workspaceRoot || "");
+    const workspaceDetail = workspaceRoot && workspaceRoot !== workspaceLabel
+      ? `${workspaceLabel} (${workspaceRoot})`
+      : workspaceLabel;
+    const partnerLabel = partnerInfo?.displayName ?? conversation.partnerId ?? partnerBinding?.partnerId ?? "Partner";
+    if (action === "/workdir") {
+      if (isPartnerTakeover) {
+        return `Partner takeover mode (${partnerLabel}). Home workspace: ${workspaceDetail}. Manage Partner settings in Joko.`;
+      }
+      return `Current working directory: ${workspaceDetail}. Change it in Messaging Settings for new threads.`;
+    }
+    if (action === "/status") {
       const pending = this.#store.listQueueItems({
         sessionId, states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"], limit: 1_000
       }).length;
+      if (isPartnerTakeover) {
+        return `Slack connection: ${connection.runtimeStatus}. Mode: Partner takeover (${partnerLabel}). Home workspace: ${workspaceDetail}. This thread has ${pending} pending task${pending === 1 ? "" : "s"}.`;
+      }
       return `Slack connection: ${connection.runtimeStatus}. This thread has ${pending} pending task${pending === 1 ? "" : "s"}.`;
     }
-    if (command === "/stop") {
+    if (action === "/stop") {
       const stopped = await this.#stopMessagingSession(sessionId, interactionId, conversation.partnerId ? conversation.id : undefined);
       return stopped === 0 ? "No active task needed stopping." : `Stopped ${stopped} active task${stopped === 1 ? "" : "s"}.`;
     }
-    if (command === "/new") {
+    if (action === "/new") {
       if (conversation.partnerId && this.#partnerRuntime) {
         await this.#partnerRuntime.restartFromMessage(connection, conversation, event, interactionId);
         return 'The original Partner context is restarting. History remains available.';
@@ -4180,14 +4201,24 @@ export class MessagingManager {
       await this.#startNewSlackSession(connection, conversation, event, interactionId);
       return "A new task is ready in this thread. Previous task history was archived.";
     }
-    const session = this.#store.getSession(sessionId);
-    if (command === "/model") {
+    if (action === "/model") {
+      if (isPartnerTakeover) {
+        return `Partner takeover mode (${partnerLabel}). Current model: ${session.descriptor.modelId ?? "Partner default"}. Home workspace: ${workspaceLabel}. Manage Partner model routing in Partner Settings.`;
+      }
       return `Current model: ${session.descriptor.modelId ?? "Backend default"}. Change it in Messaging Settings for new threads.`;
     }
-    if (command === "/effort") {
+    if (action === "/effort") {
+      if (isPartnerTakeover) {
+        return `Partner takeover mode (${partnerLabel}). Current effort: ${session.descriptor.effort ?? "Partner default"}. Home workspace: ${workspaceLabel}. Manage Partner model routing in Partner Settings.`;
+      }
       return `Current effort: ${session.descriptor.effort ?? "Backend default"}. Change it in Messaging Settings for new threads.`;
     }
-    if (command === "/permission") return `Current permission: ${session.descriptor.permissionMode}.`;
+    if (action === "/permission") {
+      if (isPartnerTakeover) {
+        return `Partner takeover mode (${partnerLabel}). Current permission: ${session.descriptor.permissionMode}. Home workspace: ${workspaceLabel}. Manage Partner permissions in Partner Settings.`;
+      }
+      return `Current permission: ${session.descriptor.permissionMode}.`;
+    }
     return "Unknown command. Send /help to see available commands.";
   }
 

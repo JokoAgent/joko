@@ -101,21 +101,28 @@ describe("Slack normalization", () => {
   });
 
   it("maps only a registered /joko command in the owner DM, never a channel slash command", () => {
-    const make = (channelId: string, userId: string, envelopeId: string): SlackSocketUpdate => ({
+    const make = (channelId: string, userId: string, envelopeId: string, text = "new"): SlackSocketUpdate => ({
       envelopeId,
       type: "slash_commands",
-      payload: { command: "/joko", text: "new", team_id: TEAM, channel_id: channelId, user_id: userId, response_url: "https://hooks.slack.com/secret" },
+      payload: { command: "/joko", text, team_id: TEAM, channel_id: channelId, user_id: userId, response_url: "https://hooks.slack.com/secret" },
       acceptsResponsePayload: true
     });
     const result = normalizeSlackUpdates([
-      make(DM, OWNER, "slash-1"),
-      make(CHANNEL, OWNER, "slash-2"),
-      make(DM, OTHER, "slash-3")
+      make(DM, OWNER, "slash-1", "new"),
+      make(DM, OWNER, "slash-workdir", "workdir"),
+      make(CHANNEL, OWNER, "slash-2", "new"),
+      make(DM, OTHER, "slash-3", "workdir")
     ], options);
-    expect(result.events).toMatchObject([{
-      kind: "message", providerRequestIds: ["slack:command:slash-1"], messageId: "slack:command:slash-1", text: "/new",
-      address: { providerConversationId: `${TEAM}/${DM}`, providerThreadId: null }
-    }]);
+    expect(result.events).toMatchObject([
+      {
+        kind: "message", providerRequestIds: ["slack:command:slash-1"], messageId: "slack:command:slash-1", text: "/new",
+        address: { providerConversationId: `${TEAM}/${DM}`, providerThreadId: null }
+      },
+      {
+        kind: "message", providerRequestIds: ["slack:command:slash-workdir"], messageId: "slack:command:slash-workdir", text: "/workdir",
+        address: { providerConversationId: `${TEAM}/${DM}`, providerThreadId: null }
+      }
+    ]);
     expect(JSON.stringify(result)).not.toContain("hooks.slack.com");
     expect(result.ignored.map((entry) => entry.reason)).toEqual(["unauthorized", "unauthorized"]);
   });

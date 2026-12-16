@@ -52,6 +52,29 @@ export class PartnerMessagingRuntime {
       revision: value?.revision ?? 0, connectionGeneration: connection.generation };
   }
   listBindings(): readonly PartnerMessagingBinding[] { return this.options.store.listMessagingConnections().map(row => this.binding(row.id)); }
+  takeoverSummary(connectionId: string): {
+    readonly partnerId: string;
+    readonly displayName: string;
+    readonly homeTargetId: string;
+    readonly workspaceLabel: string;
+    readonly workspaceRoot: string;
+  } | undefined {
+    const binding = this.binding(connectionId);
+    if (!binding.partnerId) return undefined;
+    try {
+      const profile = this.options.partners.getPartner(binding.partnerId);
+      const target = this.options.store.findTarget(profile.homeTargetId)?.descriptor;
+      return {
+        partnerId: profile.id,
+        displayName: profile.displayName,
+        homeTargetId: profile.homeTargetId,
+        workspaceLabel: target?.displayName ?? profile.homeTargetId,
+        workspaceRoot: target?.workspaceRoot ?? ""
+      };
+    } catch {
+      return undefined;
+    }
+  }
   clientOwner(connectionId: string): ConnectionRecord {
     const owner = this.options.store.getConnection(connectionId);
     this.options.store.authorizeConnection(owner.id, owner.authKeyDigest); return owner;

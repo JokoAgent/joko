@@ -229,7 +229,7 @@ function normalizeSlashCommand(update: SlackSocketUpdate, options: SlackNormaliz
   }
   const raw = string(body.text, 1, 256)?.trim() ?? "";
   const action = raw.split(/\s+/u, 1)[0]?.toLowerCase();
-  if (action === undefined || !["new", "stop", "status", "model", "effort", "permission", "help"].includes(action)) {
+  if (action === undefined || !["new", "stop", "status", "workdir", "model", "effort", "permission", "help"].includes(action)) {
     return empty(requestId, "unsupported_update", channel, user);
   }
   const tail = raw.slice(action.length).trim();

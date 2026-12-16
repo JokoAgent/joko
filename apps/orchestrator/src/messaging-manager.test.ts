@@ -1213,6 +1213,179 @@ describe("MessagingManager", () => {
     expect(fixture.store.listSessions()).toEqual([]);
   });
 
+  it("handles Slack workdir commands and reports Partner takeover details across status, workdir, model, effort and permission", async () => {
+    class ScriptedSlackTransport extends FastFailureSlackTransport {
+      readonly sentTexts: string[] = [];
+      readonly #batches: Array<SlackNormalizationResult["events"]>;
+      #cursor = 0;
+
+      constructor(batches: Array<SlackNormalizationResult["events"]>) {
+        super();
+        this.#batches = batches;
+      }
+
+      override async poll(input: { readonly signal?: AbortSignal }): Promise<SlackPollResult> {
+        if (this.#cursor < this.#batches.length) {
+          const index = this.#cursor++;
+          return { updates: [{ envelopeId: `env-${index}` } as SlackSocketUpdate], nextCursor: `slack-cursor-${index}`, envelopeId: `env-${index}` };
+        }
+        return waitForAbort(input.signal);
+      }
+
+      override normalize(updates: readonly SlackSocketUpdate[]): SlackNormalizationResult {
+        const index = Number(String(updates[0]?.envelopeId ?? "env-0").replace("env-", ""));
+        const events = (this.#batches[index] ?? []).map((event) =>
+          event.kind === "message"
+            ? { ...event, address: { ...event.address, connectionId: this.connectionId } }
+            : event
+        );
+        return { events, groupObservations: [], ignored: [] };
+      }
+
+      override async sendTextPart(input: { readonly address: MessagingAddress; readonly text: string }) {
+        this.sentTexts.push(input.text);
+        return { providerMessageId: `1234567890.${this.sentTexts.length}`, address: input.address };
+      }
+    }
+
+    const dmCommand = (id: string, text: string): SlackNormalizationResult["events"][number] => ({
+      kind: "message",
+      providerRequestIds: [`slack:command:${id}`],
+      messageId: `slack:command:${id}`,
+      address: {
+        channel: "slack",
+        connectionId: "",
+        providerConversationId: "T12345678/D12345678",
+        providerThreadId: null,
+        conversationKind: "direct"
+      },
+      speaker: { providerUserId: "U12345678", displayName: "Owner", username: "owner", isBot: false, isOwner: true },
+      occurredAt: Date.now(),
+      text,
+      ambient: false,
+      protectedContent: false,
+      attachments: [],
+      unsupported: [],
+      replyContext: null
+    });
+    const threadCommand = (id: string, text: string): SlackNormalizationResult["events"][number] => ({
+      kind: "message",
+      providerRequestIds: [`slack:event:${id}`],
+      messageId: `1700000000.${id}`,
+      address: {
+        channel: "slack",
+        connectionId: "",
+        providerConversationId: "T12345678/C12345678",
+        providerThreadId: "1700000000.000100",
+        conversationKind: "channel"
+      },
+      speaker: { providerUserId: "U12345678", displayName: "Owner", username: "owner", isBot: false, isOwner: true },
+      occurredAt: Date.now(),
+      text,
+      ambient: false,
+      protectedContent: false,
+      attachments: [],
+      unsupported: [],
+      replyContext: null
+    });
+
+    // 1. Ordinary Slack mode: /joko workdir in DM, !workdir in thread, and /joko help.
+    const ordinaryTransport = new ScriptedSlackTransport([
+      [dmCommand("help-1", "/help")],
+      [dmCommand("wd-1", "/workdir")],
+      [threadCommand("wd-2", "!workdir")]
+    ]);
+    const ordinaryFixture = await createFixture(
+      undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, () => ordinaryTransport
+    );
+    ordinaryFixture.manager.putRoute({
+      targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false
+    });
+    const ordinaryConn = ordinaryFixture.manager.createSlackConnection({
+      ownerProviderUserId: "U12345678",
+      configuration: { ...DEFAULT_SLACK_MESSAGING_CONFIGURATION, lifecycleAnnouncements: false }
+    });
+    const ordinaryTicket = ordinaryFixture.manager.beginCredentialUpload({
+      clientConnectionId: "desktop-one", messagingConnectionId: ordinaryConn.id,
+      expectedRevision: ordinaryConn.revision, expectedGeneration: ordinaryConn.generation
+    });
+    ordinaryFixture.credentials.upload(ordinaryTicket.credentialUploadTicketId, JSON.stringify({
+      format: 1, appToken: "xapp-12345678901", botToken: "xoxb-12345678901"
+    }), "desktop-one");
+    await ordinaryFixture.manager.commitCredential({
+      credentialUploadTicketId: ordinaryTicket.credentialUploadTicketId,
+      clientConnectionId: "desktop-one", enable: true
+    });
+    await vi.waitFor(() => expect(ordinaryTransport.sentTexts).toHaveLength(3), { timeout: 5_000 });
+    expect(ordinaryTransport.sentTexts[0]).toContain("!workdir");
+    expect(ordinaryTransport.sentTexts[1]).toContain("Current working directory:");
+    expect(ordinaryTransport.sentTexts[1]).toContain("Messaging target");
+    expect(ordinaryTransport.sentTexts[2]).toContain("Current working directory:");
+    expect(ordinaryTransport.sentTexts[2]).toContain("Messaging target");
+
+    // 2. Partner takeover mode: status, workdir, model, effort and permission report Partner mode, name and Home workspace.
+    const takeoverTransport = new ScriptedSlackTransport([
+      [dmCommand("p-wd", "/workdir")],
+      [dmCommand("p-st", "/status")],
+      [dmCommand("p-mo", "/model")],
+      [dmCommand("p-ef", "/effort")],
+      [dmCommand("p-pe", "/permission")]
+    ]);
+    const takeoverFixture = await createFixture(
+      undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, () => takeoverTransport
+    );
+    takeoverFixture.manager.putRoute({
+      targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false
+    });
+    const takeoverConn = takeoverFixture.manager.createSlackConnection({
+      ownerProviderUserId: "U12345678",
+      configuration: { ...DEFAULT_SLACK_MESSAGING_CONFIGURATION, lifecycleAnnouncements: false }
+    });
+    takeoverFixture.manager.setPartnerRuntime({
+      binding: (connectionId: string) => ({
+        connectionId,
+        partnerId: "partner-aster",
+        revision: 1,
+        connectionGeneration: takeoverConn.generation
+      }),
+      takeoverSummary: () => ({
+        partnerId: "partner-aster",
+        displayName: "Aster",
+        homeTargetId: "target-one",
+        workspaceLabel: "Aster Home",
+        workspaceRoot: "/home/aster"
+      }),
+      resolve: async () => undefined,
+      assertOutboundCurrent: () => undefined,
+      outboundSourceConnection: () => undefined
+    } as unknown as import("./partner-messaging.js").PartnerMessagingRuntime);
+    const takeoverTicket = takeoverFixture.manager.beginCredentialUpload({
+      clientConnectionId: "desktop-one", messagingConnectionId: takeoverConn.id,
+      expectedRevision: takeoverConn.revision, expectedGeneration: takeoverConn.generation
+    });
+    takeoverFixture.credentials.upload(takeoverTicket.credentialUploadTicketId, JSON.stringify({
+      format: 1, appToken: "xapp-12345678902", botToken: "xoxb-12345678902"
+    }), "desktop-one");
+    await takeoverFixture.manager.commitCredential({
+      credentialUploadTicketId: takeoverTicket.credentialUploadTicketId,
+      clientConnectionId: "desktop-one", enable: true
+    });
+    await vi.waitFor(() => expect(takeoverTransport.sentTexts).toHaveLength(5), { timeout: 5_000 });
+    for (const reply of takeoverTransport.sentTexts) {
+      expect(reply).toContain("Partner takeover");
+      expect(reply).toContain("Aster");
+      expect(reply).toContain("Aster Home");
+      expect(reply).not.toContain("Messaging Settings");
+    }
+    expect(takeoverTransport.sentTexts[0]).toContain("/home/aster");
+    expect(takeoverTransport.sentTexts[1]).toContain("Slack connection:");
+    expect(takeoverTransport.sentTexts[2]).toContain("Current model:");
+    expect(takeoverTransport.sentTexts[3]).toContain("Current effort:");
+    expect(takeoverTransport.sentTexts[4]).toContain("Current permission:");
+  });
+
   it("claims Slack button and exact text replies before Socket ACK without admitting another task", async () => {
     const transport = new InteractiveSlackTransport();
     const adapter = new SequentialInteractionAdapter();
