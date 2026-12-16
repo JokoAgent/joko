@@ -2679,7 +2679,28 @@ export async function createOrchestratorApplication(
   });
   sessionContextBudget = new SessionContextBudgetCoordinator(store, modelWorkingContext,
     (sessionId, target, check) => sessionHost.refreshModelWorkingContexts([target], check, undefined, sessionId),
-    sessionId => { const session = store.getSession(sessionId).descriptor; return store.findSessionRuntimePolicy(sessionId)?.policy === "review_read_only" || session.derivationOrigin?.sideChat === true && session.worktree === undefined; });
+    sessionId => { const session = store.getSession(sessionId).descriptor; return store.findSessionRuntimePolicy(sessionId)?.policy === "review_read_only" || session.derivationOrigin?.sideChat === true && session.worktree === undefined; },
+    (session, target) => {
+      const providerId = target?.providerId ?? session.providerId;
+      const backendId = target?.backendId ?? session.backendId;
+      if (!providerId) return "";
+      const configuration = providers.listConfigurations().find(item => item.providerId === providerId);
+      const runtime = configuration?.runtimes.find(item => item.backendId === backendId);
+      let nativeAccount = "";
+      try {
+        const lease = providers.describeNativeAuthLease(providerId);
+        nativeAccount = JSON.stringify([lease.accountId, lease.authGeneration, lease.catalogGeneration, lease.authenticated]);
+      } catch {
+        nativeAccount = "";
+      }
+      return JSON.stringify([
+        providerId,
+        configuration?.version.toString() ?? "",
+        runtime?.authenticationState ?? "",
+        runtime?.credentialExpiresAt ?? "",
+        nativeAccount
+      ]);
+    });
   objectives = new ObjectiveManager({ store, sessionHost, readGoalDefaults: () => runtimeGovernance.goalSnapshot().value });
   providerAccountResets = new ProviderAccountResets({ store,
     redactText: value => credentials.redactText(value),

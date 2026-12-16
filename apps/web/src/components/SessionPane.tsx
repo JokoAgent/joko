@@ -285,6 +285,17 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   readonly onOpenSessionWindow?: () => void;
 }): JSX.Element {
   const guest = controller.state.sessionAccess?.role === "guest";
+  const localTimelineFocusIdRef = useRef(0);
+  const [localTimelineFocusRequest, setLocalTimelineFocusRequest] = useState<{ readonly itemId: string; readonly requestId: number }>();
+  useEffect(() => {
+    setLocalTimelineFocusRequest(undefined);
+  }, [timelineFocusRequest, session.id, session.generation]);
+  const requestLocalTimelineMessageFocus = useCallback((itemId: string) => {
+    if (!itemId) return;
+    const nextId = Math.max(timelineFocusRequest?.requestId ?? 0, localTimelineFocusIdRef.current) + 1;
+    localTimelineFocusIdRef.current = nextId;
+    setLocalTimelineFocusRequest({ itemId, requestId: nextId });
+  }, [timelineFocusRequest?.requestId]);
   useTaskActivityView(guest ? undefined : session.id);
   const providerGroupOwnerKey = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id,
     controller.state.connectionGeneration, session.id, session.generation.toString(), session.backendId, session.model?.providerId, session.model?.modelId]);
@@ -3132,7 +3143,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         onLoadEarlier={onLoadEarlierTimeline}
         onInlinePlanVisibilityChange={handleInlinePlanVisibilityChange}
         followLatestSignal={followLatestSignal}
-        focusRequest={timelineFocusRequest}
+        focusRequest={localTimelineFocusRequest ?? timelineFocusRequest}
         bottomInset={bottomInset}
         retryRunId={session.retryRunId}
         locale={controller.state.effectiveLocale}
@@ -3326,7 +3337,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           }
           const owner = objectiveDialogOwnerFence(controller, session);
           if (owner !== undefined) setObjectiveDialogRequest({ ...owner, id: ++objectiveDialogRequestIdRef.current, onSaved });
-        } : undefined} onStop={canStop ? stopRun : undefined} stopInFlight={stopInFlight} onCompact={canRequestCompaction ? requestCompact : undefined} />
+        } : undefined} onStop={canStop ? stopRun : undefined} stopInFlight={stopInFlight} onCompact={canRequestCompaction ? requestCompact : undefined} onJumpToMessage={requestLocalTimelineMessageFocus} />
       </div>}
       <ExtensionWidgets widgets={extensionWidgets.filter((widget) => widget.placement === "belowEditor")} label={t("a11y.extensionWidgets")} />
       </div>

@@ -55,3 +55,21 @@ export function formatWorkingContextPresetTokens(tokens: number): string {
   }
   return String(Math.round(tokens));
 }
+
+export interface AccountScopedContextBreakdown {
+  readonly sessionId: string;
+  readonly accountFingerprint: string;
+}
+
+/** Retain a breakdown projection only while both session identity and provider account fingerprint match. */
+export function reconcileContextBreakdownForAccount<T extends AccountScopedContextBreakdown>(
+  breakdown: T | undefined,
+  sessionId: string,
+  expectedAccountFingerprint: string | undefined
+): T | undefined {
+  if (breakdown === undefined || !sessionId || breakdown.sessionId !== sessionId) return undefined;
+  const observed = breakdown.accountFingerprint.trim();
+  const expected = expectedAccountFingerprint?.trim() ?? "";
+  if (!observed || !expected || observed !== expected) return undefined;
+  return breakdown;
+}

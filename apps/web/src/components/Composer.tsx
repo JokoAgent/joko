@@ -134,7 +134,7 @@ export interface ComposerSelectionQuoteInsertion {
   readonly onApplied?: () => void;
 }
 
-export function Composer({ controller, session, backend, sessionUsage, readOnly: taskReadOnly = false, runtimeCatalogPending = false, autoFocus = true, focusRequest, queue, queueControl, workspace, extraDirectories, resources, artifacts, sessions, commands, messageHistory, controls, runningStatus, messageMentionInsertion, selectionQuoteInsertion, attachmentInsertion, rewindDraftRef, rewindDraftContinuation, objectiveDialogHandoff, t, runAction, onLocalSend, onDraftMutation, onOpenObjective, onObjectiveDialogHandoffRejected, onStop, stopInFlight = false, onCompact }: {
+export function Composer({ controller, session, backend, sessionUsage, readOnly: taskReadOnly = false, runtimeCatalogPending = false, autoFocus = true, focusRequest, queue, queueControl, workspace, extraDirectories, resources, artifacts, sessions, commands, messageHistory, controls, runningStatus, messageMentionInsertion, selectionQuoteInsertion, attachmentInsertion, rewindDraftRef, rewindDraftContinuation, objectiveDialogHandoff, t, runAction, onLocalSend, onDraftMutation, onOpenObjective, onObjectiveDialogHandoffRejected, onStop, stopInFlight = false, onCompact, onJumpToMessage }: {
   readonly controller: AppController;
   readonly session: SessionView;
   readonly backend?: BackendView;
@@ -171,6 +171,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   readonly onStop?: () => void;
   readonly stopInFlight?: boolean;
   readonly onCompact?: () => void;
+  readonly onJumpToMessage?: (eventId: string) => void;
 }): JSX.Element {
   const [text, setText] = useState("");
   const [voiceDictation, setVoiceDictation] = useState(false);
@@ -3402,7 +3403,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         {!guest && !readOnly && !session.remoteWorkspace && controller.state.snapshot?.providers
           .filter(runtime => runtime.backendId === session.backendId && runtime.id === session.backendId && runtime.capabilities.has("provider.engine_accounts"))
           .map(runtime => <PluginEngineAccounts key={runtime.backendId} controller={controller} runtime={runtime} taskProvider={session.model?.providerId} sessionId={session.id} t={t} />)}
-        <ContextCapacityRing context={session.context} modelContextWindow={session.model?.contextWindow} onCompact={onCompact} t={t} />
+        <ContextCapacityRing controller={controller} session={session} context={session.context} modelContextWindow={session.model?.contextWindow} onCompact={onCompact} onJumpToMessage={onJumpToMessage} t={t} />
         <SessionContextBudget controller={controller} session={session} supported={!guest && !readOnly && backend?.capabilities.get("model.working_context")?.supported === true} t={t} />
       </div>}
     </div>

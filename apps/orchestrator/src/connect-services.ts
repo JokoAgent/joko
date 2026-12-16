@@ -2550,7 +2550,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
     getSessionContextBudget: (request, context) => {
       authenticate(context);
       if (!dependencies.sessionContextBudget) throw new ConnectError("Task context budgets are unavailable.", Code.Unimplemented);
-      try { return { budget: mapSessionContextBudget(dependencies.sessionContextBudget.read(request.sessionId, Number(request.generation))) }; }
+      const readOptions = {
+        ...(request.reportedContextTokens === undefined ? {} : { reportedContextTokens: Number(request.reportedContextTokens) }),
+        ...(request.reportedContextWindow === undefined ? {} : { reportedContextWindow: Number(request.reportedContextWindow) }),
+        ...(request.expectedAccountFingerprint === undefined ? {} : { expectedAccountFingerprint: request.expectedAccountFingerprint })
+      };
+      try { return { budget: mapSessionContextBudget(dependencies.sessionContextBudget.read(request.sessionId, Number(request.generation), readOptions)) }; }
       catch (error) { if (error instanceof SessionContextBudgetError) throw new ConnectError(error.message, error.reason === "invalid" ? Code.InvalidArgument : Code.Aborted); throw error; }
     },
     ...createModelWorkingContextConnectMethods(dependencies.modelWorkingContext, authenticate,
@@ -11442,11 +11447,55 @@ async function logoutManagedNativeProvider(
   dependencies.messageSearch?.reconcileAvailability();
 }
 
+function mapBreakdownCategoryKey(key: import("./context-breakdown.js").SessionContextBreakdownCategoryKey): contract.SessionContextBreakdownCategoryKey {
+  switch (key) {
+    case "user": return contract.SessionContextBreakdownCategoryKey.USER;
+    case "assistant": return contract.SessionContextBreakdownCategoryKey.ASSISTANT;
+    case "tools": return contract.SessionContextBreakdownCategoryKey.TOOLS;
+    case "media": return contract.SessionContextBreakdownCategoryKey.MEDIA;
+    case "unattributed": return contract.SessionContextBreakdownCategoryKey.UNATTRIBUTED;
+  }
+}
+
 function mapSessionContextBudget(value: SessionContextBudgetView): contract.SessionContextBudgetView {
   const tokens = (value: number | undefined) => value === undefined ? undefined : BigInt(value);
   return create(contract.SessionContextBudgetViewSchema, { sessionId: value.sessionId, generation: BigInt(value.generation), target: value.target === undefined ? undefined : create(contract.ModelWorkingContextTargetSchema, value.target),
     budgetTokens: tokens(value.budgetTokens), defaultWindowTokens: tokens(value.defaultWindowTokens), maximumWindowTokens: tokens(value.maximumWindowTokens),
-    modelLimitTokens: tokens(value.modelLimitTokens), effectiveWindowTokens: tokens(value.effectiveWindowTokens), revision: toProtoRevision(value.revision), sourceRevision: value.sourceRevision, canConfigure: value.canConfigure });
+    modelLimitTokens: tokens(value.modelLimitTokens), effectiveWindowTokens: tokens(value.effectiveWindowTokens), revision: toProtoRevision(value.revision), sourceRevision: value.sourceRevision, canConfigure: value.canConfigure,
+    accountFingerprint: value.accountFingerprint,
+    ...(value.breakdown === undefined ? {} : {
+      breakdown: create(contract.SessionContextBreakdownSchema, {
+        sessionId: value.breakdown.sessionId,
+        accountFingerprint: value.breakdown.accountFingerprint,
+        reportedContextTokens: BigInt(value.breakdown.reportedContextTokens),
+        reportedContextWindow: BigInt(value.breakdown.reportedContextWindow),
+        estimatedVisibleTokens: BigInt(value.breakdown.estimatedVisibleTokens),
+        totalBasisTokens: BigInt(value.breakdown.totalBasisTokens),
+        messageCount: value.breakdown.messageCount,
+        categories: value.breakdown.categories.map(category => create(contract.SessionContextBreakdownCategorySchema, {
+          key: mapBreakdownCategoryKey(category.key),
+          estimatedTokens: BigInt(category.estimatedTokens),
+          share: category.share,
+          itemCount: category.itemCount
+        })),
+        topItems: value.breakdown.topItems.map(item => create(contract.SessionContextBreakdownTopItemSchema, {
+          eventId: item.eventId,
+          category: mapBreakdownCategoryKey(item.category),
+          role: item.role,
+          label: item.label,
+          preview: item.preview,
+          estimatedTokens: BigInt(item.estimatedTokens),
+          share: item.share,
+          createdAt: BigInt(item.createdAt),
+          mediaCount: item.mediaCount ?? 0,
+          truncated: item.truncated ?? false
+        })),
+        hasTruncatedToolResults: value.breakdown.hasTruncatedToolResults,
+        hasContextRebuild: value.breakdown.hasContextRebuild,
+        computedAt: BigInt(value.breakdown.computedAt)
+      })
+    })
+  });
 }
 
 function mapAccountBalance(result: AccountBalanceResult): contract.ProviderAccountBalanceResult {

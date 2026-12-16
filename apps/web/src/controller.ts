@@ -5700,7 +5700,7 @@ export function useAppController(): AppController {
     readProviderAccountBalance: (backendId, providerId, forceRefresh, signal) => gateway().readProviderAccountBalance(backendId, providerId, forceRefresh, signal),
     providerAccountResets: () => gateway().providerAccountResets?.(),
     pluginEngineAccounts: () => gateway().pluginEngineAccounts?.(),
-    getSessionContextBudget: (sessionId, generation, signal) => gateway().getSessionContextBudget(sessionId, generation, signal),
+    getSessionContextBudget: (sessionId, generation, signal, options) => gateway().getSessionContextBudget(sessionId, generation, signal, options),
     setSessionContextBudget: (observed, tokens, signal) => gateway().setSessionContextBudget(observed, tokens, signal),
     readTaskProviderGroupUsage,
     readRuntimeHandoff: (sessionId, generation, eventId, signal) =>

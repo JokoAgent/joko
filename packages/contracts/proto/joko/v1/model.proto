@@ -273,6 +273,50 @@ message ModelWorkingContextView {
   optional uint32 default_auto_compaction_threshold_percent = 13;
 }
 
+enum SessionContextBreakdownCategoryKey {
+  SESSION_CONTEXT_BREAKDOWN_CATEGORY_KEY_UNSPECIFIED = 0;
+  SESSION_CONTEXT_BREAKDOWN_CATEGORY_KEY_USER = 1;
+  SESSION_CONTEXT_BREAKDOWN_CATEGORY_KEY_ASSISTANT = 2;
+  SESSION_CONTEXT_BREAKDOWN_CATEGORY_KEY_TOOLS = 3;
+  SESSION_CONTEXT_BREAKDOWN_CATEGORY_KEY_MEDIA = 4;
+  SESSION_CONTEXT_BREAKDOWN_CATEGORY_KEY_UNATTRIBUTED = 5;
+}
+
+message SessionContextBreakdownCategory {
+  SessionContextBreakdownCategoryKey key = 1;
+  uint64 estimated_tokens = 2;
+  double share = 3;
+  uint32 item_count = 4;
+}
+
+message SessionContextBreakdownTopItem {
+  string event_id = 1;
+  SessionContextBreakdownCategoryKey category = 2;
+  string role = 3;
+  string label = 4;
+  string preview = 5;
+  uint64 estimated_tokens = 6;
+  double share = 7;
+  uint64 created_at = 8;
+  uint32 media_count = 9;
+  bool truncated = 10;
+}
+
+message SessionContextBreakdown {
+  string session_id = 1;
+  string account_fingerprint = 2;
+  uint64 reported_context_tokens = 3;
+  uint64 reported_context_window = 4;
+  uint64 estimated_visible_tokens = 5;
+  uint64 total_basis_tokens = 6;
+  uint32 message_count = 7;
+  repeated SessionContextBreakdownCategory categories = 8;
+  repeated SessionContextBreakdownTopItem top_items = 9;
+  bool has_truncated_tool_results = 10;
+  bool has_context_rebuild = 11;
+  uint64 computed_at = 12;
+}
+
 message SessionContextBudgetView {
   string session_id = 1;
   uint64 generation = 2;
@@ -285,6 +329,8 @@ message SessionContextBudgetView {
   Revision revision = 9;
   string source_revision = 10;
   bool can_configure = 11;
+  string account_fingerprint = 12;
+  optional SessionContextBreakdown breakdown = 13;
 }
 
 enum ModelInputModality {

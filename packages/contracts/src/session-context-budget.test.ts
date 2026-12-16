@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { contextBudgetOptions, formatWorkingContextPresetTokens } from "./session-context-budget.js";
+import { contextBudgetOptions, formatWorkingContextPresetTokens, reconcileContextBreakdownForAccount } from "./session-context-budget.js";
 
 it("keeps exact 25/50/100-percent tiers for full defaults and balanced midpoints for lowered defaults", () => {
   expect(contextBudgetOptions({ defaultWindow: 1_000_000, maximumWindow: 1_000_000 })).toEqual([
@@ -39,4 +39,13 @@ it("formats preset token counts cleanly without losing GPT 1.05M precision", () 
   expect(formatWorkingContextPresetTokens(272_000)).toBe("272K");
   expect(formatWorkingContextPresetTokens(525_000)).toBe("525K");
   expect(formatWorkingContextPresetTokens(1_050_000)).toBe("1.05M");
+});
+
+it("clears context breakdown projections whenever session or account fingerprint changes", () => {
+  const breakdown = { sessionId: "session-1", accountFingerprint: "fp-account-a", totalBasisTokens: 12_000 };
+  expect(reconcileContextBreakdownForAccount(breakdown, "session-1", "fp-account-a")).toBe(breakdown);
+  expect(reconcileContextBreakdownForAccount(breakdown, "session-1", "fp-account-b")).toBeUndefined();
+  expect(reconcileContextBreakdownForAccount(breakdown, "session-2", "fp-account-a")).toBeUndefined();
+  expect(reconcileContextBreakdownForAccount(breakdown, "session-1", "")).toBeUndefined();
+  expect(reconcileContextBreakdownForAccount({ sessionId: "session-1", accountFingerprint: "" }, "session-1", "fp-account-a")).toBeUndefined();
 });

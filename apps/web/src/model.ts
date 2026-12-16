@@ -6846,7 +6846,16 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   closeTerminal(sessionId: string, terminalId: string, generation: bigint, signal?: AbortSignal): Promise<void>;
   refresh(): Promise<void>;
   refreshProviderAccountUsage(backendId: string, providerId: string, signal?: AbortSignal): Promise<void>;
-  getSessionContextBudget?(sessionId: string, generation: bigint, signal?: AbortSignal): Promise<import("@joko/contracts").SessionContextBudgetView>;
+  getSessionContextBudget?(
+    sessionId: string,
+    generation: bigint,
+    signal?: AbortSignal,
+    options?: {
+      readonly reportedContextTokens?: number;
+      readonly reportedContextWindow?: number;
+      readonly expectedAccountFingerprint?: string;
+    }
+  ): Promise<import("@joko/contracts").SessionContextBudgetView>;
   setSessionContextBudget?(observed: import("@joko/contracts").SessionContextBudgetView, tokens: number | undefined, signal?: AbortSignal): Promise<void>;
   readProviderAccountBalance?(backendId: string, providerId: string, forceRefresh: boolean, signal?: AbortSignal): Promise<import("@joko/contracts").ProviderAccountBalanceResult>;
   providerAccountResets?(): import("@joko/contracts").ProviderAccountResetApi | undefined;

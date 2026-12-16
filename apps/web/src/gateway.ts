@@ -10311,14 +10311,52 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return mapModelWorkingContext(response.context, target);
   }
 
-  async getSessionContextBudget(sessionId: string, generation: bigint, signal?: AbortSignal): Promise<import("@joko/contracts").SessionContextBudgetView> {
+  async getSessionContextBudget(
+    sessionId: string,
+    generation: bigint,
+    signal?: AbortSignal,
+    options?: {
+      readonly reportedContextTokens?: number;
+      readonly reportedContextWindow?: number;
+      readonly expectedAccountFingerprint?: string;
+    }
+  ): Promise<import("@joko/contracts").SessionContextBudgetView> {
     if (this.#taskSharing) throw new GatewayError("The task owner must read its context budget.");
     const scope = this.captureActionScope(signal);
-    const identity = () => { const session = this.#snapshot?.sessions.find(value => value.id === sessionId);
+    const identity = () => {
+      const session = this.#snapshot?.sessions.find(value => value.id === sessionId);
       if (!session || session.generation !== generation) throw new GatewayError("The original task changed.");
-      return JSON.stringify([session.backendId, session.model?.providerId, session.model?.modelId]); };
+      const providerRuntime = session.model?.providerId === undefined
+        ? undefined
+        : this.#snapshot?.providers.find(runtime => runtime.backendId === session.backendId && runtime.id === session.model?.providerId);
+      return JSON.stringify([
+        session.backendId,
+        session.model?.providerId,
+        session.model?.modelId,
+        providerRuntime?.authenticationState,
+        providerRuntime?.accountBalanceRevision,
+        providerRuntime?.credentialExpiresAt,
+        providerRuntime?.accountUsage?.planType
+      ]);
+    };
     const original = identity();
-    const response = await createClient(BackendService, scope.transport).getSessionContextBudget({ sessionId, generation }, { signal: scope.signal });
+    const request: {
+      sessionId: string;
+      generation: bigint;
+      reportedContextTokens?: bigint;
+      reportedContextWindow?: bigint;
+      expectedAccountFingerprint?: string;
+    } = { sessionId, generation };
+    if (typeof options?.reportedContextTokens === "number" && Number.isFinite(options.reportedContextTokens) && options.reportedContextTokens > 0) {
+      request.reportedContextTokens = BigInt(Math.floor(options.reportedContextTokens));
+    }
+    if (typeof options?.reportedContextWindow === "number" && Number.isFinite(options.reportedContextWindow) && options.reportedContextWindow > 0) {
+      request.reportedContextWindow = BigInt(Math.floor(options.reportedContextWindow));
+    }
+    if (typeof options?.expectedAccountFingerprint === "string" && options.expectedAccountFingerprint.trim()) {
+      request.expectedAccountFingerprint = options.expectedAccountFingerprint.trim();
+    }
+    const response = await createClient(BackendService, scope.transport).getSessionContextBudget(request, { signal: scope.signal });
     scope.signal.throwIfAborted();
     if (!response.budget || response.budget.sessionId !== sessionId || response.budget.generation !== generation || original !== identity()) throw new GatewayError("The original task context changed.");
     return response.budget;
