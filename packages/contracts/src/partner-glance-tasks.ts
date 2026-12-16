@@ -67,11 +67,13 @@ export async function readPartnerGlance(api: PartnerAutonomyApi, partnerId: stri
   return { ...first, rows, nextOffset: undefined };
 }
 
-export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerId: string, row: PartnerGlanceRow, signal: AbortSignal) {
+export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerId: string, row: PartnerGlanceRow, signal: AbortSignal,
+  expectedPartnerRevision?: bigint) {
   const page = await readPartnerGlance(api, partnerId, signal, false);
   const tasks = page.rows.filter(task => task.sessionId === row.sessionId);
   const current = tasks[0];
-  if (!row.online || !current?.online || tasks.length !== 1 || current.targetId !== row.targetId || current.generation !== row.generation
+  if (expectedPartnerRevision !== undefined && (page.partnerId !== partnerId || page.partnerRevision?.value !== expectedPartnerRevision)
+    || !row.online || !current?.online || tasks.length !== 1 || current.targetId !== row.targetId || current.generation !== row.generation
     || current.deviceId !== row.deviceId || current.creatorPartnerId !== row.creatorPartnerId || current.readOnly !== row.readOnly) {
     throw new Error("The observed task changed. Refresh the Partner activity.");
   }

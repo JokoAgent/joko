@@ -63,7 +63,8 @@ import {
   Wrench,
   X
 } from "lucide-react";
-import type { AppRoute, RemoteSessionMessageSearchProject } from "../controller.js";
+import type { AppController, AppRoute, RemoteSessionMessageSearchProject } from "../controller.js";
+import { SidebarPartners, useSidebarPartners } from "./SidebarPartners.js";
 import type { AppSnapshot, ConnectionProfile, ExtensionCatalogEntryView, FederatedSessionMessageSearchMatchView, FederatedSessionMessageSearchOutcome, FederatedSessionMessageSearchPage, InboxTaskSource, MachineCacheView, MachinePresenceView, MachineSessionCacheView, ScheduleView, SessionMessageSearchFiltersView, SessionMessageSearchMatchView, SessionTitleSuggestionView, SessionView, TargetView } from "../model.js";
 import { navigationProjectSessionIds, pinnedNavigationSessionIds, remoteMachineProfileKey, selectedRemoteMachineCaches, type MachineSelection } from "../machine-federation.js";
 import type { NativeTaskStatusLiveSource } from "../native-task-status-sources.js";
@@ -383,6 +384,7 @@ export interface SidebarProps {
   readonly appShortcutOverrides?: SidebarFrameProps["appShortcutOverrides"];
   readonly renderTaskPalette?: (scope: PaletteTaskScope) => ReactNode;
   readonly groupNavigation?: ReactNode;
+  readonly partnerController?: AppController;
   readonly snapshot: AppSnapshot;
   readonly pairedDraftSessionIds?: ReadonlySet<string>;
   readonly activeSessionId?: string;
@@ -1141,8 +1143,12 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     return [...entries, ...projects].sort((left, right) =>
       (pinnedRank.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (pinnedRank.get(right.id) ?? Number.MAX_SAFE_INTEGER));
   }, [allPinnedSessionEntries, currentMachineIncluded, navigationSessions, pinnedProjectTargets, pinnedRank, priorityContext, remoteMachineCaches, sidebarLayout.sortBy]);
+  const partnerNavigation = useSidebarPartners(props.partnerController, props.open && props.mode === "expanded" && currentMachineIncluded
+    && !inboxMode && !normalizedQuery && !showArchived, navigationSessions);
+  const nestedPartnerIds = new Set(partnerNavigation.displayed.map(({ session }) => session.id));
   const recent = sortSidebarSessions(filterSidebarSessions(
-    listSessions.filter((session) => !sidebarTaskPinned(session) && (session.archived || session.projectId === undefined || !pinnedProjectIds.has(session.projectId))),
+    listSessions.filter((session) => !nestedPartnerIds.has(session.id) && !sidebarTaskPinned(session)
+      && (session.archived || session.projectId === undefined || !pinnedProjectIds.has(session.projectId))),
     sidebarLayout,
     Date.now(),
     hiddenProjectIds
@@ -2627,8 +2633,16 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             onContextMenu={event => { event.preventDefault(); setExtensionPlacementMenu({ extensionId: extension.id, x: event.clientX, y: event.clientY, owner: inspectorLayoutOwner(props.machineControl?.activeProfile) }); }}
           ><ExtensionShortcutIcon extension={extension} /><span><strong>{extension.mainView?.title ?? extension.name}</strong><small>{extension.description}</small></span></button>)}
         </section>}
+        {props.partnerController !== undefined && <SidebarPartners controller={props.partnerController} navigation={partnerNavigation} t={t} onClose={props.onClose}
+          renderTasks={sessions => <SidebarPlainSessionList sessions={sessions} activeSessionId={activeSessionId} locale={props.locale}
+            t={t} priorityContext={priorityContext} sessionInfoFields={sidebarLayout.sessionInfoFields} projectNameFor={projectNameFor}
+            environmentNameFor={environmentNameFor} automationNameFor={automationNameFor} pairedDraftSessionIds={props.pairedDraftSessionIds}
+            sessionProfileId={props.machineControl?.activeProfile.id} {...callbacks}
+            onSelect={(session, modifiers) => { void partnerNavigation.confirm(session.id, current => callbacks.onSelect(current, modifiers)); }}
+            onOpenSessionWindow={session => { void partnerNavigation.confirm(session.id, current => callbacks.onOpenSessionWindow(current)); }} />} />}
         {!searchPopupOpen && props.groupNavigation}
-        {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && recent.length === 0 && remoteMachineTaskEntries.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
+        {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && recent.length === 0 && nestedPartnerIds.size === 0
+          && remoteMachineTaskEntries.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
         </SidebarErrorBoundary>
         </nav>
 

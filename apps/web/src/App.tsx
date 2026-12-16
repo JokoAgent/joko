@@ -3208,6 +3208,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       {applicationMenuFeedback}
       {!formalFilesMode && !settingsRoute && <Sidebar
         renderTaskPalette={renderTaskPalette}
+        partnerController={commandOwner === undefined ? undefined : controller}
         appShortcutOverrides={shortcutOverrides}
         groupNavigation={<><TaskSharingNavigation controller={controller} t={t} onClose={closeNavigation} /><PartnerGroupsNavigation controller={controller} t={t} onClose={closeNavigation} /><PartnerNetworkNavigation controller={controller} onClose={closeNavigation} /></>}
         snapshot={sidebarReadSnapshot}

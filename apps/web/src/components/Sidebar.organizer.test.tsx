@@ -4,11 +4,15 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import Sortable, { type SortableEvent } from "sortablejs";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
+import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema } from "@joko/contracts";
 
+import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { translate } from "../i18n.js";
 import { machineCacheFromSnapshot, remoteMachineProfileKey } from "../machine-federation.js";
 import { emptySnapshot, type ExtensionCatalogEntryView, type ScheduleView, type SessionTitleSuggestionView, type SessionView } from "../model.js";
+import { partnerSourceKey } from "../partner-sources.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, SIDEBAR_DIALOGUE_FILTER_ID, type SidebarDisplayPreferences } from "../sidebar-layout.js";
 import { CONVERSATION_KEYWORD_DEBOUNCE_MS, Sidebar, type SidebarProps, visibleSidebarSessionIds, sessionsForSidebarStatus } from "./Sidebar.js";
 import { SIDEBAR_HOVER_CARD_CLOSE_DELAY_MS, SIDEBAR_HOVER_CARD_OPEN_DELAY_MS } from "./SidebarHoverCard.js";
@@ -30,6 +34,57 @@ afterEach(async () => {
 });
 
 describe("Sidebar organizer display controls", () => {
+  it("only moves matching visible Partner tasks into the active sidebar and rechecks their original owner before opening", async () => {
+    const machineControl = activeProfileMachineControl("local");
+    const activeProfile = machineControl.activeProfile;
+    const source = partnerSourceKey(activeProfile);
+    const original = { ...session(), id: "partner-original", generation: 7n, name: "Snapshot task title" };
+    const wrongGeneration = { ...original, id: "other-generation", name: "Other generation" };
+    const pinned = { ...original, id: "pinned-task", name: "Pinned task", pinned: true };
+    const partner = { id: "original-partner", revision: 3n, displayName: "Original partner", description: "",
+      avatar: "orbit", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const;
+    const observed = (sessionId: string, generation: bigint, title: string) => create(PartnerGlanceRowSchema, {
+      sessionId, generation, title, targetId: original.targetId, deviceId: activeProfile.deviceId, creatorPartnerId: partner.id, online: true
+    });
+    const rows = [observed(original.id, original.generation, "Original Partner task"), observed(wrongGeneration.id, 6n, "Stale task")];
+    const page = (revision: bigint) => create(GetPartnerGlanceResponseSchema, { partnerId: partner.id, partnerRevision: { value: revision }, rows });
+    const glance = vi.fn(async () => page(partner.revision));
+    const snapshot = { ...scheduleSnapshot([original, wrongGeneration, pinned]), generation: 1n };
+    const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1,
+      activeProfile, snapshot, route: { kind: "session" }, partnerSources: [{ key: source, profileId: activeProfile.id, name: "Local", epoch: 1,
+        status: "online", rows: [partner] }] }, partnerAutonomyApi: () => ({ glance }) } as unknown as AppController;
+    const onNavigate = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot, machineControl,
+      partnerController: controller, onNavigate });
+    const task = (id: string) => `[data-session-id="${id}"]`;
+    const expand = () => required(view.container.querySelector<HTMLButtonElement>('[data-sidebar-partner-id="original-partner"] button[aria-expanded]'));
+    const nested = (id: string) => view.container.querySelector<HTMLButtonElement>(`.sidebar-partner-tasks ${task(id)}`);
+
+    expect(view.container.querySelectorAll(task(original.id))).toHaveLength(1);
+    expect(glance).not.toHaveBeenCalled();
+    await act(async () => expand().click());
+    expect(glance).toHaveBeenLastCalledWith(partner.id, expect.any(AbortSignal), undefined, false);
+    expect(view.container.querySelectorAll(task(original.id))).toHaveLength(1);
+    expect(nested(original.id)?.textContent).toContain("Original Partner task");
+    expect(nested(wrongGeneration.id)).toBeNull();
+    expect(view.container.querySelector(task(wrongGeneration.id))).not.toBeNull();
+    expect(view.container.querySelector(`.session-section--pinned ${task(pinned.id)}`)).not.toBeNull();
+
+    glance.mockResolvedValueOnce(page(4n));
+    await act(async () => required(nested(original.id)).click());
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(nested(original.id)).toBeNull();
+    expect(view.container.querySelectorAll(task(original.id))).toHaveLength(1);
+
+    await act(async () => expand().click());
+    await act(async () => expand().click());
+    await act(async () => required(nested(original.id)).click());
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: original.id });
+    await act(async () => expand().click());
+    expect(nested(original.id)).toBeNull();
+    expect(view.container.querySelectorAll(task(original.id))).toHaveLength(1);
+  });
+
   it("keeps Inbox filters separate and opens or completes the exact task from its section", async () => {
     const local = activeProfileMachineControl("local");
     const remote = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
@@ -2466,6 +2521,7 @@ interface SidebarRenderOptions {
   readonly pairedDraftSessionIds?: SidebarProps["pairedDraftSessionIds"];
   readonly activeSessionId?: string;
   readonly mode?: SidebarProps["mode"];
+  readonly partnerController?: SidebarProps["partnerController"];
   readonly sidebarOwnerLayouts?: SidebarProps["sidebarOwnerLayouts"];
   readonly onMoveSessionProject?: SidebarProps["onMoveSessionProject"];
   readonly onOpenSessionWindow?: SidebarProps["onOpenSessionWindow"];
@@ -2562,6 +2618,7 @@ async function renderSidebar(
     currentActiveSessionId = nextActiveSessionId;
     await act(async () => root.render(<Sidebar
       snapshot={snapshot}
+      partnerController={options.partnerController}
       pairedDraftSessionIds={options.pairedDraftSessionIds}
       activeSessionId={nextActiveSessionId}
       route={{ kind: "session" }}

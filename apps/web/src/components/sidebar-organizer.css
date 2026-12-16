@@ -528,12 +528,12 @@
   outline-offset: -2px;
 }
 
-.schedule-session-group__children {
+.schedule-session-group__children, .sidebar-partner-tasks {
   min-width: 0;
   padding-left: 16px;
 }
 
-.schedule-session-group__children > ul {
+.schedule-session-group__children > ul, .sidebar-partner-tasks > ul {
   display: flex;
   flex-direction: column;
   gap: 1px;

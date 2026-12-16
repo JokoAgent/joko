@@ -9,9 +9,10 @@ export function partnerWorkingOwnerKey(controller: AppController): string {
     state.activeProfile?.deviceId, state.connectionGeneration, state.connectionState, state.snapshot.generation.toString()]);
 }
 
-export function usePartnerDocumentForeground(ownerDocument: Document = document): boolean {
-  const [foreground, setForeground] = useState(() => ({ owner: ownerDocument, active: ownerDocument.visibilityState === "visible" }));
+export function usePartnerDocumentForeground(ownerDocument: Document | undefined = typeof document === "undefined" ? undefined : document): boolean {
+  const [foreground, setForeground] = useState(() => ({ owner: ownerDocument, active: ownerDocument?.visibilityState === "visible" }));
   useEffect(() => {
+    if (!ownerDocument) return;
     const ownerWindow = ownerDocument.defaultView;
     let active = true;
     const update = (): void => setForeground({ owner: ownerDocument, active: active && ownerWindow !== null && !ownerWindow.closed && ownerDocument.visibilityState === "visible" });
