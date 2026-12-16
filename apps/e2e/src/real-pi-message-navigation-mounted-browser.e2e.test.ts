@@ -1,6 +1,7 @@
 import { create, fromBinary } from "@bufbuild/protobuf";
 import { CompletePairingResponseSchema, EntityKind, OperationMutationSchema, OperationState, PermissionMode, PromptRecommendationSettingsPatchSchema, QueueDeliveryMode, RunState, SnapshotScopeSchema,
   SubmitOperationRequestSchema, UpdatePromptRecommendationSettingsMutationSchema, type SubmitOperationRequest } from "@joko/contracts";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
@@ -275,10 +276,29 @@ mountedIt("lists the captured paths in a narrow real Pi message preview before r
       await page.screenshot({ path: join(directory, "rewind-captured-paths-narrow.png") });
     }
     await preview.getByRole("button", { name: "Restore files only", exact: true }).click();
-    await preview.waitFor({ state: "hidden" });
+    try { await preview.waitFor({ state: "hidden" }); }
+    catch (error) {
+      const operations = await Promise.all(submissions.map(async item => {
+        const payload = item.mutation?.payload;
+        if (payload?.case !== "executeWorkspaceRewind") return undefined;
+        const record = store.findOperation(item.operationId);
+        const journalFile = createHash("sha256").update(payload.value.previewId).digest("hex") + ".json";
+        const journal = await readFile(join(fixture.application.config.dataDirectory, "workspace-snapshots", "rewind-journals", journalFile), "utf8")
+          .then(text => JSON.parse(text) as { status: string; updatedAt: number; entries: Array<{ state: string }> }).catch(() => undefined);
+        return { status: record?.status, error: record?.error, operationAgeMs: record && Date.now() - record.createdAt,
+          journalStatus: journal?.status, journalAgeMs: journal && Date.now() - journal.updatedAt, files: journal?.entries.map(entry => entry.state) };
+      }));
+      console.info("Narrow file rewind settlement", JSON.stringify({ operations: operations.filter(Boolean),
+        preview: await preview.textContent({ timeout: 1_000 }).catch(() => undefined) }));
+      throw error;
+    }
     expect(await read()).toEqual(paths.map(path => "before:" + path));
-    expect(submissions.filter(item => item.mutation?.payload.case === "executeWorkspaceRewind").map(item => item.mutation?.payload.value))
+    const restores = submissions.filter(item => item.mutation?.payload.case === "executeWorkspaceRewind");
+    expect(restores.map(item => item.mutation?.payload.value))
       .toMatchObject([{ workspaceId, changeSetId: captured.changeSetId, confirmFileRestore: true, allowDialogueOnly: false }]);
+    expect(store.getOperation(restores[0]!.operationId)).toMatchObject({ status: "completed", response: { workspaceRewind: {
+      workspaceId, changeSetId: captured.changeSetId, restoredPaths: expect.arrayContaining(paths), dialogueRewound: false, filesRewound: true
+    } } });
     expect(submissions.some(item => item.mutation?.payload.case === "navigateSessionBranch" || item.mutation?.payload.case === "sendInput")).toBe(false);
     expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
     expect(await row.isVisible()).toBe(true);

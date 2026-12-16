@@ -725,6 +725,7 @@ export class WorkspaceChangeSetService {
         await this.cleanupEntryArtifacts(journal, entry, index);
         journal.status = journal.entries.every((candidate) => candidate.state === "applied") ? "succeeded" : "partial";
         await this.persistJournal(journal);
+        if (journal.status === "succeeded") return;
       } catch (error) {
         const observation = await this.observeEntrySafely(journal, entry, index);
         if (observation.disposition === "desired") {
