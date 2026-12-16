@@ -276,9 +276,20 @@ mountedIt("lists the captured paths in a narrow real Pi message preview before r
       await page.screenshot({ path: join(directory, "rewind-captured-paths-narrow.png") });
     }
     await preview.getByRole("button", { name: "Restore files only", exact: true }).click();
-    try { await preview.waitFor({ state: "hidden" }); }
+    const restores = () => submissions.filter(item => item.mutation?.payload.case === "executeWorkspaceRewind");
+    try {
+      // The service durably journals each verified file before the browser can close the preview.
+      const operation = await waitFor(async () => {
+        const request = restores()[0];
+        return request === undefined ? undefined : store.findOperation(request.operationId);
+      }, record => record?.status === "completed" || record?.status === "failed", "the original three-file rewind receipt", 75_000);
+      expect(operation).toMatchObject({ status: "completed", response: { workspaceRewind: {
+        workspaceId, changeSetId: captured.changeSetId, restoredPaths: expect.arrayContaining(paths), dialogueRewound: false, filesRewound: true
+      } } });
+      await preview.waitFor({ state: "hidden", timeout: 15_000 });
+    }
     catch (error) {
-      const operations = await Promise.all(submissions.map(async item => {
+      const operations = await Promise.all(restores().map(async item => {
         const payload = item.mutation?.payload;
         if (payload?.case !== "executeWorkspaceRewind") return undefined;
         const record = store.findOperation(item.operationId);
@@ -293,12 +304,8 @@ mountedIt("lists the captured paths in a narrow real Pi message preview before r
       throw error;
     }
     expect(await read()).toEqual(paths.map(path => "before:" + path));
-    const restores = submissions.filter(item => item.mutation?.payload.case === "executeWorkspaceRewind");
-    expect(restores.map(item => item.mutation?.payload.value))
+    expect(restores().map(item => item.mutation?.payload.value))
       .toMatchObject([{ workspaceId, changeSetId: captured.changeSetId, confirmFileRestore: true, allowDialogueOnly: false }]);
-    expect(store.getOperation(restores[0]!.operationId)).toMatchObject({ status: "completed", response: { workspaceRewind: {
-      workspaceId, changeSetId: captured.changeSetId, restoredPaths: expect.arrayContaining(paths), dialogueRewound: false, filesRewound: true
-    } } });
     expect(submissions.some(item => item.mutation?.payload.case === "navigateSessionBranch" || item.mutation?.payload.case === "sendInput")).toBe(false);
     expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
     expect(await row.isVisible()).toBe(true);
