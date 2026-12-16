@@ -179,4 +179,23 @@ describe("authenticated task-page activity", () => {
     cleanup.push(registry.open(other, ["task-a"]));
     expect(onRevoked).toHaveBeenCalledTimes(34);
   });
+
+  it("stops observing collaboration lead activity cleanly without throwing when the store closes", async () => {
+    const f = fixture();
+    let releasePaired!: () => void;
+    const paired = {
+      observeLeadActivity: vi.fn(() => new Promise<never[]>(resolve => { releasePaired = () => resolve([]); }))
+    };
+    const published: Array<readonly string[]> = [];
+    const stop = observeCollaborationLeadActivity(f.store, paired, ids => published.push(ids));
+    cleanup.push(stop);
+    expect(published).toEqual([[]]);
+
+    // Trigger a microtask publish right before closing the store, plus let the pending paired read resolve after close.
+    f.store.createRun({ id: "late-turn", sessionId: "task-b", source: "user", state: "running", createdAt: 1_000 });
+    f.store.close();
+    releasePaired();
+    await new Promise<void>(resolve => setTimeout(resolve, 25));
+    expect(published).toEqual([[]]);
+  });
 });

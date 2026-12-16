@@ -4436,6 +4436,7 @@ export async function createOrchestratorApplication(
     await attempt(() => contactStore.close());
     await attempt(() => partnerStore.close());
     await attempt(() => partnerGroupStore.close());
+    await attempt(() => connections.taskActivity.close());
     await attempt(() => store.close());
     if (cleanupErrors.length > 0) {
       throw new AggregateError(
@@ -4781,6 +4782,7 @@ export async function createOrchestratorApplication(
         await attempt(() => contactStore.close());
         await attempt(() => partnerStore.close());
         await attempt(() => partnerGroupStore.close());
+        await attempt(() => connections.taskActivity.close());
         await attempt(() => store.close());
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1) throw new AggregateError(failures, "Some Orchestrator owners could not finish shutdown.");
@@ -4849,6 +4851,7 @@ export async function createOrchestratorApplication(
     await attempt(() => contactStore.close());
     await attempt(() => partnerStore.close());
     await attempt(() => partnerGroupStore.close());
+    await attempt(() => connections.taskActivity.close());
     await attempt(() => store.close());
     if (cleanupErrors.length > 0) {
       throw new AggregateError(

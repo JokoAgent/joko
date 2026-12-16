@@ -44,6 +44,13 @@ export class TaskActivityRegistry {
   setCollaborationObserver(observe: (changed: (leadSessionIds: readonly string[]) => void) => () => void): void {
     this.#observeCollaboration = observe;
   }
+  close(): void {
+    this.#stopObservingCollaboration?.();
+    this.#stopObservingCollaboration = undefined;
+    this.#detachStore?.();
+    this.#detachStore = undefined;
+    this.#listeners.clear();
+  }
   open(connection: Authority, sessionIds: readonly string[]): () => void {
     const current = this.#authority.current(connection);
     if (!Array.isArray(sessionIds) || sessionIds.length > 16 || sessionIds.some(id => typeof id !== "string"
