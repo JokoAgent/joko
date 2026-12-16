@@ -883,6 +883,9 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     if (verifyWorkspacePdf && summary.devicesAndConfigurations?.some(({ device }) => Number.parseInt(device?.osVersion, 10) >= 26)) {
       names.push(homeSearchScreenshot);
     }
+    if (verifyWorkspacePdf && progress.some(item => item.attempt === testAttempt && item.checkpoint === "11-pdf-task-read-retried")) {
+      names.push("11-pdf-task-read-retried");
+    }
     await command("xcrun", ["xcresulttool", "export", "attachments", "--path", xcresult, "--output-path", screenshots], { timeout: 60_000 });
     const files = readdirSync(screenshots, { recursive: true });
     const attachments = files.filter(name => name.endsWith(".json")).flatMap((name) => {

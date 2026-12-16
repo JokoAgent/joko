@@ -565,13 +565,15 @@ final class JokoConnectionUITests: XCTestCase {
         }
         if !filesReady() && retries.contains(where: { $0.exists && $0.isHittable }) {
             screenshot("11-pdf-task-read-retried")
-            if roleRetry.exists && roleRetry.isHittable {
-                tap(roleRetry, atCenter: true)
-                reportCheckpoint("11-pdf-header-role-retry-tapped")
-            }
-            if partnerRetry.exists && partnerRetry.isHittable {
-                tap(partnerRetry, atCenter: true)
-                reportCheckpoint("11-pdf-partner-read-retry-tapped")
+            // The task has native recovery buttons. A read may finish while
+            // capturing the screenshot. Never scroll the old connection WebView
+            // or reuse a retry button's coordinates after it has disappeared.
+            for (button, checkpoint) in [(roleRetry, "11-pdf-header-role-retry-tapped"),
+                                         (partnerRetry, "11-pdf-partner-read-retry-tapped")] {
+                if filesReady() { break }
+                guard button.exists && button.isEnabled && button.isHittable else { continue }
+                button.tap()
+                reportCheckpoint(checkpoint)
             }
         }
         XCTAssertTrue(title.waitForExistence(timeout: 35), "The paired app must open the original task.")
