@@ -1325,14 +1325,31 @@ async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager
     const group = groups[kind];
     await beginStep(kind === "local" ? "update-local-group-photo" : "update-network-group-photo");
     expect(await group.summary()).toMatchObject({ name: group.name, supportsGroupAvatar: true });
-    if (kind === "local") await returnToAndroidTasks();
-    else {
+    if (kind === "local") {
+      await returnToAndroidTasks();
+      // Wait for the refreshed Home Partners roster to settle before tapping the newly created group.
+      let previousBounds: string | undefined;
+      const row = await waitFor(async () => {
+        const items = await nodes();
+        const found = items.find((entry) => entry.enabled && entry.contentDescription === group.name)
+          ?? items.find((entry) => entry.enabled && entry.text === group.name);
+        if (!found || found.bounds.x1 >= found.bounds.x2 || found.bounds.y1 >= found.bounds.y2) {
+          previousBounds = undefined;
+          return undefined;
+        }
+        const bounds = JSON.stringify(found.bounds);
+        const stable = bounds === previousBounds;
+        previousBounds = bounds;
+        return stable ? found : undefined;
+      }, (found) => found !== undefined, `stable Home group row ${group.name}`, 35_000);
+      await interaction("tap", () => tapNode(row!));
+    } else {
       // The ordinary group settings return through their original group to the Partner directory.
       await tap(m.back);
       await tap(m.back);
       await tap("Group conversations");
+      await tap(group.name, true);
     }
-    await tap(group.name, true);
     await tap(m.settings, true);
     await tap(m.changeAvatar, true);
     await selectAndroidFixturePhoto();
