@@ -159,7 +159,7 @@ export function partnerGlanceWorkspace(page: GetPartnerGlanceResponse | undefine
       ? { id: item.source.value, revision, enabled: item.enabled } : undefined;
     return [{ key: `${item.source.case}:${item.source.value}`, title: item.title, status: time ? `${status} · ${time}` : status, routine }];
   });
-  return { projects: view.projectNames, automations };
+  return { projects: view.projectNames, automations, channels: view.channels };
 }
 
 export async function setPartnerGlanceRoutineEnabled(api: PartnerAutonomyApi, owner: PartnerGlanceOwner, partnerRevision: bigint,

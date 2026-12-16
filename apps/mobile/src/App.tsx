@@ -4962,7 +4962,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const [partnerGlanceOwner, setPartnerGlanceOwner] = useState<string>();
   const [partnerHome, setPartnerHome] = useState<{ readonly api: import("@joko/contracts").PartnerHomeApi; readonly partnerId: string; readonly revision: bigint; readonly inputHandoff: boolean }>();
   const [partnerLearningEntry, setPartnerLearningEntry] = useState<{ readonly owner: string;
-    readonly destination: PartnerLearningSettingsDestination; readonly messageId: string; readonly completionEventId: string }>();
+    readonly destination: PartnerLearningSettingsDestination; readonly messageId: string; readonly completionEventId: string }
+    | { readonly owner: string; readonly destination: "memory"; readonly source: "workspace" }>();
   const [partnerOutputsShell, setPartnerOutputsShell] = useState<{ readonly identity: string; readonly owner: string;
     readonly partner: MobilePartnerProfileSnapshot["partner"]; readonly transport: MobilePartnerProfileTransport }>();
   const [taskTagsVisible, setTaskTagsVisible] = useState(false);
@@ -9451,6 +9452,19 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         && session.nativeBinding?.runtimeGeneration ? { partnerId: partnerIdentity.partner.partnerId, profileVersion: partnerIdentity.partner.profileVersion,
           sessionId: session.sessionId, sessionGeneration: session.nativeBinding.runtimeGeneration, targetId: session.targetId } : undefined}
       homeApi={partnerGlanceHomeApi}
+      memoryFactory={partnerRead.ready && partnerRead.partner?.partnerId === partnerIdentity.partner.partnerId
+        && partnerProfileTransport?.ownerKey === partnerGlanceApi.ownerKey ? () => {
+          const partner = partnerRead.partner;
+          return partner && client.partnerConversationTransport()?.ownerKey === partnerGlanceApi.ownerKey
+            ? client.partnerMemoryEditor(partner, partnerGlanceApi.ownerKey) : undefined;
+        } : undefined}
+      onManageMemory={() => {
+        if (AppState.currentState !== "active" || client.state.status !== "connected" || !partnerRead.ready || !partnerRead.partner
+          || partnerRead.partner.partnerId !== partnerIdentity.partner?.partnerId || client.partnerConversationTransport()?.ownerKey !== partnerGlanceApi.ownerKey
+          || client.partnerProfileTransport()?.ownerKey !== partnerGlanceApi.ownerKey) return;
+        setPartnerLearningEntry({ owner: partnerGlanceApi.ownerKey, destination: "memory", source: "workspace" });
+        setPartnerSettingsOwner(partnerGlanceApi.ownerKey);
+      }}
       name={partnerIdentity.partner.displayName} visible={partnerGlanceOwner === partnerConversationTransport?.ownerKey} snapshot={state.owner}
       colors={colors} locale={locale} onClose={() => setPartnerGlanceOwner(undefined)}
       onHomeSettings={() => { const partner = partnerIdentity.partner, api = client.partnerHomeApi(); if (api && partner && client.partnerConversationTransport()?.ownerKey === partnerGlanceApi.ownerKey)

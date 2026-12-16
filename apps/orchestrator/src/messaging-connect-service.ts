@@ -1081,6 +1081,12 @@ function toProtoRoute(value: MessagingRouteRecord): contract.MessagingRoute {
   });
 }
 
+export function toProtoWorkspaceChannel(value: Pick<MessagingConnectionRecord, "channel" | "runtimeStatus"> & { readonly displayName: string }) {
+  return create(contract.PartnerWorkspaceChannelSchema, {
+    channel: toProtoChannel(value.channel), runtimeStatus: toProtoRuntimeStatus(value.runtimeStatus), displayName: value.displayName
+  });
+}
+
 function toProtoChannel(value: NativeMessagingChannel): contract.MessagingChannel {
   switch (value) {
     case "telegram": return contract.MessagingChannel.TELEGRAM;

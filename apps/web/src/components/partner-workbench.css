@@ -38,3 +38,11 @@ button.partner-workbench__group-heading { cursor: pointer; }.partner-workbench__
 .partner-workbench__document { margin: 0; padding: 16px 18px; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--text-10)/1.7 var(--app-font-code, var(--app-font-code-default)); }
 .partner-workbench__outputs { border-top: 1px solid var(--line); display: grid; gap: 8px; padding: 14px 18px; }.partner-workbench__outputs h3 { font-size: var(--text-12); }
 .partner-workbench__output { display: flex; min-width: 0; gap: 6px; align-items: center; }.partner-workbench__output > .button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.partner-workbench__resources { display: grid; min-width: 0; gap: 8px; padding: 0 12px 12px; overflow-wrap: anywhere; }
+.partner-workbench__resources > div { display: flex; flex-wrap: wrap; gap: 4px; }
+.partner-workbench__resources > div > button { display: inline-flex; align-items: center; gap: 4px; padding: 6px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-soft); font: inherit; cursor: pointer; }
+.partner-workbench__resources > div > button[aria-expanded=true] { color: var(--accent); background: var(--accent-soft); }
+.partner-workbench__resources > div > button > svg { width: 14px; height: 14px; }
+.partner-workbench__resources section { display: grid; gap: 8px; min-width: 0; }
+.partner-workbench__resources article p { white-space: pre-wrap; line-height: 1.6; }
+.partner-workbench__channel { display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; }

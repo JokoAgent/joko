@@ -8,7 +8,8 @@ import { isInternalContinuation, buildPartnerWorkbenchDigest, boundNativeSession
   type NativeSessionCatalogEntry, type PartnerWorkbenchState, type SessionDescriptor, type TargetDescriptor,
   type PartnerWorkbenchTask, type PartnerWorkbenchDetail, type PartnerWorkbenchJudgment, type PartnerWorkbenchProject, type PartnerWorkbenchProjectBrief,
   type PartnerWorkbenchProjectOption, type PartnerWorkbenchTranscriptItem, type PartnerWorkbenchArtifact, type PromptInput } from "@joko/core";
-import type { OperationalStore, PartnerProfileRecord, PartnerWorkbenchStore, PartnerStore, PersistedEvent } from "@joko/store";
+import type { PartnerMessagingRuntime } from "./partner-messaging.js";
+import type { MessagingConnectionRecord, OperationalStore, PartnerProfileRecord, PartnerWorkbenchStore, PartnerStore, PersistedEvent } from "@joko/store";
 import { parseCodeHostPullRequestReference, type CodeHostProvider, type CodeHostSessionAuthorizationPort } from "@joko/code-host";
 import type { WorkspaceService } from "./workspace-service.js";
 
@@ -59,7 +60,9 @@ export interface PartnerWorkbenchProjectView {
   readonly readOnly?: boolean;
 }
 
+type WorkspaceChannel = Pick<MessagingConnectionRecord, "channel" | "runtimeStatus"> & { readonly displayName: string };
 export interface PartnerWorkbenchStateView {
+  readonly channels: readonly WorkspaceChannel[];
   readonly owner: PartnerWorkbenchOwner;
   readonly state: PartnerWorkbenchState;
   readonly projects: readonly PartnerWorkbenchProjectView[];
@@ -136,6 +139,7 @@ export class PartnerWorkbenchManager {
   readonly #workspaces: Pick<WorkspaceService, "register" | "unregister">;
   readonly #briefs: Pick<PartnerWorkbenchBriefReader, "read">;
   readonly #now: () => number;
+  readonly #messaging: Pick<PartnerMessagingRuntime, "binding"> | undefined;
   readonly #sessionTasks: () => PartnerSessionTaskManager | undefined;
   readonly #routines: () => Pick<PartnerRoutineManager, "list" | "history" | "nextRunAt"> | undefined;
   readonly #pullRequests: PartnerWorkbenchPullRequests;
@@ -167,6 +171,7 @@ export class PartnerWorkbenchManager {
     readonly homeDirectory?: string;
     readonly caseInsensitive?: boolean;
     readonly now?: () => number;
+    readonly messaging?: Pick<PartnerMessagingRuntime, "binding">;
     readonly sessionTasks?: () => PartnerSessionTaskManager | undefined;
     readonly routines?: () => Pick<PartnerRoutineManager, "list" | "history" | "nextRunAt"> | undefined;
     readonly pullRequestProviders?: (authorization: CodeHostSessionAuthorizationPort) => readonly CodeHostProvider[];
@@ -180,6 +185,7 @@ export class PartnerWorkbenchManager {
     this.#briefs = options.briefs;
     this.#now = options.now ?? Date.now;
     this.#pullRequests = new PartnerWorkbenchPullRequests(options.pullRequestProviders ?? (() => []), this.#now, options.pullRequestCredentialRevision);
+    this.#messaging = options.messaging;
     this.#sessionTasks = options.sessionTasks ?? (() => undefined);
     this.#routines = options.routines ?? (() => undefined);
     this.#workbenches = options.workbenches;
@@ -226,6 +232,18 @@ export class PartnerWorkbenchManager {
     return (await this.#view(owner.stamp, state)).view;
   }
 
+  #channels(partnerId: string): readonly WorkspaceChannel[] {
+    const messaging = this.#messaging;
+    if (!messaging) return [];
+    return this.#store.listMessagingConnections().flatMap(connection => {
+      const current = messaging.binding(connection.id);
+      if (current.partnerId !== partnerId || current.connectionId !== connection.id
+        || current.connectionGeneration !== connection.generation) return [];
+      return [{ channel: connection.channel, runtimeStatus: connection.runtimeStatus,
+        displayName: connection.providerUsername?.trim() ?? "" }];
+    });
+  }
+
   /** Periodic observation must not install grants, enumerate native sessions,
    * resolve files, reconcile work, or disclose automation prompts. */
   async readGlance(partnerId: string) {
@@ -251,7 +269,7 @@ export class PartnerWorkbenchManager {
       return [{ source: "scheduleId" as const, id: schedule.id, title: schedule.name, enabled: schedule.enabled, writableRoutineRevision: undefined,
         state: taskState, nextRunAt: schedule.enabled ? schedule.nextRunAt : undefined }];
     });
-    return { owner: stamp, projectNames, automations: [...automations, ...schedules].sort((a, b) => a.title.localeCompare(b.title)) };
+    return { owner: stamp, projectNames, channels: this.#channels(partnerId), automations: [...automations, ...schedules].sort((a, b) => a.title.localeCompare(b.title)) };
   }
 
   #scheduleActivity(schedule: { readonly id: string; readonly enabled: boolean }) {
@@ -801,7 +819,7 @@ export class PartnerWorkbenchManager {
   #publishIfCurrent(owner: PartnerWorkbenchOwner): void { try { this.#publish(owner); } catch { /* The changed owner is not notified by an old effect. */ } }
 
   async #collect(owner: PartnerWorkbenchOwner, state: PartnerWorkbenchState, projects: readonly PartnerWorkbenchProjectView[],
-    sources: Map<string, TaskSource>): Promise<Omit<PartnerWorkbenchStateView, "owner" | "state" | "projects">> {
+    sources: Map<string, TaskSource>): Promise<Omit<PartnerWorkbenchStateView, "owner" | "state" | "projects" | "channels">> {
     const available = projects.filter((project) => project.exists).map((project) => project.path);
     const since = this.#now() - PARTNER_WORKBENCH_RECENT_WINDOW_MS;
     const judgments = new Map(state.judgments.filter((item) => available.includes(item.project)).map((item) => [item.taskId, item]));
@@ -1036,7 +1054,7 @@ export class PartnerWorkbenchManager {
         updatedAt: judgment.updatedAt, sourceLabel: computer.deviceName, readOnly: true, ownedBackground: false, unread: false,
         judgment, digest: { purpose: judgment.next, recent: [] } };
     }));
-    const view: PartnerWorkbenchStateView = { owner, state, projects: [...projects, ...foreign.flatMap(computer => computer.projects.map(project => ({
+    const view: PartnerWorkbenchStateView = { owner, state, channels: this.#channels(owner.partnerId), projects: [...projects, ...foreign.flatMap(computer => computer.projects.map(project => ({
       path: project.path, addedAt: project.addedAt,
       name: project.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? project.path, exists: false, readOnly: true,
       sourceComputerId: computer.deviceId, sourceComputerName: computer.deviceName })))], ...collected, tasks: [...collected.tasks, ...carried] };

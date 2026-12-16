@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { toProtoWorkspaceChannel } from "./messaging-connect-service.js";
 import type { PartnerWorkbenchTask, PartnerWorkbenchJudgment, PartnerWorkbenchProjectBrief } from "@joko/core";
 import { PartnerWorkbenchStoreError } from "@joko/store";
 import { PartnerWorkbenchError, type PartnerWorkbenchManager, type PartnerWorkbenchOwner, type PartnerWorkbenchStateView } from "./partner-workbench-manager.js";
@@ -64,7 +65,7 @@ const STATES = { running: contract.PartnerWorkbenchTaskState.RUNNING, waiting: c
 export function toProtoGlanceWorkspace(view: Awaited<ReturnType<PartnerWorkbenchManager["readGlance"]>>) {
   return create(contract.PartnerGlanceWorkspaceSchema, {
     owner: { ...view.owner, profileVersion: BigInt(view.owner.profileVersion), sessionGeneration: BigInt(view.owner.sessionGeneration) },
-    projectNames: view.projectNames,
+    projectNames: view.projectNames, channels: view.channels.map(toProtoWorkspaceChannel),
     automations: view.automations.map(item => ({
       source: item.source === "routineId" ? { case: "routineId" as const, value: item.id } : { case: "scheduleId" as const, value: item.id },
       title: item.title, enabled: item.enabled, state: STATES[item.state],
@@ -107,7 +108,7 @@ function toProtoBrief(brief: PartnerWorkbenchProjectBrief): contract.PartnerWork
 }
 export function toProtoWorkbench(view: PartnerWorkbenchStateView): contract.PartnerWorkbenchSnapshot {
   return create(contract.PartnerWorkbenchSnapshotSchema, { owner: create(contract.PartnerWorkbenchOwnerSchema, { ...view.owner, profileVersion: BigInt(view.owner.profileVersion), sessionGeneration: BigInt(view.owner.sessionGeneration) }),
-    revision: toProtoRevision(view.state.revision), projects: view.projects.map((item) => create(contract.PartnerWorkbenchProjectSchema, { ...item, addedAt: toProtoTimestamp(item.addedAt) })),
+    revision: toProtoRevision(view.state.revision), channels: view.channels.map(toProtoWorkspaceChannel), projects: view.projects.map((item) => create(contract.PartnerWorkbenchProjectSchema, { ...item, addedAt: toProtoTimestamp(item.addedAt) })),
     judgments: view.state.judgments.map(toProtoJudgment), projectOptions: view.projectOptions.map((item) => create(contract.PartnerWorkbenchProjectOptionSchema, item)),
     tasks: view.tasks.map(toProtoTask), candidates: view.candidates.map(toProtoTask), briefs: view.briefs.map(toProtoBrief), outputs: view.outputs.map(toProtoArtifact), olderCount: view.olderCount, truncated: view.truncated, unavailableSources: [...view.unavailableSources] });
 }

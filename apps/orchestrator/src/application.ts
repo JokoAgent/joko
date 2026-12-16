@@ -2792,7 +2792,7 @@ export async function createOrchestratorApplication(
     } });
   nativeInputHandoff!.setLiveHandoffPort(inputHandoff);
   await inputHandoff.initialize();
-  const partnerWorkbenches = new PartnerWorkbenchManager({ partners, partnerStore, store, host: sessionHost, workspaces,
+  const partnerWorkbenches = new PartnerWorkbenchManager({ partners, partnerStore, store, host: sessionHost, workspaces, messaging: partnerMessaging,
     workbenches: partnerWorkbenchStore, managedDataDirectory: config.dataDirectory,
     remoteProjects: partnerHomeProjects, homeTransit: partnerHomeWorkbench, homeChanging: partnerId => partnerHomeStorage.changing(partnerId),
     homeLocation: partnerId => partnerHomeRuntime ? partnerHomeStorage.current(partnerId, partnerHomeRuntime.local).location : undefined,

@@ -40,6 +40,7 @@ export interface PartnerConversationView {
   readonly retryRead: () => void;
   readonly refresh: () => void;
   readonly openSettings: (section?: "profile" | "activity") => void;
+  readonly openMessagingSettings?: () => void;
   readonly openLearningSettings: (destination: PartnerLearningSettingsDestination) => void;
   readonly openPrivateThread: (threadId: string) => void;
   readonly readSentPrivateMessage?: (receipt: PartnerPrivateSentView, signal: AbortSignal) => Promise<string>;
@@ -122,7 +123,7 @@ export function PartnerConversationProvider({ controller, session, active, t, ch
   controllerRef.current = controller;
   const [projection, setProjection] = useState<IdentityProjection>();
   const [settings, setSettings] = useState<{ readonly owner: object; readonly section: "profile" | "activity";
-    readonly threadId?: string; readonly learningDestination?: PartnerLearningSettingsDestination; readonly homeDestination?: PartnerHomeDestination }>();
+    readonly threadId?: string; readonly messaging?: boolean; readonly learningDestination?: PartnerLearningSettingsDestination; readonly homeDestination?: PartnerHomeDestination }>();
   const entryReadRef = useRef<{ readonly owner: object; readonly partnerId: string; readonly cursor: bigint } | undefined>(undefined);
   const [readRetry, setReadRetry] = useState(0);
   const [readFailure, setReadFailure] = useState<object>();
@@ -372,6 +373,9 @@ export function PartnerConversationProvider({ controller, session, active, t, ch
     openOutputFile: (sessionId, path) => { if (conversationOwnerRef.current === conversationOwner && editable) void controller.navigate({ kind: "files", sessionId, file: path }); },
     homeLabel: profile?.origin,
     homeApi: partnerIdentity && !partnerIdentity.topic && editable ? homeApi : undefined,
+    openMessagingSettings: () => { if (editable && partnerIdentity && conversationOwnerRef.current === conversationOwner) {
+      setSettings({ owner: conversationOwner, section: "profile", messaging: true });
+    } },
     openHomeSettings: destination => { if (editable && partnerIdentity && conversationOwnerRef.current === conversationOwner) setSettings({ owner: conversationOwner, section: "profile", homeDestination: destination }); },
     todoQuote: partnerIdentity ? pendingTodoQuote : undefined,
     setTodoQuote: editable ? value => setPendingPartnerTodoQuoteValue(quoteOwner, value) : undefined,
@@ -386,7 +390,7 @@ export function PartnerConversationProvider({ controller, session, active, t, ch
       key={`${ownerKey}\u0000${partnerIdentity.partner.id}`}
       partner={partnerIdentity.partner} partners={partnerIdentity.catalog.partners} directory={partnerIdentity.catalog.directory}
       snapshot={controller.state.snapshot} controller={controller} ownerKey={ownerKey} t={t}
-      initialSection={settings.section} initialPrivateThreadId={settings.threadId} initialLearningDestination={settings.learningDestination} initialHomeDestination={settings.homeDestination}
+      initialSection={settings.section} initialMessaging={settings.messaging} initialPrivateThreadId={settings.threadId} initialLearningDestination={settings.learningDestination} initialHomeDestination={settings.homeDestination}
       showClose onClose={() => setSettings(undefined)} onUpdated={acceptMutation}
       onActivityUpdated={(partner) => acceptMutation({ partner, directory: partnerIdentity.catalog.directory })}
     />}

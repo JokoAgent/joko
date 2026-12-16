@@ -18,7 +18,7 @@ import { PartnerRoutineManager } from "./partner-routine-manager.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { PartnerWorkbenchManager, type PartnerWorkbenchStateView } from "./partner-workbench-manager.js";
 import { PartnerWorkbenchToolProvider } from "./partner-workbench-tool-provider.js";
-import { createPartnerWorkbenchConnectMethods } from "./partner-workbench-connect-service.js";
+import { createPartnerWorkbenchConnectMethods, toProtoGlanceWorkspace, toProtoWorkbench } from "./partner-workbench-connect-service.js";
 import { createPartnerAutonomyConnectMethods } from "./partner-autonomy-connect-service.js";
 import { PartnerAutonomyManager } from "./partner-autonomy.js";
 import { SessionHost } from "./session-host.js";
@@ -266,6 +266,35 @@ describe("Partner workbench service and Queue ownership", () => {
     now += 60_001;
     await vi.waitFor(async () => { await read(); expect(command).toHaveBeenCalledTimes(3); });
     expect(anonymousRequests).toBe(1);
+  });
+
+  it("projects only current bound channel labels and status into both workspaces, including after a rebind", async () => {
+    const bindings = new Map<string, import("./partner-messaging.js").PartnerMessagingBinding>();
+    const f = await fixture([], { messaging: { binding: id => bindings.get(id)! } });
+    for (const id of ["mine", "foreign", "stale", "mismatched", "unassigned"]) {
+      const row = f.store.createMessagingConnection({ id, channel: "telegram", ownerProviderUserId: "private-owner",
+        configuration: { private: "private-settings" } });
+      const enabled = f.store.replaceMessagingCredential({ connectionId: id, expectedRevision: row.revision, expectedGeneration: row.generation,
+        credentialReferenceId: "private-credential-" + id, credentialGeneration: "1".repeat(64), enable: true });
+      const connection = f.store.updateMessagingConnectionRuntime({ connectionId: id, expectedGeneration: enabled.generation,
+        expectedRevision: enabled.revision, runtimeStatus: "connected", providerUsername: "bot-" + id, providerAccountId: "private-account-" + id });
+      bindings.set(id, { connectionId: id === "mismatched" ? "mine" : id, revision: 1,
+        connectionGeneration: id === "stale" ? row.generation : connection.generation,
+        ...(id === "unassigned" ? {} : { partnerId: id === "foreign" ? "other" : f.partner.id }) });
+    }
+    const expected = create(contract.PartnerWorkspaceChannelSchema, { channel: contract.MessagingChannel.TELEGRAM,
+      runtimeStatus: contract.MessagingConnectionRuntimeStatus.CONNECTED, displayName: "bot-mine" });
+    const check = async (rows: contract.PartnerWorkspaceChannel[]) => {
+      const summary = toProtoGlanceWorkspace(await f.workbench.readGlance(f.partner.id));
+      const full = toProtoWorkbench(await f.workbench.readState(f.partner.id));
+      expect(summary.channels).toEqual(rows);
+      expect(full.channels).toEqual(rows);
+      expect(toJsonString(contract.PartnerGlanceWorkspaceSchema, summary)).not.toContain("private-");
+      expect(toJsonString(contract.PartnerWorkbenchSnapshotSchema, full)).not.toContain("private-");
+    };
+    await check([expected]);
+    bindings.set("mine", { ...bindings.get("mine")!, revision: 2, partnerId: "other" });
+    await check([]);
   });
 
   it("observes only bound project labels and original routines without scanning, granting or disclosing prompts", async () => {
@@ -747,7 +776,7 @@ describe("Partner workbench service and Queue ownership", () => {
   });
 });
 
-async function fixture(additionalAdapters: readonly FakeBackendAdapter[] = [], options: Partial<Pick<ConstructorParameters<typeof PartnerWorkbenchManager>[0], "pullRequestProviders" | "pullRequestCredentialRevision" | "now">> = {}) {
+async function fixture(additionalAdapters: readonly FakeBackendAdapter[] = [], options: Partial<Pick<ConstructorParameters<typeof PartnerWorkbenchManager>[0], "pullRequestProviders" | "pullRequestCredentialRevision" | "now" | "messaging">> = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "joko-workbench-manager-")));
   const managed = join(root, "managed"); const project = join(root, "project"); const home = join(root, "home");
   mkdirSync(managed); mkdirSync(project); mkdirSync(home);

@@ -82,6 +82,7 @@ message PartnerGlanceWorkspace {
   PartnerWorkbenchOwner owner = 1;
   repeated string project_names = 2;
   repeated PartnerGlanceAutomation automations = 3;
+  repeated PartnerWorkspaceChannel channels = 4;
 }
 message GetPartnerGlanceResponse {
   string partner_id = 1;

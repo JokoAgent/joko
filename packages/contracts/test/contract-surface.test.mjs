@@ -969,10 +969,20 @@ test("Partner activity exposes workspace labels and separate online snooze autho
   assert.equal(field(contract.SessionSchema, "partner_snooze_allowed").proto.proto3Optional, true);
   assert.equal(field(contract.SessionSchema, "inbox_snooze_allowed").proto.proto3Optional, true);
   assert.deepEqual(fields(contract.PartnerGlanceWorkspaceSchema).map(candidate => candidate.name),
-    ["owner", "project_names", "automations"]);
+    ["owner", "project_names", "automations", "channels"]);
+  assert.equal(field(contract.PartnerGlanceWorkspaceSchema, "channels").number, 4);
+  assert.equal(field(contract.PartnerWorkbenchSnapshotSchema, "channels").number, 13);
+  assert.deepEqual(fields(contract.PartnerWorkspaceChannelSchema).map(candidate => candidate.name),
+    ["channel", "runtime_status", "display_name"]);
+  const row = { channel: contract.MessagingChannel.WECOM, runtimeStatus: contract.MessagingConnectionRuntimeStatus.AUTH_LOSS, displayName: "Support" };
+  assert.deepEqual(contract.partnerWorkspaceChannelLabel(row, "en"), { name: "WeCom · Support", status: "Authorization required" });
+  assert.deepEqual(contract.partnerWorkspaceChannelLabel(row, "zh-CN"), { name: "企业微信 · Support", status: "需要重新授权" });
+  assert.deepEqual(contract.partnerWorkspaceChannelLabel({ ...row, channel: 900, runtimeStatus: 900, displayName: "" }, "en"),
+    { name: "Unknown channel", status: "Status unknown" });
   assert.deepEqual(fields(contract.PartnerGlanceAutomationSchema).map(candidate => candidate.name),
     ["routine_id", "schedule_id", "title", "enabled", "state", "next_run_at", "writable_routine_revision"]);
-  assertNoFields([contract.PartnerGlanceWorkspaceSchema, contract.PartnerGlanceAutomationSchema, contract.PartnerWorkbenchOwnerSchema],
+  assertNoFields([contract.PartnerGlanceWorkspaceSchema, contract.PartnerGlanceAutomationSchema, contract.PartnerWorkbenchOwnerSchema,
+    contract.PartnerWorkspaceChannelSchema],
     ["prompt", "instruction", "absolute_path", "workspace_root", "last_run_summary", "credential", "auth_key"]);
 });
 

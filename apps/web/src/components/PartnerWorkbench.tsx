@@ -13,6 +13,7 @@ import type { Translator } from "./types.js";
 import { RoutineRunStatus } from "@joko/contracts";
 import { PartnerRoutineDialog } from "./PartnerRoutineDialog.js";
 import { CodeHostPullRequestSummary, codeHostPullRequestStateLabel } from "./CodeHostPullRequestSummary.js";
+import { PartnerWorkspaceResources } from "./PartnerWorkspaceResources.js";
 import "./partner-workbench.css";
 
 export interface PartnerWorkbenchDrafts { readonly messages: Map<string, string> }
@@ -150,7 +151,7 @@ export function PartnerWorkbench({ controller, session, conversation, active, ow
       setLoading(true);
       void controller.getPartnerWorkbench(partner.id, abort.signal).then((result) => {
         if (!current() || abort.signal.aborted) return;
-        if (result.owner.sessionId !== session.id || result.owner.targetId !== session.targetId
+        if (result.owner.partnerId !== partner.id || result.owner.sessionId !== session.id || result.owner.targetId !== session.targetId
           || result.owner.sessionGeneration !== session.generation || result.owner.profileVersion !== partner.profileVersion) { conversation.refresh(); throw new Error(t("workbench.ownerChanged")); }
         setProjection((previous) => previous?.key === key && previous.view.revision > result.revision ? previous : { key, view: result });
         setError(undefined);
@@ -391,6 +392,10 @@ export function PartnerWorkbench({ controller, session, conversation, active, ow
         </form>}
       </> : <>
         <header className="partner-workbench__heading"><strong>{t("workbench.title")}</strong><IconButton label={t("common.refresh")} disabled={!conversation.editable || loading || busy !== undefined} onClick={() => setRefresh((value) => value + 1)}><RefreshCcw aria-hidden="true" /></IconButton></header>
+        {editable && !error && conversation.connected && partner.canonicalSessionId === session.id && partner.homeTargetId === session.targetId
+          && ownerDocument.visibilityState === "visible" && <PartnerWorkspaceResources key={JSON.stringify([key, String(session.generation), documentEpoch])}
+            controller={controller} conversation={conversation} current={current} channels={view.channels ?? []}
+            refreshChannels={() => { if (current()) setRefresh(value => value + 1); }} />}
         {picking ? <section className="partner-workbench__picker">
           <h3>{t("workbench.handOver", { name: partner?.displayName ?? "" })}</h3><p className="muted">{t("workbench.grantHelp", { name: partner?.displayName ?? "" })}</p>
           <div className="partner-workbench__options" role="radiogroup" aria-label={t("workbench.projects")}>

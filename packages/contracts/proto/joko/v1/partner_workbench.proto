@@ -6,6 +6,7 @@ import "google/protobuf/timestamp.proto";
 import "joko/v1/common.proto";
 import "joko/v1/code_host.proto";
 import "joko/v1/event.proto";
+import "joko/v1/messaging.proto";
 import "joko/v1/partner_routine.proto";
 
 enum PartnerWorkbenchVerdict {
@@ -177,6 +178,14 @@ message PartnerWorkbenchProjectBrief {
   PartnerWorkbenchCodeHostBrief code_host = 5;
 }
 
+// Read-only presentation for the bound Partner. Never include a connection
+// handle, routing keys, credential references, or conversations here.
+message PartnerWorkspaceChannel {
+  MessagingChannel channel = 1;
+  MessagingConnectionRuntimeStatus runtime_status = 2;
+  string display_name = 3;
+}
+
 message PartnerWorkbenchSnapshot {
   PartnerWorkbenchOwner owner = 1;
   Revision revision = 2;
@@ -190,6 +199,7 @@ message PartnerWorkbenchSnapshot {
   bool truncated = 10;
   repeated string unavailable_sources = 11;
   repeated PartnerWorkbenchArtifact outputs = 12;
+  repeated PartnerWorkspaceChannel channels = 13;
 }
 
 message PartnerWorkbenchArtifact {

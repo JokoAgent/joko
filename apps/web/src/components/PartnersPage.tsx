@@ -711,7 +711,7 @@ function PartnerDefaultsDialog({ open, directory, snapshot, controller, ownerKey
   return <Modal open={open} title={t("partners.defaultsTitle")} description={t("partners.defaultsBody")} size="large" onClose={saving ? () => undefined : onClose}>{permissionConfirmation.dialog}<div ref={(node) => { permissionConfirmation.rootRef.current = node; }} className="partner-editor"><CapabilitiesEditor controller={controller} value={value} snapshot={snapshot} disabled={saving} t={t} onChange={setValue} />{error !== undefined && <p className="partner-editor__error" role="alert">{error}</p>}<div className="modal__actions"><Button onClick={onClose} disabled={saving}>{t("common.cancel")}</Button><Button tone="primary" disabled={saving || !validPartnerCapabilities(value) || !partnerCapabilitiesAvailable(value, snapshot)} onClick={save}>{saving ? t("common.working") : t("common.save")}</Button></div></div></Modal>;
 }
 
-export function PartnerSettingsDialog({ partner, partners, directory, snapshot, controller, ownerKey, t, initialSection = "activity", initialPrivateThreadId, initialLearningDestination, initialHomeDestination, showClose = false, onClose, onUpdated, onActivityUpdated }: {
+export function PartnerSettingsDialog({ partner, partners, directory, snapshot, controller, ownerKey, t, initialSection = "activity", initialPrivateThreadId, initialMessaging, initialLearningDestination, initialHomeDestination, showClose = false, onClose, onUpdated, onActivityUpdated }: {
   readonly partner: PartnerProfileView;
   readonly partners: readonly PartnerProfileView[];
   readonly directory: PartnerDirectoryView;
@@ -721,6 +721,7 @@ export function PartnerSettingsDialog({ partner, partners, directory, snapshot, 
   readonly t: Translator;
   readonly initialSection?: "profile" | "activity";
   readonly initialPrivateThreadId?: string;
+  readonly initialMessaging?: boolean;
   readonly initialLearningDestination?: PartnerLearningSettingsDestination;
   readonly initialHomeDestination?: import("@joko/contracts").PartnerHomeDestination;
   readonly showClose?: boolean;
@@ -912,7 +913,7 @@ export function PartnerSettingsDialog({ partner, partners, directory, snapshot, 
         onClose={() => setRestartVisible(false)} onBusyChange={setRestartBusy} onChanged={() => undefined} />
       {baseline.lifecycle === "active" && baseline.initializationState === "ready" && baseline.canonicalSessionId && <Button disabled={saving || dirty || avatarPreparing || conflict || restartBusy || connectionsVisible} onClick={() => setHomeVisible(true)}>{partnerHomeMessages(controller.state.effectiveLocale).title}</Button>}
       {homeVisible && <PartnerHomeDialog api={homeApi} partnerId={baseline.id} revision={baseline.revision} inputHandoff={baseline.capabilities.inputHandoff !== false} initialDestination={initialHomeDestination} locale={controller.state.effectiveLocale} onClose={() => setHomeVisible(false)} onChanged={sessionId => { void finishHomeMove(sessionId); }} />}
-      {baseline.canonicalSessionId && <details><summary>{partnerMessagingMessages(controller.state.effectiveLocale).title}</summary>
+      {baseline.canonicalSessionId && <details open={initialMessaging}><summary>{partnerMessagingMessages(controller.state.effectiveLocale).title}</summary>
         <PartnerMessagingPanel key={`messaging:${ownerKey}:${baseline.id}`} controller={controller} ownerKey={ownerKey} partner={baseline} />
       </details>}
       <fieldset disabled={restartBusy || resumeVisible || memoryVisible || connectionsVisible || homeVisible} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>

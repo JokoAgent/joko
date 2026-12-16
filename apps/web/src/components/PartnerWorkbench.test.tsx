@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { PartnerWorkbenchRoutineSchema, RoutineRunStatus, ListPartnerRoutinesResponseSchema, type PartnerRoutineApi } from "@joko/contracts";
+import { MessagingChannel, MessagingConnectionRuntimeStatus, PartnerWorkspaceChannelSchema, PartnerWorkbenchRoutineSchema, RoutineRunStatus, ListPartnerRoutinesResponseSchema, type PartnerRoutineApi } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import { emptySnapshot, type PartnerProfileView, type PartnerWorkbenchView, type PartnerWorkbenchTaskView, type SessionView } from "../model.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
@@ -218,9 +218,58 @@ it("opens the Inspector singleton once, hides it from Add, and preserves selecti
   expect(host.querySelector<HTMLTextAreaElement>(".partner-workbench textarea")?.value).toBe("Saved direction");
 });
 
+it("reads only the active conversation's channel and searchable memories, then retires late reads", async () => {
+  const f = fixture(false);
+  const channel = create(PartnerWorkspaceChannelSchema, { channel: MessagingChannel.FEISHU,
+    runtimeStatus: MessagingConnectionRuntimeStatus.CONNECTED, displayName: "Original assistant" });
+  f.app.getPartnerWorkbench.mockResolvedValue({ ...f.view, channels: [channel] });
+  const owner = { partnerId: "partner", homeTargetId: "home", canonicalSessionId: "canonical", revision: 3n, readOnly: false, memoryEnabled: true };
+  const entry = { id: "original", kind: "project" as const, title: "Archive", preview: "Old record", updatedAt: 1_000, revision: 2n };
+  const list = vi.fn(async (_query: string, _signal: AbortSignal) => ({
+    owner, truncated: false, groups: [{ kind: entry.kind, count: 1, entries: [entry] }]
+  }));
+  const detail = { owner, entry: { ...entry, owner, body: "Original body" } };
+  const read = vi.fn(async (_id: string, _signal: AbortSignal) => detail);
+  const partnerMemoryApi = vi.fn(() => ({ list, read, ownerKey: f.conversation.ownerKey }));
+  const openMessagingSettings = vi.fn();
+  Object.assign(f.app, { partnerMemoryApi });
+  Object.assign(f.conversation, { openMessagingSettings });
+  const { host, render } = await mount(f);
+  expect(list).not.toHaveBeenCalled();
+  await click(button(host, "Channels"));
+  expect(host.textContent).toContain("Feishu · Original assistant");
+  expect(host.textContent).toContain("Connected");
+  await click(button(host, "Manage channels"));
+  expect(openMessagingSettings).toHaveBeenCalledOnce();
+  await click(button(host, "Saved memories"));
+  expect(partnerMemoryApi).toHaveBeenCalledWith("partner", f.conversation.ownerKey);
+  expect(list).toHaveBeenCalledOnce();
+  const search = required(host.querySelector<HTMLInputElement>("input[type=search]"));
+  await input(search, "arch");
+  await input(search, "archive");
+  await act(async () => vi.advanceTimersByTimeAsync(210));
+  expect(list.mock.calls.map(call => call[0])).toEqual(["", "archive"]);
+  await click(button(host, "ArchiveOld record"));
+  expect(read.mock.calls[0]?.[0]).toBe("original");
+  expect(host.textContent).toContain("Original body");
+  await click(button(host, "Manage memories"));
+  expect(f.conversation.openLearningSettings).toHaveBeenCalledWith("memory");
+  await click(button(host, "Back"));
+  const late = deferred<typeof detail>();
+  read.mockReturnValueOnce(late.promise);
+  await click(button(host, "ArchiveOld record"));
+  const request = read.mock.calls.at(-1)![1];
+  await render(false);
+  expect(request.aborted).toBe(true);
+  await act(async () => { late.resolve(detail); await settle(); });
+  await render(true);
+  expect(host.textContent).not.toContain("Original body");
+  expect(button(host, "Saved memories").getAttribute("aria-expanded")).toBe("false");
+});
+
 function fixture(granted = true) {
   const session: SessionView = { id: "canonical", backendId: "backend", targetId: "home", name: "Partner", state: "idle", pinned: false, archived: false, generation: 1n, fastMode: false, permissionMode: "ask", planMode: false, updatedAt: 1_000 };
-  const partner = { id: "partner", profileVersion: 2n, displayName: "Aster" } as PartnerProfileView;
+  const partner = { id: "partner", profileVersion: 2n, displayName: "Aster", canonicalSessionId: "canonical", homeTargetId: "home" } as PartnerProfileView;
   const task: PartnerWorkbenchTaskView = { id: "task:one", kind: "session", sessionId: "original", project: "D:/project", title: "Draft", state: "stopped", group: "waiting", updatedAt: 1_000, sourceLabel: "Task", ownedBackground: false, unread: false, digest: { purpose: "Original purpose", recent: [] } };
   let view: PartnerWorkbenchView = { owner: { partnerId: partner.id, profileVersion: partner.profileVersion, sessionId: session.id, sessionGeneration: session.generation, targetId: session.targetId }, revision: 1n,
     projects: granted ? [{ path: "D:/project", name: "project", addedAt: 1_000, exists: true }] : [], judgments: [], projectOptions: [], tasks: granted ? [task] : [], candidates: [], briefs: [], outputs: [], olderCount: 0, truncated: false, unavailableSources: [] };

@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
-import { GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, ListPartnerRoutinesResponseSchema,
+import { MessagingChannel, MessagingConnectionRuntimeStatus, PartnerMemoryEditor, GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, ListPartnerRoutinesResponseSchema,
   PartnerGlancePhase, PartnerGlanceRowSchema, PartnerRoutineSchema, RevisionSchema,
   PartnerTaskOutputReadiness, PartnerTaskOutputSchema, SnapshotSchema, type PartnerAutonomyApi, type PartnerHomeApi,
   type PartnerRoutineApi, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
@@ -19,6 +19,8 @@ vi.mock("react-native", async () => {
   return { Alert: { alert: native.alert }, Platform: { OS: "ios" }, AppState: { get currentState() { return native.state; },
     addEventListener: (_event: string, callback: (value: string) => void) => { native.listeners.add(callback); return { remove: () => native.listeners.delete(callback) }; } },
     Modal: ({ visible, children, onDismiss }: { visible: boolean; children?: ReactNode; onDismiss?: () => void }) => { native.dismiss = onDismiss; return visible ? React.createElement("div", {}, children) : null; },
+    TextInput: ({ value, onChangeText, accessibilityLabel }: { value: string; onChangeText: (text: string) => void; accessibilityLabel: string }) =>
+      React.createElement("input", { "aria-label": accessibilityLabel, value, onChange: (event: { target: { value: string } }) => onChangeText(event.target.value) }),
     Text: element("span"), View: element("div"), ScrollView: element("div"), Pressable: element("button"),
     StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1 },
     Switch: ({ value, onValueChange, accessibilityLabel, disabled }: { value: boolean; onValueChange: (value: boolean) => void; accessibilityLabel: string; disabled: boolean }) =>
@@ -30,13 +32,13 @@ beforeEach(() => { native.state = "active"; native.alert.mockReset(); vi.stubGlo
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; native.listeners.clear(); native.dismiss = undefined; document.body.replaceChildren(); vi.unstubAllGlobals(); });
 async function fixture(homeApi?: PartnerHomeApi, initialOutputs: readonly PartnerTaskOutput[] = [],
   page = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", title: "Original review", targetId: "original", generation: 7n, online: true }] }),
-  snapshot?: Snapshot, routines?: PartnerAutonomyApi["routines"]) {
+  snapshot?: Snapshot, routines?: PartnerAutonomyApi["routines"], memoryFactory?: () => PartnerMemoryEditor, onManageMemory?: () => void) {
   const api: PartnerAutonomyApi = { ownerKey: "original-owner", routines, glance: vi.fn(async () => page), outputs: vi.fn(async () => [...initialOutputs]) };
   const close = vi.fn(), openTask = vi.fn(), homeSettings = vi.fn(), host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   const render = async (visible = true, source = api) => { await act(async () => { root!.render(<MobilePartnerGlanceSheet api={source} homeApi={homeApi} partnerId="partner" name="Ada" visible={visible} snapshot={snapshot}
     colors={{ background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ddd", accent: "#f90", negative: "#b00", brandBackground: "#ffe" }} locale="en"
     workspaceOwner={{ partnerId: "partner", profileVersion: 2n, sessionId: "home", sessionGeneration: 3n, targetId: "original" }}
-    onClose={close} onOpenTask={openTask} onHomeSettings={homeSettings} />); }); };
+    memoryFactory={memoryFactory} onManageMemory={onManageMemory} onClose={close} onOpenTask={openTask} onHomeSettings={homeSettings} />); }); };
   await render(); return { api, close, openTask, render, homeSettings };
 }
 function button(label: string): HTMLButtonElement { const value = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(item => item.textContent === label || item.getAttribute("aria-label") === label); expect(value).toBeDefined(); return value!; }
@@ -50,9 +52,47 @@ function section(title: string) {
   return Array.from(heading!.parentElement!.querySelectorAll("button")).map(item => item.textContent);
 }
 describe("native Partner glance", () => {
+  it("scopes channels and memory reads to the foreground Home and opens settings after dismissal", async () => {
+    const owner = { partnerId: "partner", canonicalSessionId: "home", homeTargetId: "original", revision: 3n, readOnly: false, memoryEnabled: true };
+    const entry = { id: "original", kind: "project" as const, title: "Project memo", preview: "A note", updatedAt: 1_000, revision: 2n };
+    const list = vi.fn(async () => ({ owner, truncated: false, groups: [{ kind: entry.kind, count: 1, entries: [entry] }] }));
+    const read = vi.fn(async (_id: string, _signal: AbortSignal) => ({ owner, entry: { ...entry, owner, body: "Original memo text" } }));
+    const manage = vi.fn(), factory = vi.fn(() => new PartnerMemoryEditor({ ownerKey: "original-owner", list, read,
+      save: vi.fn(), remove: vi.fn(), preferences: vi.fn(), savePreferences: vi.fn() }, owner));
+    const f = await fixture(undefined, [], create(GetPartnerGlanceResponseSchema, { partnerId: "partner", workspace: {
+      owner: { partnerId: "partner", profileVersion: 2n, sessionId: "home", sessionGeneration: 3n, targetId: "original" },
+      channels: [{ channel: MessagingChannel.TELEGRAM, displayName: "Support", runtimeStatus: MessagingConnectionRuntimeStatus.AUTH_LOSS }]
+    } }), undefined, undefined, factory, manage);
+    expect(document.body.textContent).toContain("Telegram · Support");
+    expect(document.body.textContent).toContain("Authorization required");
+    expect(list).not.toHaveBeenCalled();
+    await act(async () => button("Saved memories").click());
+    expect(list).toHaveBeenCalledOnce();
+    await act(async () => button("Project memo").click());
+    expect(read.mock.calls[0]?.[0]).toBe("original");
+    expect(document.body.textContent).toContain("Original memo text");
+    await act(async () => button("Back").click());
+    read.mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => button("Project memo").click());
+    const change = (state: string) => act(async () => { native.state = state; for (const listener of native.listeners) listener(state); });
+    await change("background");
+    expect(read.mock.calls.at(-1)![1].aborted).toBe(true);
+    expect(document.body.textContent).not.toContain("Telegram · Support");
+    await change("active");
+    expect(document.body.textContent).not.toContain("Original memo text");
+    await act(async () => button("Saved memories").click());
+    await act(async () => button("Manage memories").click());
+    expect(f.close).toHaveBeenCalledOnce();
+    expect(manage).not.toHaveBeenCalled();
+    await f.render(false);
+    await act(async () => native.dismiss?.());
+    expect(manage).toHaveBeenCalledOnce();
+  });
+
   it.each(["original", "retired"])("shows projects and routine status only for the %s home", async targetId => {
     await fixture(undefined, [], create(GetPartnerGlanceResponseSchema, { partnerId: "partner", workspace: {
       owner: { partnerId: "partner", profileVersion: 2n, sessionId: "home", sessionGeneration: 3n, targetId },
+      channels: [{ channel: MessagingChannel.TELEGRAM, displayName: "Alpha", runtimeStatus: MessagingConnectionRuntimeStatus.CONNECTED }],
       projectNames: ["Project Alpha"], automations: [{ source: { case: "routineId", value: "routine" }, title: "Review Alpha", enabled: false }]
     } }));
     if (targetId === "original") {

@@ -911,6 +911,7 @@ export interface PartnerWorkbenchProjectBriefView {
     readonly unavailable?: "not_supported" | "no_credential" | "unavailable" };
 }
 export interface PartnerWorkbenchView {
+  readonly channels?: readonly import("@joko/contracts").PartnerWorkspaceChannel[];
   readonly owner: PartnerWorkbenchOwnerView;
   readonly revision: bigint;
   readonly projects: readonly { readonly path: string; readonly name: string; readonly addedAt: number; readonly exists: boolean;

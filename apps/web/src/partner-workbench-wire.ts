@@ -65,7 +65,7 @@ function brief(value: contract.PartnerWorkbenchProjectBrief): PartnerWorkbenchPr
 export function mapPartnerWorkbench(value: contract.PartnerWorkbenchSnapshot | undefined, mapPullRequest: PullRequestMapper): PartnerWorkbenchView {
   if (value?.owner === undefined || value.revision === undefined || value.revision.value < 1n) throw new Error("The workbench owner is unavailable.");
   return { owner: { partnerId: value.owner.partnerId, profileVersion: value.owner.profileVersion, sessionId: value.owner.sessionId, sessionGeneration: value.owner.sessionGeneration, targetId: value.owner.targetId }, revision: value.revision.value,
-    projects: value.projects.map((row) => ({ path: row.path, name: row.name, addedAt: time(row.addedAt), exists: row.exists,
+    channels: value.channels, projects: value.projects.map((row) => ({ path: row.path, name: row.name, addedAt: time(row.addedAt), exists: row.exists,
       ...(row.sourceComputerId === undefined ? {} : { sourceComputerId: row.sourceComputerId }), ...(row.sourceComputerName === undefined ? {} : { sourceComputerName: row.sourceComputerName }),
       ...(row.readOnly === undefined ? {} : { readOnly: row.readOnly }) })), judgments: value.judgments.map(judgment),
     projectOptions: value.projectOptions.map((row) => ({ path: row.path, name: row.name, taskCount: row.taskCount, nativeCount: row.nativeCount, automationCount: row.automationCount, repository: row.repository, granted: row.granted })),

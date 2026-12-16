@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { PartnerTaskOutputReadiness,
+  partnerMemoryMessages, partnerWorkspaceChannelLabel, partnerWorkspaceMessages, type PartnerMemoryEditor,
   confirmPartnerGlanceTask, isValidCodeHostPullRequestReference, partnerAutonomyMessages, partnerGlanceSections, readPartnerGlance,
   partnerGlanceWorkspace, setPartnerGlanceRoutineEnabled, type GetPartnerGlanceResponse, type PartnerAutonomyApi, type PartnerGlanceOwner, type PartnerGlanceRoutine,
   type PartnerGlanceRow, type PartnerGlanceSection, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
@@ -13,10 +14,12 @@ import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileRadius } from "./mobile-surface-style";
 
-export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visible, snapshot, workspaceOwner, colors, locale, onClose, onOpenTask, onHomeSettings }: {
+export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visible, snapshot, workspaceOwner, memoryFactory, onManageMemory, colors, locale, onClose, onOpenTask, onHomeSettings }: {
   readonly api: PartnerAutonomyApi; readonly partnerId: string; readonly name: string; readonly visible: boolean; readonly snapshot?: Snapshot;
   readonly homeApi?: PartnerHomeApi;
   readonly workspaceOwner?: PartnerGlanceOwner;
+  readonly memoryFactory?: () => PartnerMemoryEditor | undefined;
+  readonly onManageMemory?: () => void;
   readonly colors: MobilePartnersColors; readonly locale: MobileSupportedLocale; readonly onClose: () => void;
   readonly onOpenTask: (sessionId: string) => void; readonly onHomeSettings: () => void;
 }) {
@@ -32,8 +35,8 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   const [routineBusy, setRoutineBusy] = useState(false), [routineFailed, setRoutineFailed] = useState(false);
   const routineMutation = useRef<AbortController | undefined>(undefined);
   const taskFlight = useRef<AbortController | undefined>(undefined);
-  const pending = useRef<(() => void) | undefined>(undefined), current = useRef({ visible, api, onOpenTask, onHomeSettings });
-  current.current = { visible, api, onOpenTask, onHomeSettings };
+  const pending = useRef<(() => void) | undefined>(undefined), current = useRef({ visible, api, onOpenTask, onHomeSettings, onManageMemory });
+  current.current = { visible, api, onOpenTask, onHomeSettings, onManageMemory };
   const deliver = () => { const action = pending.current; pending.current = undefined; if (action && alive.current && !current.current.visible
     && current.current.api === api && AppState.currentState === "active") action(); };
   const close = () => { routineMutation.current?.abort(); onClose(); };
@@ -153,7 +156,7 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   };
   return <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onDismiss={deliver} onRequestClose={close}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><View style={styles.header}><Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 20 }}>{name} · {m.glance}</Text>{action(m.close, close)}</View>
-        <ScrollView contentContainerStyle={styles.content}>
+        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
           <Text accessibilityRole="header" style={{ color: colors.muted }}>{m.computers}</Text>
           {home?.home ? <View style={styles.section}>
             <View><Text style={{ color: colors.ink }}>{home.home.deviceName}</Text><Text style={{ color: colors.muted }}>{m.here} · {home.home.available ? m.online : m.offline}</Text></View>
@@ -175,6 +178,20 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
           {workspaceOwner && (observation?.workspaceUnavailable || observation?.workspace && !workspace) && <View>
             <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.workspaceFailed}</Text>
             {action(m.refresh, () => setRefresh(value => value + 1))}</View>}
+          {workspace && visible && foreground && !failed && <>
+            <View style={styles.section}>
+              <Text accessibilityRole="header" style={{ color: colors.muted }}>{partnerWorkspaceMessages(locale).channels}</Text>
+              {workspace.channels.length === 0 && <Text style={{ color: colors.muted }}>{partnerWorkspaceMessages(locale).none}</Text>}
+              {workspace.channels.map((channel, index) => {
+                const { name: label, status } = partnerWorkspaceChannelLabel(channel, locale);
+                return <View style={styles.automationRow} key={index}><Text style={[styles.automationLabel, { color: colors.ink }]}>{label}</Text>
+                  <Text style={{ color: colors.muted }}>{status}</Text></View>;
+              })}
+            </View>
+            {memoryFactory && <GlanceMemories key={JSON.stringify([api.ownerKey, partnerId, String(profileVersion), sessionId, String(sessionGeneration), targetId])}
+              colors={colors} locale={locale} memoryFactory={memoryFactory}
+              manage={onManageMemory && (() => afterClose(() => current.current.onManageMemory?.()))} />}
+          </>}
           {!!workspace?.projects.length && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.projects}</Text>
             {workspace.projects.map((project, index) => <Text key={index} style={{ color: colors.ink }}>{project}</Text>)}</View>}
           {!!workspace?.automations.length && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.automations}</Text>
@@ -216,6 +233,62 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
       </SafeAreaView>
     </Modal>;
 }
+type GlanceMemoryProps = {
+  colors: MobilePartnersColors; locale: MobileSupportedLocale; manage?: () => void;
+};
+
+function GlanceMemories({ memoryFactory, ...props }: GlanceMemoryProps & { memoryFactory: () => PartnerMemoryEditor | undefined }) {
+  const [editor, setEditor] = useState<PartnerMemoryEditor | null>();
+  const m = partnerMemoryMessages(props.locale);
+  return <View style={styles.section}>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: editor !== undefined }} accessibilityLabel={m.title}
+      onPress={() => {
+        if (AppState.currentState === "active") setEditor(editor === undefined ? memoryFactory() ?? null : undefined);
+      }} style={[styles.action, { borderColor: props.colors.border }]}>
+      <Text style={{ color: props.colors.ink }}>{m.title}</Text>
+    </Pressable>
+    {editor === null && <Text accessibilityRole="alert" style={{ color: props.colors.negative }}>{m.failed}</Text>}
+    {editor && <GlanceMemoryReader {...props} editor={editor} />}
+  </View>;
+}
+
+function GlanceMemoryReader({ colors, locale, editor, manage }: GlanceMemoryProps & { editor: PartnerMemoryEditor }) {
+  const m = partnerMemoryMessages(locale);
+  const state = useSyncExternalStore(editor.subscribe, editor.snapshot);
+  useEffect(() => {
+    editor.activate();
+    void editor.refresh();
+    return () => editor.suspend();
+  }, [editor]);
+  const action = (label: string, handler: () => void) => <Pressable accessibilityRole="button" accessibilityLabel={label}
+    disabled={state.busy} onPress={() => { if (AppState.currentState === "active") handler(); }}
+    style={[styles.action, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{label}</Text></Pressable>;
+  return <>
+    {state.view === "list" ? <>
+      <TextInput accessibilityLabel={m.search} placeholder={m.search} placeholderTextColor={colors.muted}
+        value={state.query} maxLength={200} onChangeText={value => editor.search(value)}
+        style={[styles.action, { borderColor: colors.border, color: colors.ink }]} />
+      {state.catalog?.truncated && <Text style={{ color: colors.muted }}>{m.truncated}</Text>}
+      {state.catalog?.groups.every(group => !group.count) && <Text style={{ color: colors.muted }}>{state.query.trim() ? m.noResults : m.empty}</Text>}
+      {state.catalog?.groups.map(group => !group.count ? null : <View style={styles.section} key={group.kind}>
+        <Text accessibilityRole="header" style={{ color: colors.muted }}>{m[group.kind]} · {group.count}</Text>
+        {group.entries.map(entry => <View key={entry.id}>
+          {action(entry.title, () => { void editor.open(entry.id); })}
+          {!!entry.preview && <Text numberOfLines={2} style={{ color: colors.muted }}>{entry.preview}</Text>}
+        </View>)}
+      </View>)}
+    </> : <>
+      {action(m.back, () => { void editor.back(); })}
+      {state.detail && <><Text accessibilityRole="header" style={{ color: colors.ink }}>{state.detail.title}</Text>
+        <Text selectable style={{ color: colors.ink }}>{state.detail.body}</Text></>}
+    </>}
+    {state.busy && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{m.loading}</Text>}
+    {state.error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m[state.error]}</Text>}
+    {action(m.refresh, () => { void editor.refresh(); })}
+    {manage && action(partnerWorkspaceMessages(locale).manageMemory, manage)}
+  </>;
+}
+
 const styles = StyleSheet.create({ screen: { flex: 1 }, header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 14, gap: 10 },
   content: { padding: 16, gap: 16, paddingBottom: 30 }, section: { gap: 10 },
   automationRow: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 12 }, automationLabel: { flex: 1 },
