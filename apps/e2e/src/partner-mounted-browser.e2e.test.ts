@@ -552,6 +552,9 @@ describe("mounted Partner collaboration product chain", () => {
     const footer = page.locator("[data-timeline-item-ids]").filter({ hasText: answer }).locator("[data-partner-learning-footer] button").filter({ hasText: title });
     await footer.waitFor({ state: "visible", timeout: 30_000 });
     await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Saved nodes", exact: true }).click();
+    await page.locator(".connection-card .profile-card").filter({ hasText: "File memory reader" })
+      .getByRole("button", { name: "Connect", exact: true }).click();
     await footer.click({ timeout: 30_000 });
     await page.locator(".partner-memory__list").getByRole("button", { name: title, exact: true }).click();
     await page.locator(".partner-memory__body").getByText("The ferry arrives at noon.", { exact: true }).waitFor();
