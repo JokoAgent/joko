@@ -192,15 +192,18 @@ export class TransportFault extends Error {
   }
 }
 
+export type AcpTransientFaultKind = "entity_not_found" | "invalid_argument";
+
 export class RpcRemoteFault extends Error {
   readonly rpcCode: number;
   readonly requestMethod?: string;
   readonly archivedResumeThreadId: string | undefined;
   readonly accountTokenExpired: boolean;
   readonly acpAccountFailure?: AcpAccountFailure;
+  readonly acpTransientFault?: AcpTransientFaultKind;
 
   constructor(rpcCode: number, archivedResumeThreadId?: string, accountTokenExpired = false, requestMethod?: string,
-    acpAccountFailure?: AcpAccountFailure, readonly acpPromptRefused = false) {
+    acpAccountFailure?: AcpAccountFailure, readonly acpPromptRefused = false, acpTransientFault?: AcpTransientFaultKind) {
     super("The Codex app-server rejected the request.");
     this.name = "RpcRemoteFault";
     this.rpcCode = rpcCode;
@@ -208,6 +211,7 @@ export class RpcRemoteFault extends Error {
     this.accountTokenExpired = accountTokenExpired;
     if (requestMethod !== undefined) this.requestMethod = requestMethod;
     if (acpAccountFailure !== undefined) this.acpAccountFailure = acpAccountFailure;
+    if (acpTransientFault !== undefined) this.acpTransientFault = acpTransientFault;
   }
 }
 
@@ -228,6 +232,32 @@ function acpAccountFailure(method: string | undefined, code: number, data: unkno
   return;
 }
 
+const ACP_TRANSIENT_NOT_FOUND_RE = /\bNOT_FOUND\s*\(code\s+404\):\s*Requested entity was not found\b/iu;
+const ACP_TRANSIENT_INVALID_ARGUMENT_RE = /\bINVALID_ARGUMENT\s*\(code\s+400\):\s*Request contains an invalid argument\.?\s*$/iu;
+
+function acpTransientPromptFault(requestMethod: string | undefined, message: unknown, data: unknown): AcpTransientFaultKind | undefined {
+  if (requestMethod !== "session/prompt") return undefined;
+  const candidates: string[] = [];
+  const collect = (value: unknown, depth: number) => {
+    if (depth > 4 || value == null) return;
+    if (typeof value === "string") {
+      if (value.length <= 16_384) candidates.push(value);
+      return;
+    }
+    if (typeof value === "object" && !Array.isArray(value)) {
+      const record = value as Record<string, unknown>;
+      for (const key of ["message", "detail", "details", "error", "data"]) collect(record[key], depth + 1);
+    }
+  };
+  collect(message, 0);
+  collect(data, 0);
+  for (const text of candidates) {
+    if (ACP_TRANSIENT_NOT_FOUND_RE.test(text) && !/\bmodel_not_found\b/iu.test(text)) return "entity_not_found";
+    if (ACP_TRANSIENT_INVALID_ARGUMENT_RE.test(text) && !/\binvalid_request(?:_error)?\b/iu.test(text)) return "invalid_argument";
+  }
+  return undefined;
+}
+
 /** Retain only an exact protocol refusal; remote error text/data can contain secrets. */
 export function remoteRpcFault(code: number, message: unknown, data: unknown, resumeThreadId?: string, requestMethod?: string): RpcRemoteFault {
   const archived = code === -32600 && data === undefined && resumeThreadId !== undefined
@@ -235,8 +265,9 @@ export function remoteRpcFault(code: number, message: unknown, data: unknown, re
   const expired = requestMethod === "account/rateLimits/read" && typeof message === "string" && message.length <= 16_384
     && /\b401\b/u.test(message) && /\btoken_expired\b/u.test(message) && !/token_revoked|token_invalidated|refresh_token_reused/u.test(message);
   const refused = requestMethod === "session/prompt" && (isProviderRefusalError(message) || isProviderRefusalError(data));
+  const transientFault = refused ? undefined : acpTransientPromptFault(requestMethod, message, data);
   return new RpcRemoteFault(code, archived ? resumeThreadId : undefined, expired, requestMethod,
-    refused ? undefined : acpAccountFailure(requestMethod, code, data), refused);
+    refused ? undefined : acpAccountFailure(requestMethod, code, data), refused, transientFault);
 }
 
 export function isAmbiguousDispatchFailure(error: unknown): boolean {

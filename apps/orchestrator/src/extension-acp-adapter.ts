@@ -18,6 +18,7 @@ import {
   mergeAcpBriefingSkills,
   type AcpBriefingSkill
 } from "./extension-acp-skills.js";
+import { isAntigravityProviderId } from "./session-runtime-recovery.js";
 import { RpcRemoteFault, TransportFault, type AcpAccountFailure, type RpcTransport, type RpcTransportHandlers } from "@joko/adapter-codex";
 import {
   assertHostedExecution, CAPABILITIES, CapabilityDrivenBackendAdapter, hostedExecutionEnvironmentNote, JokoError, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, redactSecrets,
@@ -357,7 +358,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       await this.sendSteer(session, input, context);
       return;
     }
-    if (session.turn !== undefined || input.disposition !== "prompt" || input.files.length > 0 ||
+    if (session.turn !== undefined || (input.disposition !== "prompt" && input.disposition !== "follow_up") || input.files.length > 0 ||
       input.images.length > 0 && !session.canUseImages) throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
     if (session.preparingPrompt) throw acpError("ACP_TASK_BUSY", "The task engine is already preparing a prompt.");
     session.preparingPrompt = true;
@@ -536,6 +537,22 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           if (failure.acpPromptRefused && !turn.cancelled) {
             return this.finishTurn(session, turn, "failed", "The model provider blocked this response under its safety policy.",
               "refusal", undefined, "CONTENT_POLICY");
+          }
+          if (failure.acpTransientFault !== undefined && !turn.cancelled
+            && (isAntigravityProviderId(this.options.id) || isAntigravityProviderId(this.options.name))) {
+            const errorCode = failure.acpTransientFault === "entity_not_found"
+              ? "ACP_TRANSIENT_ENTITY_NOT_FOUND"
+              : "ACP_TRANSIENT_INVALID_ARGUMENT";
+            const errorMessage = failure.acpTransientFault === "entity_not_found"
+              ? "NOT_FOUND (code 404): Requested entity was not found."
+              : "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+            try {
+              await this.finishTurn(session, turn, "failed", errorMessage, undefined, undefined, errorCode, true);
+            } finally {
+              // Actively tear down the faulted ACP runtime so bounded continuation starts fresh.
+              await this.stop(context.sessionId, session, true);
+            }
+            return;
           }
           return this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine rejected the prompt.");
         }
@@ -1403,7 +1420,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     error?: string,
     stopReason?: string,
     usage?: UsageSnapshot,
-    errorCode = "ACP_PROMPT_INTERRUPTED"
+    errorCode = "ACP_PROMPT_INTERRUPTED",
+    retryable = false
   ): Promise<void> {
     if (!this.clearTurn(session, turn)) return;
     // A trailing phase settles in the message itself, including on replay.
@@ -1424,7 +1442,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         ...(usage === undefined ? {} : { usage }), nativeHistory: {} });
     }
     if (outcome === "failed" && error !== undefined) await turn.context.emit({
-      type: "error", terminal: true, error: acpError(errorCode, error, true).publicError
+      type: "error", terminal: true, error: acpError(errorCode, error, !retryable, undefined, retryable).publicError
     });
     await turn.context.emit({ type: "done", outcome });
     this.armOpenToolTimer(session);
@@ -1605,7 +1623,7 @@ function selectionSignature(configurations: readonly ConfigOption[]): string {
   return `${model}\0${effort}`;
 }
 
-function acpError(code: string, message: string, stateMayHaveChanged = false, options?: ErrorOptions): JokoError {
-  return new JokoError({ code, message, phase: "runtime", retryable: false, stateMayHaveChanged,
+function acpError(code: string, message: string, stateMayHaveChanged = false, options?: ErrorOptions, retryable = false): JokoError {
+  return new JokoError({ code, message, phase: "runtime", retryable, stateMayHaveChanged,
     recovery: "Check the approved plugin and reopen the affected task." }, options);
 }

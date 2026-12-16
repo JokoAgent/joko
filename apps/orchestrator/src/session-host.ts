@@ -238,6 +238,8 @@ import {
 } from "./session-runtime-control.js";
 import type { PairedWorkerRuntimeHandoffs } from "./paired-worker-runtime.js";
 import {
+  ACP_TRANSIENT_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
+  isAcpTransientRecoveryError,
   isConfirmedTaskModelGroupOverload,
   isSafeSessionRuntimeRecoveryError,
   SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
@@ -9123,11 +9125,14 @@ export class SessionHost {
       return;
     }
     const messageInput = item !== undefined && this.#trustedMessageInput(item);
+    const recoveryEvidence = contextRecoveryEvidence(this.#store, sessionId, runId);
+    const acpTransient = isAcpTransientRecoveryError(error);
     if (
       item === undefined
       || (run.source !== "user" && !messageInput && !ownedContinuation)
       || (!ownedContinuation && (run.source === "user" || messageInput) && item.disposition !== "prompt")
-      || contextRecoveryEvidence(this.#store, sessionId, runId).hasExternalDispatchOwner
+      || recoveryEvidence.hasExternalDispatchOwner
+      || (acpTransient && !recoveryEvidence.hasRecoverableSessionContext)
     ) {
       if (ownedContinuation) this.#clearSessionRuntimeRecovery(sessionId, "exhausted", error);
       return;
@@ -9142,8 +9147,11 @@ export class SessionHost {
       rootRunId: runId
     };
     if (state.timer !== undefined) return;
+    const maxConsecutiveAttempts = acpTransient
+      ? ACP_TRANSIENT_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS
+      : SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS;
     if (
-      state.consecutiveAttempts >= SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS
+      state.consecutiveAttempts >= maxConsecutiveAttempts
       || state.episodeAttempts >= SESSION_RUNTIME_RECOVERY_MAX_EPISODE_ATTEMPTS
     ) {
       this.#clearSessionRuntimeRecovery(sessionId, "exhausted", error);
@@ -9239,14 +9247,15 @@ export class SessionHost {
       this.#clearSessionRuntimeRecovery(sessionId, "cancelled");
       return;
     }
+    const acpTransient = isAcpTransientRecoveryError(failedError);
     const automaticContinuation = {
       recoveryId: continuation.recoveryId,
       sourceRunId: continuation.sourceRunId,
       attempt: continuation.attempt,
-      maximumAttempts: bindGroup ? 1 : SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
+      maximumAttempts: bindGroup ? 1 : acpTransient ? ACP_TRANSIENT_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS : SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
       sessionTotal: state.totalAttempts
     };
-    const prompt: PromptInput = evidence.hasAssistantOrToolEffects
+    const prompt: PromptInput = evidence.hasAssistantOrToolEffects || (acpTransient && evidence.hasRecoverableSessionContext)
       ? {
           text: CONTINUE_INTERRUPTED_RUN,
           images: [],
@@ -23616,11 +23625,14 @@ function contextRecoveryEvidence(
   runId: string
 ): {
   readonly hasAssistantOrToolEffects: boolean;
+  readonly hasRecoverableSessionContext: boolean;
   readonly hasExternalDispatchOwner: boolean;
 } {
   let hasAssistantOrToolEffects = false;
+  let hasRecoverableSessionContext = false;
   let hasExternalDispatchOwner = false;
   for (const event of listAllVisibleSessionEvents(store, sessionId)) {
+    if (isContextRecoverySideEffect(event)) hasRecoverableSessionContext = true;
     if (event.runId !== runId) continue;
     if (
       event.payload.type === "message_complete" &&
@@ -23631,7 +23643,7 @@ function contextRecoveryEvidence(
     }
     if (isContextRecoverySideEffect(event)) hasAssistantOrToolEffects = true;
   }
-  return { hasAssistantOrToolEffects, hasExternalDispatchOwner };
+  return { hasAssistantOrToolEffects, hasRecoverableSessionContext, hasExternalDispatchOwner };
 }
 
 function isContextRecoverySideEffect(event: PersistedEvent): boolean {

@@ -1,8 +1,10 @@
+import { isAcpTransientEntityNotFoundError, isAcpTransientInvalidArgumentError } from "./session-runtime-recovery.js";
+
 export interface ProviderGroupFailureSignals {
   readonly message?: string; readonly code?: string; readonly reason?: string; readonly sdkError?: string;
   readonly errorStatus?: number; readonly usageLimit?: boolean; readonly codexErrorInfo?: string;
   readonly toolLoop?: boolean; readonly usageResetAt?: number; readonly stateMayHaveChanged?: boolean;
-  readonly modelScoped?: boolean;
+  readonly modelScoped?: boolean; readonly providerId?: string;
 }
 export type ProviderGroupFailurePhase = "start" | "run" | "target";
 export type ProviderGroupFailureCause = "usage-limit" | "auth" | "overload" | "unavailable" | "failed";
@@ -64,6 +66,8 @@ export function decideProviderGroupFailure(signals: ProviderGroupFailureSignals 
     || signals.errorStatus === 429 || /rate.?limit|usage.?limit|quota|too\s*many\s*requests|insufficient[_ ](?:credit|balance)|billing.{0,20}(?:exhaust|deplet)/iu.test(message)) return change("usage-limit");
   if (code === "AUTH_REQUIRED" || signals.sdkError === "authentication_failed" || signals.codexErrorInfo === "unauthorized" || signals.errorStatus === 401
     || /\b(?:authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/iu.test(message)) return change("auth");
+  const transientAcp = isAcpTransientEntityNotFoundError(signals) || isAcpTransientInvalidArgumentError(signals);
+  if (transientAcp) return change("failed");
   if (signals.sdkError === "invalid_request" || [400, 413, 422].includes(signals.errorStatus ?? 0)) return stay("invalid-request");
   if (["CONTENT_POLICY", "CONTENT_FILTER", "POLICY_VIOLATION"].includes(code ?? "")) return stay("policy");
   if (code && LOST.has(code) || reason === "hosted_agent_lost") return change("unavailable", "lost");
