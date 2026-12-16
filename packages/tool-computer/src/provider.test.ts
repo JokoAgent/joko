@@ -736,6 +736,8 @@ describe("public computer automation surface", () => {
     const enumerationHarness = connectionHarness([enumerationConnection]);
     const enumeration = new UndecoratedComputerToolProvider({
       platform: "linux",
+      // Exercise the timeout without borrowing a display from the test runner.
+      environment: {},
       connectionFactory: enumerationHarness.factory,
       idFactory: () => "fence"
     });

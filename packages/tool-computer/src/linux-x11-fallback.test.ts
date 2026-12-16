@@ -1,3 +1,6 @@
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { hostname } from "node:os";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -147,6 +150,49 @@ describe("Linux X11 EWMH / wmctrl degraded computer fallback (D4-4B-C3)", () => 
     expect(run).toHaveBeenCalledTimes(2);
     expect(run.mock.calls[1]![0].command).toBe("wmctrl");
   });
+
+  it.runIf(process.env["JOKO_TEST_X11_ENUMERATION"] === "1")("enumerates an owned X11 window and process after a single driver timeout per request", async () => {
+    expect(isLinuxX11EwmhSession()).toBe(true);
+    const title = `Joko enumeration ${process.pid}`;
+    const child = spawn("xmessage", ["-title", title, "-timeout", "25", "Window enumeration"], { stdio: "ignore" });
+    await once(child, "spawn");
+    const closed = once(child, "close");
+    const timeout = vi.fn(async () => { throw new Error("driver request timed out after 45000ms"); });
+    const provider = new ComputerToolProvider({
+      connectionFactory: () => ({
+        async connect() {},
+        async listTools() { return { tools: ["list_windows", "list_apps"].map(name => ({
+          name, inputSchema: { type: "object", properties: { session: { type: "string" } } }
+        })) }; },
+        callTool: timeout, async close() {}
+      })
+    });
+    try {
+      // Xt clients do not consistently publish their PID. Supply the actual child identity on this private X server.
+      await vi.waitFor(() => {
+        execFileSync("xprop", ["-name", title, "-f", "_NET_WM_PID", "32c", "-set", "_NET_WM_PID", String(child.pid),
+          "-f", "WM_CLIENT_MACHINE", "8s", "-set", "WM_CLIENT_MACHINE", hostname()], { stdio: "pipe" });
+        expect(execFileSync("xprop", ["-name", title, "WM_STATE"], { encoding: "utf8" })).toContain("Normal");
+      }, { timeout: 5000 });
+      const session = await provider.openSession("x11-enumeration");
+      const window = await provider.callTool(session, "list_windows", {});
+      expect(window.structuredContent).toMatchObject({
+        ok: true, source: LINUX_X11_EWMH_FALLBACK_SOURCE, degraded: true, accessibility_unavailable: true,
+        windows: [expect.objectContaining({ pid: child.pid, title, is_on_screen: true })]
+      });
+      expect(timeout).toHaveBeenCalledTimes(1);
+      const apps = await provider.callTool(session, "list_apps", {});
+      expect(apps.structuredContent).toMatchObject({
+        ok: true, source: LINUX_X11_EWMH_FALLBACK_SOURCE, degraded: true, accessibility_unavailable: true,
+        apps: [expect.objectContaining({ pid: child.pid, name: "xmessage", windows: [expect.objectContaining({ title })] })]
+      });
+      expect(timeout).toHaveBeenCalledTimes(2);
+    } finally {
+      child.kill();
+      await closed;
+      await provider.closeAll();
+    }
+  }, 20_000);
 
   it("triggers Linux X11 fallback from ComputerToolProvider on list_windows and list_apps timeouts and skips Wayland", async () => {
     const run = vi.fn(async (req: ComputerCommandRequest) => {

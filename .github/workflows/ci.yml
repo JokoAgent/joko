@@ -1569,6 +1569,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
+      - name: Verify Computer enumeration after driver timeout on a private X11 desktop
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && runner.os == 'Linux' && inputs.scope != 'desktop-product' }}
+        shell: bash
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" bash scripts/ci/run-linux-gui.sh pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/linux-x11-fallback.test.ts
+        env:
+          JOKO_TEST_X11_ENUMERATION: "1"
+          XDG_SESSION_TYPE: x11
+          WAYLAND_DISPLAY: ""
+
       - name: Run workspace package tests (Linux)
         id: workspace_packages_linux
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.codex_native.outcome == 'success' && steps.codex_sandbox.outcome == 'success' && runner.os == 'Linux' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
