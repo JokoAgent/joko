@@ -285,7 +285,8 @@ describe("Partner workbench service and Queue ownership", () => {
     expect(read).not.toHaveBeenCalled();
     const result = await glance(true);
     expect(result.workspace).toMatchObject({ owner: { partnerId: f.partner.id, sessionId: f.partner.canonicalSessionId },
-      projectNames: ["project"], automations: [{ source: { case: "routineId", value: routine.id }, title: "Evening review", enabled: true }] });
+      projectNames: ["project"], automations: [{ source: { case: "routineId", value: routine.id }, title: "Evening review", enabled: true,
+        writableRoutineRevision: { value: BigInt(routine.revision) } }] });
     const serialized = JSON.stringify(result.workspace, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value);
     expect(serialized).not.toContain("Private review instructions");
     expect(serialized).not.toContain(JSON.stringify(f.project).slice(1, -1));

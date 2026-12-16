@@ -68,6 +68,7 @@ export function toProtoGlanceWorkspace(view: Awaited<ReturnType<PartnerWorkbench
     automations: view.automations.map(item => ({
       source: item.source === "routineId" ? { case: "routineId" as const, value: item.id } : { case: "scheduleId" as const, value: item.id },
       title: item.title, enabled: item.enabled, state: STATES[item.state],
+      ...(item.writableRoutineRevision === undefined ? {} : { writableRoutineRevision: toProtoRevision(BigInt(item.writableRoutineRevision)) }),
       ...(item.nextRunAt === undefined ? {} : { nextRunAt: toProtoTimestamp(item.nextRunAt) })
     }))
   });

@@ -1,5 +1,7 @@
+import { create } from "@bufbuild/protobuf";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
 import { PartnerGlancePhase, type PartnerGlanceRow, type GetPartnerGlanceResponse } from "./gen/joko/v1/partner_autonomy_pb.js";
+import { RoutineDefinitionSchema } from "./gen/joko/v1/partner_routine_pb.js";
 import { PartnerWorkbenchTaskState, type PartnerWorkbenchOwner } from "./gen/joko/v1/partner_workbench_pb.js";
 import { partnerAutonomyMessages, type PartnerAutonomyApi } from "./partner-autonomy.js";
 import { classifyTaskInbox, taskInboxSections, taskSnoozeDeadline } from "./task-inbox.js";
@@ -78,6 +80,12 @@ export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerI
 
 export type PartnerGlanceOwner = Pick<PartnerWorkbenchOwner, "partnerId" | "profileVersion" | "sessionId" | "sessionGeneration" | "targetId">;
 
+export interface PartnerGlanceRoutine {
+  readonly id: string;
+  readonly revision: bigint;
+  readonly enabled: boolean;
+}
+
 export function partnerGlanceWorkspace(page: GetPartnerGlanceResponse | undefined, expected: PartnerGlanceOwner | undefined, locale?: string) {
   const view = page?.workspace, owner = view?.owner;
   if (!page || !expected || !view || !owner || page.workspaceUnavailable || expected.partnerId !== page.partnerId
@@ -91,7 +99,35 @@ export function partnerGlanceWorkspace(page: GetPartnerGlanceResponse | undefine
       : item.state === PartnerWorkbenchTaskState.QUEUED ? m.queued : item.enabled ? m.enabled : m.disabled;
     const next = item.enabled && item.nextRunAt ? new Date(timestampMs(item.nextRunAt)) : undefined;
     const time = next && Number.isFinite(next.getTime()) ? next.toLocaleString(locale === "zh-CN" ? "zh-CN" : "en") : undefined;
-    return [{ key: `${item.source.case}:${item.source.value}`, title: item.title, status: time ? `${status} · ${time}` : status }];
+    const revision = item.writableRoutineRevision?.value;
+    const routine = item.source.case === "routineId" && revision && revision > 0n
+      ? { id: item.source.value, revision, enabled: item.enabled } : undefined;
+    return [{ key: `${item.source.case}:${item.source.value}`, title: item.title, status: time ? `${status} · ${time}` : status, routine }];
   });
   return { projects: view.projectNames, automations };
+}
+
+export async function setPartnerGlanceRoutineEnabled(api: PartnerAutonomyApi, owner: PartnerGlanceOwner, partnerRevision: bigint,
+  observed: PartnerGlanceRoutine, enabled: boolean, signal: AbortSignal): Promise<void> {
+  const writer = api.routines?.(owner.partnerId);
+  if (!writer || writer.ownerKey !== api.ownerKey) throw new Error("The Partner routine owner changed.");
+  const [page, catalog] = await Promise.all([api.glance(owner.partnerId, signal, undefined, true), writer.list(signal)]);
+  signal.throwIfAborted();
+  const entries = partnerGlanceWorkspace(page, owner)?.automations.filter(item => item.routine?.id === observed.id);
+  const current = entries?.length === 1 ? entries[0]?.routine : undefined;
+  const selected = catalog.routines.find(routine => routine.id === observed.id);
+  if (page.partnerRevision?.value !== partnerRevision || catalog.partnerId !== owner.partnerId
+    || catalog.partnerRevision?.value !== partnerRevision || !catalog.writable
+    || !current || current.revision !== observed.revision || current.enabled !== observed.enabled
+    || !selected?.definition || selected.partnerId !== owner.partnerId || selected.revision?.value !== observed.revision
+    || selected.definition.enabled !== observed.enabled) {
+    throw new Error("The observed routine changed.");
+  }
+  if (enabled === observed.enabled) return;
+  const saved = await writer.save(partnerRevision, create(RoutineDefinitionSchema, { ...selected.definition, enabled }), { routine: selected }, signal);
+  signal.throwIfAborted();
+  if (saved.id !== observed.id || saved.partnerId !== owner.partnerId || !saved.revision || saved.revision.value <= observed.revision
+    || saved.definition?.enabled !== enabled) {
+    throw new Error("The routine update could not be confirmed.");
+  }
 }

@@ -231,7 +231,7 @@ export class PartnerWorkbenchManager {
   async readGlance(partnerId: string) {
     const { stamp } = this.#owner(partnerId);
     const state = await this.#workbenches.read(partnerId);
-    this.#assertOwner(stamp);
+    const { profile } = this.#assertOwner(stamp);
     const remote = this.#remote(stamp);
     const projectNames = state.projects.map(project => remote
       ? this.#remoteProjects!.paths(remote).basename(project.path) : basename(project.path)).filter(Boolean);
@@ -239,6 +239,7 @@ export class PartnerWorkbenchManager {
     const automations = (routines?.list(partnerId) ?? []).map(routine => {
       if (routine.partnerId !== partnerId) throw invalid("The routine belongs to another partner.");
       return { source: "routineId" as const, id: routine.id, title: routine.name, enabled: routine.enabled,
+        writableRoutineRevision: !routine.builtin && profile.lifecycle === "active" && !profile.pauseCleanupPending ? routine.revision : undefined,
         state: derivePartnerWorkbenchAutomationState({ enabled: routine.enabled,
           running: routine.activity === "running", queued: routine.activity === "queued" }),
         nextRunAt: routine.enabled ? routines?.nextRunAt(partnerId, routine.id) : undefined };
@@ -247,7 +248,7 @@ export class PartnerWorkbenchManager {
       if (isPartnerRoutineSchedule(schedule) || schedule.targetId !== stamp.targetId
         || schedule.sessionId !== undefined && schedule.sessionId !== stamp.sessionId) return [];
       const { taskState } = this.#scheduleActivity(schedule);
-      return [{ source: "scheduleId" as const, id: schedule.id, title: schedule.name, enabled: schedule.enabled,
+      return [{ source: "scheduleId" as const, id: schedule.id, title: schedule.name, enabled: schedule.enabled, writableRoutineRevision: undefined,
         state: taskState, nextRunAt: schedule.enabled ? schedule.nextRunAt : undefined }];
     });
     return { owner: stamp, projectNames, automations: [...automations, ...schedules].sort((a, b) => a.title.localeCompare(b.title)) };

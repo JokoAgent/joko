@@ -73,6 +73,8 @@ message PartnerGlanceAutomation {
   bool enabled = 4;
   PartnerWorkbenchTaskState state = 5;
   google.protobuf.Timestamp next_run_at = 6;
+  // Present for a user routine that the observed Partner can manage.
+  Revision writable_routine_revision = 7;
 }
 message PartnerGlanceWorkspace {
   PartnerWorkbenchOwner owner = 1;

@@ -3,9 +3,10 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
-import { GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, PartnerGlancePhase, PartnerGlanceRowSchema,
+import { GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, ListPartnerRoutinesResponseSchema,
+  PartnerGlancePhase, PartnerGlanceRowSchema, PartnerRoutineSchema, RevisionSchema,
   PartnerTaskOutputReadiness, PartnerTaskOutputSchema, SnapshotSchema, type PartnerAutonomyApi, type PartnerHomeApi,
-  type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
+  type PartnerRoutineApi, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobilePartnerGlanceSheet } from "./MobilePartnerGlanceSheet";
 
@@ -28,8 +29,9 @@ let root: Root | undefined;
 beforeEach(() => { native.state = "active"; native.alert.mockReset(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; native.listeners.clear(); native.dismiss = undefined; document.body.replaceChildren(); vi.unstubAllGlobals(); });
 async function fixture(homeApi?: PartnerHomeApi, initialOutputs: readonly PartnerTaskOutput[] = [],
-  page = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", title: "Original review", targetId: "original", generation: 7n, online: true }] }), snapshot?: Snapshot) {
-  const api: PartnerAutonomyApi = { ownerKey: "original-owner", glance: vi.fn(async () => page), outputs: vi.fn(async () => [...initialOutputs]) };
+  page = create(GetPartnerGlanceResponseSchema, { rows: [{ sessionId: "task-1", title: "Original review", targetId: "original", generation: 7n, online: true }] }),
+  snapshot?: Snapshot, routines?: PartnerAutonomyApi["routines"]) {
+  const api: PartnerAutonomyApi = { ownerKey: "original-owner", routines, glance: vi.fn(async () => page), outputs: vi.fn(async () => [...initialOutputs]) };
   const close = vi.fn(), openTask = vi.fn(), homeSettings = vi.fn(), host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   const render = async (visible = true, source = api) => { await act(async () => { root!.render(<MobilePartnerGlanceSheet api={source} homeApi={homeApi} partnerId="partner" name="Ada" visible={visible} snapshot={snapshot}
     colors={{ background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ddd", accent: "#f90", negative: "#b00", brandBackground: "#ffe" }} locale="en"
@@ -60,6 +62,47 @@ describe("native Partner glance", () => {
     } else {
       expect(document.body.textContent).not.toContain("Alpha");
       expect(document.body.textContent).toContain("workspace could not refresh");
+    }
+  });
+
+  it.each(["original", "changed"])("changes just the enabled state of the %s routine", async state => {
+    const definition = { name: "Morning review", prompt: "Keep this prompt unchanged", enabled: true,
+      triggers: [{ id: "daily", kind: { case: "interval" as const, value: { intervalMs: 60_000n } } }] };
+    const task = create(PartnerRoutineSchema, { id: "routine", partnerId: "partner", revision: { value: 8n }, definition });
+    const workspace = { owner: { partnerId: "partner", profileVersion: 2n, sessionId: "home", sessionGeneration: 3n, targetId: "original" },
+      automations: [{ source: { case: "routineId" as const, value: "routine" }, title: definition.name, enabled: true,
+        writableRoutineRevision: { value: 8n } },
+      { source: { case: "scheduleId" as const, value: "schedule" }, title: "Existing schedule", enabled: true }] };
+    let page = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", partnerRevision: { value: 9n }, workspace });
+    const list = vi.fn(async () => create(ListPartnerRoutinesResponseSchema, {
+      partnerId: "partner", partnerRevision: { value: 9n }, writable: true,
+      routines: [{ ...task, revision: create(RevisionSchema, { value: state === "changed" ? 9n : 8n }) }]
+    }));
+    const save = vi.fn<PartnerRoutineApi["save"]>(async (_revision, input) => {
+      page = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", partnerRevision: { value: 9n }, workspace: {
+        ...workspace, automations: [{ ...workspace.automations[0]!, enabled: false, writableRoutineRevision: { value: 9n } }, workspace.automations[1]!]
+      } });
+      return create(PartnerRoutineSchema, { ...task, revision: create(RevisionSchema, { value: 9n }), definition: input });
+    });
+    const f = await fixture(undefined, [], page, undefined, () => ({ ownerKey: "original-owner", list, save }));
+    vi.mocked(f.api.glance).mockImplementation(async () => page);
+    const toggle = () => document.querySelector<HTMLInputElement>('input[aria-label="Morning review"]');
+    expect(toggle()?.checked).toBe(true);
+    expect(document.querySelector('input[aria-label="Existing schedule"]')).toBeNull();
+    await act(async () => toggle()!.click());
+    expect(list).toHaveBeenCalledOnce();
+    if (state === "changed") {
+      expect(save).not.toHaveBeenCalled();
+      expect(toggle()?.checked).toBe(true);
+      expect(document.body.textContent).toContain("The routine could not be updated");
+    } else {
+      expect(save).toHaveBeenCalledOnce();
+      const [revision, updated, selection, signal] = save.mock.calls[0]!;
+      expect(revision).toBe(9n);
+      expect(updated).toEqual({ ...task.definition, enabled: false });
+      expect(selection).toEqual({ routine: (await list.mock.results[0]!.value).routines[0] });
+      expect(signal.aborted).toBe(false);
+      expect(toggle()?.checked).toBe(false);
     }
   });
 

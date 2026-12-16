@@ -967,7 +967,7 @@ test("Partner activity exposes workspace labels and separate online snooze autho
   assert.deepEqual(fields(contract.PartnerGlanceWorkspaceSchema).map(candidate => candidate.name),
     ["owner", "project_names", "automations"]);
   assert.deepEqual(fields(contract.PartnerGlanceAutomationSchema).map(candidate => candidate.name),
-    ["routine_id", "schedule_id", "title", "enabled", "state", "next_run_at"]);
+    ["routine_id", "schedule_id", "title", "enabled", "state", "next_run_at", "writable_routine_revision"]);
   assertNoFields([contract.PartnerGlanceWorkspaceSchema, contract.PartnerGlanceAutomationSchema, contract.PartnerWorkbenchOwnerSchema],
     ["prompt", "instruction", "absolute_path", "workspace_root", "last_run_summary", "credential", "auth_key"]);
 });

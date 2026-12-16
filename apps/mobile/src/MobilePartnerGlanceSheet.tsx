@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { PartnerTaskOutputReadiness, SessionAttentionKind, SessionState, TaskCompletionNotification,
   confirmPartnerGlanceTask, isValidCodeHostPullRequestReference, partnerAutonomyMessages, partnerGlanceSections, partnerGlanceTasks, readPartnerGlance,
-  partnerGlanceWorkspace, type GetPartnerGlanceResponse, type PartnerAutonomyApi, type PartnerGlanceOwner,
+  partnerGlanceWorkspace, setPartnerGlanceRoutineEnabled, type GetPartnerGlanceResponse, type PartnerAutonomyApi, type PartnerGlanceOwner, type PartnerGlanceRoutine,
   type PartnerGlanceRow, type PartnerGlanceSection, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
 import { mobileTaskFollowsActiveAutomation, mobileTaskSnooze } from "./home-navigation";
 import { mobileMessage } from "./mobile-messages";
@@ -30,12 +30,15 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   const [all, setAll] = useState(false), [outputs, setOutputs] = useState<readonly PartnerTaskOutput[]>([]);
   const [outputFailed, setOutputFailed] = useState(false), [refresh, setRefresh] = useState(0);
   const [home, setHome] = useState<ListPartnerHomeTargetsResponse>(), [homeFailed, setHomeFailed] = useState(false);
+  const [routineBusy, setRoutineBusy] = useState(false), [routineFailed, setRoutineFailed] = useState(false);
+  const routineMutation = useRef<AbortController | undefined>(undefined);
   const taskFlight = useRef<AbortController | undefined>(undefined);
   const pending = useRef<(() => void) | undefined>(undefined), current = useRef({ visible, api, onOpenTask, onHomeSettings });
   current.current = { visible, api, onOpenTask, onHomeSettings };
   const deliver = () => { const action = pending.current; pending.current = undefined; if (action && alive.current && !current.current.visible
     && current.current.api === api && AppState.currentState === "active") action(); };
-  const afterClose = (action: () => void) => { pending.current = action; onClose(); };
+  const close = () => { routineMutation.current?.abort(); onClose(); };
+  const afterClose = (action: () => void) => { pending.current = action; close(); };
   const invoke = async <T,>(action: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> => {
     const abort = new AbortController(); flights.current.add(abort);
     try { const result = await action(abort.signal); return alive.current && current.current.visible && current.current.api === api && !abort.signal.aborted && AppState.currentState === "active" ? result : undefined; }
@@ -87,6 +90,26 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   const observation = page?.api === api && page.partnerId === partnerId ? page.value : undefined;
   const rows = observation?.rows ?? [];
   const workspace = partnerGlanceWorkspace(observation, workspaceOwner, locale);
+  const { profileVersion, sessionId, sessionGeneration, targetId } = workspaceOwner ?? {};
+  useEffect(() => {
+    setRoutineFailed(false);
+    return () => routineMutation.current?.abort();
+  }, [visible, foreground, api, partnerId, profileVersion, sessionId, sessionGeneration, targetId]);
+  const changeRoutine = async (routine: PartnerGlanceRoutine, enabled: boolean) => {
+    const revision = observation?.partnerRevision?.value;
+    if (!workspaceOwner || !revision || !visible || AppState.currentState !== "active" || routineMutation.current) return;
+    const request = new AbortController(); routineMutation.current = request; flights.current.add(request);
+    setRoutineFailed(false); setRoutineBusy(true);
+    try { await setPartnerGlanceRoutineEnabled(api, workspaceOwner, revision, routine, enabled, request.signal); }
+    catch { if (!request.signal.aborted) setRoutineFailed(true); }
+    finally {
+      flights.current.delete(request); routineMutation.current = undefined;
+      if (alive.current) {
+        setRoutineBusy(false);
+        if (!request.signal.aborted) setRefresh(value => value + 1);
+      }
+    }
+  };
   const { grouped, matched } = partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
     if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat) return;
     const attention = mobileSessionAttention(snapshot, task);
@@ -138,8 +161,8 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
       afterClose(() => current.current.onOpenTask(source.sessionId));
     } catch { if (alive.current) setOutputFailed(true); }
   };
-  return <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onDismiss={deliver} onRequestClose={onClose}>
-      <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><View style={styles.header}><Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 20 }}>{name} · {m.glance}</Text>{action(m.close, onClose)}</View>
+  return <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onDismiss={deliver} onRequestClose={close}>
+      <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><View style={styles.header}><Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 20 }}>{name} · {m.glance}</Text>{action(m.close, close)}</View>
         <ScrollView contentContainerStyle={styles.content}>
           <Text accessibilityRole="header" style={{ color: colors.muted }}>{m.computers}</Text>
           {home?.home ? <View style={styles.section}>
@@ -165,8 +188,14 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
           {!!workspace?.projects.length && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.projects}</Text>
             {workspace.projects.map((project, index) => <Text key={index} style={{ color: colors.ink }}>{project}</Text>)}</View>}
           {!!workspace?.automations.length && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.automations}</Text>
-            {workspace.automations.map(item => <View key={item.key}><Text style={{ color: colors.ink }}>{item.title}</Text>
-              <Text style={{ color: colors.muted }}>{item.status}</Text></View>)}</View>}
+            {workspace.automations.map(({ key, title, status, routine }) => <View key={key} style={styles.automationRow}>
+              <View style={styles.automationLabel}><Text style={{ color: colors.ink }}>{title}</Text>
+                <Text style={{ color: colors.muted }}>{status}</Text></View>
+              {routine && api.routines && <Switch accessibilityLabel={title} accessibilityHint={status} value={routine.enabled}
+                disabled={!foreground || routineBusy} onValueChange={value => { void changeRoutine(routine, value); }} />}
+            </View>)}
+            {routineFailed && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.routineUpdateFailed}</Text>}
+          </View>}
           {partnerGlanceSections.map(section => {
             const tasks = grouped[section];
             if (!tasks.length) return null;
@@ -199,4 +228,5 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
 }
 const styles = StyleSheet.create({ screen: { flex: 1 }, header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 14, gap: 10 },
   content: { padding: 16, gap: 16, paddingBottom: 30 }, section: { gap: 10 },
+  automationRow: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 12 }, automationLabel: { flex: 1 },
   action: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, padding: 12 } });

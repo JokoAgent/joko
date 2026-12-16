@@ -41,7 +41,7 @@ import { createConnectTransport, createConnectionFetch, rememberEndpointTrust, t
 import { allowsUnpinnedEndpoint, assertTrustedEndpointServerId, EndpointTrustError, endpointTransportForNewDevice, formatTrustedNodeInvitation, irohTransportForRecipient, isLoopbackEndpoint, normalizeEndpointPublicKey, pairingVerificationOrigin, requireIrohRelayInvitationRequest, trustedEndpointTransport, trustedEndpointTransportKind, type NewDeviceAuthorizationOptions, type NodePairingInvitation, type EndpointTransportKind } from "@joko/connection-transport/trust";
 import type { MobilePushRetirementRoute } from "./mobile-push-device-store";
 import { createPartnerImportApi, PartnerImportService, type PartnerImportApi,
-  createPartnerAutonomyApi, createPartnerNightlyLearningApi, PartnerRoutineService, type PartnerAutonomyApi } from "@joko/contracts";
+  createPartnerAutonomyApi, createPartnerNightlyLearningApi, createPartnerRoutineApi, PartnerRoutineService, type PartnerAutonomyApi } from "@joko/contracts";
 import { createPartnerHomeApi, PartnerHomeService, type PartnerHomeApi } from "@joko/contracts";
 import { createPartnerGroupApi, PartnerGroupService, type PartnerGroupApi } from "@joko/contracts";
 import { createMobilePartnerNetworkApi, type MobilePartnerNetworkApi } from "./mobile-partner-network";
@@ -2147,9 +2147,13 @@ export const mobileNetwork: MobileNetwork = {
   },
   partnerAutonomyApi(credential, ownerKey, newOperationId, assertCurrent) {
     const transport = credentialTransport(credential);
+    const routineRpc = createClient(PartnerRoutineService, transport);
     return createPartnerAutonomyApi({ rpc: createClient(PartnerService, transport), ownerKey, assertCurrent,
       nightlyLearning: partnerId => createPartnerNightlyLearningApi({
-        rpc: createClient(PartnerRoutineService, transport), partnerId, ownerKey, newRequestId: newOperationId, assertCurrent
+        rpc: routineRpc, partnerId, ownerKey, newRequestId: newOperationId, assertCurrent
+      }),
+      routines: partnerId => createPartnerRoutineApi({
+        rpc: routineRpc, partnerId, ownerKey, newRequestId: newOperationId, assertCurrent
       }) });
   },
   mcpAppApi(credential, ownerKey) {
