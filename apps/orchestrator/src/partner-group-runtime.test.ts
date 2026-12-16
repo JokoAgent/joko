@@ -92,15 +92,27 @@ describe("Local Partners in collaboration Goals", () => {
     expect(editor.initializationState, editor.initializationErrorCode).toBe("ready");
     expect(partners.map(item => item.id)).toEqual(expect.arrayContaining([author.id, editor.id]));
     const leadPartner = partners.find(p => p.id === author.id)!, partner = partners.find(p => p.id === editor.id)!;
+    const assigned = (member: PartnerProfileRecord) => create(contract.CollaborationPartnerSchema, {
+      id: member.id, profileVersion: BigInt(member.profileVersion), displayName: member.displayName
+    });
+    // The local picker gets the full current presentation. An assignment pins
+    // just the service-resolved identity and cannot persist client metadata.
+    for (const [option, member] of [[leadPartner, author], [partner, editor]] as const) {
+      expect(option).toEqual(create(contract.CollaborationPartnerSchema, {
+        id: member.id, profileVersion: BigInt(member.profileVersion), displayName: member.displayName, description: member.description,
+        avatar: { value: { case: "presetId", value: "orbit" } },
+        avatarRevision: { value: member.revision, etag: `W/"rev-${member.revision}"` }
+      }));
+    }
     const goal = (await rpc.createCollaborationGoal({ ...scope, operationId: "review-goal", title: "Review", objective: "Check changes", leadPartner })).tree!.goal!;
-    expect(goal.leadPartner).toEqual(leadPartner);
+    expect(goal.leadPartner).toEqual(assigned(author));
     expect(members.identityFor(f.store.getSession(lead).descriptor)).toBe(author.identitySource);
     const native = vi.spyOn(f.adapter, "createSession");
     const request = { operationId: "review-worker", goalId: goal.goalId, callerLeadSessionId: lead, expectedGoalRevision: goal.revision,
       label: "Reviewer", role: "Editor", targetId: "review", permissionMode: contract.PermissionMode.ASK,
-      partner: { ...partner, displayName: "Untrusted client label" } };
+      partner: { ...partner, displayName: "Untrusted client label", description: "Injected description", avatar: leadPartner.avatar, avatarRevision: leadPartner.avatarRevision } };
     const result = await rpc.createCollaborationWorker(request), worker = result.worker!;
-    expect(worker.partner).toEqual(partner);
+    expect(worker.partner).toEqual(assigned(editor));
     expect(worker.sessionId).not.toBe(editor.canonicalSessionId);
     expect(worker.route).toMatchObject({ providerId: profile.models[0]!.providerId, modelId: profile.models[0]!.modelId,
       effort: "medium", targetId: "review", permissionMode: contract.PermissionMode.ASK });
