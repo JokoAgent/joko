@@ -234,7 +234,8 @@ mountedIt("opens a local group from the ordinary Partners page and submits its d
   await page.getByRole("button", { name: "Group settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Group settings", exact: true });
   await verifyGroupPhoto(page, settings, async () => (await manager.clients.partnerGroup.getPartnerGroup({ groupId: group!.id })).detail?.group);
-  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await settings.getByRole("button", { name: wire.partnerGroupMessages("en").cancel, exact: true }).click();
+  await settings.waitFor({ state: "detached" });
   const composer = page.getByRole("textbox", { name: "Message the group · @mention a partner" });
   await composer.fill("@Aster keep this local");
   await page.locator(".partner-group-page").evaluate(pageRoot => {
