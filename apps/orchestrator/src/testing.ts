@@ -1,4 +1,5 @@
 export { SOURCE_ADAPTERS } from "@joko/agent-import";
+export { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
 export { ExternalSessionImportManager } from "./external-session-import.js";
 export { PartnerGroupAttachments } from "./partner-group-attachments.js";
 export { PartnerGroupManager } from "./partner-group-manager.js";

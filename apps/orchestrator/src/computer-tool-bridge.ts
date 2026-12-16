@@ -1,5 +1,6 @@
-import { realpath } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { lstatSync, realpathSync, type BigIntStats } from "node:fs";
+import { lstat, realpath } from "node:fs/promises";
+import { basename, dirname, relative, resolve } from "node:path";
 
 import type { BlobRef } from "@joko/core";
 import { isWithin } from "@joko/core/policy";
@@ -18,6 +19,7 @@ import {
   type ComputerToolDescriptor
 } from "@joko/tool-computer";
 import type { OperationalStore } from "@joko/store";
+import { isDisplayableLocalPath } from "@joko/tool-document";
 
 import { workerWorkspaceTarget } from "./collaboration-worker-workspace.js";
 import type {
@@ -176,11 +178,12 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
     }
     if (signal?.aborted === true) return requestCancelledResult();
     let resolvedRoot: string | undefined;
-    let safeArguments: Readonly<Record<string, unknown>>;
+    let prepared: PreparedComputerPaths;
     try {
       resolvedRoot = this.#workspaceRoot(context);
-      safeArguments = await constrainWorkspacePaths(normalizedArguments, resolvedRoot);
+      prepared = await constrainWorkspacePaths(call.name, normalizedArguments, resolvedRoot, context.authorizeTaskPath, signal);
     } catch (error) {
+      if (isAbortError(error) || signal?.aborted) return requestCancelledResult();
       return textResult({
         ok: false,
         errorCode: "PATH_NOT_ALLOWED",
@@ -199,9 +202,16 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
       if (this.#workspaceRoot(context) !== workspaceRoot) throw new Error("The Computer tool's workspace changed.");
     };
     try {
-      const invoke = (assertInputCurrent?: () => void) => this.#callWithSession(context.sessionId, call.name, safeArguments, signal, {
+      const invoke = (assertInputCurrent?: () => void) => this.#callWithSession(context.sessionId, call.name, prepared.arguments, signal, {
         workspaceRoot,
-        assertInputCurrent: () => { assertWorkspaceCurrent(); assertInputCurrent?.(); },
+        ...(prepared.approvedReplayDirectory === undefined ? {} : { approvedReplayDirectory: prepared.approvedReplayDirectory }),
+        ...(call.name === "replay_trajectory" && context.authorizeTaskPath !== undefined ? {
+          prepareReplayActionPaths: (tool, args, actionSignal) => {
+            assertWorkspaceCurrent();
+            return constrainWorkspacePaths(tool, args, workspaceRoot, context.authorizeTaskPath, actionSignal);
+          }
+        } : {}),
+        assertInputCurrent: () => { assertWorkspaceCurrent(); assertInputCurrent?.(); prepared.assertPathsCurrent(); },
         prepareObservationImage: async (png, assertCurrent) => {
           image = await this.#prepareObservationImage(png, assertCurrent);
         }
@@ -234,6 +244,11 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
       return mapSelectedToolResult(call.name, result, workspaceRoot);
     } catch (error) {
       if (isAbortError(error)) return requestCancelledResult();
+      if (error instanceof ComputerWorkspacePathError) {
+        return textResult({ ok: false, errorCode: "PATH_NOT_ALLOWED", data: {
+          tool: call.name, arg: error.argument, message: safeErrorMessage(error)
+        } }, true, workspaceRoot);
+      }
       if (error instanceof ComputerToolProviderError) {
         if (error.code === "unknown_tool") {
           return textResult({ ok: false, errorCode: "UNKNOWN_TOOL", data: { requested: call.name } }, true);
@@ -585,47 +600,149 @@ function isAbortError(error: unknown): boolean {
 }
 
 async function constrainWorkspacePaths(
-  value: Readonly<Record<string, unknown>>,
-  workspaceRoot: string
-): Promise<Readonly<Record<string, unknown>>> {
-  const canonicalRoot = await realpath(workspaceRoot).catch(() => undefined);
-  return rewriteArgumentRecord(value, workspaceRoot, canonicalRoot, 0);
-}
-
-async function rewriteArgumentRecord(
+  tool: string,
   value: Readonly<Record<string, unknown>>,
   workspaceRoot: string,
-  canonicalRoot: string | undefined,
-  depth: number
-): Promise<Readonly<Record<string, unknown>>> {
-  if (depth > 16) throw new Error("Computer automation arguments are too deeply nested.");
-  const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (typeof item === "string" && isPathArgument(key)) {
-      if (item.includes("\0") || item.trim() === "") {
-        throw new ComputerWorkspacePathError(key, "Computer automation file path is invalid.");
+  authorize: BridgeToolCallContext["authorizeTaskPath"],
+  signal: AbortSignal | undefined
+): Promise<PreparedComputerPaths> {
+  const canonicalRoot = await realpath(workspaceRoot).catch(() => undefined);
+  const guards: Array<() => void> = [];
+  let approvedReplayDirectory: string | undefined;
+
+  async function constrainPath(key: string, value: string, use: ComputerExternalPathUse | undefined): Promise<string> {
+    if (value.includes("\0") || value.trim() === "") {
+      throw new ComputerWorkspacePathError(key, "Computer automation file path is invalid.");
+    }
+    const candidate = resolve(workspaceRoot, value);
+    let boundaryError = "Computer automation file path escapes the active workspace.";
+    if (isWithin(candidate, workspaceRoot)) {
+      try {
+        if (canonicalRoot !== undefined) await assertCanonicalPathBoundary(candidate, canonicalRoot);
+        return candidate;
+      } catch (error) {
+        boundaryError = safeErrorMessage(error);
       }
-      const candidate = resolve(workspaceRoot, item);
-      if (!isWithin(candidate, workspaceRoot)) {
-        throw new ComputerWorkspacePathError(key, "Computer automation file path escapes the active workspace.");
-      }
-      if (canonicalRoot !== undefined) {
-        try {
-          await assertCanonicalPathBoundary(candidate, canonicalRoot);
-        } catch (error) {
-          throw new ComputerWorkspacePathError(key, safeErrorMessage(error));
-        }
-      }
-      result[key] = candidate;
-    } else if (Array.isArray(item)) {
-      result[key] = await rewriteArgumentArray(item, workspaceRoot, canonicalRoot, depth + 1);
-    } else if (isRecord(item)) {
-      result[key] = await rewriteArgumentRecord(item, workspaceRoot, canonicalRoot, depth + 1);
-    } else {
-      result[key] = item;
+    }
+    if (canonicalRoot === undefined || authorize === undefined || use === undefined) {
+      throw new ComputerWorkspacePathError(key, boundaryError);
+    }
+    try {
+      const bound = await bindExternalComputerPath(candidate, use);
+      const assertAuthorized = await authorize(use === "read_directory"
+        ? { path: bound.path, operation: "read", ...(signal === undefined ? {} : { signal }) }
+        : { path: bound.path, operation: "write", overwrite: bound.exists, ...(signal === undefined ? {} : { signal }) });
+      const assertCurrent = () => {
+        try { assertAuthorized(); bound.assertCurrent(); }
+        catch (error) { throw new ComputerWorkspacePathError(key, safeErrorMessage(error)); }
+      };
+      assertCurrent();
+      guards.push(assertCurrent);
+      if (use === "read_directory") approvedReplayDirectory = bound.path;
+      return bound.path;
+    } catch (error) {
+      throw new ComputerWorkspacePathError(key, safeErrorMessage(error));
     }
   }
-  return result;
+
+  async function rewriteRecord(record: Readonly<Record<string, unknown>>, depth: number,
+    currentTool?: string, step = false): Promise<Readonly<Record<string, unknown>>> {
+    if (depth > 16) throw new Error("Computer automation arguments are too deeply nested.");
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(record)) {
+      if (typeof item === "string" && isPathArgument(key)) {
+        result[key] = await constrainPath(key, item, externalComputerPathUse(currentTool, key));
+      } else if (Array.isArray(item)) {
+        result[key] = await rewriteArray(item, depth + 1, currentTool === "run_steps" && key === "steps");
+      } else if (isRecord(item)) {
+        const stepTool = step && key === "args" && record["tool"] === "click" ? "click" : undefined;
+        result[key] = await rewriteRecord(item, depth + 1, stepTool);
+      } else {
+        result[key] = item;
+      }
+    }
+    return result;
+  }
+
+  async function rewriteArray(items: readonly unknown[], depth: number, steps: boolean): Promise<readonly unknown[]> {
+    if (depth > 16) throw new Error("Computer automation arguments are too deeply nested.");
+    const result: unknown[] = [];
+    // Keep approval requests in execution order when multiple steps have output paths.
+    for (const item of items) {
+      if (Array.isArray(item)) result.push(await rewriteArray(item, depth + 1, false));
+      else if (isRecord(item)) result.push(await rewriteRecord(item, depth + 1, undefined, steps));
+      else result.push(item);
+    }
+    return result;
+  }
+
+  const arguments_ = await rewriteRecord(value, 0, tool);
+  return {
+    arguments: arguments_, approvedReplayDirectory,
+    assertPathsCurrent: () => { for (const guard of guards) guard(); }
+  };
+}
+
+interface PreparedComputerPaths {
+  readonly arguments: Readonly<Record<string, unknown>>;
+  readonly approvedReplayDirectory: string | undefined;
+  assertPathsCurrent(): void;
+}
+
+type ComputerExternalPathUse = "read_directory" | "write_directory" | "write_file";
+
+function externalComputerPathUse(tool: string | undefined, key: string): ComputerExternalPathUse | undefined {
+  if ((tool === "get_window_state" || tool === "get_desktop_state") && key === "screenshot_out_file") return "write_file";
+  if (tool === "click" && key === "debug_image_out") return "write_file";
+  if (tool === "start_recording" && key === "output_dir") return "write_directory";
+  if (tool === "replay_trajectory" && key === "dir") return "read_directory";
+  return undefined;
+}
+
+async function bindExternalComputerPath(candidate: string, use: ComputerExternalPathUse): Promise<{
+  readonly path: string;
+  readonly exists: boolean;
+  assertCurrent(): void;
+}> {
+  if (!isDisplayableLocalPath(candidate)) throw new Error("The external computer path is invalid.");
+  let ancestor = candidate;
+  const missing: string[] = [];
+  for (;;) {
+    try { await lstat(ancestor); break; }
+    catch (error) {
+      const parent = dirname(ancestor);
+      if (use === "read_directory" || (error as NodeJS.ErrnoException).code !== "ENOENT" || ancestor === parent) {
+        throw new Error("The external computer path is unavailable.");
+      }
+      missing.unshift(basename(ancestor));
+      ancestor = parent;
+    }
+  }
+  const root = await realpath(ancestor);
+  const identity = await lstat(root, { bigint: true });
+  const path = resolve(root, ...missing);
+  const directory = use !== "write_file";
+  const valid = (info: BigIntStats, expectDirectory: boolean) => expectDirectory ? info.isDirectory() : info.isFile() && info.nlink === 1n;
+  if (!isDisplayableLocalPath(path) || identity.dev === 0n || identity.ino === 0n || !valid(identity, missing.length > 0 || directory)) {
+    throw new Error("The external computer path is not a regular file or directory of the requested kind.");
+  }
+  const assertCurrent = () => {
+    const changed = () => new Error("The approved computer path changed before use.");
+    try {
+      const current = lstatSync(root, { bigint: true });
+      if (current.dev !== identity.dev || current.ino !== identity.ino || relative(root, realpathSync.native(root)) !== ""
+        || !valid(current, missing.length > 0 || directory)) throw changed();
+      let cursor = root;
+      for (let index = 0; index < missing.length; index += 1) {
+        cursor = resolve(cursor, missing[index]!);
+        let info: BigIntStats;
+        try { info = lstatSync(cursor, { bigint: true }); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+        if (!valid(info, index < missing.length - 1 || directory)) throw changed();
+      }
+    } catch { throw changed(); }
+  };
+  return { path, exists: missing.length === 0, assertCurrent };
 }
 
 class ComputerWorkspacePathError extends Error {
@@ -633,20 +750,6 @@ class ComputerWorkspacePathError extends Error {
     super(message);
     this.name = "ComputerWorkspacePathError";
   }
-}
-
-async function rewriteArgumentArray(
-  value: readonly unknown[],
-  workspaceRoot: string,
-  canonicalRoot: string | undefined,
-  depth: number
-): Promise<readonly unknown[]> {
-  if (depth > 16) throw new Error("Computer automation arguments are too deeply nested.");
-  return Promise.all(value.map(async (item) => Array.isArray(item)
-    ? rewriteArgumentArray(item, workspaceRoot, canonicalRoot, depth + 1)
-    : isRecord(item)
-      ? rewriteArgumentRecord(item, workspaceRoot, canonicalRoot, depth + 1)
-      : item));
 }
 
 async function assertCanonicalPathBoundary(candidate: string, canonicalRoot: string): Promise<void> {
@@ -672,9 +775,9 @@ async function assertCanonicalPathBoundary(candidate: string, canonicalRoot: str
 }
 
 function isPathArgument(key: string): boolean {
-  const normalized = key.replace(/([a-z\d])([A-Z])/gu, "$1_$2");
-  if (normalized.toLowerCase() === "workspace_root") return true;
-  return /(?:^|_)(?:path|file|dir|directory|output|recording|trajectory)(?:$|_)/iu.test(normalized);
+  const normalized = key.replace(/([a-z\d])([A-Z])/gu, "$1_$2").toLowerCase();
+  if (normalized === "workspace_root" || normalized === "debug_image_out") return true;
+  return /(?:^|_)(?:path|file|dir|directory|output|recording|trajectory)(?:$|_)/u.test(normalized);
 }
 
 function sanitizeResultValue(value: unknown, workspaceRoot: string, depth = 0): unknown {

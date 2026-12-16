@@ -49,7 +49,7 @@ export async function approveExternalDocumentPath(
   authorize: DocumentPathAuthorizer
 ): Promise<ApprovedDocumentPath> {
   request.signal?.throwIfAborted();
-  if (!displayableLocalPath(request.path)) {
+  if (!isDisplayableLocalPath(request.path)) {
     throw new DocumentPathError("The external document path must identify a regular local file.");
   }
   const parent = dirname(request.path);
@@ -70,7 +70,7 @@ export async function approveExternalDocumentPath(
     const fileIdentity = await statIfPresent(candidate);
     const path = fileIdentity?.isFile() ? await fs.realpath(candidate) : candidate;
     if (!rootIdentity.isDirectory() || rootIdentity.isSymbolicLink() ||
-        rootIdentity.dev === 0n || rootIdentity.ino === 0n || !displayableLocalPath(path) || !documentPathInside(root, path) ||
+        rootIdentity.dev === 0n || rootIdentity.ino === 0n || !isDisplayableLocalPath(path) || !documentPathInside(root, path) ||
         (fileIdentity === null ? request.operation === "read" : !fileIdentity.isFile() ||
           fileIdentity.isSymbolicLink() || !sameDocumentVersion(fileIdentity, await fs.lstat(path, { bigint: true })))) {
       throw new DocumentPathError("The external document path is unavailable or has changed.");
@@ -86,7 +86,7 @@ export async function approveExternalDocumentPath(
   }
 }
 
-function displayableLocalPath(path: string): boolean {
+export function isDisplayableLocalPath(path: string): boolean {
   if (Buffer.byteLength(path) > 4_096 || /[\p{Cc}\p{Bidi_Control}]/u.test(path)) return false;
   if (process.platform !== "win32") return true;
   return /^[a-z]:\\/iu.test(path) && path.slice(3).split(sep).every(part =>

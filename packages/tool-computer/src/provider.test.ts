@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -1350,6 +1350,43 @@ describe("public computer automation surface", () => {
         structuredContent: { errorCode: "TRAJECTORY_VALIDATION_FAILED" }
       });
       expect(connection.callRequests).toHaveLength(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps an approved external recording read separate from its actions' output paths", async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "joko-computer-external-replay-")));
+    try {
+      const workspaceRoot = join(root, "workspace");
+      const recording = join(root, "recording");
+      mkdirSync(workspaceRoot);
+      mkdirSync(recording);
+      const debugImage = join(recording, "external.png");
+      const action = { pid: 9, window_id: 2, x: 10, y: 20, debug_image_out: debugImage };
+      writeTrajectoryAction(recording, "turn-001", { tool: "click", arguments: action });
+      const connection = new FakeConnection({
+        listTools: async () => ({ tools: driverContract.tools.map(tool => tool.name === "click" ? {
+          ...tool, inputSchema: { ...tool.inputSchema, properties: { ...(tool.inputSchema["properties"] as object), debug_image_out: { type: "string" } } }
+        } : tool) }),
+        callTool: async () => ({ structuredContent: { ok: true } })
+      });
+      const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+      const fence = await provider.openSession("session");
+      const args = { dir: recording, delay_ms: 0 };
+      const readGrant = { workspaceRoot, approvedReplayDirectory: recording, assertInputCurrent: vi.fn() };
+      await expect(provider.callTool(fence, "replay_trajectory", args, undefined, { workspaceRoot })).resolves.toMatchObject({ isError: true });
+      await expect(provider.callTool(fence, "replay_trajectory", args, undefined, readGrant)).resolves.toMatchObject({ isError: true });
+      expect(connection.callRequests).toHaveLength(0);
+
+      const assertPathsCurrent = vi.fn();
+      const prepareReplayActionPaths = vi.fn(async () => ({ arguments: action, assertPathsCurrent }));
+      const { signal } = new AbortController();
+      const replayed = await provider.callTool(fence, "replay_trajectory", args, signal, { ...readGrant, prepareReplayActionPaths });
+      expect(replayed.structuredContent).toMatchObject({ ok: true, data: { attempted: 1, succeeded: 1 } });
+      expect(prepareReplayActionPaths).toHaveBeenCalledWith("click", expect.objectContaining(action), signal);
+      expect(assertPathsCurrent).toHaveBeenCalled();
+      expect(connection.callRequests).toEqual([expect.objectContaining({ name: "click", arguments: expect.objectContaining({ debug_image_out: debugImage }) })]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

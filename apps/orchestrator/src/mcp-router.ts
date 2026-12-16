@@ -293,7 +293,7 @@ export interface NativeBridgeToolAdmission {
     readonly sourceOperationId: string;
     readonly authorize?: () => Promise<void>;
   };
-  readonly authorizeDocumentPath?: DocumentPathAuthorizer;
+  readonly authorizeTaskPath?: DocumentPathAuthorizer;
 }
 
 /** Product scope authenticated from the durable Session binding, never from tool arguments. */
@@ -323,7 +323,7 @@ export interface BridgeToolCallContext {
   readonly personalMemory?: true;
   readonly ownerMemoryProjects?: NativeBridgeToolAdmission["ownerMemoryProjects"];
   readonly memoryMaintenance?: NativeBridgeToolAdmission["memoryMaintenance"];
-  readonly authorizeDocumentPath?: DocumentPathAuthorizer;
+  readonly authorizeTaskPath?: DocumentPathAuthorizer;
   readonly sessionId: string;
   readonly targetId: string;
   readonly generation: number;
@@ -1567,7 +1567,7 @@ export class McpRouter {
           assertDispatchedImageCredential?.();
         };
         guard();
-        const authorizeDocumentPath = !input.hostedExecutor && grant.productScope !== undefined ? admission?.authorizeDocumentPath : undefined;
+        const authorizeTaskPath = !input.hostedExecutor && grant.productScope !== undefined ? admission?.authorizeTaskPath : undefined;
         const execution = await this.#callBridgeToolProvider(
             bridgeProvider,
             serverGeneration,
@@ -1616,12 +1616,12 @@ export class McpRouter {
                 ? { ownerMemoryProjects: admission.ownerMemoryProjects } : {}),
               ...(grant.productScope !== undefined && admission?.memoryMaintenance !== undefined
                 ? { memoryMaintenance: admission.memoryMaintenance } : {}),
-              ...(authorizeDocumentPath === undefined ? {} : { authorizeDocumentPath: async request => {
+              ...(authorizeTaskPath === undefined ? {} : { authorizeTaskPath: async request => {
                 guard();
                 if (this.#redactText(request.path) !== request.path) {
-                  throw new DocumentPathError("The exact document path cannot be displayed for approval.");
+                  throw new DocumentPathError("The exact local path cannot be displayed for approval.");
                 }
-                const assertAuthorized = await authorizeDocumentPath(request);
+                const assertAuthorized = await authorizeTaskPath(request);
                 const assertCurrent = () => { guard(); assertAuthorized(); };
                 assertCurrent();
                 return assertCurrent;

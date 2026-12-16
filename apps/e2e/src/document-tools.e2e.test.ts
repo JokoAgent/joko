@@ -2,9 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AdapterContext, PromptInput } from "@joko/core";
+import { COMPUTER_TOOL_PROVIDER_ID, type AdapterContext, type PromptInput } from "@joko/core";
 import { PermissionDecisionKind, ToolFileAction, readDocumentOutput } from "@joko/contracts";
 import { CredentialManager, CredentialVault, DocumentToolBridgeProvider, McpRouter, createInternalServer, createOrchestratorApplication, type OrchestratorConfig } from "@joko/orchestrator";
+import { ComputerToolBridgeProvider } from "@joko/orchestrator/testing";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { expect, it } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
@@ -182,7 +183,7 @@ it("delivers exact Word replacements through the authenticated task Tool bridge 
   }
 });
 
-it("binds external document paths to the authenticated owner input and current directory approvals", async () => {
+it("binds external document and Computer paths to the authenticated owner input and current directory approvals", async () => {
   let fixture: OrchestratorE2eFixture | undefined;
   try {
     fixture = await OrchestratorE2eFixture.start({
@@ -201,6 +202,23 @@ it("binds external document paths to the authenticated owner input and current d
         await mcpRouter.initialize();
         mcpRouter.setNativeToolAdmission((...args) => fixture!.application.sessionHost.authorizeNativeBridgeTool(...args));
         mcpRouter.registerBridgeToolProvider(new DocumentToolBridgeProvider({ store, artifacts, redactText: value => credentials.redactText(value) }));
+        type Provider = ConstructorParameters<typeof ComputerToolBridgeProvider>[0]["provider"];
+        const simulatedDriver = {
+          openSession: async (sessionId: string) => ({ sessionId, generation: 1, token: sessionId }),
+          listTools: async () => [{ name: "get_window_state", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }],
+          callTool: async (...[, , args, , context]: Parameters<Provider["callTool"]>) => {
+            context?.assertInputCurrent?.();
+            await writeFile(String(args["screenshot_out_file"]), "window fixture bytes");
+            return { structuredContent: { snapshot_id: "original-window-capture" } };
+          },
+          closeSession: async () => undefined,
+          closeProductSession: async () => undefined,
+          closeAll: async () => undefined
+        };
+        const computer = new ComputerToolBridgeProvider({ provider: simulatedDriver as unknown as Provider, store, artifacts,
+          enabledForNewSessions: () => true });
+        await computer.prepare();
+        mcpRouter.registerBridgeToolProvider(computer);
         return { mcpRouter };
       }
     });
@@ -222,8 +240,15 @@ it("binds external document paths to the authenticated owner input and current d
       authorization: `Bearer ${bridge.mcpBridge.token}`, requestId, sessionId, targetId, generation,
       serverId: "joko-document-tools", toolName, arguments: arguments_
     });
+    const screenshot = (path: string) => router.executeBridgeCall({
+      authorization: `Bearer ${bridge.mcpBridge.token}`, requestId: randomUUID(), sessionId, targetId, generation,
+      serverId: COMPUTER_TOOL_PROVIDER_ID, toolName: "call_tool",
+      arguments: { name: "get_window_state", args: { pid: 7, window_id: 2, screenshot_out_file: path } }
+    });
     const failure = { isError: true, details: { mcpStructuredContent: { errorCode: "PATH_NOT_ALLOWED" } } };
+    const screenshotPath = join(directory, "window.png");
     await expect(call("read_sheet", { path: oneShotInput })).resolves.toMatchObject(failure);
+    await expect(screenshot(screenshotPath)).resolves.toMatchObject({ isError: true });
     const accepted = await submit(paired.clients.operation, paired.connectionId, sendInputMutation(sessionId, BigInt(generation), "Work with the specified document paths."));
     const queueItemId = queueItemIdFrom(accepted), runId = queueRunIdFrom(accepted);
     const queue = await waitFor(async () => store.getQueueItem(queueItemId), item => item.state === "backend_accepted", "document path owner accepted");
@@ -260,8 +285,19 @@ it("binds external document paths to the authenticated owner input and current d
 
     const readOnlyOutput = join(selected, "blocked.docx");
     await expect(call("make_docx", { outPath: readOnlyOutput, markdown: "# Blocked" })).resolves.toMatchObject(failure);
+    const readOnlyScreenshot = join(selected, "blocked.png");
+    await expect(screenshot(readOnlyScreenshot)).resolves.toMatchObject({ isError: true });
     expect(open()).toHaveLength(0);
     await expect(readFile(readOnlyOutput)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(readOnlyScreenshot)).rejects.toMatchObject({ code: "ENOENT" });
+    const deniedScreenshot = screenshot(screenshotPath);
+    await answer(`Write\n${screenshotPath}`, PermissionDecisionKind.DENY_ONCE);
+    await expect(deniedScreenshot).resolves.toMatchObject({ isError: true });
+    await expect(readFile(screenshotPath)).rejects.toMatchObject({ code: "ENOENT" });
+    const approvedScreenshot = screenshot(screenshotPath);
+    await answer(`Write\n${screenshotPath}`, PermissionDecisionKind.ALLOW_ONCE);
+    await expect(approvedScreenshot).resolves.toMatchObject({ isError: false });
+    expect(await readFile(screenshotPath, "utf8")).toBe("window fixture bytes");
     const output = join(directory, "manual.docx");
     const writeArgs = { outPath: output, markdown: "# Approved document" };
     const writeId = randomUUID();

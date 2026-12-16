@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -22,6 +22,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CredentialManager } from "./credential-manager.js";
 import { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
 import { McpRouter, type McpResultArtifactStore } from "./mcp-router.js";
+import type { DocumentPathAuthorizer } from "@joko/tool-document";
 
 const WORKSPACE_ROOT = resolve("D:\\workspace");
 const TOOL_SCHEMA = { type: "object", properties: {}, additionalProperties: false } as const;
@@ -310,6 +311,46 @@ describe("ComputerToolBridgeProvider", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("routes only explicit screenshot and recording paths through the current task's approval", async () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-computer-external-"));
+    try {
+      const workspace = join(root, "workspace");
+      const recording = join(root, "recording");
+      mkdirSync(workspace);
+      mkdirSync(recording);
+      const screenshot = join(root, "captures", "window.png");
+      const provider = new FakeComputerProvider(COMPUTER_PUBLIC_TOOLS);
+      const bridge = createBridge(provider, () => true, workspace);
+      await bridge.prepare();
+      const authorize = vi.fn<DocumentPathAuthorizer>().mockResolvedValue(() => undefined);
+      const context = { ...bridgeContext("session-external-paths"), authorizeTaskPath: authorize };
+      const call = (name: string, args: Record<string, unknown>, scope = context) => bridge.callTool("call_tool", { name, args }, undefined, scope);
+
+      expect(await call("get_window_state", { pid: 7, window_id: 2, screenshot_out_file: screenshot })).toMatchObject({ isError: false });
+      expect(authorize).toHaveBeenLastCalledWith({ path: screenshot, operation: "write", overwrite: false });
+      expect(provider.callRequests.at(-1)?.arguments["screenshot_out_file"]).toBe(screenshot);
+      expect(await call("replay_trajectory", { dir: recording })).toMatchObject({ isError: false });
+      expect(authorize).toHaveBeenLastCalledWith({ path: recording, operation: "read" });
+      expect(await call("start_recording", { output_dir: recording })).toMatchObject({ isError: false });
+      expect(authorize).toHaveBeenLastCalledWith({ path: recording, operation: "write", overwrite: true });
+      expect(textPayload(await call("list_windows", { workspace_root: recording }))["errorCode"]).toBe("PATH_NOT_ALLOWED");
+      expect(authorize).toHaveBeenCalledTimes(3);
+
+      const approve = vi.fn();
+      authorize.mockResolvedValueOnce(() => { throw new Error("The original permission was revoked."); });
+      expect(textPayload(await call("get_desktop_state", { screenshot_out_file: screenshot }))["errorCode"]).toBe("PATH_NOT_ALLOWED");
+      authorize.mockImplementationOnce(async () => {
+        renameSync(recording, join(root, "replaced"));
+        mkdirSync(recording);
+        return approve;
+      });
+      expect(textPayload(await call("replay_trajectory", { dir: recording }))["errorCode"]).toBe("PATH_NOT_ALLOWED");
+      expect(provider.callRequests.map(request => request.name)).toEqual(["get_window_state", "replay_trajectory", "start_recording"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

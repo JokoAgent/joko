@@ -318,7 +318,11 @@ interface ActiveSession {
   readonly resourceCatalogEpoch: bigint;
   /** Session row versions on either side of this handle's native resume. */
   readonly resumption?: { readonly sourceGeneration: number; readonly sourceRevision: bigint; readonly boundRevision: bigint };
-  documentPathDispatch?: { readonly queueId: string; readonly attemptId: string; readonly authorize: DocumentPathAuthorizer } | undefined;
+  externalPathDispatch?: {
+    readonly queueId: string;
+    readonly attemptId: string;
+    readonly authorize: (tool: "document" | "computer") => DocumentPathAuthorizer;
+  } | undefined;
   lastActivityAt: number;
 }
 
@@ -18980,7 +18984,7 @@ export class SessionHost {
           assertGroupRetry?.();
           this.assertMemoryDispatch(sending, item);
           dispatchPreparation.phase = "sending";
-          sending.documentPathDispatch = this.#captureDocumentPathDispatch(item, sending, stored, sendContext);
+          sending.externalPathDispatch = this.#captureExternalPathDispatch(item, sending, stored, sendContext);
           const pendingAcceptance: PendingDispatchAcceptance = {};
           this.#pendingDispatchAcceptances.set(run.descriptor.id, pendingAcceptance);
           if (!reviewReadOnly && nativeSteer === undefined) {
@@ -20390,8 +20394,8 @@ export class SessionHost {
     return (answer.kind === "confirmed" && answer.confirmed) || (answer.kind === "selected" && answer.value === "allow_once");
   }
 
-  #captureDocumentPathDispatch(item: QueueItemRecord, active: ActiveSession, stored: StoredSession,
-    context: AdapterContext): ActiveSession["documentPathDispatch"] {
+  #captureExternalPathDispatch(item: QueueItemRecord, active: ActiveSession, stored: StoredSession,
+    context: AdapterContext): ActiveSession["externalPathDispatch"] {
     const { attemptId, sessionId } = item;
     const native = context.nativeToolAuthorization;
     if (attemptId === undefined || native === undefined || context.runtimePolicy !== undefined || context.hostedExecution !== undefined
@@ -20409,39 +20413,39 @@ export class SessionHost {
     const revision = native.capture();
     const mode = item.executionOverrides?.permissionMode ?? stored.descriptor.permissionMode;
     const planMode = item.executionOverrides?.planMode ?? stored.descriptor.planMode;
-    const scope: NonNullable<ActiveSession["documentPathDispatch"]> = {
+    const scope: NonNullable<ActiveSession["externalPathDispatch"]> = {
       queueId: item.id, attemptId,
-      authorize: async request => {
+      authorize: tool => async request => {
         const signal = request.signal === undefined ? context.signal : AbortSignal.any([context.signal, request.signal]);
         const assertCurrent = (): void => {
           signal.throwIfAborted();
           native.assertCurrent(revision);
           this.#store.authorizeConnection(connection.id, connection.authKeyDigest);
           const current = this.#store.getSession(sessionId).descriptor;
-          if (this.#active.get(sessionId) !== active || active.documentPathDispatch !== scope
+          if (this.#active.get(sessionId) !== active || active.externalPathDispatch !== scope
             || current.permissionMode !== stored.descriptor.permissionMode || current.planMode !== stored.descriptor.planMode) {
-            throw new StoreError("The originating document permission is no longer current.");
+            throw new StoreError(`The originating ${tool} path permission is no longer current.`);
           }
         };
         assertCurrent();
         const directories = (context.extraDirectories ?? []).filter(directory => workerPathWithin(directory.path, request.path));
         if (request.operation === "write" && (planMode || directories.some(directory => directory.access === "read_only"))) {
-          throw new DocumentPathError("The current task permits only reading this document path.");
+          throw new DocumentPathError(`The current task permits only reading this ${tool} path.`);
         }
         const review = await native.review({ toolName: request.operation, input: { path: request.path }, signal });
         assertCurrent();
-        if (review.verdict === "block" || review.unavailable) throw new DocumentPathError("The document path was denied by task policy.");
+        if (review.verdict === "block" || review.unavailable) throw new DocumentPathError(`The ${tool} path was denied by task policy.`);
         if (review.verdict !== "ask" && (directories.length > 0 || mode === "bypassPermissions")) return assertCurrent;
 
         const action = request.operation === "read" ? "Read" : request.overwrite ? "Write (may replace)" : "Write";
         const answer = await context.requestInteraction({
-          id: `document-path-${randomUUID()}`, kind: "permission",
-          title: "Allow this document path?", toolName: "Document tools",
+          id: `${tool}-path-${randomUUID()}`, kind: "permission",
+          title: `Allow this ${tool} path?`, toolName: tool === "document" ? "Document tools" : "Computer tools",
           summary: `${action}\n${request.path}`, risk: "medium", choices: ["allow_once", "deny_once"]
         }, { signal });
         assertCurrent();
         if (!(answer.kind === "confirmed" && answer.confirmed || answer.kind === "selected" && answer.value === "allow_once")) {
-          throw new DocumentPathError("The document path was not approved.");
+          throw new DocumentPathError(`The ${tool} path was not approved.`);
         }
         return assertCurrent;
       }
@@ -20580,8 +20584,8 @@ export class SessionHost {
         && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) throw new StoreError("Plan mode permits only read-only computer inspection tools.");
       assertContactInput?.();
     };
-    const documentDispatch = serverId === DOCUMENT_TOOL_PROVIDER_ID && nativeBridge
-      ? this.#active.get(sessionId)?.documentPathDispatch : undefined;
+    const pathTool = serverId === DOCUMENT_TOOL_PROVIDER_ID ? "document" : serverId === COMPUTER_TOOL_PROVIDER_ID ? "computer" : undefined;
+    const pathDispatch = pathTool !== undefined && nativeBridge ? this.#active.get(sessionId)?.externalPathDispatch : undefined;
     // A guest's one-off approval never establishes a reusable reading audience.
     // Even an owner turn in a previously shared task must get its own full read.
     const newMemory = toolName === "memory_write" && !projectMemoryRequest && (args["mode"] === undefined || args["mode"] === "create");
@@ -20608,8 +20612,8 @@ export class SessionHost {
       ...(memoryMaintenance === undefined ? {} : { memoryMaintenance: { sourceOperationId: memoryMaintenance.sourceOperationId } }),
       ...(currentQueue?.attemptId === undefined ? {} : {
       inputQueueItem: { id: currentQueue.id, runId: currentQueue.runId, attemptId: currentQueue.attemptId }
-    }), ...(documentDispatch !== undefined && currentQueue !== undefined && documentDispatch.queueId === currentQueue.id
-      && documentDispatch.attemptId === currentQueue.attemptId ? { authorizeDocumentPath: documentDispatch.authorize } : {}) };
+    }), ...(pathTool !== undefined && pathDispatch !== undefined && currentQueue !== undefined && pathDispatch.queueId === currentQueue.id
+      && pathDispatch.attemptId === currentQueue.attemptId ? { authorizeTaskPath: pathDispatch.authorize(pathTool) } : {}) };
     guard();
     const delegated = await authority?.review({ toolName: `mcp__${serverId}__${toolName}`, input: args, signal });
     const messaging = messageQueue ? this.#messagingToolReview?.(messageQueue, { toolName: `mcp__${serverId}__${toolName}`, input: args, signal }) : undefined;

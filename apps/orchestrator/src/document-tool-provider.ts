@@ -237,12 +237,12 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
       if (name === "render_pdf" && !this.#pdfRenderer) throw new DocumentToolError("UNKNOWN_TOOL", "PDF rendering is unavailable in this runtime.");
       const root = this.#requireRoot(context);
       const original = context;
-      const authorizePath = original.authorizeDocumentPath;
+      const authorizePath = original.authorizeTaskPath;
       if (authorizePath !== undefined) {
         const approvals: (() => void)[] = [];
         context = {
           ...original,
-          authorizeDocumentPath: async request => {
+          authorizeTaskPath: async request => {
             const assertAuthorized = await authorizePath(request);
             approvals.push(assertAuthorized);
             return assertAuthorized;
@@ -305,7 +305,7 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
       context.assertCurrent?.();
       const bytes = await readDocumentInput({ root, inPath, maxBytes,
         ...(imageSignal === undefined ? {} : { signal: imageSignal }),
-        ...(context.authorizeDocumentPath === undefined ? {} : { authorizePath: context.authorizeDocumentPath }) });
+        ...(context.authorizeTaskPath === undefined ? {} : { authorizePath: context.authorizeTaskPath }) });
       if (this.#requireRoot(context) !== root) throw new DocumentToolError("STALE_SCOPE", "Task working directory changed.");
       return bytes;
     }, signal);
@@ -336,7 +336,7 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
 
   async #readSheet(args: Readonly<Record<string, unknown>>, root: string, signal: AbortSignal | undefined, context: BridgeToolCallContext): Promise<McpCallResult> {
     onlyKeys(args, ["path", "sheet", "startRow", "maxRows", "startColumn", "maxColumns"]);
-    const result = await readSheet(args, root, signal, context.authorizeDocumentPath);
+    const result = await readSheet(args, root, signal, context.authorizeTaskPath);
     signal?.throwIfAborted();
     context.assertCurrent?.();
     if (this.#requireRoot(context) !== root) throw new DocumentToolError("STALE_SCOPE", "Task working directory changed.");
@@ -345,7 +345,7 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
 
   async #inspectPdf(args: Readonly<Record<string, unknown>>, root: string, signal: AbortSignal | undefined, context: BridgeToolCallContext): Promise<McpCallResult> {
     onlyKeys(args, ["path", "pages", "inspectedThrough", "previousVerdict", "previousPdfSha256", "maxPages"]);
-    const result = await inspectPdf(args, root, signal, context.authorizeDocumentPath);
+    const result = await inspectPdf(args, root, signal, context.authorizeTaskPath);
     signal?.throwIfAborted();
     context.assertCurrent?.();
     if (this.#requireRoot(context) !== root) throw new DocumentToolError("STALE_SCOPE", "Task working directory changed.");
@@ -359,7 +359,7 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
     const overwrite = optionalBoolean(args["overwrite"], "overwrite") ?? false;
     const { outPath: _outPath, overwrite: _overwrite, ...content } = args;
     const rendered = await renderPdf(content, root, this.#pdfRenderer!, signal, {
-      ...(context.authorizeDocumentPath === undefined ? {} : { authorizePath: context.authorizeDocumentPath }),
+      ...(context.authorizeTaskPath === undefined ? {} : { authorizePath: context.authorizeTaskPath }),
       ...(context.assertCurrent === undefined ? {} : { assertCurrent: context.assertCurrent })
     });
     return await this.#publishResult("pdf", { root, outPath, bytes: rendered.buffer, overwrite, ...(signal ? { signal } : {}) }, context, {
@@ -386,7 +386,7 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
     const respond = (receipt: DocumentWriteReceipt) => response({ ...receipt, format, ...details }, false);
     assertCurrent();
     const request = { ...input, assertCurrent,
-      ...(context.authorizeDocumentPath === undefined ? {} : { authorizePath: context.authorizeDocumentPath }) };
+      ...(context.authorizeTaskPath === undefined ? {} : { authorizePath: context.authorizeTaskPath }) };
     if (this.#delivery !== undefined) {
       const result = await this.#delivery.write(format, request, context, this.#publish, presentation, respond);
       assertCurrent();

@@ -82,6 +82,13 @@ export interface ComputerToolCallResult {
 
 export interface ComputerToolCallContext {
   readonly workspaceRoot?: string;
+  /** Exact canonical recording directory separately approved for reading. */
+  readonly approvedReplayDirectory?: string;
+  /** Revalidate every recorded output with the same task policy as a directly requested action. */
+  readonly prepareReplayActionPaths?: (tool: ComputerPublicToolName, args: Record<string, unknown>, signal?: AbortSignal) => Promise<{
+    readonly arguments: Record<string, unknown>;
+    assertPathsCurrent(): void;
+  }>;
   /** Product-owned admission for every physical primitive, including text
    * chunks and replay steps. Never supplied by native tool arguments. */
   readonly assertInputCurrent?: () => void;
@@ -782,7 +789,7 @@ export class ComputerToolProvider {
       return jsonToolResult(payload);
     }
     if (name === "replay_trajectory") {
-      return this.#replayTrajectory(entry, arguments_, signal, workspaceRoot, assertInputCurrent);
+      return this.#replayTrajectory(entry, arguments_, signal, context);
     }
     if (name === "run_steps") {
       return this.#runSteps(entry, arguments_, signal, context);
@@ -2090,10 +2097,10 @@ export class ComputerToolProvider {
     entry: SessionEntry,
     arguments_: Readonly<Record<string, unknown>>,
     signal: AbortSignal | undefined,
-    workspaceRoot: string | undefined,
-    assertInputCurrent?: () => void
+    context: ComputerToolCallContext
   ): Promise<ComputerToolCallResult> {
-    const prepared = await prepareTrajectory(arguments_, signal, workspaceRoot);
+    const { workspaceRoot, assertInputCurrent } = context;
+    const prepared = await prepareTrajectory(arguments_, signal, context);
     if ("error" in prepared) return prepared.error;
     const startedAt = Date.now();
     const turns: Array<Readonly<Record<string, unknown>>> = [];
@@ -2111,9 +2118,11 @@ export class ComputerToolProvider {
         });
       }
       const action = prepared.actions[index]!;
+      const assertActionCurrent = () => { assertInputCurrent?.(); action.assertPathsCurrent?.(); };
+      assertActionCurrent();
       let result: ComputerToolCallResult;
       try {
-        result = await this.#callPublicTool(entry, action.tool, action.arguments, signal, { workspaceRoot, assertInputCurrent });
+        result = await this.#callPublicTool(entry, action.tool, action.arguments, signal, { workspaceRoot, assertInputCurrent: assertActionCurrent });
       } catch (error) {
         if (isAbortError(error)) throw error;
         result = errorToolResult("COMPUTER_DRIVER_ERROR", { message: "Recorded action failed." });
@@ -2799,6 +2808,7 @@ interface PreparedTrajectoryAction {
   readonly turn: string;
   readonly tool: ComputerPublicToolName;
   readonly arguments: Record<string, unknown>;
+  readonly assertPathsCurrent?: () => void;
 }
 
 type PreparedTrajectory =
@@ -2820,22 +2830,26 @@ const TRAJECTORY_PATH_ARGUMENTS: Partial<Record<ComputerPublicToolName, readonly
 async function prepareTrajectory(
   arguments_: Readonly<Record<string, unknown>>,
   signal: AbortSignal | undefined,
-  workspaceRoot: string | undefined
+  { workspaceRoot, approvedReplayDirectory, assertInputCurrent, prepareReplayActionPaths }: ComputerToolCallContext
 ): Promise<PreparedTrajectory> {
   const directory = arguments_["dir"];
   if (typeof directory !== "string") return trajectoryValidationError("Trajectory directory is missing.");
   try {
+    assertInputCurrent?.();
     const trajectoryRoot = await fileSystem.realpath(directory);
     const actionPathRoot = workspaceRoot === undefined
       ? trajectoryRoot
       : await fileSystem.realpath(workspaceRoot);
-    if (!pathWithin(trajectoryRoot, actionPathRoot)) {
-      return trajectoryValidationError("Trajectory directory leaves the active workspace.");
+    if (!pathWithin(trajectoryRoot, actionPathRoot) || approvedReplayDirectory !== undefined) {
+      if (directory !== approvedReplayDirectory || trajectoryRoot !== approvedReplayDirectory || assertInputCurrent === undefined) {
+        return trajectoryValidationError("Trajectory directory leaves the active workspace.");
+      }
     }
     const directoryStat = await fileSystem.lstat(trajectoryRoot);
     if (!directoryStat.isDirectory()) return trajectoryValidationError("Trajectory path is not a directory.");
     const turns: string[] = [];
     let entries = 0;
+    assertInputCurrent?.();
     const openedDirectory = await fileSystem.opendir(trajectoryRoot);
     for await (const entry of openedDirectory) {
       signal?.throwIfAborted();
@@ -2851,6 +2865,7 @@ async function prepareTrajectory(
     let totalBytes = 0;
     for (const turn of turns) {
       signal?.throwIfAborted();
+      assertInputCurrent?.();
       const turnPath = join(trajectoryRoot, turn);
       const turnStat = await fileSystem.lstat(turnPath);
       if (!turnStat.isDirectory() || turnStat.isSymbolicLink()) {
@@ -2862,6 +2877,7 @@ async function prepareTrajectory(
         return trajectoryValidationError("Recorded action is not a bounded regular file.", turn);
       }
       await assertCanonicalWithin(trajectoryRoot, actionPath, false);
+      assertInputCurrent?.();
       const handle = await fileSystem.open(
         actionPath,
         fileConstants.O_RDONLY | (process.platform === "win32" ? 0 : (fileConstants.O_NOFOLLOW ?? 0))
@@ -2916,15 +2932,16 @@ async function prepareTrajectory(
       } catch {
         return trajectoryValidationError("Recorded arguments do not match the current schema.", turn);
       }
-      const safeArguments = await constrainTrajectoryActionPaths(
-        actionPathRoot,
-        decoded["tool"],
-        normalized
-      );
-      if (safeArguments === undefined) {
-        return trajectoryValidationError("Recorded action path leaves the trajectory directory.", turn);
+      if (prepareReplayActionPaths !== undefined) {
+        const prepared = await prepareReplayActionPaths(decoded["tool"], normalized, signal);
+        actions.push({ turn, tool: decoded["tool"], arguments: prepared.arguments, assertPathsCurrent: prepared.assertPathsCurrent });
+      } else {
+        const safeArguments = await constrainTrajectoryActionPaths(actionPathRoot, decoded["tool"], normalized);
+        if (safeArguments === undefined) {
+          return trajectoryValidationError("Recorded action path leaves the trajectory directory.", turn);
+        }
+        actions.push({ turn, tool: decoded["tool"], arguments: safeArguments });
       }
-      actions.push({ turn, tool: decoded["tool"], arguments: safeArguments });
     }
     if (actions.length === 0) return trajectoryValidationError("No replayable turns were found.");
     const delayMs = typeof arguments_["delay_ms"] === "number" ? arguments_["delay_ms"] : 500;
