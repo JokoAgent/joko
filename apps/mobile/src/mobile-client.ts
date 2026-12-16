@@ -30,7 +30,7 @@ import { MobileTaskOutboxStore, mobileTaskOutboxHistoryDeleted, mobileTaskOutbox
   mobileTaskOutboxOwnerMatches, mobileTaskOutboxQueueMatches, mobileTaskOutboxSessionMatches,
   type MobileTaskOutboxRecord, type MobileTaskOutboxTimelineAnchor } from "./mobile-task-outbox";
 import { captureMobileTaskOutboxTimelineAnchor } from "./mobile-pending-send";
-import { projectPartnerSessionTask } from "@joko/contracts";
+import { confirmPartnerGlanceTask, projectPartnerSessionTask, readPartnerGlance, type PartnerAutonomyApi } from "@joko/contracts";
 import { TaskShareMethod, SetSessionRuntimeMutationSchema, type JoinedTaskShare, type TaskSharingApi, type TaskShareRuntimeControl } from "@joko/contracts";
 import { mobileTaskSharingApi, mobileJoinedTaskNetwork, assertMobileSharedTaskSnapshot,
   assertMobileSharedTaskOperation, mobileSharedTaskAuthorMatches, mobileTaskSharingDelay,
@@ -1645,7 +1645,16 @@ export class MobileClient {
       catch (error) { await invalidate(error); throw error; }
     };
     const groupFactory = this.network.partnerGroupApi;
+    const taskFactory = this.network.partnerAutonomyApi;
     let groupApi: import("@joko/contracts").PartnerGroupApi | undefined;
+    let taskApi: PartnerAutonomyApi | undefined;
+    const currentPartner = async (selected: MobilePartnerDirectoryProfile, request: AbortSignal) => {
+      const matches = (await list(request)).partners.filter(partner => partner.partnerId === selected.partnerId);
+      if (matches.length !== 1 || mobilePartnerDirectoryIdentity(matches[0]!) !== mobilePartnerDirectoryIdentity(selected)) {
+        throw new Error("The selected Partner changed. Refresh its source directory.");
+      }
+      return matches[0]!;
+    };
     const readGroup = async <T>(caller: AbortSignal, effect: (api: import("@joko/contracts").PartnerGroupApi, request: AbortSignal) => Promise<T>): Promise<T> => {
       try { return await owned(caller, async request => {
         await prove(request);
@@ -1655,10 +1664,29 @@ export class MobileClient {
       }); }
       catch (error) { await invalidate(error); throw error; }
     };
+    const readTasks = async <T>(selected: MobilePartnerDirectoryProfile, caller: AbortSignal,
+      effect: (api: PartnerAutonomyApi, request: AbortSignal) => Promise<T>): Promise<T> => {
+      try { return await owned(caller, async request => {
+        const partner = await currentPartner(selected, request);
+        if (partner.lifecycle !== "active" || partner.initializationState !== "ready") throw new Error("The Partner home is unavailable.");
+        taskApi ??= taskFactory?.call(this.network, credential, ownerKey, this.newId, current => { current.throwIfAborted(); assertCurrent(); });
+        if (!taskApi) throw new Error("Partner tasks are unavailable on this source.");
+        return effect(taskApi, request);
+      }); }
+      catch (error) { await invalidate(error); throw error; }
+    };
     return { sourceKey, ownerKey, profile, isCurrent, list,
       groups: groupFactory ? { list: caller => readGroup(caller, (api, request) => api.list(request)),
         get: (groupId, before, caller) => readGroup(caller, (api, request) => api.get(groupId, before, request)),
         readAvatar: (groupId, digest, caller) => readGroup(caller, (api, request) => api.readAvatar(groupId, digest, request)) } : undefined,
+      tasks: taskFactory ? {
+        list: (partner, caller) => readTasks(partner, caller, async (api, request) => (await readPartnerGlance(api, partner.partnerId, request, false))
+          .rows.filter(row => row.creatorPartnerId === partner.partnerId)),
+        confirm: (partner, row, caller) => readTasks(partner, caller, async (api, request) => {
+          if (row.creatorPartnerId !== partner.partnerId) throw new Error("The task belongs to another Partner.");
+          return confirmPartnerGlanceTask(api, partner.partnerId, row, request);
+        })
+      } : undefined,
       observation: () => isCurrent() ? { ownerKey, online: true, snapshot: snapshot! } : undefined,
       avatar: this.network.readPartnerAvatar ? { ownerKey, read: (partner, caller) => owned(caller, async request => {
         const fresh = (await list(request)).partners.filter(item => item.partnerId === partner.partnerId);
@@ -1666,11 +1694,8 @@ export class MobileClient {
         return this.network.readPartnerAvatar!(credential, partner, request);
       }) } : undefined,
       canonical: (selected, caller, allowPaused = false) => owned(caller, async request => {
-        const matches = (await list(request)).partners.filter(partner => partner.partnerId === selected.partnerId);
-        if (matches.length !== 1 || mobilePartnerDirectoryIdentity(matches[0]!) !== mobilePartnerDirectoryIdentity(selected)) {
-          throw new Error("The selected Partner changed. Refresh its source directory.");
-        }
-        const partner = matches[0]!, links = await this.network.listPartnerSessions(credential, partner.partnerId, request);
+        const partner = await currentPartner(selected, request);
+        const links = await this.network.listPartnerSessions(credential, partner.partnerId, request);
         assertCurrent(); const sessionId = assertMobilePartnerDirectorySession(partner, links, allowPaused);
         const owner = await prove(request), sessions = owner.sessions.filter(session => session.sessionId === sessionId);
         const session = sessions.length === 1 ? sessions[0] : undefined;

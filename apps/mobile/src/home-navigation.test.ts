@@ -1,5 +1,5 @@
-import { create } from "@bufbuild/protobuf";
-import { ScheduleSchema, ScheduleState, SessionDerivationKind, SessionDerivationOriginSchema, SessionSchema, SessionSnoozeSchema, SessionState, SnapshotSchema, TargetState, WorkspaceKind } from "@joko/contracts";
+import { clone, create } from "@bufbuild/protobuf";
+import { NativeSessionBindingSchema, ScheduleSchema, ScheduleState, SessionDerivationKind, SessionDerivationOriginSchema, SessionSchema, SessionSnoozeSchema, SessionState, SnapshotSchema, TargetState, WorkspaceKind } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { MobileWindowGeometry } from "./mobile-window-geometry";
 import {
@@ -171,6 +171,21 @@ describe("mobile Home presentation", () => {
       ["project:project", ["project-new", "same-a", "same-b"]],
       ["dialogue", ["dialogue"]]
     ]);
+  });
+
+  it("omits only the same unpinned task displayed under a Partner and keeps search and project entry points", () => {
+    const input = clone(SnapshotSchema, snapshot);
+    for (const session of input.sessions) session.nativeBinding = create(NativeSessionBindingSchema, { runtimeGeneration: 3n });
+    const nestedPartnerTasks = [{ sessionId: "project-new", targetId: "project", generation: 3n },
+      { sessionId: "pinned", targetId: "project", generation: 3n }, { sessionId: "dialogue", targetId: "dialogue", generation: 2n }];
+    const options = { snapshot: input, statusFilter: "active" as const, query: "", labels, nestedPartnerTasks };
+    const ids = (changes: Partial<typeof options & { projectId: string }> = {}) => buildMobileHomeSections({ ...options, ...changes })
+      .flatMap(section => section.items.map(item => item.session.sessionId));
+    expect(ids()).not.toContain("project-new");
+    expect(ids()).toEqual(expect.arrayContaining(["pinned", "dialogue"]));
+    expect(ids({ query: "Implementation" })).toEqual(["project-new"]);
+    expect(ids({ projectId: "project" })).toContain("project-new");
+    expect(ids({ nestedPartnerTasks: [] })).toContain("project-new");
   });
 
   it("filters active, archived and all without hiding current message-search matches", () => {

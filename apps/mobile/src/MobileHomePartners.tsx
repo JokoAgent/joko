@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { partnerGroupMessages } from "@joko/contracts";
+import { partnerAutonomyMessages, partnerGroupMessages, type PartnerGlanceRow, type Snapshot } from "@joko/contracts";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
@@ -27,18 +27,26 @@ interface HomeEntry {
 const PREFERENCE_KEY = "joko.mobile.home-partners.v1";
 
 /** All saved sources share the home section; cached rows never grant an action. */
-export function MobileHomePartners({ roster, groups, storage, active, visible, query, colors, locale, canCreate, onOpen }: {
+export function MobileHomePartners({ roster, groups, storage, active, visible, query, colors, locale, canCreate, onOpen,
+  snapshot, onVisibleTasks, onOpenTask }: {
   readonly roster: MobilePartnerRoster; readonly groups: MobilePartnerGroupRoster;
   readonly storage: Pick<MobilePlainStorageDriver, "getItem" | "setItem">;
   readonly active: boolean; readonly visible: boolean; readonly query: string;
   readonly colors: MobilePartnersColors; readonly locale: MobileSupportedLocale; readonly canCreate: boolean;
   readonly onOpen: (entry: MobileHomePartnerEntry) => void;
+  readonly snapshot?: Snapshot;
+  readonly onVisibleTasks?: (tasks: readonly PartnerGlanceRow[]) => void;
+  readonly onOpenTask?: (sessionId: string) => void;
 }) {
   const shards = useSyncExternalStore(roster.subscribe, () => roster.snapshot);
   const groupShards = useSyncExternalStore(groups.subscribe, () => groups.snapshot);
   const [collapsed, setCollapsed] = useState(false), [showAll, setShowAll] = useState(false);
   const [preferenceError, setPreferenceError] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [expandedPartner, setExpandedPartner] = useState<string>(), [showAllTasks, setShowAllTasks] = useState(false);
+  const [taskPage, setTaskPage] = useState<{ owner: string; partner: MobilePartnerDirectoryProfile; rows: readonly PartnerGlanceRow[] }>();
+  const [taskFailed, setTaskFailed] = useState(false), [taskRetry, setTaskRetry] = useState(0);
+  const taskOpen = useRef<AbortController | undefined>(undefined);
   const changed = useRef(false), writes = useRef(Promise.resolve());
   useEffect(() => {
     let current = true;
@@ -83,6 +91,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   }, [shards, groupShards, roster, groups, locale, search]);
   const duplicateNames = new Set(entries.filter((entry, index) => entries.some((other, at) => at !== index && other.name === entry.name)).map(entry => entry.name));
   const folded = collapsed && !search;
+  const shown = search || showAll ? entries : entries.slice(0, 3);
   const canCreateGroup = groupShards.some(shard => !!groups.transport(shard.source.key));
   const showCreate = (canCreate || canCreateGroup) && !search;
   const failed = preferenceError || shards.some(shard => shard.status === "error" || shard.status === "offline")
@@ -102,6 +111,54 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     const next = !collapsed; changed.current = true; setCollapsed(next); setShowAll(false); setPreferenceError(false);
     saveCollapsed(next);
   };
+  const expanded = active && visible && !folded && !search && onOpenTask
+    ? shown.find(entry => entry.key === expandedPartner && entry.source.source.current)?.partner : undefined;
+  const expandedSource = expanded && shown.find(entry => entry.key === expandedPartner)?.source.source.key;
+  const transport = expandedSource ? roster.transport(expandedSource) : undefined;
+  const tasks = transport?.tasks, taskOwner = transport?.ownerKey;
+  useEffect(() => { setShowAllTasks(false); }, [expandedPartner]);
+  useEffect(() => {
+    setTaskFailed(false);
+    if (!expanded || !tasks || !taskOwner) { setTaskPage(undefined); return; }
+    const request = new AbortController();
+    let reading = false;
+    const pull = async () => {
+      if (reading || request.signal.aborted) return;
+      reading = true;
+      try {
+        const rows = await tasks.list(expanded, request.signal);
+        if (!request.signal.aborted) { setTaskPage({ owner: taskOwner, partner: expanded, rows }); setTaskFailed(false); }
+      } catch {
+        if (!request.signal.aborted) { setTaskPage(undefined); setTaskFailed(true); }
+      } finally { reading = false; }
+    };
+    void pull();
+    const timer = setInterval(pull, 30_000);
+    return () => { clearInterval(timer); request.abort(); taskOpen.current?.abort(); };
+  }, [expanded, tasks, taskOwner, taskRetry]);
+  const reachable = useMemo(() => {
+    if (!snapshot || !taskPage || taskPage.owner !== taskOwner || taskPage.partner !== expanded) return [];
+    const rows = taskPage.rows.filter(row => {
+      if (!row.online || row.creatorPartnerId !== expanded.partnerId) return false;
+      const matches = snapshot.sessions.filter(session => session.sessionId === row.sessionId);
+      const session = matches.length === 1 ? matches[0] : undefined;
+      return !!session && session.targetId === row.targetId && session.nativeBinding?.runtimeGeneration === row.generation
+        && !session.archived && !session.hidden && !session.provisionalDraftId && !session.derivationOrigin?.sideChat && !session.collaborationWorker;
+    });
+    return rows;
+  }, [expanded, snapshot, taskOwner, taskPage]);
+  const displayed = useMemo(() => reachable.slice(0, showAllTasks ? 20 : 5), [reachable, showAllTasks]);
+  useLayoutEffect(() => { onVisibleTasks?.(displayed); }, [displayed, onVisibleTasks]);
+  useLayoutEffect(() => () => { onVisibleTasks?.([]); }, [onVisibleTasks]);
+  const openTask = async (row: PartnerGlanceRow) => {
+    if (!tasks || !expanded || !onOpenTask) return;
+    const request = new AbortController(); taskOpen.current?.abort(); taskOpen.current = request;
+    try {
+      const sessionId = await tasks.confirm(expanded, row, request.signal);
+      if (!request.signal.aborted && live.current && transport?.isCurrent()) onOpenTask(sessionId);
+    } catch { if (!request.signal.aborted && live.current) { setTaskPage(undefined); setTaskFailed(true); } }
+  };
+  const taskMessages = partnerAutonomyMessages(locale);
   const avatar = (entry: HomeEntry, size: number) => {
     const sourceKey = entry.source.source.key;
     const partnerTransport = roster.transport(sourceKey)?.avatar;
@@ -123,7 +180,6 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
       digest={digest} fallback={fallback} read={signal => readAvatar(entry.id, digest, signal)} /> : fallback;
   };
   if (!visible || !entries.length && (!showCreate || shards.some(shard => !shard.settled && shard.status === "loading")) && !failed) return null;
-  const shown = search || showAll ? entries : entries.slice(0, 3);
   return <View testID="home.partners" style={{ backgroundColor: colors.surface, borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }}>
     <View style={styles.header}>
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, folded ? "home.partners.expand" : "home.partners.collapse")}
@@ -146,10 +202,29 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
         onPress={() => setCreating(true)} style={styles.cell}><Text style={[styles.addAvatar, { color: colors.ink, borderColor: colors.border }]}>＋</Text></Pressable>}
     </ScrollView> : <>
       {shown.map((entry, index) => entry.partner ? <MobilePartnerAvatarProvider key={entry.key} transport={roster.transport(entry.source.source.key)?.avatar}>
-        <MobilePartnerDirectoryRow partner={entry.partner} colors={colors} locale={locale} opening={false} online={active && entry.online}
-          recoverable={active && entry.online && entry.partner.initializationState !== "ready"} observation={roster.transport(entry.source.source.key)?.observation()}
-          deviceName={duplicateNames.has(entry.name) ? entry.source.source.profile.displayName : undefined}
-          last={index === shown.length - 1} onOpen={() => open({ kind: "partner", sourceKey: entry.source.source.key, id: entry.id })} />
+        <View style={styles.rowTitle}>
+          <View style={styles.grow}><MobilePartnerDirectoryRow partner={entry.partner} colors={colors} locale={locale} opening={false} online={active && entry.online}
+            recoverable={active && entry.online && entry.partner.initializationState !== "ready"} observation={roster.transport(entry.source.source.key)?.observation()}
+            deviceName={duplicateNames.has(entry.name) ? entry.source.source.profile.displayName : undefined}
+            last={index === shown.length - 1} onOpen={() => open({ kind: "partner", sourceKey: entry.source.source.key, id: entry.id })} /></View>
+          {active && !search && onOpenTask && entry.source.source.current && entry.partner.lifecycle === "active"
+            && entry.partner.initializationState === "ready" && roster.transport(entry.source.source.key)?.tasks && <Pressable accessibilityRole="button"
+              accessibilityLabel={entry.name + " · " + mobileMessage(locale, "common.tasks")} accessibilityState={{ expanded: expandedPartner === entry.key }}
+              style={styles.action} onPress={() => setExpandedPartner(expandedPartner === entry.key ? undefined : entry.key)}>
+              <Text style={{ color: colors.muted }}>{expandedPartner === entry.key ? "▾" : "▸"}</Text>
+            </Pressable>}
+        </View>
+        {expanded === entry.partner && tasks && <View style={styles.tasks}>
+          {displayed.map(row => <Pressable key={row.sessionId} accessibilityRole="button" style={styles.task}
+            onPress={() => { void openTask(row); }}><Text numberOfLines={1} style={{ color: colors.ink }}>{row.title}</Text></Pressable>)}
+          {taskFailed ? <Pressable accessibilityRole="button" style={styles.task} onPress={() => setTaskRetry(value => value + 1)}>
+            <Text style={{ color: colors.negative }}>{taskMessages.failed} {taskMessages.refresh}</Text></Pressable>
+            : !taskPage ? <ActivityIndicator color={colors.muted} /> : displayed.length === 0
+              ? <Text style={{ color: colors.muted }}>{mobileMessage(locale, "home.empty.default")}</Text> : null}
+          {reachable.length > 5 && <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAllTasks }}
+            style={styles.task} onPress={() => setShowAllTasks(value => !value)}>
+            <Text style={{ color: colors.muted }}>{showAllTasks ? taskMessages.less : taskMessages.more}</Text></Pressable>}
+        </View>}
       </MobilePartnerAvatarProvider> : <Pressable key={entry.key} accessibilityRole="button" accessibilityLabel={entry.name + (duplicateNames.has(entry.name) ? ` · ${entry.source.source.profile.displayName}` : "")}
         disabled={disabled(entry)} accessibilityState={{ disabled: disabled(entry) }}
         onPress={() => open({ kind: entry.kind, sourceKey: entry.source.source.key, id: entry.id })} style={styles.row}>
@@ -185,6 +260,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", minHeight: 48, paddingHorizontal: 16 },
   heading: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }, title: { fontSize: 18, lineHeight: 28, fontWeight: "500", flexShrink: 1 },
   action: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
+  task: { minHeight: 44, justifyContent: "center" }, tasks: { paddingLeft: 72, paddingRight: 16, paddingBottom: 8 },
   strip: { paddingHorizontal: 16, paddingBottom: 12, gap: 8 }, cell: { width: 64, alignItems: "center", gap: 4 }, cellName: { fontSize: 12, lineHeight: 18 },
   addAvatar: { width: 56, height: 56, borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth, textAlign: "center", fontSize: 28, lineHeight: 54 },
   groupAvatars: { flexDirection: "row", flexWrap: "wrap", overflow: "hidden", borderRadius: mobileRadius.panel },

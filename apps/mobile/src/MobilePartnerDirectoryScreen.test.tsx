@@ -279,7 +279,7 @@ function groupFixture(empty = false) {
   return { api, group, plan, message, props: { groupApi: api, groupReceiptScope: "node-profile-device", groupCreationStorage: {
     getItem: async (key: string) => receipts.get(key) ?? null, setItem: async (key: string, value: string) => { receipts.set(key, value); }, removeItem: async (key: string) => { receipts.delete(key); } } }, receipts };
 }
-function pairedGroupsFixture() {
+function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartnerRosterSourceTransport["tasks"]) {
   const profiles = ["first", "second"].map(id => ({ profileId: id, origin: `https://${id}.test`, serverId: `server-${id}`,
     connectionId: `connection-${id}`, deviceId: `device-${id}`, displayName: "Same node name" }));
   let sources = profiles.map((profile, index) => ({ key: mobilePartnerRosterSourceKey(profile), profile, current: index === 0 }));
@@ -293,7 +293,7 @@ function pairedGroupsFixture() {
   const roster = new MobilePartnerRoster(storage, async (id, signal) => {
     const source = sources.find(item => item.profile.profileId === id)!;
     return { sourceKey: source.key, ownerKey: id, profile: source.profile, isCurrent: () => !signal.aborted, list: async () => catalog,
-      observation: () => undefined, canonical: async partner => ({ partner, sessionId: partner.canonicalSessionId! }) };
+      tasks: taskTransport?.(id), observation: () => undefined, canonical: async partner => ({ partner, sessionId: partner.canonicalSessionId! }) };
   });
   let secondOffline = false;
   const groupRoster = new MobilePartnerGroupRoster(storage, async (id, signal) => {
@@ -364,6 +364,36 @@ it("mixes all saved-source Partners and groups in home activity order, retains c
   await show("", false); expect(f.roster.transport(f.sources()[0]!.key)).toBeUndefined();
   expect(container.querySelector<HTMLButtonElement>('button[aria-label="Create Partner or group"]')!.disabled).toBe(true);
   await show("", false, false); expect(container.querySelector('[data-testid="home.partners"]')).toBeNull();
+});
+
+it("only claims displayed, generation-matched tasks from the active Partner's original source", async () => {
+  const task = create(groupWire.PartnerGlanceRowSchema, { sessionId: "nested", targetId: "project", generation: 3n,
+    creatorPartnerId: "ada", title: "Original follow-up", online: true });
+  const other = create(groupWire.PartnerGlanceRowSchema, { ...task, sessionId: "other", creatorPartnerId: "someone-else", title: "Another Partner's task" });
+  const list = vi.fn(async () => [task, other]);
+  const confirm = vi.fn(async () => task.sessionId);
+  const f = pairedGroupsFixture(id => id === "first" ? { list, confirm } : undefined);
+  const onVisibleTasks = vi.fn(), openTask = vi.fn();
+  const storage = { getItem: async () => null, setItem: async () => undefined };
+  container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
+  const show = async (generation: bigint) => act(async () => root.render(createElement(MobileHomePartners, {
+    roster: f.roster, groups: f.groupRoster, storage, colors, locale: "en", query: "", active: true, visible: true, canCreate: false,
+    snapshot: create(SnapshotSchema, { sessions: [task, other].map(row => ({ sessionId: row.sessionId, targetId: row.targetId,
+      nativeBinding: { runtimeGeneration: generation } })) }), onVisibleTasks, onOpen: vi.fn(), onOpenTask: openTask
+  })));
+  await show(3n);
+  await vi.waitFor(() => expect(container.querySelector('button[aria-label="Ada · Tasks"]')).not.toBeNull());
+  expect(onVisibleTasks).toHaveBeenLastCalledWith([]);
+  await press("Ada · Tasks");
+  expect(list).toHaveBeenCalledOnce();
+  expect(onVisibleTasks).toHaveBeenLastCalledWith([task]);
+  expect(container.textContent).not.toContain("Another Partner's task");
+  await press("Original follow-up");
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ partnerId: "ada" }), task, expect.objectContaining({ aborted: false }));
+  expect(openTask).toHaveBeenCalledExactlyOnceWith("nested");
+  await show(4n);
+  expect(container.textContent).not.toContain("Original follow-up");
+  expect(onVisibleTasks).toHaveBeenLastCalledWith([]);
 });
 
 it("opens a home group selection once after refreshing its source and rejects a forgotten source", async () => {

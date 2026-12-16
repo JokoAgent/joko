@@ -2,7 +2,7 @@ import type { MobileConnectionProfile, MobilePlainStorageDriver } from "./connec
 import type { MobilePartnerAvatarTransport, MobilePartnerAvatarValue } from "./mobile-partner-avatar";
 import type { MobilePartnerCatalog, MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobilePartnerDirectoryObservation } from "./mobile-partner-activity";
-import type { PartnerGroupApi } from "@joko/contracts";
+import type { PartnerGlanceRow, PartnerGroupApi } from "@joko/contracts";
 import { createMobileDirectoryReadRecovery, isRecoverableMobileDirectoryRead, readMobileDirectory } from "./mobile-directory-read-recovery";
 
 export function mobilePartnerRosterSourceKey(profile: MobileConnectionProfile): string {
@@ -19,6 +19,10 @@ export interface MobilePartnerRosterSourceTransport {
   readonly profile: MobileConnectionProfile;
   readonly avatar?: MobilePartnerAvatarTransport;
   readonly groups?: Pick<PartnerGroupApi, "list" | "get" | "readAvatar">;
+  readonly tasks?: {
+    list(partner: MobilePartnerDirectoryProfile, signal: AbortSignal): Promise<readonly PartnerGlanceRow[]>;
+    confirm(partner: MobilePartnerDirectoryProfile, row: PartnerGlanceRow, signal: AbortSignal): Promise<string>;
+  };
   isCurrent(): boolean;
   list(signal: AbortSignal): Promise<MobilePartnerCatalog>;
   observation(): MobilePartnerDirectoryObservation | undefined;

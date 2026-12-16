@@ -1,6 +1,6 @@
 import { activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
   SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections,
-  taskSnoozeDeadline, TargetState, WorkspaceKind, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
+  taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
 
 export type MobileHomeStatusFilter = "active" | "archived" | "all";
@@ -70,6 +70,7 @@ export interface BuildMobileHomeSectionsOptions {
   readonly now?: number;
   readonly messageSessionIds?: ReadonlySet<string>;
   readonly activeCollaborationLeadSessionIds?: ReadonlySet<string>;
+  readonly nestedPartnerTasks?: readonly Pick<PartnerGlanceRow, "sessionId" | "targetId" | "generation">[];
   readonly inboxLabels?: Readonly<Record<TaskInboxSection, string>>;
   readonly labels: {
     readonly dialogue: string;
@@ -107,8 +108,13 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   const targets = new Map(snapshot.targets.map((target) => [target.targetId, target]));
   const workspaces = new Map(snapshot.workspaces.map((workspace) => [workspace.targetId, workspace]));
   const titleScores = new Map<string, number>();
+  const nested = !normalizedQuery && options.projectId === undefined && inboxLabels === undefined
+    ? new Map(options.nestedPartnerTasks?.map(row => [row.sessionId, row])) : undefined;
   const items = snapshot.sessions.flatMap((session): MobileHomeSessionItem[] => {
     if (session.hidden || session.derivationOrigin?.sideChat || (session.collaborationWorker && !session.archived)) return [];
+    const partnerTask = nested?.get(session.sessionId);
+    if (partnerTask && !session.pinned && !session.archived && partnerTask.targetId === session.targetId
+      && partnerTask.generation === session.nativeBinding?.runtimeGeneration) return [];
     if (inboxLabels === undefined && options.statusFilter === "active" && session.archived) return [];
     if (inboxLabels === undefined && options.statusFilter === "archived" && !session.archived) return [];
     if (inboxLabels !== undefined && session.provisionalDraftId) return [];

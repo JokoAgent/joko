@@ -36,7 +36,7 @@ import {
   type QueueItem, type QueueTextEditSplice, type Session
 } from "@joko/contracts";
 import type { PartnerLearningSettingsDestination } from "@joko/contracts";
-import { inboxCompletionTime, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type TaskSnoozeChoice } from "@joko/contracts";
+import { inboxCompletionTime, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type PartnerGlanceRow, type TaskSnoozeChoice } from "@joko/contracts";
 import { sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { MobilePartnerLearningFooter } from "./MobilePartnerLearningFooter";
 import { MobileSharedConnectionScreen } from "./MobileSharedConnectionScreen";
@@ -1637,6 +1637,13 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     const snapshot = offlineInboxAvailable ? client.offlineInboxProjection() : state.owner;
     return client.viewedTaskAttentionProjection?.(snapshot) ?? snapshot;
   }, [client, offlineInboxAvailable, state.activeProfileId, state.offlineInbox, state.owner, state.status, state.viewedTaskAttention]);
+  const [partnerTasks, setPartnerTasks] = useState<{ source: string; rows: readonly PartnerGlanceRow[] }>();
+  const onVisiblePartnerTasks = useCallback((rows: readonly PartnerGlanceRow[]) => {
+    if (homeScopeRef.current === homeScopeKey) setPartnerTasks(current => rows.length ? { source: homeScopeKey, rows }
+      : current?.source === homeScopeKey ? undefined : current);
+  }, [homeScopeKey]);
+  const nestedPartnerTasks = foreground && onPartners && state.status === "connected" && projectView === undefined
+    && !normalizedSearch && !taskInboxShown && statusFilter !== "archived" && partnerTasks?.source === homeScopeKey ? partnerTasks.rows : undefined;
   const sections = useMemo(() => buildMobileHomeSections({
     snapshot: listSnapshot,
     statusFilter: listStatusFilter,
@@ -1648,13 +1655,14 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     now: filterNow,
     messageSessionIds: new Set(currentMessageMatches.keys()),
     activeCollaborationLeadSessionIds,
+    nestedPartnerTasks,
     inboxLabels: taskInboxShown ? {
       inbox: mobileMessage(locale, "taskInbox.inbox"), working: mobileMessage(locale, "taskInbox.working"),
       snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "common.archived")
     } : undefined,
     labels: mobileHomeSectionLabels(locale)
   }), [activeCollaborationLeadSessionIds, currentMessageMatches, display, filterNow, listSnapshot, listStatusFilter, locale,
-    projectView, search, searchDisplay, searchSort, taskInboxShown]);
+    nestedPartnerTasks, projectView, search, searchDisplay, searchSort, taskInboxShown]);
   const clearScope = taskInboxShown && foreground && state.status === "connected" && state.owner && !state.error
     && state.offlineSnapshotAt === undefined && !hasMobileHomeDisplayFilters(display) ? JSON.stringify([homeScopeKey, state.owner.generation.toString()]) : undefined;
   const [clearedInbox, setClearedInbox] = useState<MobileInboxClear>();
@@ -2096,6 +2104,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       scrollEventThrottle={16}
       ListHeaderComponent={projectView === undefined && onPartners ? <MobileHomePartners roster={partnerRoster} groups={partnerGroupRoster} storage={mobilePlainStorage}
         active={foreground} visible={statusFilter !== "archived"} query={search} colors={colors} locale={locale}
+        snapshot={state.status === "connected" && !taskInboxShown ? state.owner : undefined} onVisibleTasks={onVisiblePartnerTasks}
+        onOpenTask={state.status === "connected" && !taskInboxShown ? sessionId => navigate({ kind: "session", sessionId }) : undefined}
         canCreate={!!client.partnerCreationTransport()} onOpen={entry => navigate({ kind: "page", action: () => onPartners(entry) })} /> : undefined}
       renderSectionHeader={({ section }) => {
         if (section.kind === "search" || (section.kind === "project" && projectView !== undefined)) return null;
@@ -2108,7 +2118,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         && section.data.length < section.items.length ? <Pressable accessibilityRole="button" onPress={() => openProjectView(section)} style={[styles.homeProjectFooter, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, alignSelf: "flex-start" }]}>
           <Text style={[styles.label, { color: colors.accent }]}>{mobileMessage(locale, "home.projectViewAll", { count: section.items.length })}</Text>
         </Pressable> : null}
-      ListEmptyComponent={searchPending || inboxClear && pendingInboxIds.length === 0 ? undefined : <Centered label={mobileMessage(locale, state.offlineSnapshotAt !== undefined
+      ListEmptyComponent={searchPending || nestedPartnerTasks?.length || inboxClear && pendingInboxIds.length === 0 ? undefined : <Centered label={mobileMessage(locale, state.offlineSnapshotAt !== undefined
         ? "home.empty.offline" : state.status !== "connected" ? "home.empty.reconnect" : normalizedSearch
           ? "home.empty.search" : projectView === undefined && !taskInboxShown && hasMobileHomeDisplayFilters(display) ? "home.empty.filters"
           : listStatusFilter === "archived" ? "home.empty.archived" : "home.empty.default")} colors={colors} />}
