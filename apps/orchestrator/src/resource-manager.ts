@@ -6420,7 +6420,7 @@ async function discoverSkillEntries(
       }
     } else if (allowSingleMarkdown && entry.info.isFile() && entry.name.toLowerCase().endsWith(".md")) {
       const lower = entry.name.toLowerCase();
-      if (includeRoot && lower === "skill.md") continue;
+      if (lower === "skill.md") continue;
       candidates.push({ path: entry.canonicalPath, name: basename(entry.name, extname(entry.name)) });
     }
   }

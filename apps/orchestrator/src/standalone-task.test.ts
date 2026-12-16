@@ -280,6 +280,7 @@ it("maps explicit Skill roots in a Git checkout including ancestor .agents/skill
     await mkdir(join(root, ".agents", "skills", "ancestor-lower"), { recursive: true });
     await writeFile(join(root, ".agents", "skills", "ancestor-lower", "skill.md"), "---\nname: ancestor-lower\ndescription: From repo root\n---\nAncestor instructions.\n");
     await mkdir(join(root, "eval", "skills"), { recursive: true });
+    await writeFile(join(root, "eval", "skills", "SKILL.md"), "---\nname: enclosing\ndescription: Enclosing manifest must not register as a single-file skill\n---\n");
     await writeFile(join(root, "eval", "skills", "single-file.md"), "---\nname: single-file\ndescription: Single markdown skill\n---\nSingle file instructions.\n");
     await mkdir(join(nested, ".pi", "skills", "local-upper"), { recursive: true });
     await writeFile(join(nested, ".pi", "skills", "local-upper", "SKILL.md"), "---\nname: local-upper\ndescription: From workspace\n---\nLocal instructions.\n");
