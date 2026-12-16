@@ -1146,9 +1146,11 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
     const keyboardVisible = async () => /\bmInputShown=true\b/u.test(await adb("shell", "dumpsys", "input_method"));
     const editable = (item: AndroidUiNode) => item.enabled && item.className === "android.widget.EditText";
     const editorLabel = "First message";
+    const placeholder = "What should Joko do?";
     try {
-      const editor = await scrollToNode(item => editable(item) && shows(item, editorLabel), "the editable first message",
-        "later", "newTask.form", true, true);
+      // Android WebView reports the empty editor by its placeholder and clips its bounds at the form edge.
+      const editor = await scrollToNode(item => editable(item) && (shows(item, editorLabel) || shows(item, placeholder))
+        && item.bounds.y2 - item.bounds.y1 >= 64, "the editable first message", "later", "newTask.form");
       await interaction("tap", () => tapNode(editor));
       await waitFor(keyboardVisible, Boolean, "the Android keyboard for the first message");
       await interaction("text-entry", () => adb("shell", "input", "text", "'" + text.replaceAll(" ", "%s") + "'"));
