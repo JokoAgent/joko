@@ -253,6 +253,10 @@ export interface CodexMcpRoute {
   readonly hostApprovalTool?: string;
   /** Exact tools confirmed interactively by the original local Session owner. */
   readonly hostApprovalTools?: readonly string[];
+  /** Optional positive startup timeout override in whole seconds for Codex app-server. */
+  readonly startupTimeoutSec?: number;
+  /** Optional positive tool call timeout override in whole seconds for Codex app-server. */
+  readonly toolTimeoutSec?: number;
 }
 
 export interface CodexMcpRuntimeLease {
@@ -4602,8 +4606,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       const prefix = `mcp_servers.${route.name}`;
       isolatedConfig[`${prefix}.url`] = route.url;
       isolatedConfig[`${prefix}.enabled`] = true;
-      isolatedConfig[`${prefix}.startup_timeout_sec`] = 60;
-      isolatedConfig[`${prefix}.tool_timeout_sec`] = 600;
+      isolatedConfig[`${prefix}.startup_timeout_sec`] = route.startupTimeoutSec ?? 60;
+      isolatedConfig[`${prefix}.tool_timeout_sec`] = route.toolTimeoutSec ?? 600;
       if (route.hostApprovalTool !== undefined) {
         isolatedConfig[`${prefix}.tools.${route.hostApprovalTool}.approval_mode`] = "approve";
       }
@@ -9166,7 +9170,9 @@ function validMcpRoute(route: CodexMcpRoute): boolean {
   if (route.serverId.length === 0 || route.serverId.length > 512
     || !/^joko_[A-Za-z0-9_-]{1,64}$/u.test(route.name)
     || (route.hostApprovalTool !== undefined && !/^[A-Za-z0-9_-]{1,128}$/u.test(route.hostApprovalTool))
-    || route.hostApprovalTools?.some(name => !/^[A-Za-z0-9_.-]{1,128}$/u.test(name))) return false;
+    || route.hostApprovalTools?.some(name => !/^[A-Za-z0-9_.-]{1,128}$/u.test(name))
+    || (route.startupTimeoutSec !== undefined && (!Number.isSafeInteger(route.startupTimeoutSec) || route.startupTimeoutSec < 1 || route.startupTimeoutSec > 2_147_484))
+    || (route.toolTimeoutSec !== undefined && (!Number.isSafeInteger(route.toolTimeoutSec) || route.toolTimeoutSec < 1 || route.toolTimeoutSec > 2_147_484))) return false;
   try {
     const url = new URL(route.url);
     const loopback = url.hostname === "127.0.0.1" || url.hostname === "[::1]" || url.hostname === "::1" || url.hostname === "localhost";

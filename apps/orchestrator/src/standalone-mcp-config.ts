@@ -3,7 +3,8 @@ import { validateMcpEndpoint } from "@joko/adapter-pi";
 import { z } from "zod";
 
 const runtimePaths = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SHELL", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
-  "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "TEMP", "TMP", "TMPDIR", "ELECTRON_RUN_AS_NODE", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]);
+  "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "TEMP", "TMP", "TMPDIR", "ELECTRON_RUN_AS_NODE", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+  "MCP_TIMEOUT", "MCP_TOOL_TIMEOUT"]);
 const variable = z.string().regex(/^[A-Z_][A-Z0-9_]{0,127}$/u).refine(name => !runtimePaths.has(name));
 const deadline = z.int().positive().max(2_147_483_647);
 const serviceId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u)
@@ -27,12 +28,9 @@ const server = z.strictObject({
 export const standaloneMcpServers = z.array(server).max(32).refine(rows => new Set(rows.map(row => row.id)).size === rows.length);
 export type StandaloneMcpServer = z.infer<typeof server>;
 
-export function readStandaloneMcpServers(value: unknown, backendId: string): StandaloneMcpServer[] {
+export function readStandaloneMcpServers(value: unknown, _backendId: string): StandaloneMcpServer[] {
   const result = standaloneMcpServers.safeParse(value);
   if (!result.success) throw new Error("Choose distinct Streamable HTTP MCP services with safe URLs and environment-bound headers.");
-  if (backendId !== "pi" && result.data.some(item => item.startupTimeoutMs !== undefined || item.requestTimeoutMs !== undefined)) {
-    throw new Error("Custom MCP startup and request deadlines require the Pi Backend.");
-  }
   return result.data;
 }
 
@@ -54,9 +52,25 @@ export function standaloneMcpBindings(servers: readonly StandaloneMcpServer[], e
 }
 
 /** Node omits undefined overrides when spawning a child. The private Router already owns the resolved values. */
-export function standaloneMcpChildEnvironment(bindings: ReturnType<typeof standaloneMcpBindings>): Record<string, undefined> | undefined {
-  const variables = bindings.flatMap(({ headers }) => headers.map(binding => [binding.variable, undefined] as const));
-  return variables.length ? Object.fromEntries(variables) : undefined;
+export function standaloneMcpChildEnvironment(
+  bindings: ReturnType<typeof standaloneMcpBindings>,
+  backendId?: string
+): Record<string, string | undefined> | undefined {
+  const entries: Array<readonly [string, string | undefined]> = [];
+  if (backendId === "claude-code") {
+    const startupDeadlines = bindings
+      .map(({ server }) => server.startupTimeoutMs)
+      .filter((value): value is number => value !== undefined);
+    const requestDeadlines = bindings
+      .map(({ server }) => server.requestTimeoutMs)
+      .filter((value): value is number => value !== undefined);
+    if (startupDeadlines.length > 0) entries.push(["MCP_TIMEOUT", String(Math.max(...startupDeadlines))]);
+    if (requestDeadlines.length > 0) entries.push(["MCP_TOOL_TIMEOUT", String(Math.max(...requestDeadlines))]);
+  }
+  for (const { headers } of bindings) {
+    for (const binding of headers) entries.push([binding.variable, undefined]);
+  }
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 export function standaloneMcpProfileEvidence(servers: readonly StandaloneMcpServer[]) {

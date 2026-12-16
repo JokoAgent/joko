@@ -26,7 +26,7 @@ import { createOrchestratorApplication, type OrchestratorApplication } from "./a
 import { loadConfig } from "./config.js";
 import { createSessionIdForOperation, providerEntryFromProto } from "./connect-services.js";
 import { standaloneMcpBindings, standaloneMcpChildEnvironment } from "./standalone-mcp-config.js";
-import { bindStandaloneMcp, provisionStandaloneMcp, standaloneMcpFactory, standaloneMcpToolName } from "./standalone-mcp-runtime.js";
+import { bindStandaloneMcp, provisionStandaloneMcp, standaloneCodexMcpTimeouts, standaloneMcpFactory, standaloneMcpToolName } from "./standalone-mcp-runtime.js";
 import { resolveStandaloneMcpPermission, terminalMcpPrompt, type StandaloneMcpPrompt } from "./standalone-mcp-approval.js";
 import { connectStandaloneTask } from "./standalone-task-connection.js";
 import { applyStandaloneCompaction, type StandaloneCompaction } from "./standalone-compaction.js";
@@ -259,7 +259,9 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
       JOKO_WORKSPACE_TRUSTED: values["trust-workspace"] ? "1" : "0", JOKO_LAN_DISCOVERY: "0", JOKO_VOICE_DICTIONARY_LAN_DISCOVERY: "0", JOKO_BROWSER_ENABLED: "0" });
     application = await createOrchestratorApplication(config, { standaloneRuntimeHome: runtimeHome, standaloneRunSilenceTimeoutMs: timeout.turnStallMs ?? 0,
       agentImportSources: { home: runtimeHome, environment: {} },
-      mcpClientFactory: standaloneMcpFactory(backendId, mcpServers), standaloneMcpChildEnvironment: standaloneMcpChildEnvironment(bindings) });
+      mcpClientFactory: standaloneMcpFactory(backendId, mcpServers),
+      standaloneMcpChildEnvironment: standaloneMcpChildEnvironment(bindings, backendId),
+      standaloneMcpServerTimeouts: standaloneCodexMcpTimeouts(backendId, mcpServers) });
     stop.signal.throwIfAborted();
     const supportsImages = profile.runtimes[0]!.models.find(candidate => candidate.modelId === model)!.inputModalities.includes(contract.ModelInputModality.IMAGE);
     const maximumBytes = Math.min(application.artifacts.maximumBlobBytes, features.inputPolicy.maxFileBytes);

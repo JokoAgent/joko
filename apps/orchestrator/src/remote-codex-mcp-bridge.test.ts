@@ -58,7 +58,7 @@ describe("CodexMcpBridgeManager", () => {
   });
 
   it("connects a durable local Codex Session through its native config to the standard Router facade", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture({ serverTimeouts: (id) => id === "fixture-tools" ? { startupTimeoutMs: 4_500, requestTimeoutMs: 12_200 } : undefined });
     const calls: BridgeToolCallContext[] = [];
     fixture.router.registerBridgeToolProvider(provider(calls));
     const fake = new FakeCodexAppServer();
@@ -115,6 +115,12 @@ describe("CodexMcpBridgeManager", () => {
       }) });
     expect(JSON.stringify(fake.transport!.requests.findLast((request) => request.method === "thread/resume")?.params))
       .toContain(routeUrl!);
+    const resumeConfig = (fake.transport!.requests.findLast((request) => request.method === "thread/resume")?.params as { config?: Record<string, unknown> })?.config;
+    const timeoutKeys = Object.entries(resumeConfig ?? {}).filter(([key]) => key.endsWith(".startup_timeout_sec") || key.endsWith(".tool_timeout_sec"));
+    expect(timeoutKeys).toEqual([
+      [expect.stringMatching(/^mcp_servers\.joko_.*\.startup_timeout_sec$/u), 5],
+      [expect.stringMatching(/^mcp_servers\.joko_.*\.tool_timeout_sec$/u), 13]
+    ]);
     const client = new Client({ name: "local-product-fixture", version: "1.0.0" }, { capabilities: {} });
     cleanups.push(async () => client.close());
     await client.connect(new StreamableHTTPClientTransport(new URL(routeUrl!)));
@@ -534,7 +540,12 @@ function provider(calls: BridgeToolCallContext[]): BridgeToolProvider {
   };
 }
 
-async function createFixture(options: { readonly now?: () => number; readonly grantTtlMs?: number; readonly clientFactory?: McpClientFactory } = {}) {
+async function createFixture(options: {
+  readonly now?: () => number;
+  readonly grantTtlMs?: number;
+  readonly clientFactory?: McpClientFactory;
+  readonly serverTimeouts?: (serverId: string) => { readonly startupTimeoutMs?: number; readonly requestTimeoutMs?: number } | undefined;
+} = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-remote-codex-mcp-"));
   const store = new OperationalStore(join(root, "orchestrator.db"));
   const vault = await CredentialVault.open(join(root, "vault.key"));
@@ -580,7 +591,8 @@ async function createFixture(options: { readonly now?: () => number; readonly gr
   await router.initialize();
   const manager = new CodexMcpBridgeManager({
     router,
-    ...(options.grantTtlMs === undefined ? {} : { grantTtlMs: options.grantTtlMs })
+    ...(options.grantTtlMs === undefined ? {} : { grantTtlMs: options.grantTtlMs }),
+    ...(options.serverTimeouts === undefined ? {} : { serverTimeouts: options.serverTimeouts })
   });
   cleanups.push(async () => {
     await manager.shutdown();

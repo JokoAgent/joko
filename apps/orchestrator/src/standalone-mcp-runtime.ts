@@ -13,12 +13,27 @@ export function standaloneMcpToolName(backendId: string, serverId: string, toolN
 }
 
 export function standaloneMcpFactory(backendId: string, servers: readonly StandaloneMcpServer[]): McpClientFactory | undefined {
-  if (!servers.length || backendId === "claude-code") return undefined;
-  const clients = new Map(servers.map(server => [server.id, backendId === "pi"
-    ? new SdkMcpClientFactory(server.startupTimeoutMs ?? 10_000, server.requestTimeoutMs ?? 600_000)
-    : new SdkMcpClientFactory(600_000, 600_000)]));
+  if (!servers.length) return undefined;
+  const defaultStartup = backendId === "codex" ? 600_000 : 10_000;
+  const defaultRequest = 600_000;
+  const clients = new Map(servers.map(server => [server.id, new SdkMcpClientFactory(
+    server.startupTimeoutMs ?? defaultStartup,
+    server.requestTimeoutMs ?? defaultRequest
+  )]));
   const fallback = new SdkMcpClientFactory();
   return { connect: input => (clients.get(input.config.id) ?? fallback).connect(input) };
+}
+
+export function standaloneCodexMcpTimeouts(
+  backendId: string,
+  servers: readonly StandaloneMcpServer[]
+): ((serverId: string) => { readonly startupTimeoutMs?: number; readonly requestTimeoutMs?: number } | undefined) | undefined {
+  if (backendId !== "codex" || !servers.length) return undefined;
+  const byId = new Map(servers.map(server => [server.id, Object.freeze({
+    startupTimeoutMs: server.startupTimeoutMs ?? 600_000,
+    requestTimeoutMs: server.requestTimeoutMs ?? 600_000
+  })]));
+  return (serverId: string) => byId.get(serverId);
 }
 
 export async function provisionStandaloneMcp(connection: StandaloneTaskConnection, bindings: ReturnType<typeof standaloneMcpBindings>, backendId: string) {

@@ -44,6 +44,7 @@ export interface CodexMcpBridgeManagerOptions {
   readonly router: McpRouter;
   readonly includeToolPolicy?: (sessionId: string, targetId: string, policyId: string) => boolean;
   readonly grantTtlMs?: number;
+  readonly serverTimeouts?: (serverId: string) => { readonly startupTimeoutMs?: number; readonly requestTimeoutMs?: number } | undefined;
 }
 
 interface ProtocolSession {
@@ -69,6 +70,7 @@ export class CodexMcpBridgeManager {
   readonly #router: McpRouter;
   readonly #includeToolPolicy: CodexMcpBridgeManagerOptions["includeToolPolicy"];
   readonly #grantTtlMs: number;
+  readonly #serverTimeouts: CodexMcpBridgeManagerOptions["serverTimeouts"];
   readonly #routes = new Set<ActiveRoute>();
   #closed = false;
   #shutdownFlight: Promise<void> | undefined;
@@ -77,6 +79,7 @@ export class CodexMcpBridgeManager {
     this.#router = options.router;
     this.#includeToolPolicy = options.includeToolPolicy;
     this.#grantTtlMs = options.grantTtlMs ?? DEFAULT_GRANT_TTL_MS;
+    this.#serverTimeouts = options.serverTimeouts;
     if (!Number.isSafeInteger(this.#grantTtlMs) || this.#grantTtlMs < MINIMUM_GRANT_TTL_MS) {
       throw new Error("Codex MCP grant lifetime is invalid.");
     }
@@ -214,13 +217,18 @@ export class CodexMcpBridgeManager {
       const routes = [...pathServers.values()].sort((a, b) => a.serverId < b.serverId ? -1 : a.serverId > b.serverId ? 1 : 0).map(({ serverId, tools, hostApprovalTools }) => {
         const importCommand = authority === undefined && serverId === PARTNER_IMPORT_COMMAND_SERVER
           && tools.some(tool => tool.name === PARTNER_IMPORT_COMMAND_TOOL && tool.requiresPermission === false);
+        const timeouts = this.#serverTimeouts?.(serverId);
+        const startupTimeoutSec = timeouts?.startupTimeoutMs === undefined ? undefined : Math.max(1, Math.ceil(timeouts.startupTimeoutMs / 1_000));
+        const toolTimeoutSec = timeouts?.requestTimeoutMs === undefined ? undefined : Math.max(1, Math.ceil(timeouts.requestTimeoutMs / 1_000));
         return Object.freeze({
           serverId,
           name: codexServerName(input, serverId, routeSecret),
           url: `http://${routeHost}:${routePort}/${routeSecret}/${encodeURIComponent(serverId)}`,
           // The import tool checks the original Owner and approves the exact selection.
           ...(importCommand ? { hostApprovalTool: PARTNER_IMPORT_COMMAND_TOOL } : {}),
-          ...(hostApprovalTools.length && { hostApprovalTools })
+          ...(hostApprovalTools.length && { hostApprovalTools }),
+          ...(startupTimeoutSec === undefined ? {} : { startupTimeoutSec }),
+          ...(toolTimeoutSec === undefined ? {} : { toolTimeoutSec })
         });
       });
       const lease: CodexMcpRuntimeLease = Object.freeze({

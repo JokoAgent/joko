@@ -845,10 +845,13 @@ it("keeps explicit standalone HTTP services, credentials and deadlines scoped to
   expect(standaloneMcpBindings(explicit, { EXPLICIT_KEY: "custom" })[0]?.headers).toEqual([{ header: "Authorization", variable: "EXPLICIT_KEY", raw: "custom", value: "custom" }]);
   expect(() => standaloneMcpBindings(config, { MARKER_TOKEN: "private" })).toThrow("credential environment value");
   expect(() => standaloneMcpBindings(config, { MARKER_TOKEN: "one\r\ntwo", PROJECT_HEADER: "value" })).toThrow("credential environment value");
-  for (const backend of ["claude-code", "codex"]) expect(() => readStandaloneMcpServers([service], backend)).toThrow("require the Pi Backend");
+  for (const backend of ["pi", "claude-code", "codex"]) {
+    expect(readStandaloneMcpServers([service], backend)).toEqual([service]);
+  }
   const invalid = [[service, service], [{ ...service, transport: "stdio" }], [{ ...service, transport: "sse" }], [{ ...service, url: "http://example.invalid/mcp" }],
     [{ ...service, url: service.url + "?token=private" }], [{ ...service, url: "https://user:password@example.invalid" }],
     [{ ...service, headers: { Authorization: "literal-secret" } }], [{ ...service, id: "joko_collaboration" }], [{ ...service, bearerTokenEnvVar: "PATH" }],
+    [{ ...service, bearerTokenEnvVar: "MCP_TIMEOUT" }], [{ ...service, headerEnvVars: { "X-Timeout": "MCP_TOOL_TIMEOUT" } }],
     [{ ...service, headerEnvVars: { "X-File": "SYSTEMROOT" } }],
     [{ ...service, headerEnvVars: { authorization: "EXPLICIT_KEY" } }],
     [{ ...service, bearerTokenEnvVar: undefined, headerEnvVars: { Authorization: "KEY", authorization: "SECOND" } }],
@@ -858,9 +861,105 @@ it("keeps explicit standalone HTTP services, credentials and deadlines scoped to
   const selected = standaloneMcpBindings(readStandaloneMcpServers([{ ...service, bearerTokenEnvVar: undefined, headerEnvVars: { "X-Project": "TERM" } }], "pi"), ambient);
   expect(selected[0]?.headers[0]?.value).toBe(ambient.TERM);
   const observed = execFileSync(process.execPath, ["-e", "process.stdout.write(JSON.stringify([Object.hasOwn(process.env, 'TERM'), Boolean(process.env.PATH)]))"],
-    { env: { ...ambient, ...standaloneMcpChildEnvironment(selected) }, encoding: "utf8" });
+    { env: { ...ambient, ...standaloneMcpChildEnvironment(selected, "pi") }, encoding: "utf8" });
   expect(JSON.parse(observed)).toEqual([false, true]);
+  const claudeEnv = standaloneMcpChildEnvironment(selected, "claude-code");
+  expect(claudeEnv).toEqual({ MCP_TIMEOUT: "500", MCP_TOOL_TIMEOUT: "300", TERM: undefined });
   expect(standaloneMcpChildEnvironment([])).toBeUndefined();
+});
+
+it("enforces per-server standalone MCP startup and request timeouts across Pi, Codex and Claude Code while preserving cancellation", async () => {
+  const { createServer } = await import("node:http");
+  const { Server: ProtocolServer } = await import("@modelcontextprotocol/sdk/server/index.js");
+  const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
+  const { CallToolRequestSchema, ListToolsRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
+  const { standaloneCodexMcpTimeouts, standaloneMcpFactory } = await import("./standalone-mcp-runtime.js");
+
+  // 1. Stalled startup HTTP server exercises startupTimeoutMs across all three backends.
+  const openSockets = new Set<import("node:net").Socket>();
+  const slowStartup = createServer((_req, _res) => { /* intentionally never responds */ });
+  slowStartup.on("connection", (socket) => { openSockets.add(socket); socket.on("close", () => openSockets.delete(socket)); });
+  await new Promise<void>((resolve) => slowStartup.listen(0, "127.0.0.1", resolve));
+  const startupPort = (slowStartup.address() as import("node:net").AddressInfo).port;
+  const startupUrl = `http://127.0.0.1:${startupPort}/mcp`;
+
+  // 2. Real Streamable HTTP MCP server whose tool call stalls until released, exercising requestTimeoutMs & AbortSignal.
+  const pendingCalls: Array<() => void> = [];
+  const slowRequest = createServer(async (req, res) => {
+    const server = new ProtocolServer({ name: "slow-fixture", version: "1.0.0" }, { capabilities: { tools: {} } });
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: [{ name: "hang", description: "Stalls until aborted or timed out", inputSchema: { type: "object", properties: {} } }]
+    }));
+    server.setRequestHandler(CallToolRequestSchema, async (_request, extra) => {
+      await new Promise<void>((resolve) => {
+        const done = () => resolve();
+        pendingCalls.push(done);
+        extra.signal.addEventListener("abort", done, { once: true });
+      });
+      return { content: [{ type: "text", text: "late" }] };
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on("close", () => { void transport.close(); void server.close(); });
+    await server.connect(transport);
+    await transport.handleRequest(req, res);
+  });
+  await new Promise<void>((resolve) => slowRequest.listen(0, "127.0.0.1", resolve));
+  const requestPort = (slowRequest.address() as import("node:net").AddressInfo).port;
+  const requestUrl = `http://127.0.0.1:${requestPort}/mcp`;
+
+  try {
+    for (const backendId of ["pi", "codex", "claude-code"] as const) {
+      const startupSpec = readStandaloneMcpServers([{ id: "hang-start", transport: "http", url: startupUrl, startupTimeoutMs: 120 }], backendId);
+      const startupFactory = standaloneMcpFactory(backendId, startupSpec);
+      expect(startupFactory).toBeDefined();
+      await expect(startupFactory!.connect({
+        config: { id: "hang-start", displayName: "hang-start", enabled: true, transport: "streamable_http", endpoint: startupUrl, credentialBindings: [] },
+        credentials: {},
+        generation: 1,
+        onClose: () => undefined,
+        onError: () => undefined
+      })).rejects.toThrow(/timed out|timeout/i);
+
+      const requestSpec = readStandaloneMcpServers([{ id: "hang-call", transport: "http", url: requestUrl, startupTimeoutMs: 5_000, requestTimeoutMs: 150 }], backendId);
+      const requestFactory = standaloneMcpFactory(backendId, requestSpec);
+      expect(requestFactory).toBeDefined();
+      const connection = await requestFactory!.connect({
+        config: { id: "hang-call", displayName: "hang-call", enabled: true, transport: "streamable_http", endpoint: requestUrl, credentialBindings: [] },
+        credentials: {},
+        generation: 1,
+        onClose: () => undefined,
+        onError: () => undefined
+      });
+      try {
+        expect((await connection.listTools()).tools.map((tool) => tool.name)).toEqual(["hang"]);
+        await expect(connection.callTool("hang", {})).rejects.toThrow(/timed out|timeout/i);
+
+        // Caller cancellation settles immediately and does not allow late completion.
+        const callerAbort = new AbortController();
+        const cancelledCall = connection.callTool("hang", {}, callerAbort.signal);
+        callerAbort.abort(new Error("caller-cancelled"));
+        await expect(cancelledCall).rejects.toThrow();
+      } finally {
+        await connection.close().catch(() => undefined);
+      }
+    }
+
+    // Codex route timeout mapper carries custom deadlines and 600s defaults, while non-Codex returns undefined.
+    const codexServers = readStandaloneMcpServers([
+      { id: "custom-codex", transport: "http", url: requestUrl, startupTimeoutMs: 4_500, requestTimeoutMs: 12_200 },
+      { id: "default-codex", transport: "http", url: startupUrl }
+    ], "codex");
+    const codexTimeouts = standaloneCodexMcpTimeouts("codex", codexServers);
+    expect(codexTimeouts?.("custom-codex")).toEqual({ startupTimeoutMs: 4_500, requestTimeoutMs: 12_200 });
+    expect(codexTimeouts?.("default-codex")).toEqual({ startupTimeoutMs: 600_000, requestTimeoutMs: 600_000 });
+    expect(standaloneCodexMcpTimeouts("pi", codexServers)).toBeUndefined();
+    expect(standaloneCodexMcpTimeouts("claude-code", codexServers)).toBeUndefined();
+  } finally {
+    for (const release of pendingCalls) release();
+    for (const socket of openSockets) socket.destroy();
+    await new Promise<void>((resolve) => slowStartup.close(() => resolve()));
+    await new Promise<void>((resolve) => slowRequest.close(() => resolve()));
+  }
 });
 
 it("carries native run accounting into frozen receipts including zero USD, partial usage and unknown currencies", () => {

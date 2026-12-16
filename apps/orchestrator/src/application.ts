@@ -724,7 +724,8 @@ export interface OrchestratorApplicationDependencies {
   readonly standaloneRuntimeHome?: string;
   /** Progress watchdog for the private standalone SessionHost. Zero delegates the deadline to the external supervisor. */
   readonly standaloneRunSilenceTimeoutMs?: number;
-  readonly standaloneMcpChildEnvironment?: Readonly<Record<string, undefined>>;
+  readonly standaloneMcpChildEnvironment?: Readonly<Record<string, string | undefined>>;
+  readonly standaloneMcpServerTimeouts?: (serverId: string) => { readonly startupTimeoutMs?: number; readonly requestTimeoutMs?: number } | undefined;
   readonly mcpClientFactory?: McpClientFactory;
   /** Retention clock for isolated Artifact storage tests. */
   readonly artifactClock?: () => number;
@@ -1845,7 +1846,8 @@ export async function createOrchestratorApplication(
           mcpBridge = new CodexMcpBridgeManager({
             router: mcpRouter,
             includeToolPolicy: (sessionId, targetId, policyId) =>
-              toolPolicies.enabledForSession(sessionId, targetId, policyId)
+              toolPolicies.enabledForSession(sessionId, targetId, policyId),
+            ...(dependencies.standaloneMcpServerTimeouts === undefined ? {} : { serverTimeouts: dependencies.standaloneMcpServerTimeouts })
           });
           const codexExecutable = await localBackendRuntimeSetup.resolveExecutable() ?? "codex";
           return createCodexAdapter({
