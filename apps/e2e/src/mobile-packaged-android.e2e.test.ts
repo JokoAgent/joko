@@ -79,6 +79,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
+  | "settled-input-error" | "group-settings-error" | "pdf-task-list-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
@@ -234,9 +235,9 @@ afterEach(async () => {
 }, 90_000);
 
 nativeIt("pairs with a trusted node key, sends through native rich input, opens canonical resources, and resumes without resending", {
-  // The core path takes about 12 minutes on hosted runners. Keep time for the
-  // independent appearance, handoff and offline-creation proofs on that APK.
-  timeout: 1_320_000
+  // The original 22-minute budget expired four seconds into the first of
+  // two native picker/crop/reset flows. Keep every individual assertion deadline.
+  timeout: 36 * 60_000
 }, async () => {
   if (!serial || !/^emulator-\d+$/u.test(serial) || !avd?.startsWith("joko-")
     || !adbExecutable || !isAbsolute(adbExecutable) || !apkPath || !isAbsolute(apkPath)) {
@@ -870,11 +871,11 @@ async function runNativeScenario(): Promise<void> {
 
   const deviceId = mobileDevices[0]!.id, connectionId = mobileConnections[0]!.id;
   const proofs = [
+    ["protected Workspace PDF", () => verifyAndroidProtectedPdf(current, sessionId)],
     ["accepted input and delivery", () => verifyAndroidAcceptedInput(current, manager, profile.id, connectionId)],
     ["wallpaper appearance", () => verifyAndroidReadingAppearance(current, manager, profile.id)],
     ["runtime handoff", () => verifyAndroidRuntimeHandoff(current, manager, profile.id)],
     ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)],
-    ["protected Workspace PDF", () => verifyAndroidProtectedPdf(current, sessionId)],
     ["original group photos", () => verifyAndroidGroupPhotos(current, manager, profile.id)]
   ] as const;
   const failures: Error[] = [];
@@ -890,6 +891,14 @@ async function runNativeScenario(): Promise<void> {
       }
       await verify();
     } catch (error) {
+      // Preserve the actual failing checkpoint even if a later proof exhausts
+      // the outer job budget. Do not log account, password or input text.
+      const failedStep = activeStep?.name;
+      console.info(JSON.stringify({ phase: "android-proof-failure", label, step: failedStep,
+        actions: activeStep?.actions.map(action => action.type), error: error instanceof Error ? error.name : "unknown" }));
+      if (failedStep === "settle-restored-input") await screenshot("settled-input-error").catch(() => undefined);
+      if (failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo")
+        await screenshot("group-settings-error").catch(() => undefined);
       failActiveStep();
       await persistEvidence();
       failures.push(new Error(`Native ${label} failed`, { cause: error }));
@@ -922,8 +931,12 @@ async function connectSavedAndroidNode(): Promise<void> {
 async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessionId: string): Promise<void> {
   await beginStep("unlock-protected-workspace-pdf");
   await returnToAndroidTasks();
-  await openFixtureTask();
-  await waitNode(node => node.enabled && node.clickable && shows(node, "Files"), "original task Files authority");
+  await openFixtureTask(taskName, true).catch(async error => {
+    await screenshot("pdf-task-list-error").catch(() => undefined);
+    throw error;
+  });
+  await waitFor(nodes, items => items.some(item => shows(item, taskName))
+    && items.some(node => node.enabled && node.clickable && shows(node, "Files")), "original task Files authority", 25_000);
   await tap("Files");
   await tap(`Preview file ${protectedPdfName}`, true);
   const enterPassword = async (value: "incorrect-reader-code" | "reader-demo") => {
@@ -1048,10 +1061,24 @@ async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manag
   await beginStep("settle-restored-input");
   expect((await submit(manager.clients.operation, manager.connectionId, resumeQueueMutation(await recoveryQueue()))).state).toBe(OperationState.SUCCEEDED);
   await waitFor(() => manager.clients.run.getRun({ runId: admitted.runId }), result => result.run?.state === RunState.SUCCEEDED, "the same Run after resuming the recovery queue");
-  await scrollToNode(item => shows(item, recoveryReply), "the single reply after the original acceptance", "later", "task.timeline");
-  await waitFor(nodes, items => {
-    const inputs = items.filter(timelineInput), reply = items.find(item => shows(item, recoveryReply));
-    return inputs.length === 1 && !!reply && inputs[0]!.bounds.y1 < reply.bounds.y1 && !items.some(item => shows(item, "Accepted by Joko"));
+  await scrollToNode(item => shows(item, recoveryReply), "the single reply after the original acceptance", "later", "task.timeline", true, true);
+  // A swipe to the reply can clip the preceding row. Move only a fraction of
+  // the timeline, never settle for snapshots of the two rows taken separately.
+  await waitFor(async () => {
+    const items = await nodes();
+    const inputs = items.filter(timelineInput), replies = items.filter(item => shows(item, recoveryReply));
+    const timeline = items.find(item => item.resourceId?.endsWith("task.timeline") && item.enabled && item.scrollable);
+    if (timeline && inputs.length + replies.length === 1) {
+      const { x1, x2, y1, y2 } = timeline.bounds;
+      const x = Math.round(x1 + (x2 - x1) * 0.028), mid = Math.round((y1 + y2) / 2);
+      const distance = Math.round((y2 - y1) * (inputs.length ? -0.16 : 0.16));
+      await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(mid), String(x), String(mid + distance), "460"));
+    }
+    return items;
+  }, items => {
+    const inputs = items.filter(timelineInput), replies = items.filter(item => shows(item, recoveryReply));
+    return inputs.length === 1 && replies.length === 1 && inputs[0]!.bounds.y1 < replies[0]!.bounds.y1
+      && !items.some(item => shows(item, "Accepted by Joko") || item.resourceId?.endsWith("task.pending-send"));
   }, "one canonical native input followed by its own reply", 25_000);
   expect(acceptedRows().map(item => [item.id, item.operationId, item.runId])).toEqual([[admitted.id, admitted.operationId, admitted.runId]]);
   expect(current.adapter(backendId).sendCalls.filter(input => input.text === recoveryInput)).toHaveLength(1);
@@ -1083,11 +1110,43 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
   const copy = sessionHandoffDetails("en");
   const handoffToggle = (item: AndroidUiNode, label: string) => item.clickable && item.enabled
     && item.resourceId?.endsWith("task.runtimeHandoff.toggle") === true && shows(item, label);
-  const view = await scrollToNode(item => handoffToggle(item, copy.show), "the original handoff card", "earlier", "task.timeline", true, true).catch(async error => {
+  // The receiving runtime echoes the entire continuation. Seek within the
+  // original timeline, retaining enough overlap for the metrics AND button.
+  const seek = async (target: (item: AndroidUiNode) => boolean, label: string, direction: "earlier" | "later",
+    checkFrame: (items: readonly AndroidUiNode[]) => boolean = () => true) => {
+    const viewport = (item: AndroidUiNode) => item.enabled && item.scrollable && item.resourceId?.endsWith("task.timeline");
+    let items = await waitFor(nodes, page => page.some(viewport) || page.some(target), "the original task timeline", 25_000);
+    const signature = (page: readonly AndroidUiNode[]) => JSON.stringify(page.map(item =>
+      [item.bounds, item.resourceId, item.contentDescription, item.text]));
+    const trace = [];
+    for (const way of [direction, direction === "earlier" ? "later" : "earlier"]) {
+      let stationary = 0;
+      for (let attempt = 0; attempt <= 15; attempt += 1) {
+        const match = items.find(item => target(item) && item.bounds.y2 > item.bounds.y1 && item.bounds.x2 > item.bounds.x1);
+        if (match && checkFrame(items)) return match;
+        const timeline = items.find(viewport);
+        trace.push({ way, stationary, toggle: items.some(item => item.resourceId?.endsWith("task.runtimeHandoff.toggle")),
+          metrics: items.some(item => shows(item, handoff.metrics)), target: !!match, viewport: timeline?.bounds });
+        if (!timeline || stationary >= 2 || attempt === 15) break;
+        const { x1, x2, y1, y2 } = timeline.bounds;
+        const x = Math.round(x1 + (x2 - x1) * (stationary ? 0.18 : 0.028));
+        const inset = Math.round((y2 - y1) * (match ? 0.43 : 0.32));
+        const [from, to] = way === "earlier" ? [y1 + inset, y2 - inset] : [y2 - inset, y1 + inset];
+        const before = signature(items);
+        await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(from), String(x), String(to), "540"));
+        items = await nodes();
+        stationary = before === signature(items) ? stationary + 1 : 0;
+      }
+    }
+    console.info(JSON.stringify({ phase: "locate-original-runtime-handoff", label, trace }));
+    throw new Error("Could not locate " + label + " in the original task timeline.");
+  };
+  const view = await seek(item => handoffToggle(item, copy.show), "the original handoff card", "earlier",
+    items => items.some(item => shows(item, handoff.metrics))).catch(async error => {
     await screenshot("handoff-surface-error").catch(() => undefined);
     throw error;
   });
-  await waitNode(item => shows(item, handoff.metrics), "the original coverage, work entries and token estimate");
+  expect(view.enabled).toBe(true);
   const expectedPreview = handoff.preview.replace(/\s+/gu, " ").trim();
   const preview = (item: AndroidUiNode) => [item.text, item.contentDescription]
     .some(text => text?.replace(/\s+/gu, " ").trim().startsWith(expectedPreview.slice(0, 100)));
@@ -1096,18 +1155,18 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
   try {
     await waitFor(nodes, items => items.some(item => handoffToggle(item, copy.hide)) && !items.some(item => shows(item, copy.loading)),
       "the expanded original handoff read to settle");
-    await scrollToNode(item => shows(item, copy.consumed), "the consumed handoff status", "later", "task.timeline", true, true);
-    await scrollToNode(preview, "the preview from the original handoff event", "later", "task.timeline", true, true);
+    await seek(item => shows(item, copy.consumed), "the consumed handoff status", "later");
+    await seek(preview, "the preview from the original handoff event", "later");
     await waitFor(() => nativeHandoffPreviewIsVisible(expectedPreview), visible => visible, "the full original preview in the native TextView");
   } catch (error) {
     await screenshot("handoff-expanded-error").catch(() => undefined);
-    const observed = (await nodes().catch(() => [])).map(item => item.contentDescription || item.text || "")
-      .filter(label => /handoff|runtime|waiting to send/iu.test(label)).map(label => label.slice(0, 120)).slice(0, 16);
-    console.info(JSON.stringify({ phase: "read-original-runtime-handoff", observed }));
+    const observed = await nodes().catch(() => []);
+    console.info(JSON.stringify({ phase: "read-original-runtime-handoff", consumed: observed.some(item => shows(item, copy.consumed)),
+      preview: observed.some(preview), unavailable: observed.some(item => shows(item, copy.unavailable)) }));
     throw error;
   }
   await screenshot("original-runtime-handoff");
-  const hide = await scrollToNode(item => handoffToggle(item, copy.hide), "the handoff collapse action", "earlier", "task.timeline", true, true);
+  const hide = await seek(item => handoffToggle(item, copy.hide), "the handoff collapse action", "earlier");
   await interaction("tap", () => tapNode(hide));
   await waitFor(nodes, items => items.some(item => shows(item, copy.show)) && !items.some(preview), "the collapsed original handoff");
   await completeStep();
@@ -1845,14 +1904,21 @@ async function tap(label: string, scroll = false, leadingText = false): Promise<
   await interaction("tap", () => tapSurface(label, scroll, leadingText));
 }
 
-async function openFixtureTask(title = taskName): Promise<void> {
+async function openFixtureTask(title = taskName, revealOlder = false): Promise<void> {
+  const match = (item: AndroidUiNode) => item.enabled && item.clickable && item.contentDescription === "Open task " + title;
+  if (revealOlder) {
+    await waitNode(item => item.enabled && item.clickable && shows(item, "Create Partner or group"), "the loaded Partner roster");
+    await scrollToNode(match, "the older original task after importing two other projects", "later", undefined, true);
+  }
   let previousBounds: string | undefined;
   const task = await waitFor(async () => {
     const items = await nodes();
     const addPartner = items.find((item) => item.enabled && item.clickable && item.contentDescription === "Create Partner or group");
-    const row = items.find((item) => item.enabled && item.clickable && item.contentDescription === "Open task " + title);
-    // The roster above the task is populated after pairing and can move the row.
-    if (!addPartner || !row || row.bounds.y1 < addPartner.bounds.y2
+    const matches = items.filter(match);
+    const row = matches.length === 1 ? matches[0] : undefined;
+    // The roster can move the row on first load, or scroll completely off
+    // screen while looking for an older task. Require stable bounds either way.
+    if ((!addPartner && !revealOlder) || !row || (addPartner && row.bounds.y1 < addPartner.bounds.y2)
       || row.bounds.x1 >= row.bounds.x2 || row.bounds.y1 >= row.bounds.y2) {
       previousBounds = undefined;
       return undefined;
