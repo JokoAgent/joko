@@ -1974,6 +1974,32 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
           JOKO_LINKSPAN_BUILD_BACKENDS: ${{ inputs.scope == 'desktop-product' && 'cloudflare,iroh,tailcat,pinggy-sdk' || 'cloudflare,iroh,tailcat' }}
 
+      - name: Package and verify the Linux x64 standalone CLI
+        id: standalone_archive
+        if: ${{ matrix.workload == 'product' && !cancelled() && runner.os == 'Linux' && runner.arch == 'X64' && steps.desktop_runtime.outcome == 'success' }}
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          release="$RUNNER_TEMP/joko-standalone-release"
+          verified="$RUNNER_TEMP/joko-standalone-installed"
+          node scripts/ci/package-standalone-linux.mjs --runtime apps/desktop/dist/orchestrator-runtime --output "$release"
+          archive=$(node -p 'require(process.argv[1]).archive' "$release/release-manifest.json")
+          mkdir "$verified"
+          tar -xzf "$release/$archive" --no-same-owner -C "$verified"
+          echo "entry=$verified/joko-orchestrator/dist/main.js" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the verified Linux standalone CLI archive
+        if: ${{ !cancelled() && steps.standalone_archive.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: joko-standalone-linux-x64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/joko-standalone-release/*.tar.gz
+            ${{ runner.temp }}/joko-standalone-release/SHA256SUMS
+            ${{ runner.temp }}/joko-standalone-release/release-manifest.json
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Verify the selected Pinggy SDK and managed child in the isolated runtime
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.desktop_runtime.outcome == 'success' && inputs.scope == 'desktop-product' }}
         timeout-minutes: 5
@@ -2009,7 +2035,7 @@ jobs:
           PLAYWRIGHT_LEGACY_SCREENSHOT: ${{ runner.os == 'Windows' && '1' || '' }}
           JOKO_BROWSER_EXECUTABLE: ${{ steps.browser.outputs.executable }}
           JOKO_MOUNTED_WEB_DIR: ${{ github.workspace }}/apps/web/dist
-          JOKO_STANDALONE_ORCHESTRATOR_ENTRY: ${{ github.workspace }}/apps/desktop/dist/orchestrator-runtime/dist/main.js
+          JOKO_STANDALONE_ORCHESTRATOR_ENTRY: ${{ steps.standalone_archive.outputs.entry || format('{0}/apps/desktop/dist/orchestrator-runtime/dist/main.js', github.workspace) }}
           JOKO_STANDALONE_WEB_EVIDENCE_DIR: ${{ runner.temp }}/joko-standalone-web-evidence
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
@@ -2028,7 +2054,7 @@ jobs:
         shell: bash
         env:
           JOKO_STANDALONE_WEB_CLI: "1"
-          JOKO_STANDALONE_ORCHESTRATOR_ENTRY: ${{ github.workspace }}/apps/desktop/dist/orchestrator-runtime/dist/main.js
+          JOKO_STANDALONE_ORCHESTRATOR_ENTRY: ${{ steps.standalone_archive.outputs.entry || format('{0}/apps/desktop/dist/orchestrator-runtime/dist/main.js', github.workspace) }}
         run: |
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/standalone-web-cli.e2e.test.ts \
             -t '^(?!.*pairs the production Web with an independent CLI)' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/standalone-cli.log"
