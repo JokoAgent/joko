@@ -1,0 +1,195 @@
+import { describe, expect, it } from "vitest";
+import {
+  SLEEP_CLOCK_FALLBACK_MS,
+  SLEEP_SAMPLE_INTERVAL_MS,
+  SLEEP_WAKE_STABLE_MS,
+  createSleepAware,
+  installSleepAware,
+  observeSleepDecision,
+  type SleepEvent,
+  type SleepLogFields
+} from "./sleep-aware.js";
+
+function createHarness(platform: NodeJS.Platform = "darwin") {
+  let now = 10_000;
+  let idleSeconds = 120;
+  const listeners = new Map<SleepEvent, Set<() => void>>();
+  let sampler: (() => void) | undefined;
+  let samplingActive = false;
+  const logs: Array<{ message: string; fields: SleepLogFields }> = [];
+
+  const controller = createSleepAware({
+    platform,
+    subscribe(event, listener) {
+      let set = listeners.get(event);
+      if (!set) {
+        set = new Set();
+        listeners.set(event, set);
+      }
+      set.add(listener);
+      return () => { set?.delete(listener); };
+    },
+    now: () => now,
+    getSystemIdleTime: () => idleSeconds,
+    startSampling(listener) {
+      sampler = listener;
+      samplingActive = true;
+      return () => {
+        samplingActive = false;
+        sampler = undefined;
+      };
+    },
+    log(message, fields) {
+      logs.push({ message, fields });
+    }
+  });
+
+  const emit = (event: SleepEvent) => {
+    for (const listener of listeners.get(event) ?? []) listener();
+  };
+  const step = (ms = SLEEP_SAMPLE_INTERVAL_MS) => {
+    now += ms;
+    sampler?.();
+  };
+
+  return {
+    controller,
+    logs,
+    emit,
+    step,
+    setNow: (value: number) => { now = value; },
+    setIdleSeconds: (value: number) => { idleSeconds = value; },
+    isSampling: () => samplingActive
+  };
+}
+
+describe("sleep-aware tracker", () => {
+  it("stays off on non-darwin platforms by default without subscribing or logging decisions", () => {
+    const h = createHarness("win32");
+    expect(h.controller.mode).toBe("off");
+    h.emit("suspend");
+    expect(h.controller.getState()).toBe("awake");
+    h.controller.observe("would-hold", { dueCount: 2 });
+    expect(h.logs).toEqual([]);
+    h.controller.dispose();
+  });
+
+  it("tracks suspend -> Dark Wake clock jumps -> resume -> unlock and shadow decision logs on darwin", () => {
+    const h = createHarness("darwin");
+    expect(h.controller.mode).toBe("shadow");
+    expect(h.controller.getState()).toBe("awake");
+
+    // Suspend transitions to asleep and starts sampling.
+    h.emit("suspend");
+    expect(h.controller.getState()).toBe("asleep");
+    expect(h.isSampling()).toBe(true);
+
+    // Shadow observation logs while asleep.
+    h.controller.observe("would-hold", { dueCount: 3 });
+    expect(h.logs.at(-1)).toEqual({
+      message: "would-hold",
+      fields: { dueCount: 3, state: "asleep" }
+    });
+
+    // Dark Wake sampling: 2 normal ticks then a clock jump closes the asleep wake segment.
+    h.step(1_000);
+    h.step(1_000);
+    h.step(10_000); // > 3s gap -> clock jump
+    expect(h.logs.some(entry => entry.message === "asleep wake segment" && entry.fields["durationMs"] === 1_000)).toBe(true);
+    expect(h.controller.getState()).toBe("asleep");
+
+    // Resume enters waking; another suspend logs an interrupted wake segment.
+    h.emit("resume");
+    expect(h.controller.getState()).toBe("waking");
+    h.step(2_000);
+    h.emit("suspend");
+    expect(h.controller.getState()).toBe("asleep");
+    expect(h.logs.some(entry => entry.message === "interrupted wake segment")).toBe(true);
+
+    // Resume then unlock returns to awake and stops sampling.
+    h.emit("resume");
+    expect(h.controller.getState()).toBe("waking");
+    h.controller.observe("would-defer", { source: "reconnect" });
+    expect(h.logs.at(-1)).toEqual({
+      message: "would-defer",
+      fields: { source: "reconnect", state: "waking" }
+    });
+    h.step(1_000);
+    h.emit("unlock-screen");
+    expect(h.controller.getState()).toBe("awake");
+    expect(h.isSampling()).toBe(false);
+
+    // Observations while awake emit nothing.
+    const countBefore = h.logs.length;
+    h.controller.observe("would-not-count", { attempt: 1 });
+    expect(h.logs.length).toBe(countBefore);
+    h.controller.dispose();
+  });
+
+  it("recognizes user-input wake, stable wake after 45s, and asleep clock-fallback after 10m", () => {
+    const h = createHarness("darwin");
+
+    // 1. User-input wake: idleSeconds * 1000 + 1000 < elapsed continuous time.
+    h.emit("suspend");
+    h.emit("resume");
+    h.setIdleSeconds(0);
+    h.step(1_000);
+    h.step(1_000); // continuous elapsed = 2000ms > 0 + 1000ms
+    expect(h.controller.getState()).toBe("awake");
+    expect(h.logs.at(-1)).toMatchObject({
+      message: "state changed",
+      fields: { from: "waking", to: "awake", reason: "user-input", idleSeconds: 0 }
+    });
+
+    // 2. Stable wake after 45s without user input.
+    h.setIdleSeconds(300);
+    h.emit("suspend");
+    h.emit("resume");
+    for (let elapsed = 0; elapsed < SLEEP_WAKE_STABLE_MS; elapsed += 1_000) {
+      h.step(1_000);
+    }
+    expect(h.controller.getState()).toBe("awake");
+    expect(h.logs.at(-1)).toMatchObject({
+      message: "state changed",
+      fields: { from: "waking", to: "awake", reason: "stable" }
+    });
+
+    // 3. Missed resume fallback after 10 minutes continuous sampling while asleep.
+    h.emit("suspend");
+    for (let elapsed = 0; elapsed < SLEEP_CLOCK_FALLBACK_MS; elapsed += 1_000) {
+      h.step(1_000);
+    }
+    expect(h.controller.getState()).toBe("awake");
+    expect(h.logs.at(-1)).toMatchObject({
+      message: "state changed",
+      fields: { from: "asleep", to: "awake", reason: "clock-fallback" }
+    });
+    h.controller.dispose();
+  });
+
+  it("exposes singleton installSleepAware / observeSleepDecision lifecycle", () => {
+    const logs: Array<{ message: string; fields: SleepLogFields }> = [];
+    const handlers = new Map<SleepEvent, () => void>();
+    const uninstall = installSleepAware({
+      platform: "darwin",
+      subscribe: (event, listener) => {
+        handlers.set(event, listener);
+        return () => { handlers.delete(event); };
+      },
+      now: () => 5_000,
+      getSystemIdleTime: () => 60,
+      startSampling: () => () => {},
+      log: (message, fields) => logs.push({ message, fields })
+    });
+    handlers.get("suspend")?.();
+    observeSleepDecision("would-keep-holding", { scope: "device-peer" });
+    expect(logs.at(-1)).toEqual({
+      message: "would-keep-holding",
+      fields: { scope: "device-peer", state: "asleep" }
+    });
+    uninstall();
+    const afterDispose = logs.length;
+    observeSleepDecision("would-hold", { dueCount: 1 });
+    expect(logs.length).toBe(afterDispose);
+  });
+});

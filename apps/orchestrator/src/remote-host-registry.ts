@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { RemoteAgentProxyManager, wrapRemoteProcessesWithProxyEnv } from "./remote-agent-proxy.js";
+import type { ObserveSleepDecision } from "./sleep-aware.js";
 
 import {
   AgentAuthConnectorFailure,
@@ -61,6 +62,7 @@ export interface RemoteHostRegistryOptions {
   readonly sshConfig?: SshConfigFilePort;
   readonly defaultSshUser?: string;
   readonly now?: () => number;
+  readonly observeSleepDecision?: ObserveSleepDecision;
 }
 
 export type RemoteHostCreate = Omit<CreateRemoteHostInput, "ownerId">;
@@ -120,6 +122,7 @@ export class RemoteHostRegistry {
   readonly #defaultSshUser: string | undefined;
   readonly #controllers = new Map<string, ManagedController>();
   readonly #agentProxy = new RemoteAgentProxyManager();
+  readonly #observeSleepDecision: ObserveSleepDecision | undefined;
   #reconnects: Map<string, AbortController> | undefined = new Map();
   readonly #trustReviews = new Map<string, {
     readonly connectionId: string;
@@ -135,6 +138,7 @@ export class RemoteHostRegistry {
     this.#store = options.store;
     this.#ownerId = boundedIdentity(options.ownerId, "owner ID", 256);
     this.#now = options.now ?? Date.now;
+    this.#observeSleepDecision = options.observeSleepDecision;
     this.#connectionTestSupported = options.connector !== undefined;
     this.#commandExecutionSupported = this.#connectionTestSupported &&
       options.connector?.capabilities.commandExecution === true;
@@ -829,11 +833,13 @@ export class RemoteHostRegistry {
       }
     };
     let revision = original.revision;
+    this.#observeSleepDecision?.("would-keep-holding", { targetId, hostId: id });
     try {
       for (let attempt = 0; attempt < SSH_RECONNECT_MAX_ATTEMPTS; attempt += 1) {
         await delay(1_000 * 2 ** attempt, undefined, { signal: recovery.signal, ref: false });
         assertCurrent();
         if (this.get(targetId, id).revision !== revision) return;
+        this.#observeSleepDecision?.("would-defer", { targetId, hostId: id, attempt: attempt + 1 });
         const outcome = await this.runConnectionTest(targetId, id, revision, false, recovery.signal, assertCurrent);
         if (outcome.ok || (outcome.failure?.code !== "connection_failed" && outcome.failure?.code !== "connection_timeout")) return;
         revision = outcome.host.revision;

@@ -27,6 +27,7 @@ export interface ScheduleOccurrenceRecoveryOptions {
   readonly stallAbortGraceMs?: number;
   readonly staleAbortGraceMs?: number;
   readonly suspendGapMs?: number;
+  readonly onSuspendGap?: (gapMs: number) => void;
   readonly onAbortStale?: (occurrence: ScheduleRuntimeOccurrenceRecord) => unknown;
   readonly onForceRelease?: (
     occurrence: ScheduleRuntimeOccurrenceRecord,
@@ -100,6 +101,7 @@ export class SchedulerOccurrenceRecovery {
   readonly #stallAbortGraceMs: number;
   readonly #staleAbortGraceMs: number;
   readonly #suspendGapMs: number;
+  readonly #onSuspendGap?: (gapMs: number) => void;
   readonly #onAbortStale: (occurrence: ScheduleRuntimeOccurrenceRecord) => unknown;
   readonly #onForceRelease: (
     occurrence: ScheduleRuntimeOccurrenceRecord,
@@ -156,6 +158,7 @@ export class SchedulerOccurrenceRecovery {
       "Schedule stale-owner abort grace"
     );
     this.#suspendGapMs = nonNegativeDuration(options.suspendGapMs ?? 30_000, "Schedule suspension gap");
+    this.#onSuspendGap = options.onSuspendGap;
     this.#onAbortStale = options.onAbortStale ?? (() => undefined);
     this.#onForceRelease = options.onForceRelease ?? (() => undefined);
     this.#onError = options.onError ?? (() => undefined);
@@ -583,6 +586,7 @@ export class SchedulerOccurrenceRecovery {
     if (lastPulseAt === undefined || this.#suspendGapMs === 0) return;
     const gapMs = now - lastPulseAt - this.#heartbeatIntervalMs;
     if (gapMs <= this.#suspendGapMs) return;
+    this.#onSuspendGap?.(gapMs);
     const shiftFor = (run: ScheduleRuntimeOccurrenceRecord) => Math.min(gapMs,
       Math.max(0, now - Math.max(run.startedAt, run.lastProgressAt, run.stallDetectedAt ?? 0, run.abortRequestedAt ?? 0)));
     for (const tracked of [...this.#tracked.values()]) {

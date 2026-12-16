@@ -91,6 +91,8 @@ export interface ScheduleCoordinatorOptions {
   readonly stallAbortGraceMs?: number;
   readonly staleAbortGraceMs?: number;
   readonly suspendGapMs?: number;
+  readonly onSuspendGap?: (gapMs: number) => void;
+  readonly observeSleepDecision?: import("./sleep-aware.js").ObserveSleepDecision;
   readonly pullRequestProviders?: (authority: CodeHostSessionAuthorizationPort) => readonly CodeHostProvider[];
   readonly onPullRequestObserved?: (observation: {
     readonly reference: import("@joko/code-host").CodeHostPullRequestReference;
@@ -157,6 +159,7 @@ export class ScheduleCoordinator {
   readonly #tickMs: number;
   readonly #misfireGraceMs: number;
   readonly #now: () => number;
+  readonly #observeSleepDecision?: import("./sleep-aware.js").ObserveSleepDecision;
   readonly #isPairedPiBackend: (backendId: string) => boolean;
   readonly #onActivityTransition: () => void;
   readonly #executePreRunHook: (input: SchedulePreRunHookInput) => Promise<SchedulePreRunHookResult>;
@@ -199,6 +202,7 @@ export class ScheduleCoordinator {
     this.#tickMs = options.tickMs ?? 1_000;
     this.#misfireGraceMs = options.misfireGraceMs ?? 5 * 60_000;
     this.#now = options.now ?? Date.now;
+    this.#observeSleepDecision = options.observeSleepDecision;
     this.#isPairedPiBackend = options.isPairedPiBackend ?? (() => false);
     this.#onActivityTransition = options.onActivityTransition ?? (() => undefined);
     this.#executePreRunHook = options.executePreRunHook ?? executeSchedulePreRunHook;
@@ -231,6 +235,7 @@ export class ScheduleCoordinator {
       ...(options.stallAbortGraceMs === undefined ? {} : { stallAbortGraceMs: options.stallAbortGraceMs }),
       ...(options.staleAbortGraceMs === undefined ? {} : { staleAbortGraceMs: options.staleAbortGraceMs }),
       ...(options.suspendGapMs === undefined ? {} : { suspendGapMs: options.suspendGapMs }),
+      ...(options.onSuspendGap === undefined ? {} : { onSuspendGap: options.onSuspendGap }),
       onAbortStale: (occurrence) => this.abortStaleOccurrence(occurrence),
       onForceRelease: (occurrence, reason, noProgressMs) => {
         this.recordForceReleasedOccurrence(occurrence, reason, noProgressMs);
@@ -609,6 +614,9 @@ export class ScheduleCoordinator {
         const page = this.#store.listDueSchedules(dueAt, 100, offset);
         dueSchedules.push(...page);
         if (page.length < 100) break;
+      }
+      if (dueSchedules.length > 0) {
+        this.#observeSleepDecision?.("would-hold", { dueCount: dueSchedules.length });
       }
       const waiting: SchedulerWaitingSchedule[] = [];
       const timedPullRequests = new Map<string, TimedPullRequestCheck>();

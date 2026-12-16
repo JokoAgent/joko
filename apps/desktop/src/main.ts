@@ -415,6 +415,7 @@ import {
   type DesktopRemoteDesktopSettingsStore
 } from "./remote-desktop-settings.js";
 import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./away-guard-service.js";
+import { installSleepAware } from "./sleep-aware.js";
 import { isAwayGuardDelaySeconds, type AwayGuardState } from "./away-guard.js";
 import {
   atomicWritePrivateFile,
@@ -1400,6 +1401,32 @@ if (!app.requestSingleInstanceLock()) {
     }
     installMicrophoneLifecycle();
     installProviderModelPowerLifecycle();
+    const stopSleepAware = installSleepAware({
+      platform: process.platform,
+      subscribe(event, listener) {
+        if (event === "suspend") {
+          powerMonitor.on("suspend", listener);
+          return () => { powerMonitor.removeListener("suspend", listener); };
+        }
+        if (event === "resume") {
+          powerMonitor.on("resume", listener);
+          return () => { powerMonitor.removeListener("resume", listener); };
+        }
+        powerMonitor.on("unlock-screen", listener);
+        return () => { powerMonitor.removeListener("unlock-screen", listener); };
+      },
+      now: Date.now,
+      getSystemIdleTime: () => powerMonitor.getSystemIdleTime(),
+      startSampling(listener, intervalMs) {
+        const timer = setInterval(listener, intervalMs);
+        timer.unref();
+        return () => clearInterval(timer);
+      },
+      log(message, fields) {
+        process.stderr.write(`[sleep-aware] ${message} ${JSON.stringify(fields)}\n`);
+      }
+    });
+    app.once("will-quit", () => { stopSleepAware(); });
     preferredSystemLocale = readDesktopPreferredSystemLocale(app);
     applicationMenuLocale = preferredSystemLocale;
     installDesktopApplicationMenu();

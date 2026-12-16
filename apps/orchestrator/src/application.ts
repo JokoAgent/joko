@@ -370,6 +370,7 @@ import { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import { localMediaModelName } from "./model-catalog-media-display.js";
 import { createRuntimeActivityTracker, type RuntimeActivityTracker } from "./runtime-activity-tracker.js";
 import { GithubReadService } from "./github-read-service.js";
+import { createSleepAware } from "./sleep-aware.js";
 import { createStorePrMergedAutoSync, type PrMergedAutoSync } from "./pr-merged-auto-sync.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { ScheduleScriptGithub } from "./schedule-script-github.js";
@@ -1054,6 +1055,29 @@ export async function createOrchestratorApplication(
   reserveLinkspanTurnCredentials(store, credentials);
   reserveManagedLinkspanResourceCredentials({ config, store, credentials });
   reserveIrohRelayLeaseCredentials({ store, credentials });
+  const sleepAware = createSleepAware({
+    platform: process.platform,
+    now: Date.now,
+    startSampling(listener, intervalMs) {
+      const timer = setInterval(listener, intervalMs);
+      timer.unref();
+      return () => clearInterval(timer);
+    },
+    log(message, fields) {
+      if (closed) return;
+      try {
+        store.appendDiagnostic({
+          severity: "info",
+          component: "sleep-aware",
+          code: "SLEEP_AWARE",
+          message,
+          details: fields
+        });
+      } catch {
+        // Best-effort diagnostics during shutdown.
+      }
+    }
+  });
   const sshKeys = dependencies.sshKeys ?? new SshKeyManager();
   const remoteHosts = new RemoteHostRegistry({
     nodeKeys: sshKeys,
@@ -1062,7 +1086,8 @@ export async function createOrchestratorApplication(
     credentials,
     sshConfig: dependencies.remoteSshConfig ?? new FileSshConfigPort(),
     defaultSshUser: dependencies.defaultSshUser ?? userInfo().username,
-    connector: dependencies.remoteSshConnector ?? new Ssh2ResolvedAgentAuthConnector()
+    connector: dependencies.remoteSshConnector ?? new Ssh2ResolvedAgentAuthConnector(),
+    observeSleepDecision: sleepAware.observe
   });
   const devicePeers = new DevicePeerOwner({ store, localDesktopHostConnection: connection => connections.isLocalDesktopHostConnection(connection),
     onDeviceRevoked: (deviceId, listener) => connections.onDeviceRevoked(deviceId, listener) });
@@ -2283,6 +2308,7 @@ export async function createOrchestratorApplication(
   const sessionHost: SessionHost = startupSessionHost = new SessionHost(store, artifacts, initialAdapters, {
     ...(dependencies.standaloneRunSilenceTimeoutMs !== undefined && { runSilenceTimeoutMs: dependencies.standaloneRunSilenceTimeoutMs }),
     silentStopAutoResumeEnabled: () => readSilentStopAutoResumeEnabled(config.dataDirectory),
+    observeSleepDecision: sleepAware.observe,
     partnerLearning: {
       captureNativeMemory: source => partnerLearning?.captureNativeMemory(source),
       captureSource: source => partnerLearning?.captureSource(source) ?? false,
@@ -3244,6 +3270,8 @@ export async function createOrchestratorApplication(
     isPairedPiBackend: (backendId) => hostedAgentSources?.isReadyPairedPiBackend(backendId) === true,
     pullRequestProviders: authority => composeCodeHostProviders(dependencies.codeHostProviders, authority, codeHostCredentials),
     onPullRequestObserved: (observation) => prMergedAutoSync.observePullRequest(observation),
+    onSuspendGap: (gapMs) => sleepAware.noteClockJump(gapMs),
+    observeSleepDecision: sleepAware.observe,
     onConcurrencyGateHolding: diagnostic => {
       if (!closed) store.appendDiagnostic({
         severity: "info",
@@ -4349,6 +4377,7 @@ export async function createOrchestratorApplication(
     await attempt(() => localBackendRuntimeSetup.close());
     managedChildWorkspaces.close();
     await attempt(() => remoteHosts.close());
+    sleepAware.dispose();
     await attempt(() => runtimeActivity.close());
     await attempt(() => voiceDictionaryPeers.close());
     await attempt(closeVoiceDictionary);
@@ -4693,6 +4722,7 @@ export async function createOrchestratorApplication(
         await attempt(() => devicePeers.shutdown());
         await attempt(() => remoteBackendRuntimeSetup.close());
         await attempt(() => remoteHosts.close());
+        sleepAware.dispose();
         await attempt(() => runtimeActivity.close());
         await attempt(() => voiceDictionaryPeers.close());
         await attempt(closeVoiceDictionary);
@@ -4743,6 +4773,7 @@ export async function createOrchestratorApplication(
     await attempt(() => devicePeers.shutdown());
     await attempt(() => remoteBackendRuntimeSetup.close());
     await attempt(() => remoteHosts.close());
+    sleepAware.dispose();
     await attempt(() => mobilePush.close());
     await attempt(() => startupSkillLearning?.dispose());
     await attempt(() => skillMarketSync.close());

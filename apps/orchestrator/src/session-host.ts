@@ -247,6 +247,7 @@ import {
   sessionRuntimeRecoveryDelayMs
 } from "./session-runtime-recovery.js";
 import { SessionSilentStop, SILENT_STOP_ATTEMPTS, type SilentStopObservation } from "./session-silent-stop.js";
+import type { ObserveSleepDecision } from "./sleep-aware.js";
 
 const MAXIMUM_APPEND_SYSTEM_PROMPT_CHARACTERS = 8_000;
 const MAXIMUM_SESSION_REFERENCES = 8;
@@ -1553,6 +1554,7 @@ export class SessionHost {
       };
       readonly sessionRuntimeRecoveryDelayMs?: (attempt: number) => number;
       readonly silentStopAutoResumeEnabled?: () => boolean;
+      readonly observeSleepDecision?: ObserveSleepDecision;
       /** Desired spawn-time changes hold accepted work before durable claim. */
       readonly backendDispatchBlocked?: (backendId: string) => boolean;
       /** Content-free settle signal for an external deferred replacement owner. */
@@ -1637,7 +1639,12 @@ export class SessionHost {
     this.#sessionRuntimeFallbackContextOwnsAvailability = options.sessionRuntimeFallbackContext !== undefined;
     this.#sessionRuntimeRecoveryDelayMs = options.sessionRuntimeRecoveryDelayMs
       ?? sessionRuntimeRecoveryDelayMs;
-    this.#silentStop = new SessionSilentStop(options.silentStopAutoResumeEnabled ?? (() => true));
+    this.#silentStop = new SessionSilentStop(
+      options.silentStopAutoResumeEnabled ?? (() => true),
+      Date.now,
+      undefined,
+      options.observeSleepDecision
+    );
     this.#backendDispatchBlocked = options.backendDispatchBlocked ?? (() => false);
     this.#onBackendMayBeIdle = options.onBackendMayBeIdle;
     this.#onUserInputAdmitted = options.onUserInputAdmitted;

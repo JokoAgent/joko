@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import type { ObserveSleepDecision } from "./sleep-aware.js";
 
 export const SILENT_STOP_ATTEMPTS = 2;
 const SESSION_LIMIT = 6;
@@ -21,7 +22,8 @@ export interface SilentStopObservation { readonly runId: string; superseded: boo
 export class SessionSilentStop {
   readonly #sessions = new Map<string, SessionBudget>();
   constructor(private readonly enabled: () => boolean, private readonly now = Date.now,
-    private readonly wait: (signal: AbortSignal) => Promise<void> = signal => delay(DECISION_DELAY_MS, undefined, { signal })) {}
+    private readonly wait: (signal: AbortSignal) => Promise<void> = signal => delay(DECISION_DELAY_MS, undefined, { signal }),
+    private readonly observeSleepDecision?: ObserveSleepDecision) {}
 
   userInput(sessionId: string): void {
     const state = this.#sessions.get(sessionId) ?? { remaining: 0, count: 0, warned: false };
@@ -87,17 +89,24 @@ export class SessionSilentStop {
       if (state.count >= SESSION_LIMIT) {
         const alreadyReported = state.warned;
         state.warned = true;
+        this.observeSleepDecision?.("would-not-count", { sessionId, runId, cause: "session" });
         return { action: "exhausted", cause: "session", alreadyReported };
       }
       const now = this.now();
       if (state.lastResume !== undefined && now - state.lastResume < MINIMUM_INTERVAL_MS) {
+        this.observeSleepDecision?.("would-not-count", { sessionId, runId, cause: "interval" });
         return { action: "exhausted", cause: "interval", alreadyReported: false };
       }
-      if (state.remaining <= 0) return { action: "exhausted", cause: "budget", alreadyReported: false };
+      if (state.remaining <= 0) {
+        this.observeSleepDecision?.("would-not-count", { sessionId, runId, cause: "budget" });
+        return { action: "exhausted", cause: "budget", alreadyReported: false };
+      }
       state.remaining -= 1;
       state.count += 1;
       state.lastResume = now;
-      return { action: "resume", attempt: SILENT_STOP_ATTEMPTS - state.remaining, total: state.count };
+      const attempt = SILENT_STOP_ATTEMPTS - state.remaining;
+      this.observeSleepDecision?.("would-not-count", { sessionId, runId, attempt, total: state.count });
+      return { action: "resume", attempt, total: state.count };
     } catch (error) {
       if (!pending.signal.aborted) throw error;
       return { action: "skip" };
