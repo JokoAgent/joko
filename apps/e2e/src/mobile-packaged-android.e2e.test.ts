@@ -1083,7 +1083,7 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
   const copy = sessionHandoffDetails("en");
   const handoffToggle = (item: AndroidUiNode, label: string) => item.clickable && item.enabled
     && item.resourceId?.endsWith("task.runtimeHandoff.toggle") === true && shows(item, label);
-  const view = await scrollToNode(item => handoffToggle(item, copy.show), "the original handoff card", "earlier", "task.timeline", true).catch(async error => {
+  const view = await scrollToNode(item => handoffToggle(item, copy.show), "the original handoff card", "earlier", "task.timeline", true, true).catch(async error => {
     await screenshot("handoff-surface-error").catch(() => undefined);
     throw error;
   });
@@ -1107,7 +1107,7 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
     throw error;
   }
   await screenshot("original-runtime-handoff");
-  const hide = await scrollToNode(item => handoffToggle(item, copy.hide), "the handoff collapse action", "earlier", "task.timeline");
+  const hide = await scrollToNode(item => handoffToggle(item, copy.hide), "the handoff collapse action", "earlier", "task.timeline", true, true);
   await interaction("tap", () => tapNode(hide));
   await waitFor(nodes, items => items.some(item => shows(item, copy.show)) && !items.some(preview), "the collapsed original handoff");
   await completeStep();
