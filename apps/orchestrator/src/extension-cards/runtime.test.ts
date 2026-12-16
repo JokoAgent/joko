@@ -445,11 +445,15 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     const pendingKey = "deferred-text-project-disabled";
     const pendingResult = provider.callTool("text", { key: pendingKey }, undefined, context).then(() => false, () => true);
     await vi.waitFor(() => expect(delayedText.has(pendingKey)).toBe(true));
+    await expect(app.resource("ui://sample/review")).rejects.toThrow("Extension App task changed.");
+    await app.close();
+    const currentApp = new AppConnection(provider.appConfig!("task"));
+    expect((await currentApp.resource("ui://sample/review")).result.contents[0]).toMatchObject({ text: expect.stringContaining("data:text/javascript;base64,") });
     projects.setEnabled(project.id, "connection", extension(), false, 0n);
-    await expect(app.resource("ui://sample/review")).rejects.toThrow("disabled for this project");
+    await expect(currentApp.resource("ui://sample/review")).rejects.toThrow("disabled for this project");
     expect(() => provider.appConfig!("task")).toThrow("disabled for this project");
     expect(provider.appConfig!("other-task").transport).toBe("plugin");
-    await app.close();
+    await currentApp.close();
     expect(provider.includeForTarget?.("target")).toBe(false);
     expect(provider.includeForSession?.("task", "target")).toBe(false);
     expect(provider.includeForTarget?.("other-target")).toBe(true);
