@@ -263,7 +263,7 @@ it("keeps historical deployment digests stable and limits opted-in project Skill
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it("maps explicit Skill roots in a Git checkout to the trusted Target's working directory", async () => {
+it("maps explicit Skill roots in a Git checkout including ancestor .agents/skills, repo-relative roots, lowercase skill.md, and single .md skills", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-standalone-skill-roots-"));
   const nested = join(root, "packages", "app");
   try {
@@ -271,10 +271,69 @@ it("maps explicit Skill roots in a Git checkout to the trusted Target's working 
     await expect(resolvePiSkillRoots(nested, [".pi/skills"])).rejects.toThrow("Git working directory");
     execFileSync("git", ["init", "--quiet"], { cwd: root });
     expect(await resolvePiSkillRoots(nested, [".pi/skills", ".agents/skills", "packages/app/eval/skills", "packages/app/.pi/skills"]))
-      .toEqual([".pi/skills", ".agents/skills", "eval/skills"]);
-    await expect(resolvePiSkillRoots(nested, ["eval/skills"])).rejects.toThrow("outside the registered workspace");
-    await expect(resolvePiSkillRoots(nested, ["."])).rejects.toThrow("outside the registered workspace");
+      .toEqual([".pi/skills", ".agents/skills", "../.agents/skills", "../../.agents/skills", "eval/skills"]);
+    expect(await resolvePiSkillRoots(nested, ["eval/skills"])).toEqual(["../../eval/skills"]);
+    expect(await resolvePiSkillRoots(nested, ["."])).toEqual(["../.."]);
     expect(await resolvePiSkillRoots(root, ["."])).toEqual(["."]);
+
+    // End-to-end discovery, approval, and native staging across ancestor .agents/skills, repo-relative roots, lowercase skill.md, and top-level .md files.
+    await mkdir(join(root, ".agents", "skills", "ancestor-lower"), { recursive: true });
+    await writeFile(join(root, ".agents", "skills", "ancestor-lower", "skill.md"), "---\nname: ancestor-lower\ndescription: From repo root\n---\nAncestor instructions.\n");
+    await mkdir(join(root, "eval", "skills"), { recursive: true });
+    await writeFile(join(root, "eval", "skills", "single-file.md"), "---\nname: single-file\ndescription: Single markdown skill\n---\nSingle file instructions.\n");
+    await mkdir(join(nested, ".pi", "skills", "local-upper"), { recursive: true });
+    await writeFile(join(nested, ".pi", "skills", "local-upper", "SKILL.md"), "---\nname: local-upper\ndescription: From workspace\n---\nLocal instructions.\n");
+
+    const { OperationalStore } = await import("@joko/store");
+    const { PiResourceManager } = await import("./resource-manager.js");
+    const { snapshotNativeSkills } = await import("@joko/core");
+    const storeDir = await mkdtemp(join(tmpdir(), "joko-standalone-skill-store-"));
+    const store = new OperationalStore(join(storeDir, "op.sqlite"));
+    try {
+      store.upsertBackend({ id: "pi", adapterKind: "pi", instanceGeneration: 0, displayName: "Pi", version: "1.0.0", health: "healthy", installationState: "installed", authenticationState: "authenticated", capabilities: new Map([["runtime.resources", { key: "runtime.resources", supported: true, options: ["skill"] }]]), models: [], tools: [], diagnostics: [] });
+      store.upsertTarget({ id: "target-app", backendId: "pi", displayName: "App", workspaceRoot: nested, managed: false, trusted: true });
+      const manager = new PiResourceManager({ store, managedRoot: join(storeDir, "managed") });
+      await manager.initialize();
+      const discovered = await manager.discoverProjectResources({
+        backendId: "pi",
+        targetId: "target-app",
+        kinds: ["skill"],
+        skillRoots: [".pi/skills", ".agents/skills", "eval/skills"]
+      });
+      expect(discovered.map((item) => item.name).sort()).toEqual(["ancestor-lower", "local-upper", "single-file"]);
+      // Ancestor and repo-relative roots outside workspaceRoot must remain unmounted until explicitly approved and enabled.
+      expect(await manager.runtimeSkillSnapshot("pi", "target-app", new AbortController().signal)).toEqual([]);
+      for (const item of discovered) {
+        await manager.approve(item.id, item.discoveredRevision!, "conn-cli");
+        await manager.setEnabled(item.id, true);
+      }
+      const seeds = await manager.runtimeSkillSnapshot("pi", "target-app", new AbortController().signal);
+      expect(seeds).toHaveLength(3);
+      const textSeeds = await manager.runtimeTextSnapshot("pi", "target-app", new AbortController().signal);
+      expect(textSeeds.map((item) => item.name).sort()).toEqual(["ancestor-lower", "local-upper", "single-file"]);
+      const briefings = await manager.approvedSkillBriefings("target-app", new AbortController().signal);
+      expect(briefings.map((item) => item.name).sort()).toEqual(["ancestor-lower", "local-upper", "single-file"]);
+      const snapshot = await snapshotNativeSkills(seeds, new AbortController().signal, join(storeDir, "stage"));
+      try {
+        expect(snapshot.skills).toHaveLength(3);
+        await snapshot.assertFilesCurrent(new AbortController().signal);
+      } finally {
+        await snapshot.dispose();
+      }
+      await expect(resolvePiSkillRoots(nested, ["../outside"])).rejects.toThrow("without parent traversal");
+      // Revoking workspace trust must immediately block both re-discovery and runtime staging of ancestor/repo-relative skills.
+      store.upsertTarget({ id: "target-app", backendId: "pi", displayName: "App", workspaceRoot: nested, managed: false, trusted: false });
+      await expect(manager.discoverProjectResources({
+        backendId: "pi",
+        targetId: "target-app",
+        kinds: ["skill"],
+        skillRoots: [".agents/skills", "eval/skills"]
+      })).rejects.toThrow(/trusted/i);
+      await expect(manager.runtimeSkillSnapshot("pi", "target-app", new AbortController().signal)).rejects.toThrow(/trusted/i);
+    } finally {
+      store.close();
+      await rm(storeDir, { recursive: true, force: true });
+    }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

@@ -9225,9 +9225,12 @@ async function resolvedRuntimeResourceBlock(
     const info = await lstat(root).catch((error) => {
       throw piError("PI_RESOURCE_CONTENT_UNAVAILABLE", "Loaded resource content is unavailable", "dispatch", { cause: error });
     });
-    const contentPath = resource.kind === "prompt"
-      ? root
-      : info.isDirectory() && !info.isSymbolicLink() ? join(root, "SKILL.md") : root;
+    let contentPath = root;
+    if (resource.kind === "skill" && info.isDirectory() && !info.isSymbolicLink()) {
+      const upper = join(root, "SKILL.md");
+      const lower = join(root, "skill.md");
+      contentPath = await lstat(upper).then(() => upper, () => lower);
+    }
     const content = await readBoundedRuntimeResourceText(contentPath, root);
     semantic = ["Content:", content, "[End content]"];
   } else if (resource.kind === "extension") {

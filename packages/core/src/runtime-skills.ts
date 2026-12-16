@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep, toNamespacedPath } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from "node:path";
 import type { AdapterContext, RuntimeResource } from "./adapter.js";
 import { JokoError } from "./errors.js";
 
@@ -80,14 +80,32 @@ export async function snapshotNativeSkills(seeds: readonly ApprovedSkillSeed[], 
       assertAuthority(seed);
       const source = await realpath(seed.sourcePath);
       if (!samePath(source, seed.sourcePath)) throw skillError();
+      const sourceInfo = await lstat(source);
+      if (sourceInfo.isSymbolicLink() || (!sourceInfo.isDirectory() && !sourceInfo.isFile())) throw skillError();
+      if (sourceInfo.isFile()) {
+        if (!source.toLowerCase().endsWith(".md") || seed.personal !== undefined) throw skillError();
+        const container = join(root, "skills", `skill-${originals.length}`);
+        await mkdir(container);
+        const targetFile = join(container, basename(source));
+        const revision = await walk(source, source, "", signal, budget, targetFile);
+        if (revision !== seed.resource.revision) throw skillError();
+        const entry = await lstat(targetFile);
+        if (!entry.isFile() || entry.isSymbolicLink()) throw skillError();
+        assertAuthority(seed);
+        originals.push(Object.freeze({ seed, path: targetFile, filePath: targetFile }));
+        continue;
+      }
       const path = join(root, seed.personal ? "originals" : "skills", `skill-${originals.length}`);
       await mkdir(path);
       const revision = await walk(source, source, "", signal, budget, path);
       if (revision !== seed.resource.revision) throw skillError();
-      const entry = await lstat(join(path, "SKILL.md"));
+      const manifestName = await findSkillManifestName(path);
+      if (manifestName === undefined) throw skillError();
+      const manifestFile = join(path, manifestName);
+      const entry = await lstat(manifestFile);
       if (!entry.isFile() || entry.isSymbolicLink()) throw skillError();
       assertAuthority(seed);
-      originals.push(Object.freeze({ seed, path, filePath: join(path, "SKILL.md") }));
+      originals.push(Object.freeze({ seed, path, filePath: manifestFile }));
     }
     let startupBytes = 0;
     const personal = originals.filter(mount => mount.seed.personal !== undefined);
@@ -101,7 +119,8 @@ export async function snapshotNativeSkills(seeds: readonly ApprovedSkillSeed[], 
       for (const mount of personal) {
         const path = join(root, "skills", mount.path.slice(mount.path.lastIndexOf(sep) + 1));
         await rename(mount.path, path);
-        originals[originals.indexOf(mount)] = Object.freeze({ seed: mount.seed, path, filePath: join(path, "SKILL.md") });
+        const manifestName = basename(mount.filePath);
+        originals[originals.indexOf(mount)] = Object.freeze({ seed: mount.seed, path, filePath: join(path, manifestName) });
       }
       skills = [...originals];
     } else {
@@ -197,6 +216,12 @@ async function walk(root: string, path: string, key: string, signal: AbortSignal
   }
 }
 function samePath(a: string, b: string): boolean { return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b; }
+async function findSkillManifestName(directory: string): Promise<"SKILL.md" | "skill.md" | undefined> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  if (entries.some((entry) => entry.name === "SKILL.md")) return "SKILL.md";
+  if (entries.some((entry) => entry.name === "skill.md")) return "skill.md";
+  return undefined;
+}
 function assertAuthority(seed: ApprovedSkillSeed): void { try { seed.assertCurrent(); } catch { throw skillError(); } }
 function skillError(): JokoError {
   return new JokoError({ code: "SKILL_RUNTIME_AUTHORITY_INVALID", message: "The approved skill snapshot is no longer available.", phase: "resource", retryable: false, stateMayHaveChanged: false, recovery: "Refresh the approved skill and restart the task." });

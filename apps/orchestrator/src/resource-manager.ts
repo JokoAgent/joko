@@ -11,7 +11,7 @@ import { redactSecrets, type AdapterContext, type ApprovedSkillSeed, type Native
 import { operationBodyHash, readWorkerWorkspaceBinding, SessionRuntimeHandoffStore, type OperationalStore } from "@joko/store";
 import { readSkillFile } from "./skill-file.js";
 import { workerDirectoryCurrent } from "./collaboration-worker-workspace.js";
-import { resolvePiSkillRoots } from "./project-skill-roots.js";
+import { resolvePiSkillRootDirectories } from "./project-skill-roots.js";
 import { skillInstallSlotMutationKey, skillResourceMutationKey, skillWorkspaceSlotMutationKey } from "./skill-mutation-coordinator.js";
 import type { BuiltinSkillCatalog } from "./builtin-skills.js";
 import { RemoteSkillSourceOwner, remoteProjectSkillSourceIdentity, validateRemoteProjectSkillSource,
@@ -157,6 +157,8 @@ interface StoredResource extends Omit<PiResourceDescriptor, "versionNumber" | "e
   readonly source: StoredResourceSource;
   readonly canonicalPath?: string;
   readonly workspaceRoot?: string;
+  /** Enclosing trusted Git repository boundary for Pi project Skills discovered via explicit skillRoots. */
+  readonly skillRepositoryRoot?: string;
   readonly installedPath?: string;
   /** Private identity of the last uninstalled package. This never grants filesystem access. */
   readonly removedPackageFingerprint?: string;
@@ -250,6 +252,8 @@ export interface DiscoverPiResourceInput {
   readonly source: PiPackageSource;
   /** Required for project resources and used as the canonical containment fence. */
   readonly workspaceRoot?: string;
+  /** Optional enclosing trusted Git repository boundary for Pi project Skills outside the subdirectory workspace. */
+  readonly skillRepositoryRoot?: string;
 }
 
 export interface DiscoverProjectResourcesInput {
@@ -1382,14 +1386,20 @@ export class PiResourceManager {
     return this.#completePreparedStandalone(await this.prepareDiscover(input));
   }
 
-  async #inspectStableLocalResource(backendId: string, kind: PiResourceKind, path: string, maximumFiles: number) {
-    const inspection = await inspectResourceForKind(kind, path, maximumFiles, this.#maximumBytes);
+  async #inspectStableLocalResource(
+    backendId: string,
+    kind: PiResourceKind,
+    path: string,
+    maximumFiles: number,
+    allowSingleMarkdown = false
+  ) {
+    const inspection = await inspectResourceForKind(kind, path, maximumFiles, this.#maximumBytes, undefined, allowSingleMarkdown);
     const runtimeVersion = this.#runtimeVersion(backendId);
     const compatibility = await inspectPiResourceCompatibility(kind, inspection.canonicalPath, {
       ...(runtimeVersion === undefined ? {} : { currentRuntimeVersion: runtimeVersion }),
       contentFingerprint: inspection.revision
     });
-    const verified = await inspectResourceForKind(kind, path, maximumFiles, this.#maximumBytes);
+    const verified = await inspectResourceForKind(kind, path, maximumFiles, this.#maximumBytes, undefined, allowSingleMarkdown);
     if (!samePath(inspection.canonicalPath, verified.canonicalPath) || inspection.revision !== verified.revision) {
       throw new Error("Resource changed during compatibility inspection. Discover its current content again.");
     }
@@ -2203,7 +2213,7 @@ export class PiResourceManager {
     const inspected = await Promise.all(candidates.map(async (candidate) => {
       const owned = [...this.#records.values()].find(record => record.canonicalPath && samePath(record.canonicalPath, candidate.sourcePath));
       return { candidate, ...await this.#inspectStableLocalResource(backendId, candidate.kind, candidate.sourcePath,
-        owned ? this.#filesFor(owned) : this.#maximumFiles) };
+        owned ? this.#filesFor(owned) : this.#maximumFiles, candidate.allowSingleMarkdown) };
     }));
     // Filesystem traversal yields. Revalidate durable ownership, trust and the
     // exact workspace root before deriving a catalog plan from those bytes.
@@ -2218,7 +2228,8 @@ export class PiResourceManager {
         scope: "project",
         name: candidate.name,
         source,
-        workspaceRoot
+        workspaceRoot,
+        ...(candidate.skillRepositoryRoot === undefined ? {} : { skillRepositoryRoot: candidate.skillRepositoryRoot })
       };
       return this.#planLocalDiscovery(
         resourceInput,
@@ -2226,7 +2237,8 @@ export class PiResourceManager {
         source,
         inspection,
         compatibility,
-        workspaceRoot
+        workspaceRoot,
+        candidate.skillRepositoryRoot
       );
     });
     return this.#prepareMutation(
@@ -2321,8 +2333,10 @@ export class PiResourceManager {
       await this.#assertSourceUnchanged(current);
     } else if (current.source.kind === "local") {
       if (current.canonicalPath === undefined) throw new Error("Local resource is missing its canonical source path.");
-      const inspection = await inspectResourceForKind(current.kind, current.canonicalPath, this.#filesFor(current), this.#maximumBytes);
-      if (current.workspaceRoot !== undefined) assertWithin(current.workspaceRoot, inspection.canonicalPath, "Project resource");
+      const allowSingleMarkdown = isLocalPiProjectSkill(current);
+      const inspection = await inspectResourceForKind(current.kind, current.canonicalPath, this.#filesFor(current), this.#maximumBytes, undefined, allowSingleMarkdown);
+      const containmentRoot = projectContainmentRoot(current);
+      if (containmentRoot !== undefined) assertWithin(containmentRoot, inspection.canonicalPath, "Project resource");
       if (inspection.revision !== discoveredRevision || !samePath(inspection.canonicalPath, current.canonicalPath)) {
         throw new Error("Resource changed after discovery and must be discovered again.");
       }
@@ -2679,7 +2693,8 @@ export class PiResourceManager {
         signal.throwIfAborted();
         this.#assertStoredProjectTargetTrusted(record);
         const root = await this.#runtimeTextRoot(record, signal);
-        const before = await inspectResourceForKind(record.kind, root, this.#filesFor(record), this.#maximumBytes, signal);
+        const allowSingleMarkdown = isLocalPiProjectSkill(record);
+        const before = await inspectResourceForKind(record.kind, root, this.#filesFor(record), this.#maximumBytes, signal, allowSingleMarkdown);
         assertApprovedRuntimeTextInspection(record, root, before);
         const content = await readRuntimeTextContent(
           root,
@@ -2691,7 +2706,7 @@ export class PiResourceManager {
         if (totalTextBytes > this.#maximumBytes) {
           throw new Error("Runtime text resource snapshot exceeds the configured byte limit.");
         }
-        const after = await inspectResourceForKind(record.kind, root, this.#filesFor(record), this.#maximumBytes, signal);
+        const after = await inspectResourceForKind(record.kind, root, this.#filesFor(record), this.#maximumBytes, signal, allowSingleMarkdown);
         assertApprovedRuntimeTextInspection(record, root, after);
         if (before.revision !== after.revision || !samePath(before.canonicalPath, after.canonicalPath)) {
           throw new Error("Runtime text resource changed while its content was read.");
@@ -2784,7 +2799,7 @@ export class PiResourceManager {
           || !this.#backendSupportsResourceKind(backendId, "skill")) continue;
         this.#assertStoredProjectTargetTrusted(record);
         const root = await this.#runtimeTextRoot(record, signal);
-        const inspection = await inspectResourceForKind("skill", root, this.#filesFor(record), this.#maximumBytes, signal);
+        const inspection = await inspectResourceForKind("skill", root, this.#filesFor(record), this.#maximumBytes, signal, isLocalPiProjectSkill(record));
         assertApprovedRuntimeTextInspection(record, root, inspection);
         const remoteSourceGuard = this.#remoteSourceGuards.get(record);
         const authority = { ...record };
@@ -2836,10 +2851,11 @@ export class PiResourceManager {
         try {
           this.#assertStoredProjectTargetTrusted(record);
           const root = await this.#runtimeTextRoot(record, signal);
-          const inspection = await inspectResourceForKind("skill", root, this.#filesFor(record), this.#maximumBytes, signal);
+          const inspection = await inspectResourceForKind("skill", root, this.#filesFor(record), this.#maximumBytes, signal, isLocalPiProjectSkill(record));
           assertApprovedRuntimeTextInspection(record, root, inspection);
-          const mdPath = join(root, "SKILL.md");
-          const parsed = readSkillFile(await readFile(mdPath, { encoding: "utf8", signal }), basename(root));
+          const rootInfo = await lstat(root);
+          const mdPath = rootInfo.isFile() ? root : (await findSkillManifestPath(root)) ?? join(root, "SKILL.md");
+          const parsed = readSkillFile(await readFile(mdPath, { encoding: "utf8", signal }), basename(root, extname(root)));
           const name = parsed.name?.trim() || record.name;
           if (!name) continue;
           out.push({
@@ -3838,10 +3854,11 @@ export class PiResourceManager {
     try {
       let sourceRoot: string;
       let sourceInspection: ResourceInspection;
+      const allowSingleMarkdown = isLocalPiProjectSkill(approved);
       if (approved.source.kind === "local") {
         if (approved.canonicalPath === undefined) throw new Error("Local resource is missing its canonical source path.");
         sourceRoot = approved.canonicalPath;
-        sourceInspection = await inspectResourceForKind(approved.kind, sourceRoot, this.#maximumFiles, this.#maximumBytes);
+        sourceInspection = await inspectResourceForKind(approved.kind, sourceRoot, this.#maximumFiles, this.#maximumBytes, undefined, allowSingleMarkdown);
       } else {
         const acquired = await this.#acquisition.acquire({
           source: approved.source,
@@ -3865,7 +3882,7 @@ export class PiResourceManager {
       } else {
         throw new Error("Approved resource source is no longer a regular file or directory.");
       }
-      const stagedInspection = await inspectResourceForKind(approved.kind, stagedPayload, this.#maximumFiles, this.#maximumBytes);
+      const stagedInspection = await inspectResourceForKind(approved.kind, stagedPayload, this.#maximumFiles, this.#maximumBytes, undefined, allowSingleMarkdown);
       if (stagedInspection.revision !== sourceInspection.revision) throw new Error("Resource changed during staged installation.");
       if (approved.source.kind === "local") await this.#assertSourceUnchanged(approved);
       else await rm(acquisitionRoot, { recursive: true, force: true });
@@ -3873,7 +3890,7 @@ export class PiResourceManager {
       candidatePublished = true;
       const installedPath = join(candidateContainer, payloadName);
       await assertContainedPath(this.#managedRoot, installedPath, "Installed resource candidate");
-      const installedInspection = await inspectResourceForKind(approved.kind, installedPath, this.#maximumFiles, this.#maximumBytes);
+      const installedInspection = await inspectResourceForKind(approved.kind, installedPath, this.#maximumFiles, this.#maximumBytes, undefined, allowSingleMarkdown);
       const installedRuntimeVersion = this.#runtimeVersion(approved.backendId);
       const compatibility = await inspectPiResourceCompatibility(approved.kind, installedPath, {
         ...(installedRuntimeVersion === undefined ? {} : { currentRuntimeVersion: installedRuntimeVersion }),
@@ -4213,8 +4230,9 @@ export class PiResourceManager {
       record.canonicalPath === undefined
       || !(record.source.kind === "local" || record.source.kind === "skill_market" && record.scope === "project")
     ) throw new Error("Resource does not have direct content authority.");
-    const inspection = await inspectResourceForKind(record.kind, record.canonicalPath, this.#filesFor(record), this.#maximumBytes);
-    if (record.workspaceRoot !== undefined) assertWithin(record.workspaceRoot, inspection.canonicalPath, "Project resource");
+    const inspection = await inspectResourceForKind(record.kind, record.canonicalPath, this.#filesFor(record), this.#maximumBytes, undefined, isLocalPiProjectSkill(record));
+    const containmentRoot = projectContainmentRoot(record);
+    if (containmentRoot !== undefined) assertWithin(containmentRoot, inspection.canonicalPath, "Project resource");
     if (!samePath(inspection.canonicalPath, record.canonicalPath) || inspection.revision !== record.discoveredRevision) {
       throw new Error("Approved resource changed and is fenced until it is discovered and approved again.");
     }
@@ -4224,7 +4242,7 @@ export class PiResourceManager {
     if (record.installedPath === undefined) throw new Error("Resource has no installed payload.");
     assertExpectedInstalledLocation(this.#managedRoot, record);
     await assertContainedPath(this.#managedRoot, record.installedPath, "Installed resource payload");
-    const inspection = await inspectResourceForKind(record.kind, record.installedPath, this.#filesFor(record), this.#maximumBytes);
+    const inspection = await inspectResourceForKind(record.kind, record.installedPath, this.#filesFor(record), this.#maximumBytes, undefined, isLocalPiProjectSkill(record));
     if (inspection.revision !== record.discoveredRevision) throw new Error("Installed resource content changed and is fenced.");
   }
 
@@ -4242,7 +4260,8 @@ export class PiResourceManager {
     }
     if (isDirectProjectResource(record)) {
       const workspaceRoot = this.#assertTrustedProjectTarget(record.backendId, record.targetId, record.workspaceRoot);
-      assertWithin(workspaceRoot, record.canonicalPath, "Runtime text project resource");
+      const containmentRoot = projectContainmentRoot(record, workspaceRoot) ?? workspaceRoot;
+      assertWithin(containmentRoot, record.canonicalPath, "Runtime text project resource");
       return record.canonicalPath;
     }
     if (record.installedPath === undefined) {
@@ -4260,7 +4279,8 @@ export class PiResourceManager {
     source: Extract<PiPackageSource, { readonly kind: "local" }>,
     inspection: ResourceInspection,
     compatibility: PiPackageInspection,
-    workspaceRoot: string | undefined
+    workspaceRoot: string | undefined,
+    skillRepositoryRoot?: string
   ): { readonly entry: PreparedCatalogEntry; readonly value: PiResourceDescriptor } {
     const previous = this.#records.get(id);
     if (previous !== undefined && (
@@ -4344,7 +4364,8 @@ export class PiResourceManager {
       updatedAt: this.#now(),
       source,
       canonicalPath: inspection.canonicalPath,
-      ...(workspaceRoot === undefined ? {} : { workspaceRoot })
+      ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+      ...(skillRepositoryRoot === undefined ? {} : { skillRepositoryRoot })
     };
     return { entry: { id, expected: previous, next: record }, value: publicResource(record) };
   }
@@ -4611,18 +4632,26 @@ async function inspectSkillPackage(
   sourcePath: string,
   maximumFiles: number,
   maximumBytes: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  allowSingleMarkdown = false
 ): Promise<ResourceInspection> {
   const inspection = await inspectResource(sourcePath, maximumFiles, maximumBytes, signal);
   const rootInfo = await lstat(inspection.canonicalPath);
-  if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error("Skill content must be a regular directory.");
-  const manifest = join(inspection.canonicalPath, "SKILL.md");
-  const manifestInfo = await lstat(manifest).catch((error: unknown) => {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      throw new MissingSkillManifest(rootInfo.dev, rootInfo.ino, rootInfo.mtimeMs);
+  if (rootInfo.isSymbolicLink()) throw new Error("Skill content must be a regular directory.");
+  if (rootInfo.isFile()) {
+    if (!allowSingleMarkdown || !inspection.canonicalPath.toLowerCase().endsWith(".md")) {
+      throw new Error("Skill content must be a regular directory.");
     }
-    return undefined;
-  });
+    await assertStableUtf8File(inspection.canonicalPath, signal);
+    signal?.throwIfAborted();
+    return inspection;
+  }
+  if (!rootInfo.isDirectory()) throw new Error("Skill content must be a regular directory.");
+  const manifest = await findSkillManifestPath(inspection.canonicalPath);
+  if (manifest === undefined) {
+    throw new MissingSkillManifest(rootInfo.dev, rootInfo.ino, rootInfo.mtimeMs);
+  }
+  const manifestInfo = await lstat(manifest).catch(() => undefined);
   if (manifestInfo === undefined || !manifestInfo.isFile() || manifestInfo.isSymbolicLink()) {
     throw new Error("Skill content must contain a regular SKILL.md file.");
   }
@@ -4633,6 +4662,26 @@ async function inspectSkillPackage(
   await assertPortableSkillTreeKeys(inspection.canonicalPath, inspection.canonicalPath, "");
   signal?.throwIfAborted();
   return inspection;
+}
+
+async function findSkillManifestPath(directory: string): Promise<string | undefined> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  if (entries.some((entry) => entry.name === "SKILL.md")) return join(directory, "SKILL.md");
+  if (entries.some((entry) => entry.name === "skill.md")) return join(directory, "skill.md");
+  return undefined;
+}
+
+function isLocalPiProjectSkill(record: StoredResource): boolean {
+  return record.kind === "skill" && record.scope === "project" && record.source.kind === "local";
+}
+
+function projectContainmentRoot(record: StoredResource, verifiedWorkspaceRoot?: string): string | undefined {
+  const workspace = verifiedWorkspaceRoot ?? record.workspaceRoot;
+  if (record.skillRepositoryRoot !== undefined && workspace !== undefined) {
+    assertWithin(record.skillRepositoryRoot, workspace, "Project Skill repository boundary");
+    return record.skillRepositoryRoot;
+  }
+  return workspace;
 }
 
 /**
@@ -4654,10 +4703,11 @@ function inspectResourceForKind(
   sourcePath: string,
   maximumFiles: number,
   maximumBytes: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  allowSingleMarkdown = false
 ): Promise<ResourceInspection> {
   return kind === "skill"
-    ? inspectSkillPackage(sourcePath, maximumFiles, maximumBytes, signal)
+    ? inspectSkillPackage(sourcePath, maximumFiles, maximumBytes, signal, allowSingleMarkdown)
     : inspectResource(sourcePath, maximumFiles, maximumBytes, signal);
 }
 
@@ -4914,7 +4964,9 @@ async function readRuntimeTextContent(
     if (!rootInfo.isFile()) throw new Error("Runtime prompt content must be a bounded regular UTF-8 file.");
     contentPath = canonicalRoot;
   } else {
-    contentPath = rootInfo.isFile() ? canonicalRoot : join(canonicalRoot, "SKILL.md");
+    contentPath = rootInfo.isFile()
+      ? canonicalRoot
+      : (await findSkillManifestPath(canonicalRoot)) ?? join(canonicalRoot, "SKILL.md");
   }
   return readBoundedRuntimeTextFile(canonicalRoot, contentPath, maximumBytes, signal);
 }
@@ -5676,6 +5728,13 @@ function validateStoredResource(value: StoredResource, options?: { readonly allo
       if (!posix.isAbsolute(stored.workspaceRoot) || posix.normalize(stored.workspaceRoot) !== stored.workspaceRoot || /[\u0000-\u001f\u007f]/u.test(stored.workspaceRoot)) throw new Error("Stored remote project root is invalid.");
     } else normalizedAbsolute(stored.workspaceRoot, "Stored project workspace root");
   }
+  if (stored.skillRepositoryRoot !== undefined) {
+    normalizedAbsolute(stored.skillRepositoryRoot, "Stored project Skill repository root");
+    if (stored.scope !== "project" || stored.kind !== "skill" || stored.workspaceRoot === undefined) {
+      throw new Error("Stored project Skill repository root is only valid for local project Skills.");
+    }
+    assertWithin(stored.skillRepositoryRoot, stored.workspaceRoot, "Stored project Skill repository boundary");
+  }
   if (stored.scope === "project" && (stored.targetId === undefined || stored.workspaceRoot === undefined)) {
     throw new Error("Stored project resource is missing its Target trust boundary.");
   }
@@ -6207,6 +6266,8 @@ interface ProjectResourceCandidate {
   readonly kind: PiResourceKind;
   readonly sourcePath: string;
   readonly name: string;
+  readonly skillRepositoryRoot?: string;
+  readonly allowSingleMarkdown?: boolean;
 }
 
 async function discoverCanonicalProjectCandidates(
@@ -6217,24 +6278,38 @@ async function discoverCanonicalProjectCandidates(
   skillRoots?: readonly string[]
 ): Promise<readonly ProjectResourceCandidate[]> {
   const candidates: ProjectResourceCandidate[] = [];
-  const push = (kind: PiResourceKind, sourcePath: string, name = basename(sourcePath)): void => {
+  const push = (
+    kind: PiResourceKind,
+    sourcePath: string,
+    name = basename(sourcePath),
+    extra?: { readonly skillRepositoryRoot?: string; readonly allowSingleMarkdown?: boolean }
+  ): void => {
     if (candidates.length >= maximumCandidates) throw new Error("Project resource discovery exceeds the configured candidate limit.");
-    candidates.push({ kind, sourcePath, name });
+    candidates.push({ kind, sourcePath, name, ...extra });
   };
 
   if (skillRoots !== undefined) {
     if (adapterKind !== "pi" || kinds.size !== 1 || !kinds.has("skill")) throw new Error("Configured roots select Pi project Skills only.");
     const found = new Set<string>();
-    for (const relativeRoot of await resolvePiSkillRoots(workspaceRoot, skillRoots)) {
-      let root = workspaceRoot;
-      if (relativeRoot !== ".") {
-        for (const part of relativeRoot.split("/")) {
-          root = join(root, part);
-          await assertOptionalSafeDirectory(workspaceRoot, root, "Project Skill root");
-        }
+    const resolved = await resolvePiSkillRootDirectories(workspaceRoot, skillRoots);
+    const repoRoot = resolved.repositoryRoot;
+    for (const targetDir of resolved.directories) {
+      const relFromRepo = relative(repoRoot, targetDir).split(sep).filter(Boolean);
+      let cursor = repoRoot;
+      for (const part of relFromRepo) {
+        cursor = join(cursor, part);
+        await assertOptionalSafeDirectory(repoRoot, cursor, "Project Skill root");
       }
-      for (const sourcePath of await discoverSkillEntries(workspaceRoot, root, false)) {
-        if (!found.has(sourcePath)) { found.add(sourcePath); push("skill", sourcePath); }
+      const inWorkspace = relative(workspaceRoot, targetDir);
+      const outsideWorkspace = isAbsolute(inWorkspace) || inWorkspace === ".." || inWorkspace.startsWith(`..${sep}`);
+      for (const entry of await discoverSkillEntries(repoRoot, targetDir, false, true)) {
+        if (!found.has(entry.path)) {
+          found.add(entry.path);
+          push("skill", entry.path, entry.name, {
+            allowSingleMarkdown: true,
+            ...(outsideWorkspace ? { skillRepositoryRoot: repoRoot } : {})
+          });
+        }
       }
     }
     return candidates.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath, "en"));
@@ -6249,8 +6324,8 @@ async function discoverCanonicalProjectCandidates(
       for (const sourcePath of await discoverClaudeSkillEntries(workspaceRoot, join(claudeRoot, "skills"))) {
         push("skill", sourcePath);
       }
-      for (const sourcePath of await discoverSkillEntries(workspaceRoot, join(agentsRoot, "skills"))) {
-        push("skill", sourcePath);
+      for (const entry of await discoverSkillEntries(workspaceRoot, join(agentsRoot, "skills"))) {
+        push("skill", entry.path, entry.name);
       }
     }
     if (kinds.has("prompt")) {
@@ -6265,7 +6340,7 @@ async function discoverCanonicalProjectCandidates(
     for (const declaredRoot of CODEX_PROJECT_SKILL_ROOTS) {
       const root = join(workspaceRoot, ...declaredRoot.split("/"));
       await assertOptionalSafeDirectory(workspaceRoot, dirname(root), "Project resource root");
-      for (const sourcePath of await discoverSkillEntries(workspaceRoot, root)) push("skill", sourcePath);
+      for (const entry of await discoverSkillEntries(workspaceRoot, root)) push("skill", entry.path, entry.name);
     }
     return candidates.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath, "en"));
   }
@@ -6280,8 +6355,12 @@ async function discoverCanonicalProjectCandidates(
   }
   if (kinds.has("skill")) {
     await assertOptionalSafeDirectory(workspaceRoot, agentsRoot, "Project resource root");
-    for (const sourcePath of await discoverSkillEntries(workspaceRoot, join(piRoot, "skills"))) push("skill", sourcePath);
-    for (const sourcePath of await discoverSkillEntries(workspaceRoot, join(agentsRoot, "skills"))) push("skill", sourcePath);
+    for (const entry of await discoverSkillEntries(workspaceRoot, join(piRoot, "skills"), true, true)) {
+      push("skill", entry.path, entry.name, { allowSingleMarkdown: true });
+    }
+    for (const entry of await discoverSkillEntries(workspaceRoot, join(agentsRoot, "skills"), true, true)) {
+      push("skill", entry.path, entry.name, { allowSingleMarkdown: true });
+    }
   }
   if (kinds.has("prompt")) {
     for (const sourcePath of await discoverPromptEntries(workspaceRoot, join(piRoot, "prompts"))) push("prompt", sourcePath);
@@ -6322,15 +6401,36 @@ async function hasExtensionEntrypoint(workspaceRoot: string, directory: string):
   return false;
 }
 
-async function discoverSkillEntries(workspaceRoot: string, root: string, includeRoot = true): Promise<readonly string[]> {
-  const entries = await safeOptionalDirectoryEntries(workspaceRoot, root, "Project skill directory");
-  const candidates: string[] = [];
-  if (includeRoot && await hasRegularContainedFile(workspaceRoot, join(root, "SKILL.md"), "Project skill manifest")) candidates.push(await realpath(root));
+async function discoverSkillEntries(
+  containmentRoot: string,
+  root: string,
+  includeRoot = true,
+  allowSingleMarkdown = false
+): Promise<readonly { readonly path: string; readonly name: string }[]> {
+  const entries = await safeOptionalDirectoryEntries(containmentRoot, root, "Project skill directory");
+  const candidates: { readonly path: string; readonly name: string }[] = [];
+  if (includeRoot && await hasContainedSkillManifest(containmentRoot, root)) {
+    const canonical = await realpath(root);
+    candidates.push({ path: canonical, name: basename(canonical) });
+  }
   for (const entry of entries) {
-    if (!entry.info.isDirectory()) continue;
-    if (await hasRegularContainedFile(workspaceRoot, join(entry.canonicalPath, "SKILL.md"), "Project skill manifest")) candidates.push(entry.canonicalPath);
+    if (entry.info.isDirectory()) {
+      if (await hasContainedSkillManifest(containmentRoot, entry.canonicalPath)) {
+        candidates.push({ path: entry.canonicalPath, name: entry.name });
+      }
+    } else if (allowSingleMarkdown && entry.info.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+      const lower = entry.name.toLowerCase();
+      if (includeRoot && lower === "skill.md") continue;
+      candidates.push({ path: entry.canonicalPath, name: basename(entry.name, extname(entry.name)) });
+    }
   }
   return candidates;
+}
+
+async function hasContainedSkillManifest(containmentRoot: string, directory: string): Promise<boolean> {
+  const manifest = await findSkillManifestPath(directory);
+  if (manifest === undefined) return false;
+  return hasRegularContainedFile(containmentRoot, manifest, "Project skill manifest");
 }
 
 async function discoverClaudeSkillEntries(workspaceRoot: string, root: string): Promise<readonly string[]> {

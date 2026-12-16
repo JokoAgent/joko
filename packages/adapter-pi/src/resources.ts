@@ -580,12 +580,12 @@ async function declaredPackageExtensionEntries(root: string, directory: string):
 }
 
 async function collectPackageSkills(root: string, directory: string, topLevel: boolean): Promise<string[]> {
-  const ownSkill = await firstExistingRegularFile(root, [join(directory, "SKILL.md")]);
+  const ownSkill = await firstExistingRegularFile(root, [join(directory, "SKILL.md"), join(directory, "skill.md")]);
   if (ownSkill) return [ownSkill];
   const values: string[] = [];
   for (const entry of await safePackageDirectoryEntries(root, directory)) {
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-    if (topLevel && entry.info.isFile() && entry.name.endsWith(".md")) values.push(entry.path);
+    if (topLevel && entry.info.isFile() && entry.name.toLowerCase().endsWith(".md")) values.push(entry.path);
     else if (entry.info.isDirectory()) values.push(...(await collectPackageSkills(root, entry.path, false)));
   }
   return stableUnique(values);
@@ -642,7 +642,7 @@ function matchesManifestPattern(path: string, patterns: readonly string[], baseD
   const relativePath = toPosix(relative(baseDir, path));
   const absolutePath = toPosix(path);
   const name = basename(path);
-  const skillParent = name === "SKILL.md" ? dirname(path) : undefined;
+  const skillParent = name === "SKILL.md" || name === "skill.md" ? dirname(path) : undefined;
   return patterns.some((pattern) => {
     const normalized = toPosix(pattern);
     return minimatch(relativePath, normalized) || minimatch(name, normalized) || minimatch(absolutePath, normalized) ||
@@ -657,7 +657,8 @@ function matchesManifestPattern(path: string, patterns: readonly string[], baseD
 function matchesExactManifestPath(path: string, patterns: readonly string[], baseDir: string): boolean {
   const relativePath = toPosix(relative(baseDir, path));
   const absolutePath = toPosix(path);
-  const skillParent = basename(path) === "SKILL.md" ? dirname(path) : undefined;
+  const baseName = basename(path);
+  const skillParent = baseName === "SKILL.md" || baseName === "skill.md" ? dirname(path) : undefined;
   return patterns.some((pattern) => {
     const normalized = toPosix(pattern.startsWith("./") || pattern.startsWith(".\\") ? pattern.slice(2) : pattern);
     return normalized === relativePath || normalized === absolutePath ||
