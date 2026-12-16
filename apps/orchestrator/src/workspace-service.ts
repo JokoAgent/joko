@@ -2824,7 +2824,7 @@ export class WorkspaceService {
       20_000,
       16 * 1024 * 1024
     );
-    const untracked = listed.stdout.split("\0").filter(Boolean).map(canonicalGitRelativePath);
+    const untracked = listed.stdout.split("\0").filter((entry) => entry !== "" && !entry.endsWith("/")).map(canonicalGitRelativePath);
     const patches: string[] = [];
     let totalBytes = 0;
     for (const path of untracked) {

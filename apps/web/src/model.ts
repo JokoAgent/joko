@@ -2651,6 +2651,7 @@ export interface ReviewRunView {
   };
   readonly failureCode?: ReviewFailureCodeView;
   readonly result?: string;
+  readonly findingsCount?: number;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly endedAt?: number;

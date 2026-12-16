@@ -2242,6 +2242,7 @@ export interface ReviewRunRecord {
   readonly freshness: ReviewFreshness;
   readonly freshnessCheckedAt: UnixMillis;
   readonly result?: string;
+  readonly findingsCount?: number;
   readonly failureCode?: ReviewFailureCode;
   readonly createdAt: UnixMillis;
   readonly updatedAt: UnixMillis;
@@ -2306,7 +2307,7 @@ export type FinishReviewRunInput = {
   readonly operationId?: OperationId;
   readonly traceId?: string;
 } & (
-  | { readonly state: "completed"; readonly result: string }
+  | { readonly state: "completed"; readonly result: string; readonly findingsCount?: number }
   | { readonly state: "failed"; readonly failureCode: ReviewFailureCode }
 );
 

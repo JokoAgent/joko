@@ -1,5 +1,6 @@
 import { redactSecrets } from "@joko/core";
 
+import { REVIEW_FINDINGS_MARKER_INSTRUCTION } from "./review-findings-marker.js";
 import type { ReviewTargetKind } from "./review-types.js";
 import { MAX_REVIEW_ATTACHMENTS, MAX_REVIEW_FOCUS_CHARACTERS } from "./review-types.js";
 
@@ -86,6 +87,18 @@ export interface ReviewEvidenceWarning {
   readonly message: string;
 }
 
+export interface ReviewAdditionalRepositoryEvidence {
+  readonly label: string;
+  readonly workspace: ReviewWorkspaceEvidence | null;
+  readonly branch?: ReviewBranchEvidence | null;
+  readonly branchUnavailableReason?: string;
+}
+
+export interface ReviewSkippedRepository {
+  readonly label: string;
+  readonly reason: "limit" | "unreadable";
+}
+
 export interface BuildReviewPromptInput {
   readonly focus?: string;
   readonly context: readonly ReviewContextMessage[];
@@ -93,6 +106,9 @@ export interface BuildReviewPromptInput {
   readonly branch?: ReviewBranchEvidence | null;
   readonly branchUnavailableReason?: string;
   readonly changeSet: ReviewChangeSetEvidence | null;
+  readonly additionalRepositories?: readonly ReviewAdditionalRepositoryEvidence[];
+  readonly skippedRepositories?: readonly ReviewSkippedRepository[];
+  readonly uncheckedTaskDirs?: number;
   readonly artifacts: readonly ReviewArtifactLabel[];
   readonly artifactsOmitted?: boolean;
   readonly artifactExcerpts?: readonly ReviewArtifactExcerpt[];
@@ -177,7 +193,9 @@ ${changes.text}`;
 
 List findings first, ordered by severity: P0 (catastrophic consequences), P1 (must fix before submission or delivery), P2 (concrete and worth fixing). Each finding must include specific evidence (a workspace-relative file path and line number, a [review-artifact] image region, or quoted text), impact, and the smallest useful fix. Do not include praise, generic summaries, or purely stylistic nits.
 
-If there are no actionable findings, explicitly state that no changes are needed, then list only uncovered risks or verification that was not performed. Respond in the task's primary language.`;
+If there are no actionable findings, explicitly state that no changes are needed, then list only uncovered risks or verification that was not performed. Respond in the task's primary language.
+
+${REVIEW_FINDINGS_MARKER_INSTRUCTION}`;
 
   const evidenceBudget = Math.max(0, MAX_REVIEW_PROMPT_CHARACTERS - header.length - tail.length);
   const boundedEvidence = clipUnicode(evidence, evidenceBudget);
@@ -188,10 +206,14 @@ If there are no actionable findings, explicitly state that no changes are needed
   };
 }
 
-export function resolveReviewTargetKind(input: Pick<BuildReviewPromptInput, "workspace" | "branch" | "changeSet" | "artifacts">): ReviewTargetKind {
+export function resolveReviewTargetKind(input: Pick<BuildReviewPromptInput, "workspace" | "branch" | "changeSet" | "additionalRepositories" | "artifacts">): ReviewTargetKind {
+  const hasAdditionalChanges = (input.additionalRepositories ?? []).some((repo) =>
+    repo.workspace?.dirty === true || (repo.branch !== undefined && repo.branch !== null && repo.branch.fileCount > 0)
+  );
   const hasChanges = input.workspace?.dirty === true
     || (input.branch !== undefined && input.branch !== null && input.branch.fileCount > 0)
-    || (input.changeSet !== null && input.changeSet.diffs.length > 0);
+    || (input.changeSet !== null && input.changeSet.diffs.length > 0)
+    || hasAdditionalChanges;
   const hasArtifacts = input.artifacts.length > 0;
   if (hasChanges && hasArtifacts) return "mixed";
   if (hasChanges) return "changes";
@@ -257,6 +279,17 @@ function coverageSection(input: BuildReviewPromptInput): string {
       ? "No Git change evidence is available; this is not a reason to skip the review."
       : `No Git change evidence is available (${safeInline(unavailable, 1_000, "unspecified")}); do not infer that no changes exist.`);
   }
+  const additionalRepos = input.additionalRepositories ?? [];
+  if (additionalRepos.length > 0) {
+    parts.push(`This task also modified ${additionalRepos.length} additional Git repository(ies): ${additionalRepos.map((repo) => safeInline(repo.label, 200, "additional-repo")).join(", ")}. Review changes across all listed repositories together and do not judge one repository's patch against another repository's files.`);
+  }
+  const skippedRepos = input.skippedRepositories ?? [];
+  if (skippedRepos.length > 0) {
+    parts.push(`Additional repositories were skipped and not reviewed: ${skippedRepos.map((repo) => `${safeInline(repo.label, 200, "additional-repo")} (${repo.reason === "limit" ? "repository limit reached" : "unreadable"})`).join(", ")}. Do not claim coverage of skipped repositories.`);
+  }
+  if ((input.uncheckedTaskDirs ?? 0) > 0) {
+    parts.push(`${input.uncheckedTaskDirs} additional touched directory(ies) exceeded the scan limit and were not checked for Git repositories.`);
+  }
   const gaps = input.coverageGaps ?? [];
   if (gaps.length > 0) {
     parts.push("Known coverage gaps:");
@@ -288,25 +321,47 @@ function contextSection(messages: readonly ReviewContextMessage[]): string {
   return output.join("\n\n");
 }
 
-function changeEvidenceSection(input: BuildReviewPromptInput): { readonly text: string; readonly truncated: boolean } {
-  const branch = input.branch;
-  if (input.workspace?.dirty === true) {
+function singleRepositoryChangeEvidence(
+  workspace: ReviewWorkspaceEvidence | null,
+  branch: ReviewBranchEvidence | null | undefined,
+  changeSet: ReviewChangeSetEvidence | null,
+  budget: number
+): { readonly text: string; readonly truncated: boolean } {
+  if (workspace?.dirty === true) {
     if (branch != null && (branch.diffs.length > 0 || branch.capped !== undefined)) {
       const committedHeading = "### Committed branch changes\n\n";
       const worktreeHeading = "\n\n### Current uncommitted changes\n\n";
-      const budget = Math.floor((MAX_REVIEW_CHANGE_EVIDENCE_CHARACTERS - committedHeading.length - worktreeHeading.length) / 2);
-      const committed = diffsSection(branch.diffs, branch.capped === undefined ? [] : [branch.capped], budget);
-      const uncommitted = diffsSection(input.workspace.diffs, input.workspace.capped ?? [], budget);
+      const splitBudget = Math.max(0, Math.floor((budget - committedHeading.length - worktreeHeading.length) / 2));
+      const committed = diffsSection(branch.diffs, branch.capped === undefined ? [] : [branch.capped], splitBudget);
+      const uncommitted = diffsSection(workspace.diffs, workspace.capped ?? [], splitBudget);
       return {
         text: `${committedHeading}${committed.text}${worktreeHeading}${uncommitted.text}`,
         truncated: committed.truncated || uncommitted.truncated
       };
     }
-    return diffsSection(input.workspace.diffs, input.workspace.capped ?? []);
+    return diffsSection(workspace.diffs, workspace.capped ?? [], budget);
   }
-  if (branch != null) return diffsSection(branch.diffs, branch.capped === undefined ? [] : [branch.capped]);
-  if (input.changeSet !== null) return diffsSection(input.changeSet.diffs, []);
+  if (branch != null) return diffsSection(branch.diffs, branch.capped === undefined ? [] : [branch.capped], budget);
+  if (changeSet !== null) return diffsSection(changeSet.diffs, [], budget);
   return { text: "(No Git patch.)", truncated: false };
+}
+
+function changeEvidenceSection(input: BuildReviewPromptInput): { readonly text: string; readonly truncated: boolean } {
+  const additional = input.additionalRepositories ?? [];
+  if (additional.length === 0) {
+    return singleRepositoryChangeEvidence(input.workspace, input.branch, input.changeSet, MAX_REVIEW_CHANGE_EVIDENCE_CHARACTERS);
+  }
+  const primaryBudget = Math.floor(MAX_REVIEW_CHANGE_EVIDENCE_CHARACTERS / 2);
+  const perAdditionalBudget = Math.max(1_000, Math.floor((MAX_REVIEW_CHANGE_EVIDENCE_CHARACTERS - primaryBudget) / additional.length));
+  const primary = singleRepositoryChangeEvidence(input.workspace, input.branch, input.changeSet, primaryBudget);
+  let truncated = primary.truncated;
+  const sections: string[] = [`### Primary repository\n\n${primary.text}`];
+  for (const repo of additional) {
+    const repoEvidence = singleRepositoryChangeEvidence(repo.workspace, repo.branch, null, perAdditionalBudget);
+    truncated ||= repoEvidence.truncated;
+    sections.push(`### Additional repository: ${safeInline(repo.label, 200, "additional-repo")}\n\n${repoEvidence.text}`);
+  }
+  return { text: sections.join("\n\n"), truncated };
 }
 
 function diffsSection(
@@ -382,14 +437,22 @@ function allDiffs(input: BuildReviewPromptInput): readonly ReviewDiffEvidence[] 
   return [
     ...(input.workspace?.diffs ?? []),
     ...(input.branch?.diffs ?? []),
-    ...(input.changeSet?.diffs ?? [])
+    ...(input.changeSet?.diffs ?? []),
+    ...(input.additionalRepositories ?? []).flatMap((repo) => [
+      ...(repo.workspace?.diffs ?? []),
+      ...(repo.branch?.diffs ?? [])
+    ])
   ];
 }
 
 function allCapped(input: BuildReviewPromptInput): readonly ReviewCappedEvidence[] {
   return [
     ...(input.workspace?.capped ?? []),
-    ...(input.branch?.capped === undefined ? [] : [input.branch.capped])
+    ...(input.branch?.capped === undefined ? [] : [input.branch.capped]),
+    ...(input.additionalRepositories ?? []).flatMap((repo) => [
+      ...(repo.workspace?.capped ?? []),
+      ...(repo.branch?.capped === undefined ? [] : [repo.branch.capped])
+    ])
   ];
 }
 

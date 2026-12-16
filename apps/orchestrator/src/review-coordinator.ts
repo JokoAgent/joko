@@ -13,6 +13,7 @@ import type {
 import { buildReviewEvidence, compareReviewFreshness, type BuildReviewEvidenceInput, type ReviewFreshnessSeal } from "./review-evidence.js";
 import { ReviewEvidenceCaptureError } from "./review-evidence-provider.js";
 import { buildReviewPrompt } from "./review-prompt.js";
+import { splitReviewFindingsMarker } from "./review-findings-marker.js";
 import { readStartReviewRequest, type StartReviewRequest } from "./review-types.js";
 import { reviewTitlePrefix } from "./i18n/orchestration-language.js";
 
@@ -510,7 +511,8 @@ export class ReviewCoordinator {
         this.#fail(current, input.fencingToken, failure, input.operationId);
         return;
       }
-      if (outcome.visibleResult.trim() === "") {
+      const parsedResult = splitReviewFindingsMarker(outcome.visibleResult);
+      if (parsedResult.text === "") {
         this.#fail(current, input.fencingToken, "no-visible-result", input.operationId);
         return;
       }
@@ -534,7 +536,8 @@ export class ReviewCoordinator {
       this.#store.finishReviewRun({
         reviewRunId: input.reviewRunId,
         state: "completed",
-        result: outcome.visibleResult,
+        result: parsedResult.text,
+        ...(parsedResult.findingsCount === null ? {} : { findingsCount: parsedResult.findingsCount }),
         freshness,
         sourceLeaseFencingToken: input.fencingToken,
         expectedRunRevision: refreshed.revision,

@@ -3154,7 +3154,7 @@ export async function createOrchestratorApplication(
   const reviewCoordinator = new ReviewCoordinator({
     store,
     runtime: sessionHost,
-    evidence: new DurableReviewEvidenceProvider({ store, workspaces, workspaceChanges, artifacts }),
+    evidence: new DurableReviewEvidenceProvider({ store, workspaces, workspaceChanges, artifacts, extraDirectories: sessionHost.extraDirectories }),
     onRevoked: (connectionId, listener) => connections.onRevoked(connectionId, listener),
     locale: () => persistedLocale(store),
     onActivityTransition: runtimeActivity.markBlockingActivity

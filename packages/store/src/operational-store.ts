@@ -16416,7 +16416,7 @@ export class OperationalStore {
   findReviewRun(id: string): ReviewRunRecord | undefined {
     this.assertOpen();
     const row = this.database.prepare("SELECT * FROM review_runs WHERE id = ?").get(id) as Row | undefined;
-    return row === undefined ? undefined : reviewRunFromRow(row);
+    return row === undefined ? undefined : this.hydrateReviewRun(reviewRunFromRow(row));
   }
 
   getReviewRunBundle(id: string): ReviewRunBundle {
@@ -16441,14 +16441,14 @@ export class OperationalStore {
     this.assertOpen();
     return (this.database.prepare(`
       SELECT * FROM review_runs WHERE source_session_id = ? ORDER BY created_at DESC, id
-    `).all(sourceSessionId) as Row[]).map(reviewRunFromRow);
+    `).all(sourceSessionId) as Row[]).map((row) => this.hydrateReviewRun(reviewRunFromRow(row)));
   }
 
   listReviewRunsByReviewer(reviewerSessionId: string): readonly ReviewRunRecord[] {
     this.assertOpen();
     return (this.database.prepare(`
       SELECT * FROM review_runs WHERE reviewer_session_id = ? ORDER BY created_at DESC, id
-    `).all(reviewerSessionId) as Row[]).map(reviewRunFromRow);
+    `).all(reviewerSessionId) as Row[]).map((row) => this.hydrateReviewRun(reviewRunFromRow(row)));
   }
 
   listReviewRuns(options: import("./types.js").ListReviewRunsInput = {}): readonly ReviewRunRecord[] {
@@ -16475,7 +16475,15 @@ export class OperationalStore {
       ${clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`}
       ORDER BY created_at DESC, id
       LIMIT ? OFFSET ?
-    `).all(...values) as Row[]).map(reviewRunFromRow);
+    `).all(...values) as Row[]).map((row) => this.hydrateReviewRun(reviewRunFromRow(row)));
+  }
+
+  private hydrateReviewRun(run: ReviewRunRecord): ReviewRunRecord {
+    const stored = this.findSetting<{ readonly version: 1; readonly count: number }>("service", "review.findings", run.id)?.value;
+    if (stored?.version === 1 && Number.isSafeInteger(stored.count) && stored.count >= 0 && stored.count <= 9999) {
+      return { ...run, findingsCount: stored.count };
+    }
+    return run;
   }
 
   countReviewRuns(options: Omit<import("./types.js").ListReviewRunsInput, "limit" | "offset"> = {}): number {
@@ -16550,6 +16558,10 @@ export class OperationalStore {
 
   finishReviewRun(input: FinishReviewRunInput): ReviewRunRecord {
     const result = input.state === "completed" ? boundedReviewResult(input.result) : null;
+    const findingsCount = input.state === "completed" ? input.findingsCount : undefined;
+    if (findingsCount !== undefined && (!Number.isSafeInteger(findingsCount) || findingsCount < 0 || findingsCount > 9999)) {
+      throw new StoreError("Review findings count must be an integer between 0 and 9999.");
+    }
     const failureCode = input.state === "failed" ? input.failureCode : undefined;
     if (failureCode !== undefined && !REVIEW_FAILURE_CODES.includes(failureCode)) throw new StoreError("Review failure code is invalid.");
     if (!["current", "stale", "unavailable"].includes(input.freshness)) {
@@ -16559,7 +16571,7 @@ export class OperationalStore {
       const current = this.getReviewRun(input.reviewRunId);
       if (current.state !== "running") {
         const replay = input.state === "completed"
-          ? current.state === "completed" && current.result === result
+          ? current.state === "completed" && current.result === result && current.findingsCount === findingsCount
           : current.state === "failed" && current.failureCode === input.failureCode;
         if (replay && current.freshness === input.freshness) return current;
         throw new InvalidStateTransitionError("review run", current.state, input.state);
@@ -16587,6 +16599,9 @@ export class OperationalStore {
             WHERE id = ? AND state = 'running' AND revision = ?
           `).run(failureCode ?? null, input.freshness, freshnessCheckedAt, at, at, revision, input.reviewRunId, asSqlInteger(current.revision));
       if (update.changes !== 1) throw new RevisionConflictError("Review run", current.id, current.revision, this.getReviewRun(current.id).revision);
+      if (findingsCount !== undefined) {
+        this.setSetting("service", "review.findings", input.reviewRunId, { version: 1, count: findingsCount });
+      }
       const terminal = this.getReviewRun(input.reviewRunId);
       // Public terminal state is durably appended before releasing the source
       // lease. Subscribers can never observe a free source with a stale card.
@@ -17736,6 +17751,7 @@ export class OperationalStore {
             capturedAt: evidence.createdAt
           },
           ...(run.result === undefined ? {} : { result: run.result }),
+          ...(run.findingsCount === undefined ? {} : { findingsCount: run.findingsCount }),
           ...(run.failureCode === undefined ? {} : { failureCode: run.failureCode }),
           createdAt: run.createdAt,
           updatedAt: run.updatedAt,

@@ -8,6 +8,11 @@ import { readWorkerWorkspaceBinding, type OperationalStore, type StoredTarget, t
 import { extractPdfText, PDF_TEXT_MAX_BYTES, PdfTextExtractionError, type PdfTextWorkerResult } from "@joko/tool-document";
 import type { ArtifactStore } from "./artifact-store.js";
 import { readGitPatchPaths } from "./git-patch-paths.js";
+import {
+  collectSessionTouchedDirs,
+  loadAdditionalReviewRepositories,
+  type LoadedAdditionalReviewRepository
+} from "./review-additional-repositories.js";
 import type { ReviewEvidenceProvider } from "./review-coordinator.js";
 import {
   isSensitiveReviewPath,
@@ -49,6 +54,13 @@ export interface DurableReviewEvidenceProviderOptions {
   readonly workspaces: WorkspaceService;
   readonly workspaceChanges: WorkspaceChangeSetService;
   readonly artifacts: ArtifactStore;
+  readonly extraDirectories?: { readonly listForTarget: (targetId: string) => readonly { readonly path: string }[] };
+  readonly resolveAdditionalRepoRoot?: (dir: string) => Promise<string | null>;
+  readonly additionalRepoChangedSince?: (
+    repoRoot: string,
+    repo: Pick<LoadedAdditionalReviewRepository, "workspace" | "branch">,
+    since: number | null
+  ) => Promise<boolean>;
   readonly pdfText?: (data: Uint8Array, maxChars: number) => Promise<PdfTextWorkerResult>;
 }
 
@@ -58,6 +70,9 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
   readonly #workspaces: WorkspaceService;
   readonly #workspaceChanges: WorkspaceChangeSetService;
   readonly #artifacts: ArtifactStore;
+  readonly #extraDirectories?: DurableReviewEvidenceProviderOptions["extraDirectories"];
+  readonly #resolveAdditionalRepoRoot?: DurableReviewEvidenceProviderOptions["resolveAdditionalRepoRoot"];
+  readonly #additionalRepoChangedSince?: DurableReviewEvidenceProviderOptions["additionalRepoChangedSince"];
   readonly #pdfText: (data: Uint8Array, maxChars: number) => Promise<PdfTextWorkerResult>;
 
   constructor(options: DurableReviewEvidenceProviderOptions) {
@@ -65,6 +80,9 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
     this.#workspaces = options.workspaces;
     this.#workspaceChanges = options.workspaceChanges;
     this.#artifacts = options.artifacts;
+    this.#extraDirectories = options.extraDirectories;
+    this.#resolveAdditionalRepoRoot = options.resolveAdditionalRepoRoot;
+    this.#additionalRepoChangedSince = options.additionalRepoChangedSince;
     this.#pdfText = options.pdfText ?? extractPdfText;
   }
 
@@ -143,7 +161,7 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
     };
 
     const selectedPaths = new Set<string>();
-    for (const change of git.changes) {
+    for (const change of git.changes) { if (change.index === "?" && change.path.endsWith("/")) continue;
       addReviewPath(selectedPaths, change.path);
       if (change.originalPath !== undefined) addReviewPath(selectedPaths, change.originalPath);
     }
@@ -221,9 +239,27 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
         throw new ReviewEvidenceCaptureError("source-changed", "The source workspace registration changed during evidence capture.");
       }
     }
+    const additionalRepos = registration.trusted && registration.remote === undefined && target.descriptor.trusted
+      && !source.descriptor.remoteWorkspace && !target.descriptor.remoteWorkspace
+      ? await loadAdditionalReviewRepositories({
+          primaryRoot: registration.root,
+          allowedRoots: [
+            registration.root,
+            ...this.#workspaces.listRegistrations()
+              .filter((item) => item.trusted && item.remote === undefined)
+              .map((item) => item.root),
+            ...(this.#extraDirectories?.listForTarget(target.descriptor.id).map((item) => item.path) ?? [])
+          ],
+          touchedDirs: collectSessionTouchedDirs(events, registration.root),
+          ...(this.#resolveAdditionalRepoRoot === undefined ? {} : { resolveRepoRoot: this.#resolveAdditionalRepoRoot }),
+          ...(this.#additionalRepoChangedSince === undefined ? {} : { changedSince: this.#additionalRepoChangedSince })
+        })
+      : { repos: [], skipped: [], uncheckedDirs: 0 };
+
     const hasContext = messages.some((message) => message.text.trim() !== "");
     const hasFocus = (request.focus?.trim().length ?? 0) > 0;
-    const hasChanges = workspaceDiffs.length > 0 || (branch?.fileCount ?? 0) > 0 || (changeSetEvidence?.diffs.length ?? 0) > 0;
+    const hasChanges = workspaceDiffs.length > 0 || (branch?.fileCount ?? 0) > 0 || (changeSetEvidence?.diffs.length ?? 0) > 0
+      || additionalRepos.repos.length > 0;
     if (purpose === "start" && !hasContext && !hasFocus && artifacts.length === 0 && !hasChanges) {
       if (branchUnavailableReason !== undefined) {
         throw new ReviewEvidenceCaptureError("artifact-unavailable", branchUnavailableReason);
@@ -272,6 +308,9 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
       ...(branch === null ? {} : { branchEvidence: branch }),
       ...(branchUnavailableReason === undefined ? {} : { branchUnavailableReason }),
       changeSetEvidence,
+      ...(additionalRepos.repos.length === 0 ? {} : { additionalRepositories: additionalRepos.repos }),
+      ...(additionalRepos.skipped.length === 0 ? {} : { skippedRepositories: additionalRepos.skipped }),
+      ...(additionalRepos.uncheckedDirs === 0 ? {} : { uncheckedTaskDirs: additionalRepos.uncheckedDirs }),
       artifacts,
       ...(attachments.omitted ? { artifactsOmitted: true } : {}),
       coverageGaps: [
@@ -476,7 +515,7 @@ function dirtyEvidence(git: GitState, diff: WorkspaceGitDiff, budget: { remainin
   const staged = unifiedDiffEvidence(diff.index, "staged", budget);
   const unstaged = unifiedDiffEvidence(diff.workingTree, "unstaged", budget);
   const byPath = new Set([...staged, ...unstaged].map((item) => `${item.source}\0${item.relativePath}`));
-  for (const change of git.changes) {
+  for (const change of git.changes) { if (change.index === "?" && change.path.endsWith("/")) continue;
     if (change.index !== " " && change.index !== "?" && !byPath.has(`staged\0${change.path}`)) staged.push(metadataOnlyDiff(change, "staged"));
     if ((change.worktree !== " " || change.index === "?") && !byPath.has(`unstaged\0${change.path}`)) unstaged.push(metadataOnlyDiff(change, "unstaged"));
   }

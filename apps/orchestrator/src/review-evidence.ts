@@ -4,6 +4,7 @@ import type { BlobRef } from "@joko/core";
 
 import type {
   BuildReviewPromptInput,
+  ReviewAdditionalRepositoryEvidence,
   ReviewArtifactExcerpt,
   ReviewArtifactLabel,
   ReviewBranchEvidence,
@@ -12,6 +13,7 @@ import type {
   ReviewContextMessage,
   ReviewDiffEvidence,
   ReviewEvidenceWarning,
+  ReviewSkippedRepository,
   ReviewWorkspaceEvidence
 } from "./review-prompt.js";
 import { isCanonicalWorkspaceRelativePath } from "./review-prompt.js";
@@ -127,6 +129,15 @@ export interface ReviewSourceArtifact {
   readonly warning?: string;
 }
 
+export interface ReviewSourceAdditionalRepository {
+  readonly label: string;
+  readonly repoId: string;
+  readonly workspace: ReviewSourceWorkspaceEvidence | null;
+  readonly branch?: ReviewSourceBranchEvidence | null;
+  readonly branchUnavailableReason?: string;
+  readonly git: ReviewSourceGitSnapshot;
+}
+
 export interface BuildReviewEvidenceInput {
   readonly focus?: string;
   readonly focusedWorkspaceFile?: string;
@@ -136,6 +147,9 @@ export interface BuildReviewEvidenceInput {
   readonly branchEvidence?: ReviewSourceBranchEvidence | null;
   readonly branchUnavailableReason?: string;
   readonly changeSetEvidence: ReviewSourceChangeSetEvidence | null;
+  readonly additionalRepositories?: readonly ReviewSourceAdditionalRepository[];
+  readonly skippedRepositories?: readonly ReviewSkippedRepository[];
+  readonly uncheckedTaskDirs?: number;
   readonly artifacts: readonly ReviewSourceArtifact[];
   readonly artifactsOmitted?: boolean;
   readonly coverageGaps?: readonly string[];
@@ -166,6 +180,12 @@ export function buildReviewEvidence(input: BuildReviewEvidenceInput): BuiltRevie
     ? input.branchEvidence
     : mapBranchEvidence(input.branchEvidence);
   const changeSetEvidence = input.changeSetEvidence === null ? null : mapChangeSetEvidence(input.changeSetEvidence);
+  const additionalRepositories: ReviewAdditionalRepositoryEvidence[] = (input.additionalRepositories ?? []).map((repo) => ({
+    label: repo.label,
+    workspace: repo.workspace === null ? null : mapWorkspaceEvidence(repo.workspace),
+    ...(repo.branch === undefined ? {} : { branch: repo.branch === null ? null : mapBranchEvidence(repo.branch) }),
+    ...(repo.branchUnavailableReason === undefined ? {} : { branchUnavailableReason: repo.branchUnavailableReason })
+  }));
 
   const context: ReviewContextMessage[] = input.conversation.messages.flatMap(({ role, text, omitFromContext }) =>
     omitFromContext === true ? [] : [{ role, text: normalizeText(text) }]);
@@ -182,6 +202,9 @@ export function buildReviewEvidence(input: BuildReviewEvidenceInput): BuiltRevie
       ...(branchEvidence === undefined ? {} : { branch: branchEvidence }),
       ...(input.branchUnavailableReason === undefined ? {} : { branchUnavailableReason: input.branchUnavailableReason }),
       changeSet: changeSetEvidence,
+      ...(additionalRepositories.length === 0 ? {} : { additionalRepositories }),
+      ...(input.skippedRepositories === undefined || input.skippedRepositories.length === 0 ? {} : { skippedRepositories: input.skippedRepositories }),
+      ...(input.uncheckedTaskDirs === undefined || input.uncheckedTaskDirs === 0 ? {} : { uncheckedTaskDirs: input.uncheckedTaskDirs }),
       artifacts: labels,
       ...(input.artifactsOmitted === undefined ? {} : { artifactsOmitted: input.artifactsOmitted }),
       ...(artifactExcerpts.length === 0 ? {} : { artifactExcerpts }),
@@ -227,6 +250,18 @@ function buildFreshness(
     nativeBindingIdentity: input.conversation.nativeBindingIdentity,
     messages: input.conversation.messages.map((message) => [message.id, message.ordinal, message.role, normalizeText(message.text)])
   });
+  const additionalReposFreshness = (input.additionalRepositories ?? [])
+    .map((repo) => ({
+      repoId: repo.repoId,
+      git: {
+        headOid: normalizeOid(repo.git.headOid),
+        indexTreeOid: normalizeOid(repo.git.indexTreeOid),
+        worktreeRevision: repo.git.worktreeRevision,
+        baseOid: normalizeOid(repo.git.baseOid),
+        mergeBaseOid: normalizeOid(repo.git.mergeBaseOid)
+      }
+    }))
+    .sort((left, right) => left.repoId.localeCompare(right.repoId, "en-US"));
   const workspaceSha256 = digest("workspace", {
     workspaceId: input.workspace.workspaceId,
     git: input.workspace.git === null ? null : {
@@ -236,7 +271,8 @@ function buildFreshness(
       baseOid: normalizeOid(input.workspace.git.baseOid),
       mergeBaseOid: normalizeOid(input.workspace.git.mergeBaseOid)
     },
-    changeSet: input.workspace.changeSet
+    changeSet: input.workspace.changeSet,
+    ...(additionalReposFreshness.length === 0 ? {} : { additionalRepositories: additionalReposFreshness })
   });
   const filesSha256 = digest("files", files.map((file) => [file.path, file.sha256, file.byteLength]));
   const artifactsSha256 = digest("artifacts", artifacts.map(({ source }) => [

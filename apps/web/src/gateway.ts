@@ -23904,6 +23904,7 @@ function withMissingRunningReviewCards(
 function mapReviewRun(review: ProtoReviewRun): ReviewRunView {
   const failureCode = reviewFailureCode(review.failureCode);
   const result = review.resultMarkdown;
+  const findingsCount = review.findingsCount;
   if (review.freshness === undefined) {
     throw new GatewayError("Orchestrator returned a Review without freshness.");
   }
@@ -23942,6 +23943,7 @@ function mapReviewRun(review: ProtoReviewRun): ReviewRunView {
     ...(failureCode === undefined ? {} : { failureCode }),
     evidence,
     ...(result === "" ? {} : { result }),
+    ...(findingsCount === undefined ? {} : { findingsCount }),
     createdAt: timestampMs(review.createdAt),
     updatedAt: timestampMs(review.updatedAt),
     ...(review.endedAt === undefined ? {} : { endedAt: timestampMs(review.endedAt) }),

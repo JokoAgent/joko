@@ -1135,7 +1135,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const patches: string[] = [];
     let bytes = 0;
     let truncated = false;
-    for (const entry of listed.stdout.split("\0").filter(Boolean)) {
+    for (const entry of listed.stdout.split("\0").filter((item) => item !== "" && !item.endsWith("/"))) {
       const relativePath = canonicalRelative(entry, false, pathStyle), absolute = remoteWorkspacePath(registration, relativePath, false);
       const info = await transports.files.stat(absolute);
       let patch: string;
@@ -1916,7 +1916,7 @@ async function repositoryRevision(registration: WorkspaceRegistration, transport
   const signal = AbortSignal.timeout(30_000);
   const identity = createHash("sha256");
   const pathStyle = registrationPathStyle(registration);
-  const paths = untracked.stdout.split("\0").filter(Boolean).map(path => canonicalRelative(path, false, pathStyle));
+  const paths = untracked.stdout.split("\0").filter((item) => item !== "" && !item.endsWith("/")).map(path => canonicalRelative(path, false, pathStyle));
   const batchSize = 8;
   for (let offset = 0; offset < paths.length; offset += batchSize) {
     signal.throwIfAborted(); assertCurrent();

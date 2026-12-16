@@ -434,6 +434,7 @@ export interface ReviewRunProjection {
   readonly freshnessCheckedAt: UnixMillis;
   readonly evidence: ReviewEvidenceProjection;
   readonly result?: string;
+  readonly findingsCount?: number;
   readonly failureCode?:
     | "no-visible-result"
     | "reviewer-closed"

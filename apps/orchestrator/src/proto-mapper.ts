@@ -1736,6 +1736,7 @@ export function toProtoReviewRun(record: ReviewRunRecord, evidence: ReviewEviden
         : record.targetKind === "mixed" ? ReviewTargetKind.MIXED : ReviewTargetKind.TASK,
     failureCode: toProtoReviewFailureCode(record.failureCode),
     resultMarkdown: record.result ?? "",
+    ...(record.findingsCount === undefined ? {} : { findingsCount: record.findingsCount }),
     freshness: toProtoReviewFreshness(record.freshness, record.freshnessCheckedAt),
     evidence: toProtoReviewEvidence({
       sealSha256: evidence.sealSha256,
@@ -3579,6 +3580,7 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
               : payload.reviewRun.targetKind === "mixed" ? ReviewTargetKind.MIXED : ReviewTargetKind.TASK,
           failureCode: toProtoReviewFailureCode(payload.reviewRun.failureCode),
           resultMarkdown: payload.reviewRun.result ?? "",
+          ...(payload.reviewRun.findingsCount === undefined ? {} : { findingsCount: payload.reviewRun.findingsCount }),
           freshness: toProtoReviewFreshness(payload.reviewRun.freshness, payload.reviewRun.freshnessCheckedAt),
           evidence: toProtoReviewEvidence(payload.reviewRun.evidence),
           createdAt: toProtoTimestamp(payload.reviewRun.createdAt),
@@ -4293,6 +4295,7 @@ function fromProtoEventPayload(
           ...(result === undefined
             ? {}
             : { result }),
+          ...(review.findingsCount === undefined ? {} : { findingsCount: review.findingsCount }),
           ...fromProtoReviewFailureCode(review.failureCode),
           createdAt: fromProtoTimestamp(review.createdAt, "review_run.created_at") ?? 0,
           updatedAt: fromProtoTimestamp(review.updatedAt, "review_run.updated_at") ?? 0,

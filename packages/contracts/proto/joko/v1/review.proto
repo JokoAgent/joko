@@ -23,6 +23,8 @@ message ReviewRun {
   ReviewFreshness freshness = 12;
   // Immutable, bounded provenance for the evidence captured by this run.
   ReviewEvidenceSummary evidence = 13;
+  // Structured findings count extracted from `<review-findings count="N"/>` when present.
+  optional uint32 findings_count = 14;
 }
 
 message ReviewFreshness {
