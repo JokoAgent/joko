@@ -5718,6 +5718,17 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const visibleTimelineMessages = useMemo(() => displayRows.filter((row): row is TimelineRow => !isWorkGroup(row)
     && !row.optimistic && !row.workActivity && (row.kind === "user" || row.kind === "assistant")), [displayRows]);
   const stableTimelineMessages = useMemo(() => visibleTimelineMessages.filter(row => row.completed), [visibleTimelineMessages]);
+  const inspectTimelineHandoff = () => {
+    // Expanding an older event grows the list without appending a reply. Keep the
+    // reader at that event even if the initial tail measurement is still pending.
+    initialTimelineTail.finished = true;
+    retireSendFollowForTimeline();
+    const follow = currentTimelineFollow();
+    if (!follow || follow.position === "earlier") return;
+    follow.position = "earlier";
+    if (follow.reply) follow.reply.mode = undefined;
+    follow.streamingWhenUnpinned = new Set(visibleTimelineMessages.filter(row => !row.completed).map(row => row.id));
+  };
   const workerDispatches = useMobileWorkerDispatches(!conversationShare.active && state.taskSource?.kind !== "joined"
     && headerRole.role !== "worker" ? collaborationApi?.workerDispatch : undefined, stableTimelineMessages, actualSessionStreaming);
   const tailReply = useMemo(() => timelineFollow && !interactions.length && !queueEdit && !useReadingPosition
@@ -8376,7 +8387,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         </View>}
         <View pointerEvents={conversationShare.active ? "none" : "auto"}>
         {item.runtimeHandoff && <MobileRuntimeHandoff eventId={item.eventId} locale={locale} colors={colors}
-          client={client} metrics={item.runtimeHandoff.metrics} interactive={!conversationShare.active} />}
+          client={client} metrics={item.runtimeHandoff.metrics} interactive={!conversationShare.active} onInspect={inspectTimelineHandoff} />}
         {item.automationOrigin && <Text numberOfLines={1} style={[styles.caption, { color: colors.muted }]}
           testID="message.automationOrigin">{item.automationOrigin.scheduleName
             ? mobileMessage(locale, "task.automationSourceNamed", { name: item.automationOrigin.scheduleName })
@@ -9994,8 +10005,9 @@ export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSou
   </View>;
 }
 
-function MobileRuntimeHandoff({ eventId, locale, colors, client, metrics, interactive }: {
+function MobileRuntimeHandoff({ eventId, locale, colors, client, metrics, interactive, onInspect }: {
   eventId: string; locale: string; colors: Colors; client: MobileClient; interactive: boolean;
+  onInspect(): void;
   metrics?: import("@joko/contracts").RuntimeHandoffMetrics;
 }) {
   const owner = interactive ? client.runtimeHandoffReadOwner() : undefined;
@@ -10006,9 +10018,10 @@ function MobileRuntimeHandoff({ eventId, locale, colors, client, metrics, intera
   const copy = sessionHandoffDetails(locale);
   const summary = current?.value?.metrics ?? metrics;
   const toggle = () => {
-    if (!owner) return;
+    if (!owner || client.runtimeHandoffReadOwner() !== owner) return;
     request.current?.abort();
     if (current) { setDetail(undefined); return; }
+    onInspect();
     const load = new AbortController();
     request.current = load;
     setDetail({ owner, eventId, loading: true });

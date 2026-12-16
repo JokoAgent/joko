@@ -1113,7 +1113,7 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
   // The receiving runtime echoes the entire continuation. Seek within the
   // original timeline, retaining enough overlap for the metrics AND button.
   const seek = async (target: (item: AndroidUiNode) => boolean, label: string, direction: "earlier" | "later",
-    checkFrame: (items: readonly AndroidUiNode[]) => boolean = () => true) => {
+    checkFrame: (items: readonly AndroidUiNode[]) => boolean = () => true, beforeTap?: () => Promise<void>) => {
     const viewport = (item: AndroidUiNode) => item.enabled && item.scrollable && item.resourceId?.endsWith("task.timeline");
     let items = await waitFor(nodes, page => page.some(viewport) || page.some(target), "the original task timeline", 25_000);
     const signature = (page: readonly AndroidUiNode[]) => JSON.stringify(page.map(item =>
@@ -1123,7 +1123,17 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
       let stationary = 0;
       for (let attempt = 0; attempt <= 15; attempt += 1) {
         const match = items.find(item => target(item) && item.bounds.y2 > item.bounds.y1 && item.bounds.x2 > item.bounds.x1);
-        if (match && checkFrame(items)) return match;
+        if (match && checkFrame(items)) {
+          if (!match.resourceId?.endsWith("task.runtimeHandoff.toggle")) return match;
+          // A first native layout can still be moving to the restored tail.
+          // Never send a tap to bounds captured before a separate UI dump.
+          await beforeTap?.();
+          const settled = await nodes();
+          const same = settled.find(item => target(item) && JSON.stringify(item.bounds) === JSON.stringify(match.bounds));
+          if (same && checkFrame(settled)) return same;
+          items = settled;
+          continue;
+        }
         const timeline = items.find(viewport);
         trace.push({ way, stationary, toggle: items.some(item => item.resourceId?.endsWith("task.runtimeHandoff.toggle")),
           metrics: items.some(item => shows(item, handoff.metrics)), target: !!match, viewport: timeline?.bounds });
@@ -1141,16 +1151,17 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
     console.info(JSON.stringify({ phase: "locate-original-runtime-handoff", label, trace }));
     throw new Error("Could not locate " + label + " in the original task timeline.");
   };
+  const expectedPreview = handoff.preview.replace(/\s+/gu, " ").trim();
   const view = await seek(item => handoffToggle(item, copy.show), "the original handoff card", "earlier",
-    items => items.some(item => shows(item, handoff.metrics))).catch(async error => {
+    items => items.some(item => shows(item, handoff.metrics)), async () => {
+      expect(await nativeHandoffPreviewIsVisible(expectedPreview)).toBe(false);
+    }).catch(async error => {
     await screenshot("handoff-surface-error").catch(() => undefined);
     throw error;
   });
   expect(view.enabled).toBe(true);
-  const expectedPreview = handoff.preview.replace(/\s+/gu, " ").trim();
   const preview = (item: AndroidUiNode) => [item.text, item.contentDescription]
     .some(text => text?.replace(/\s+/gu, " ").trim().startsWith(expectedPreview.slice(0, 100)));
-  expect(await nativeHandoffPreviewIsVisible(expectedPreview)).toBe(false);
   await interaction("tap", () => tapNode(view));
   try {
     await waitFor(nodes, items => items.some(item => handoffToggle(item, copy.hide)) && !items.some(item => shows(item, copy.loading)),

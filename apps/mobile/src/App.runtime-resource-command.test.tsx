@@ -16,7 +16,7 @@ import { mobileMessage } from "./mobile-messages";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import type { MobileObjectiveApi } from "./mobile-objective";
 import type { MobileCollaborationApi } from "./mobile-collaboration";
-import { PermissionMode } from "@joko/contracts";
+import { PermissionMode, RuntimeHandoffInspectionSchema } from "@joko/contracts";
 import type { MobileObjectiveSheetProps } from "./MobileObjectiveSheet";
 import type { MobileTaskHeader } from "./MobileTaskHeader";
 import type { MobileContextSheet } from "./MobileContextSheet";
@@ -136,10 +136,13 @@ const peer: MobilePartnerDirectoryProfile = {
 const privateDirectory = vi.fn(async () => ({ directory: { revision: 1n, activeCount: 2, archivedCount: 0,
   errorCount: 0, updatedAt: 2000 }, partners: [activePartner!, peer] }));
 const openPrivateThread = vi.fn();
+const readRuntimeHandoff = vi.fn<MobileClient["readRuntimeHandoff"]>();
 const client = new Proxy({
   get state() { return renderedState; },
   taskDraftProfileId: () => renderedState.activeProfileId,
   taskHeaderSourceKey: () => sendFollowSourceKey,
+  runtimeHandoffReadOwner: () => sendFollowSourceKey,
+  readRuntimeHandoff,
   taskPresentationOwnerKey: () => sendFollowPresentationKey ?? sendFollowSourceKey,
   taskAppCommandControls: () => current ? (sideChatAvailable ? { ...appControls, policy: { ...appControls.policy, sideChat: true as const } } : appControls) : undefined,
   taskSideChatControls: () => sideChatAvailable
@@ -692,6 +695,28 @@ it.each(["ordinary open", "manual drag", "explicit message focus"] as const)("us
     timelineList?.onContentSizeChange?.(400, 1_800);
   });
   expect(scrollTimelineToEnd.mock.calls).toEqual(opening === "ordinary open" ? [[{ animated: false }], [{ animated: false }]] : []);
+});
+
+it("keeps the original runtime handoff in view while its inspection displaces the later reply", async () => {
+  vi.useFakeTimers();
+  sendFollowSourceKey = "task-source";
+  const handoff = create(EventSchema, { eventId: "switch", identity: { sessionId: "session" }, cursor: { generation: 1n, sequence: 2n },
+    payload: { kind: { case: "runtimeHandoff", value: { fromBackendId: "first", toBackendId: "second", modelId: "next" } } } });
+  renderedState = { ...state, live: [taskUserInput("prompt", "first", 1n, "A question"), handoff, taskAssistantAnswer("answer", 3n)] };
+  readRuntimeHandoff.mockResolvedValueOnce(create(RuntimeHandoffInspectionSchema, { consumed: true, preview: "The original continuation" }));
+  await mountMeasuredTimelineTail();
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="View handoff"]')!.click());
+  expect(readRuntimeHandoff).toHaveBeenCalledExactlyOnceWith("task-source", "switch", expect.any(AbortSignal));
+  expect(host.textContent).toContain("Sent to the runtime");
+  expect(host.textContent).toContain("The original continuation");
+  await act(async () => {
+    timelineList!.onContentSizeChange!(400, 1_670);
+    timelineList!.onContentSizeChange!(400, 2_500);
+  });
+  expect(scrollTimelineToEnd).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Hide handoff"]')!.click());
+  expect(host.textContent).not.toContain("The original continuation");
+  expect(readRuntimeHandoff.mock.calls[0]![2].aborted).toBe(true);
 });
 
 it("retires the pending native scroll retry when the open conversation search clears its hit", async () => {
