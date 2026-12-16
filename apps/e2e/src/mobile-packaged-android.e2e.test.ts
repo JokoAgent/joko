@@ -1438,8 +1438,14 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
       const path = join(dirname(apkPath!), "ui-evidence", frame.file);
       const bytes = await readFile(path);
       const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
-      const transcript = level === 90 ? await readAndroidScreenshotText(frame.file, true) : "";
-      const words = readAndroidOcrWords(transcript).map(({ text, x, y, w, h }) => ({ text, bounds: [x / width, y / height, w / width, h / height] }));
+      // Sparse OCR sometimes joins a clipped row above the quote to its first
+      // glyph. Read both layouts from the same PNG and keep exact words only.
+      const transcripts = level === 90 ? await Promise.all([
+        readAndroidScreenshotText(frame.file, true), readAndroidScreenshotText(frame.file, true, "6")
+      ]) : [];
+      const words = transcripts.flatMap(readAndroidOcrWords).map(({ text, x, y, w, h }) => ({
+        text, bounds: [x / width, y / height, w / width, h / height]
+      }));
       const observed = JSON.parse(await runWallpaperObserver("observe", path, String(level), theme, JSON.stringify(words))) as { passed: boolean };
       console.info(JSON.stringify({ phase: name, screenshotSha256: frame.sha256, observed }));
       return observed;
@@ -1530,10 +1536,10 @@ async function assertRestoredMarkdown(): Promise<void> {
   }
 }
 
-async function readAndroidScreenshotText(file: string, tsv = false): Promise<string> {
+async function readAndroidScreenshotText(file: string, tsv = false, segmentation: "6" | "11" = "11"): Promise<string> {
   const path = join(dirname(apkPath!), "ui-evidence", file);
   return new Promise((resolve) => {
-    execFile("tesseract", [path, "stdout", "-l", "eng", "--psm", "11", ...(tsv ? ["tsv"] : [])],
+    execFile("tesseract", [path, "stdout", "-l", "eng", "--psm", segmentation, ...(tsv ? ["tsv"] : [])],
       { timeout: 12_000, maxBuffer: 64 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? "" : stdout));
   });
 }
