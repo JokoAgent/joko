@@ -188,18 +188,24 @@ describe("CollaborationGoalPanel", () => {
   });
 
   it("uses the chosen Partner version and its saved model when the Lead assigns a local Worker", async () => {
-    const partner = { id: "partner-editor", displayName: "Editor", profileVersion: 4n };
+    const partner = { id: "partner-editor", displayName: "Editor", profileVersion: 4n, description: "Reviews the original changes", avatar: "orbit" };
     const createCollaborationWorker = vi.fn().mockResolvedValue(tree());
     await render(panel(controller({ listCollaborationPartners: vi.fn(async () => [partner]), createCollaborationWorker })));
     const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
     const label = (key: string) => required([...form.querySelectorAll("label")].find(item => item.textContent?.startsWith(key)));
+    const choices = required(form.querySelector<HTMLFieldSetElement>(".worker-identity-picker"));
+    const radios = choices.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+    expect(choices.querySelector("legend")?.textContent).toBe("collaboration.workerPartner");
+    expect(radios[0]?.checked).toBe(true);
+    expect(radios[0]?.closest("label")?.textContent).toBe("collaboration.standardWorker");
+    expect(label("Editor").querySelector(".partner-avatar--orbit")).not.toBeNull();
     await act(async () => {
-      const select = required(label("collaboration.workerPartner").querySelector("select"));
-      select.value = partner.id;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
+      required(label("Editor").querySelector("input")).click();
       changeValue(required(label("collaboration.workerLabel").querySelector("input")), "Reviewer");
       changeValue(required(label("collaboration.workerRole").querySelector("input")), "review");
     });
+    expect(radios[1]?.checked).toBe(true);
+    expect(choices.textContent).toContain(partner.description);
     await act(async () => { button("collaboration.addWorker", form).click(); await settle(); });
     const draft = createCollaborationWorker.mock.calls[0]?.[1];
     expect(draft).toMatchObject({ label: "Reviewer", partner, targetId: "target-one" });
@@ -298,7 +304,10 @@ describe("CollaborationGoalPanel", () => {
     await pick(0, device.route.targetDeviceId);
     await pick(1, project.targetId);
     await pick(2, JSON.stringify(["native-provider", "allowed"]));
-    await pick(3, partner.id);
+    const choices = required(section.querySelector<HTMLFieldSetElement>(".worker-identity-picker"));
+    await act(async () => { required(choices.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]).click(); await settle(); });
+    expect(choices.textContent).toContain("collaboration.workerPartnerLocation");
+    expect(host.querySelectorAll(".worker-identity-picker")).toHaveLength(1);
     const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
     const inputs = form.querySelectorAll("input");
     await act(async () => { changeValue(required(inputs[0]), confirmed.label); changeValue(required(inputs[1]), confirmed.role); });

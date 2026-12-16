@@ -957,7 +957,10 @@ export type CollaborationWorkerStatusView =
 export type CollaborationDispatchStatusView = "preparing" | "queued" | "merged" | "cancelled" | "dispatchUnknown";
 export type CollaborationInterruptStopOutcomeView = "stopped" | "notRunning" | "unconfirmed" | "alreadyQueued" | "requested";
 
-export type CollaborationPartnerView = Pick<import("@joko/contracts").CollaborationPartner, "id" | "displayName" | "profileVersion">;
+export type CollaborationPartnerView = Pick<import("@joko/contracts").CollaborationPartner, "id" | "displayName" | "profileVersion" | "description"> & {
+  readonly avatar?: PartnerAvatarView;
+  readonly avatarRevision?: bigint;
+};
 
 export interface CollaborationGoalView {
   readonly leadPartner?: CollaborationPartnerView;

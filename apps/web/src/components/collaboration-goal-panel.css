@@ -130,6 +130,15 @@
 .collaboration-panel__create-worker .is-wide,
 .collaboration-panel__worker-edit .is-wide { grid-column: 1 / -1; }
 .collaboration-panel__choice { display: flex !important; grid-template-columns: auto 1fr; align-items: center; align-self: center; }
+.collaboration-panel .worker-identity-picker { border: 0; min-width: 0; margin: 0; padding: 0; color: var(--text-soft); font-size: var(--text-10); }
+.worker-identity-picker legend { padding: 0; margin-bottom: 4px; }
+.worker-identity-picker > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.collaboration-panel .worker-identity-picker label { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 4px 7px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-raised); }
+.collaboration-panel .worker-identity-picker label:has(input:checked) { border-color: var(--accent-edge); }
+.collaboration-panel .worker-identity-picker input { width: auto; min-height: 0; padding: 0; margin: 0; accent-color: var(--accent); }
+.worker-identity-picker .partner-avatar, .worker-identity-picker svg { width: 18px; height: 18px; flex: 0 0 18px; }
+.worker-identity-picker p { margin: 5px 0 0; overflow-wrap: anywhere; }
 .collaboration-panel__create-worker form > .button { justify-self: end; align-self: end; }
 .collaboration-panel__worker-edit > div { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 6px; }
 

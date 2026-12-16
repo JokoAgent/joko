@@ -6,6 +6,7 @@ import "google/protobuf/timestamp.proto";
 import "joko/v1/capability.proto";
 import "joko/v1/common.proto";
 import "joko/v1/device_peer.proto";
+import "joko/v1/partner.proto";
 import "joko/v1/runtime.proto";
 
 message CollaborationExecutionModel {
@@ -267,6 +268,10 @@ message CollaborationPartner {
   string id = 1;
   uint64 profile_version = 2;
   string display_name = 3;
+  // Presentation on the eligible Partner catalog. Selection still uses id and profile_version.
+  optional string description = 4;
+  PartnerAvatar avatar = 5;
+  Revision avatar_revision = 6;
 }
 
 message ListCollaborationPartnersRequest {

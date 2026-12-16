@@ -6,6 +6,7 @@ import { isTargetDeleted, type ConnectionRecord } from "@joko/store";
 import { fromProtoRouteIdentity, toProtoPeer } from "./device-peer-connect-service.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import type { HostedAgentSettings } from "./hosted-agent-settings.js";
+import { toProtoCollaborationPartner } from "./collaboration-partners.js";
 import { pairedWorkerActivityQuery, pairedWorkerBoundProfileQuery, pairedWorkerCommand, pairedWorkerInterruptQuery, pairedWorkerOpenProfileQuery, pairedWorkerReceiptQuery, pairedWorkerSettlementQuery, type PairedWorkerExecution } from "./paired-worker-execution.js";
 
 const required = ["collaboration_workers", "native_agents", "files", "process"] as const;
@@ -86,8 +87,7 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
           targets.push(entry);
         }
       }
-      const partners = (execution?.owner.partners?.listForExecution() ?? []).map(partner =>
-        create(contract.CollaborationPartnerSchema, { id: partner.id, profileVersion: BigInt(partner.profileVersion), displayName: partner.displayName }));
+      const partners = (execution?.owner.partners?.listForExecution() ?? []).map(toProtoCollaborationPartner);
       const result = toBinary(contract.CollaborationExecutionCatalogSchema, create(contract.CollaborationExecutionCatalogSchema, {
         serverId: nodeId, targets, partners, supportsWorkerCommands: execution !== undefined,
         supportsWorkerDirectory: execution?.owner.host.supportsLocalWorkerWorkspace?.() === true

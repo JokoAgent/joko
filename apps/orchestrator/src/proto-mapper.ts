@@ -306,6 +306,7 @@ import {
   type InteractionRecord,
   type OpenInteractionInput,
   type OperationRecord,
+  type PartnerAvatarRecord,
   type PersistedEvent,
   type QueueItemRecord,
   type QueueControlRecord,
@@ -495,6 +496,12 @@ export function toProtoRevision(value: bigint): Revision {
     value,
     etag: `W/\"rev-${value.toString(10)}\"`
   });
+}
+
+export function toProtoPartnerAvatar(avatar: PartnerAvatarRecord): contract.PartnerAvatar {
+  return message<contract.PartnerAvatar>("joko.v1.PartnerAvatar", { value: typeof avatar === "string"
+    ? { case: "presetId", value: avatar }
+    : { case: "image", value: message<contract.PartnerAvatarImage>("joko.v1.PartnerAvatarImage", { ...avatar, byteLength: BigInt(avatar.byteLength) }) } });
 }
 
 export function fromProtoRevision(revision: Revision | undefined, fieldPath = "revision"): bigint {

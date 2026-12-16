@@ -42,6 +42,8 @@ import { CollaborationExecutionTargets, PairedWorkerRow, type WorkerDestination 
 import type { Translator } from "./types.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
+import { PartnerAvatarProvider } from "./PartnerAvatar.js";
+import { WorkerIdentityPicker } from "./WorkerIdentityPicker.js";
 import "./collaboration-goal-panel.css";
 
 const POLL_INTERVAL_MS = 2_500;
@@ -562,7 +564,7 @@ export function CollaborationGoalPanel({
             <summary><Plus aria-hidden="true" />{t("collaboration.addWorker")}</summary>
             {!collaborationReadOnly && controller.listCollaborationExecutionTargets && <CollaborationExecutionTargets
               key={JSON.stringify([ownerKey, tree.goal.id, tree.goal.sessionGeneration.toString()])}
-              goal={tree.goal} load={controller.listCollaborationExecutionTargets} t={t}
+              goal={tree.goal} load={controller.listCollaborationExecutionTargets} t={t} controller={controller}
               defaultPermissionMode={readWorkerCreationPrefs(ownerKey)?.permissionMode
                 ?? controller.state.snapshot.settings.collaboration.defaultWorkerPermissionMode}
               choose={selected => setDestination(selected === undefined ? undefined : { scope: executionScope, selected })} />}
@@ -587,8 +589,10 @@ export function CollaborationGoalPanel({
                 {workerDraft.createWorktree && <label>{t("collaboration.workerSourceRef")}<input value={workerDraft.sourceRef} maxLength={1024} placeholder="HEAD" onChange={event => { const value = event.currentTarget.value; setWorkerDraft(current => ({ ...current, sourceRef: value })); }} /></label>}
                 {workerDraft.createWorktree && draftWorkspace?.dirty && <p className="is-wide" role="status">{t("collaboration.workerDirtySource")}</p>}
               </>}
-              {localProject && draftTarget.trusted && partnerPicker(t("collaboration.workerPartner"), workerDraft.partner,
-                partner => setWorkerDraft(current => ({ ...current, partner, modelKey: "", taskModelGroupId: undefined, effort: "", fastMode: false })))}
+              {localProject && draftTarget.trusted && <PartnerAvatarProvider controller={controller} ownerKey={ownerKey}>
+                <WorkerIdentityPicker partners={partners} selected={workerDraft.partner} disabled={pendingAction !== undefined} t={t}
+                  onChange={partner => setWorkerDraft(current => ({ ...current, partner, modelKey: "", taskModelGroupId: undefined, effort: "", fastMode: false }))} />
+              </PartnerAvatarProvider>}
               {canSelectGroup && <SavedModelGroupSelect controller={controller} t={t} value={workerDraft.taskModelGroupId} disabled={pendingAction !== undefined}
                 onChange={taskModelGroupId => setWorkerDraft(current => ({ ...current, taskModelGroupId, modelKey: "", effort: "", fastMode: false }))} />}
               <label>{t("controls.model")}<select disabled={!!workerDraft.taskModelGroupId} value={workerDraft.modelKey} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, modelKey: value, effort: "", fastMode: false })); }}><option value="">{t("common.none")}</option>{draftModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>

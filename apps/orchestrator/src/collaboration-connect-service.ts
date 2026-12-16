@@ -3,7 +3,7 @@ import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@conn
 import * as contract from "@joko/contracts";
 import { WorkerHardLimitError } from "@joko/runtime-governance";
 import { CollaborationWorkerLabelConflictError, PartnerStoreError } from "@joko/store";
-import type { AssignedPartner } from "./collaboration-partners.js";
+import { toProtoCollaborationPartner, type AssignedPartner } from "./collaboration-partners.js";
 import type {
   CollaborationDispatchRecord,
   CollaborationDispatchStatus,
@@ -122,7 +122,7 @@ export function createCollaborationConnectService<Actor>(
     listCollaborationPartners: (request, context) => {
       authenticate(context);
       return collaborationRpc(() => create(contract.ListCollaborationPartnersResponseSchema, {
-        partners: (owner().partners?.list(request.leadSessionId, safeNumber(request.expectedSessionGeneration, "expected_session_generation")) ?? []).map(toProtoPartner)
+        partners: (owner().partners?.list(request.leadSessionId, safeNumber(request.expectedSessionGeneration, "expected_session_generation")) ?? []).map(toProtoCollaborationPartner)
       }));
     },
     listCollaborationGoals: (request, context) => {
@@ -486,13 +486,9 @@ function partnerSelection(value: contract.CollaborationPartner) {
   return { id: value.id, profileVersion: safeNumber(value.profileVersion, "profile_version") };
 }
 
-function toProtoPartner(value: AssignedPartner) {
-  return { id: value.id, profileVersion: BigInt(value.profileVersion), displayName: value.displayName };
-}
-
 function toProtoGoal(goal: CollaborationGoalRecord & { readonly leadPartner?: AssignedPartner }): contract.CollaborationGoal {
   return create(contract.CollaborationGoalSchema, {
-    ...(goal.leadPartner && { leadPartner: toProtoPartner(goal.leadPartner) }),
+    ...(goal.leadPartner && { leadPartner: toProtoCollaborationPartner(goal.leadPartner) }),
     goalId: goal.id,
     leadId: goal.leadId,
     leadSessionId: goal.leadSessionId,
@@ -514,7 +510,7 @@ function toProtoGoal(goal: CollaborationGoalRecord & { readonly leadPartner?: As
 
 function toProtoWorker(worker: CollaborationWorkerProjection): contract.CollaborationWorker {
   return create(contract.CollaborationWorkerSchema, {
-    ...(worker.partner && { partner: toProtoPartner(worker.partner) }),
+    ...(worker.partner && { partner: toProtoCollaborationPartner(worker.partner) }),
     workerId: worker.id,
     goalId: worker.goalId,
     ...(worker.parentWorkerId === undefined ? {} : { parentWorkerId: worker.parentWorkerId }),

@@ -6,7 +6,6 @@ import {
   type ConnectionRecord,
   type PartnerCapabilitiesRecord,
   type PartnerAvatarInput,
-  type PartnerAvatarRecord,
   type PartnerDelegationStatus,
   type PartnerDeletionRecord,
   type PartnerRestartRecord,
@@ -31,7 +30,7 @@ import {
   type PartnerDirectoryView,
   type PartnerSessionView
 } from "./partner-manager.js";
-import { fromProtoRevision, toProtoRevision, toProtoTimestamp } from "./proto-mapper.js";
+import { fromProtoRevision, toProtoPartnerAvatar, toProtoRevision, toProtoTimestamp } from "./proto-mapper.js";
 import { createPartnerWorkbenchConnectMethods } from "./partner-workbench-connect-service.js";
 import type { PartnerWorkbenchManager } from "./partner-workbench-manager.js";
 import type { PartnerWorkingStatusManager } from "./partner-working-status.js";
@@ -517,12 +516,6 @@ function fromProtoAvatarInput(value: contract.PartnerAvatarInput | undefined): P
   throw new ConnectError("A Partner avatar preset or image is required.", Code.InvalidArgument);
 }
 
-function toProtoAvatar(avatar: PartnerAvatarRecord): contract.PartnerAvatar {
-  return create(contract.PartnerAvatarSchema, { value: typeof avatar === "string"
-    ? { case: "presetId", value: avatar }
-    : { case: "image", value: { ...avatar, byteLength: BigInt(avatar.byteLength) } } });
-}
-
 function toProtoProfile(
   profile: PartnerProfileRecord,
   activity: PublicActivity
@@ -533,7 +526,7 @@ function toProtoProfile(
     profileVersion: BigInt(profile.profileVersion),
     displayName: profile.displayName,
     description: profile.description,
-    avatar: toProtoAvatar(profile.avatar),
+    avatar: toProtoPartnerAvatar(profile.avatar),
     identitySource: profile.identitySource,
     templateId: profile.templateId,
     lifecycle: toProtoLifecycle(profile.lifecycle),

@@ -535,6 +535,7 @@ import {
   type CollaborationDispatch as ProtoCollaborationDispatch,
   type CollaborationGoal as ProtoCollaborationGoal,
   type CollaborationGoalTree as ProtoCollaborationGoalTree,
+  type CollaborationPartner as ProtoCollaborationPartner,
   type CollaborationQueueEntry as ProtoCollaborationQueueEntry,
   type CollaborationWorker as ProtoCollaborationWorker,
   type ContextUsage as ProtoContextUsage,
@@ -11501,7 +11502,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       throw new GatewayError("The execution computer returned an invalid project catalog.");
     }
     return { devices, catalog: { serverId, supportsWorkerCommands: response.catalog.supportsWorkerCommands, supportsWorkerDirectory: response.supportsWorkerDirectory,
-      ...(partners.length > 0 ? { partners: partners.map(item => ({ id: item.id, profileVersion: item.profileVersion, displayName: item.displayName })) } : {}),
+      ...(partners.length > 0 ? { partners: partners.map(mapCollaborationPartner) } : {}),
       targets: targets.map(item => {
       if (!item.revision || item.revision.value < 1n || !validCollaborationOwnedIdentity(item.targetId) || !validCollaborationOwnedIdentity(item.backendId)
         || !item.models.length || item.models.some(model => !model.modelId || !model.providerId)) throw new GatewayError("The Worker project is unavailable.");
@@ -11585,7 +11586,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   ): Promise<CollaborationGoalTreeView> {
     const scope = this.captureActionScope(signal);
     const response = await createClient(CollaborationService, scope.transport).createCollaborationGoal({
-      ...(leadPartner && { leadPartner }),
+      ...(leadPartner && { leadPartner: collaborationPartnerSelection(leadPartner) }),
       operationId: randomUuid(),
       leadSessionId,
       expectedSessionGeneration,
@@ -11631,7 +11632,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       initialTask: action.initialTask, project: { serverId: action.serverId, targetId: action.project.targetId, targetRevision: { value: action.project.revision },
         backendId: action.project.backendId, backendGeneration: action.project.backendGeneration, providerId: action.providerId, modelId: action.modelId,
         effort: action.effort, ...encodeModelSpeed(action.fastMode ?? false), permissionMode: action.permissionMode && pairedWorkerPermissionModes[action.permissionMode],
-        ...(action.partner && { partner: { id: action.partner.id, profileVersion: action.partner.profileVersion, displayName: action.partner.displayName } }) }
+        ...(action.partner && { partner: collaborationPartnerSelection(action.partner) }) }
     }, action.workingDirectory) : { case: "update" as const, value: { workerId: action.worker.id, expectedRevision: { value: action.worker.revision },
       action: action.kind === "send" || action.kind === "interrupt" ? { case: action.kind, value: action.message ?? "" } :
         action.kind === "stop" ? { case: "stop" as const, value: true } :
@@ -11661,7 +11662,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const scope = this.captureActionScope(signal);
     const partnerDefault = !!draft.partner && !draft.taskModelGroupId && !draft.providerId && !draft.modelId;
     const response = await createClient(CollaborationService, scope.transport).createCollaborationWorker({
-      ...(draft.partner && { partner: draft.partner }),
+      ...(draft.partner && { partner: collaborationPartnerSelection(draft.partner) }),
       operationId: randomUuid(),
       goalId: goal.id,
       callerLeadSessionId: goal.leadSessionId,
@@ -25232,15 +25233,23 @@ function collaborationPermission(value: ProtoPermissionMode): PermissionMode {
   throw new GatewayError("Orchestrator returned an unknown collaboration worker permission mode.");
 }
 
-function mapCollaborationPartner(value: CollaborationPartnerView): CollaborationPartnerView {
+function mapCollaborationPartner(value: ProtoCollaborationPartner): CollaborationPartnerView {
   if (!validCollaborationRouteIdentity(value.id) || !value.displayName.trim() || value.profileVersion < 1n || !validCollaborationGeneration(value.profileVersion)) {
     throw new GatewayError("Orchestrator returned an incomplete collaboration Partner.");
   }
-  return { id: value.id, displayName: value.displayName, profileVersion: value.profileVersion };
+  const avatarRevision = value.avatarRevision?.value;
+  return { id: value.id, displayName: value.displayName, profileVersion: value.profileVersion,
+    ...(value.description === undefined ? {} : { description: value.description }),
+    ...(value.avatar === undefined ? {} : { avatar: mapPartnerAvatar(value.avatar) }),
+    ...(avatarRevision === undefined || avatarRevision < 1n ? {} : { avatarRevision }) };
 }
 
 function samePartner(left: CollaborationPartnerView | undefined, right: CollaborationPartnerView | undefined): boolean {
   return left?.id === right?.id && left?.profileVersion === right?.profileVersion;
+}
+
+function collaborationPartnerSelection({ id, profileVersion, displayName }: CollaborationPartnerView) {
+  return { id, profileVersion, displayName };
 }
 
 function mapCollaborationGoal(value: ProtoCollaborationGoal | undefined): CollaborationGoalView {

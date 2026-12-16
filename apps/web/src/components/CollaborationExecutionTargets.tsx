@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from "react";
+import type { AppController } from "../controller.js";
 import type { CollaborationExecutionView, CollaborationGoalView, DevicePeerView, OperationApi, PairedWorkerActionView, PairedWorkerView, PermissionMode } from "../model.js";
+import { partnerSourceKey } from "../partner-sources.js";
 import type { Translator } from "./types.js";
 import { Button } from "./ui.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
+import { PartnerAvatarProvider } from "./PartnerAvatar.js";
+import { WorkerIdentityPicker } from "./WorkerIdentityPicker.js";
 
 export type WorkerDestination = Pick<Extract<PairedWorkerActionView, { kind: "open" }>, "device" | "serverId" | "project" | "providerId" | "modelId" | "effort" | "fastMode" | "permissionMode" | "workingDirectory" | "partner">;
-export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPermissionMode }: {
+export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPermissionMode, controller }: {
   goal: CollaborationGoalView; load: NonNullable<OperationApi["listCollaborationExecutionTargets"]>; t: Translator;
   choose?: (value: WorkerDestination | null | undefined) => void;
   defaultPermissionMode?: PermissionMode;
+  controller?: AppController;
 }) {
   const [devices, setDevices] = useState<readonly DevicePeerView[]>();
   const [selected, setSelected] = useState("");
@@ -39,6 +44,12 @@ export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPe
     } catch { if (!request.signal.aborted) setError(true); }
     finally { if (!request.signal.aborted) setBusy(false); }
   }
+  const savedSources = controller?.state.profiles?.filter(profile => profile.serverId === catalog?.serverId
+    && controller.state.partnerSources?.some(source => source.key === partnerSourceKey(profile) && source.status === "online"));
+  const avatarKey = savedSources?.length === 1 ? partnerSourceKey(savedSources[0]!) : undefined;
+  const workerIdentity = destination && catalog?.partners && <WorkerIdentityPicker partners={catalog.partners} selected={destination.partner}
+    deviceName={devices?.find(device => device.route.targetDeviceId === selected)?.name} t={t}
+    onChange={partner => select({ ...destination, partner })} />;
   return <section aria-label={t("collaboration.executionComputers")}>
     <Button type="button" onClick={() => void read()}>{t("collaboration.readExecutionComputers")}</Button>
     {(devices || busy || error) && <Button type="button" onClick={() => {
@@ -72,13 +83,9 @@ export function CollaborationExecutionTargets({ goal, load, t, choose, defaultPe
         return <option key={key} value={key}>{model.displayName} · {model.providerId}</option>;
       })}</select></label>
       {destination && model && <>
-        {!!catalog.partners?.length && <label>{t("collaboration.workerPartner")}<select value={destination.partner?.id ?? ""} onChange={event => {
-          const partner = catalog.partners?.find(item => item.id === event.currentTarget.value);
-          select({ ...destination, partner });
-        }}>
-          <option value="">{t("common.none")}</option>
-          {catalog.partners.map(partner => <option key={partner.id} value={partner.id}>{partner.displayName}</option>)}
-        </select></label>}
+        {controller && avatarKey ? <PartnerAvatarProvider controller={controller} ownerKey={avatarKey} sourceKey={avatarKey}>
+          {workerIdentity}
+        </PartnerAvatarProvider> : workerIdentity}
         {catalog.supportsWorkerDirectory && <label>{t("collaboration.workerDirectory")}<input value={destination.workingDirectory ?? ""} maxLength={4096}
           onChange={event => select({ ...destination, workingDirectory: event.currentTarget.value || undefined })} /></label>}
         {!!model.efforts?.length && <label>{t("controls.effort")}<select value={destination.effort ?? ""} onChange={event => select({ ...destination, effort: event.currentTarget.value || undefined })}>

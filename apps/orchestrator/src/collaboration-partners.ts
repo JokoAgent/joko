@@ -1,10 +1,14 @@
 import type { SessionDescriptor } from "@joko/core";
+import { create } from "@bufbuild/protobuf";
+import { CollaborationPartnerSchema } from "@joko/contracts";
 import { isTargetDeleted, PartnerStoreError, StoreError, TaskShareStore, type OperationalStore, type PartnerProfileRecord, type PartnerStore } from "@joko/store";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { activeIncomingWorkers, incomingPairedWorker, type IncomingPairedWorker } from "./paired-worker-execution.js";
+import { toProtoPartnerAvatar, toProtoRevision } from "./proto-mapper.js";
 
 export interface SelectedPartner { readonly id: string; readonly profileVersion: number }
 export interface AssignedPartner extends SelectedPartner { readonly displayName: string }
+type AvailablePartner = AssignedPartner & Pick<PartnerProfileRecord, "description" | "avatar" | "revision">;
 
 // Membership follows the Goal or Worker. Private Home permissions remain with PartnerStore.
 export const COLLABORATION_PARTNER_KEY = "collaboration.partner.v1";
@@ -14,6 +18,14 @@ export function assignedPartner(store: OperationalStore, memberId: string): Assi
 }
 export function partnerSnapshot({ id, profileVersion, displayName }: PartnerProfileRecord): AssignedPartner {
   return { id, profileVersion, displayName };
+}
+
+export function toProtoCollaborationPartner(partner: AssignedPartner | AvailablePartner) {
+  return create(CollaborationPartnerSchema, {
+    id: partner.id, profileVersion: BigInt(partner.profileVersion), displayName: partner.displayName,
+    ...("avatar" in partner ? { description: partner.description, avatar: toProtoPartnerAvatar(partner.avatar),
+      avatarRevision: toProtoRevision(partner.revision) } : {})
+  });
 }
 
 export class CollaborationPartners {
@@ -48,7 +60,7 @@ export class CollaborationPartners {
       && this.store.sessionCreationServiceKind(session.id) === undefined;
   }
 
-  list(leadId: string, generation: number): readonly AssignedPartner[] {
+  list(leadId: string, generation: number): readonly AvailablePartner[] {
     const lead = this.store.getSession(leadId).descriptor;
     if (lead.binding.generation !== generation || !this.eligibleLead(lead)) return [];
     return this.listForExecution();
@@ -58,8 +70,10 @@ export class CollaborationPartners {
     return this.profiles.findPartnerByHomeTarget(targetId) !== undefined;
   }
 
-  listForExecution(): readonly AssignedPartner[] {
-    return this.profiles.listPartners({ lifecycle: "active" }).filter(profile => this.eligible(profile)).map(partnerSnapshot);
+  listForExecution(): readonly AvailablePartner[] {
+    return this.profiles.listPartners({ lifecycle: "active" }).filter(profile => this.eligible(profile)).map(profile => ({
+      ...partnerSnapshot(profile), description: profile.description, avatar: profile.avatar, revision: profile.revision
+    }));
   }
 
   capture(selection: SelectedPartner, leadId: string, targetId: string): PartnerProfileRecord {

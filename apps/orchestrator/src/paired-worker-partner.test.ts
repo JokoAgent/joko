@@ -257,6 +257,8 @@ it("lists eligible execution-node Partners, binds private resources and refresh 
   expect(catalogResponse.catalog!.partners.map(p => ({ id: p.id, profileVersion: p.profileVersion, displayName: p.displayName }))).toEqual([
     { id: architect.id, profileVersion: BigInt(architect.profileVersion), displayName: "Architect" },
   ]);
+  expect(catalogResponse.catalog!.partners[0]).toMatchObject({ description: architect.description,
+    avatar: { value: { case: "presetId", value: architect.avatar } }, avatarRevision: { value: architect.revision } });
 
   const catalogTarget = catalogResponse.catalog!.targets[0]!;
   const catalogModel = catalogTarget.models[0]!;
