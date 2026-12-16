@@ -44,9 +44,14 @@ export function provisionalConfiguration(value: {
   readonly targetId: string; readonly providerId?: string; readonly modelId?: string; readonly effort?: string;
   readonly fastMode: boolean | "ultrafast"; readonly permissionMode: string; readonly planMode: boolean;
   readonly appendSystemPrompt?: string; readonly initialPlacement?: "project" | "dialogue";
+  readonly worktree?: { readonly sourceRef?: string; readonly refreshRemote?: boolean };
 }): string {
+  const worktreePart = value.worktree === undefined
+    ? null
+    : [true, value.worktree.sourceRef ?? "", value.worktree.refreshRemote === true];
   return createHash("sha256").update(JSON.stringify([value.targetId, value.providerId ?? "", value.modelId ?? "", value.effort ?? "",
-    value.fastMode, value.permissionMode, value.planMode, value.appendSystemPrompt ?? "", value.initialPlacement ?? "project"])).digest("hex");
+    value.fastMode, value.permissionMode, value.planMode, value.appendSystemPrompt ?? "", value.initialPlacement ?? "project",
+    worktreePart])).digest("hex");
 }
 
 interface WarmEntry {

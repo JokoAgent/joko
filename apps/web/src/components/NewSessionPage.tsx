@@ -1818,19 +1818,25 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   ]);
   const configurationPlanner: ProjectConversionPlanner | undefined = projectConversionApi && projectConversionProfile
     ? (backend, files, scripts) => projectConversionApi(projectConversionProfile, backend, files, scripts) : undefined;
+  const prewarmWorktree = effectiveWorktreeEnabled
+    ? {
+        ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
+        refreshRemote: refreshWorktreeRemote && currentWorktreeProbe?.canRefreshRemote === true
+      }
+    : undefined;
   const prewarmDraft: NewSessionDraft | undefined = contactsDraft === undefined && selection?.kind === "target" && selected?.trusted === true
     && selectedGroupId === undefined
     && selected.remoteWorkspace === undefined && targetWorkspaceReady && startKind === "fresh"
     && backend?.capabilities.get("session.prewarm")?.supported === true && modelRouteReady && selectedModel !== undefined
-    && (!worktreeApplicable || ownsWorktreeState)
-    && !effectiveWorktreeEnabled && worktreeMode !== "existing" && (!worktreeRequested || worktreeConfirmedIneligible)
+    && worktreeDecisionReady && worktreeMode !== "existing"
     && extraDirectoryIds.length === 0 && !personalDraft
     ? { targetId: selected.id, expectedTargetRevision: selected.revision, name: t("session.newName"), nativeStart: { kind: "fresh" },
       providerId: selectedModel.providerId, modelId: selectedModel.modelId,
       ...(execution.effortSelectable && effort.length > 0 ? { effort } : {}),
       fastMode: resolveModelSpeed(selectedModel, fastMode, execution.fastModeSelectable),
       permissionMode: execution.permissionModes.includes(permissionMode) ? permissionMode : execution.permissionModes[0] ?? "ask",
-      planMode: execution.planModeSupported && planMode } : undefined;
+      planMode: execution.planModeSupported && planMode,
+      ...(prewarmWorktree === undefined ? {} : { worktree: prewarmWorktree }) } : undefined;
   const prewarmConfiguration = prewarmDraft === undefined ? "" : JSON.stringify(prewarmDraft, (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value);
   const prewarmVoiceGraceRef = useRef(0);
   useEffect(() => {

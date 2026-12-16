@@ -19908,7 +19908,7 @@ async function dispatchMutation(
       const reuseProvisionalSessionId = payload.value.reuseProvisionalSessionId || undefined;
       if (provisionalDraftId !== undefined && !validDraftId(provisionalDraftId)
         || reuseProvisionalSessionId !== undefined && provisionalDraftId === undefined
-        || provisionalDraftId !== undefined && (nativeStart?.case === "attach" || nativeStart?.case === "clone" || nativeStart?.case === "fork" || payload.value.useWorktree || catalogImport !== undefined)) {
+        || provisionalDraftId !== undefined && (nativeStart?.case === "attach" || nativeStart?.case === "clone" || nativeStart?.case === "fork" || catalogImport !== undefined)) {
         throw invalidArgument("The provisional task draft identity or native start is invalid.");
       }
       const sessionId = reuseProvisionalSessionId ?? createSessionIdForOperation(operationId);

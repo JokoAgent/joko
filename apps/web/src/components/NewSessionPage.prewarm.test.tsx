@@ -141,3 +141,123 @@ it.each(["work", "auto-provider-smart"])("retires the exact prepared task before
   expect(draft.taskModelGroup).toEqual({ groupId, expectedRevision: 7n, hasImages: false });
   expect(draft.reuseProvisionalSessionId).toBeUndefined();
 });
+
+it("precreates worktree-enabled drafts, discards the precreated worktree when toggling worktree off, and adopts on send", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  const base = emptySnapshot();
+  const snapshot: AppSnapshot = {
+    ...base,
+    settings: { ...base.settings, taskModelGroupsAvailable: false },
+    generation: 1n,
+    backends: [{
+      id: "native",
+      name: "Native",
+      version: "1",
+      health: "healthy",
+      instanceGeneration: 1,
+      capabilities: new Map([
+        ...["input.text", "model.switch", "session.prewarm"].map(name => [name, { name, supported: true, options: [] as string[] }] as const),
+        ["permission.modes", { name: "permission.modes", supported: true, options: ["ask"] }]
+      ])
+    }],
+    targets: [
+      { id: "project", revision: 2n, backendId: "native", name: "Project", workspaceId: "workspace", workspaceName: "Project", trusted: true, pinned: false, archived: false }
+    ],
+    workspaces: [
+      { id: "workspace", targetId: "project", name: "Project", kind: "userProject", serverPath: "D:/project", trusted: true, dirty: false, entries: [] }
+    ],
+    models: [{
+      backendId: "native",
+      providerId: "account",
+      providerName: "Account",
+      modelId: "model",
+      name: "Model",
+      available: true,
+      supportsImages: false,
+      supportsFast: false,
+      efforts: [],
+      inputModalities: ["text"],
+      outputModalities: ["text"],
+      contextWindow: 1000,
+      maximumOutputTokens: 100,
+      inputCostMicrosPerMillion: 0,
+      outputCostMicrosPerMillion: 0,
+      currencyCode: "USD"
+    }]
+  };
+  let saved: NewSessionLocalDraft | undefined;
+  let creations = 0;
+  const create = vi.fn(async (_draft: NewSessionDraft) => ({ sessionId: `prepared-wt-${++creations}`, generation: 1n }));
+  const discard = vi.fn(async (_sessionId: string, _draftId: string, _operationId: string) => undefined);
+  const submit = vi.fn(async (_draft: DelayedNewSessionDraft, _input: unknown, owner: NewSessionSubmissionOwner) => {
+    await owner.queueFirstInput?.({ signal: owner.signal, created: () => undefined, accepted: () => undefined });
+  });
+  const api = {
+    state: {
+      activeProfile: { id: "connection", serverId: "node", deviceId: "device", origin: "https://node.example" },
+      snapshot,
+      connectionGeneration: 1,
+      navigationRevision: 1,
+      connectionState: "connected",
+      route: { kind: "newSession" },
+      preferences: { locale: "en", newSessionWorktreeEnabled: true }
+    },
+    readNewSessionDraft: vi.fn(async () => undefined),
+    saveNewSessionDraft: vi.fn(async (draft: NewSessionLocalDraft) => { saved = draft; }),
+    prepareTargetWorkspace: vi.fn(async () => undefined),
+    probeTargetWorktree: vi.fn(async () => ({
+      targetId: "project",
+      eligibility: "eligible" as const,
+      canRefreshRemote: false,
+      repositoryRoot: "D:/project",
+      currentBranch: "main"
+    })),
+    listTargetWorktreeSources: vi.fn(async () => [
+      { ref: "main", name: "main", kind: "local" as const, commit: "abc123", isCurrent: true, isDefault: true }
+    ]),
+    listTargetLinkedWorktrees: vi.fn(async () => []),
+    refreshProviderModels: vi.fn(async () => undefined),
+    createSession: create,
+    readSessionPreparation: vi.fn(async () => ({ state: "pending" as const })),
+    prewarmSession: vi.fn(async () => undefined),
+    discardProvisionalSession: discard
+  } as unknown as AppController;
+
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  roots.push(root);
+  await act(async () => root.render(
+    <NewSessionPage
+      controller={api}
+      snapshot={snapshot}
+      initialTargetId="project"
+      navigationOpen
+      t={key => key}
+      onOpenNavigation={() => undefined}
+      onClose={() => undefined}
+      onSubmit={submit}
+    />
+  ));
+  await vi.waitFor(() => expect(saved).toBeDefined());
+
+  // Typing with worktree enabled prepares a provisional session carrying worktree configuration.
+  await act(async () => editor.onDocumentChange(plainTextToComposerDocument("Worktree draft input"), false, ranges => ranges));
+  await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+  expect(create.mock.calls[0]![0]).toMatchObject({
+    targetId: "project",
+    worktree: { sourceRef: "main", refreshRemote: false }
+  });
+  await vi.waitFor(() => expect(saved?.preparation?.sessionId).toBe("prepared-wt-1"));
+  const wtPrep = saved!.preparation!;
+
+  // Sending adopts the precreated worktree session without creating a second session.
+  await act(async () => container.querySelector<HTMLButtonElement>("button.send-button")!.click());
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  expect(submit.mock.calls[0]![0]).toMatchObject({
+    reuseProvisionalSessionId: "prepared-wt-1",
+    provisionalDraftId: wtPrep.draftId,
+    worktree: { sourceRef: "main", refreshRemote: false }
+  });
+  expect(create).toHaveBeenCalledOnce();
+});

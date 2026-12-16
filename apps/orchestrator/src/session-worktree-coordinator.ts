@@ -1105,7 +1105,11 @@ export class SessionWorktreeCoordinator {
     this.#recycleTimer.unref();
   }
 
-  async release(sessionId: string, expectedBinding?: SessionWorktreeBinding, options?: { readonly retiredCleanupOperationId: string }): Promise<void> {
+  async release(
+    sessionId: string,
+    expectedBinding?: SessionWorktreeBinding,
+    options?: { readonly retiredCleanupOperationId?: string; readonly deleteUnmodifiedBranch?: boolean }
+  ): Promise<void> {
     this.#requireInitialized();
     const session = this.#store.listSessions({ includeArchived: true, includeDeleted: true })
       .find((candidate) => candidate.descriptor.id === sessionId);
@@ -1172,9 +1176,9 @@ export class SessionWorktreeCoordinator {
             refreshed: binding.sourceRefreshed,
             ...(binding.sourceRemote === undefined ? {} : { remote: binding.sourceRemote })
           }, acquiredAt: binding.acquiredAt
-        }, reviewGuard);
+        }, { ...reviewGuard, ...(options?.deleteUnmodifiedBranch === true ? { deleteUnmodifiedBranch: true } : {}) });
       } else if (expectedBinding !== undefined) {
-        const retiredCleanup = options === undefined ? undefined : this.#store.findSessionLifecycleCleanup(options.retiredCleanupOperationId);
+        const retiredCleanup = options?.retiredCleanupOperationId === undefined ? undefined : this.#store.findSessionLifecycleCleanup(options.retiredCleanupOperationId);
         const canReconcileReleased = retiredCleanup?.sessionId === sessionId && retiredCleanup.state === "pending"
           && retiredCleanup.closeCompleted && retiredCleanup.nativeCompleted && retiredCleanup.releaseWorktree && !retiredCleanup.worktreeCompleted;
         if (binding.state !== "active" && !canReconcileReleased
@@ -1195,7 +1199,7 @@ export class SessionWorktreeCoordinator {
             ...(binding.sourceRemote === undefined ? {} : { remote: binding.sourceRemote })
           },
           acquiredAt: binding.acquiredAt
-        }, reviewGuard);
+        }, { ...reviewGuard, ...(options?.deleteUnmodifiedBranch === true ? { deleteUnmodifiedBranch: true } : {}) });
       } else if (binding.state === "active") {
         const activeLease = this.#service.snapshot().active
           .find((candidate) => candidate.sessionId === sessionId);
@@ -1205,7 +1209,7 @@ export class SessionWorktreeCoordinator {
           || !sameLease(activeLease, binding)) {
           throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
         }
-        result = await this.#service.release(sessionId, reviewGuard);
+        result = await this.#service.release(sessionId, { ...reviewGuard, ...(options?.deleteUnmodifiedBranch === true ? { deleteUnmodifiedBranch: true } : {}) });
       } else {
         if (persistedBinding === undefined) {
           throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
@@ -1215,7 +1219,7 @@ export class SessionWorktreeCoordinator {
         if (preview.value.state !== "preserved") {
           throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
         }
-        result = await this.#service.release(sessionId, reviewGuard);
+        result = await this.#service.release(sessionId, { ...reviewGuard, ...(options?.deleteUnmodifiedBranch === true ? { deleteUnmodifiedBranch: true } : {}) });
       }
     } else {
       result = await this.#service.release(sessionId);

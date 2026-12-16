@@ -570,7 +570,7 @@ export class EphemeralWorktreeService {
       if (entry.status === "creating") {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The Session worktree is changing ownership.");
       }
-      return this.#releaseEntry(entry, options?.retainForRestore === true, control, canRecycle);
+      return this.#releaseEntry(entry, options?.retainForRestore === true, control, canRecycle, options?.deleteUnmodifiedBranch === true);
     });
   }
 
@@ -819,7 +819,8 @@ export class EphemeralWorktreeService {
     entry: ManagedWorktreeEntry,
     retainForRestore: boolean,
     control: WorktreeOperationControl,
-    canRecycle?: WorktreeRecycleGuard
+    canRecycle?: WorktreeRecycleGuard,
+    deleteUnmodifiedBranch = false
   ): Promise<WorktreeRelease> {
     return withWorktreeSourceLock(entry.path, async () => {
       const store = this.#requireStore();
@@ -852,7 +853,7 @@ export class EphemeralWorktreeService {
       };
       try {
         await assertCanRecycle();
-        const result = await this.#releaseLockedEntry(current, retainForRestore, control, assertCanRecycle);
+        const result = await this.#releaseLockedEntry(current, retainForRestore, control, assertCanRecycle, deleteUnmodifiedBranch);
         const latest = store.get(current.id);
         if (latest?.recycle !== undefined) {
           const recycle = result.pathRemoved === true ? undefined : deferRecycle(latest.recycle,
@@ -884,7 +885,8 @@ export class EphemeralWorktreeService {
     entry: ManagedWorktreeEntry,
     retainForRestore: boolean,
     control: WorktreeOperationControl,
-    assertCanRecycle: () => Promise<void>
+    assertCanRecycle: () => Promise<void>,
+    deleteUnmodifiedBranch = false
   ): Promise<WorktreeRelease> {
     const store = this.#requireStore();
     let current = store.get(entry.id) ?? entry;
@@ -956,7 +958,7 @@ export class EphemeralWorktreeService {
         if (!registered) {
           await this.#assertRecordedBranchTip(current, control);
           await removeCoveredWorktreeFiles(current.path, current.checkoutRemoval, control, assertCanRecycle);
-          return this.#releaseLockedEntry(current, retainForRestore, control, assertCanRecycle);
+          return this.#releaseLockedEntry(current, retainForRestore, control, assertCanRecycle, deleteUnmodifiedBranch);
         }
       }
       await store.set(preservedEntry(current, this.#now()), control);
@@ -1032,10 +1034,23 @@ export class EphemeralWorktreeService {
     }
     await store.delete(current.id, control);
     await this.#removeEmptyRepositoryDirectory(current);
+    let branchPreserved = result.branchPreserved;
+    if (deleteUnmodifiedBranch && result.pathRemoved && current.branch.startsWith(`${MANAGED_BRANCH_PREFIX}/`)
+      && await pathExists(current.repositoryRoot)) {
+      try {
+        const tip = (await runGit(["rev-parse", "--verify", `refs/heads/${current.branch}`], current.repositoryRoot, control)).stdout.trim();
+        if (tip === current.source.commit) {
+          await runGit(["branch", "-d", current.branch], current.repositoryRoot, control);
+          branchPreserved = false;
+        }
+      } catch (error) {
+        if (isTerminalError(error)) throw error;
+      }
+    }
     return Object.freeze({
       status: "destroyed",
       pathRemoved: result.pathRemoved,
-      branchPreserved: result.branchPreserved
+      branchPreserved
     });
   }
 
@@ -1391,7 +1406,7 @@ export class EphemeralWorktreeService {
       if (byId.status === "creating") {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The Session worktree is changing ownership.");
       }
-      return this.#releaseEntry(byId, options?.retainForRestore === true, control);
+      return this.#releaseEntry(byId, options?.retainForRestore === true, control, undefined, options?.deleteUnmodifiedBranch === true);
     });
   }
 

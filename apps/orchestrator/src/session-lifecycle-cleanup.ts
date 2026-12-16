@@ -3,6 +3,7 @@ import { redactSecrets } from "@joko/core";
 import type { SessionLifecycleCleanupRecord } from "@joko/store";
 import type { ConnectServiceDependencies } from "./connect-services.js";
 import { readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
+import { readProvisionalSession } from "./session-prewarm.js";
 
 type CleanupDependencies = Pick<ConnectServiceDependencies, "store" | "sessionHost" | "sessionWorktrees" | "gitSafety" | "now" | "personalDevelopment"> & {
   readonly terminals?: Pick<NonNullable<ConnectServiceDependencies["terminals"]>, "closeSession">;
@@ -52,7 +53,12 @@ export async function advanceSessionLifecycleCleanup(
         if (cleanup.disposition === "archive") {
           if (worktree.state === "active") await dependencies.sessionWorktrees.archive(cleanup.sessionId);
         } else {
-          await dependencies.sessionWorktrees.release(cleanup.sessionId);
+          const isProvisional = readProvisionalSession(dependencies.store, cleanup.sessionId) !== undefined;
+          await dependencies.sessionWorktrees.release(
+            cleanup.sessionId,
+            undefined,
+            isProvisional ? { deleteUnmodifiedBranch: true } : undefined
+          );
         }
       }
       advance("worktree");

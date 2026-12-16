@@ -2490,7 +2490,8 @@ export class SessionHost {
   private assertProvisionalCreationReady(input: CreateSessionInput): string {
     const target = this.assertTargetAcceptsSessionCreation(this.#store, input.targetId);
     const backend = this.#store.getBackend(target.descriptor.backendId).descriptor;
-    if (!validDraftId(input.provisionalDraftId) || !input.providerId || !input.modelId || input.worktree !== undefined
+    if (!validDraftId(input.provisionalDraftId) || !input.providerId || !input.modelId
+      || input.worktree !== undefined && (this.#worktrees === undefined || target.descriptor.managed)
       || input.catalogImport !== undefined || input.nativeStart?.kind === "attach" || input.nativeStart?.kind === "new" && input.nativeStart.parentNativeReference !== undefined
       || !target.descriptor.trusted || target.descriptor.remoteWorkspace !== undefined
       || backend.capabilities.get("session.prewarm")?.supported !== true || !this.#assertPrewarmResources
@@ -2511,12 +2512,18 @@ export class SessionHost {
       const validate = (store: OperationalStore): StoredSession => {
         const owner = assertProvisionalSessionOwner(store, sessionId, input.connection, input.provisionalDraftId ?? "");
         const stored = store.getSession(sessionId), session = stored.descriptor, target = store.getTarget(input.targetId);
+        const worktreeMatches = input.worktree === undefined
+          ? session.worktree === undefined
+          : session.worktree !== undefined
+            && session.worktree.state === "active"
+            && (input.worktree.sourceRef === undefined || session.worktree.sourceRef === input.worktree.sourceRef);
         if (owner.configuration !== provisionalConfiguration(input) || owner.targetRevision !== target.revision.toString()
           || session.targetId !== input.targetId || session.archived || session.deletedAt !== undefined || session.binding.generation !== 1
-          || session.worktree !== undefined || session.derivationOrigin !== undefined || this.hasDurableSessionWork(sessionId)
+          || !worktreeMatches || session.derivationOrigin !== undefined || this.hasDurableSessionWork(sessionId)
           || store.listRuns({ sessionId, limit: 1 }).length > 0
           || provisionalConfiguration({ ...session, targetId: session.targetId, permissionMode: session.permissionMode,
-            planMode: session.planMode, fastMode: session.fastMode, initialPlacement: input.initialPlacement }) !== owner.configuration) {
+            planMode: session.planMode, fastMode: session.fastMode, initialPlacement: input.initialPlacement,
+            ...(input.worktree === undefined ? {} : { worktree: input.worktree }) }) !== owner.configuration) {
           throw new StoreError("The unused draft task configuration changed. Keep the draft and prepare it again.");
         }
         this.assertProvisionalCreationReady({ ...input, reuseProvisionalSessionId: undefined });
@@ -2525,9 +2532,9 @@ export class SessionHost {
       return this.mutate({ operationId: input.operationId, connection: input.connection, kind: "adopt_provisional_session",
         body: createSessionOperationBody(input), sessionLifecycleFenceId: sessionId, precondition: store => { validate(store); },
         effect: async () => {
-          validate(this.#store);
+          const current = validate(this.#store);
           const target = this.#store.getTarget(input.targetId).descriptor;
-          if (!target.managed && this.#prepareProjectGit) await this.#prepareProjectGit({ workspaceRoot: target.workspaceRoot,
+          if (!target.managed && current.descriptor.worktree === undefined && this.#prepareProjectGit) await this.#prepareProjectGit({ workspaceRoot: target.workspaceRoot,
             assertCurrent: () => { this.#assertOpen(); validate(this.#store); } });
           validate(this.#store);
         },
@@ -2565,7 +2572,7 @@ export class SessionHost {
       provisionalDraftId: provisional.draftId, providerId: session.providerId, modelId: session.modelId,
       effort: session.effort, fastMode: session.fastMode, permissionMode: session.permissionMode, planMode: session.planMode,
       ...(session.appendSystemPrompt === undefined ? {} : { appendSystemPrompt: session.appendSystemPrompt }),
-      ...(session.worktree === undefined ? {} : { worktree: { refreshRemote: false } }) });
+      ...(session.worktree === undefined ? {} : { worktree: { ...(session.worktree.sourceRef ? { sourceRef: session.worktree.sourceRef } : {}), refreshRemote: false } }) });
     if (this.#active.has(sessionId)) { this.#prewarmer.touch(sessionId); return; }
     await this.#prewarmer.start(sessionId, async () => {
       await this.activate(sessionId);

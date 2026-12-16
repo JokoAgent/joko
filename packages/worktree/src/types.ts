@@ -173,6 +173,8 @@ export type WorktreeRecycleGuard = (lease: WorktreeLease, retainForRestore: bool
 export interface WorktreeReleaseOptions extends WorktreeCallOptions {
   /** Retain the exact owner record so the same Session can rebuild this checkout. */
   readonly retainForRestore?: boolean;
+  /** Safely delete the temporary managed branch when discarding an unsent provisional worktree with zero commits beyond its source. */
+  readonly deleteUnmodifiedBranch?: boolean;
 }
 
 /** Exact durable lease identity used when replaying an already-authorized
