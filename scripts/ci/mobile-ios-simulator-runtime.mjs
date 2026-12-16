@@ -490,6 +490,7 @@ const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
 const pairedDraftPhases = ["first", "second", "routes", "clear", "reply"];
 const groupPhotoPhases = ["prepare", "local-set", "local-reset", "network-set", "network-reset"];
+const protectedPdfRunPhases = ["before", "after"];
 
 function startWorkspacePdfFixture() {
   const child = fork(join(root, "apps/e2e/src/ios-workspace-pdf-fixture.ts"), [], {
@@ -502,6 +503,7 @@ function startWorkspacePdfFixture() {
   const externalImportRequests = new Set(), externalImportReceipts = new Map();
   const pairedDraftRequests = new Set(), pairedDraftReceipts = new Map();
   const groupPhotoRequests = new Set(), groupPhotoReceipts = new Map();
+  const protectedPdfRunRequests = new Set(), protectedPdfRunReceipts = new Map();
   let runtimeHandoffRequested = false, runtimeHandoffReceipt;
   let linkspanUpgrades = 0;
   const serverInfoResponses = [];
@@ -514,8 +516,10 @@ function startWorkspacePdfFixture() {
     if (message.kind === "setupStep" && setupSteps.has(message.step) && !steps.some(item => item.step === message.step)) {
       steps.push({ step: message.step, elapsedMs: Date.now() - started });
     } else if (message.kind === "ready" && /^http:\/\/127\.0\.0\.1:\d+$/u.test(message.origin)
-      && typeof message.publicKey === "string" && /^[0-9a-f]{64}$/u.test(message.pdfSha256)) {
-      inputs = { origin: message.origin, publicKey: message.publicKey, pdfSha256: message.pdfSha256 };
+      && typeof message.publicKey === "string" && /^[0-9a-f]{64}$/u.test(message.pdfSha256)
+      && /^[0-9a-f]{64}$/u.test(message.protectedPdfSha256)) {
+      inputs = { origin: message.origin, publicKey: message.publicKey, pdfSha256: message.pdfSha256,
+        protectedPdfSha256: message.protectedPdfSha256 };
     } else if (message.kind === "simulatorPairingWindow" && pairingWindowRequested && pairingWindow === undefined
       && typeof message.previouslyOpen === "boolean" && message.open === true) {
       pairingWindow = { previouslyOpen: message.previouslyOpen, open: true, elapsedMs: Date.now() - started };
@@ -547,6 +551,8 @@ function startWorkspacePdfFixture() {
       groupPhotoReceipts.set(message.phase, { verified: String(message.verified === true),
         ...(message.phase === "prepare" ? { local: message.local, network: message.network }
           : message.phase.endsWith("-set") ? { digest: message.digest } : {}) });
+    } else if (message.kind === "protected-pdf-receipt" && protectedPdfRunRequests.has(message.phase)) {
+      protectedPdfRunReceipts.set(message.phase, { verified: String(message.verified === true) });
     }
   });
   return {
@@ -606,6 +612,17 @@ function startWorkspacePdfFixture() {
       return undefined;
     },
     groupPhotoObservations: () => Object.fromEntries(groupPhotoReceipts),
+    protectedPdfRunReceipt(phase) {
+      if (!paired || exit || childError) return undefined;
+      const observed = protectedPdfRunReceipts.get(phase);
+      if (observed) return observed;
+      if (!protectedPdfRunRequests.has(phase)) {
+        protectedPdfRunRequests.add(phase);
+        child.send({ kind: "protected-pdf-read", phase }, error => { if (error) childError = error; });
+      }
+      return undefined;
+    },
+    protectedPdfRuns: () => Object.fromEntries(protectedPdfRunReceipts),
     requestRuntimeHandoff() {
       if (!paired || exit || childError) return undefined;
       if (!runtimeHandoffRequested) {
@@ -673,11 +690,12 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
     "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
   const groupPhotoScreenshots = verifyWorkspacePdf ? ["local-group-photo", "network-group-photo"] : [];
+  const protectedPdfScreenshots = ["protected-pdf-rejected-password", "protected-pdf-open", "protected-pdf-system-share"];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
     ...(verifyWorkspacePdf ? [...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots,
-      runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot] : []),
+      runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot, ...protectedPdfScreenshots] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots, ...groupPhotoScreenshots];
   const homeSearchScreenshot = "11-home-search-above-keyboard";
   const progressNames = new Set([...names, homeSearchScreenshot, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
@@ -695,6 +713,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   let requests = 0, unexpectedRequests = 0, screenshotCount = 0;
   let testAttempt = 0, testStartedAt;
   let photoImport, photoImportFinished;
+  let protectedPdfShare, protectedPdfShareFinished;
   const progress = [];
   const probe = createHttpServer((request, response) => {
     const modelPhase = request.url?.startsWith("/ci-model-picker/") ? request.url.slice("/ci-model-picker/".length) : undefined;
@@ -738,6 +757,35 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify(receipt));
+      return;
+    }
+    const pdfRunPhase = request.url?.startsWith("/ci-protected-pdf/") ? request.url.slice("/ci-protected-pdf/".length) : undefined;
+    if (request.method === "POST" && protectedPdfRunPhases.includes(pdfRunPhase)) {
+      request.resume();
+      const receipt = workspacePdf?.protectedPdfRunReceipt(pdfRunPhase);
+      if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify(receipt));
+      return;
+    }
+    if (request.method === "POST" && pdfRunPhase === "share" && workspacePdf?.paired) {
+      request.resume();
+      if (protectedPdfShareFinished === undefined) {
+        protectedPdfShareFinished = (async () => {
+          const container = await sim("get_app_container", owner.udid, owner.bundleId, "data");
+          const cache = join(container, "Library", "Caches", "joko-file-share");
+          if (!existsSync(cache) || !lstatSync(cache).isDirectory()) return { verified: false };
+          const files = readdirSync(cache, { withFileTypes: true }).filter(entry => entry.isDirectory())
+            .map(entry => join(cache, entry.name, "protected-reading.pdf"))
+            .filter(file => existsSync(file) && lstatSync(file).isFile());
+          if (files.length !== 1) return { verified: false };
+          const digest = await hashFile(files[0]);
+          return { digest, verified: digest === workspacePdf.inputs?.protectedPdfSha256 };
+        })().catch(() => ({ verified: false })).then(receipt => { protectedPdfShare = receipt; });
+      }
+      if (!protectedPdfShare) { response.writeHead(202); response.end(); return; }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify({ verified: String(protectedPdfShare.verified), digest: protectedPdfShare.digest }));
       return;
     }
     if (request.method === "POST" && request.url === "/ci-wallpaper-photo" && workspacePdf !== undefined && testStartedAt !== undefined) {
@@ -882,6 +930,10 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       passed: groupPhotoPhases.every(phase => groupPhotoObservations[phase]?.verified === "true")
         && ["local-set", "network-set"].every(phase => /^[a-f0-9]{64}$/u.test(groupPhotoObservations[phase]?.digest ?? ""))
         && groupPhotoScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
+    const protectedPdfRuns = workspacePdf?.protectedPdfRuns();
+    const protectedPdf = protectedPdfRuns === undefined ? undefined : { runs: protectedPdfRuns, share: protectedPdfShare,
+      passed: protectedPdfRunPhases.every(phase => protectedPdfRuns[phase]?.verified === "true") && protectedPdfShare?.verified === true
+        && protectedPdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
     const wallpaper = verifyWorkspacePdf ? { photoImport, observations: await Promise.all(wallpaperScreenshots.map(async name => {
       const step = steps.find(item => item.name === name);
       if (!step?.screenshotExported) return { name, passed: false };
@@ -900,11 +952,13 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       screenshotSha256: handoffFrame?.sha256, closedScreenshotSha256: handoffClosedFrame?.sha256,
       passed: handoffReceipt?.verified === "true" && handoffFrame !== undefined && handoffClosedFrame !== undefined } : undefined;
     save("gui-steps.json", { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId, sdkRuntime,
-      steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff, groupPhoto,
+      steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
+      groupPhoto, protectedPdf,
       testExitSucceeded: !executionError, passed: !executionError && summary.result === "Passed" && summary.passedTests === 1
         && summary.failedTests === 0 && summary.skippedTests === 0 && steps.every(step => step.screenshotExported)
         && (!verifyWorkspacePdf || pdfTask?.passed === true && modelPicker?.passed === true && externalImport?.passed === true
-          && pairedDraft?.passed === true && wallpaper?.passed === true && runtimeHandoff?.passed === true && groupPhoto?.passed === true) });
+          && pairedDraft?.passed === true && wallpaper?.passed === true && runtimeHandoff?.passed === true && groupPhoto?.passed === true
+          && protectedPdf?.passed === true) });
     if (executionError || summary.result !== "Passed") {
       try {
         exportFirstAddressFailure(screenshots, attachments, { requests, unexpectedRequests, steps, progress });
@@ -917,7 +971,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     if (summary.result !== "Passed" || summary.passedTests !== 1 || summary.failedTests !== 0 || summary.skippedTests !== 0
       || !steps.every(step => step.screenshotExported) || requests !== 2 || unexpectedRequests !== 0
       || (verifyWorkspacePdf && (pdfTask?.passed !== true || modelPicker?.passed !== true || externalImport?.passed !== true
-        || pairedDraft?.passed !== true || wallpaper?.passed !== true || runtimeHandoff?.passed !== true || groupPhoto?.passed !== true))) {
+        || pairedDraft?.passed !== true || wallpaper?.passed !== true || runtimeHandoff?.passed !== true || groupPhoto?.passed !== true
+        || protectedPdf?.passed !== true))) {
       throw new Error("The actual UI test or its complete screenshot/transport receipts did not pass; see gui-summary.json and gui-steps.json.");
     }
     // XCTest activates the already observed reopened occurrence. A replacement

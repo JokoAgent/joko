@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { equals } from "@bufbuild/protobuf";
@@ -51,6 +51,7 @@ async function observePdfTask(): Promise<void> {
   let observePairedDraft: ((message: unknown) => void) | undefined;
   let observeRuntimeHandoff: ((message: unknown) => void) | undefined;
   let observeGroupPhoto: ((message: unknown) => void) | undefined;
+  let observeProtectedPdf: ((message: unknown) => void) | undefined;
   const openForSimulator = (message: unknown): void => {
     if (openedForSimulator || !process.connected || !message || typeof message !== "object"
       || !("kind" in message) || message.kind !== "openSimulatorPairingWindow") return;
@@ -66,10 +67,14 @@ async function observePdfTask(): Promise<void> {
     const publicKey = application.linkspanIdentity?.publicKey;
     if (!publicKey) throw new Error("The owned PDF node did not publish a Linkspan public key.");
     const targetId = fixture.targetId(profile.id);
-    const docs = join(application.store.getTarget(targetId).descriptor.workspaceRoot, "docs");
+    const workspace = application.store.getTarget(targetId).descriptor.workspaceRoot;
+    const docs = join(workspace, "docs");
     const bytes = pdfPage();
+    const protectedName = "protected-reading.pdf";
+    const encryptedPdf = await readFile(new URL(`../../mobile/fixtures/${protectedName}`, import.meta.url));
     await mkdir(docs);
     await writeFile(join(docs, "manual.pdf"), bytes);
+    await writeFile(join(workspace, protectedName), encryptedPdf);
     const manager = await fixture.pair("PDF fixture manager", DeviceKind.WEB);
     let runtimeHandoff: ReturnType<typeof provisionNativeHandoff> | undefined;
     observeRuntimeHandoff = message => {
@@ -128,7 +133,9 @@ async function observePdfTask(): Promise<void> {
     };
     setupStep("manager-paired");
     const index = await manager.clients.workspace.listWorkspaceFiles({ workspaceId: targetId });
-    if (!index.relativePaths.includes("docs/manual.pdf")) throw new Error("The paired Workspace index did not include the original PDF.");
+    if (!index.relativePaths.includes("docs/manual.pdf") || !index.relativePaths.includes(protectedName)) {
+      throw new Error("The paired Workspace index did not include both original PDFs.");
+    }
     setupStep("workspace-index-ready");
     const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
       createSessionMutation({ backendId: profile.id, targetId, displayName: "Original workspace PDF task",
@@ -142,6 +149,19 @@ async function observePdfTask(): Promise<void> {
       return runs.length === 1
         && (await manager.clients.run.getRun({ runId: runs[0]!.descriptor.id })).run?.state === RunState.SUCCEEDED;
     }, (succeeded) => succeeded, "the original PDF task's completed message");
+
+    let runsBeforeProtectedPdf: readonly string[] | undefined;
+    observeProtectedPdf = message => {
+      if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
+        || !("kind" in message) || message.kind !== "protected-pdf-read" || !("phase" in message)) return;
+      const { phase } = message;
+      if (phase !== "before" && phase !== "after") return;
+      const ids = application.store.listRuns({ sessionId }).map(run => run.descriptor.id).sort();
+      if (phase === "before") runsBeforeProtectedPdf ??= ids;
+      const verified = !!runsBeforeProtectedPdf?.length && ids.length === runsBeforeProtectedPdf.length
+        && ids.every((id, index) => id === runsBeforeProtectedPdf?.[index]);
+      process.send?.({ kind: "protected-pdf-receipt", phase, verified });
+    };
 
     const pairedDraft = nativeMobileDraftFixture(fixture, manager, sessionId);
     let draftRevision: bigint | undefined;
@@ -250,7 +270,9 @@ async function observePdfTask(): Promise<void> {
     process.on("message", observePairedDraft);
     process.on("message", observeRuntimeHandoff);
     process.on("message", observeGroupPhoto);
-    process.send({ kind: "ready", origin: fixture.baseUrl, publicKey, pdfSha256: createHash("sha256").update(bytes).digest("hex") });
+    process.on("message", observeProtectedPdf);
+    process.send({ kind: "ready", origin: fixture.baseUrl, publicKey, pdfSha256: createHash("sha256").update(bytes).digest("hex"),
+      protectedPdfSha256: createHash("sha256").update(encryptedPdf).digest("hex") });
     await disconnected;
   } finally {
     clearInterval(observePairing);
@@ -260,6 +282,7 @@ async function observePdfTask(): Promise<void> {
     if (observePairedDraft) process.off("message", observePairedDraft);
     if (observeRuntimeHandoff) process.off("message", observeRuntimeHandoff);
     if (observeGroupPhoto) process.off("message", observeGroupPhoto);
+    if (observeProtectedPdf) process.off("message", observeProtectedPdf);
     removePairingListener?.();
     externalImport.release();
     fixture.dropPublicConnections();

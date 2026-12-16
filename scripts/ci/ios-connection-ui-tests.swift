@@ -674,6 +674,7 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPairedExternalImport()
         try checkOriginalRuntimeHandoff()
         try checkImportedWallpaper()
+        try checkProtectedWorkspacePdf(returningTo: title)
         try checkOriginalGroupPhotos()
     }
 
@@ -880,6 +881,50 @@ final class JokoConnectionUITests: XCTestCase {
         let photo = libraryPhoto.waitForExistence(timeout: 4) ? libraryPhoto : app.cells.firstMatch
         wait(photo, "exists == true AND hittable == true", timeout: 20)
         photo.tap()
+    }
+
+    private func checkProtectedWorkspacePdf(returningTo title: XCUIElement) throws {
+        let name = "protected-reading.pdf"
+        let before = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/before", method: "POST"))
+        XCTAssertEqual(before["verified"], "true", "The original task's Run set must be recorded before opening the PDF.")
+        tapModelControl(app.buttons["Files"].firstMatch, "Files in the original Workspace task")
+        tapModelControl(app.buttons["Preview file \(name)"].firstMatch, "the original encrypted Workspace file")
+
+        let viewer = app.webViews
+        let field = viewer.secureTextFields["PDF password"].firstMatch
+        let open = viewer.buttons["Open"].firstMatch
+        func submitPassword(_ value: String) {
+            wait(field, "exists == true AND hittable == true AND enabled == true", timeout: 25)
+            field.tap()
+            field.typeText(value)
+            tapModelControl(open, "Open for the secure PDF password")
+        }
+        submitPassword("incorrect-reader-code")
+        let rejected = viewer.staticTexts["Incorrect password. Try again."].firstMatch
+        wait(rejected, "exists == true", timeout: 20)
+        screenshot("protected-pdf-rejected-password")
+        submitPassword("reader-demo")
+        let page = viewer.staticTexts["Quartz River"].firstMatch
+        wait(page, "exists == true AND hittable == true", timeout: 30)
+        wait(field, "exists == false")
+        screenshot("protected-pdf-open")
+
+        tapModelControl(app.buttons["Share \(name)"].firstMatch, "Share for the original encrypted PDF")
+        let close = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@ OR label == %@",
+            "Close", "Cancel", "Close share sheet")).firstMatch
+        let sharedFile = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR label == %@",
+            name, "protected-reading")).firstMatch
+        wait(close, "exists == true AND hittable == true", timeout: 25)
+        XCTAssertTrue(sharedFile.exists, "The iOS activity sheet must name the original file.")
+        let shared = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/share", method: "POST"))
+        XCTAssertEqual(shared["verified"], "true", "The system share must lease the original encrypted bytes.")
+        screenshot("protected-pdf-system-share")
+        tap(close, atCenter: true)
+        tapModelControl(app.buttons["Back to Files"].firstMatch, "Back to Files after closing the system sheet")
+        tapModelControl(app.buttons["Back to Task"].firstMatch, "Back to the original task after sharing")
+        wait(title, "exists == true")
+        let after = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/after", method: "POST"))
+        XCTAssertEqual(after["verified"], "true", "Opening, rejecting, unlocking and sharing must leave the original Runs intact.")
     }
 
     private func checkOriginalGroupPhotos() throws {
