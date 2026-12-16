@@ -1,6 +1,7 @@
 import { extname, posix } from "node:path";
 import { parseMailReader, type MailReaderDeclaration } from "@joko/contracts";
-import { parseExtensionNetwork, type ExtensionNetworkDeclaration } from "./extension-cards/network-manifest.js";
+import { extensionNetworkHostMatches, parseExtensionNetwork, type ExtensionNetworkDeclaration } from "./extension-cards/network-manifest.js";
+import { uiToolUri, validateCspDomains } from "./mcp-apps/protocol.js";
 
 export const EXTENSION_MAIN_VIEW_ICONS = [
   "activity",
@@ -242,6 +243,9 @@ export function parseExtensionSurfaceManifest(
     if (nodeEntry !== undefined && (discoveredEntries.has(nodeEntry) || !discoveredFiles.has(nodeEntry)
       || taskEngines?.some(engine => engine.entry === nodeEntry))) throw new Error("Extension Node worker must name a separate packaged file.");
     if (runtime && !discoveredFiles.has(runtime.html)) throw new Error("Extension runtime HTML is not an inspected regular package file.");
+    for (const resource of runtime?.mcpApps?.ui.resources ?? []) {
+      if (!discoveredFiles.has(resource.file)) throw new Error("Extension App HTML is not an inspected regular package file.");
+    }
     if (routineEvents && !discoveredFiles.has(routineEvents.html)) throw new Error("Routine publisher HTML is not an inspected regular package file.");
     result.push({
       entry,
@@ -318,7 +322,7 @@ function parseAccountWorker(value: unknown): ExtensionEngineAccountWorker {
 
 export function parseExtensionRuntime(value: unknown, taskViewAvailable = false): ExtensionRuntimeDescriptor {
   const raw = requirePlainObject(value, "Extension runtime");
-  requireExactKeys(raw, ["html", "tools", "card", "mail", "mailReader", "agent", "network", "node", "tasks", "targets", "text", "showTaskPreferences", "deviceSync", "pick", "image", "subscribe", "form"], ["html", "tools"], "Extension runtime");
+  requireExactKeys(raw, ["html", "tools", "card", "mail", "mailReader", "agent", "network", "node", "tasks", "targets", "text", "showTaskPreferences", "deviceSync", "pick", "image", "subscribe", "form", "mcpApps"], ["html", "tools"], "Extension runtime");
   if (raw.form !== undefined && raw.form !== true) throw new Error("Extension form permission is invalid.");
   const html = requirePortablePath(raw.html, "Extension runtime HTML");
   if (extname(html) !== ".html" || posix.dirname(html) === ".") throw new Error("Extension runtime HTML must be in a self-contained directory.");
@@ -370,7 +374,8 @@ export function parseExtensionRuntime(value: unknown, taskViewAvailable = false)
     text = { oneshot: true, ...(typeof value.model === "string" ? { model: value.model } : {}) };
   }
   if (raw.showTaskPreferences !== undefined && typeof raw.showTaskPreferences !== "boolean") throw new Error("showTaskPreferences must be boolean.");
-  return { html, tools, ...(card === undefined ? {} : { card }), ...(raw.mail === true ? { mail: true } : {}), ...(mailReader ? { mailReader } : {}), ...(raw.agent === true ? { agent: true } : {}), ...(network ? { network } : {}),
+  const mcpApps = raw.mcpApps === undefined ? undefined : parseExtensionApps(raw.mcpApps, tools, network?.hosts ?? []);
+  return { html, tools, ...(mcpApps === undefined ? {} : { mcpApps }), ...(card === undefined ? {} : { card }), ...(raw.mail === true ? { mail: true } : {}), ...(mailReader ? { mailReader } : {}), ...(raw.agent === true ? { agent: true } : {}), ...(network ? { network } : {}),
     ...(node === undefined ? {} : { node }), ...(raw.deviceSync === true ? { deviceSync: true } : {}),
     ...(raw.pick === true ? { pick: true } : {}),
     ...(raw.form === true ? { form: true } : {}),
@@ -628,7 +633,76 @@ function requireExactKeys(
   }
 }
 /** Resident logic runs in a separate browser sandbox, without Node or UI authority. */
+const APP_CSP_KEYS = ["connectDomains", "resourceDomains", "frameDomains", "baseUriDomains"] as const;
+export interface ExtensionAppPage {
+  readonly uri: string;
+  readonly file: string;
+  readonly assetRoot?: string;
+  readonly prefersBorder?: boolean;
+  readonly csp?: Partial<Record<typeof APP_CSP_KEYS[number], string[]>>;
+}
+interface ExtensionAppTool {
+  readonly resourceUri?: string;
+  readonly visibility?: ("model" | "app")[];
+}
+interface ExtensionApps {
+  readonly ui: { readonly resources: ExtensionAppPage[]; readonly tools: Record<string, ExtensionAppTool> };
+}
+
+function parseExtensionApps(value: unknown, tools: readonly { name: string }[], hosts: readonly string[]): ExtensionApps {
+  const root = requirePlainObject(value, "Extension MCP Apps");
+  requireExactKeys(root, ["ui"], ["ui"], "Extension MCP Apps");
+  const ui = requirePlainObject(root.ui, "Extension MCP Apps UI");
+  requireExactKeys(ui, ["resources", "tools"], ["resources", "tools"], "Extension MCP Apps UI");
+  if (!Array.isArray(ui.resources) || !ui.resources.length || ui.resources.length > 16) throw new Error("Invalid Extension App resource count.");
+  const uris = new Set<string>();
+  const resources = ui.resources.map(item => {
+    const raw = requirePlainObject(item, "Extension App resource");
+    requireExactKeys(raw, ["uri", "file", "assetRoot", "prefersBorder", "csp"], ["uri", "file"], "Extension App resource");
+    const uri = uiToolUri({ _meta: { ui: { resourceUri: raw.uri } } });
+    const file = requirePortablePath(raw.file, "Extension App HTML");
+    const assetRoot = parseOptionalAssetRoot(raw.assetRoot, [file], "Extension App");
+    if (!uri || uri.length <= 5 || uris.has(uri) || !/\.html?$/iu.test(file)
+      || raw.prefersBorder !== undefined && typeof raw.prefersBorder !== "boolean") throw new Error("Invalid Extension App resource.");
+    uris.add(uri);
+    const csp: ExtensionAppPage["csp"] = {};
+    if (raw.csp !== undefined) {
+      const domains = requirePlainObject(raw.csp, "Extension App CSP");
+      requireExactKeys(domains, APP_CSP_KEYS, [], "Extension App CSP");
+      for (const key of APP_CSP_KEYS) {
+        const values = domains[key];
+        if (values === undefined) continue;
+        if (!Array.isArray(values) || !values.every(item => typeof item === "string")) throw new Error("Invalid Extension App CSP.");
+        csp[key] = validateCspDomains(values);
+        for (const domain of csp[key]) {
+          const url = new URL(domain);
+          if (url.protocol !== "https:" && !(key === "connectDomains" && url.protocol === "wss:")
+            || !hosts.some(host => extensionNetworkHostMatches(host, url.hostname))) throw new Error("Extension App CSP must stay within declared network hosts.");
+        }
+      }
+    }
+    return { uri, file, ...(assetRoot === undefined ? {} : { assetRoot }),
+      ...(raw.prefersBorder === undefined ? {} : { prefersBorder: raw.prefersBorder }), ...(raw.csp === undefined ? {} : { csp }) };
+  });
+  const links: Record<string, ExtensionAppTool> = {};
+  for (const [name, raw] of Object.entries(requirePlainObject(ui.tools, "Extension App tools"))) {
+    const link = requirePlainObject(raw, "Extension App tool");
+    requireExactKeys(link, ["resourceUri", "visibility"], [], "Extension App tool");
+    const { resourceUri, visibility } = link;
+    if (Object.hasOwn(Object.prototype, name) || !tools.some(tool => tool.name === name)
+      || resourceUri !== undefined && (typeof resourceUri !== "string" || !uris.has(resourceUri))
+      || visibility !== undefined && (!Array.isArray(visibility) || !visibility.length || new Set(visibility).size !== visibility.length
+        || !visibility.every(item => item === "app" || item === "model"))) throw new Error("Invalid Extension App tool binding.");
+    links[name] = { ...(resourceUri === undefined ? {} : { resourceUri }), ...(visibility === undefined ? {} : { visibility: [...visibility] }) };
+  }
+  if (!Object.values(links).some(link => link.resourceUri && (!link.visibility || link.visibility.includes("model")))) {
+    throw new Error("Extension Apps require a model-visible tool with an original resource.");
+  }
+  return { ui: { resources, tools: links } };
+}
+
 export interface ExtensionRuntimeDescriptor {
+  readonly mcpApps?: ExtensionApps;
   readonly html: string;
   readonly form?: true;
   readonly tools: readonly { readonly name: string; readonly description: string; readonly inputSchema: Readonly<Record<string, unknown>>; readonly readOnly: boolean }[];

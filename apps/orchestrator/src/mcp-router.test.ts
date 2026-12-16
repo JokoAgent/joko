@@ -25,6 +25,7 @@ import { ArtifactStore } from "./artifact-store.js";
 import { modelRoutingEnabled, providerRoutingEnabled, writeBackendModelAccess } from "./backend-model-access.js";
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
+import { McpAppsManager } from "./mcp-apps/manager.js";
 import { ImageGenerationBridgeToolProvider } from "./image-generation-bridge-tool-provider.js";
 import { MAKER_MEMORY_PROVIDER_ID, MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
 import { ProviderCredentialSurfaceResolver, resolveDeclaredProviderCredentialSurface } from "./provider-credential-surface.js";
@@ -249,7 +250,7 @@ async function fixture(options: FixtureOptions = {}) {
   });
   onTestFinished(() => router.dispose());
   await router.initialize();
-  return { root, store, credentials, factory, artifacts, router };
+  return { root, store, vault, credentials, factory, artifacts, router };
 }
 
 describe("McpRouter", () => {
@@ -364,6 +365,48 @@ describe("McpRouter", () => {
         generation: 1, serverId: "form", toolName: "echo", arguments: {} })).rejects.toThrow("MCP tool is not present");
       expect(f.factory.calledTools).toEqual([]);
     } finally { await f.router.dispose(); f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+  });
+
+  it("captures only the declared plugin tool on the original Pi grant and reopens its stored card without repeating the tool", async () => {
+    let apps: McpAppsManager;
+    const f = await fixture({ onAppToolCall: input => apps.capture(input) });
+    apps = new McpAppsManager({ store: f.store, vault: f.vault, config: (id, session) => f.router.appServerConfig(id, session),
+      redact: text => text, authorizeTool: async () => {}, sendMessage: async () => {} });
+    const id = "extension_0123456789abcdef0123456789abcdef-runtime", uri = "ui://review/chart";
+    const result = { content: [{ type: "text", text: "chart data" }], structuredContent: { value: 7 }, isError: false };
+    const callTool = vi.fn(async () => result);
+    try {
+      const unregister = f.router.registerBridgeToolProvider({ id, generation: 1, available: true,
+        tools: ["chart", "ordinary"].map(name => ({ serverId: id, name, description: name, inputSchema: { type: "object" },
+          requiresPermission: false, ...(name === "chart" && { appResourceUri: uri }) })),
+        appConfig: sessionId => ({ id, transport: "plugin", revision: sessionId,
+          tools: [{ name: "chart", inputSchema: { type: "object" }, _meta: { ui: { resourceUri: uri } } }],
+          pages: [{ uri, file: "ui/chart.html" }], assertCredentialsCurrent() {}, read: async () => "<h1>Review</h1>", call: callTool }), callTool });
+      const snapshot = f.router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp",
+        sessionId: "session-1", targetId: "target-1", expectedPiGeneration: 1 });
+      const request = { ...bridgeScope(1), authorization: `Bearer ${snapshot.mcpBridge.token}`,
+        generation: 1, serverId: id, toolName: "chart", arguments: { id: 7 } };
+      expect(f.router.appServerConfig(id)).toBeUndefined();
+      expect(f.router.appServerConfig(id, "session-1")?.transport).toBe("plugin");
+      expect(await f.router.executeBridgeCall(request)).toMatchObject({ isError: false });
+      const cards = () => f.store.listEvents({ sessionId: request.sessionId }).flatMap(event =>
+        event.payload.type === "mcp_app_changed" ? [event.payload.card] : []);
+      expect(cards()).toMatchObject([{ pending: true }, { pending: false, text: "chart data" }]);
+      const cardId = cards()[0]!.id;
+      expect(cards()[1]!.id).toBe(cardId);
+      for (let i = 0; i < 2; i++) {
+        const document = await apps.host.open("viewer", request.sessionId, cardId, {});
+        expect(document.html).toBe("<h1>Review</h1>");
+        await apps.host.teardown("viewer", request.sessionId, document.viewId);
+      }
+      expect(callTool).toHaveBeenCalledOnce();
+      await f.router.executeBridgeCall({ ...request, requestId: "ordinary", toolName: "ordinary" });
+      expect(callTool).toHaveBeenCalledTimes(2);
+      expect(cards()).toHaveLength(2);
+      unregister();
+      expect(f.router.appServerConfig(id, "session-1")).toBeUndefined();
+      await expect(apps.host.open("viewer", request.sessionId, cardId, {})).rejects.toThrow("MCP_APP_SERVER_CHANGED");
+    } finally { await apps.dispose(); await f.router.dispose(); f.store.close(); await rm(f.root, { recursive: true, force: true }); }
   });
 
   it.each([false, true])("preserves the model outcome while keeping View metadata private (card-storage failure=%s)", async fail => {

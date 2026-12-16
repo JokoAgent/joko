@@ -6,6 +6,27 @@ const entries = ["extensions/review.ts", "extensions/search/index.js"];
 const files = [...entries, "ui/review/index.html", "ui/review/app.js", "ui/search.html"];
 
 describe("Extension surface manifest", () => {
+  it("binds MCP App pages to inspected files, declared tools, package roots and approved network hosts", () => {
+    const resource = { uri: "ui://review/card", file: "ui/review/index.html", assetRoot: "ui/review",
+      csp: { connectDomains: ["https://data.example.com"] }, prefersBorder: false };
+    const tools = { review: { resourceUri: resource.uri }, save: { visibility: ["app"] } };
+    const inspect = (resources: unknown[], bindings: unknown) => parseExtensionSurfaceManifest({ joko: { extensionSurfaces: {
+      schemaVersion: 1, extensions: [{ entry: entries[0], runtime: { html: "ui/search.html", network: { hosts: ["data.example.com"] },
+        tools: ["review", "save"].map(name => ({ name, description: name, inputSchema: { type: "object" } })),
+        mcpApps: { ui: { resources, tools: bindings } } } }]
+    } } }, entries, files);
+    expect(inspect([resource], tools)[0]?.runtime?.mcpApps?.ui).toEqual({ resources: [resource], tools });
+    for (const bad of [{ uri: "file:///review" }, { file: "ui/review/missing.html" }, { assetRoot: "ui/review-old" },
+      { assetRoot: "ui/../ui" }, { file: "ui/review/app.js" }, { csp: { connectDomains: ["https://other.example.com"] } }]) {
+      expect(() => inspect([{ ...resource, ...bad }], tools)).toThrow();
+    }
+    expect(() => inspect([resource, resource], tools)).toThrow();
+    for (const bad of [{ review: { resourceUri: "ui://other" } }, { ...tools, unknown: {} },
+      { ...tools, save: { visibility: ["private"] } }, { review: { ...tools.review, visibility: ["app"] } }]) {
+      expect(() => inspect([resource], bad)).toThrow();
+    }
+  });
+
   it("inspects a task page independently of the global page and permits its resident runtime without tools", () => {
     const mainView = { html: "ui/review/index.html", title: "Dashboard" };
     const taskView = { html: "ui/search.html", title: "Task evidence" };

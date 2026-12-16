@@ -32,11 +32,12 @@ export function createMcpAppNativeService(manager: McpAppsManager | undefined, c
           try {
             context.signal.throwIfAborted();
             document = await host.open(caller, view.sessionId, view.cardId,
-              view.contextJson ? McpUiHostContextSchema.parse(JSON.parse(view.contextJson)) : {}, view.openId);
+              view.contextJson ? McpUiHostContextSchema.parse(JSON.parse(view.contextJson)) : {}, view.openId,
+              request.supportsPackageAssets && caller.startsWith("window:"));
             context.signal.throwIfAborted(); check();
             manager.retainNativeView(document.viewId, stop);
             return create(contract.McpAppNativeServiceOperateResponseSchema, { document: {
-              viewId: document.viewId, html: document.html, csp: document.csp, prefersBorder: document.prefersBorder,
+              viewId: document.viewId, html: document.html, csp: document.csp, prefersBorder: document.prefersBorder, packageEntry: document.packageEntry,
               connectDomains: document.policy?.connectDomains, resourceDomains: document.policy?.resourceDomains,
               frameDomains: document.policy?.frameDomains, baseUriDomains: document.policy?.baseUriDomains
             } });
@@ -44,6 +45,13 @@ export function createMcpAppNativeService(manager: McpAppsManager | undefined, c
             stop(); if (document) await host.teardown(caller, view.sessionId, document.viewId).catch(() => undefined);
             throw error;
           } finally { context.signal.removeEventListener("abort", cancel); }
+        }
+        case contract.McpAppNativeOperation.READ_ASSET: {
+          if (!caller.startsWith("window:") || !view.viewId || !request.assetPath || request.assetPath.length > 256)
+            throw new ConnectError("Invalid native asset request.", Code.InvalidArgument);
+          const asset = await host.readAsset(caller, view.sessionId, view.viewId, request.assetPath, context.signal);
+          check();
+          return create(contract.McpAppNativeServiceOperateResponseSchema, { asset: asset.body, assetMimeType: asset.mimeType });
         }
         case contract.McpAppNativeOperation.MESSAGE:
           await host.dispatch(caller, view.sessionId, view.viewId, JSON.parse(request.messageJson)); break;

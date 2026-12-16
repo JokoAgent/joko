@@ -28,6 +28,7 @@ export interface McpAppRecord {
 }
 export interface McpAppDocument {
   viewId: string;
+  packageEntry?: string;
   html: string;
   csp: string;
   prefersBorder: boolean;

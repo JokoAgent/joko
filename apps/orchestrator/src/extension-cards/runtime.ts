@@ -6,6 +6,8 @@ import { parseExtensionRoutingData } from "../extension-settings.js";
 import type { PiResourceManager } from "../resource-manager.js";
 import type { ExtensionMainViewAuthority, ExtensionMainViewManager, ExtensionMainViewSurface } from "../extension-main-view-manager.js";
 import type { BridgeToolProvider, BridgeToolCallContext, BridgeToolCallResult } from "../mcp-router.js";
+import type { PluginAppConfig } from "../mcp-apps/plugin.js";
+import { toolVisibleTo, uiToolUri } from "../mcp-apps/protocol.js";
 import { EXTENSION_NODE_PERMISSION_ID, type ExtensionMessageHook, type ExtensionMessageTopic, type ExtensionRuntimeDescriptor } from "../extension-surface-manifest.js";
 import type { ExtensionCardAuthority, ExtensionCardAction, ExtensionCardsManager } from "./manager.js";
 import type { ExtensionCardScope } from "./service.js";
@@ -287,12 +289,24 @@ export class ExtensionCardRuntime {
           subscriptions, publishingSubscriptions: false };
         this.#instances.set(id, instance);
         const providerId = `${id}-runtime`, generation = ++this.#generation;
+        const ui = authority.runtime.mcpApps?.ui;
+        const tools: PluginAppConfig["tools"] = authority.runtime.tools.map(tool => ({
+          name: tool.name, description: tool.description,
+          inputSchema: { ...(authority.runtime.network ? extensionFileToolSchema(tool.inputSchema) : tool.inputSchema), type: "object" },
+          _meta: { ui: ui && Object.hasOwn(ui.tools, tool.name) ? ui.tools[tool.name] : { visibility: ["model"] } }
+        }));
         const provider: BridgeToolProvider = { id: providerId, generation,
           get available() { return instance.current; },
           includeForTarget: targetId => this.options.projects?.enabledForTarget(id, targetId) ?? true,
           includeForSession: sessionId => this.options.projects?.enabledForTarget(id, this.options.store.getSession(sessionId).descriptor.targetId) ?? true,
-          tools: authority.runtime.tools.map(tool => ({ serverId: providerId, name: tool.name, description: tool.description,
-            inputSchema: authority.runtime.network ? extensionFileToolSchema(tool.inputSchema) : tool.inputSchema, requiresPermission: !tool.readOnly || authority.runtime.network !== undefined })),
+          ...(ui && { appConfig: (sessionId: string) => this.#appConfig(instance, providerId, sessionId, tools, ui.resources) }),
+          tools: tools.flatMap((tool, i) => {
+            if (!toolVisibleTo(tool, "model")) return [];
+            const appResourceUri = uiToolUri(tool);
+            return [{ serverId: providerId, name: tool.name, description: authority.runtime.tools[i]!.description,
+              inputSchema: tool.inputSchema, requiresPermission: !authority.runtime.tools[i]!.readOnly || authority.runtime.network !== undefined,
+              ...(appResourceUri === undefined ? {} : { appResourceUri }) }];
+          }),
           callTool: (name, args, signal, context) => this.#call(instance, name, args, signal, context) };
         try {
           if (provider.tools.length) instance.unregister = this.options.registerProvider(provider);
@@ -304,6 +318,40 @@ export class ExtensionCardRuntime {
       }
     });
     this.#tail = next.catch(() => undefined); return this.#tail;
+  }
+  #appConfig(instance: Instance, id: string, sessionId: string, tools: PluginAppConfig["tools"], pages: PluginAppConfig["pages"]): PluginAppConfig {
+    const { store, projects } = this.options;
+    const { targetId, createdAt, binding: { generation } } = store.getSession(sessionId).descriptor;
+    const extensionId = instance.authority.surface.extensionId;
+    const assertCurrent = () => {
+      this.#assert(instance);
+      const current = store.getSession(sessionId).descriptor;
+      if (current.archived || current.deletedAt !== undefined || current.createdAt !== createdAt || current.targetId !== targetId
+        || current.binding.generation !== generation || store.findPendingSessionLifecycleCleanup(sessionId) !== undefined) {
+        throw new Error("Extension App task changed.");
+      }
+      projects?.assertEnabledForSession(extensionId, sessionId);
+    };
+    assertCurrent();
+    return { id, transport: "plugin", tools, pages, assertCredentialsCurrent: assertCurrent,
+      revision: JSON.stringify([instance.authority.key, sessionId, createdAt, targetId, generation]),
+      read: async (uri, signal, nativeAssets) => {
+        assertCurrent(); signal.throwIfAborted();
+        await this.#ensure(instance);
+        assertCurrent(); signal.throwIfAborted();
+        if (!instance.surface) throw new Error("Extension App package unavailable.");
+        return this.options.surfaces.readAppResource(instance.surface.id, instance.connectionId, uri, signal, assertCurrent, nativeAssets);
+      },
+      readAsset: (uri, path, signal) => {
+        assertCurrent(); signal.throwIfAborted();
+        if (!instance.surface) throw new Error("Extension App package unavailable.");
+        return this.options.surfaces.readAppAsset(instance.surface.id, instance.connectionId, uri, path, signal, assertCurrent);
+      },
+      call: async (name, args, signal) => {
+        const result = await this.#call(instance, name, args, signal, { sessionId, targetId, generation, assertCurrent });
+        return { ...result, content: [...result.content] };
+      }
+    };
   }
   async #getBrowser(): Promise<Browser> {
     if (this.#browser?.isConnected()) return this.#browser;

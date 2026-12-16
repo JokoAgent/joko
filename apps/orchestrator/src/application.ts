@@ -2702,7 +2702,7 @@ export async function createOrchestratorApplication(
     suppressSessionNotifications: (sessionId) => suppressPrivateSessionNotifications(sessionId)
   });
   let partnerRoutines: PartnerRoutineManager | undefined;
-  mcpApps = new McpAppsManager({ store, vault: credentialVault, config: id => mcpRouter.appServerConfig(id),
+  mcpApps = new McpAppsManager({ store, vault: credentialVault, config: (id, sessionId) => mcpRouter.appServerConfig(id, sessionId),
     redact: value => credentials.redactText(value),
     authorizeTool: (sessionId, serverId, toolName, args, signal) => sessionHost.authorizeMcpAppTool(sessionId, serverId, toolName, args, signal),
     sendMessage: (sessionId, serverId, content, guard) => sessionHost.enqueueMcpAppMessage(sessionId, serverId, content, guard),

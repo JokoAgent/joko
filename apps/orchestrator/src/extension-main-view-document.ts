@@ -13,6 +13,8 @@ export async function isolatedExtensionDocument(input: {
   readonly html: Buffer;
   readonly entry: string;
   readonly resourceRoot?: string;
+  /** MCP Apps have their own isolated document, protocol bridge and CSP. */
+  readonly mcpApp?: true;
   readonly output?: "script" | "module" | "style";
   readonly read: (path: string) => Promise<{ readonly body: Buffer; readonly mimeType: string }>;
   readonly assertCurrent: () => Promise<void>;
@@ -127,8 +129,10 @@ export async function isolatedExtensionDocument(input: {
       style.value = compiled.text.slice(compiled.text.indexOf("{") + 1, compiled.text.lastIndexOf("}"));
     }
     if (element.tagName === "meta" && attr("http-equiv")?.value.toLowerCase() === "content-security-policy") {
+      if (input.mcpApp) continue;
       element.parentNode!.childNodes.splice(element.parentNode!.childNodes.indexOf(element), 1); continue;
     }
+    if (input.mcpApp && /^(?:https:|data:)/iu.test(src?.value ?? href?.value ?? "")) continue;
     if (element.tagName === "script" && src !== undefined) {
       const output = await compile(assetPath(src.value, input.entry)); src.value = output.script;
       element.attrs = element.attrs.filter(attribute => !["integrity", "crossorigin"].includes(attribute.name));
@@ -149,6 +153,7 @@ export async function isolatedExtensionDocument(input: {
       }
     }
   }
+  if (input.mcpApp) { await check(); return Buffer.from(serialize(doc)); }
   const policy = parseFragment(`<meta http-equiv="Content-Security-Policy" content="${ISOLATED_EXTENSION_CSP}">`).childNodes[0]!;
   const bridge = parseFragment(`<script src="${data(Buffer.from(EXTENSION_RESOURCE_BOOTSTRAP), "text/javascript")}"></script>`).childNodes[0]!;
   policy.parentNode = head; bridge.parentNode = head; head.childNodes.unshift(policy, bridge);

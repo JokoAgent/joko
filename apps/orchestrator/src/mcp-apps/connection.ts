@@ -20,6 +20,7 @@ type AppServerNotification = Notification;
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { getSharedMcpJsonSchemaValidator } from '../mcp-json-schema-validator.js';
 import { MCP_APPS_EXTENSION } from './protocol.js';
+import { connectPluginApp, type PluginAppConfig } from './plugin.js';
 
 export interface AppNetworkServerConfig {
   id: string;
@@ -37,7 +38,7 @@ export interface AppStdioServerConfig {
   assertCredentialsCurrent?: () => void;
 }
 
-export type AppServerConfig = AppNetworkServerConfig | AppStdioServerConfig;
+export type AppServerConfig = AppNetworkServerConfig | AppStdioServerConfig | PluginAppConfig;
 
 /** Credentials and the MCP client always stay in Main, never in a View. */
 export class AppConnection {
@@ -107,6 +108,50 @@ export class AppConnection {
     client.fallbackNotificationHandler = async message => { this.listeners.forEach(listener => listener(message)); };
   }
 
+  private async transport(config: AppNetworkServerConfig | PluginAppConfig, client: Client): Promise<Transport> {
+    if (config.transport === 'plugin') return connectPluginApp(config);
+    const url = new URL(config.url);
+    const requestInit = { headers: config.headers, redirect: 'error' as const };
+    const request: typeof fetch = async (input, init) => {
+      const target = new URL(input instanceof Request ? input.url : String(input));
+      if (target.origin !== url.origin || target.username || target.password || target.hash)
+        throw new Error('MCP_APP_INVALID_SERVER_DESTINATION');
+      this.config.assertCredentialsCurrent?.();
+      return fetch(input, { ...init, redirect: 'error' });
+    };
+    const transport: Transport =
+      config.transport === 'sse'
+        ? new SSEClientTransport(url, {
+            requestInit,
+            fetch: request,
+            eventSourceInit: {
+              fetch: (input, init) => {
+                const headers = new Headers(config.headers);
+                if (init?.headers !== undefined) {
+                  new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+                }
+                return request(input, { ...init, headers });
+              },
+            },
+          })
+        : new StreamableHTTPClientTransport(url, { requestInit, fetch: request });
+    // SDK 1.29 defers notification handlers but handles results immediately.
+    // Yield between ordered frames so a progress frame sharing a network
+    // chunk with its result runs before that result removes its handler.
+    const start = transport.start.bind(transport);
+    transport.start = async () => {
+      const deliver = transport.onmessage;
+      let delivery = Promise.resolve();
+      transport.onmessage = (message, extra) => {
+        delivery = delivery.then(() => { if (!this.closed && this.client === client) deliver?.(message, extra); }).catch(error => {
+          transport.onerror?.(error instanceof Error ? error : new Error('MCP_APP_MESSAGE_FAILED'));
+        });
+      };
+      await start();
+    };
+    return transport;
+  }
+
   async getClient(signal?: AbortSignal): Promise<Client> {
     signal?.throwIfAborted();
     if (this.closed) throw new Error('MCP_APP_CONNECTION_CLOSED');
@@ -116,45 +161,6 @@ export class AppConnection {
       if (config.transport === 'stdio') throw new Error('MCP_APP_ORIGINAL_STDIO_RUNTIME_UNAVAILABLE');
       const client = this.createClient();
       this.client = client;
-      const url = new URL(config.url);
-      const requestInit = { headers: config.headers, redirect: 'error' as const };
-      const request: typeof fetch = async (input, init) => {
-        const target = new URL(input instanceof Request ? input.url : String(input));
-        if (target.origin !== url.origin || target.username || target.password || target.hash)
-          throw new Error('MCP_APP_INVALID_SERVER_DESTINATION');
-        this.config.assertCredentialsCurrent?.();
-        return fetch(input, { ...init, redirect: 'error' });
-      };
-      const transport: Transport =
-        config.transport === 'sse'
-          ? new SSEClientTransport(url, {
-              requestInit,
-              fetch: request,
-              eventSourceInit: {
-                fetch: (input, init) => {
-                  const headers = new Headers(config.headers);
-                  if (init?.headers !== undefined) {
-                    new Headers(init.headers).forEach((value, key) => headers.set(key, value));
-                  }
-                  return request(input, { ...init, headers });
-                },
-              },
-            })
-          : new StreamableHTTPClientTransport(url, { requestInit, fetch: request });
-      // SDK 1.29 defers notification handlers but handles results immediately.
-      // Yield between ordered frames so a progress frame sharing a network
-      // chunk with its result runs before that result removes its handler.
-      const start = transport.start.bind(transport);
-      transport.start = async () => {
-        const deliver = transport.onmessage;
-        let delivery = Promise.resolve();
-        transport.onmessage = (message, extra) => {
-          delivery = delivery.then(() => { if (!this.closed && this.client === client) deliver?.(message, extra); }).catch(error => {
-            transport.onerror?.(error instanceof Error ? error : new Error('MCP_APP_MESSAGE_FAILED'));
-          });
-        };
-        await start();
-      };
       // A transport loss retires only this attempt. A later independent request
       // may connect again; requests already sent are never replayed here.
       const retire = () => {
@@ -163,7 +169,12 @@ export class AppConnection {
         this.connecting = undefined;
       };
       client.onclose = retire;
-      this.connecting = client.connect(transport, { timeout: 30_000 }).then(() => {
+      this.connecting = this.transport(config, client).then(async transport => {
+        if (this.closed || this.client !== client) {
+          await transport.close();
+          throw new Error('MCP_APP_CONNECTION_CLOSED');
+        }
+        await client.connect(transport, { timeout: 30_000 });
         if (this.closed || this.client !== client) throw new Error('MCP_APP_CONNECTION_CLOSED');
         this.watch(client);
         return client;

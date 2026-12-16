@@ -12,6 +12,7 @@ import {
   type ExtensionMainViewAuthority
 } from "./extension-main-view-manager.js";
 import type { PiInstalledPackageLease, PiResourceManager } from "./resource-manager.js";
+import { parseExtensionRuntime } from "./extension-surface-manifest.js";
 import { mkdtemp } from "./test-paths.js";
 
 const roots: string[] = [];
@@ -37,6 +38,7 @@ afterEach(async () => {
 
 async function fixture(options: { readonly now?: () => number; readonly ttlMs?: number;
   readonly maximumAssetBytes?: number;
+  readonly appHtml?: string;
   readonly onSurfaceRevoked?: (surfaceId: string, connectionId: string) => void } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-extension-main-view-"));
   roots.push(root);
@@ -71,7 +73,7 @@ async function fixture(options: { readonly now?: () => number; readonly ttlMs?: 
         }
       }), "utf8");
       await writeFile(join(destination, "extensions", "review.ts"), "export default function setup() {}\n", "utf8");
-      await writeFile(join(destination, "ui", "review", "index.html"), "<!doctype html><script type=\"module\" src=\"./app.js\"></script>\n", "utf8");
+      await writeFile(join(destination, "ui", "review", "index.html"), options.appHtml ?? "<!doctype html><script type=\"module\" src=\"./app.js\"></script>\n", "utf8");
       await writeFile(join(destination, "ui", "review", "secondary.html"), "<!doctype html><p>Secondary</p>\n", "utf8");
       await writeFile(join(destination, "ui", "review", "app.js"), "document.body.dataset.ready = 'true';\n", "utf8");
       await mkdir(join(destination, "ui", "shared"), { recursive: true });
@@ -105,6 +107,44 @@ async function fixture(options: { readonly now?: () => number; readonly ttlMs?: 
 }
 
 describe("ExtensionMainViewManager", () => {
+  it("reads only the runtime's original App page and local graph while its source and task remain current", async () => {
+    const uri = "ui://review/card";
+    for (const root of ["ui", "ui/review"]) {
+      const f = await fixture({ appHtml: '<script type="module" src="./app.js"></script><img src="../shared/hero%20image.avif">' });
+      const runtime = parseExtensionRuntime({ html: "ui/review/secondary.html",
+        tools: [{ name: "review", description: "Review", inputSchema: { type: "object" } }],
+        mcpApps: { ui: { resources: [{ uri, file: "ui/review/index.html", assetRoot: root }], tools: { review: { resourceUri: uri } } } } });
+      try {
+        f.setSurfaceRuntime(runtime);
+        const view = await f.manager.open({ authority: { ...authority, runtime, mainView: { html: runtime.html } },
+          connectionId: "worker", assertAuthorityCurrent: () => undefined });
+        const read = (owner = "worker", resource = uri, current = () => {}) =>
+          f.manager.readAppResource(view.id, owner, resource, new AbortController().signal, current);
+        await expect(read("other")).rejects.toThrow();
+        await expect(read("worker", "ui://other/card")).rejects.toThrow();
+        const asset = (path: string) => f.manager.readAppAsset(view.id, "worker", uri, path, new AbortController().signal, () => {});
+        const entry = await f.manager.readAppResource(view.id, "worker", uri, new AbortController().signal, () => {}, true);
+        expect(entry).toContain('src="./app.js"');
+        expect((await asset(root === "ui" ? "review/app.js" : "app.js")).body.toString()).toContain("dataset.ready");
+        for (const bad of ["../review/app.js", "%2e%2e/app.js", "/review/app.js", "review/index.html", "main.js", "package.json"]) {
+          await expect(asset(bad)).rejects.toThrow();
+        }
+        if (root === "ui/review") {
+          await expect(read()).rejects.toThrow("escaped its declared directory");
+        } else {
+          const html = await read();
+          expect(html).toContain("data:text/javascript;base64,");
+          expect(html).toContain("data:image/avif;base64," + Buffer.from("avif-bytes").toString("base64"));
+          expect(html).not.toContain(view.endpoint);
+          let checks = 0;
+          await expect(read("worker", uri, () => { if (++checks > 2) throw new Error("owner retired"); })).rejects.toThrow("owner retired");
+          f.setCurrent(false);
+          await expect(read()).rejects.toThrow("Resource generation changed");
+        }
+      } finally { await f.manager.close(); }
+    }
+  });
+
   it("loads each task page with only its captured task ID and retires it independently of the main page", async () => {
     const f = await fixture();
     try {

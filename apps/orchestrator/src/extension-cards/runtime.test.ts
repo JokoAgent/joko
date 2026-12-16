@@ -15,6 +15,7 @@ import type { PiInstalledPackageLease, PiResourceDescriptor } from "../resource-
 import type { BridgeToolProvider } from "../mcp-router.js";
 import { parseExtensionRuntime, type ExtensionRuntimeDescriptor } from "../extension-surface-manifest.js";
 import { launchExtensionBrowser } from "../extension-browser.js";
+import { AppConnection } from "../mcp-apps/connection.js";
 import { ExtensionCardRuntime, validateExtensionEnvelope, validateExtensionRuntimeRequest } from "./runtime.js";
 import { ExtensionCardsManager } from "./manager.js";
 import { MAIL_RECORDS_SETTING_OWNER, type MailDraftRecordDocument } from "./mail-record-store.js";
@@ -53,6 +54,8 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
   const taskView = { html: "ui/task/index.html", title: "Task evidence" };
   let enabled = true, alternateEnabled = false, residentTaskViewOnly = false, changed: ((ids: readonly string[]) => void) | undefined, connectionIdentity = "original";
   const declaration: ExtensionRuntimeDescriptor = parseExtensionRuntime({ form: true, html: "ui/logic/index.html", tools: ["card", "mail", "inspect", "network", "read_mail", "transfer", "tasks", "targets", "text", "sync", "missing_handler", "usage", "edit_form"].map(name => ({ name, description: `Fixture ${name}`, inputSchema: { type: "object" }, readOnly: ["inspect", "network", "read_mail"].includes(name) })),
+    mcpApps: { ui: { resources: [{ uri: "ui://sample/review", file: "ui/review/index.html", assetRoot: "ui/review" }],
+      tools: { inspect: { resourceUri: "ui://sample/review", visibility: ["model"] }, usage: { visibility: ["app"] } } } },
     card: { externalLinks: true }, mail: true, agent: true, tasks: { hidden: true }, targets: true, deviceSync: true, text: { oneshot: true }, image: ["generate"], showTaskPreferences: false,
     network: { hosts: ["api.example.test"], connections: [{ key: "service", label: "Service", inject: { header: "Authorization", format: "Bearer {value}" } }], secrets: [{ key: "key", label: "Key", inject: { header: "Authorization", format: "Bearer {value}" } }] }, mailReader: { tool: "read_mail", hosts: ["mail.example.test"], markRead: true } });
   const residentDeclaration = parseExtensionRuntime({ html: declaration.html, tools: [] }, true);
@@ -76,6 +79,9 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
         joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: "extensions/main.js", form, runtime: manifestRuntime, taskView }] } } }));
       await writeFile(join(destination, "extensions/main.js"), "export default function setup() {}\n");
       await writeFile(join(destination, "ui/task/index.html"), "<!doctype html><title>Task evidence</title>");
+      await mkdir(join(destination, "ui/review"));
+      await writeFile(join(destination, "ui/review/index.html"), '<h1>Review</h1><script src="./review.js"></script>');
+      await writeFile(join(destination, "ui/review/review.js"), 'document.body.dataset.ready = "review";');
       await writeFile(join(destination, "ui/logic/index.html"), '<!doctype html><html><head><script src="./runtime.js"></script></head><body></body></html>');
       await writeFile(join(destination, "ui/logic/runtime.js"), installedResource === resident ? "void joko.taskView({sessionId: 'other-task'});" : String.raw`
         let writes = 0, sends = 0, taskViewActions;
@@ -255,6 +261,12 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
   try {
     await surfaces.initialize(); await runtime.start();
     const provider = providers.get(`${id}-runtime`)!; expect(provider, startupErrors.join("; ")).toBeDefined();
+    expect(provider.tools.find(tool => tool.name === "inspect")?.appResourceUri).toBe("ui://sample/review");
+    expect(provider.tools.some(tool => tool.name === "usage")).toBe(false);
+    const app = new AppConnection(provider.appConfig!("task"));
+    const resourcePage = await app.resource("ui://sample/review");
+    expect(resourcePage.result.contents[0]).toMatchObject({ text: expect.stringContaining("data:text/javascript;base64,") });
+    expect(JSON.stringify(resourcePage.result)).not.toContain("runtime.js");
     const subject = { extensionId: id, packageName: "@sample/mail" };
     await expect(provider.callTool("missing_handler", {}, undefined, context)).rejects.toThrow("Tool handler unavailable");
     expect(store.readExtensionUsage(subject)).toEqual({ historyGeneration: 0n, callsLast7Days: 0n });
@@ -264,6 +276,9 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     expect(store.clearExtensionUsage(subject, 0n)).toBe(true);
     await expect(admittedBeforeClear).resolves.toMatchObject({ isError: false });
     expect(store.readExtensionUsage(subject)).toEqual({ historyGeneration: 1n, callsLast7Days: 0n });
+    const client = await app.getClient();
+    await expect(client.callTool({ name: "inspect" })).rejects.toThrow("MCP_APP_TOOL_NOT_VISIBLE");
+    await expect(client.callTool({ name: "usage" })).resolves.toMatchObject({ isError: true, structuredContent: { nonceVisible: false } });
     const managed = await provider.callTool("tasks", {}, undefined, context);
     expect(managed.structuredContent).toMatchObject({ task: { taskId: "managed-task", revision: "configuration", hidden: true, usage: "1" },
       text: { ok: true, text: '{"summary":"Done"}' }, failureCode: "TASK_NOT_FOUND", hasCredentials: false });
@@ -431,6 +446,10 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     const pendingResult = provider.callTool("text", { key: pendingKey }, undefined, context).then(() => false, () => true);
     await vi.waitFor(() => expect(delayedText.has(pendingKey)).toBe(true));
     projects.setEnabled(project.id, "connection", extension(), false, 0n);
+    await expect(app.resource("ui://sample/review")).rejects.toThrow("disabled for this project");
+    expect(() => provider.appConfig!("task")).toThrow("disabled for this project");
+    expect(provider.appConfig!("other-task").transport).toBe("plugin");
+    await app.close();
     expect(provider.includeForTarget?.("target")).toBe(false);
     expect(provider.includeForSession?.("task", "target")).toBe(false);
     expect(provider.includeForTarget?.("other-target")).toBe(true);

@@ -36,7 +36,7 @@ const cardSettingKey = (cardId: string): string => `runtime.mcp-app-card.${cardI
 interface Options {
   readonly store: OperationalStore;
   readonly vault: CredentialVault;
-  readonly config: (serverId: string) => AppServerConfig | undefined;
+  readonly config: (serverId: string, sessionId: string) => AppServerConfig | undefined;
   readonly redact: (value: string) => string;
   readonly authorizeTool: (sessionId: string, serverId: string, toolName: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<void>;
   readonly sendMessage: (sessionId: string, serverId: string, content: unknown[], assertCurrent: McpAppMessageGuard) => Promise<void>;
@@ -82,7 +82,7 @@ export class McpAppsManager {
 
   async capture(input: McpAppCaptureInput): Promise<McpAppCapture | undefined> {
     input.assertCurrent();
-    const config = this.#options.config(input.serverId);
+    const config = this.#options.config(input.serverId, input.sessionId);
     if (this.#closed || config === undefined) return;
     const session = this.#options.store.getSession(input.sessionId).descriptor;
     if (session.archived || session.deletedAt !== undefined) return;
@@ -176,7 +176,7 @@ export class McpAppsManager {
   #write(sessionId: string, cardId: string, record: McpAppRecord): void {
     const original = this.#admissions.get(cardId) ?? this.#read(sessionId, cardId);
     this.#assertScope(original);
-    const config = this.#options.config(record.serverId);
+    const config = this.#options.config(record.serverId, sessionId);
     if (original.sessionId !== sessionId || config === undefined || this.host.serverRevision(config) !== record.serverRevision)
       throw new Error("MCP_APP_SERVER_CHANGED");
     const safeRecord = redactRecord(record, this.#options.redact);

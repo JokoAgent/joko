@@ -5,9 +5,10 @@ import { compileFunction } from "node:vm";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { createRouterTransport } from "@connectrpc/connect";
 import { createConnectTransport } from "@joko/connection-transport/node";
-import { ConnectionService, McpAppNativeService, McpAppService, McpAppOperation,
+import { ConnectionService, McpAppNativeOperation, McpAppNativeService, McpAppService, McpAppOperation,
   McpAppServiceOperateRequestSchema, McpAppServiceOperateResponseSchema } from "@joko/contracts";
-import type { HeadersReceivedResponse, OnHeadersReceivedListenerDetails, WebContents, WebFrameMain } from "electron";
+import { protocol, session, type HeadersReceivedResponse, type OnBeforeRequestListenerDetails, type OnHeadersReceivedListenerDetails,
+  type WebContents, type WebFrameMain } from "electron";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { DesktopMcpAppHost, MCP_APP_CAPTURE, MCP_APP_CHANNEL, MCP_APP_SCHEME } from "../src/mcp-app-host.js";
@@ -30,17 +31,23 @@ function frame(url: string, parent: WebFrameMain | null = null): WebFrameMain {
   return { url, parent, isDestroyed: () => false } as unknown as WebFrameMain;
 }
 
-async function fixture() {
+async function fixture(packageEntry = "") {
   const owner = { profileId: "profile", serverId: "server", origin: "https://mcp.example", endpointPublicKey: `ed25519:${"a".repeat(64)}` };
   const contents = Object.assign(new EventEmitter(), { id: 17, isDestroyed: () => false });
   const event = { sender: contents as unknown as WebContents, returnValue: undefined as unknown };
   const teardown = vi.fn(() => ({}));
+  const asset = vi.fn((path: string) => ({ assetMimeType: "text/css", asset: Buffer.from(path) }));
   vi.mocked(createConnectTransport).mockImplementation(options => createRouterTransport(router => {
     router.service(ConnectionService, { getServerInfo: () => ({ server: { serverId: owner.serverId } }) });
     router.service(McpAppNativeService, { operate: (request, context) => {
       expect(request.view?.operation).toBe(McpAppOperation.OPEN);
       expect(context.requestHeader.get("authorization")).toBe(`Bearer ${"k".repeat(43)}`);
-      return { document: { viewId: "view", html: "<!doctype html><title>Controlled application</title>" } };
+      if (request.operation === McpAppNativeOperation.READ_ASSET) {
+        expect(request.view?.viewId).toBe("view");
+        return asset(request.assetPath);
+      }
+      expect(request.supportsPackageAssets).toBe(true);
+      return { document: { viewId: "view", packageEntry, html: "<!doctype html><title>Controlled application</title>" } };
     } });
     router.service(McpAppService, { operate: teardown });
   }, { transport: { interceptors: options.interceptors ?? [] } }));
@@ -53,8 +60,37 @@ async function fixture() {
   const result = await ipc.handlers.get(MCP_APP_CHANNEL)!(event, event.returnValue, owner, bytes) as Uint8Array;
   const opened = fromBinary(McpAppServiceOperateResponseSchema, result);
   expect(opened.viewId).toBe("view");
-  return { host, contents, url: opened.proxyUrl, teardown };
+  return { host, contents, url: opened.proxyUrl, teardown, asset };
 }
+
+it("routes relative assets only from the registered package page to its authenticated native view", async () => {
+  const f = await fixture("pages/index.html");
+  const serve = vi.mocked(protocol.handle).mock.calls[0]![1];
+  const prepare = vi.mocked(session.defaultSession.webRequest.onBeforeSendHeaders).mock.calls[0]!.at(-1) as unknown as
+    (details: Partial<OnBeforeRequestListenerDetails> & { requestHeaders: Record<string, string> },
+      callback: (result: { requestHeaders?: Record<string, string>; cancel?: boolean }) => void) => void;
+  const origin = `${MCP_APP_SCHEME}://${new URL(f.url).hostname}-view`;
+  const page = `${origin}/assets/pages/index.html`;
+  expect(await (await serve(new Request(f.url))).text()).toContain(page);
+  const source = frame(page, frame(f.url)), url = `${origin}/assets/theme/a%20b.css?v=1`;
+  const details = { url, resourceType: "stylesheet", method: "GET", frame: source, webContentsId: f.contents.id } as OnBeforeRequestListenerDetails;
+  expect(f.host.allowRequest(details)).toBe(true);
+  expect(f.host.allowRequest({ ...details, method: "POST" })).toBe(false);
+  expect(f.host.allowRequest({ ...details, resourceType: "subFrame" })).toBe(false);
+  expect(f.host.allowRequest({ ...details, webContentsId: 99 })).toBe(false);
+  expect(f.host.allowRequest({ ...details, frame: frame(page, frame("https://other.invalid")) })).toBe(false);
+  expect((await serve(new Request(url))).status).toBe(403);
+  let headers: Record<string, string> = {};
+  prepare({ ...details, requestHeaders: {} }, result => { headers = result.requestHeaders!; });
+  const response = await serve(new Request(url, { headers }));
+  expect(response.headers.get("content-type")).toBe("text/css");
+  expect(response.headers.get("cache-control")).toBe("no-store");
+  expect(await response.text()).toBe("theme/a b.css");
+  expect((await serve(new Request(`${origin}/assets/theme%2Fa.css`, { headers }))).status).toBe(404);
+  f.contents.emit("render-process-gone");
+  expect((await serve(new Request(url, { headers }))).status).toBe(404);
+  expect(f.asset).toHaveBeenCalledExactlyOnceWith("theme/a b.css");
+});
 
 // Exercise Main's actual callback without starting the Electron application or
 // copying its CSP decision into the regression fixture.

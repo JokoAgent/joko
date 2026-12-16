@@ -239,6 +239,8 @@ export interface McpResultArtifactStore {
  * configuration. The provider remains responsible for its own lifecycle.
  */
 export interface BridgeToolProvider {
+  /** Only a managed extension can expose a task-bound local MCP App. */
+  appConfig?(sessionId: string): import("./mcp-apps/plugin.js").PluginAppConfig;
   readonly id: string;
   readonly generation: number;
   readonly available: boolean;
@@ -1000,7 +1002,16 @@ export class McpRouter {
   }
 
   /** Service-only configuration. Credential headers never enter generated UI contracts. */
-  appServerConfig(serverId: string): AppServerConfig | undefined {
+  appServerConfig(serverId: string, sessionId?: string): AppServerConfig | undefined {
+    const provider = this.#bridgeToolProviders.get(serverId);
+    if (provider) {
+      if (!sessionId || !provider.available || !provider.appConfig) return;
+      try {
+        const config = provider.appConfig(sessionId);
+        if (config.id === serverId) return config;
+      } catch { /* A retired or disabled installation has no App authority. */ }
+      return;
+    }
     const server = this.#servers.get(serverId);
     if (server === undefined || !server.input.enabled) return;
     try {
@@ -1048,7 +1059,7 @@ export class McpRouter {
     const grant = this.#snapshotGrants.get(snapshot), generation = grant?.serverGenerations.get(serverId);
     if (!grant || generation === undefined) throw new Error("MCP model channel has no original authority.");
     const runtime = this.#requireRuntime(serverId, generation), config = runtime.connection.appConnection?.config;
-    if (!config || config.transport === "stdio") return;
+    if (!config || config.transport === "stdio" || config.transport === "plugin") return;
     if (this.#modelChannels.size >= 256) throw new Error("MCP model connection limit reached.");
     let released = false;
     const connection = new AppConnection({ ...config, ...(config.headers ? { headers: { ...config.headers } } : {}) }, peer);
@@ -1568,6 +1579,15 @@ export class McpRouter {
         };
         guard();
         const authorizeTaskPath = !input.hostedExecutor && grant.productScope !== undefined ? admission?.authorizeTaskPath : undefined;
+        const appTool = bridgeProvider.appConfig && bridgeProvider.tools.find(tool => tool.name === input.toolName);
+        if (appTool?.appResourceUri && appTool.inputSchema["type"] === "object") {
+          try {
+            appCapture = await this.#onAppToolCall?.({ sessionId: input.sessionId, serverId: input.serverId,
+              resourceUri: appTool.appResourceUri, tool: { name: appTool.name, inputSchema: { ...appTool.inputSchema, type: "object" } },
+              arguments: input.arguments ?? {}, assertCurrent: guard });
+          } catch { /* The original tool remains usable when its optional view is unavailable. */ }
+          guard();
+        }
         const execution = await this.#callBridgeToolProvider(
             bridgeProvider,
             serverGeneration,
@@ -1631,6 +1651,11 @@ export class McpRouter {
             () => assertDispatchedImageCredential !== undefined
           );
         guard();
+        if (appCapture) {
+          await appCapture.complete({ ...execution.result, content: [...execution.result.content] }).catch(() => undefined);
+          appCapture = undefined;
+          guard();
+        }
         hostImages = execution.hostImages;
         hostArtifacts = execution.hostArtifacts;
         const replay = this.#audioArtifacts?.replay(context);

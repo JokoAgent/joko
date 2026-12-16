@@ -7,6 +7,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, ListToolsResultSchema, ReadResourceRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { AppConnection } from "./connection.js";
+import type { PluginAppConfig } from "./plugin.js";
 import { McpAppsHost } from "./host.js";
 import { SdkMcpClientFactory } from "../mcp-router.js";
 import type { McpAppMessageGuard } from "./message.js";
@@ -191,6 +192,76 @@ await server.connect(new StdioServerTransport());`;
   expect(second.html).toContain('data-count="2"');
   current = { ...config, runtimeGeneration: 4 };
   await expect(host.poll("viewer", "task", second.viewId, 0)).rejects.toThrow("MCP_APP_SERVER_CHANGED");
+});
+
+it("reopens the original plugin App and keeps its app-only tools on the authorized task and revision", async () => {
+  const uri = "ui://plugin/chart";
+  const owner = {}, authorizeTool = vi.fn(async () => {});
+  const read = vi.fn(async () => "<h1>Original chart</h1>");
+  const call = vi.fn(async () => ({ content: [{ type: "text", text: "saved" }] }));
+  const config: PluginAppConfig = { id: "extension-test-runtime", transport: "plugin", revision: "original",
+    tools: [
+      { name: "chart", inputSchema: { type: "object" }, _meta: { ui: { resourceUri: uri } } },
+      { name: "save", inputSchema: { type: "object", properties: { value: { type: "number" } }, required: ["value"] },
+        _meta: { ui: { visibility: ["app"] } } },
+      { name: "private", inputSchema: { type: "object" }, _meta: { ui: { visibility: ["model"] } } }
+    ], pages: [{ uri, file: "ui/chart/index.html", assetRoot: "ui", prefersBorder: false }], assertCredentialsCurrent() {}, read, call };
+  const asset = vi.fn(async (): Promise<{ body: Buffer; mimeType: string }> => ({ body: Buffer.from("body{}"), mimeType: "text/css" }));
+  config.readAsset = asset;
+  let current = config, record: McpAppRecord;
+  const host = new McpAppsHost({ owner: () => owner, config: (id, session) => id === config.id && session === "task" ? current : undefined,
+    readCard: async () => record, writeCard: async () => {}, authorizeTool, sendMessage: async () => {} });
+  cleanup.push(() => host.reset());
+  record = { version: 1, serverId: config.id, serverRevision: host.serverRevision(config), resourceUri: uri,
+    tool: config.tools[0]!, arguments: { id: 8 }, result: { content: [{ type: "text", text: "current" }] } };
+  await expect(host.open("viewer", "wrong-task", "card", {})).rejects.toThrow("MCP_APP_SERVER_CHANGED");
+  expect(read).not.toHaveBeenCalled();
+  const first = await host.open("viewer", "task", "card", {});
+  expect(first).toMatchObject({ html: "<h1>Original chart</h1>", prefersBorder: false });
+  expect(first.csp).toContain("script-src 'self' 'unsafe-inline' data:");
+  await expect(host.readAsset("viewer", "task", first.viewId, "theme.css", new AbortController().signal)).rejects.toThrow();
+  expect(asset).not.toHaveBeenCalled();
+  await host.teardown("viewer", "task", first.viewId);
+  const second = await host.open("viewer", "task", "card", {});
+  expect(read).toHaveBeenCalledTimes(2);
+  const app = new App({ name: "chart", version: "1" }, {}, { autoResize: false });
+  const transport = new ViewTransport(host, second.viewId);
+  cleanup.push(async () => { await transport.close(); await app.close(); });
+  await app.connect(transport);
+  const list = await app.request({ method: "tools/list" }, ListToolsResultSchema);
+  expect(list.tools.map(t => t.name)).toEqual(["chart", "save"]);
+  await expect(app.callServerTool({ name: "private" })).rejects.toThrow("MCP_APP_TOOL_NOT_VISIBLE");
+  await expect(app.callServerTool({ name: "save", arguments: { value: "invalid" } })).rejects.toThrow("MCP_APP_INVALID_ARGUMENTS");
+  await expect(app.readServerResource({ uri: "ui://plugin/other" })).rejects.toThrow("MCP_APP_RESOURCE_UNAVAILABLE");
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(call).not.toHaveBeenCalled();
+  authorizeTool.mockRejectedValueOnce(new Error("DENIED"));
+  await expect(app.callServerTool({ name: "save", arguments: { value: 1 } })).rejects.toThrow("DENIED");
+  expect(call).not.toHaveBeenCalled();
+  await expect(app.callServerTool({ name: "save", arguments: { value: 2 } })).resolves.toMatchObject({ content: [{ text: "saved" }] });
+  expect(call).toHaveBeenCalledExactlyOnceWith("save", { value: 2 }, expect.any(AbortSignal));
+  const native = await host.open("window:fixture:desktop", "task", "card", {}, "open-package", true);
+  expect(native.packageEntry).toBe("chart/index.html");
+  expect(native.csp).toContain("connect-src 'self'");
+  const readAsset = (caller = "window:fixture:desktop") =>
+    host.readAsset(caller, "task", native.viewId, "theme.css", new AbortController().signal);
+  await expect(readAsset("other")).rejects.toThrow();
+  expect(asset).not.toHaveBeenCalled();
+  expect((await readAsset()).body.toString()).toBe("body{}");
+  expect(asset).toHaveBeenCalledExactlyOnceWith(uri, "theme.css", expect.any(AbortSignal));
+  const large = Buffer.alloc(4 * 1024 * 1024);
+  asset.mockResolvedValue({ body: large, mimeType: "text/css" });
+  for (let i = 0; i < 7; i++) expect((await readAsset()).body.length).toBe(large.length);
+  await expect(readAsset()).rejects.toThrow("MCP_APP_RESOURCE_TOO_LARGE");
+  const late = Promise.withResolvers<{ body: Buffer; mimeType: string }>();
+  asset.mockReturnValueOnce(late.promise);
+  const pending = readAsset();
+  await vi.waitFor(() => expect(asset).toHaveBeenCalledTimes(10));
+  current = { ...config, revision: "replacement" };
+  late.resolve({ body: Buffer.from("stale"), mimeType: "text/css" });
+  await expect(pending).rejects.toThrow("MCP_APP_SERVER_CHANGED");
+  await expect(host.open("viewer", "task", "card", {})).rejects.toThrow("MCP_APP_SERVER_CHANGED");
+  expect(read).toHaveBeenCalledTimes(3);
 });
 
 it("negotiates with the official View SDK and delivers complete inputs before private results", async () => {

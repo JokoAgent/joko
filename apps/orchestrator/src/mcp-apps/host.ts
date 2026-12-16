@@ -14,6 +14,7 @@ import type { McpAppRecord, McpAppDocument } from './types.js';
 import { MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from './types.js';
 import type { McpAppMessageGuard } from './message.js';
 import { AppConnection, type AppServerConfig } from './connection.js';
+import { readPluginPage } from './plugin.js';
 import {
   appCsp,
   boundedAppRecord,
@@ -27,7 +28,7 @@ import {
 
 export interface McpAppsHostDeps {
   owner(): object | undefined;
-  config(id: string): AppServerConfig | undefined;
+  config(id: string, sessionId: string): AppServerConfig | undefined;
   /** Desktop injects an owner-scoped vault key so revisions survive restarts. */
   revisionKey?(): string;
   readCard(sessionId: string, clientId: string): Promise<McpAppRecord>;
@@ -122,6 +123,7 @@ class ViewTransport implements Transport {
 }
 
 interface View {
+  assets?: { used: number; pending: number };
   lifetime: AbortController;
   disposal?: Promise<void>;
   openId?: string;
@@ -148,8 +150,9 @@ const transientRevisionKey = randomBytes(32).toString('hex');
 export function appServerRevision(config: AppServerConfig, key = transientRevisionKey): string {
   return createHmac('sha256', key)
     .update('joko:mcp-app-server-revision:v1\0')
-    .update(JSON.stringify(config.transport === 'stdio'
-      ? [config.id, config.transport, config.runtimeGeneration]
+    .update(JSON.stringify(config.transport === 'plugin'
+      ? [config.id, config.transport, config.revision]
+      : config.transport === 'stdio' ? [config.id, config.transport, config.runtimeGeneration]
       : [config.id, config.url, config.transport, config.headers]))
     .digest('hex');
 }
@@ -222,6 +225,7 @@ export class McpAppsHost {
     clientId: string,
     hostContext: McpUiHostContext,
     openId?: string,
+    nativeAssets = false,
   ): Promise<McpAppDocument> {
     const owner = this.captureOwner();
     const key = JSON.stringify([caller, sessionId, openId ?? randomUUID()]);
@@ -238,7 +242,7 @@ export class McpAppsHost {
     });
     try {
       return await Promise.race([
-        this.openView(caller, sessionId, clientId, hostContext, pending.abort.signal, openId),
+        this.openView(caller, sessionId, clientId, hostContext, pending.abort.signal, openId, nativeAssets),
         cancelled,
       ]);
     } finally {
@@ -295,6 +299,7 @@ export class McpAppsHost {
     hostContext: McpUiHostContext,
     signal: AbortSignal,
     openId?: string,
+    nativeAssets = false,
   ): Promise<McpAppDocument> {
     await this.sweep();
     signal.throwIfAborted();
@@ -307,7 +312,7 @@ export class McpAppsHost {
       throw new Error('MCP_APP_VIEW_LIMIT');
     let record = await this.deps.readCard(sessionId, clientId);
     signal.throwIfAborted();
-    const config = this.currentConfig(record.serverId);
+    const config = this.currentConfig(record.serverId, sessionId);
     if (!config || this.serverRevision(config) !== record.serverRevision)
       throw new Error('MCP_APP_SERVER_CHANGED');
     const connectionId = (record as McpAppRecord & { connectionId?: string }).connectionId;
@@ -334,12 +339,17 @@ export class McpAppsHost {
       const tool = (await connection.tools(signal)).find((item) => item.name === record.tool.name);
       if (!tool || uiToolUri(tool) !== record.resourceUri)
         throw new Error('MCP_APP_TOOL_UNAVAILABLE');
-      const loaded = await connection.resource(record.resourceUri, signal);
+      const page = config.transport === 'plugin' ? config.pages.find(item => item.uri === record.resourceUri) : undefined;
+      const packageEntry = nativeAssets && page?.assetRoot && config.transport === 'plugin' && config.readAsset
+        ? page.file.slice(page.assetRoot.length + 1) : undefined;
+      const loaded = packageEntry && config.transport === 'plugin'
+        ? { result: await readPluginPage(config, record.resourceUri, signal, true), meta: undefined }
+        : await connection.resource(record.resourceUri, signal);
       signal.throwIfAborted();
       const resource = readAppResource(loaded.result, record.resourceUri, loaded.meta);
-      const policy = appCsp(resource.meta);
+      const policy = appCsp(resource.meta, packageEntry ? 'native' : page?.assetRoot ? 'inline' : undefined);
       if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
-      const current = this.currentConfig(record.serverId);
+      const current = this.currentConfig(record.serverId, sessionId);
       if (!current || this.serverRevision(current) !== record.serverRevision || connection.isClosed)
         throw new Error('MCP_APP_SERVER_CHANGED');
       // Recheck after async resource loading so simultaneous opens share the limit.
@@ -351,6 +361,7 @@ export class McpAppsHost {
       const viewId = randomUUID();
       const document: McpAppDocument = {
         viewId,
+        ...(packageEntry ? { packageEntry } : {}),
         html: resource.html,
         csp: policy.header,
         policy: policy.csp,
@@ -387,6 +398,7 @@ export class McpAppsHost {
         { hostContext: context },
       );
       const view: View = {
+        ...(packageEntry ? { assets: { used: Buffer.byteLength(resource.html), pending: 0 } } : {}),
         lifetime: new AbortController(),
         openId,
         owner,
@@ -698,8 +710,8 @@ export class McpAppsHost {
     }
   }
 
-  private currentConfig(serverId: string): AppServerConfig | undefined {
-    try { return this.deps.config(serverId); }
+  private currentConfig(serverId: string, sessionId: string): AppServerConfig | undefined {
+    try { return this.deps.config(serverId, sessionId); }
     catch { return undefined; }
   }
 
@@ -717,11 +729,31 @@ export class McpAppsHost {
 
   private view(caller: string, sessionId: string, id: string): View {
     const view = this.ownedView(caller, sessionId, id);
-    const config = this.currentConfig(view.record.serverId);
+    const config = this.currentConfig(view.record.serverId, view.sessionId);
     if (!config || this.serverRevision(config) !== view.record.serverRevision)
       throw new Error('MCP_APP_SERVER_CHANGED');
     view.lastUsed = Date.now();
     return view;
+  }
+
+  async readAsset(caller: string, sessionId: string, id: string, path: string, signal: AbortSignal) {
+    const view = this.view(caller, sessionId, id);
+    const { assets, connection: { config } } = view;
+    if (!assets || config.transport !== 'plugin' || !config.readAsset || !path || path.length > 256 || assets.pending >= 32)
+      throw new Error('MCP_APP_RESOURCE_UNAVAILABLE');
+    const lifetime = AbortSignal.any([signal, view.lifetime.signal]);
+    assets.pending++;
+    try {
+      lifetime.throwIfAborted();
+      await this.assertCurrentView(id, view);
+      const resource = await config.readAsset(view.record.resourceUri, path, lifetime);
+      await this.assertCurrentView(id, view);
+      lifetime.throwIfAborted();
+      if (resource.body.length > MCP_APPS_MAX_BYTES || resource.body.length + assets.used > 32 * 1024 * 1024)
+        throw new Error('MCP_APP_RESOURCE_TOO_LARGE');
+      assets.used += resource.body.length;
+      return resource;
+    } finally { assets.pending--; }
   }
 
   async dispatch(caller: string, sessionId: string, id: string, input: unknown): Promise<void> {
@@ -883,7 +915,7 @@ export class McpAppsHost {
     try { await view.bridge.close(); }
     finally {
       const entry = this.connections.get(this.connectionIds.get(view.connection) ?? '');
-      const config = this.currentConfig(view.record.serverId);
+      const config = this.currentConfig(view.record.serverId, view.sessionId);
       if (entry?.retired || !config || this.serverRevision(config) !== view.record.serverRevision) await this.releaseConnection(view.connection);
     }
   }
@@ -896,7 +928,7 @@ export class McpAppsHost {
       if (item.owner === this.deps.owner()) {
         try {
           const card = await this.deps.readCard(item.sessionId, item.clientId);
-          const config = this.deps.config(item.serverId);
+          const config = this.deps.config(item.serverId, item.sessionId);
           current =
             item.owner === this.deps.owner() &&
             !!config &&
@@ -926,7 +958,7 @@ export class McpAppsHost {
       };
       try {
         const card = await this.deps.readCard(sessionId, item.clientId);
-        const config = this.deps.config(item.serverId);
+        const config = this.deps.config(item.serverId, sessionId);
         if (owner !== this.deps.owner()) return empty;
         if (
           !config ||
@@ -957,7 +989,7 @@ export class McpAppsHost {
         );
         if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
         for (const [index, item] of captured.entries()) {
-          const config = this.deps.config(item.serverId);
+          const config = this.deps.config(item.serverId, sessionId);
           if (
             !config ||
             this.serverRevision(config) !== item.revision ||
@@ -997,7 +1029,7 @@ export class McpAppsHost {
 
   private async sweep(): Promise<void> {
     for (const [id, view] of this.views) {
-      const config = this.currentConfig(view.record.serverId);
+      const config = this.currentConfig(view.record.serverId, view.sessionId);
       const serverChanged = !config || this.serverRevision(config) !== view.record.serverRevision;
       if (
         view.owner !== this.deps.owner() || view.connection.isClosed ||

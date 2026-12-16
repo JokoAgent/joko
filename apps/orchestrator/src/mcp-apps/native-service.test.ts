@@ -11,6 +11,7 @@ function fixture() {
   const connection = { id: "connection", deviceId: "native-device" };
   const host = { open: vi.fn(async () => ({ viewId: "view", html: "Private View", csp: "default-src 'none'", prefersBorder: true,
     policy: { frameDomains: ["https://frames.example.test"] } })), releaseCaller: vi.fn(async () => {}), teardown: vi.fn(async () => {}),
+    readAsset: vi.fn(async () => ({ body: Buffer.from("body{}"), mimeType: "text/css" })),
     dispatch: vi.fn(async () => {}), poll: vi.fn(async () => []), cancelOpen: vi.fn(async () => {}) };
   const manager = { host, nativeDevice: vi.fn(() => true), callerForDevice: vi.fn(() => "device:connection"), retainNativeView: vi.fn() };
   const connections = { authenticate: vi.fn(() => connection), fence: vi.fn(() => { if (!current) throw new Error("revoked"); }), onRevoked: vi.fn(() => () => {}) };
@@ -32,12 +33,27 @@ it("binds private native documents and transport to the original authenticated d
   const f = fixture(), response = await f.operate(f.request, f.context());
   expect(response.document).toMatchObject({ html: "Private View", viewId: "view", frameDomains: ["https://frames.example.test"] });
   expect(f.manager.callerForDevice).toHaveBeenCalledWith("connection", "native-device", "native-owner");
-  expect(f.host.open).toHaveBeenCalledWith("device:connection", "task", "card", {}, "open");
+  expect(f.host.open).toHaveBeenCalledWith("device:connection", "task", "card", {}, "open", false);
   expect(f.manager.retainNativeView).toHaveBeenCalledWith("view", expect.any(Function));
   f.request.operation = McpAppNativeOperation.MESSAGE; f.request.view!.viewId = "view";
   f.request.messageJson = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   await f.operate(f.request, f.context());
   expect(f.host.dispatch).toHaveBeenCalledWith("device:connection", "task", "view", { jsonrpc: "2.0", id: 1, method: "tools/list" });
+});
+it("fences package assets to the native desktop window and drops a read after revocation", async () => {
+  const f = fixture();
+  f.request.supportsPackageAssets = true;
+  f.request.view!.viewId = "view";
+  f.request.operation = McpAppNativeOperation.READ_ASSET;
+  f.request.assetPath = "theme/style.css";
+  await expect(f.operate(f.request, f.context())).rejects.toMatchObject({ code: Code.InvalidArgument });
+  expect(f.host.readAsset).not.toHaveBeenCalled();
+  f.manager.callerForDevice.mockReturnValue("window:connection:native-owner");
+  const result = await f.operate(f.request, f.context());
+  expect(f.host.readAsset).toHaveBeenCalledExactlyOnceWith("window:connection:native-owner", "task", "view", "theme/style.css", expect.any(AbortSignal));
+  expect(result.assetMimeType).toBe("text/css");
+  f.host.readAsset.mockImplementationOnce(async () => { f.revoke(); return { body: Buffer.from("private"), mimeType: "text/css" }; });
+  await expect(f.operate(f.request, f.context())).rejects.toMatchObject({ code: Code.FailedPrecondition });
 });
 it("reclaims a late native open when the Connection is revoked during resource loading", async () => {
   const f = fixture();

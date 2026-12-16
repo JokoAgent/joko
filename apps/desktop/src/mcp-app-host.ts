@@ -18,7 +18,25 @@ const MAX_BYTES = 4 * 1024 * 1024;
 interface Owner { readonly profileId: string; readonly serverId: string; readonly origin: string; readonly endpointPublicKey?: string; readonly transportKind?: 'https' | 'iroh' | 'tailcat' | 'webrtc' | 'http-connect' }
 interface Route { readonly owner: Owner; readonly transport: Transport; readonly assertCurrent: () => void; readonly uiOwnerId: string }
 interface Entry { readonly localId: string; readonly document: McpAppNativeDocument; readonly contents: WebContents;
-  readonly route: Route; readonly request: McpAppServiceOperateRequest; readonly key: string; frame?: WebFrameMain }
+  readonly route: Route; readonly request: McpAppServiceOperateRequest; readonly key: string; frame?: WebFrameMain; assetFrame?: WebFrameMain }
+
+const ASSET_PREFIX = "/assets/";
+function pagePath(document: McpAppNativeDocument): string {
+  if (!document.packageEntry) return "/resource";
+  const path = document.packageEntry.split("/");
+  if (document.packageEntry.length > 2048 || !/\.html?$/iu.test(document.packageEntry)
+    || path.some(part => !/^[a-z0-9@][a-z0-9@._+ -]*$/iu.test(part) || /[. ]$/u.test(part))) throw new Error("Invalid App entry");
+  return ASSET_PREFIX + path.map(encodeURIComponent).join("/");
+}
+function packageAsset(entry: Entry, url: URL): boolean {
+  return !!entry.document.packageEntry && url.hostname === `${entry.localId}-view` && url.pathname.startsWith(ASSET_PREFIX)
+    && url.pathname !== pagePath(entry.document);
+}
+function ownsAssetFrame(entry: Entry, frame: WebFrameMain | null | undefined): frame is WebFrameMain {
+  return !!frame && !frame.isDestroyed() && (!entry.assetFrame || entry.assetFrame === frame)
+    && frame.url === `${MCP_APP_SCHEME}://${entry.localId}-view${pagePath(entry.document)}`
+    && frame.parent?.url === `${MCP_APP_SCHEME}://${entry.localId}/sandbox`;
+}
 
 /** Main owns private documents, source-frame identity and original authenticated transport. */
 export class DesktopMcpAppHost {
@@ -65,11 +83,13 @@ export class DesktopMcpAppHost {
       request.uiOwnerId = route.uiOwnerId;
       let response = create(McpAppServiceOperateResponseSchema);
       if (request.operation === McpAppOperation.OPEN) {
-        const opened = await createClient(McpAppNativeService, route.transport).operate({ view: request, operation: McpAppNativeOperation.OPEN }, { timeoutMs: 120_000 });
+        const opened = await createClient(McpAppNativeService, route.transport).operate({ view: request, operation: McpAppNativeOperation.OPEN,
+          supportsPackageAssets: true }, { timeoutMs: 120_000 });
         const document = opened.document;
         if (!document || !document.viewId || Buffer.byteLength(document.html) > MAX_BYTES) throw new Error("Invalid application document");
         try {
           route.assertCurrent();
+          pagePath(document);
           if ([...this.#documents.values()].filter(entry => entry.contents === event.sender).length >= 16) throw new Error("Application View limit");
           const entry: Entry = { localId: randomUUID(), document, contents: event.sender, route, request: { ...request, viewId: document.viewId }, key: randomUUID() };
           this.#documents.set(entry.localId, entry); this.#views.set(document.viewId, entry);
@@ -84,12 +104,20 @@ export class DesktopMcpAppHost {
       return toBinary(McpAppServiceOperateResponseSchema, response);
     });
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${MCP_APP_SCHEME}://*/*`] }, (details, callback) => {
-      const url = new URL(details.url), entry = this.#documents.get(url.hostname);
-      if (url.pathname !== "/bridge") { callback({ requestHeaders: details.requestHeaders }); return; }
+      const url = new URL(details.url), entry = this.#documents.get(url.hostname.replace(/-view$/u, ""));
+      const asset = entry && packageAsset(entry, url);
+      if (url.pathname !== "/bridge" && !asset) { callback({ requestHeaders: details.requestHeaders }); return; }
       try {
-        if (!entry || details.method !== "POST" || !details.frame || entry.contents.id !== details.webContentsId
-          || details.frame.url !== `${MCP_APP_SCHEME}://${entry.localId}/sandbox` || entry.frame && entry.frame !== details.frame) throw new Error("Invalid frame");
-        entry.route.assertCurrent(); entry.frame = details.frame;
+        if (!entry || !details.frame || entry.contents.id !== details.webContentsId) throw new Error("Invalid frame");
+        entry.route.assertCurrent();
+        if (asset) {
+          if (details.method !== "GET" || !ownsAssetFrame(entry, details.frame)) throw new Error("Invalid App asset frame");
+          entry.assetFrame = details.frame;
+        } else {
+          if (details.method !== "POST" || url.hostname !== entry.localId
+            || details.frame.url !== `${MCP_APP_SCHEME}://${entry.localId}/sandbox` || entry.frame && entry.frame !== details.frame) throw new Error("Invalid frame");
+          entry.frame = details.frame;
+        }
         const headers = Object.fromEntries(Object.entries(details.requestHeaders).filter(([key]) => key.toLowerCase() !== FRAME_HEADER.toLowerCase()));
         callback({ requestHeaders: { ...headers, [FRAME_HEADER]: entry.key } });
       } catch { callback({ cancel: true }); }
@@ -102,6 +130,8 @@ export class DesktopMcpAppHost {
       const url = new URL(details.url), id = url.hostname.replace(/-view$/u, ""), entry = this.#documents.get(id);
       if (!entry || entry.contents.id !== details.webContentsId) return false;
       entry.route.assertCurrent();
+      if (packageAsset(entry, url)) return details.method === "GET" && details.resourceType !== "mainFrame"
+        && details.resourceType !== "subFrame" && ownsAssetFrame(entry, details.frame);
       return url.pathname === "/bridge" ? details.method === "POST" && details.frame?.url === `${MCP_APP_SCHEME}://${id}/sandbox`
         : details.method === "GET" && details.resourceType === "subFrame";
     } catch { return false; }
@@ -143,7 +173,7 @@ export class DesktopMcpAppHost {
     return { owner, transport, assertCurrent, uiOwnerId: `desktop-${event.sender.id}-${occurrence}` };
   }
   async #native(entry: Entry, request: { readonly operation: McpAppNativeOperation; readonly messageJson?: string; readonly after?: bigint;
-    readonly linkId?: string; readonly url?: string; readonly success?: boolean }) {
+    readonly linkId?: string; readonly url?: string; readonly success?: boolean; readonly assetPath?: string }) {
     entry.route.assertCurrent();
     const response = await createClient(McpAppNativeService, entry.route.transport).operate({ ...request, view: entry.request }, { timeoutMs: 120_000 });
     entry.route.assertCurrent(); return response;
@@ -151,8 +181,23 @@ export class DesktopMcpAppHost {
   async #serve(request: Request): Promise<Response> {
     try {
       const url = new URL(request.url), id = url.hostname.replace(/-view$/u, ""), entry = this.#documents.get(id);
-      if (!entry || url.search || url.hash) return new Response(null, { status: 404 });
+      if (!entry || url.hash || url.username || url.password || url.port) return new Response(null, { status: 404 });
       entry.route.assertCurrent();
+      if (packageAsset(entry, url)) {
+        const frame = entry.assetFrame;
+        if (request.method !== "GET" || request.headers.get(FRAME_HEADER) !== entry.key || !ownsAssetFrame(entry, frame))
+          return new Response(null, { status: 403 });
+        const segments = url.pathname.slice(ASSET_PREFIX.length).split("/").map(segment => decodeURIComponent(segment));
+        if (segments.some(part => !part || part === "." || part === ".." || /[/\\%]/u.test(part))) return new Response(null, { status: 404 });
+        const result = await this.#native(entry, { operation: McpAppNativeOperation.READ_ASSET, assetPath: segments.join("/") });
+        if (request.signal.aborted || this.#documents.get(id) !== entry || !ownsAssetFrame(entry, frame)
+          || result.asset.length > MAX_BYTES || !result.assetMimeType) return new Response(null, { status: 410 });
+        return new Response(new Uint8Array(result.asset), { headers: {
+          "content-type": result.assetMimeType, "cache-control": "no-store", "x-content-type-options": "nosniff",
+          "content-security-policy": "default-src 'none'", "access-control-allow-origin": "null", "referrer-policy": "no-referrer"
+        } });
+      }
+      if (url.search) return new Response(null, { status: 404 });
       if (url.pathname === "/bridge" && url.hostname === id) {
         if (request.method !== "POST" || request.headers.get(FRAME_HEADER) !== entry.key || entry.frame?.url !== `${MCP_APP_SCHEME}://${id}/sandbox`) return new Response(null, { status: 403 });
         const reader = request.body?.getReader(); if (!reader) return new Response(null, { status: 400 });
@@ -171,9 +216,9 @@ export class DesktopMcpAppHost {
         }
         return Response.json(result, { headers: { "cache-control": "no-store" } });
       }
-      const sandbox = url.hostname === id && url.pathname === "/sandbox", resource = url.hostname === `${id}-view` && url.pathname === "/resource";
+      const sandbox = url.hostname === id && url.pathname === "/sandbox", resource = url.hostname === `${id}-view` && url.pathname === pagePath(entry.document);
       if (request.method !== "GET" || !sandbox && !resource) return new Response(null, { status: 404 });
-      return new Response(sandbox ? mcpAppDirectSandboxDocument(`${MCP_APP_SCHEME}://${id}-view/resource`, `${MCP_APP_SCHEME}://${id}/bridge`, true) : entry.document.html, { headers: {
+      return new Response(sandbox ? mcpAppDirectSandboxDocument(`${MCP_APP_SCHEME}://${id}-view${pagePath(entry.document)}`, `${MCP_APP_SCHEME}://${id}/bridge`, true) : entry.document.html, { headers: {
         "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
         "content-security-policy": sandbox ? `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src ${MCP_APP_SCHEME}://${id}-view; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'` : entry.document.csp,
         "permissions-policy": "camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=()"
@@ -196,7 +241,8 @@ export class DesktopMcpAppHost {
       if (domains !== undefined) { if (!mcpAppFrameUrlAllowed(event.url, domains)) event.preventDefault(); return; }
       if (!source.startsWith(`${MCP_APP_SCHEME}:`)) return;
       try { const from = new URL(source), to = new URL(event.url);
-        if (to.protocol !== `${MCP_APP_SCHEME}:` || to.hostname !== (from.hostname.endsWith("-view") ? from.hostname : `${from.hostname}-view`) || to.pathname !== "/resource") event.preventDefault();
+        const entry = this.#documents.get(from.hostname.replace(/-view$/u, ""));
+        if (!entry || to.protocol !== `${MCP_APP_SCHEME}:` || to.hostname !== `${entry.localId}-view` || to.pathname !== pagePath(entry.document)) event.preventDefault();
       } catch { event.preventDefault(); }
     });
     contents.on("before-input-event", (event, input) => {

@@ -8,6 +8,7 @@ import type { ExtensionLibraryDescriptor, ExtensionMainViewDescriptor, Extension
 import { EXTENSION_VIEW_LIFECYCLE_ASSET, EXTENSION_VIEW_LIFECYCLE_SCRIPT, MOBILE_SETTINGS_LIFECYCLE_SCRIPT } from "./extension-view-lifecycle.js";
 import { inspectPiPackageCatalog } from "./pi-package-compatibility.js";
 import { isolatedExtensionDocument } from "./extension-main-view-document.js";
+import { MCP_APPS_MAX_BYTES } from "./mcp-apps/protocol.js";
 import type { PiInstalledPackageLease, PiResourceManager } from "./resource-manager.js";
 
 export const EXTENSION_MAIN_VIEW_CONTENT_SECURITY_POLICY = [
@@ -341,6 +342,71 @@ export class ExtensionMainViewManager {
         throw error;
       }
     });
+  }
+
+  /** Resolve the exact declared UI in the runtime's existing inspected package
+   * snapshot. The App never learns its runtime endpoint or package directory. */
+  #appPage(surfaceId: string, connectionId: string, uri: string, signal: AbortSignal, assertSession: () => void) {
+    const surface = this.#surfaces.get(surfaceId);
+    const page = surface?.authority.runtime?.mcpApps?.ui.resources.find(resource => resource.uri === uri);
+    if (!surface || !page || surface.connectionId !== connectionId) throw new Error("MCP_APP_RESOURCE_UNAVAILABLE");
+    const lifetime = AbortSignal.any([signal, surface.lifetime.signal]);
+    const assertCurrent = async () => {
+      lifetime.throwIfAborted(); assertSession();
+      await surface.lease.assertCurrent();
+      await surface.assertAuthorityCurrent();
+      lifetime.throwIfAborted(); assertSession();
+      if (this.#closed || this.#surfaces.get(surfaceId) !== surface || surface.expiresAt <= this.#now()) throw new Error("MCP_APP_VIEW_UNAVAILABLE");
+    };
+    const root = join(surface.root, "package");
+    const limit = Math.min(this.#maximumAssetBytes, MCP_APPS_MAX_BYTES);
+    const readAsset = async (path: string) => {
+      if (!page.assetRoot || !isPluginAssetPath(path)) throw new Error("MCP_APP_RESOURCE_UNAVAILABLE");
+      const directory = safeAssetPath(root, page.assetRoot);
+      const mimeType = MIME_TYPES[posix.extname(path).toLowerCase()];
+      if (!mimeType) throw new Error("MCP_APP_RESOURCE_UNAVAILABLE");
+      await assertCurrent();
+      await assertContainedCanonicalDirectory(root, directory, "Extension App asset root");
+      const asset = await readStableAsset(directory, safeAssetPath(directory, path), limit, false, true);
+      await assertCurrent();
+      return { body: asset.body!, mimeType };
+    };
+    return { root, limit, page, lifetime, assertCurrent, readAsset };
+  }
+
+  async readAppAsset(surfaceId: string, connectionId: string, uri: string, path: string, signal: AbortSignal, assertSession: () => void) {
+    return this.#appPage(surfaceId, connectionId, uri, signal, assertSession).readAsset(path);
+  }
+
+  async readAppResource(surfaceId: string, connectionId: string, uri: string, signal: AbortSignal, assertSession: () => void,
+    nativeAssets = false): Promise<string> {
+    const { root, limit, page, lifetime, assertCurrent, readAsset } = this.#appPage(surfaceId, connectionId, uri, signal, assertSession);
+    await assertCurrent();
+    const entry = await readStableAsset(root, safeAssetPath(root, page.file), limit, false, true);
+    await assertCurrent();
+    let html = entry.body!;
+    if (page.assetRoot !== undefined && !nativeAssets) {
+      const assets = new Map<string, Promise<{ body: Buffer; mimeType: string }>>();
+      let total = entry.size;
+      html = await isolatedExtensionDocument({ html, mcpApp: true, signal: lifetime, assertCurrent,
+        entry: posix.relative(page.assetRoot, page.file), read: async path => {
+          let pending = assets.get(path);
+          if (!pending) {
+            if (assets.size >= 1024) throw new Error("MCP_APP_RESOURCE_TOO_LARGE");
+            pending = (async () => {
+              const asset = await readAsset(path);
+              total += asset.body.length;
+              if (total > 32 * 1024 * 1024) throw new Error("MCP_APP_RESOURCE_TOO_LARGE");
+              return asset;
+            })();
+            assets.set(path, pending);
+          }
+          return pending;
+        } });
+    }
+    await assertCurrent();
+    if (html.length > limit) throw new Error("MCP_APP_RESOURCE_TOO_LARGE");
+    return new TextDecoder("utf-8", { fatal: true }).decode(html);
   }
 
   async getSurface(surfaceId: string, connectionId: string, renew?: "publisher" | "visible", signal?: AbortSignal): Promise<ExtensionMainViewSurface> {
@@ -702,26 +768,33 @@ function safeAssetPath(root: string, value: string): string {
   return candidate;
 }
 
-async function readStableAsset(root: string, path: string, maximumBytes: number, head: boolean): Promise<{ readonly size: number; readonly body?: Buffer }> {
+function isPluginAssetPath(path: string): boolean {
+  if (path.length > 256 || !/\.(?:m?js|css|json|wasm|woff2?|ttf|otf|png|jpe?g|webp|svg|gif|avif|ico)$/iu.test(path)) return false;
+  return path.split("/").every(segment => segment.length <= 64 && /^[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd} ._-]*$/u.test(segment)
+    && !/[. ]$|\p{Default_Ignorable_Code_Point}/u.test(segment)
+    && !/^(?:MAIN\.JS|PACKAGE\.JSON|GHOST\.JSON)$|^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/u.test(segment.normalize("NFKC").toUpperCase()));
+}
+
+async function readStableAsset(root: string, path: string, maximumBytes: number, head: boolean, singleLink = false): Promise<{ readonly size: number; readonly body?: Buffer }> {
   let before;
   try {
     before = await lstat(path);
   } catch {
     throw new ExtensionMainViewError(404, "Extension main-view asset not found.");
   }
-  if (!before.isFile() || before.isSymbolicLink()) throw new ExtensionMainViewError(404, "Extension main-view asset not found.");
+  if (!before.isFile() || before.isSymbolicLink() || singleLink && before.nlink !== 1) throw new ExtensionMainViewError(404, "Extension main-view asset not found.");
   if (before.size > maximumBytes) throw new ExtensionMainViewError(413, "Extension main-view asset is too large.");
   const canonical = await realpath(path);
   if (!within(root, canonical) || !samePath(path, canonical)) throw new ExtensionMainViewError(404, "Extension main-view asset not found.");
   const handle = await open(canonical, constants.O_RDONLY);
   try {
     const opened = await handle.stat();
-    if (!opened.isFile() || opened.size !== before.size || opened.mtimeMs !== before.mtimeMs || !sameIdentity(before, opened)) {
+    if (!opened.isFile() || singleLink && opened.nlink !== 1 || opened.size !== before.size || opened.mtimeMs !== before.mtimeMs || !sameIdentity(before, opened)) {
       throw new ExtensionMainViewError(410, "Extension main-view asset changed.");
     }
     const body = head ? undefined : await handle.readFile();
     const after = await handle.stat();
-    if (after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || !sameIdentity(opened, after)
+    if (singleLink && after.nlink !== 1 || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || !sameIdentity(opened, after)
       || body !== undefined && body.length !== opened.size) throw new ExtensionMainViewError(410, "Extension main-view asset changed.");
     return { size: opened.size, ...(body === undefined ? {} : { body }) };
   } finally {
