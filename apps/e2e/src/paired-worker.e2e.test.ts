@@ -180,7 +180,12 @@ it("opens the original paired Worker directly from its dispatch receipt", { time
       await pane(sessionId).waitFor();
       await footer.getByRole("button", { name: browserLabel, exact: true }).click();
       await pane(webReceipt.workerSessionId).waitFor();
-      await page.waitForFunction(id => location.hash.split("?")[0] === `#/tasks/${encodeURIComponent(id)}`, webReceipt.workerSessionId);
+      await expect.poll(() => {
+        const [path, query] = new URL(page.url()).hash.split("?");
+        const route = new URLSearchParams(query);
+        return { path, profileId: route.get("profile"), serverId: route.get("server") };
+      }, { timeout: 30_000 }).toEqual({ path: `#/tasks/${encodeURIComponent(webReceipt.workerSessionId)}`,
+        profileId: expect.stringMatching(/\S/u), serverId });
       const selectedMachine = page.locator(".machine-switcher .machine-switcher__profile-main")
         .filter({ has: page.getByText(execution.baseUrl, { exact: true }) });
       await page.locator(".machine-switcher > summary").click();
