@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { capabilityNames, decodeModelSpeed, DeviceKind, OperationState, RunState } from "@joko/contracts";
+import { capabilityNames, decodeModelSpeed, DeviceKind, OperationState, RunState, sessionHandoffDetails } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
 import type { AdapterContext, PromptInput, SessionTree, SessionTreeNode } from "@joko/core";
 import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
@@ -75,7 +75,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
-  | "handoff-surface-error" | "wallpaper-surface-error" | "offline-creation-error"
+  | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
@@ -1072,9 +1072,10 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
   await returnToAndroidTasks();
   await openFixtureTask(nativeHandoffTaskTitle);
   await waitNode(item => shows(item, nativeHandoffTaskTitle), "the original task that owns the handoff");
+  const copy = sessionHandoffDetails("en");
   const handoffToggle = (item: AndroidUiNode, label: string) => item.clickable && item.enabled
     && item.resourceId?.endsWith("task.runtimeHandoff.toggle") === true && shows(item, label);
-  const view = await scrollToNode(item => handoffToggle(item, "View handoff"), "the original handoff card", "earlier", "task.timeline", true).catch(async error => {
+  const view = await scrollToNode(item => handoffToggle(item, copy.show), "the original handoff card", "earlier", "task.timeline", true).catch(async error => {
     await screenshot("handoff-surface-error").catch(() => undefined);
     throw error;
   });
@@ -1084,13 +1085,23 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
     .some(text => text?.replace(/\s+/gu, " ").trim().startsWith(expectedPreview.slice(0, 100)));
   expect(await nativeHandoffPreviewIsVisible(expectedPreview)).toBe(false);
   await interaction("tap", () => tapNode(view));
-  await scrollToNode(item => shows(item, "Sent to the runtime"), "the consumed handoff status", "later", "task.timeline");
-  await scrollToNode(preview, "the preview from the original handoff event", "later", "task.timeline");
-  await waitFor(() => nativeHandoffPreviewIsVisible(expectedPreview), visible => visible, "the full original preview in the native TextView");
+  try {
+    await waitFor(nodes, items => items.some(item => handoffToggle(item, copy.hide)) && !items.some(item => shows(item, copy.loading)),
+      "the expanded original handoff read to settle");
+    await scrollToNode(item => shows(item, copy.consumed), "the consumed handoff status", "later", "task.timeline", true, true);
+    await scrollToNode(preview, "the preview from the original handoff event", "later", "task.timeline", true, true);
+    await waitFor(() => nativeHandoffPreviewIsVisible(expectedPreview), visible => visible, "the full original preview in the native TextView");
+  } catch (error) {
+    await screenshot("handoff-expanded-error").catch(() => undefined);
+    const observed = (await nodes().catch(() => [])).map(item => item.contentDescription || item.text || "")
+      .filter(label => /handoff|runtime|waiting to send/iu.test(label)).map(label => label.slice(0, 120)).slice(0, 16);
+    console.info(JSON.stringify({ phase: "read-original-runtime-handoff", observed }));
+    throw error;
+  }
   await screenshot("original-runtime-handoff");
-  const hide = await scrollToNode(item => handoffToggle(item, "Hide handoff"), "the handoff collapse action", "earlier", "task.timeline");
+  const hide = await scrollToNode(item => handoffToggle(item, copy.hide), "the handoff collapse action", "earlier", "task.timeline");
   await interaction("tap", () => tapNode(hide));
-  await waitFor(nodes, items => items.some(item => shows(item, "View handoff")) && !items.some(preview), "the collapsed original handoff");
+  await waitFor(nodes, items => items.some(item => shows(item, copy.show)) && !items.some(preview), "the collapsed original handoff");
   await completeStep();
 }
 
@@ -1106,6 +1117,7 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
     await interaction("tap", () => tapNode(action));
   };
   const assertQueued = async () => {
+    await scrollToNode(item => shows(item, "Queued new tasks"), "the queued task section", "earlier", "newTask.form");
     await waitFor(nodes, items => items.some(item => shows(item, "Queued new tasks"))
       && items.some(item => shows(item, title)) && items.some(item => shows(item, "Waiting for the original node")), "the original queued task in the native editor");
     expect(await task()).toEqual([]);
@@ -1124,6 +1136,10 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
     await waitNode(item => shows(item, projectLabel) && (item.selected === true || item.checked === true), "the selected original offline project");
     await fill("Task name", title, true);
     await fill("First message", text, true);
+    await waitNode(item => item.text?.trim() === text, "the exact offline first message in the native editor");
+    const keyboardVisible = async () => /\bmInputShown=true\b/u.test(await adb("shell", "dumpsys", "input_method"));
+    if (await keyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+    await waitFor(keyboardVisible, visible => !visible, "the Android keyboard to close before revealing submit");
     const submitTarget = (item: AndroidUiNode) => item.resourceId?.endsWith("newTask.submit") === true;
     const submitButton = await scrollToNode(item => submitTarget(item) && item.enabled && shows(item, "Queue new task"), "the enabled offline submit action", "later", "newTask.form", true)
       .catch(async error => {
@@ -1235,7 +1251,8 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
     await tap("Back to Joko", true);
     await openFixtureTask(title);
     await waitNode(node => shows(node, title), "the original wallpaper reading task after opening the home row");
-    await scrollToNode(node => shows(node, "CEDAR"), "the original rendered code sample", "earlier", "task.timeline", true).catch(async error => {
+    const codeSample = (node: AndroidUiNode) => [node.text, node.contentDescription].some(value => /(?:^|\s)CEDAR(?:\s|$)/u.test(value ?? ""));
+    await scrollToNode(codeSample, "the original rendered code sample", "earlier", "task.timeline", true, true).catch(async error => {
       await screenshot("wallpaper-surface-error").catch(() => undefined);
       throw error;
     });
@@ -1704,6 +1721,7 @@ async function scrollToNode(
   direction: "earlier" | "later" = "later",
   scrollContainerId?: string,
   searchBothDirections = false,
+  swipeGutter = false,
 ): Promise<AndroidUiNode> {
   const hasBounds = ({ bounds }: AndroidUiNode) => bounds.x2 > bounds.x1 && bounds.y2 > bounds.y1;
   const visibleTarget = (node: AndroidUiNode) => hasBounds(node) && predicate(node);
@@ -1721,13 +1739,14 @@ async function scrollToNode(
       .sort((left, right) => (right.bounds.x2 - right.bounds.x1) * (right.bounds.y2 - right.bounds.y1)
         - (left.bounds.x2 - left.bounds.x1) * (left.bounds.y2 - left.bounds.y1))[0];
     if (!viewport) break;
-    const x = Math.round((viewport.bounds.x1 + viewport.bounds.x2) / 2);
-    const inset = Math.max(1, Math.round((viewport.bounds.y2 - viewport.bounds.y1) * 0.15));
+    const width = viewport.bounds.x2 - viewport.bounds.x1;
+    const x = Math.round(viewport.bounds.x1 + width * (swipeGutter ? 0.028 : 0.5));
+    const inset = Math.max(1, Math.round((viewport.bounds.y2 - viewport.bounds.y1) * (swipeGutter ? 0.27 : 0.15)));
     // Stay inside the observed app viewport: a bottom-edge swipe invokes Home.
     const top = viewport.bounds.y1 + inset;
     const bottom = viewport.bounds.y2 - inset;
     const [start, end] = seek === "earlier" ? [top, bottom] : [bottom, top];
-    await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(start), String(x), String(end), "300"));
+    await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(start), String(x), String(end), swipeGutter ? "450" : "300"));
     items = await nodes();
   }
   const target = items.find(visibleTarget);
