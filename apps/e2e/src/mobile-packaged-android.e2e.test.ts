@@ -307,7 +307,7 @@ async function runNativeScenario(): Promise<void> {
   ]);
   const externalImport = nativeMobileImportFixture();
   fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
-    distinctBackendWorkspaceIds: true, partnerGroups: true,
+    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true,
     createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new AndroidResourceAdapter(entry), collaborationGoals: true,
     webRtc: connectionTransport === 'webrtc', httpConnect: connectionTransport === 'http-connect' });
   const current = fixture;
