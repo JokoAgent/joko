@@ -50,6 +50,14 @@ export function nativeMobileDraftFixture(fixture: OrchestratorE2eFixture, manage
         spans: [{ value: { case: "text", value: text } }]
       }));
     },
+    async assertTextAtRevision(revision: bigint, text: string) {
+      const state = await read();
+      const expected = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: text } }] });
+      if (state?.revision !== revision || !state.draft || !equals(PairedComposerDraftSchema, state.draft, expected)) {
+        throw new Error(`The original paired draft changed during restart (expected revision ${revision}, received ${state?.revision}).`);
+      }
+      assertRunsUnchanged();
+    },
     async writeRoutes(expectedRevision: bigint, directory: string) {
       const { target } = await manager.clients.target.getTarget({ targetId });
       if (!target?.workspaceId) throw new Error("The draft fixture requires the original task workspace.");

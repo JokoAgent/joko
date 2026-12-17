@@ -52,10 +52,12 @@ mounted("keeps consecutive paired revisions, clears and structured route referen
         revision = await mobileEditor.write(revision, text);
         expect(await auditDraft.waitForMobileText(text, revision - 1n)).toBe(revision);
         await waitForText(text);
+        await auditDraft.assertTextAtRevision(revision, text);
       }
 
       expect(await mobileEditor.write(revision)).toBe(3n);
       await waitForText("");
+      await expect(auditDraft.assertTextAtRevision(revision, secondNativePairedDraft)).rejects.toThrow("original paired draft changed");
 
       const text = "Reply drafted in Chromium";
       await editor.fill(text);

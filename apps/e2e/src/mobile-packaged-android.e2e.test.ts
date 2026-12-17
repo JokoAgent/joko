@@ -80,6 +80,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "gallery-error" | "restored-error" | "file-error" | "resource-candidate" | "resource-error"
   | "connection-add" | "connection-error" | "connection-identity-error" | "actions-scrolled" | "actions-menu-error" | "share-selection" | "share-selection-error"
   | "native-user-quote-menu" | "native-assistant-quote-menu"
+  | "paired-draft-reopened" | "paired-draft-reopen-error" | "paired-draft-after-scroll-error"
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
@@ -531,6 +532,8 @@ async function runNativeScenario(): Promise<void> {
       await tap("Remove " + quote.chip);
       await waitNode((node) => node.contentDescription === "Task actions", "task restored after removing the quotation");
     }
+    await waitForDraftText("");
+    await pairedDraft.waitForEmpty();
     expect(current.adapter(profile.id).sendCalls.map((input) => input.text)).toEqual([prompt]);
   } catch (error) {
     await screenshot("native-message-quote-error").catch(() => undefined);
@@ -621,6 +624,7 @@ async function runNativeScenario(): Promise<void> {
   pairedDraftRevision = await pairedDraft.waitForEmpty();
   const offlineDraft = "Draft updated while Android was stopped";
   pairedDraftRevision = await pairedDraft.write(pairedDraftRevision, offlineDraft);
+  await pairedDraft.assertTextAtRevision(pairedDraftRevision, offlineDraft);
   await launch();
   await tap("Saved nodes");
   await tap("Connect", true);
@@ -628,11 +632,28 @@ async function runNativeScenario(): Promise<void> {
   await waitNode((node) => node.text === taskName, "restored native task title");
   await waitNode((node) => node.enabled && node.clickable && (node.contentDescription === "Files" || node.text === "Files"),
     "restored task Files action", 45_000);
+  // The header can appear before the paired editor is ready. Observe the cold
+  // install before moving the timeline, then check it again after the gesture.
+  try {
+    await waitForDraftText(offlineDraft);
+    await pairedDraft.assertTextAtRevision(pairedDraftRevision, offlineDraft);
+    await screenshot("paired-draft-reopened");
+  } catch (error) {
+    await screenshot("paired-draft-reopen-error").catch(() => undefined);
+    await pairedDraft.assertTextAtRevision(pairedDraftRevision, offlineDraft);
+    throw error;
+  }
   await scrollToNode((node) => node.text?.includes(prompt) === true, "persisted native task input", "earlier");
   await completeStep();
 
   await beginStep("restore-and-return-paired-draft");
-  await waitForDraftText(offlineDraft);
+  try {
+    await waitForDraftText(offlineDraft);
+    await pairedDraft.assertTextAtRevision(pairedDraftRevision, offlineDraft);
+  } catch (error) {
+    await screenshot("paired-draft-after-scroll-error").catch(() => undefined);
+    throw error;
+  }
   pairedDraftRevision = await pairedDraft.write(pairedDraftRevision);
   await waitForDraftText("");
   const nativeDraft = "Draft returned from native Android";
