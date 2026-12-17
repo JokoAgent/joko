@@ -4,7 +4,9 @@ import * as contract from "@joko/contracts";
 import type {
   AgentAuthConnection,
   RemoteProcessStartRequest,
+  RemoteReverseForwardHandle,
   RemoteReverseForwardRequest,
+  RemoteSshTransportLease,
   ResolvedAgentAuthConnectorPort
 } from "@joko/remote-ssh";
 import { OperationalStore } from "@joko/store";
@@ -15,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   LEGACY_AGENT_PROXY_REMOTE_PORT,
+  RemoteAgentProxyManager,
   buildAgentProxyShellExports,
   normalizeAgentProxyUrl,
   redactAgentProxyUrlForLog
@@ -267,6 +270,7 @@ describe("SSH host displayName and agentProxy", () => {
     const secondAuthority = await registry.captureProcessAuthority("target-1", "isolated-box");
     // Reverse forward opened once and reused across repeated captures on the same generation.
     expect(fake.reverseRequests).toEqual([{
+      signal: expect.any(AbortSignal),
       remoteListenHost: "127.0.0.1",
       remoteListenPort: 18893,
       localDestinationHost: "127.0.0.1",
@@ -301,5 +305,48 @@ describe("SSH host displayName and agentProxy", () => {
     await registry.disconnect("target-1", "isolated-box", connected.host.revision);
     expect(fake.closeTunnel).toHaveBeenCalledTimes(1);
     await registry.close();
+  });
+
+  it("retires a pending reverse forward and never lets a late handle replace a new transport", async () => {
+    const manager = new RemoteAgentProxyManager();
+    const host = { targetId: "target", id: "host", revision: 1n, agentProxy: {
+      enabled: true, mode: "tunnel", localHost: "127.0.0.1", localPort: 7890, remotePort: 18893
+    } } as const;
+    let finishOld!: (handle: RemoteReverseForwardHandle) => void;
+    const old = new Promise<RemoteReverseForwardHandle>(resolve => { finishOld = resolve; });
+    const lateClose = vi.fn(async () => {});
+    const newClose = vi.fn(async () => {});
+    const listen = vi.fn<NonNullable<RemoteSshTransportLease["forwarding"]>["listen"]>()
+      .mockReturnValueOnce(old)
+      .mockResolvedValue({ remoteHost: "127.0.0.1", remotePort: 18894, close: newClose });
+    const transport: RemoteSshTransportLease = {
+      capabilities: createFakeConnector().connector.capabilities,
+      forwarding: { listen, open: async () => { throw new Error("not used"); } }
+    };
+    const caller = new AbortController();
+    const first = manager.ensureProxyEnv(host, transport, 1, caller.signal);
+    const second = manager.ensureProxyEnv(host, transport, 1);
+    await vi.waitFor(() => expect(listen).toHaveBeenCalledTimes(1));
+    caller.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(listen.mock.calls[0]![0].signal?.aborted).toBe(false);
+    const refused = expect(second).rejects.toThrow();
+    await manager.closeHost(host.targetId, host.id);
+    await refused;
+    expect(listen.mock.calls[0]![0].signal?.aborted).toBe(true);
+
+    const active = new AbortController();
+    const env = await manager.ensureProxyEnv(host, transport, 2, active.signal);
+    active.abort();
+    expect(listen.mock.calls[1]![0].signal?.aborted).toBe(false);
+    expect(env?.["HTTPS_PROXY"]).toBe("http://127.0.0.1:18894");
+    finishOld({ remoteHost: "127.0.0.1", remotePort: 18893, close: lateClose });
+    await vi.waitFor(() => expect(lateClose).toHaveBeenCalledTimes(1));
+    expect(await manager.ensureProxyEnv(host, transport, 2)).toBe(env);
+    expect(listen).toHaveBeenCalledTimes(2);
+    expect(newClose).not.toHaveBeenCalled();
+    await manager.closeAll();
+    expect(newClose).toHaveBeenCalledTimes(1);
+    expect(lateClose).toHaveBeenCalledTimes(1);
   });
 });

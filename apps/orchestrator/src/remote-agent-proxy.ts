@@ -6,6 +6,7 @@ import {
   type RemoteSshTransportLease
 } from "@joko/remote-ssh";
 import type { RemoteHostAgentProxy, RemoteHostRecord } from "@joko/store";
+import { SharedRead } from "./shared-read.js";
 
 export const LEGACY_AGENT_PROXY_REMOTE_PORT = 17_893;
 
@@ -139,7 +140,12 @@ interface ActiveTunnel {
  */
 export class RemoteAgentProxyManager {
   readonly #tunnels = new Map<string, ActiveTunnel>();
-  readonly #inflight = new Map<string, Promise<ActiveTunnel>>();
+  readonly #inflight = new Map<string, {
+    readonly signature: string;
+    readonly shared: SharedRead;
+    readonly retired: AbortController;
+    readonly ready: Promise<ActiveTunnel>;
+  }>();
 
   async ensureProxyEnv(
     host: Pick<RemoteHostRecord, "targetId" | "id" | "revision" | "agentProxy">,
@@ -161,42 +167,60 @@ export class RemoteAgentProxyManager {
     }
     const key = hostKey(host.targetId, host.id);
     const signature = tunnelSignature(host.revision, leaseGeneration, pref);
+    signal?.throwIfAborted();
     const existing = this.#tunnels.get(key);
-    if (existing !== undefined) {
-      if (existing.signature === signature) return existing.proxyEnv;
-      await this.closeHost(host.targetId, host.id);
-    }
-    const pendingKey = `${key}\u0000${signature}`;
-    const inflight = this.#inflight.get(pendingKey);
-    if (inflight !== undefined) {
-      return (await inflight).proxyEnv;
-    }
-    const opening = (async (): Promise<ActiveTunnel> => {
-      const handle = await lease.forwarding!.listen({
-        remoteListenHost: "127.0.0.1",
-        remoteListenPort: pref.remotePort,
-        localDestinationHost: pref.localHost,
-        localDestinationPort: pref.localPort,
-        ...(signal === undefined ? {} : { signal })
+    if (existing?.signature === signature) return existing.proxyEnv;
+
+    let pending = this.#inflight.get(key);
+    if (!pending || pending.signature !== signature || pending.shared.signal.aborted) {
+      // The forward belongs to the host generation. A process request only owns its wait.
+      const closing = this.#retire(key);
+      const retired = new AbortController();
+      const shared = new SharedRead();
+      const forwarding = lease.forwarding;
+      const ready = closing.then(async () => {
+        shared.signal.throwIfAborted();
+        retired.signal.throwIfAborted();
+        const handle = await forwarding.listen({
+          remoteListenHost: "127.0.0.1",
+          remoteListenPort: pref.remotePort,
+          localDestinationHost: pref.localHost,
+          localDestinationPort: pref.localPort,
+          signal: shared.signal
+        });
+        if (retired.signal.aborted || shared.signal.aborted || this.#inflight.get(key)?.retired !== retired) {
+          await handle.close().catch(() => undefined);
+          throw new RemoteSshError("FORWARDING_FAILED", "The SSH agent proxy transport changed.", true);
+        }
+        const entry = { signature, handle, proxyEnv: buildAgentProxyEnv(resolveAgentProxyUrl(pref, handle.remotePort)) };
+        // The last waiter can still cancel between listen resolving and delivery.
+        shared.signal.addEventListener("abort", () => {
+          if (this.#tunnels.get(key) === entry) this.#tunnels.delete(key);
+        }, { once: true });
+        this.#tunnels.set(key, entry);
+        return entry;
+      }).finally(() => {
+        if (this.#inflight.get(key)?.retired === retired) this.#inflight.delete(key);
       });
-      const entry: ActiveTunnel = {
-        signature,
-        handle,
-        proxyEnv: buildAgentProxyEnv(resolveAgentProxyUrl(pref, handle.remotePort))
-      };
-      this.#tunnels.set(key, entry);
-      return entry;
-    })().finally(() => {
-      if (this.#inflight.get(pendingKey) === opening) {
-        this.#inflight.delete(pendingKey);
-      }
-    });
-    this.#inflight.set(pendingKey, opening);
-    return (await opening).proxyEnv;
+      pending = { signature, shared, retired, ready };
+      this.#inflight.set(key, pending);
+    }
+    const wait = signal ? AbortSignal.any([signal, pending.retired.signal]) : pending.retired.signal;
+    const entry = await pending.shared.wait(pending.ready, wait);
+    if (this.#tunnels.get(key) !== entry) {
+      throw new RemoteSshError("FORWARDING_FAILED", "The SSH agent proxy transport changed.", true);
+    }
+    return entry.proxyEnv;
   }
 
-  async closeHost(targetId: string, hostId: string): Promise<void> {
-    const key = hostKey(targetId, hostId);
+  closeHost(targetId: string, hostId: string): Promise<void> {
+    return this.#retire(hostKey(targetId, hostId));
+  }
+
+  async #retire(key: string): Promise<void> {
+    const pending = this.#inflight.get(key);
+    this.#inflight.delete(key);
+    pending?.retired.abort();
     const existing = this.#tunnels.get(key);
     if (existing === undefined) return;
     this.#tunnels.delete(key);
@@ -204,9 +228,8 @@ export class RemoteAgentProxyManager {
   }
 
   async closeAll(): Promise<void> {
-    const active = [...this.#tunnels.values()];
-    this.#tunnels.clear();
-    await Promise.all(active.map(entry => entry.handle.close().catch(() => undefined)));
+    const keys = new Set([...this.#tunnels.keys(), ...this.#inflight.keys()]);
+    await Promise.all([...keys].map(key => this.#retire(key)));
   }
 }
 
