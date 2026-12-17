@@ -210,4 +210,20 @@ service DesktopInputHandoffHostService {
   rpc EndNativeInputHandoffWindow(EndNativeInputHandoffWindowRequest) returns (EndNativeInputHandoffWindowResponse);
   rpc BeginNativeInputHandoffInput(BeginNativeInputHandoffInputRequest) returns (BeginNativeInputHandoffInputResponse);
   rpc FinishNativeInputHandoffInput(FinishNativeInputHandoffInputRequest) returns (FinishNativeInputHandoffInputResponse);
+  rpc ReportNativeDesktopSleepState(ReportNativeDesktopSleepStateRequest) returns (ReportNativeDesktopSleepStateResponse);
 }
+
+// Diagnostic shadow of the current, authenticated local Desktop. Never authorizes input.
+enum NativeDesktopSleepState {
+  NATIVE_DESKTOP_SLEEP_STATE_UNSPECIFIED = 0;
+  NATIVE_DESKTOP_SLEEP_STATE_AWAKE = 1;
+  NATIVE_DESKTOP_SLEEP_STATE_ASLEEP = 2;
+  NATIVE_DESKTOP_SLEEP_STATE_WAKING = 3;
+}
+message ReportNativeDesktopSleepStateRequest {
+  string host_instance_id = 1;
+  uint64 host_generation = 2;
+  uint64 sequence = 3;
+  NativeDesktopSleepState state = 4;
+}
+message ReportNativeDesktopSleepStateResponse { bool accepted = 1; }

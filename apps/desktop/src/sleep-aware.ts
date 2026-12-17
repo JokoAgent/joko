@@ -36,6 +36,7 @@ export interface SleepAwareDeps {
   subscribe(event: SleepEvent, listener: () => void): () => void;
   now(): number;
   getSystemIdleTime(): number;
+  onStateChange?(state: SleepState): void;
   startSampling(listener: () => void, intervalMs: number): () => void;
   log(message: string, fields: SleepLogFields): void;
 }
@@ -83,6 +84,7 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
       log("interrupted wake segment", { durationMs: Math.max(0, deps.now() - resumedAt) });
     }
     state = next;
+    try { deps.onStateChange?.(state); } catch { /* The observer cannot block power transitions. */ }
     continuousSince = lastSampleAt = deps.now();
     log("state changed", {
       from: previous,

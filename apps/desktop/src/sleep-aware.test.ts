@@ -18,8 +18,10 @@ function createHarness(platform: NodeJS.Platform = "darwin") {
   let samplingActive = false;
   const logs: Array<{ message: string; fields: SleepLogFields }> = [];
 
+  const published: string[] = [];
   const controller = createSleepAware({
     platform,
+    onStateChange: state => { published.push(state); },
     subscribe(event, listener) {
       let set = listeners.get(event);
       if (!set) {
@@ -54,6 +56,7 @@ function createHarness(platform: NodeJS.Platform = "darwin") {
 
   return {
     controller,
+    published,
     logs,
     emit,
     step,
@@ -71,6 +74,7 @@ describe("sleep-aware tracker", () => {
     expect(h.controller.getState()).toBe("awake");
     h.controller.observe("would-hold", { dueCount: 2 });
     expect(h.logs).toEqual([]);
+    expect(h.published).toEqual([]);
     h.controller.dispose();
   });
 
@@ -140,6 +144,8 @@ describe("sleep-aware tracker", () => {
       message: "state changed",
       fields: { from: "waking", to: "awake", reason: "user-input", idleSeconds: 0 }
     });
+
+    expect(h.published).toEqual(["asleep", "waking", "awake"]);
 
     // 2. Stable wake after 45s without user input.
     h.setIdleSeconds(300);

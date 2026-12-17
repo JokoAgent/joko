@@ -37,6 +37,7 @@ export interface SleepAwareDeps {
   subscribe?(event: SleepEvent, listener: () => void): () => void;
   now(): number;
   getSystemIdleTime?(): number;
+  desktopState?(): SleepState | undefined;
   startSampling(listener: () => void, intervalMs: number): () => void;
   log(message: string, fields: SleepLogFields): void;
 }
@@ -154,15 +155,20 @@ export function createSleepAware(deps: SleepAwareDeps): SleepAwareController {
         })
       ];
 
+  function observedState(): SleepState {
+    if (mode === "off") return "awake";
+    try { return deps.desktopState?.() ?? state; }
+    catch { return state; }
+  }
   const observe: ObserveSleepDecision = (decision, fields) => {
-    if (mode === "shadow" && state !== "awake") {
-      log(decision, { ...fields, state });
-    }
+    if (mode !== "shadow") return;
+    const current = observedState();
+    if (current !== "awake") log(decision, { ...fields, state: current });
   };
 
   return {
     mode,
-    getState: () => state,
+    getState: observedState,
     noteClockJump(gapMs: number) {
       if (mode === "off" || !Number.isFinite(gapMs) || gapMs <= CLOCK_GAP_MS) return;
       resumedAt = deps.now();

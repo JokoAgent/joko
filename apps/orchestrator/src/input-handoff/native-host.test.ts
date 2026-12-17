@@ -6,6 +6,7 @@ import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-boots
 import { OperationalStore } from "@joko/store";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionManager } from "../connection-manager.js";
+import { createSleepAware } from "../sleep-aware.js";
 import { NativeInputHandoffHost } from "./native-host.js";
 import { isHumanDesktopInputActive } from "./input-ownership.js";
 const cleanup: (() => void)[] = [];
@@ -23,12 +24,46 @@ function fixture(platform = "darwin") {
   return { host, client, headers, desktop, connections, registration };
 }
 
+it("uses ordered power observations only from the current authenticated macOS host for shadow decisions", async () => {
+  const f = fixture();
+  const first = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
+  const scope = { hostGeneration: first.hostGeneration, hostInstanceId: f.registration.hostInstanceId };
+  const report = (sequence: bigint, state: contract.NativeDesktopSleepState) =>
+    f.client.reportNativeDesktopSleepState({ ...scope, sequence, state }, { headers: f.headers });
+  const log = vi.fn();
+  const sleep = createSleepAware({ platform: "darwin", now: Date.now, desktopState: () => f.host.desktopSleepState(),
+    startSampling: () => () => {}, log });
+  cleanup.push(() => sleep.dispose());
+  const { ASLEEP, WAKING, AWAKE } = contract.NativeDesktopSleepState;
+  await expect(f.client.reportNativeDesktopSleepState({ ...scope, sequence: 1n, state: ASLEEP },
+    { headers: { authorization: f.headers.authorization } })).rejects.toThrow();
+  await expect(report(0n, ASLEEP)).rejects.toThrow();
+  await expect(report(1n, contract.NativeDesktopSleepState.UNSPECIFIED)).rejects.toThrow();
+  expect((await report(1n, ASLEEP)).accepted).toBe(true);
+  sleep.observe("would-hold", { dueCount: 2 });
+  expect(log).toHaveBeenLastCalledWith("would-hold", { state: "asleep", dueCount: 2 });
+  expect((await report(3n, WAKING)).accepted).toBe(true);
+  expect((await report(2n, ASLEEP)).accepted).toBe(false);
+  sleep.observe("would-not-switch", { attempt: 1 });
+  expect(log).toHaveBeenLastCalledWith("would-not-switch", { state: "waking", attempt: 1 });
+  await report(4n, AWAKE);
+  sleep.observe("would-defer");
+  expect(log).toHaveBeenCalledTimes(2);
+  await report(5n, ASLEEP);
+  const next = await f.client.registerNativeInputHandoffHost({ ...f.registration, hostInstanceId: randomUUID() }, { headers: f.headers });
+  expect(next.hostGeneration).toBeGreaterThan(first.hostGeneration);
+  await expect(report(6n, ASLEEP)).rejects.toThrow();
+  expect(sleep.getState()).toBe("awake");
+});
+
 it.each(["win32", "linux"])("limits a %s Desktop registration to idle observation", async platform => {
   const f = fixture(platform);
   await expect(f.client.registerNativeInputHandoffHost({ ...f.registration, platform: "darwin" }, { headers: f.headers })).rejects.toThrow();
   await expect(f.client.registerNativeInputHandoffHost({ ...f.registration, supportsSystemContacts: true }, { headers: f.headers })).rejects.toThrow();
   const { hostGeneration } = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
   const scope = { hostGeneration, hostInstanceId: f.registration.hostInstanceId };
+  await expect(f.client.reportNativeDesktopSleepState({ ...scope, sequence: 1n, state: contract.NativeDesktopSleepState.ASLEEP },
+    { headers: f.headers })).rejects.toThrow();
   expect(f.host.currentDeviceId()).toBeNull();
   expect(f.host.createDriver(() => {})).toBeNull();
   expect(f.host.systemContacts()).toBeUndefined();

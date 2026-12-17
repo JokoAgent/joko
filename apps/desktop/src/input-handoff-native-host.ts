@@ -7,7 +7,8 @@ import { powerMonitor, screen } from "electron";
 import type { RemoteDesktopHandoffWindow } from "@joko/device-peer";
 import type { RemoteDesktopInput } from "@joko/device-peer";
 import type { DesktopRemoteDesktopInputOwnership } from "./remote-desktop-host.js";
-import { ConnectionService, DesktopInputHandoffHostService, NativeInputHandoffMethod as Method, type HandoffDriver,
+import { getSleepAwareState, type SleepState } from "./sleep-aware.js";
+import { ConnectionService, DesktopInputHandoffHostService, NativeDesktopSleepState, NativeInputHandoffMethod as Method, type HandoffDriver,
   type NativeActRequest, type NativeInputHandoffCommand, type NativeWindowRef, type PointerRequest } from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import type { DesktopManagedOrchestratorConnection } from "./channels.js";
@@ -31,6 +32,8 @@ export class DesktopInputHandoffHost {
   readonly #instance = randomUUID(); #connection: DesktopManagedOrchestratorConnection | undefined; #lifetime: AbortController | undefined;
   #registered: RegisteredHost | undefined;
   #systemContactsTask: Promise<void> | undefined;
+  #sleepSequence = 0n;
+  #sleepRetry = false;
   constructor(readonly options: DesktopInputHandoffHostOptions) {}
   setConnection(connection: DesktopManagedOrchestratorConnection | undefined): void {
     if (!["darwin", "win32", "linux"].includes(this.options.platform ?? process.platform)) connection = undefined;
@@ -40,6 +43,19 @@ export class DesktopInputHandoffHost {
     const lifetime = new AbortController(); this.#lifetime = lifetime; void this.#run(connection, lifetime.signal).catch(() => undefined);
   }
   close(): void { this.setConnection(undefined); }
+  reportSleepState(state: SleepState): void {
+    const owner = this.#registered;
+    if (!owner || (this.options.platform ?? process.platform) !== "darwin") return;
+    const sequence = ++this.#sleepSequence;
+    this.#sleepRetry = false;
+    const value = state === "asleep" ? NativeDesktopSleepState.ASLEEP
+      : state === "waking" ? NativeDesktopSleepState.WAKING : NativeDesktopSleepState.AWAKE;
+    void owner.client.reportNativeDesktopSleepState({ ...owner.scope, sequence, state: value }, {
+      signal: AbortSignal.any([owner.signal, AbortSignal.timeout(3_000)])
+    }).catch(() => {
+      if (this.#registered === owner && this.#sleepSequence === sequence) this.#sleepRetry = true;
+    });
+  }
   async resolveLiveWindow(requestId: string, controllerDeviceId: string, signal: AbortSignal): Promise<RemoteDesktopHandoffWindow | null> {
     const owner = this.#registered; if (!owner || (this.options.platform ?? process.platform) !== "darwin") return null;
     const response = await owner.client.resolveNativeInputHandoffWindow({ ...owner.scope, requestId, controllerDeviceId }, { signal: AbortSignal.any([signal, owner.signal]) });
@@ -107,9 +123,11 @@ export class DesktopInputHandoffHost {
         }, { signal });
         const scope = { hostInstanceId: this.#instance, hostGeneration: registered.hostGeneration };
         this.#registered = { client, scope, connection, signal };
+        this.reportSleepState(getSleepAwareState());
         while (!signal.aborted) {
           const response = await client.pollNativeInputHandoffCommand(scope, { signal }); signal.throwIfAborted();
           if (!await this.options.isAuthorityCurrent(connection)) return;
+          if (this.#sleepRetry) this.reportSleepState(getSleepAwareState());
           const command = response.command; if (!command) continue;
           if (command.method === Method.READ_SYSTEM_CONTACTS || command.method === Method.WRITE_SYSTEM_CONTACTS) {
             // macOS may wait for a TCC prompt. Keep polling input commands while

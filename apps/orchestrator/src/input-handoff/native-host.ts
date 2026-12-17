@@ -9,6 +9,7 @@ import type { ConnectionRecord } from "@joko/store";
 import type { ComputerSecureInputTarget } from "@joko/tool-computer";
 import type { ConnectionManager } from "../connection-manager.js";
 import type { InputHandoffNativePort } from "./coordinator.js";
+import type { SleepState } from "../sleep-aware.js";
 import type { LiveHandoffWindow } from "./session.js";
 import { NativeHandoffInputOwnership } from "./native-input-ownership.js";
 
@@ -46,6 +47,7 @@ interface Host {
   readonly unlisten: () => void; readonly receipts: Map<string, { digest: string; expires: number }>;
   readonly supportsSystemContacts: boolean;
   readonly idleOnly: boolean;
+  sleep?: { readonly sequence: bigint; readonly state: SleepState };
   poll?: () => void; seenAt: number;
 }
 
@@ -119,6 +121,12 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
     return raw;
   }
 
+  desktopSleepState(): SleepState | undefined {
+    const host = this.#host;
+    if (!host?.sleep) return undefined;
+    try { this.#current(host); return host.sleep.state; } catch { return undefined; }
+  }
+
   async getSystemIdleTimeMs(signal?: AbortSignal): Promise<number | undefined> {
     const host = this.#host;
     if (host === undefined) return undefined;
@@ -170,6 +178,17 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
         }
         this.#current(host); host.seenAt = Date.now();
         return create(contract.RegisterNativeInputHandoffHostResponseSchema, { hostGeneration: host.generation });
+      },
+      reportNativeDesktopSleepState: (request, context) => {
+        const host = this.#entry(auth(context), request.hostInstanceId, request.hostGeneration);
+        if (host.idleOnly) throw unavailable();
+        const state = request.state === contract.NativeDesktopSleepState.ASLEEP ? "asleep"
+          : request.state === contract.NativeDesktopSleepState.WAKING ? "waking"
+          : request.state === contract.NativeDesktopSleepState.AWAKE ? "awake" : undefined;
+        if (!state || request.sequence <= 0n) throw new ConnectError("Invalid Desktop sleep observation.", Code.InvalidArgument);
+        const accepted = request.sequence > (host.sleep?.sequence ?? 0n);
+        if (accepted) host.sleep = { sequence: request.sequence, state };
+        return create(contract.ReportNativeDesktopSleepStateResponseSchema, { accepted });
       },
       pollNativeInputHandoffCommand: async (request, context) => {
         const host = this.#entry(auth(context), request.hostInstanceId, request.hostGeneration);

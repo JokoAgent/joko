@@ -1363,6 +1363,7 @@ export class SessionHost {
   readonly #sessionRuntimeFallbackContextOwnsAvailability: boolean;
   readonly #sessionRuntimeRecoveryDelayMs: (attempt: number) => number;
   readonly #silentStop: SessionSilentStop;
+  readonly #observeSleepDecision?: ObserveSleepDecision;
   readonly #backendDispatchBlocked: (backendId: string) => boolean;
   readonly #onBackendMayBeIdle: ((backendId: string) => void) | undefined;
   readonly #onUserInputAdmitted: ((store: OperationalStore, result: EnqueueResult) => void) | undefined;
@@ -1639,6 +1640,7 @@ export class SessionHost {
     this.#sessionRuntimeFallbackContextOwnsAvailability = options.sessionRuntimeFallbackContext !== undefined;
     this.#sessionRuntimeRecoveryDelayMs = options.sessionRuntimeRecoveryDelayMs
       ?? sessionRuntimeRecoveryDelayMs;
+    this.#observeSleepDecision = options.observeSleepDecision;
     this.#silentStop = new SessionSilentStop(
       options.silentStopAutoResumeEnabled ?? (() => true),
       Date.now,
@@ -9344,6 +9346,7 @@ export class SessionHost {
       });
     };
     const recovery = bindGroup ? this.#store.transaction(admit) : admit();
+    if (bindGroup) this.#observeSleepDecision?.("would-not-switch", { sessionId, failedRunId, attempt: state.episodeAttempts });
     state.currentRunId = recovery.value.runId;
     continuation.continuationRunId = recovery.value.runId;
     if (routeChanged) continuation.routeChanged = true;

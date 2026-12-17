@@ -1058,6 +1058,7 @@ export async function createOrchestratorApplication(
   reserveIrohRelayLeaseCredentials({ store, credentials });
   const sleepAware = createSleepAware({
     platform: process.platform,
+    desktopState: () => nativeInputHandoff?.desktopSleepState(),
     now: Date.now,
     startSampling(listener, intervalMs) {
       const timer = setInterval(listener, intervalMs);

@@ -1403,6 +1403,7 @@ if (!app.requestSingleInstanceLock()) {
     installProviderModelPowerLifecycle();
     const stopSleepAware = installSleepAware({
       platform: process.platform,
+      onStateChange: state => desktopInputHandoffHost?.reportSleepState(state),
       subscribe(event, listener) {
         if (event === "suspend") {
           powerMonitor.on("suspend", listener);
