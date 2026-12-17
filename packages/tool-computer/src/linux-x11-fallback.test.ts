@@ -15,6 +15,23 @@ import type { ComputerCommandRequest, ComputerCommandRunner } from "./process-ru
 import { ComputerToolProvider, type ComputerMcpConnection } from "./provider.js";
 import { ComputerRuntime } from "./runtime.js";
 
+const timedOutEnumeration = () => vi.fn(async (name: string, _args: Readonly<Record<string, unknown>>) => {
+  if (name === "end_session") return { content: [] };
+  throw new Error("driver request timed out after 45000ms");
+});
+
+function expectRetiredEnumerations(calls: ReturnType<typeof timedOutEnumeration>["mock"]["calls"], both: boolean) {
+  expect(calls.map(([name]) => name)).toEqual(both
+    ? ["list_windows", "end_session", "list_apps", "end_session"]
+    : ["list_windows", "end_session"]);
+  for (let index = 0; index < calls.length; index += 2) {
+    const session = calls[index]![1]["session"];
+    expect(session).toEqual(expect.any(String));
+    expect(calls[index + 1]![1]).toEqual({ session });
+  }
+  if (both) expect(calls[0]![1]["session"]).not.toBe(calls[2]![1]["session"]);
+}
+
 const EWMH_SNAPSHOT = JSON.stringify({
   Processes: [
     {
@@ -157,7 +174,7 @@ describe("Linux X11 EWMH / wmctrl degraded computer fallback (D4-4B-C3)", () => 
     const child = spawn("xmessage", ["-title", title, "-timeout", "25", "Window enumeration"], { stdio: "ignore" });
     await once(child, "spawn");
     const closed = once(child, "close");
-    const timeout = vi.fn(async () => { throw new Error("driver request timed out after 45000ms"); });
+    const timeout = timedOutEnumeration();
     const provider = new ComputerToolProvider({
       connectionFactory: () => ({
         async connect() {},
@@ -185,13 +202,15 @@ describe("Linux X11 EWMH / wmctrl degraded computer fallback (D4-4B-C3)", () => 
         ok: true, source: LINUX_X11_EWMH_FALLBACK_SOURCE, degraded: true, accessibility_unavailable: true,
         windows: [expect.objectContaining({ pid: child.pid, title, is_on_screen: true })]
       });
-      expect(timeout).toHaveBeenCalledTimes(1);
-      const apps = await provider.callTool(session, "list_apps", {});
+      expectRetiredEnumerations(timeout.mock.calls, false);
+      expect(() => provider.callTool(session, "list_apps", {})).toThrow(expect.objectContaining({ code: "stale_session" }));
+      const next = await provider.openSession("x11-enumeration");
+      const apps = await provider.callTool(next, "list_apps", {});
       expect(apps.structuredContent).toMatchObject({
         ok: true, source: LINUX_X11_EWMH_FALLBACK_SOURCE, degraded: true, accessibility_unavailable: true,
         apps: [expect.objectContaining({ pid: child.pid, name: "xmessage", windows: [expect.objectContaining({ title })] })]
       });
-      expect(timeout).toHaveBeenCalledTimes(2);
+      expectRetiredEnumerations(timeout.mock.calls, true);
     } finally {
       child.kill();
       await closed;
@@ -207,6 +226,7 @@ describe("Linux X11 EWMH / wmctrl degraded computer fallback (D4-4B-C3)", () => 
       return { stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, exitCode: 1, signal: null };
     });
 
+    const timeout = timedOutEnumeration();
     const createConnection = (): ComputerMcpConnection => ({
       connect: vi.fn(async () => undefined),
       listTools: vi.fn(async () => ({
@@ -215,9 +235,7 @@ describe("Linux X11 EWMH / wmctrl degraded computer fallback (D4-4B-C3)", () => 
           { name: "list_apps", inputSchema: { type: "object", properties: { session: { type: "string" } } } }
         ]
       })),
-      callTool: vi.fn(async () => {
-        throw new Error("cua-driver request timed out after 10000ms");
-      }),
+      callTool: timeout,
       close: vi.fn(async () => undefined)
     });
 
@@ -247,7 +265,9 @@ describe("Linux X11 EWMH / wmctrl degraded computer fallback (D4-4B-C3)", () => 
       windows: [expect.objectContaining({ window_id: 1001, pid: 401 })]
     });
 
-    const appSession = await x11Provider.openSession("sess-x11-apps");
+    expectRetiredEnumerations(timeout.mock.calls, false);
+    expect(() => x11Provider.callTool(session, "list_apps", {})).toThrow(expect.objectContaining({ code: "stale_session" }));
+    const appSession = await x11Provider.openSession("sess-x11");
     const appResult = await x11Provider.callTool(appSession, "list_apps", {});
     expect(appResult.isError).not.toBe(true);
     expect(appResult.structuredContent).toMatchObject({
@@ -259,6 +279,7 @@ describe("Linux X11 EWMH / wmctrl degraded computer fallback (D4-4B-C3)", () => 
         expect.objectContaining({ pid: 402, name: "firefox", window_count: 1 })
       ]
     });
+    expectRetiredEnumerations(timeout.mock.calls, true);
     await x11Provider.closeAll();
 
     const waylandRuntime = new ComputerRuntime({
