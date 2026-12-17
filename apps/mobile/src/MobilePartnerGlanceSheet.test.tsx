@@ -52,6 +52,35 @@ function section(title: string) {
   return Array.from(heading!.parentElement!.querySelectorAll("button")).map(item => item.textContent);
 }
 describe("native Partner glance", () => {
+  it("shows a verified home file as read-only and hides its text as soon as verification restarts", async () => {
+    const owner = { partnerId: "partner", canonicalSessionId: "home", homeTargetId: "original", revision: 3n, readOnly: false, memoryEnabled: true };
+    const proof = { ...owner, readOnly: true };
+    const entry = { id: "native-memory:" + "1".repeat(64), nativeFile: true, kind: "project" as const,
+      title: "Native memo", preview: "Project memo", updatedAt: 1_000, revision: 1n };
+    const save = vi.fn(), remove = vi.fn();
+    let replaced!: () => void;
+    const read = vi.fn().mockResolvedValueOnce({ owner: proof, entry: { ...entry, owner: proof, body: "Verified home file contents" } })
+      .mockImplementationOnce(() => new Promise(resolve => { replaced = () => resolve({ owner: proof }); }));
+    const factory = () => new PartnerMemoryEditor({ ownerKey: "original-owner", read, save, remove,
+      list: async () => ({ owner, truncated: false, groups: [{ kind: entry.kind, count: 1, entries: [entry] }] }),
+      preferences: vi.fn(), savePreferences: vi.fn() }, owner);
+    await fixture(undefined, [], create(GetPartnerGlanceResponseSchema, { partnerId: "partner", workspace: {
+      owner: { partnerId: "partner", profileVersion: 2n, sessionId: "home", sessionGeneration: 3n, targetId: "original" }
+    } }), undefined, undefined, factory);
+    await act(async () => button("Saved memories").click());
+    await act(async () => button("Native memo").click());
+    expect(read).toHaveBeenCalledExactlyOnceWith(entry.id, expect.any(AbortSignal));
+    expect(document.body.textContent).toContain("Verified home file contents");
+    expect(document.body.textContent).toContain("It is read-only here.");
+    expect([...document.querySelectorAll("button")].map(node => node.textContent)).not.toContain("Edit");
+    await act(async () => button("Refresh").click());
+    expect(document.body.textContent).not.toContain("Verified home file contents");
+    await act(async () => replaced());
+    expect(document.body.textContent).not.toContain("Verified home file contents");
+    expect(save).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it("scopes channels and memory reads to the foreground Home and opens settings after dismissal", async () => {
     const owner = { partnerId: "partner", canonicalSessionId: "home", homeTargetId: "original", revision: 3n, readOnly: false, memoryEnabled: true };
     const entry = { id: "original", kind: "project" as const, title: "Project memo", preview: "A note", updatedAt: 1_000, revision: 2n };
