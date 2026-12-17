@@ -18116,6 +18116,24 @@ describe("native current-task Files ownership", () => {
     await app.previewWorkspaceEntry(app.state.files.entries[0]!);
     expect(app.state.files.preview).toMatchObject({ kind: "pdf", leaseId: "workspace-pdf-lease" });
 
+    const reader = app.state.files.preview;
+    const source = { kind: "workspace-entry" as const, entry: app.state.files.entries[0]! };
+    const opening = app.openFilesPreviewPager(source);
+    expect(app.state.files.preview).toBe(reader);
+    await opening;
+    expect(app.state.files.preview).toBe(reader);
+    expect(app.state.files.previewPager?.pages).toHaveLength(1);
+    expect(network.readWorkspaceFile).toHaveBeenCalledTimes(2);
+    expect(network.downloadBlob).toHaveBeenCalledTimes(1);
+    expect(pdf.removed).toEqual([]);
+
+    vi.mocked(network.readWorkspaceFile).mockResolvedValueOnce(create(FilePreviewSchema, {
+      entry: pdfEntry, content: { case: "blob", value: { ...pdfBlob, sha256Hex: "a".repeat(64) } }
+    }));
+    await app.openFilesPreviewPager(app.state.files.previewPager!.pages[0]!.source);
+    expect(app.state.files.preview).toMatchObject({ kind: "error", reason: expect.stringMatching(/PDF changed/u) });
+    expect(app.state.files.previewPager).toBeUndefined();
+    expect(pdf.removed).toEqual(["preview-workspace-pdf-lease.pdf"]);
     app.closeFilesPreview();
     vi.mocked(network.downloadBlob).mockResolvedValue({
       bytes: Uint8Array.from(bytes, (value, index) => index === 1 ? 0x58 : value),

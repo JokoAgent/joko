@@ -8698,24 +8698,28 @@ export class MobileClient {
     const context = this.#filesContext(); const epoch = this.#filesEpoch;
     if (!this.#state.files.open || !filesComposerSourceIsCurrent(this.#state.files, source)) throw new Error("Select a current Files item before previewing it.");
     const prior = this.#state.files.preview;
-    this.#retireFilesPreviewPager(); this.#filesPreviewAbort?.abort();
+    const artifact = filesComposerArtifact(source);
+    const path = artifact ? "" : canonicalWorkspacePath(source.kind === "workspace-entry" ? source.entry.relativePath
+      : source.kind === "search-result" && source.result.kind !== "artifact" ? source.result.kind === "workspace-content" ? source.result.match.relativePath : source.result.relativePath : "");
+    // A task link has already staged its PDF. Keep that reader mounted while resolving its neighbors.
+    const stagedPdf = prior?.kind === "pdf" && prior.workspacePath === path && prior === this.#filesPdfPreview
+      && source.kind === "workspace-entry" && prior.profileId === context.credential.profileId ? prior : undefined;
+    this.#retireFilesPreviewPager(stagedPdf); this.#filesPreviewAbort?.abort();
     const controller = new AbortController(); this.#filesPagerOpeningAbort = controller;
     const assertCurrent = () => {
       controller.signal.throwIfAborted();
       if (this.#filesPagerOpeningAbort !== controller || !this.#currentFiles(epoch, context.key)) throw new Error("The Files preview owner changed.");
     };
-    const artifact = filesComposerArtifact(source);
-    const path = artifact ? "" : canonicalWorkspacePath(source.kind === "workspace-entry" ? source.entry.relativePath
-      : source.kind === "search-result" && source.result.kind !== "artifact" ? source.result.kind === "workspace-content" ? source.result.match.relativePath : source.result.relativePath : "");
     const title = artifact ? artifactTitle(artifact) : workspaceBasename(path);
     const opening = { title, sourceLabel: artifact ? "Generated" : path, workspacePath: artifact ? undefined : path,
       mediaType: artifact?.blob?.mediaType ?? "application/octet-stream", byteSize: artifact?.blob?.byteSize ?? 0n, revisionKey: "resolving:" + title };
     this.#set({ files: { ...this.#state.files, previewPager: undefined,
-      preview: prior?.kind === "text" && prior.workspacePath === path ? prior : { ...opening, kind: "loading" } } });
+      preview: prior?.kind === "text" && prior.workspacePath === path ? prior : stagedPdf ?? { ...opening, kind: "loading" } } });
     let timedOut = false;
     const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, 15_000);
     try {
       let pages: readonly MobileFilesPreviewPage[]; let window: MobileFilesPreviewPagerLease["window"]; let selectedKey: string;
+      let verifiedPdfEntry: WorkspaceEntry | undefined;
       let directory: Awaited<ReturnType<MobileNetwork["listWorkspaceDirectory"]>> | undefined;
       let catalog: Awaited<ReturnType<MobileNetwork["listSessionArtifacts"]>> | undefined;
       if (artifact) {
@@ -8750,6 +8754,19 @@ export class MobileClient {
         const entry = directory.entries.find((item) => item.relativePath === path);
         if (!directory.revision || !entry?.revision || entry.kind !== FileKind.REGULAR) throw new Error("The selected preview file is no longer available.");
         if (source.kind === "workspace-entry" && !sameFilesWorkspaceEntry(entry, source.entry)) throw new Error("The selected preview file changed.");
+        if (stagedPdf) {
+          const current = await this.#readFilesPager(() => this.network.readWorkspaceFile(
+            context.credential, entry.workspaceId, path, entry.revision!, controller.signal), controller.signal);
+          assertCurrent();
+          assertWorkspaceFilePreview(entry.workspaceId, path, entry.revision, current);
+          const blob = current.content.case === "blob" ? current.content.value : undefined;
+          if (this.#filesPdfPreview !== stagedPdf || this.#state.files.preview !== stagedPdf
+            || current.entry?.kind !== FileKind.REGULAR || workspaceEntryRevisionKey(current.entry.revision) !== stagedPdf.revisionKey
+            || normalizeMediaType(current.entry.mediaType) !== stagedPdf.mediaType || !blob
+            || normalizeMediaType(blob.mediaType) !== stagedPdf.mediaType || blob.sha256Hex !== stagedPdf.sha256Hex
+            || blob.byteSize !== stagedPdf.byteSize) throw new Error("The selected PDF changed before its preview opened.");
+          verifiedPdfEntry = current.entry;
+        }
         if (source.kind === "search-result" && source.result.kind === "workspace-content") {
           const observed = workspaceSearchEntryRevision(source.result.match);
           if (!observed || workspaceEntryRevisionKey(observed) !== workspaceEntryRevisionKey(entry.revision)) throw new Error("The file search result changed.");
@@ -8769,6 +8786,7 @@ export class MobileClient {
         ...(directory && window.kind === "workspace" && files.location.kind === "workspace" && files.location.path === window.parent
           ? { entries: directory.entries, directoryRevision: directory.revision } : {}) } });
       const selected = pages[index]!;
+      if (verifiedPdfEntry && selected.kind === "workspace") { lease.original = verifiedPdfEntry; return; }
       if (prior?.kind === "text" && selected.kind === "workspace" && prior.workspaceEntry?.revision
         && prior.sourceLabel === path && workspaceComposerRevisionMatches(selected.entry.revision!, prior.workspaceEntry.revision)) { lease.original = prior.workspaceEntry; return; }
       await this.selectFilesPreviewPage(descriptor.id, selectedKey, false);
@@ -8850,11 +8868,11 @@ export class MobileClient {
       && (lease.window.kind !== "generated" || files.artifactsRevision === lease.window.revision)
       && (lease.window.kind !== "workspace" || files.location.kind !== "workspace" || files.location.path !== lease.window.parent || files.directoryRevision === lease.window.revision);
   }
-  #retireFilesPreviewPager(): void {
+  #retireFilesPreviewPager(retainPdf?: MobilePdfPreviewLease): void {
     this.#filesPagerOpeningAbort?.abort(); this.#filesPagerOpeningAbort = undefined;
     this.#filesPagerNavigationAbort?.abort(); this.#filesPagerNavigationAbort = undefined;
     this.#filesPreviewPager?.controller.abort(); this.#filesPreviewPager = undefined;
-    void this.#releaseFilesBinaryPreviews().catch(() => undefined);
+    if (!retainPdf || this.#filesPdfPreview !== retainPdf) void this.#releaseFilesBinaryPreviews().catch(() => undefined);
   }
   async #readFilesPager<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
     signal.throwIfAborted();
