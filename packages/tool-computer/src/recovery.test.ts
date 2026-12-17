@@ -119,6 +119,32 @@ describe("Computer window rediscovery, app_control_not_allowed, and screen_locke
     await provider.closeAll();
   });
 
+  it.each([
+    'No window with window_id 721290 exists. Call `list_windows({"pid": 1916})` for candidates.',
+    'window_id 721290 belongs to pid 80, not pid 1916. Call `list_windows({"pid": 1916})` to get this pid\'s own windows.'
+  ])("rediscovers the original process exactly once after a Windows text failure: %s", async message => {
+    const calls: string[] = [];
+    const connection = createTestConnection(async name => {
+      calls.push(name);
+      if (name === "list_windows") return { structuredContent: { windows: [
+        { pid: 80, window_id: 721290, is_on_screen: false },
+        { pid: 1916, window_id: 990, title: "Current window" }
+      ] } };
+      return { isError: true, content: [{ type: "text", text: message }] };
+    });
+    const provider = new ComputerToolProvider({ platform: "win32", decorateCursor: false, connectionFactory: () => connection });
+    try {
+      const fence = await provider.openSession("original-windows-process");
+      const result = await provider.callTool(fence, "get_window_state", { pid: 1916, window_id: 721290, include_screenshot: false });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({ errorCode: "OBSERVATION_UNAVAILABLE", data: {
+        reason: "window_gone", data: { message }, recovery: { target_selected: false,
+          candidates: [{ pid: 1916, window_id: 990, title: "Current window" }] }
+      } });
+      expect(calls).toEqual(["get_window_state", "list_windows"]);
+    } finally { await provider.closeAll(); }
+  });
+
   it("classifies rediscovered off-screen window as window_not_on_screen with bring_to_front next_call", async () => {
     const connection = createTestConnection(async (name) => {
       if (name === "get_window_state") {

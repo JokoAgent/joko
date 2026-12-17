@@ -1289,7 +1289,7 @@ export class ComputerToolProvider {
       if (name === "get_window_state" && followup === undefined) {
         markWindowObservationFailed(entry, arguments_);
       }
-      const failedPayload = driverResultPayload(result);
+      const failedPayload = driverResultPayload(result) ?? driverTextFailure(result);
       if (isAppControlDenied(failedPayload)) {
         return errorToolResult("OBSERVATION_UNAVAILABLE", {
           tool: name,
@@ -3949,6 +3949,16 @@ function splitTextChunks(value: string): readonly string[] {
     chunks.push(characters.slice(offset, offset + 400).join(""));
   }
   return chunks;
+}
+
+// The Windows driver returns a single plain-text MCP error for a missing or reassigned HWND.
+function driverTextFailure(result: ComputerToolCallResult): { message: string } | undefined {
+  if (!result.isError || !Array.isArray(result.content) || result.content.length !== 1) return;
+  const item: unknown = result.content[0];
+  if (isRecord(item) && item["type"] === "text" && typeof item["text"] === "string") {
+    return { message: boundedText(item["text"], 1024) };
+  }
+  return;
 }
 
 function driverResultPayload(result: ComputerToolCallResult): Record<string, unknown> | undefined {

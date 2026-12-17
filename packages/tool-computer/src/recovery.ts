@@ -35,7 +35,7 @@ export interface ComputerWindowRediscovery {
 }
 
 const AX_API_DISABLED_RE = /\bkAXErrorAPIDisabled\b|\bAXError -25211\b/u;
-const WINDOW_IDENTITY_FAILURE_RE = /\b(?:window_id_not_found|ax_window_unresolved(?::[^\s,;)]*)?)\b/u;
+const WINDOW_IDENTITY_FAILURE_RE = /\b(?:window_id_not_found|ax_window_unresolved(?::[^\s,;)]*)?)\b|^(?:No window with window_id \d+ exists|window_id \d+ belongs to pid \d+, not pid \d+)\./u;
 
 export const APP_CONTROL_DENIED_HINT =
   "macOS refused CuaDriver accessibility access to this app (kAXErrorAPIDisabled). Call check_permissions once. " +
@@ -162,10 +162,10 @@ export function classifyUnavailableObservation(input: {
   }
   const windows = input.recovery?.discovery.ok ? input.recovery.discovery.data?.windows : undefined;
   if (Array.isArray(windows) && input.recovery !== undefined) {
-    const requestedWindowId = input.recovery.requested_target.window_id;
+    const { window_id: requestedWindowId, pid } = input.recovery.requested_target;
     const target = requestedWindowId === undefined
       ? undefined
-      : windows.find((win) => win.window_id === requestedWindowId);
+      : windows.find((win) => win.window_id === requestedWindowId && (pid === undefined || win.pid === pid));
     if (target === undefined) {
       return {
         reason: "window_gone",
