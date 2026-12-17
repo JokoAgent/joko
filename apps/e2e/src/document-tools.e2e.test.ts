@@ -193,6 +193,7 @@ interface WindowProbe {
   readonly executablePath: string;
   readonly pid: number;
   readonly windowId: number;
+  readonly retiredWindowId: number;
   verify(file: string): Promise<void>;
 }
 
@@ -204,9 +205,10 @@ if (executablePath) it("captures the original Windows fixture through the releas
   const target = spawn("powershell.exe", args, { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
   try {
     const [handle] = await once(target.stdout, "data", { signal: AbortSignal.timeout(20_000) });
-    const windowId = Number(String(handle).trim());
+    const [windowId = 0, retiredWindowId = 0] = String(handle).trim().split(/\s+/u).map(Number);
     expect(Number.isSafeInteger(windowId) && windowId > 0).toBe(true);
-    await verifyExternalPaths({ executablePath, pid: target.pid!, windowId, async verify(file) {
+    expect(Number.isSafeInteger(retiredWindowId) && retiredWindowId > 0 && retiredWindowId !== windowId).toBe(true);
+    await verifyExternalPaths({ executablePath, pid: target.pid!, windowId, retiredWindowId, async verify(file) {
       expect(target.exitCode).toBeNull();
       const { stdout } = await promisify(execFile)("powershell.exe", [...args, "-VerifyImage", file], { windowsHide: true, timeout: 15_000 });
       expect(stdout.trim()).toBe("verified");
@@ -393,8 +395,25 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
       await answer(`Write\n${replayed}`, PermissionDecisionKind.ALLOW_ONCE);
       const replayedResult = await allowed;
       expect(replayedResult, JSON.stringify(replayedResult)).toMatchObject({ isError: false });
-      if (probe) await probe.verify(replayed);
-      else expect(await readFile(replayed, "utf8")).toBe("window fixture bytes");
+      if (probe) {
+        await probe.verify(replayed);
+        const stale = await computerCall("get_window_state", {
+          pid: probe.pid, window_id: probe.retiredWindowId, include_screenshot: false
+        });
+        expect(stale, JSON.stringify(stale)).toMatchObject({ isError: true });
+        const block = stale.content[0];
+        if (!block || typeof block !== "object" || !("text" in block) || typeof block.text !== "string") {
+          throw new Error("Missing the retired window recovery receipt.");
+        }
+        expect(JSON.parse(block.text)).toMatchObject({ ok: false, errorCode: "OBSERVATION_UNAVAILABLE", data: {
+          reason: "window_gone", recovery: {
+            requested_target: { pid: probe.pid, window_id: probe.retiredWindowId }, target_selected: false,
+            candidates: expect.arrayContaining([expect.objectContaining({
+              pid: probe.pid, window_id: probe.windowId, title: "Joko Computer path test"
+            })])
+          }
+        } });
+      } else expect(await readFile(replayed, "utf8")).toBe("window fixture bytes");
       expect(open()).toHaveLength(0);
     }
     const output = join(directory, "manual.docx");

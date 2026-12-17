@@ -29,6 +29,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class JokoFixtureWindow {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
 }
@@ -58,7 +59,16 @@ $form.Add_Shown({
     if ($owner -ne $PID -or ![JokoFixtureWindow]::IsWindowVisible($form.Handle)) {
         throw 'The original test window is not visible in its owning process.'
     }
-    [Console]::WriteLine($form.Handle.ToInt64())
+    # Retire a second handle owned by this process without targeting any other application.
+    $retired = [System.Windows.Forms.Form]::new()
+    try {
+        $retired.Text = 'Retired Joko fixture'
+        $previous = $retired.Handle
+        [void][JokoFixtureWindow]::GetWindowThreadProcessId($previous, [ref]$owner)
+        if ($owner -ne $PID -or $previous -eq $form.Handle) { throw 'Expected a separate owned handle.' }
+    } finally { $retired.Dispose() }
+    if ([JokoFixtureWindow]::IsWindow($previous)) { throw 'The retired handle is still valid.' }
+    [Console]::WriteLine(('{0} {1}' -f $form.Handle.ToInt64(), $previous.ToInt64()))
     [Console]::Out.Flush()
 })
 try { [System.Windows.Forms.Application]::Run($form) }
