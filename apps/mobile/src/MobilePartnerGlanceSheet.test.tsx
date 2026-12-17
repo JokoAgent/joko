@@ -72,7 +72,7 @@ describe("native Partner glance", () => {
     expect(read).toHaveBeenCalledExactlyOnceWith(entry.id, expect.any(AbortSignal));
     expect(document.body.textContent).toContain("Verified home file contents");
     expect(document.body.textContent).toContain("It is read-only here.");
-    expect([...document.querySelectorAll("button")].map(node => node.textContent)).not.toContain("Edit");
+    expect(Array.from(document.querySelectorAll("button"), node => node.textContent)).not.toContain("Edit");
     await act(async () => button("Refresh").click());
     expect(document.body.textContent).not.toContain("Verified home file contents");
     await act(async () => replaced());
