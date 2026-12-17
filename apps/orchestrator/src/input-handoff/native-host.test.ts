@@ -11,17 +11,37 @@ import { isHumanDesktopInputActive } from "./input-ownership.js";
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const close of cleanup.splice(0)) close(); });
 
-function fixture() {
+function fixture(platform = "darwin") {
   const store = new OperationalStore(":memory:"), connections = new ConnectionManager(store), privateKey = randomBytes(32).toString("base64url");
-  const desktop = connections.issueTrustedDesktopConnection({ desktopInstanceId: randomUUID(), desktopDeviceId: randomUUID(), defaultDeviceName: "Main", platform: "darwin", appVersion: "0.1.0", desktopHostAuthKey: privateKey });
+  const desktop = connections.issueTrustedDesktopConnection({ desktopInstanceId: randomUUID(), desktopDeviceId: randomUUID(), defaultDeviceName: "Main", platform, appVersion: "0.1.0", desktopHostAuthKey: privateKey });
   connections.confirmTrustedDesktopConnection(desktop.connection.id, desktop.authKey);
   const host = new NativeInputHandoffHost(connections), client = createClient(contract.DesktopInputHandoffHostService,
     createRouterTransport(router => router.service(contract.DesktopInputHandoffHostService, host.service())));
   const headers = { authorization: `Bearer ${desktop.authKey}`, [DESKTOP_HOST_AUTHORIZATION_HEADER]: `Bearer ${privateKey}` };
-  const instance = randomUUID(), registration = { hostInstanceId: instance, platform: "darwin", processId: 77 };
+  const instance = randomUUID(), registration = { hostInstanceId: instance, platform, processId: 77 };
   cleanup.push(() => { host.close(); store.close(); });
   return { host, client, headers, desktop, connections, registration };
 }
+
+it.each(["win32", "linux"])("limits a %s Desktop registration to idle observation", async platform => {
+  const f = fixture(platform);
+  await expect(f.client.registerNativeInputHandoffHost({ ...f.registration, platform: "darwin" }, { headers: f.headers })).rejects.toThrow();
+  await expect(f.client.registerNativeInputHandoffHost({ ...f.registration, supportsSystemContacts: true }, { headers: f.headers })).rejects.toThrow();
+  const { hostGeneration } = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers });
+  const scope = { hostGeneration, hostInstanceId: f.registration.hostInstanceId };
+  expect(f.host.currentDeviceId()).toBeNull();
+  expect(f.host.createDriver(() => {})).toBeNull();
+  expect(f.host.systemContacts()).toBeUndefined();
+  const pending = f.host.getSystemIdleTimeMs();
+  const { command } = await f.client.pollNativeInputHandoffCommand(scope, { headers: f.headers });
+  expect(command?.method).toBe(contract.NativeInputHandoffMethod.GET_SYSTEM_IDLE_TIME);
+  const request = { ...scope, commandId: command!.commandId };
+  expect((await f.client.admitNativeInputHandoffCommand(request, { headers: f.headers })).current).toBe(true);
+  await f.client.completeNativeInputHandoffCommand({ ...request, success: true, payload: Buffer.from("123000") }, { headers: f.headers });
+  await expect(pending).resolves.toBe(123000);
+  f.connections.revoke(f.desktop.connection.id);
+  await expect(f.host.getSystemIdleTimeMs()).resolves.toBeUndefined();
+});
 
 it("admits a typed macOS Contacts write once and rejects late read data on cancellation", async () => {
   const f = fixture();

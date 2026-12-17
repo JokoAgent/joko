@@ -7,7 +7,14 @@ import { createMacHandoffDriver } from "./input-handoff-macos-driver.js";
 import { executeNativeInputHandoffCommand } from "./input-handoff-native-host.js";
 import { executeMacSystemContactsCommand } from "./system-contacts-macos.js";
 
-vi.mock("electron", () => ({ app: {}, nativeImage: {}, screen: {}, systemPreferences: {} }));
+vi.mock("electron", () => ({ app: {}, nativeImage: {}, screen: {}, systemPreferences: {}, powerMonitor: { getSystemIdleTime: () => 12 } }));
+
+it("reads system idle seconds as milliseconds without invoking an input driver", async () => {
+  const driver = new Proxy({} as contract.HandoffDriver, { get() { throw new Error("unexpected input driver access"); } });
+  const command = { method: NativeInputHandoffMethod.GET_SYSTEM_IDLE_TIME, payload: Buffer.from("{}") };
+  await expect(executeNativeInputHandoffCommand(command, driver)).resolves.toBe(12_000);
+  await expect(executeNativeInputHandoffCommand({ ...command, payload: Buffer.from('{"pid":1}') }, driver)).rejects.toThrow();
+});
 
 it("passes system write fields as data and distinguishes a created anchor from a missing original card", async () => {
   const displayName = "Ada ' \" \\ Hopper";

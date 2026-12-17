@@ -45,6 +45,7 @@ interface Host {
   readonly id: string; readonly generation: bigint; readonly pid: number; readonly authority: Authority; readonly pending: Map<string, Command>;
   readonly unlisten: () => void; readonly receipts: Map<string, { digest: string; expires: number }>;
   readonly supportsSystemContacts: boolean;
+  readonly idleOnly: boolean;
   poll?: () => void; seenAt: number;
 }
 
@@ -69,7 +70,7 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
   async clearTransientPaste(requestId?: string): Promise<void> {
     if (requestId !== undefined) this.#input.retireRequest(requestId);
     const host = this.#host;
-    if (!host) return;
+    if (!host || host.idleOnly) return;
     try {
       await this.#call(host, Method.FOCUSED_FIELD, {
         clearTransientPaste: true,
@@ -79,7 +80,7 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
       // Best-effort Main clipboard clear when the native Desktop host is connected.
     }
   }
-  currentDeviceId(): string | null { const host = this.#host; if (!host) return null; try { this.#current(host); return host.authority.connection.deviceId; } catch { return null; } }
+  currentDeviceId(): string | null { const host = this.#host; if (!host || host.idleOnly) return null; try { this.#current(host); return host.authority.connection.deviceId; } catch { return null; } }
   systemContacts(): NativeSystemContactsPort | undefined {
     const host = this.#host;
     if (!host?.supportsSystemContacts) return undefined;
@@ -106,7 +107,7 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
   }
   async checkSecureInputTarget(target: ComputerSecureInputTarget, signal: AbortSignal, assertCurrent: () => void): Promise<boolean> {
     const host = this.#host;
-    if (host === undefined) return false;
+    if (host === undefined || host.idleOnly) return false;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
     // The secure-only field query uses the same Main mailbox and sends no input value.
     const raw = await this.#call(host, Method.FOCUSED_FIELD, {
@@ -130,7 +131,7 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
   }
 
   createDriver(assertCurrent: () => void): { readonly driver: contract.HandoffDriver; readonly hostPid: number } | null {
-    const host = this.#host; if (!host) return null;
+    const host = this.#host; if (!host || host.idleOnly) return null;
     try { this.#current(host); assertCurrent(); } catch { return null; }
     const call = <T>(method: contract.NativeInputHandoffMethod, body: unknown = {}): Promise<T> => this.#call(host, method, body, assertCurrent) as Promise<T>;
     const target = (pid: number, window?: contract.NativeWindowRef) => ({ pid, ...(window ? { window } : {}) });
@@ -152,17 +153,20 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
     return {
       registerNativeInputHandoffHost: (request, context) => {
         const authority = auth(context);
-        if (this.#closed || request.platform !== "darwin" || !/^[a-f0-9-]{36}$/u.test(request.hostInstanceId) || !Number.isSafeInteger(request.processId) || request.processId <= 0) throw unavailable();
-        if (request.supportsSystemContacts && this.connections.getDevice(authority.connection.deviceId).platform !== "darwin") throw unavailable();
+        const idleOnly = request.platform !== "darwin";
+        if (this.#closed || !["darwin", "win32", "linux"].includes(request.platform)
+          || request.platform !== this.connections.getDevice(authority.connection.deviceId).platform
+          || (idleOnly && request.supportsSystemContacts)
+          || !/^[a-f0-9-]{36}$/u.test(request.hostInstanceId) || !Number.isSafeInteger(request.processId) || request.processId <= 0) throw unavailable();
         let host = this.#host;
         if (host && (host.id !== request.hostInstanceId || host.pid !== request.processId || host.authority.connection.id !== authority.connection.id
-          || host.authority.proof !== authority.proof || host.supportsSystemContacts !== request.supportsSystemContacts)) this.#retire(host);
+          || host.authority.proof !== authority.proof || host.idleOnly !== idleOnly || host.supportsSystemContacts !== request.supportsSystemContacts)) this.#retire(host);
         host = this.#host;
         if (!host) {
           let captured!: Host;
           const unlisten = this.connections.onRevoked(authority.connection.id, () => this.#retire(captured));
           host = captured = { id: request.hostInstanceId, generation: ++this.#generation, pid: request.processId, authority,
-            supportsSystemContacts: request.supportsSystemContacts, pending: new Map(), receipts: new Map(), unlisten, seenAt: Date.now() }; this.#host = host;
+            idleOnly, supportsSystemContacts: request.supportsSystemContacts, pending: new Map(), receipts: new Map(), unlisten, seenAt: Date.now() }; this.#host = host;
         }
         this.#current(host); host.seenAt = Date.now();
         return create(contract.RegisterNativeInputHandoffHostResponseSchema, { hostGeneration: host.generation });
@@ -193,6 +197,7 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
       },
       resolveNativeInputHandoffWindow: async (request, context) => {
         const host = this.#entry(auth(context), request.hostInstanceId, request.hostGeneration); host.seenAt = Date.now();
+        if (host.idleOnly) throw unavailable();
         assertWindowRequest(request); const window = await this.#live?.liveWindow(request.requestId, request.controllerDeviceId);
         this.#current(host); context.signal.throwIfAborted();
         return create(contract.ResolveNativeInputHandoffWindowResponseSchema, window ? { window: {
@@ -200,18 +205,21 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
         } } : {});
       },
       checkNativeInputHandoffWindow: (request, context) => {
-        const host = this.#entry(auth(context), request.hostInstanceId, request.hostGeneration); host.seenAt = Date.now(); assertWindowRequest(request);
+        const host = this.#entry(auth(context), request.hostInstanceId, request.hostGeneration); if (host.idleOnly) throw unavailable();
+        host.seenAt = Date.now(); assertWindowRequest(request);
         return create(contract.CheckNativeInputHandoffWindowResponseSchema, { current: this.#live?.isLiveViewCurrent(request.requestId, request.controllerDeviceId, request.windowId, request.processId) === true });
       },
       endNativeInputHandoffWindow: (request, context) => {
-        const host = this.#entry(auth(context), request.hostInstanceId, request.hostGeneration); host.seenAt = Date.now(); assertWindowRequest(request);
+        const host = this.#entry(auth(context), request.hostInstanceId, request.hostGeneration); if (host.idleOnly) throw unavailable();
+        host.seenAt = Date.now(); assertWindowRequest(request);
         this.#input.retireWindow(host, request);
         if (this.#live?.isLiveViewCurrent(request.requestId, request.controllerDeviceId, request.windowId, request.processId)) this.#live.liveViewEnded(request.requestId, request.controllerDeviceId);
         return create(contract.EndNativeInputHandoffWindowResponseSchema);
       },
       beginNativeInputHandoffInput: async (request, context) => {
         const window = request.window; if (!window) throw unavailable();
-        const host = this.#entry(auth(context), window.hostInstanceId, window.hostGeneration); host.seenAt = Date.now(); assertWindowRequest(window);
+        const host = this.#entry(auth(context), window.hostInstanceId, window.hostGeneration); if (host.idleOnly) throw unavailable();
+        host.seenAt = Date.now(); assertWindowRequest(window);
         const assertCurrent = () => { this.#current(host); if (!this.#live?.isLiveViewCurrent(window.requestId, window.controllerDeviceId, window.windowId, window.processId)) throw unavailable(); };
         const batch = await this.#input.begin({ instanceId: host.id, deviceId: host.authority.connection.deviceId, token: host }, request.inputOwnerId,
           window, request.gestureState, assertCurrent, context.signal);
@@ -219,7 +227,8 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
       },
       finishNativeInputHandoffInput: (request, context) => {
         const window = request.window; if (!window) throw unavailable();
-        const host = this.#entry(auth(context), window.hostInstanceId, window.hostGeneration); host.seenAt = Date.now(); assertWindowRequest(window);
+        const host = this.#entry(auth(context), window.hostInstanceId, window.hostGeneration); if (host.idleOnly) throw unavailable();
+        host.seenAt = Date.now(); assertWindowRequest(window);
         this.#input.finish({ instanceId: host.id, deviceId: host.authority.connection.deviceId }, request.inputOwnerId,
           window, request.inputBatchId, request.closed);
         return create(contract.FinishNativeInputHandoffInputResponseSchema);
@@ -252,6 +261,7 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
   }
   close(): void { this.#closed = true; clearInterval(this.#sweep); if (this.#host) this.#retire(this.#host); this.#input.close(); }
   #call(host: Host, method: contract.NativeInputHandoffMethod, value: unknown, assertCurrent: () => void, signal?: AbortSignal, onAdmit?: () => void): Promise<unknown> {
+    if (host.idleOnly && method !== Method.GET_SYSTEM_IDLE_TIME) throw unavailable();
     const assertCommandCurrent = () => { this.#current(host); signal?.throwIfAborted(); assertCurrent(); };
     assertCommandCurrent();
     const contacts = isSystemContactsMethod(method);

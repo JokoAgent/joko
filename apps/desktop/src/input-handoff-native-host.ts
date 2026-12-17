@@ -33,7 +33,7 @@ export class DesktopInputHandoffHost {
   #systemContactsTask: Promise<void> | undefined;
   constructor(readonly options: DesktopInputHandoffHostOptions) {}
   setConnection(connection: DesktopManagedOrchestratorConnection | undefined): void {
-    if ((this.options.platform ?? process.platform) !== "darwin") connection = undefined;
+    if (!["darwin", "win32", "linux"].includes(this.options.platform ?? process.platform)) connection = undefined;
     if (JSON.stringify(connection) === JSON.stringify(this.#connection)) return;
     this.#lifetime?.abort(); this.#registered = undefined; this.#connection = connection;
     if (!connection) { this.#lifetime = undefined; return; }
@@ -41,7 +41,7 @@ export class DesktopInputHandoffHost {
   }
   close(): void { this.setConnection(undefined); }
   async resolveLiveWindow(requestId: string, controllerDeviceId: string, signal: AbortSignal): Promise<RemoteDesktopHandoffWindow | null> {
-    const owner = this.#registered; if (!owner) return null;
+    const owner = this.#registered; if (!owner || (this.options.platform ?? process.platform) !== "darwin") return null;
     const response = await owner.client.resolveNativeInputHandoffWindow({ ...owner.scope, requestId, controllerDeviceId }, { signal: AbortSignal.any([signal, owner.signal]) });
     const window = response.window;
     if (!window || window.requestId !== requestId || this.#registered !== owner || !await this.options.isAuthorityCurrent(owner.connection)) return null;
@@ -101,8 +101,9 @@ export class DesktopInputHandoffHost {
     let retry = 500;
     while (!signal.aborted) {
       try {
+        const platform = this.options.platform ?? process.platform;
         const client = await this.#client(connection, signal), registered = await client.registerNativeInputHandoffHost({
-          hostInstanceId: this.#instance, platform: "darwin", processId: process.pid, supportsSystemContacts: process.platform === "darwin"
+          hostInstanceId: this.#instance, platform, processId: process.pid, supportsSystemContacts: platform === "darwin" && process.platform === "darwin"
         }, { signal });
         const scope = { hostInstanceId: this.#instance, hostGeneration: registered.hostGeneration };
         this.#registered = { client, scope, connection, signal };
@@ -143,7 +144,10 @@ export class DesktopInputHandoffHost {
       signal.throwIfAborted();
       await valid();
       active.signal.throwIfAborted();
-      if (contacts) payload = await executeMacSystemContactsCommand(command, active.signal);
+      if (command.method === Method.GET_SYSTEM_IDLE_TIME) {
+        payload = encodeNativeResult(await readIdleCommand(command));
+      } else if ((this.options.platform ?? process.platform) !== "darwin") throw invalid();
+      else if (contacts) payload = await executeMacSystemContactsCommand(command, active.signal);
       else {
         const driver = (this.options.createDriver ?? createMacHandoffDriver)(active.signal);
         const value = await executeNativeInputHandoffCommand(
@@ -200,7 +204,7 @@ export async function executeNativeInputHandoffCommand(
     case Method.COMMAND_LINE: exact(body, ["pid"]); return driver.commandLine(pid(body.pid));
     case Method.CAPTURE: exact(body, ["pid", "window"]); if (!driver.capture) throw invalid(); return driver.capture(target());
     case Method.RAISE: exact(body, ["pid", "window"]); if (!driver.raise) throw invalid(); return driver.raise(target());
-    case Method.GET_SYSTEM_IDLE_TIME: exact(body, []); return readDesktopIdleTimeMs();
+    case Method.GET_SYSTEM_IDLE_TIME: return readIdleCommand(command);
     case Method.FOCUSED_FIELD: {
       if (body.clearTransientPaste === true) {
         exact(body, ["clearTransientPaste"], ["requestId"]);
@@ -251,6 +255,12 @@ function wipePictures(value: unknown): void { if (!value || typeof value !== "ob
 function delay(ms: number, signal: AbortSignal): Promise<void> { return new Promise(resolve => { const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); }; const timer = setTimeout(done, ms); timer.unref(); signal.addEventListener("abort", done, { once: true }); if (signal.aborted) done(); }); }
 
 const execFileAsync = promisify(execFile);
+
+async function readIdleCommand(command: Pick<NativeInputHandoffCommand, "payload">): Promise<number> {
+  if (command.payload.byteLength > 65_536) throw invalid();
+  exact(record(JSON.parse(Buffer.from(command.payload).toString("utf8"))), []);
+  return readDesktopIdleTimeMs();
+}
 
 async function readDesktopIdleTimeMs(): Promise<number> {
   const seconds = powerMonitor.getSystemIdleTime();
