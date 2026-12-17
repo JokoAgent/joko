@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -45,6 +45,82 @@ afterEach(async () => {
 });
 
 describe("CodexBackendAdapter", () => {
+  it.each(["current", "stale-owner", "changed-file", "ambiguous", "wrong-turn", "wrong-workspace", "linked-rollout"] as const)(
+    "repairs an adopted local Codex thread across account slots before native resume (%s)", async scenario => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "joko-native-account-history-")));
+      cleanups.push(() => rm(root, { recursive: true, force: true }));
+      const accounts = join(root, "accounts"), profile = join(root, "shared");
+      const source = join(accounts, "subscription-a"), history = join(accounts, "subscription-b");
+      await mkdir(source, { recursive: true });
+      await mkdir(join(history, "sessions"), { recursive: true });
+      await mkdir(join(profile, "sessions"), { recursive: true });
+      let current = true;
+      const setup = await createSetup(7, { profileDirectory: profile, localThreadHistory: {
+        accountsDirectory: accounts, capture: () => ({
+          check() { if (!current) throw new Error("owner retired"); },
+          completedTurn: () => scenario === "wrong-turn" ? "older" : "latest"
+        })
+      } });
+      const initial = context(setup.target, [], { backendInstanceGeneration: 7 });
+      const binding = await setup.adapter.createSession(sessionInput(setup.target), initial);
+      const active = { ...initial, binding };
+      const id = binding.nativeSessionId!;
+      const thread = setup.fake.threads.get(id)!;
+      const file = (home: string) => join(home, "sessions", "rollout-" + id + ".jsonl");
+      const contents = (cwd: string) => [
+        { type: "session_meta", payload: { id, cwd } },
+        { type: "event_msg", payload: { type: "task_complete", turn_id: "latest" } }
+      ].map(item => JSON.stringify(item)).join("\n") + "\n";
+      thread.path = file(profile);
+      await writeFile(thread.path, contents(setup.target.workspaceRoot));
+      await setup.adapter.getNativeHistoryProjection(active);
+      const index = join(accounts, "thread-index", "locations", id + ".json");
+      expect(JSON.parse(await readFile(index, "utf8"))).toEqual({ threadId: id, path: file(profile), sqliteHome: profile });
+      await setup.adapter.closeSession(binding, active);
+      await setup.adapter.resumeSession(binding, active);
+      expect(setup.fake.transport!.requests.findLast(request => request.method === "thread/resume")?.params)
+        .toMatchObject({ threadId: id, path: file(profile) });
+      await setup.adapter.closeSession(binding, active);
+      await setup.fake.transport!.exit();
+      await setup.host.ensureStarted();
+      const transport = setup.fake.transport!;
+      await writeFile(index, "truncated");
+      thread.path = file(history);
+      await writeFile(thread.path, contents(scenario === "wrong-workspace" ? root : setup.target.workspaceRoot));
+      if (scenario === "linked-rollout") await link(thread.path, join(root, "unowned.jsonl"));
+      for (const home of scenario === "ambiguous" ? [source, profile] : [source]) {
+        const db = new DatabaseSync(join(home, "state_5.sqlite"));
+        try {
+          db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)");
+          db.prepare("INSERT INTO threads VALUES (?, ?)").run(id, file(history));
+        } finally { db.close(); }
+      }
+      const request = transport.request.bind(transport);
+      let attempted = false;
+      transport.request = async (method, params, options) => {
+        if (method === "thread/resume") {
+          attempted = true;
+          if (scenario === "stale-owner") current = false;
+          if (scenario === "changed-file") await writeFile(file(history), contents(root));
+        }
+        return request(method, params, options);
+      };
+      const resume = setup.adapter.resumeSession(binding, active);
+      if (scenario === "current") {
+        await resume;
+        expect(transport.requests.filter(item => item.method === "thread/resume").map(item => item.params))
+          .toEqual([expect.objectContaining({ threadId: id, path: file(history), cwd: setup.target.workspaceRoot })]);
+        expect(JSON.parse(await readFile(index, "utf8"))).toEqual({ threadId: id, path: file(history), sqliteHome: source });
+      } else {
+        await expect(resume).rejects.toThrow();
+        expect(transport.requests.some(item => item.method === "thread/resume")).toBe(false);
+        expect(attempted).toBe(scenario === "stale-owner" || scenario === "changed-file");
+        if (!attempted) expect(await readFile(index, "utf8")).toBe("truncated");
+      }
+      expect(transport.requests.some(item => item.method === "turn/start" || item.method === "thread/start")).toBe(false);
+    }
+  );
+
   it("waits for the original hosted execution lease acquired during close", async () => {
     const setup = await createSetup();
     let finish!: (lease: CodexHostedExecServerLease) => void;

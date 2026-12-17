@@ -11,3 +11,4 @@ export type { CodexHostedAuthenticationAuthority } from "./hosted-authentication
 export type { CodexInputResolvers, ResolvedBlob } from "./translator.js";
 export { readCodexPortableRollout } from "./portable-rollout.js";
 export * from "./thread-locations.js";
+export type { LocalCodexHistory } from "./local-thread-history.js";

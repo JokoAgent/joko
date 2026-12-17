@@ -166,6 +166,7 @@ import { nativeWebPolicy, nativeWebPolicyConfiguration } from "./native-web-poli
 import { withoutCodexSpawnModelOverrides } from "./hosted-guest.js";
 import { captureCodexHostedAuthentication, captureCodexSubscriptionFingerprint, readCodexOwnedAuthentication, type CodexHostedAuthenticationAuthority } from "./hosted-authentication.js";
 import { useCodexHistoryHome } from "./external-auth.js";
+import { localCodexThreadHistory, type LocalCodexHistory, type PreparedCodexRollout } from "./local-thread-history.js";
 
 export interface CodexAdapterOptions extends Omit<CodexInputResolvers, "resolveSkillMention"> {
   readonly taskShellEnv?: (context: AdapterContext) => Readonly<Record<string, string>>;
@@ -197,6 +198,7 @@ export interface CodexAdapterOptions extends Omit<CodexInputResolvers, "resolveS
   readonly compactionTimeoutMs?: number;
   /** Profile directory that owns native task placement metadata. */
   readonly profileDirectory?: string;
+  readonly localThreadHistory?: LocalCodexHistory;
   /** Exact profile roots used by the read-only local task catalog. */
   readonly catalogProfileDirectories?: readonly string[];
   /** Owner-private resolver for a Target-bound remote Codex runtime. */
@@ -700,6 +702,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   readonly #hostCapabilities: ReadonlySet<HostComposedCapability>;
   readonly #compactionTimeoutMs: number;
   readonly #profileDirectory: string;
+  readonly #localThreadHistory: LocalCodexHistory | undefined;
   readonly #customCatalogHome: string | undefined;
   readonly #activeProfileKey: Promise<string>;
   readonly #catalogProfileDirectories: readonly string[] | undefined;
@@ -814,6 +817,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       ?? options.appServer?.transport?.env?.["CODEX_HOME"]
       ?? process.env["CODEX_HOME"];
     this.#profileDirectory = resolve(explicitProfileDirectory ?? join(homedir(), ".codex"));
+    this.#localThreadHistory = options.hostedExecution ? undefined : options.localThreadHistory;
     this.#customCatalogHome = explicitProfileDirectory === undefined ? undefined : this.#profileDirectory;
     this.#activeProfileKey = realpath(this.#profileDirectory)
       .catch(() => this.#profileDirectory)
@@ -1587,16 +1591,35 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     await this.validateTarget(context.target);
     const resumedBinding = this.#resumeBindingForContext(binding, context);
     const threadId = threadIdFromBinding(resumedBinding);
-    const inspection = await this.#readValidatedNativeThread(
-      threadId,
-      context.target,
-      "provision",
-      context.signal,
-      parseNativeReference(resumedBinding.opaqueRef).profileKey,
-      await this.#taskReadScope(context)
-    ).catch((error) => {
-      throw this.#nativeThreadReadFailure(error, "provision");
-    });
+    const reference = parseNativeReference(resumedBinding.opaqueRef);
+    const inspect = async () => {
+      const current = this.#sessions.get(context.sessionId);
+      const live = current && this.#matchesCoreFence(current, context) && this.#isRuntimeCurrent(current, current.hostGeneration);
+      const rollout = live || context.target.remoteWorkspace || reference.profileKey !== await this.#activeProfileKey ? undefined
+        : await localCodexThreadHistory(this.#localThreadHistory, this.#profileDirectory, context, resumedBinding,
+          () => this.#assertOpen())?.prepare();
+      const scope = await this.#taskReadScope(context, context.modelSelection, rollout?.external);
+      if (rollout?.external) {
+        // The current profile cannot read a different slot by ID. The unique
+        // SQLite row, native header and completed turn prove the target.
+        if (scope.remote || scope.profileKey !== reference.profileKey || scope.hostGeneration === undefined
+          || [...this.#sessions.values()].some(runtime => !runtime.remote && runtime.threadId === threadId && !runtime.closed)) {
+          throw invalidNativeReference();
+        }
+        const loaded = await scope.host.request("thread/loaded/list", { limit: 100 }, {
+          signal: context.signal, beforeDispatch: () => { scope.assertCurrent(); rollout.check(); }
+        });
+        scope.assertCurrent();
+        const page = objectValue(loaded.value);
+        if (loaded.hostGeneration !== scope.hostGeneration || page["nextCursor"] != null
+          || !Array.isArray(page["data"]) || page["data"].some(id => typeof id !== "string" || id === threadId)) throw invalidNativeReference();
+        return { scope, profileKey: scope.profileKey, hostGeneration: scope.hostGeneration, workspaceRoot: scope.workspaceRoot, thread: undefined, rollout };
+      }
+      const result = await this.#readValidatedNativeThread(threadId, context.target, "provision", context.signal, reference.profileKey, scope);
+      // A newer native placement (including archival) supersedes a cached file.
+      return { ...result, rollout: result.thread.path === rollout?.path ? rollout : undefined };
+    };
+    const inspection = await inspect().catch((error) => { throw this.#nativeThreadReadFailure(error, "provision"); });
     const current = this.#sessions.get(context.sessionId);
     if (current !== undefined
       && current.threadId === threadId
@@ -1640,7 +1663,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       throw error;
     }
     if (mustReloadConfiguration) {
-      if (inspection.thread.status?.["type"] === "active") {
+      if (inspection.thread?.status?.["type"] === "active") {
         managedRoute?.dispose(); smartRoute?.dispose();
         throw smartRoute !== undefined ? smartRouteUnavailable(true)
           : managedRoute !== undefined ? managedRouteUnavailable(true)
@@ -1701,7 +1724,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           await assertNativeThreadTarget(parseThreadResult(persisted.value), threadId, inspection.workspaceRoot, "provision");
         }
         if (current !== undefined) await this.#releaseRuntimeSubscription(current, false);
-        await inspection.scope.host.releaseUnboundThread(threadId, inspection.hostGeneration);
+        if (!inspection.rollout?.external) await inspection.scope.host.releaseUnboundThread(threadId, inspection.hostGeneration);
         inspection.scope.assertCurrent();
         if (current?.remote && current.nativeSkills !== undefined && current.host === inspection.scope.host
           && current.hostGeneration === inspection.hostGeneration) this.#releasedRemoteSkillSnapshots.add(current.nativeSkills);
@@ -1725,7 +1748,9 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       nativeAuthenticationAdmission,
       undefined,
       environments,
-      readOnlyProfile
+      readOnlyProfile,
+      undefined,
+      inspection.rollout
     ).catch(async (error) => {
       managedRoute?.dispose();
       smartRoute?.dispose();
@@ -2126,6 +2151,13 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     try {
       const history = await this.#readCompleteHistory(runtime, context);
       history.assertCurrent();
+      if (history.thread.path && !history.thread.ephemeral) {
+        // Index maintenance cannot turn an otherwise successful native read
+        // into a failed task, or replace a damaged index without its proof.
+        await localCodexThreadHistory(this.#localThreadHistory, this.#profileDirectory, context, currentBinding, history.assertCurrent)
+          ?.record(history.thread.path).catch(() => undefined);
+        history.assertCurrent();
+      }
       const projection = projectCodexNativeHistory(history.thread, {
         maximumEvents: this.#maximumHistoryEvents,
         legacyDialogueRewind: this.#supportsLegacyDialogueRewind(runtime)
@@ -3935,7 +3967,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     permissionMode?: PermissionMode,
     executionEnvironments?: JsonObject,
     readOnlyProfile?: JsonObject,
-    loadedThreadMutationSignal?: AbortSignal
+    loadedThreadMutationSignal?: AbortSignal,
+    rollout?: PreparedCodexRollout
   ) {
     const assertCurrent = () => {
       scope.assertCurrent();
@@ -3968,7 +4001,11 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     if (loadedThreadMutationSignal !== undefined) {
       return scope.host.request("thread/resume", params, { mutation: true, signal: loadedThreadMutationSignal, beforeDispatch: assertCurrent });
     }
-    const resume = () => scope.host.request("thread/resume", params, { mutation: false, beforeDispatch: assertCurrent });
+    if (rollout) params["path"] = rollout.path;
+    const resume = () => scope.host.request("thread/resume", params, { mutation: false, beforeDispatch: () => {
+      assertCurrent();
+      if (rollout && params["path"] === rollout.path) rollout.check();
+    } });
     const response = await resume().catch(async (error: unknown) => {
       if (!(error instanceof RpcRemoteFault) || error.archivedResumeThreadId !== threadId) throw error;
       assertCurrent();
@@ -4013,6 +4050,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const thread = parseThreadResult(response.value);
     await assertNativeThreadTarget(thread, threadId, workspaceRoot, "provision", scope.remote);
     assertCurrent();
+    if (rollout && thread.path !== params["path"]) throw invalidNativeReference();
     this.#assertManagedRouteResponse(objectValue(response.value, "resume response"), managedRoute, scope.processProviderId);
     return response;
   }
@@ -4132,7 +4170,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     }
   }
 
-  async #taskReadScope(context: AdapterContext, selection: { readonly providerId?: string; readonly modelId?: string } | undefined = context.modelSelection): Promise<CodexReadScope> {
+  async #taskReadScope(context: AdapterContext, selection: { readonly providerId?: string; readonly modelId?: string } | undefined = context.modelSelection, externalHistory = false): Promise<CodexReadScope> {
     const current = this.#sessions.get(context.sessionId);
     if (current !== undefined && this.#matchesCoreFence(current, context) && this.#isRuntimeCurrent(current, current.hostGeneration)) {
       return this.#scopeForRuntime(current);
@@ -4143,7 +4181,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const smart = this.#smartRoutingApplied && context.runtimePolicy !== "review_read_only";
     let processProviderId = this.#defaultTaskProviderProcess(selection, smart);
     if (processProviderId === undefined) return scope;
-    if (context.binding !== undefined) {
+    if (context.binding !== undefined && !externalHistory) {
       const stored = await this.#readValidatedNativeThread(threadIdFromBinding(context.binding), context.target,
         "provision", context.signal, parseNativeReference(context.binding.opaqueRef).profileKey, scope);
       const previous = stored.processProviderId;

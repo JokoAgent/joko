@@ -111,6 +111,7 @@ export class ScriptedRpcTransport implements RpcTransport {
 }
 
 interface FakeThread {
+  path?: string;
   readonly id: string;
   historyMode: "paginated" | "legacy";
   readonly cwd: string;
@@ -418,6 +419,7 @@ export class FakeCodexAppServer {
         }
         return { ...sessionResponse(thread, record), ...this.threadStartResponseOverrides };
       }
+      case "thread/loaded/list": return { data: [...this.#loadedThreadIds], nextCursor: null };
       case "thread/resume": {
         if (this.failNextThreadResumeCode !== undefined) {
           const code = this.failNextThreadResumeCode;
@@ -669,7 +671,7 @@ function nativeThread(thread: FakeThread, includeTurns = false): JsonObject {
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
     status: thread.status,
-    path: null,
+    path: thread.path ?? null,
     cwd: thread.cwd,
     cliVersion: "1.2.3",
     source: "appServer",

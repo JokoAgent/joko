@@ -1,6 +1,7 @@
-import { mkdir, rm } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import * as codex from "@joko/adapter-codex";
 import { FakeCodexAppServer, type ScriptedRpcTransport } from "@joko/adapter-codex/testing";
@@ -23,6 +24,61 @@ afterEach(async () => {
 });
 
 describe("Application native-memory adoption", () => {
+  it("reopens the adopted Codex rollout after a damaged index and an idle Backend replacement", async () => {
+    const { application, fake, connection, createSession, memory, profile, dataDirectory, workspace } = await fixture();
+    await memory("native-first", { makerEnabled: false });
+    const sessionId = await createSession("slot-history");
+    const original = application.store.getSession(sessionId).descriptor.binding;
+    const id = original.nativeSessionId!;
+    const file = join(profile, "sessions", "rollout-" + id + ".jsonl");
+    await mkdir(dirname(file), { recursive: true });
+    const thread = fake.threads.get(id)!;
+    thread.path = file;
+    const work = application.sessionHost.enqueueInput({ operationId: "create-anchor", sessionId, connection,
+      prompt: { text: "Remember the first reply", images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    await vi.waitFor(() => expect(application.store.getRun(work.runId).descriptor.state).toBe("running"), { timeout: 10_000 });
+    const turn = thread.turns.at(-1)!["id"]!;
+    const contents = [
+      { type: "session_meta", payload: { id, cwd: await realpath(workspace) } },
+      { type: "event_msg", payload: { type: "task_complete", turn_id: turn } }
+    ].map(row => JSON.stringify(row)).join("\n") + "\n";
+    await writeFile(file, contents);
+    await fake.completeTurn(id, "Keep the original answer");
+    await vi.waitFor(() => expect(application.store.findCompletedCodexTurn(sessionId, original.opaqueRef)).toBe(turn), { timeout: 5_000 });
+    const accounts = join(dataDirectory, "backend-runtime", "codex", "accounts");
+    const index = join(accounts, "thread-index", "locations", id + ".json");
+    expect(JSON.parse(await readFile(index, "utf8"))).toMatchObject({ threadId: id, path: file });
+    const home = join(accounts, "subscription-slot");
+    const moved = join(home, "sessions", "rollout-" + id + ".jsonl");
+    await mkdir(dirname(moved), { recursive: true });
+    await rename(file, moved);
+    thread.path = moved;
+    const db = new DatabaseSync(join(home, "state_5.sqlite"));
+    try {
+      db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)");
+      db.prepare("INSERT INTO threads VALUES (?, ?)").run(id, moved);
+    } finally { db.close(); }
+    await writeFile(index, "damaged");
+    const old = fake.transport;
+    await memory("native-replace", { makerEnabled: true });
+    await vi.waitFor(() => {
+      expect(fake.transport).not.toBe(old);
+      // After the one path-based restoration SessionHost reapplies the
+      // stored Ask mode to that same loaded thread as a separate mutation.
+      const resumes = fake.transport!.requests.filter(item => item.method === "thread/resume").map(item => {
+        const { threadId, path, approvalPolicy } = item.params as Record<string, unknown>;
+        return { threadId, path, approvalPolicy, mutation: item.options.mutation };
+      });
+      expect(resumes).toEqual([
+        { threadId: id, path: moved, approvalPolicy: undefined, mutation: false },
+        { threadId: id, path: undefined, approvalPolicy: "on-request", mutation: true }
+      ]);
+    }, { timeout: 10_000 });
+    expect(JSON.parse(await readFile(index, "utf8"))).toEqual({ threadId: id, path: moved, sqliteHome: home });
+    expect(fake.transport!.requests.filter(item => item.method === "turn/start" || item.method === "thread/start")).toHaveLength(0);
+    await vi.waitFor(() => expect(application.store.getSession(sessionId).descriptor.binding.generation).toBeGreaterThan(original.generation));
+  }, 60_000);
+
   it("keeps accepted work alive and resumes the same thread after a failed then retried idle memory replacement", async () => {
     const setup = await fixture();
     const { application, fake, operations, settings, connection } = setup;
@@ -147,7 +203,7 @@ describe("Application native-memory adoption", () => {
 });
 
 async function fixture(boundary?: "inactive" | "initialization_failure" | "configuration_mismatch" | "unavailable") {
-  const root = await mkdtemp(join(tmpdir(), "joko-application-native-memory-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-application-native-memory-")));
   cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
   const workspace = join(root, "workspace"), dataDirectory = join(root, "data"), profile = join(root, "codex");
   await mkdir(workspace); await mkdir(profile);
@@ -198,7 +254,7 @@ async function fixture(boundary?: "inactive" | "initialization_failure" | "confi
     interceptors: [next => request => { request.header.set("authorization", `Bearer ${paired.authKey}`); return next(request); }] });
   const operations = createClient(OperationService, transport), settings = createClient(SettingsService, transport);
   return {
-    application, fake, operations, settings, connection: paired.connection,
+    application, fake, operations, settings, connection: paired.connection, profile, dataDirectory, workspace,
     candidateAttempts: () => candidateAttempts,
     rejectNextCandidate: () => { rejectNextCandidate = true; },
     featureWrites: () => transports.reduce((total, item) => total + item.requests.filter(request => request.method === "experimentalFeature/enablement/set").length, 0),

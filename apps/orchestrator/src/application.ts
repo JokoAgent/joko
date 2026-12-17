@@ -74,6 +74,7 @@ import { BrowserProvider, type BrowserActivity } from "@joko/tool-browser";
 import { TerminalProvider } from "@joko/tool-terminal";
 import { disposeSpreadsheetPreviewWorker } from "@joko/tool-document";
 import { RemoteTerminalRuntimeResolver } from "./remote-terminal-runtime.js";
+import { localCodexHistory } from "./local-codex-history.js";
 import { RemoteCodexRuntimeResolver } from "./remote-codex-read-runtime.js";
 import { CodexMcpBridgeManager } from "./remote-codex-mcp-bridge.js";
 import { createClaudeMcpBridge } from "./claude-mcp-bridge.js";
@@ -1964,6 +1965,7 @@ export async function createOrchestratorApplication(
             managedProviders,
             smartRouting,
             profileDirectory: codexHome,
+            localThreadHistory: localCodexHistory(store, instanceId, generation, await realpath(config.dataDirectory)),
             appServer: {
               transport: {
                 command: codexExecutable,

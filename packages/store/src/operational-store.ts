@@ -9530,6 +9530,33 @@ export class OperationalStore {
     }));
   }
 
+  /** Only the terminal status of the current native leaf can authorize a history repair. */
+  findCompletedCodexTurn(sessionId: string, opaqueRef: string): string | undefined {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT event.* FROM native_history_current_markers AS marker
+      JOIN native_history_event_identities AS identity ON identity.session_id = marker.session_id
+        AND identity.binding_fingerprint = marker.binding_fingerprint AND identity.entry_id = marker.leaf_id
+      JOIN events AS event ON event.global_cursor = identity.event_cursor
+      WHERE marker.session_id = ? AND marker.native_opaque_ref = ? COLLATE BINARY
+        AND NOT EXISTS (
+          SELECT 1 FROM product_sessions AS owner JOIN product_sessions AS other
+            ON other.backend_id = owner.backend_id AND other.native_session_id = owner.native_session_id
+            AND other.id <> owner.id
+          WHERE owner.id = marker.session_id
+        )
+        AND json_extract(event.payload_json, '$.payload.type') = 'status'
+        AND json_extract(event.payload_json, '$.payload.key') LIKE 'native_turn_%'
+      ORDER BY event.global_cursor DESC LIMIT 1
+    `).get(sessionId, opaqueRef) as Row | undefined;
+    if (!row) return undefined;
+    const event = eventFromRow(row);
+    const turn = event.metadata?.fields["turnId"];
+    return event.payload.type === "status" && event.payload.key === "native_turn_completed"
+      && event.metadata?.namespace === "codex.native_history" && event.metadata.fields["turnStatus"] === "completed"
+      && event.metadata.fields["nativeHydration"] === true && typeof turn === "string" && turn.length > 0 ? turn : undefined;
+  }
+
   /** Find every product owner that has adopted this exact native history source. */
   listNativeBindingOwners(backendId: string, opaqueRef: string): readonly string[] {
     this.assertOpen();

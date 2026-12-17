@@ -21,6 +21,7 @@ export interface NativeThread {
   readonly preview?: string;
   readonly name?: string | null;
   readonly cwd?: string;
+  readonly path?: string;
   readonly createdAt?: number;
   readonly updatedAt?: number;
   readonly status?: JsonObject;
@@ -149,6 +150,7 @@ export function parseThread(value: JsonValue | unknown): NativeThread {
     ...(typeof record["preview"] === "string" ? { preview: record["preview"] } : {}),
     ...(record["name"] === null ? { name: null } : optionalString(record["name"]) === undefined ? {} : { name: optionalString(record["name"]) }),
     ...(optionalString(record["cwd"]) === undefined ? {} : { cwd: optionalString(record["cwd"]) }),
+    ...(typeof record["path"] === "string" ? { path: record["path"] } : {}),
     ...(numberValue(record["createdAt"]) === undefined ? {} : { createdAt: numberValue(record["createdAt"]) }),
     ...(numberValue(record["updatedAt"]) === undefined ? {} : { updatedAt: numberValue(record["updatedAt"]) }),
     ...(isJsonObject(record["status"]) ? { status: record["status"] } : {}),

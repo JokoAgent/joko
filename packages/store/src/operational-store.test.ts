@@ -220,6 +220,32 @@ describe("OperationalStore", () => {
     expect(f.store.listSessionNativeBindings("other-session", "pi", 2, Date.now())).not.toContainEqual(first);
   });
 
+  it("requires the current native leaf and a completed Codex turn before repairing a rollout", () => {
+    const { store } = createFixture("codex", "shared-thread");
+    const base = { backendId: "pi", targetId: "target-1", sessionId: "session-1", generation: 0, traceId: "history" };
+    const { opaqueRef } = store.getSession(base.sessionId).descriptor.binding;
+    const marker = (leafId: string) => store.appendEvent({ ...base, id: "marker-" + leafId,
+      payload: { type: "native_session_changed", opaqueRef, leafId } });
+    const status = (entryId: string, turnStatus: string) => store.appendEvent({ ...base, id: "receipt-" + entryId,
+      metadata: { namespace: "codex.native_history", fields: { nativeHydration: true,
+        nativeBindingFingerprint: `sha256:${createHash("sha256").update(opaqueRef).digest("hex")}`, turnId: "turn-" + entryId, turnStatus } },
+      payload: { type: "status", key: "native_turn_" + turnStatus, text: turnStatus, nativeHistory: { identity: { entryId } } } });
+    status("one", "completed");
+    expect(store.findCompletedCodexTurn(base.sessionId, opaqueRef)).toBeUndefined();
+    marker("one");
+    expect(store.findCompletedCodexTurn(base.sessionId, opaqueRef)).toBe("turn-one");
+    expect(store.findCompletedCodexTurn(base.sessionId, opaqueRef + "-other")).toBeUndefined();
+    status("two", "failed");
+    marker("two");
+    expect(store.findCompletedCodexTurn(base.sessionId, opaqueRef)).toBeUndefined();
+    status("three", "completed");
+    marker("three");
+    expect(store.findCompletedCodexTurn(base.sessionId, opaqueRef)).toBe("turn-three");
+    store.createSession({ ...store.getSession(base.sessionId).descriptor, id: "another-task",
+      binding: { opaqueRef: "another-reference", nativeSessionId: "shared-thread", generation: 0 } });
+    expect(store.findCompletedCodexTurn(base.sessionId, opaqueRef)).toBeUndefined();
+  });
+
   it("reopens legacy Codex memory events with the same private projection without weakening native replay checks", () => {
     const f = createFixture("codex"), file = f.store.filePath;
     const base = { backendId: "pi", targetId: "target-1", sessionId: "session-1", generation: 0, traceId: "codex-fixture" };
@@ -6883,7 +6909,7 @@ function prepareLearningFixture() {
         blocks: [{ kind: "text", text: "Original assistant reply." }] } }) };
 }
 
-function createFixture(adapterKind = "fixture"): {
+function createFixture(adapterKind = "fixture", nativeSessionId?: string): {
   store: OperationalStore;
   replaceStore: (replacement: OperationalStore) => void;
   prompt: {
@@ -6922,7 +6948,7 @@ function createFixture(adapterKind = "fixture"): {
     backendId: "pi",
     targetId: "target-1",
     title: "Session",
-    binding: { opaqueRef: "native/session.jsonl", generation: 0 },
+    binding: { opaqueRef: "native/session.jsonl", generation: 0, ...(nativeSessionId ? { nativeSessionId } : {}) },
     pinned: false,
     archived: false,
     permissionMode: "ask",

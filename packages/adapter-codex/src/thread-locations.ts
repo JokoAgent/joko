@@ -14,6 +14,7 @@ export interface CodexThreadLocationRecovery {
   locate(threadId: string): Promise<CodexThreadLocation | undefined>;
   check(): void;
   checkDirectory(): void;
+  checkPath?(value: CodexThreadLocation): void;
 }
 
 export interface CodexThreadStorageLocation {
@@ -119,7 +120,10 @@ export class CodexThreadLocations {
   private async readLocation(threadId: string): Promise<CodexThreadLocation | undefined> {
     let raw: Buffer;
     try {
-      raw = await fsp.readFile(this.file(threadId));
+      const file = this.file(threadId);
+      const stat = await fsp.lstat(file);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 * 1024) throw new Error("Invalid Codex history location file.");
+      raw = await fsp.readFile(file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
@@ -143,11 +147,13 @@ export class CodexThreadLocations {
     ) {
       throw new DamagedCodexThreadLocationError(raw);
     }
-    return {
+    const location = {
       threadId,
       path: value["path"],
       ...(typeof value["sqliteHome"] === "string" ? { sqliteHome: value["sqliteHome"] } : {}),
     };
+    this.recovery?.checkPath?.(location);
+    return location;
   }
 
   private async readForResume(threadId: string): Promise<CodexThreadLocation | undefined> {
@@ -310,9 +316,10 @@ function queryThreadRolloutPath(dbPath: string, threadId: string): string | unde
   const database = new DatabaseSync(dbPath, { readOnly: true });
   try {
     database.exec("PRAGMA query_only = ON");
-    const row = database.prepare('SELECT "rollout_path" FROM "threads" WHERE "id" = ? LIMIT 1')
-      .get(threadId) as Readonly<Record<string, unknown>> | undefined;
-    return typeof row?.["rollout_path"] === "string" ? row["rollout_path"] : undefined;
+    const rows = database.prepare('SELECT rollout_path FROM threads WHERE id = ? LIMIT 2').all(threadId);
+    if (!rows.length) return undefined;
+    if (rows.length !== 1 || typeof rows[0]!["rollout_path"] !== "string") throw new Error("Ambiguous Codex history.");
+    return rows[0]!["rollout_path"];
   } finally {
     database.close();
   }
@@ -323,6 +330,7 @@ export interface LocateDamagedCodexIndexOptions {
   readonly accountsDirectory: string;
   readonly sharedHome?: string;
   readonly expectedTurnId?: string;
+  readonly expectedWorkspace?: string;
   readonly isCurrent?: () => boolean;
 }
 
@@ -338,7 +346,7 @@ export async function locateDamagedCodexThreadIndex(
   if (options.isCurrent && !options.isCurrent()) return undefined;
 
   const accountEntries = await fsp.readdir(options.accountsDirectory, { withFileTypes: true });
-  if (accountEntries.some(entry => entry.isSymbolicLink())) return undefined;
+  if (accountEntries.length > 256 || accountEntries.some(entry => entry.isSymbolicLink())) return undefined;
   const homes = accountEntries
     .filter(entry => entry.isDirectory() && entry.name !== "thread-index")
     .map(entry => path.join(options.accountsDirectory, entry.name));
@@ -346,6 +354,7 @@ export async function locateDamagedCodexThreadIndex(
 
   let candidate: CodexThreadLocation | undefined;
   for (const home of homes) {
+    if (options.isCurrent && !options.isCurrent()) return undefined;
     let entries: import("node:fs").Dirent[];
     try {
       entries = await fsp.readdir(home, { withFileTypes: true });
@@ -360,8 +369,11 @@ export async function locateDamagedCodexThreadIndex(
       .sort((a, b) => Number(STATE_DB_RE.exec(b.name)![1]) - Number(STATE_DB_RE.exec(a.name)![1]));
     if (states.length === 0) continue;
     if (!states[0]!.isFile() || !samePath(await fsp.realpath(home), home)) return undefined;
+    const databasePath = path.join(home, states[0]!.name);
+    const databaseStat = await fsp.lstat(databasePath);
+    if (!databaseStat.isFile() || databaseStat.nlink !== 1 || !samePath(await fsp.realpath(databasePath), databasePath)) return undefined;
 
-    const rolloutPath = queryThreadRolloutPath(path.join(home, states[0]!.name), options.threadId);
+    const rolloutPath = queryThreadRolloutPath(databasePath, options.threadId);
     if (rolloutPath === undefined) continue;
     const normalizedFile = path.resolve(rolloutPath);
     if (candidate !== undefined || !path.isAbsolute(rolloutPath)) return undefined;
@@ -374,7 +386,7 @@ export async function locateDamagedCodexThreadIndex(
 
     let fileStats: import("node:fs").Stats;
     try { fileStats = await fsp.lstat(normalizedFile); } catch { return undefined; }
-    if (!fileStats.isFile() || fileStats.size <= 0 || !samePath(await fsp.realpath(normalizedFile), normalizedFile)) {
+    if (!fileStats.isFile() || fileStats.nlink !== 1 || fileStats.size <= 0 || !samePath(await fsp.realpath(normalizedFile), normalizedFile)) {
       return undefined;
     }
 
@@ -384,6 +396,10 @@ export async function locateDamagedCodexThreadIndex(
     try { meta = JSON.parse(firstLine); } catch { return undefined; }
     if (!isRecord(meta) || meta["type"] !== "session_meta" || !isRecord(meta["payload"]) || meta["payload"]["id"] !== options.threadId) {
       return undefined;
+    }
+    if (options.expectedWorkspace !== undefined) {
+      const cwd = meta["payload"]["cwd"];
+      if (typeof cwd !== "string" || !path.isAbsolute(cwd) || !samePath(cwd, options.expectedWorkspace)) return undefined;
     }
     if (options.expectedTurnId !== undefined && !await matchesCompletedCodexTurn(normalizedFile, options.expectedTurnId)) {
       return undefined;
