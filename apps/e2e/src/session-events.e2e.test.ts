@@ -1165,7 +1165,12 @@ describe("session host, durable events, and reconnect semantics", () => {
     await page.keyboard.press(`${mod}+Shift+KeyK`);
     await search.fill("@Release planning");
     const project = palette.locator('[data-project-option][aria-selected="true"]');
-    await project.getByText(displayName, { exact: true }).waitFor();
+    await project.getByText(displayName, { exact: true }).waitFor().catch(async cause => {
+      const rows = await palette.locator('[role="option"]').evaluateAll(nodes => nodes.map(node => ({
+        title: node.querySelector("strong")?.textContent, selected: node.getAttribute("aria-selected")
+      })));
+      throw new Error("Missing the selected original project for " + JSON.stringify({ query: await search.inputValue(), rows }), { cause });
+    });
     await search.press("Tab");
     const options = palette.locator("[data-task-option]");
     await options.getByText(title, { exact: true }).waitFor();
