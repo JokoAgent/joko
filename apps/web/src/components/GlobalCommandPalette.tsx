@@ -164,8 +164,8 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
   const activeId = active && optionId(active);
   useLayoutEffect(() => {
     if (!tasks || !open) return;
-    if (selected === undefined) setSelected(active?.id ?? null);
-    else if (!active && selected !== null) setSelected(null);
+    if (selected === undefined && active) setSelected(active.id);
+    else if (selected != null && !active) setSelected(null);
   }, [tasks, open, selected, active?.id]);
   useLayoutEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });

@@ -197,29 +197,35 @@ describe("GlobalCommandPalette @ projects, task commands, and settings/files mou
     const trigger = document.body.appendChild(document.createElement("button"));
     trigger.focus();
 
-    await act(async () => root.render(
+    let listedProjects: readonly (typeof projectAlpha | typeof projectBeta)[] = [];
+    const render = () => act(async () => root.render(
       <GlobalCommandPalette
         overrides={{}}
         t={(key, values) => translate("en", key, values)}
         actions={makeStubCommands({ "open-terminal": { forTask: () => openTerminal } })}
         tasks={{ list: () => [], contains: () => false, open: () => false }}
         projects={{
-          list: () => [projectAlpha, projectBeta],
-          contains: (key) => key === "proj-alpha" || key === "proj-beta",
+          list: () => listedProjects,
+          contains: key => listedProjects.some(project => project.key === key),
           open: openProject
         }}
       />
     ));
 
+    await render();
     await act(async () => { expect(pressPaletteShortcut(trigger, "KeyK")).toBe(true); });
     const dialog = () => document.querySelector<HTMLElement>('.command-palette[role="dialog"]');
     const input = () => dialog()!.querySelector<HTMLInputElement>('[role="combobox"]')!;
 
-    // 1. `@` prefix filters strictly to projects and directly switches on Enter.
+    // The Settings route can open the palette before its project directory arrives.
     await setInputValue(input(), "@alpha");
+    expect(dialog()!.querySelectorAll('[role="option"]')).toHaveLength(0);
+    listedProjects = [projectAlpha, projectBeta];
+    await render();
     const projectOptions = [...dialog()!.querySelectorAll<HTMLButtonElement>("[data-project-option]")];
     expect(projectOptions).toHaveLength(1);
     expect(projectOptions[0]!.textContent).toContain("Alpha Engine");
+    expect(projectOptions[0]!.getAttribute("aria-selected")).toBe("true");
     expect(dialog()!.querySelectorAll("[data-command-id]")).toHaveLength(0);
     await act(async () => {
       input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
