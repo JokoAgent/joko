@@ -193,6 +193,7 @@ export * from "./gen/joko/v1/provider_group_pb.js";
 export * from "./provider-sharing.js";
 export * from "./gen/joko/v1/input_handoff_pb.js";
 export * from "./input-handoff-types.js";
+export * from "./account-verification.js";
 export * from "./input-handoff-native.js";
 export * from "./gen/joko/v1/partner_identity_pb.js";
 export * from "./partner-identity.js";

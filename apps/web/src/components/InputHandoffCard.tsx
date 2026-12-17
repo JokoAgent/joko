@@ -4,6 +4,8 @@ import { inputHandoffHeldElsewhere, inputHandoffQrLink, inputHandoffStepKey, isI
 import type { Translator } from "./types.js";
 import type { InputHandoffApi } from "../input-handoff.js";
 import { Button, Modal, Pill } from "./ui.js";
+import { DeviceInvitationQr } from "./DeviceInvitationQr.js";
+import type { InputHandoffPrivatePicture } from "@joko/contracts";
 import "./input-handoff.css";
 
 interface Lifetime { readonly controller: AbortController; active: boolean; reading: boolean; sequence: number }
@@ -39,7 +41,7 @@ export function InputHandoffCard({ api, snapshot, viewer, t }: { readonly t: Tra
 }
 function InputHandoffStep({ api, snapshot, viewer, t }: { readonly t: Translator; readonly api: InputHandoffApi; readonly snapshot: InputHandoffSnapshot; readonly viewer: InputHandoffPanelProps["viewer"] }): JSX.Element {
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [draft, setDraft] = useState<InputHandoffValues>({}), [revealed, setRevealed] = useState<Record<string, boolean>>({});
-  const [picture, setPicture] = useState<InputHandoffPicture | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
+  const [picture, setPicture] = useState<InputHandoffPrivatePicture | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
   const current = useRef({ active: true, snapshot, api, pending: false, operation: 0, lifetime: new AbortController() });
   current.current.snapshot = snapshot; current.current.api = api;
   useEffect(() => { const owner = current.current; const timer = setInterval(() => setNow(Date.now()), 500); return () => { owner.active = false; owner.operation++; owner.lifetime.abort(); clearInterval(timer); }; }, []);
@@ -47,7 +49,7 @@ function InputHandoffStep({ api, snapshot, viewer, t }: { readonly t: Translator
   useEffect(() => { if (!actionable || held) { setDraft({}); setRevealed({}); setPicture(null); setOpen(false); } }, [actionable, held]);
   useEffect(() => {
     const owner = current.current, revision = snapshot.revision; if (!open || !snapshot.picture || held || !actionable) { setPicture(null); return; }
-    const operation = ++owner.operation; setError("");
+    const operation = ++owner.operation; setPicture(null); setError("");
     void api.readInputHandoffPicture(snapshot, owner.lifetime.signal).then(value => { if (owner.active && owner.operation === operation && owner.snapshot.revision === revision) setPicture(value); })
       .catch(() => { if (owner.active && owner.operation === operation) setError(t("inputHandoff.pictureFailed")); });
     return () => { if (owner.operation === operation) owner.operation++; };
@@ -72,7 +74,7 @@ function InputHandoffStep({ api, snapshot, viewer, t }: { readonly t: Translator
   const code = snapshot.deviceCode && isInputHandoffDeviceCode(snapshot.deviceCode) ? snapshot.deviceCode : undefined;
   const phase = phaseText(snapshot, now, t);
   return <section className="input-handoff-card" aria-label={t("inputHandoff.title")}>
-    <div className="input-handoff-heading"><div><strong>{t("inputHandoff.needed")}</strong><p>{snapshot.purpose}</p></div><Pill>{phase}</Pill></div>
+    <div className="input-handoff-heading"><div><strong>{t("inputHandoff.needed")}</strong><p>{snapshot.accountVerification ? t("inputHandoff.verifyAccount") : snapshot.purpose}</p></div><Pill>{phase}</Pill></div>
     <div className="input-handoff-source"><span>{snapshot.source.app}{snapshot.source.window ? ` · ${snapshot.source.window}` : ""}</span>{snapshot.source.origin && <code>{snapshot.source.origin}</code>}</div>
     {snapshot.requester && <p className="input-handoff-muted">{t("inputHandoff.requester", { name: snapshot.requester })}</p>}
     {snapshot.command && <pre className="input-handoff-command">{snapshot.command}</pre>}
@@ -88,19 +90,21 @@ function InputHandoffStep({ api, snapshot, viewer, t }: { readonly t: Translator
       {snapshot.phase === "finishing" && <Button onClick={() => void decide("stay")} disabled={busy}>{t("inputHandoff.keepWaiting")}</Button>}
       {!snapshot.terminal && <Button onClick={() => void decide("refresh")} disabled={busy} tone="secondary">{t("inputHandoff.refresh")}</Button>}
       {snapshot.liveView && api.openInputHandoffLiveView && !snapshot.terminal && <Button tone="secondary" disabled={busy} onClick={() => void act((latest, signal) => api.openInputHandoffLiveView!(latest, signal))}>{t("inputHandoff.viewWindow")}</Button>}
-      {!snapshot.terminal && <Button tone="ghost" disabled={busy} onClick={() => void decide("done")}>{t("inputHandoff.done")}</Button>}
+      {!snapshot.terminal && <Button tone="ghost" disabled={busy} onClick={() => void decide("done")}>{t(snapshot.accountVerification ? "inputHandoff.checkAccount" : "inputHandoff.done")}</Button>}
       {!snapshot.terminal && <Button tone="ghost" disabled={busy} onClick={() => void decide("cancel")}>{t("inputHandoff.cancel")}</Button>}
     </div>
     {error && <p role="alert" className="input-handoff-warning">{error}</p>}
     <Modal open={open && actionable && !held} title={snapshot.qr === "scan" ? t("inputHandoff.scanQr") : t("inputHandoff.fillStep")} onClose={() => { if (!busy) close(); }} closeLabel={t("common.close")} showClose className="input-handoff-modal">
         <p>{snapshot.source.origin ?? snapshot.source.app}</p>
         {snapshot.picture ? <>
-          {picture ? <img className="input-handoff-picture" alt={qr ? t("inputHandoff.qrAlt") : t("inputHandoff.windowAlt")} src={`data:image/jpeg;base64,${picture.data}`} onClick={event => {
+          {picture && "accountVerification" in picture
+            ? <DeviceInvitationQr value={picture.qr.url} label={t("inputHandoff.qrAlt")} />
+            : picture ? <img className="input-handoff-picture" alt={qr ? t("inputHandoff.qrAlt") : t("inputHandoff.windowAlt")} src={`data:image/jpeg;base64,${picture.data}`} onClick={event => {
             if (busy) return; const bounds = event.currentTarget.getBoundingClientRect(); if (bounds.width && bounds.height) submit({ kind: "tap", x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)), y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height)) });
           }} /> : <p role="status">{t("inputHandoff.readingWindow")}</p>}
           {qr && <div className="input-handoff-actions">{link && <a href={link.url} target="_blank" rel="noopener noreferrer">{t("inputHandoff.openQrLink", { site: link.site })}</a>}
             <Button tone="secondary" onClick={() => { void navigator.clipboard.writeText(qr.text).then(() => setNotice(t("inputHandoff.qrCopied")), () => setNotice(t("inputHandoff.copyFailed"))); }}>{t("inputHandoff.copyQr")}</Button>
-            <Button tone="secondary" onClick={() => { if (picture) void copyPicture(picture).then(() => setNotice(t("inputHandoff.qrImageCopied")), () => setNotice(t("inputHandoff.copyImageFailed"))); }}>{t("inputHandoff.copyQrImage")}</Button></div>}
+            {picture && "data" in picture && <Button tone="secondary" onClick={() => { void copyPicture(picture).then(() => setNotice(t("inputHandoff.qrImageCopied")), () => setNotice(t("inputHandoff.copyImageFailed"))); }}>{t("inputHandoff.copyQrImage")}</Button>}</div>}
         </> : null}
         {code && <div className="input-handoff-device-code"><strong>{code.code}</strong><span>{code.origin}</span><a href={code.url} target="_blank" rel="noopener noreferrer">{t("inputHandoff.openLogin")}</a><Button tone="secondary" onClick={() => { void navigator.clipboard.writeText(code.code).then(() => setNotice(t("inputHandoff.codeCopied")), () => setNotice(t("inputHandoff.copyFailed"))); }}>{t("inputHandoff.copyCode")}</Button></div>}
         {!qr && !code && <form onSubmit={formSubmit} autoComplete="on">

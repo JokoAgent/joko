@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
-  BackendHealth, ExtensionPackageAction, MessageRole, ModelPriceCurrency, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
+  inputHandoffPresentation, InputHandoffDecisionKind, BackendHealth, ExtensionPackageAction, MessageRole, ModelPriceCurrency, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
   UsageReportGroup, assistantStreamAttempt, isAssistantStreamBlock, thinkingStreamOwner
 } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
@@ -19,13 +20,15 @@ import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixtu
 import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
-const scenarios = ["native resume", "service shutdown", "failed launch cleanup", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota"] as const;
+const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
   "propagates original account and native task changes between two mounted ACP windows", { timeout: 120_000 }, () => exerciseAcp("account windows"));
 
 async function exerciseAcp(scenario: typeof scenarios[number] | "account windows" | "paired worker restart") {
+  const verification = scenario === "owner verification";
+  const engineKey = verification ? "agy" : "fixture";
   const shared = scenario === "shared account quota", pairedWorker = scenario === "paired worker restart";
   const remote = scenario === "paired workspace" || pairedWorker || shared;
   const fixture = await RealPiSystemFixture.start({ enableInternalServer: scenario === "paired workspace" || pairedWorker, taskSharing: shared,
@@ -44,11 +47,11 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       name: "joko-acp-fixture", plugins: [{ name: "Managed ACP fixture", source: "engine" }]
     }));
     await writeFile(join(packageRoot, "package.json"), JSON.stringify({
-      name: "@joko-e2e/acp-task-engine", version: "1.0.0", pi: { extensions: ["extensions/index.js"] },
+      name: verification ? "cindy-antigravity-acp" : "@joko-e2e/acp-task-engine", version: "1.0.0", pi: { extensions: ["extensions/index.js"] },
       joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{
         entry: "extensions/index.js",
         taskEngines: [
-          { id: "fixture", name: "ACP fixture", protocol: "acp", entry: "acp/approved.mjs", ...(remote ? { remoteWorkspace: true } : {}), ...(shared ? { guestWorkspace: true } : {}), ...(hasAccounts ? {
+          { id: engineKey, name: "ACP fixture", protocol: "acp", entry: "acp/approved.mjs", ...(remote ? { remoteWorkspace: true } : {}), ...(shared ? { guestWorkspace: true } : {}), ...(hasAccounts ? {
             accountWorker: { entry: "acp/accounts.mjs", reportsUsage: true,
               methods: scenario === "original login quota" ? [] : [{ id: "token", label: "Engine key", kind: "secret", secretLabel: "Key" }, { id: "web", label: "Browser", kind: "browser" }] }
           } : {}) },
@@ -94,10 +97,10 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const begin = await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await extension()).revision } });
     expect(begin.state, begin.error?.message).toBe(OperationState.SUCCEEDED);
     const setup = await extension();
-    expect(setup.setup?.fields.map(field => field.fieldId)).toEqual(["task-engine:fixture", ...(hasAccounts ? ["task-engine-accounts:fixture"] : []), "task-engine:other"]);
+    expect(setup.setup?.fields.map(field => field.fieldId)).toEqual(["task-engine:" + engineKey, ...(hasAccounts ? ["task-engine-accounts:fixture"] : []), "task-engine:other"]);
     const attemptId = setup.setup!.attemptId;
     const confirmed = await mutate({ case: "submitExtensionSetupInteraction", value: {
-      extensionId, attemptId, fieldId: "task-engine:fixture", expectedRevision: setup.revision,
+      extensionId, attemptId, fieldId: "task-engine:" + engineKey, expectedRevision: setup.revision,
       value: { case: "confirmed", value: true }
     } });
     expect(confirmed.state, confirmed.error?.message).toBe(OperationState.SUCCEEDED);
@@ -194,6 +197,50 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const timeline = async () => (await clients.session.listSessionTimeline({ sessionId, limit: 200 })).events;
     const terminalRun = (runId: string) => waitFor(() => clients.run.getRun({ runId }),
       result => result.run?.state === RunState.SUCCEEDED || result.run?.state === RunState.FAILED, "the engine's prompt receipt");
+    if (verification) {
+      const current = async () => (await clients.inputHandoff.listInputHandoffs({ sessionId })).states.find(row => !row.terminal);
+      const challenge = () => waitFor(current, row => row?.accountVerification === true, "the owner-only Google verification step");
+      const runId = await send("verify the original engine");
+      const first = (await challenge())!;
+      expect(first).toMatchObject({ picture: true, qr: "scan", controls: [], source: { origin: "https://accounts.google.com" } });
+      expect(JSON.stringify(first, (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain("private-challenge");
+      const read = (revision: bigint) => {
+        const step = fixture.application.inputHandoff!.list(sessionId).find(row => row.requestId === first.requestId)!;
+        const presentationSha256 = createHash("sha256").update(JSON.stringify(inputHandoffPresentation(step))).digest("hex");
+        return { requestId: first.requestId, expectedRevision: revision, presentationSha256 };
+      };
+      const initial = read(first.revision);
+      const picture = await clients.inputHandoff.readInputHandoffPicture(initial);
+      expect(picture.accountVerificationUrl).toContain("plt=private-challenge-1");
+      expect(picture.jpeg).toHaveLength(0);
+      await expect(clients.inputHandoff.beginInputHandoffSubmission(initial)).rejects.toBeDefined();
+      const decide = (state: typeof first, decision: InputHandoffDecisionKind) => clients.inputHandoff.decideInputHandoff({
+        requestId: state.requestId, expectedRevision: state.revision, decision
+      });
+      expect((await decide(first, InputHandoffDecisionKind.DONE)).accepted).toBe(true);
+      const fresh = (await waitFor(current, row => !!row && row.revision > first.revision, "a fresh provider challenge"))!;
+      await expect(clients.inputHandoff.readInputHandoffPicture(initial)).rejects.toBeDefined();
+      expect((await clients.inputHandoff.readInputHandoffPicture(read(fresh.revision))).accountVerificationUrl).toContain("plt=private-challenge-2");
+      expect((await decide(first, InputHandoffDecisionKind.DONE)).accepted).toBe(false);
+      expect((await decide(fresh, InputHandoffDecisionKind.REFRESH)).accepted).toBe(true);
+      expect((await terminalRun(runId)).run?.state).toBe(RunState.SUCCEEDED);
+      expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
+      expect(await current()).toBeUndefined();
+      const cancel = await send("cancel verification");
+      expect((await decide((await challenge())!, InputHandoffDecisionKind.CANCEL)).accepted).toBe(true);
+      await waitFor(() => clients.run.getRun({ runId: cancel }), row => row.run?.state === RunState.ABORTED, "cancelled challenge");
+      const repeated = await send("repeat verification warning");
+      expect((await decide((await challenge())!, InputHandoffDecisionKind.DONE)).accepted).toBe(true);
+      expect((await terminalRun(repeated)).run?.state).toBe(RunState.FAILED);
+      expect(await current()).toBeUndefined();
+      expect((await terminalRun(await send("reject redirected verification"))).run?.state).toBe(RunState.FAILED);
+      expect(await current()).toBeUndefined();
+      const recorded = (await readFile(join(fixture.workspaceDirectory, "verification-prompts"), "utf8")).trim().split("\n");
+      expect(recorded).toEqual(["verify the original engine", "continued", "cancel verification",
+        "repeat verification warning", "continued", "reject redirected verification"]);
+      expect(JSON.stringify(await timeline(), (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain("private-challenge");
+      return;
+    }
     if (scenario === "prompt receipts") {
       let originalRunId: string | undefined;
       for (const [input, stopReason] of [["vendor-stop", "end_turn"], ["no-stop", "end_turn"], ["stop_sequence", "stop_sequence"]] as const) {
@@ -563,7 +610,7 @@ function options() {
     : [choice("gamma"), choice("delta")];
   return [{ id: "model", name: "Model", type: "select", category: "model", currentValue: model, options: choices }];
 }
-let mode = "new", permissionPrompt, cancelledPrompt;
+let mode = "new", permissionPrompt, cancelledPrompt, challengeCase, probeCount;
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\\n");
 const respond = (id, result) => send({ id, result });
 const update = value => send({ method: "session/update", params: { sessionId: nativeId, update: value } });
@@ -648,9 +695,28 @@ input.on("line", line => {
     model = params.value;
     appendFileSync(join(cwd, "acp-models.txt"), nativeId + " " + model + "\\n");
     respond(id, { configOptions: options() });
+  } else if (method === "_cindy/checkAccountVerification") {
+    if (!challengeCase || params.sessionId !== nativeId) throw new Error("Wrong verification owner");
+    probeCount++;
+    if (probeCount > (challengeCase === "verify the original engine" ? 2 : 1)) return respond(id, { status: "ready" });
+    const target = challengeCase === "reject redirected verification" ? "https://example.invalid/"
+      : "https://developers.google.com/gemini-code-assist/auth/auth_success_gemini";
+    respond(id, { status: "required", url: "https://accounts.google.com/v3/signin/continue?authuser=&plt=private-challenge-"
+      + probeCount + "&continue=" + encodeURIComponent(target) });
   } else if (method === "session/prompt") {
     if (negotiateSnapshot && JSON.stringify(params.prompt).includes("fixture-approved-context")) throw new Error("Duplicate context");
     const prompt = params.prompt.findLast(part => part.type === "text")?.text ?? "";
+    if (["verify the original engine", "repeat verification warning", "cancel verification", "reject redirected verification"].includes(prompt)) {
+      probeCount = 0;
+      challengeCase = prompt;
+      appendFileSync(join(cwd, "verification-prompts"), prompt + "\\n");
+      return complete(id, "⚠️ Verification Required");
+    }
+    if (challengeCase && prompt.startsWith("Account verification succeeded.")) {
+      if (params.sessionId !== nativeId || params.prompt.length !== 1 || !prompt.includes("Never repeat completed actions.")) throw new Error("Unsafe continuation");
+      appendFileSync(join(cwd, "verification-prompts"), "continued\\n");
+      return complete(id, challengeCase === "repeat verification warning" ? "⚠ Verification Required" : "Verified and resumed");
+    }
     if (prompt.includes("check-account-handoff")) {
       appendFileSync(join(cwd, "engine-handoff-prompts"), JSON.stringify({ nativeId, prompt }) + "\\n");
       return complete(id, "Acknowledged the new input.");

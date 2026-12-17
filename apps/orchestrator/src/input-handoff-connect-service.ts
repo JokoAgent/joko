@@ -69,6 +69,9 @@ export function createInputHandoffConnectService(options: {
     readInputHandoffPicture: (request, context) => invoke(context, actor => {
       const picture = options.coordinator.picture(identity(request.requestId), revision(request.expectedRevision), request.presentationSha256, actor);
       if (!picture) throw new ConnectError("The current input handoff picture is unavailable.", Code.NotFound);
+      if ("accountVerification" in picture) {
+        return create(contract.ReadInputHandoffPictureResponseSchema, { accountVerificationUrl: picture.qr.url });
+      }
       return create(contract.ReadInputHandoffPictureResponseSchema, { jpeg: Buffer.from(picture.data, "base64"), width: picture.width, height: picture.height,
         ...(picture.qr ? { qrText: picture.qr.text, ...(picture.qr.url ? { qrUrl: picture.qr.url } : {}) } : {}) });
     }),
@@ -103,5 +106,5 @@ export function inputHandoffState(value: contract.InputHandoffSnapshot): contrac
       : { case: "errorNote" as const, value: control.text } })),
     ...(value.finishingUntil === undefined ? {} : { finishingUntilMs: BigInt(value.finishingUntil) }), ...(value.failure === undefined ? {} : { failure: value.failure }),
     agentControlled: value.agentControlled === true, remoteInput: value.remoteInput === true, terminal: value.terminal === true, picture: value.picture === true,
-    liveView: value.liveView === true, ...(value.deviceCode ? { deviceCode: value.deviceCode } : {}), ...(value.qr ? { qr: value.qr } : {}) });
+    accountVerification: value.accountVerification === true, liveView: value.liveView === true, ...(value.deviceCode ? { deviceCode: value.deviceCode } : {}), ...(value.qr ? { qr: value.qr } : {}) });
 }

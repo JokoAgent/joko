@@ -2,9 +2,9 @@ import { base64Encode } from "@bufbuild/protobuf/wire";
 import { createClient, type Transport } from "@connectrpc/connect";
 import { createConnectionFetch } from "@joko/connection-transport";
 import {
-  InputHandoffDecisionKind, InputHandoffService, InputHandoffStatePhase, inputHandoffPresentation,
+  InputHandoffDecisionKind, readAccountVerificationPicture, InputHandoffService, InputHandoffStatePhase, inputHandoffPresentation,
   parseInputHandoffPicture, parseInputHandoffSubmission, validateInputHandoffSubmissionForStep,
-  type CredentialUploadTicket, type InputHandoffDecision, type InputHandoffPicture,
+  type CredentialUploadTicket, type InputHandoffDecision, type InputHandoffPrivatePicture,
   type InputHandoffSnapshot, type InputHandoffState, type InputHandoffSubmission
 } from "@joko/contracts";
 import type { PairedCredential } from "./network";
@@ -24,7 +24,7 @@ export interface MobileInputHandoffApi {
   list(signal: AbortSignal): Promise<readonly InputHandoffSnapshot[]>;
   decide(snapshot: InputHandoffSnapshot, action: InputHandoffDecision["action"], signal: AbortSignal): Promise<boolean>;
   submit(snapshot: InputHandoffSnapshot, submission: InputHandoffSubmission, signal: AbortSignal): Promise<boolean>;
-  picture(snapshot: InputHandoffSnapshot, signal: AbortSignal): Promise<InputHandoffPicture>;
+  picture(snapshot: InputHandoffSnapshot, signal: AbortSignal): Promise<InputHandoffPrivatePicture>;
 }
 export interface MobileInputHandoffTask {
   readonly sessionId: string; readonly requestId: string; readonly generation: bigint; readonly stepNumber: number;
@@ -86,6 +86,9 @@ export function createMobileInputHandoffApi(options: {
     picture: (snapshot, signal) => invoke(signal, async (active, current) => {
       const presentationSha256 = await mobileInputHandoffPresentationDigest(snapshot); current();
       const value = await client.readInputHandoffPicture({ requestId: snapshot.requestId, expectedRevision: BigInt(snapshot.revision), presentationSha256 }, { signal: active }); current();
+      if (snapshot.accountVerification || value.accountVerificationUrl !== undefined) {
+        return readAccountVerificationPicture(snapshot, value.accountVerificationUrl);
+      }
       return parseInputHandoffPicture({ mime: "image/jpeg", data: base64Encode(value.jpeg), width: value.width, height: value.height,
         ...(value.qrText === undefined ? {} : { qr: { text: value.qrText, ...(value.qrUrl === undefined ? {} : { url: value.qrUrl }) } }) });
     })
@@ -140,5 +143,6 @@ export function mobileInputHandoffSnapshot(value: InputHandoffState): InputHando
     ...(value.agentControlled ? { agentControlled: true as const } : {}), ...(value.remoteInput ? { remoteInput: true as const } : {}), ...(value.terminal ? { terminal: true as const } : {}),
     ...(value.picture ? { picture: true as const } : {}), ...(value.liveView ? { liveView: true as const } : {}),
     ...(value.deviceCode ? { deviceCode: { code: value.deviceCode.code, url: value.deviceCode.url, origin: value.deviceCode.origin } } : {}),
+    ...(value.accountVerification ? { accountVerification: true as const } : {}),
     ...(["scan", "scanned"].includes(value.qr ?? "") ? { qr: value.qr as "scan" | "scanned" } : {}) };
 }

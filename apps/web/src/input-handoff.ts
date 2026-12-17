@@ -1,4 +1,4 @@
-import { InputHandoffStatePhase, inputHandoffPresentation, type InputHandoffDecision, type InputHandoffPicture,
+import { InputHandoffStatePhase, inputHandoffPresentation, type InputHandoffDecision, type InputHandoffPrivatePicture,
   type InputHandoffSnapshot, type InputHandoffState, type InputHandoffSubmission } from "@joko/contracts";
 import { sha256Hex } from "./web-crypto.js";
 
@@ -6,7 +6,7 @@ export interface InputHandoffApi {
   listInputHandoffs(sessionId: string, signal?: AbortSignal): Promise<readonly InputHandoffSnapshot[]>;
   decideInputHandoff(requestId: string, decision: InputHandoffDecision, signal?: AbortSignal): Promise<boolean>;
   submitInputHandoff(snapshot: InputHandoffSnapshot, submission: InputHandoffSubmission, signal?: AbortSignal): Promise<boolean>;
-  readInputHandoffPicture(snapshot: InputHandoffSnapshot, signal?: AbortSignal): Promise<InputHandoffPicture | null>;
+  readInputHandoffPicture(snapshot: InputHandoffSnapshot, signal?: AbortSignal): Promise<InputHandoffPrivatePicture | null>;
   openInputHandoffLiveView?(snapshot: InputHandoffSnapshot, signal?: AbortSignal): Promise<void>;
 }
 const phases: Readonly<Partial<Record<InputHandoffStatePhase, InputHandoffSnapshot["phase"]>>> = {
@@ -37,6 +37,7 @@ export function inputHandoffSnapshotFromProto(value: InputHandoffState): InputHa
     ...(value.finishingUntilMs === undefined ? {} : { finishingUntil: Number(value.finishingUntilMs) }), ...(value.failure === undefined ? {} : { failure: value.failure as InputHandoffSnapshot["failure"] }),
     ...(value.agentControlled ? { agentControlled: true as const } : {}), ...(value.remoteInput ? { remoteInput: true as const } : {}), ...(value.terminal ? { terminal: true as const } : {}),
     ...(value.picture ? { picture: true as const } : {}), ...(value.liveView ? { liveView: true as const } : {}), ...(value.deviceCode ? { deviceCode: { code: value.deviceCode.code, url: value.deviceCode.url, origin: value.deviceCode.origin } } : {}),
+    ...(value.accountVerification ? { accountVerification: true as const } : {}),
     ...(["scan", "scanned"].includes(value.qr ?? "") ? { qr: value.qr as "scan" | "scanned" } : {})
   };
   return snapshot;

@@ -82,3 +82,40 @@ it("resolves only the committed original Main peer and rejects stale task and ow
     f.connections.revoke(f.owner.connection.id); await expect(f.client.listInputHandoffs({ sessionId: "task" }, { headers: f.headers })).rejects.toBeDefined();
   } finally { await f.close(); }
 });
+
+it("keeps a Google challenge off snapshots and with the current holder until verified by the engine", async () => {
+  const f = await fixture();
+  try {
+    const url = "https://accounts.google.com/v3/signin/continue?plt=temporary&authuser=&continue=" +
+      encodeURIComponent("https://developers.google.com/gemini-code-assist/auth/auth_success_gemini");
+    const check = vi.fn(), ended = vi.fn();
+    const card = await f.coordinator.startVerification({ sessionId: "verification", targetId: "workspace", generation: 1 },
+      { url, check, ended }, new AbortController().signal);
+    const step = () => f.coordinator.list("verification")[0]!;
+    expect(step()).toMatchObject({ accountVerification: true, controls: [], picture: true, phase: "ready" });
+    expect(JSON.stringify(step())).not.toContain("plt=");
+    const original = { requestId: step().requestId, expectedRevision: BigInt(step().revision), presentationSha256: presentationDigest(step()) };
+    const decide = (decision: contract.InputHandoffDecisionKind, headers = f.headers) => f.client.decideInputHandoff({
+      requestId: step().requestId, expectedRevision: BigInt(step().revision), decision
+    }, { headers });
+    expect((await decide(contract.InputHandoffDecisionKind.CLAIM)).accepted).toBe(true);
+    await expect(f.client.readInputHandoffPicture(original, { headers: f.headers })).rejects.toBeDefined();
+    const held = { ...original, expectedRevision: BigInt(step().revision), presentationSha256: presentationDigest(step()) };
+    await expect(f.client.readInputHandoffPicture(held, { headers: f.otherHeaders })).rejects.toBeDefined();
+    await expect(f.client.beginInputHandoffSubmission(held, { headers: f.headers })).rejects.toBeDefined();
+    const picture = await f.client.readInputHandoffPicture(held, { headers: f.headers });
+    expect(contract.readAccountVerificationPicture(step(), picture.accountVerificationUrl).qr.url).toBe(url);
+    expect(() => contract.readAccountVerificationPicture(step(), url.replace("accounts.google.com", "example.invalid"))).toThrow();
+    expect((await decide(contract.InputHandoffDecisionKind.DONE, f.otherHeaders)).accepted).toBe(false);
+    expect(check).not.toHaveBeenCalled();
+    expect((await decide(contract.InputHandoffDecisionKind.DONE)).accepted).toBe(true);
+    expect(check).toHaveBeenCalledOnce();
+    expect(step().phase).toBe("ready");
+    f.invalidate();
+    expect(() => card!.verified()).toThrow();
+    await expect(f.client.readInputHandoffPicture(held, { headers: f.headers })).rejects.toBeDefined();
+    f.coordinator.cleanupSession("verification");
+    expect(ended).toHaveBeenCalledOnce();
+    expect(f.continuation).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});

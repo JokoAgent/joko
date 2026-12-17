@@ -3,8 +3,9 @@ import { Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, Scrol
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
+import { MobileQr } from "./MobileQr";
 import { inputHandoffHeldElsewhere, inputHandoffQrLink, inputHandoffStepKey, isInputHandoffDeviceCode,
-  type InputHandoffAction, type InputHandoffDecision, type InputHandoffPicture, type InputHandoffSnapshot, type InputHandoffValues } from "@joko/contracts";
+  type InputHandoffAction, type InputHandoffDecision, type InputHandoffPrivatePicture, type InputHandoffSnapshot, type InputHandoffValues } from "@joko/contracts";
 import type { MobileInputHandoffApi } from "./mobile-input-handoff";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -45,7 +46,7 @@ function PanelScope(props: Props) {
 export function MobileInputHandoffCard(props: Props & { readonly snapshot: InputHandoffSnapshot }) {
   const { snapshot, api, colors, locale } = props, t = (key: Parameters<typeof mobileInputHandoffText>[1]) => mobileInputHandoffText(locale, key);
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [draft, setDraft] = useState<InputHandoffValues>({});
-  const [picture, setPicture] = useState<InputHandoffPicture>(), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
+  const [picture, setPicture] = useState<InputHandoffPrivatePicture>(), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
   const live = useRef({ active: true, pending: false, serial: 0, abort: new AbortController(), api, snapshot }); live.current.api = api; live.current.snapshot = snapshot;
   const pictureBounds = useRef({ width: 0, height: 0 });
   const held = inputHandoffHeldElsewhere(snapshot, { deviceId: api.deviceId }), actionable = !snapshot.terminal && snapshot.phase === "ready";
@@ -91,7 +92,7 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
   const phase = snapshot.phase === "finishing" ? t("finishing").replace("{seconds}", String(Math.max(0, Math.ceil(((snapshot.finishingUntil ?? now) - now) / 1000)))) : t(snapshot.phase);
   return <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]} accessibilityLabel={t("title")}>
     <View style={styles.heading}><Text style={[styles.title, { color: colors.ink }]}>{t("title")}</Text><Text style={{ color: colors.muted }}>{phase}</Text></View>
-    <Text style={{ color: colors.ink }}>{snapshot.purpose}</Text>
+    <Text style={{ color: colors.ink }}>{snapshot.accountVerification ? t("verifyAccount") : snapshot.purpose}</Text>
     <Text style={{ color: colors.muted }}>{snapshot.source.app}{snapshot.source.window ? ` · ${snapshot.source.window}` : ""}</Text>
     {snapshot.source.origin && <Text selectable style={{ color: colors.ink }}>{snapshot.source.origin}</Text>}
     {snapshot.requester && <Text style={{ color: colors.muted }}>{t("requester")}: {snapshot.requester}</Text>}
@@ -107,7 +108,7 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
       {actionable && held && button(t("claim"), () => decide("claim"))}
       {snapshot.phase === "finishing" && button(t("stay"), () => decide("stay"))}
       {!snapshot.terminal && button(t("refresh"), () => decide("refresh"))}
-      {!snapshot.terminal && button(t("done"), () => decide("done"))}
+      {!snapshot.terminal && button(t(snapshot.accountVerification ? "checkAccount" : "done"), () => decide("done"))}
       {!snapshot.terminal && button(t("cancel"), () => decide("cancel"))}
     </View>
     {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
@@ -117,7 +118,9 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheet}>
             <View style={styles.heading}><Text style={[styles.title, { color: colors.ink }]}>{t(snapshot.qr === "scan" ? "qrOpen" : "open")}</Text>{button(t("close"), close, false)}</View>
             <Text style={{ color: colors.ink }}>{snapshot.source.origin ?? snapshot.source.app}</Text>
-            {snapshot.picture && (picture ? <Pressable accessibilityRole="imagebutton" accessibilityLabel={t(qr ? "qrLabel" : "pictureLabel")}
+            {snapshot.picture && (picture && "accountVerification" in picture
+              ? <MobileQr value={picture.qr.url} label={t("qrLabel")} />
+              : picture ? <Pressable accessibilityRole="imagebutton" accessibilityLabel={t(qr ? "qrLabel" : "pictureLabel")}
               disabled={busy || Boolean(qr) || snapshot.remoteInput !== true} onPress={event => { const target = event.nativeEvent; const { width, height } = pictureBounds.current;
                 if (width > 0 && height > 0) submit({ kind: "tap", x: Math.max(0, Math.min(1, target.locationX / width)), y: Math.max(0, Math.min(1, target.locationY / height)) }); }}
               onLayout={event => { pictureBounds.current = event.nativeEvent.layout; }} style={{ width: "100%", aspectRatio: picture.width / picture.height }}>
@@ -126,7 +129,7 @@ export function MobileInputHandoffCard(props: Props & { readonly snapshot: Input
             {qr && <View style={styles.actions}>
               {link && button(`${t("openLink")} · ${link.site}`, () => { void Linking.openURL(link.url).catch(() => { if (current()) setError(t("unknown")); }); })}
               {button(t("copyText"), () => copy(() => Clipboard.setStringAsync(qr.text)))}
-              {picture && button(t("copyImage"), () => copy(() => Clipboard.setImageAsync(picture.data)))}
+              {picture && "data" in picture && button(t("copyImage"), () => copy(() => Clipboard.setImageAsync(picture.data)))}
             </View>}
             {code && <View style={styles.stack}><Text selectable style={[styles.code, { color: colors.ink }]}>{code.code}</Text><Text style={{ color: colors.muted }}>{code.origin}</Text>
               {button(t("openLink"), () => { void Linking.openURL(code.url).catch(() => { if (current()) setError(t("unknown")); }); })}

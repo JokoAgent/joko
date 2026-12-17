@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import type { AdapterContext } from "@joko/core";
 import { inputHandoffPresentation, parseInputHandoffSubmission, type HandoffDriver, type InputHandoffDecision,
-  type InputHandoffHolder, type InputHandoffPicture, type InputHandoffSnapshot, type InputHandoffSubmission } from "@joko/contracts";
+  type InputHandoffHolder, type InputHandoffPrivatePicture, type InputHandoffSnapshot, type InputHandoffSubmission } from "@joko/contracts";
 import type { CredentialManager } from "../credential-manager.js";
 import { AskpassHost, type AskpassHostDeps } from "./askpass/host.js";
+import type { VerificationCardRequest } from "./account-verification.js";
 import { InputHandoffService, type InputHandoffStartRequest, type TerminalPromptRequest } from "./service.js";
 import type { LiveHandoffWindow } from "./session.js";
 
@@ -92,6 +93,25 @@ export class InputHandoffCoordinator {
     if (result.ok) this.#requests.set(result.requestId, entry); else if (this.#sessions.get(scope.sessionId) === entry) this.#sessions.delete(scope.sessionId);
     return result;
   }
+  async startVerification(identity: InputHandoffTaskIdentity, challenge: Omit<VerificationCardRequest, "sessionId">, signal: AbortSignal) {
+    const scope = this.options.captureScope(identity);
+    if (await this.options.isDisabledForSession(identity.sessionId).catch(() => true)) return;
+    this.#assert(scope);
+    if (signal.aborted || this.#service.hasPending(identity.sessionId)) return;
+    const entry: RequestScope = { scope };
+    this.#sessions.set(scope.sessionId, entry);
+    const card = this.#service.startVerification({ ...challenge, sessionId: scope.sessionId });
+    if (!card) {
+      if (this.#sessions.get(scope.sessionId) === entry) this.#sessions.delete(scope.sessionId);
+      return;
+    }
+    this.#requests.set(card.requestId, entry);
+    return {
+      update: (url: string) => { this.#assert(scope); card.update(url); },
+      verified: () => { this.#assert(scope); card.verified(); },
+      cancel: () => card.cancel()
+    };
+  }
   /** Called only by injected Adapter ports; never a model/client environment. */
   envFor(context: AdapterContext): Readonly<Record<string, string>> {
     if (this.#closed || context.hostedExecution || context.target.remoteWorkspace || context.runtimePolicy === "review_read_only") return {};
@@ -128,6 +148,7 @@ export class InputHandoffCoordinator {
   }
   beginSubmission(requestId: string, revision: number, digest: string, owner: InputHandoffOwner) {
     owner.assertCurrent(); this.#purge(); const entry = this.#request(requestId), step = this.#step(requestId, revision, digest);
+    if (step.accountVerification) throw new Error("Account verification does not accept typed input.");
     this.#retireRequestTickets(requestId, owner.connectionId);
     const purpose = `input-handoff:${requestId}:${revision}`;
     const ticket = this.options.credentials.createUploadTicket({ kind: "header_secret", connectionId: owner.connectionId, maximumBytes: 65_536, servicePurpose: purpose });
@@ -158,8 +179,11 @@ export class InputHandoffCoordinator {
       this.#retireTicket(ticketId, ticket);
     }
   }
-  picture(requestId: string, revision: number, digest: string, owner: InputHandoffOwner): InputHandoffPicture | null {
-    owner.assertCurrent(); this.#request(requestId); this.#step(requestId, revision, digest); return this.#service.picture(requestId, revision);
+  picture(requestId: string, revision: number, digest: string, owner: InputHandoffOwner): InputHandoffPrivatePicture | null {
+    owner.assertCurrent(); this.#request(requestId);
+    const step = this.#step(requestId, revision, digest);
+    if (step.accountVerification && step.holder && (step.holder.local ? !owner.local : step.holder.deviceId !== owner.deviceId)) return null;
+    return this.#service.picture(requestId, revision);
   }
   authorizeLiveView(requestId: string, revision: number, digest: string, owner: InputHandoffOwner): boolean {
     owner.assertCurrent(); const entry = this.#request(requestId), step = this.#step(requestId, revision, digest);

@@ -6,7 +6,7 @@ import type { AdapterContext, EventPayload, NativeSessionBinding, PromptInput } 
 import { OperationalStore } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { validateAntigravityVerificationUrl } from "./antigravity-verification.js";
+import { recoverAntigravityVerification, validateAntigravityVerificationUrl } from "./antigravity-verification.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { ConnectionManager } from "./connection-manager.js";
@@ -369,4 +369,33 @@ describe("Antigravity transient ACP 400/404 classification, runtime teardown, bo
     expect(validateAntigravityVerificationUrl("https://accounts.google.com/v3/signin/continue?continue=https%3A%2F%2Fdevelopers.google.com%2Fgemini-code-assist%2Fauth%2Fauth_success_gemini")).toBeNull();
     expect(validateAntigravityVerificationUrl({ status: "ready", url: `${base}&authuser=` })).toBeNull();
   });
+});
+
+it("checks only the outstanding account every 30 seconds, rotates after three minutes and rejects late readiness", async () => {
+  vi.useFakeTimers();
+  try {
+    const url = "https://accounts.google.com/v3/signin/continue?plt=temporary&authuser=&continue=" +
+      encodeURIComponent("https://developers.google.com/gemini-code-assist/auth/auth_success_gemini");
+    const controller = new AbortController();
+    const card = { verified: vi.fn(), update: vi.fn(), cancel: vi.fn() };
+    let resolve!: (value: Record<string, unknown>) => void;
+    const delayed = new Promise<Record<string, unknown>>(done => { resolve = done; });
+    let count = 0;
+    const probe = vi.fn(async () => ++count === 8 ? delayed : { status: "required", url: url.replace("temporary", "code" + count) });
+    const recovery = recoverAntigravityVerification(async () => card, probe, controller.signal);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(probe).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(probe).toHaveBeenCalledTimes(6);
+    expect(card.update).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(card.update).toHaveBeenCalledExactlyOnceWith(url.replace("temporary", "code7"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(probe).toHaveBeenCalledTimes(8);
+    controller.abort();
+    resolve({ status: "ready" });
+    await expect(recovery).resolves.toBe("cancelled");
+    expect(card.verified).not.toHaveBeenCalled();
+    expect(card.cancel).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
 });

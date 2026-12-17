@@ -20,6 +20,7 @@ import {
   mergeAcpBriefingSkills,
   type AcpBriefingSkill
 } from "./extension-acp-skills.js";
+import { recoverAntigravityVerification, type StartVerification } from "./antigravity-verification.js";
 import { isAntigravityProviderId } from "./session-runtime-recovery.js";
 import { RpcRemoteFault, TransportFault, type AcpAccountFailure, type RpcTransport, type RpcTransportHandlers } from "@joko/adapter-codex";
 import {
@@ -63,6 +64,7 @@ class RefusedAccountStart extends Error {
 export interface ExtensionAcpProcess {
   readonly transport: RpcTransport;
   readonly account?: EngineAccountLease;
+  readonly startVerification?: StartVerification;
   readonly assertCurrent: () => void;
   readonly release: () => Promise<void>;
 }
@@ -131,6 +133,7 @@ interface AcpTurn extends AcpReply {
   dispatched: boolean;
   cancelled: boolean;
   responseReceived?: boolean;
+  lastVerificationWarning?: boolean;
   textMessageId?: string;
   thinkingStartedAt?: number;
   plan?: { readonly callId: string; readonly input: string };
@@ -485,6 +488,15 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       blocks: [], totalCharacters: 0, dispatched: false, cancelled: false
     };
     const model = config(session, "model")?.value;
+    const assertPromptDispatch = () => {
+      assertSending(); this.assertReportedModel(session);
+      const permission = config(session, "mode");
+      if (session.modeUnconfirmed || session.permissionMode === "ask" && session.hasNativeMode
+        && (permission === undefined || manualMode(permission, session.defaultIsManual) !== permission.value)) {
+        throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm the requested permission mode.");
+      }
+      session.owner.account?.assertDispatchable(model);
+    };
     await session.owner.account?.startPrompt(model, context.signal);
     try { assertSending(); }
     catch (error) { session.owner.account?.idle(); throw error; }
@@ -496,15 +508,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         sessionId: session.binding.nativeSessionId!, prompt
       }, {
         signal: context.signal, mutation: true, timeoutMs: null,
-        beforeDispatch: () => {
-          assertSending(); this.assertReportedModel(session);
-          const permission = config(session, "mode");
-          if (session.modeUnconfirmed || session.permissionMode === "ask" && session.hasNativeMode
-            && (permission === undefined || manualMode(permission, session.defaultIsManual) !== permission.value)) {
-            throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm the requested permission mode.");
-          }
-          session.owner.account?.assertDispatchable(model);
-        },
+        beforeDispatch: assertPromptDispatch,
         onDispatch: () => {
           const modelId = config(session, "model")?.value;
           if (modelId !== undefined && modelId !== DEFAULT_MODEL && !/[\u0000-\u0020\u007f]/u.test(modelId)) {
@@ -521,12 +525,16 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         },
         onResponseObserved: () => { turn.responseReceived = true; }
       }));
-      void request.then(async result => {
+      const settle = async (result: unknown, continued: boolean): Promise<void> => {
         turn.responseReceived = true;
         await session.drainNotifications();
         const response = record(result);
         const reason = response?.["stopReason"];
-        const usage = promptUsage(response?.["usage"], turn.context.inputAttemptId ?? turn.blockId, session.usage, dispatchedModel);
+        const verification = !this.options.hosted && reason === "end_turn" && verificationWarning(turn)
+          ? session.owner.startVerification : undefined;
+        const accountingId = turn.context.inputAttemptId ?? turn.blockId;
+        const usage = promptUsage(response?.["usage"], verification && !continued ? accountingId + ":before-verification" : accountingId,
+          session.usage, dispatchedModel);
         if (reason === "cancelled" || turn.cancelled) return this.finishTurn(session, turn, "aborted", undefined, "cancelled", usage);
         if (response === undefined) return this.finishTurn(session, turn, "failed", "The task engine stopped before completing the prompt.");
         if (reason === "refusal") {
@@ -540,9 +548,44 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
             "CONTENT_POLICY"
           );
         }
+        if (verification) {
+          const assertOriginal = () => {
+            if (session.turn !== turn || turn.cancelled || session.closing) throw new Error("The original prompt was retired.");
+            session.owner.assertCurrent();
+            assertPromptDispatch();
+          };
+          const signal = AbortSignal.any([turn.controller.signal, context.signal]);
+          const status = continued ? "unavailable" : await recoverAntigravityVerification(verification, async probeSignal => {
+            assertOriginal();
+            const report = await session.owner.transport.request("_cindy/checkAccountVerification", {
+              sessionId: session.binding.nativeSessionId!
+            }, { signal: probeSignal, timeoutMs: 15_000, beforeDispatch: assertOriginal });
+            assertOriginal();
+            return record(report);
+          }, signal).catch(() => "unavailable");
+          if (session.turn !== turn) return;
+          if (turn.cancelled || signal.aborted || status === "cancelled") {
+            return this.finishTurn(session, turn, "aborted", undefined, "cancelled", usage);
+          }
+          if (status !== "ready") return this.finishTurn(session, turn, "failed",
+            "The original Google account still requires verification.", undefined, usage, "ACP_ACCOUNT_LOGIN_REQUIRED");
+          assertOriginal();
+          if (usage) await context.emit({ type: "usage", usage });
+          if (!await this.flushTurnSegment(session, turn)) {
+            return this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The verification owner changed.");
+          }
+          turn.lastVerificationWarning = false;
+          const continuation = await session.owner.transport.request("session/prompt", {
+            sessionId: session.binding.nativeSessionId!,
+            prompt: [{ type: "text", text: "Account verification succeeded. Continue the interrupted task from the existing conversation. Inspect prior tool results before acting. Never repeat completed actions." }]
+          }, { mutation: true, signal, timeoutMs: null, beforeDispatch: assertOriginal,
+            onDispatch: () => { turn.responseReceived = false; }, onResponseObserved: () => { turn.responseReceived = true; } });
+          return settle(continuation, true);
+        }
         const stopReason = typeof reason === "string" && COMPLETED_STOP_REASONS.has(reason) ? reason : "end_turn";
         await this.finishTurn(session, turn, "completed", undefined, stopReason, usage);
-      }).catch(async failure => {
+      };
+      void request.then(result => settle(result, false)).catch(async failure => {
         turn.responseReceived = true;
         if (!turn.dispatched) {
           if (this.clearTurn(session, turn)) this.armOpenToolTimer(session);
@@ -1253,6 +1296,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       await turn.context.emit(final);
       if (!current()) return false;
     }
+    turn.lastVerificationWarning = verificationWarning(turn);
     const blocks = turn.blocks.splice(0);
     turn.blockId = randomUUID();
     turn.textMessageId = undefined;
@@ -1541,6 +1585,11 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
 
 function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function verificationWarning(turn: AcpTurn): boolean {
+  const text = turn.blocks.map(block => block.kind === "text" ? block.text : "").join("").trim();
+  return text ? /^⚠\uFE0F?\s+Verification Required$/u.test(text) : turn.lastVerificationWarning === true;
 }
 
 function promptUsage(value: unknown, attemptId: string, context: UsageSnapshot | undefined,

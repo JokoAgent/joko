@@ -67,3 +67,22 @@ it("translates product controls in English while keeping the external form text"
   expect(button("Show password")).toBeDefined();
   expect(button("Fill and continue")).toBeDefined();
 });
+
+it("renders an account QR only after an owner request and rechecks without submitting text", async () => {
+  const f = api();
+  const url = "https://accounts.google.com/v3/signin/continue?plt=synthetic&authuser=&continue=" +
+    encodeURIComponent("https://developers.google.com/gemini-code-assist/auth/auth_success_gemini");
+  const original = snapshot({ controls: [], accountVerification: true, picture: true, qr: "scan",
+    source: { app: "Antigravity", origin: "https://accounts.google.com" } });
+  vi.mocked(f.value.readInputHandoffPicture).mockResolvedValue({ accountVerification: true, qr: { url, text: url } });
+  await mount(<InputHandoffCard api={f.value} snapshot={original} viewer={{ deviceId: "owner" }} t={t} />);
+  expect(f.value.readInputHandoffPicture).not.toHaveBeenCalled();
+  expect(document.body.innerHTML).not.toContain("plt=synthetic");
+  await act(async () => button("查看登录二维码").click());
+  expect(document.querySelectorAll('svg[aria-label="当前登录二维码"] rect').length).toBeGreaterThan(100);
+  expect(document.querySelector<HTMLAnchorElement>('a[target="_blank"]')?.href).toBe(url);
+  expect(document.querySelector("input")).toBeNull();
+  await act(async () => button("检查账号").click());
+  expect(f.value.decideInputHandoff).toHaveBeenCalledWith(original.requestId, { kind: "input_handoff", action: "done", expectedRevision: 1 }, expect.anything());
+  expect(f.sent).toEqual([]);
+});

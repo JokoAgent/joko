@@ -6,6 +6,7 @@ import type { AdapterContext, BlobRef, ProviderModel, TargetDescriptor } from "@
 import { createChildRuntimeEnvironment, DurableProcessOwner, type ProcessIdentitySupervisor } from "@joko/runtime-governance";
 import type { OperationalStore } from "@joko/store";
 import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
+import type { StartVerification } from "./antigravity-verification.js";
 import { AcpContextSnapshots } from "./extension-acp-context.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpAccountSelection, type ExtensionAcpProcess } from "./extension-acp-adapter.js";
 import { ExtensionEngineAccountPool, taskEngineAccountBinding } from "./extension-engine-accounts.js";
@@ -44,6 +45,7 @@ interface ExtensionAcpEngineOptions {
   readonly credentials: CredentialManager;
   readonly workspace: { readonly id: string; readonly root: string; readonly trusted: boolean };
   readonly globalSkillDirs?: readonly string[];
+  readonly startVerification?: (context: AdapterContext, ...input: Parameters<StartVerification>) => ReturnType<StartVerification>;
   readonly allowContextSnapshot?: (context: AdapterContext) => boolean;
   readonly readBlob: (blob: BlobRef) => Promise<Uint8Array>;
   readonly hosted: HostedAgentRuntime;
@@ -370,7 +372,7 @@ export class ExtensionAcpEngines {
     try {
       reservation?.assertCurrent();
       const owner = await this.openProcess(slot, generation, context.signal, context.sessionId, context, reservation?.directory);
-      return { transport: owner.transport, account: reservation, assertCurrent: () => { owner.assertCurrent(); reservation?.assertCurrent(); },
+      return { transport: owner.transport, account: reservation, startVerification: owner.startVerification, assertCurrent: () => { owner.assertCurrent(); reservation?.assertCurrent(); },
         release: async () => { try { await owner.release(); } finally { reservation?.release(); } } };
     } catch (error) {
       try { reservation?.clearRefusedStart(); } catch { /* Preserve the original launch failure. */ }
@@ -459,7 +461,12 @@ export class ExtensionAcpEngines {
           instanceId: `${slot.id}-${sessionOwner}`, generation, recoverStale: true, supervisor: this.options.supervisor
         }
       });
-      return { transport, assertCurrent: () => { authorize(); this.assertResourceTarget(this.options.resources.get(resourceId), context); }, release };
+      const show = this.options.startVerification;
+      const startVerification: StartVerification | undefined = context && !context.hostedExecution && !context.target.remoteWorkspace
+        && !context.runtimePolicy && catalog.packageNameDeclared && catalog.name === "cindy-antigravity-acp"
+        && approval.engine.id === "agy" && show
+        ? (challenge, signal) => { authorize(); return show(context, challenge, signal); } : undefined;
+      return { transport, startVerification, assertCurrent: () => { authorize(); this.assertResourceTarget(this.options.resources.get(resourceId), context); }, release };
     } catch (error) {
       try { await release(); }
       catch {

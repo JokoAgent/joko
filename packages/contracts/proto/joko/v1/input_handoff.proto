@@ -77,6 +77,8 @@ message InputHandoffState {
   bool live_view = 18;
   InputHandoffDeviceCodeState device_code = 19;
   optional string qr = 20;
+  // Done requests a new provider check. Only the original engine can report success.
+  bool account_verification = 21;
 }
 message ListInputHandoffsRequest { string session_id = 1; }
 message ListInputHandoffsResponse { repeated InputHandoffState states = 1; }
@@ -93,7 +95,15 @@ message SubmitInputHandoffRequest { string request_id = 1; uint64 expected_revis
 message SubmitInputHandoffResponse { bool accepted = 1; }
 message ReadInputHandoffPictureRequest { string request_id = 1; uint64 expected_revision = 2; string presentation_sha256 = 3; }
 // A dedicated, current-owner read; never an Artifact or ordinary state/event.
-message ReadInputHandoffPictureResponse { bytes jpeg = 1; uint32 width = 2; uint32 height = 3; optional string qr_text = 4; optional string qr_url = 5; }
+message ReadInputHandoffPictureResponse {
+  bytes jpeg = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  optional string qr_text = 4;
+  optional string qr_url = 5;
+  // Owner-only URL for a locally rendered QR. Never put it in InputHandoffState.
+  optional string account_verification_url = 6;
+}
 message OpenInputHandoffLiveViewRequest { string request_id = 1; uint64 expected_revision = 2; string presentation_sha256 = 3; }
 // The source resolves the committed native Main, then its real DevicePeer
 // relation. A controller cannot supply a target or a native window identifier.

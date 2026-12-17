@@ -1,9 +1,10 @@
+import { AccountVerificationCard, type VerificationCardRequest } from "./account-verification.js";
 import { randomUUID } from 'node:crypto';
 import {
   parseInputHandoffDecision,
   parseInputHandoffSubmission,
   type InputHandoffHolder,
-  type InputHandoffPicture,
+  type InputHandoffPrivatePicture,
   type InputHandoffSnapshot,
 } from '@joko/contracts';
 const INPUT_HANDOFF_ENDED_PREFIX = '[Input handoff ended]';
@@ -64,7 +65,7 @@ interface HandoffRun {
   liveWindow?(): Promise<LiveHandoffWindow | null>;
   afterLiveView?(): Promise<void>;
   /** Screenshot of the current step, when the step is answered on a picture. */
-  pictureFor?(revision: number): InputHandoffPicture | null;
+  pictureFor?(revision: number): InputHandoffPrivatePicture | null;
 }
 
 export interface InputHandoffServiceDeps {
@@ -226,6 +227,20 @@ export class InputHandoffService {
     return started.ok ? { ...started, abandon: () => run?.abandon() } : started;
   }
 
+  startVerification(request: VerificationCardRequest): AccountVerificationCard | undefined {
+    if (this.admit(request.sessionId)) return;
+    let card: AccountVerificationCard | undefined;
+    this.launch(request.sessionId, true, (id, entry) => {
+      card = new AccountVerificationCard(id, request.url, {
+        timeoutMs: timeoutMs(undefined), check: request.check,
+        publish: snapshot => this.publish(entry, snapshot),
+        finish: result => { this.finish(entry, result); request.ended(); }
+      });
+      return card;
+    });
+    return card;
+  }
+
   private admit(sessionId: string): Extract<StartResult, { ok: false }> | null {
     const now = this.now();
     const recent = (this.recentStarts.get(sessionId) ?? []).filter((at) => now - at < INPUT_HANDOFF_RATE_WINDOW_MS);
@@ -266,7 +281,7 @@ export class InputHandoffService {
    * The current step's screenshot. Callers: the executing Desktop's trusted
    * Dedicated current-owner reads only; never a snapshot, push or log.
    */
-  picture(requestId: string, revision: number): InputHandoffPicture | null {
+  picture(requestId: string, revision: number): InputHandoffPrivatePicture | null {
     return this.entries.get(requestId)?.session.pictureFor?.(revision) ?? null;
   }
 

@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { AppState } from './mobile-app-state';
-import Svg, { Rect } from 'react-native-svg';
-import qrcode from 'qrcode-generator';
+import { MobileQr } from './MobileQr';
 import { randomUUID } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -183,7 +182,7 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
           {button(zh ? '二维码或链接' : 'QR code or link', () => setShareMode('qr'), busy, shareMode === 'qr')}
           {button(zh ? '邀请授权码' : 'Invitation code', () => setShareMode('code'), busy, shareMode === 'code')}
         </View>}
-        {displayedLink && <>{displayedLink.length <= 1800 ? <InvitationQr value={displayedLink} /> : <Text style={text}>{zh ? '此邀请包含较多连接信息，请分享链接。' : 'Share this invitation as a link; it contains too much connection information for a QR code.'}</Text>}
+        {displayedLink && <>{displayedLink.length <= 1800 ? <MobileQr value={displayedLink} label="Joko invitation QR" /> : <Text style={text}>{zh ? '此邀请包含较多连接信息，请分享链接。' : 'Share this invitation as a link; it contains too much connection information for a QR code.'}</Text>}
           {shareMode === 'code' && !seed.current?.allowKnock && <Text selectable style={{ ...text, fontSize: 28, lineHeight: 36, textAlign: 'center', letterSpacing: 2 }}>{seed.current?.shortCode.replace(/^(.{4})/u, '$1-')}</Text>}
           {seed.current?.allowKnock && <Text accessibilityLiveRegion="polite" style={text}>{zh ? '等待一台设备敲门；请核对匹配码后再允许连接。' : 'Waiting for one device request. Review its matching code before approving.'}</Text>}
           {button(zh ? '复制邀请链接' : 'Copy invitation link', () => void run(async () => { await Clipboard.setStringAsync(displayedLink); if (alive.current) setCopied(true); }), busy, true)}
@@ -226,12 +225,4 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
         setRequestLink(value); retireScan();
       }} />}
   </View>;
-}
-function InvitationQr({ value }: { readonly value: string }) {
-  const qr = useMemo(() => { const result = qrcode(0, 'M'); result.addData(value); result.make(); return result; }, [value]);
-  const size = qr.getModuleCount();
-  return <Svg accessibilityLabel="Joko invitation QR" width="100%" height={240} viewBox={`0 0 ${size + 8} ${size + 8}`}>
-    <Rect width={size + 8} height={size + 8} fill="white" />
-    {Array.from({ length: size }, (_, y) => Array.from({ length: size }, (_, x) => qr.isDark(y, x) ? <Rect key={`${x}-${y}`} x={x + 4} y={y + 4} width={1} height={1} fill="black" /> : null))}
-  </Svg>;
 }

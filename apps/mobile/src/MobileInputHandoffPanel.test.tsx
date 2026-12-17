@@ -6,6 +6,11 @@ import type { InputHandoffPicture, InputHandoffSnapshot, InputHandoffSubmission 
 import type { MobileInputHandoffApi } from "./mobile-input-handoff";
 
 const native = vi.hoisted(() => ({ state: "active", listeners: new Set<(value: string) => void>(), copy: vi.fn(async () => true), image: vi.fn(async () => {}), open: vi.fn(async () => {}) }));
+vi.mock("react-native-svg", () => ({
+  default: ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel: string }) =>
+    createElement("svg", { "aria-label": accessibilityLabel }, children),
+  Rect: "rect"
+}));
 vi.mock("expo-clipboard", () => ({ setStringAsync: native.copy, setImageAsync: native.image }));
 vi.mock("react-native", () => {
   const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
@@ -47,6 +52,24 @@ async function type(label: string, value: string) { const target = host.querySel
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(target, value); target.dispatchEvent(new Event("input", { bubbles: true })); }); }
 
 describe("native mobile input handoff owner surface", () => {
+  it("renders a source-only account challenge locally without opening it or allowing private input", async () => {
+    const url = "https://accounts.google.com/v3/signin/continue?plt=synthetic&authuser=&continue="
+      + encodeURIComponent("https://developers.google.com/gemini-code-assist/auth/auth_success_gemini");
+    const account = api({ ...step, controls: [], picture: true, qr: "scan", accountVerification: true,
+      source: { app: "Antigravity", origin: "https://accounts.google.com" } });
+    vi.mocked(account.picture).mockResolvedValue({ accountVerification: true, qr: { url, text: url } });
+    await render(account);
+    expect(account.picture).not.toHaveBeenCalled();
+    await click("View sign-in QR code");
+    expect(host.querySelectorAll('svg[aria-label="Current sign-in QR code"] rect').length).toBeGreaterThan(100);
+    expect(host.querySelector("input")).toBeNull();
+    expect(native.open).not.toHaveBeenCalled();
+    await click("Open on this device · accounts.google.com");
+    expect(native.open).toHaveBeenCalledExactlyOnceWith(url);
+    await click("Check account");
+    expect(account.decide).toHaveBeenCalledOnce();
+    expect(account.submit).not.toHaveBeenCalled();
+  });
   it("uses system password and SMS AutoFill fields and clears an uncertain submission without replay", async () => {
     const source = api(), submitted: InputHandoffSubmission[] = [];
     vi.mocked(source.submit).mockImplementation(async (_snapshot, value) => { submitted.push(structuredClone(value)); throw new Error("Synthetic uncertain result"); });

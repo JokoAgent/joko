@@ -1,6 +1,6 @@
 import { createClient, type Transport } from "@connectrpc/connect";
 import { base64Encode } from "@bufbuild/protobuf/wire";
-import { InputHandoffService, InputHandoffDecisionKind, type CredentialUploadTicket, type DevicePeerRouteIdentity } from "@joko/contracts";
+import { readAccountVerificationPicture, InputHandoffService, InputHandoffDecisionKind, type CredentialUploadTicket, type DevicePeerRouteIdentity } from "@joko/contracts";
 import { inputHandoffPresentationDigest, inputHandoffSnapshotFromProto, type InputHandoffApi } from "./input-handoff.js";
 
 export function createInputHandoffGateway(options: {
@@ -34,6 +34,9 @@ export function createInputHandoffGateway(options: {
     readInputHandoffPicture: (snapshot, signal) => invoke(signal, async active => {
       const presentationSha256 = await inputHandoffPresentationDigest(snapshot); active.throwIfAborted(); options.assertCurrent();
       const value = await client.readInputHandoffPicture({ requestId: snapshot.requestId, expectedRevision: BigInt(snapshot.revision), presentationSha256 }, { signal: active });
+      if (snapshot.accountVerification || value.accountVerificationUrl !== undefined) {
+        return readAccountVerificationPicture(snapshot, value.accountVerificationUrl);
+      }
       return { mime: "image/jpeg", data: base64Encode(value.jpeg), width: value.width, height: value.height,
         ...(value.qrText === undefined ? {} : { qr: { text: value.qrText, ...(value.qrUrl === undefined ? {} : { url: value.qrUrl }) } }) };
     }),

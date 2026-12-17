@@ -168,6 +168,8 @@ export interface InputHandoffSnapshot {
    * owner's phone). The code's content never travels in a snapshot.
    */
   qr?: "scan" | "scanned";
+  /** No secrets or links. A check must be confirmed by the owning task engine. */
+  accountVerification?: true;
 }
 
 /**
@@ -206,6 +208,11 @@ export interface InputHandoffPicture {
   /** QR steps: the picture is the code, and this is what it says. */
   qr?: InputHandoffQr;
 }
+
+export type InputHandoffPrivatePicture = InputHandoffPicture | {
+  readonly accountVerification: true;
+  readonly qr: { readonly text: string; readonly url: string };
+};
 
 export type InputHandoffValues = Record<string, string>;
 
