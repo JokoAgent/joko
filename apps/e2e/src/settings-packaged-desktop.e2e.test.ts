@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,8 +11,8 @@ import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { create } from "@bufbuild/protobuf";
 import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { buildMenubarView, capabilityNames, ConnectionService, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES,
-  OperationMutationSchema, OperationService, RunState, SetWorkspaceTrustMutationSchema, TargetWorkspaceInputSchema, OperationState,
+import { buildMenubarView, capabilityNames, ConnectionService, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES, ModelInputModality,
+  OperationMutationSchema, OperationService, RunState, SetWorkspaceTrustMutationSchema, TargetWorkspaceInputSchema, OperationState, ProviderApiCompatibility, ProviderKind,
   TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
 import { WorkspaceTextFileWriteError } from "@joko/orchestrator";
 import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
@@ -19,7 +20,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, PromptRecordingFakeAdapter, waitFor } from "./fixture.js";
 import { withExternalHistoryProductFixture } from "./external-history-product-fixture.js";
-import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID } from "./real-pi-fixture.js";
+import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, startLocalProvider, type CapturedProviderRequest } from "./real-pi-fixture.js";
 import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
 import { observeNativeWorkspacePreview } from "./packaged-workspace-preview-native.js";
@@ -235,7 +236,7 @@ nativeSystemPackagedIt("restores the original owner feed in the same packaged wi
   } finally { resume(); }
 });
 
-nativeSystemPackagedIt("opens and retires the original system preview from the packaged workspace file list", { timeout: 150_000 }, async () => {
+nativeSystemPackagedIt("opens and retires the original system preview from the packaged workspace file list", { timeout: 150_000 }, async ({ onTestFinished }) => {
   const { application, profilePath } = await launchSettingsDesktop(undefined, undefined, true);
   const page = await application.firstWindow();
   const original = "Original native preview.txt", alternative = "Other native preview.txt";
@@ -266,9 +267,28 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
     .connections.find(row => row.deviceId === connection.deviceId && row.connectionProfileId === connection.profileId)?.connectionId;
   if (!connectionId) throw new Error("The preview project has no original owner.");
   const operations = createClient(OperationService, transport);
+  const providerRequests: CapturedProviderRequest[] = [];
+  const providerServer = await startLocalProvider(providerRequests);
+  onTestFinished(() => new Promise<void>((resolve, reject) => {
+    providerServer.closeAllConnections();
+    providerServer.close(error => error ? reject(error) : resolve());
+  }));
+  const providerId = "packaged-preview-pi", modelId = "preview-model", backendId = "pi";
+  const configured = await submit(operations, connectionId, create(OperationMutationSchema, {
+    payload: { case: "upsertProvider", value: { createOnly: true, provider: {
+      providerId, displayName: "Packaged preview fixture", enabled: true, kind: ProviderKind.LOCAL_KEYLESS,
+      version: { revision: { value: 0n } }, runtimes: [{
+        backendId, apiCompatibility: ProviderApiCompatibility.OPENAI_COMPLETIONS, keyless: true,
+        endpoint: `http://127.0.0.1:${(providerServer.address() as AddressInfo).port}/v1`,
+        models: [{ modelId, displayName: "Preview fixture model", inputModalities: [ModelInputModality.TEXT],
+          contextWindowTokens: 16_384n, maximumOutputTokens: 1_024n }]
+      }]
+    } } }
+  }));
+  expect(configured.state, configured.error?.message).toBe(OperationState.SUCCEEDED);
   const project = await submit(operations, connectionId, create(OperationMutationSchema, {
     payload: { case: "createTarget", value: create(CreateTargetMutationSchema, {
-      backendId: "pi", displayName: "Native preview project",
+      backendId, displayName: "Native preview project",
       workspace: create(TargetWorkspaceInputSchema, { kind: WorkspaceKind.USER_PROJECT, serverPath: projectPath })
     }) }
   }));
@@ -279,7 +299,7 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
   }));
   expect(trust.state).toBe(OperationState.SUCCEEDED);
   const sessionId = sessionIdFrom(await submit(operations, connectionId,
-    createSessionMutation({ backendId: "pi", targetId, displayName: "Native preview task" })));
+    createSessionMutation({ backendId, providerId, modelId, targetId, displayName: "Native preview task" })));
   const localConnect = page.locator("[data-managed-local-connect]");
   await localConnect.or(page.locator(".app")).first().waitFor({ state: "visible", timeout: 30_000 });
   if (await localConnect.isVisible()) await localConnect.click();
@@ -311,6 +331,7 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
   await expect.poll(() => observe.opened(join(projectPath, alternative)), { timeout: 15_000 }).toBe(true);
   await nativeWindow.evaluate(owner => { setTimeout(() => owner.close(), 0); });
   await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
+  expect(providerRequests).toHaveLength(0);
 });
 
 macPackagedIt("navigates and sends from the packaged macOS main window at its narrow split size", { timeout: 120_000 }, async () => {
