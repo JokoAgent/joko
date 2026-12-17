@@ -170,9 +170,14 @@ describe("Linux X11 EWMH / wmctrl degraded computer fallback (D4-4B-C3)", () => 
     try {
       // Xt clients do not consistently publish their PID. Supply the actual child identity on this private X server.
       await vi.waitFor(() => {
-        execFileSync("xprop", ["-name", title, "-f", "_NET_WM_PID", "32c", "-set", "_NET_WM_PID", String(child.pid),
-          "-f", "WM_CLIENT_MACHINE", "8s", "-set", "WM_CLIENT_MACHINE", hostname()], { stdio: "pipe" });
-        expect(execFileSync("xprop", ["-name", title, "WM_STATE"], { encoding: "utf8" })).toContain("Normal");
+        // xprop treats -set as a terminal action. Write and read back both properties on the same window.
+        for (const [atom, format, value] of [["_NET_WM_PID", "32c", String(child.pid)], ["WM_CLIENT_MACHINE", "8s", hostname()]] as const) {
+          execFileSync("xprop", ["-name", title, "-f", atom, format, "-set", atom, value], { stdio: "pipe" });
+        }
+        const properties = execFileSync("xprop", ["-name", title, "WM_STATE", "_NET_WM_PID", "WM_CLIENT_MACHINE"], { encoding: "utf8" });
+        expect(properties).toContain("Normal");
+        expect(properties).toContain(`_NET_WM_PID(CARDINAL) = ${child.pid}`);
+        expect(properties).toContain(`WM_CLIENT_MACHINE(STRING) = "${hostname()}"`);
       }, { timeout: 5000 });
       const session = await provider.openSession("x11-enumeration");
       const window = await provider.callTool(session, "list_windows", {});
