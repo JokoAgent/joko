@@ -52,8 +52,24 @@ afterEach(async ({ task }) => {
     console.error("Packaged settings: startup state.", JSON.stringify(await startupEvidence.snapshot(desktop)));
   }
   startupEvidence.reset();
+  const image = openedRoomImage;
+  openedRoomImage = undefined;
+  const started = Date.now();
+  const trace = (phase: string) => {
+    if (image && process.platform === "win32") console.info("Room image cleanup", phase, Date.now() - started);
+  };
   try {
-    await closeDesktop(task.result?.state === "fail");
+    try {
+      if (process.platform === "win32" && image !== undefined) {
+        trace("closing viewer");
+        await closeOpenedWindowsImage(image);
+        trace("viewer released");
+      }
+    } finally {
+      trace("closing desktop");
+      await closeDesktop(task.result?.state === "fail");
+      trace("desktop exited");
+    }
   } finally {
     await fixture?.close();
     fixture = undefined;
@@ -63,10 +79,9 @@ afterEach(async ({ task }) => {
         throw new Error("Refusing to remove an unexpected settings Desktop profile.");
       }
       profileDirectory = undefined;
-      const image = openedRoomImage;
-      openedRoomImage = undefined;
-      if (process.platform === "win32" && image !== undefined) await closeOpenedWindowsImage(image);
+      trace("removing profile");
       await rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      trace("profile removed");
     }
   }
 }, 90_000);
@@ -185,11 +200,22 @@ nativeSystemPackagedIt("opens an original paired room image in the default syste
 });
 
 async function closeOpenedWindowsImage(fileName: string): Promise<void> {
+  if (!/^Original room image [a-f0-9-]{36}\.png$/u.test(fileName)) throw new Error("Unexpected room image fixture name.");
   const command = [
     "$ErrorActionPreference = 'Stop'",
     "$image = [IO.Path]::GetFileNameWithoutExtension($env:JOKO_E2E_OPENED_ROOM_IMAGE)",
-    "Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle.IndexOf($image, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { [void]$_.CloseMainWindow() }"
-  ].join("; ");
+    "$viewers = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle.IndexOf($image, [StringComparison]::OrdinalIgnoreCase) -ge 0 })",
+    "$deadline = [DateTime]::UtcNow.AddSeconds(6)",
+    "foreach ($viewer in $viewers) {",
+    "  [void]$viewer.CloseMainWindow()",
+    "  while (-not $viewer.HasExited) {",
+    "    $viewer.Refresh()",
+    "    if ($viewer.MainWindowHandle -eq 0 -or $viewer.MainWindowTitle.IndexOf($image, [StringComparison]::OrdinalIgnoreCase) -lt 0) { break }",
+    "    if ([DateTime]::UtcNow -ge $deadline) { throw 'The original image window remained open.' }",
+    "    Start-Sleep -Milliseconds 100",
+    "  }",
+    "}"
+  ].join("\n");
   await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], {
     env: { ...process.env, JOKO_E2E_OPENED_ROOM_IMAGE: fileName }, windowsHide: true, timeout: 10_000
   });
@@ -1391,7 +1417,12 @@ async function closeDesktop(afterFailure = false): Promise<void> {
           { windowsHide: true, timeout: 10_000 }, (error) => error ? rejectKill(error) : resolveKill());
       });
     } else {
-      await desktop?.evaluate(({ app }) => { setTimeout(() => app.quit(), 50); return true; }).catch(() => undefined);
+      // Playwright's acknowledgement may be lost as Electron closes its pipe.
+      // The fenced process exit below is the required receipt in either case.
+      void desktop?.evaluate(({ app }, pid) => {
+        if (process.pid !== pid) throw new Error("Settings Desktop quit refused a different process.");
+        setTimeout(() => app.quit(), 50);
+      }, original.pid).catch(() => undefined);
     }
     await waitFor(() => readProcess(original.pid), (candidate) => candidate === undefined,
       "Settings Desktop complete exit", 30_000);
