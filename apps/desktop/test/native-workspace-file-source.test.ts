@@ -132,6 +132,34 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+it.each(["close", "hide", "minimize"])("retires only the initiating window's preview on %s even if the document survives", async event => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-preview-owner-")));
+  try {
+    const path = join(root, "notes.txt");
+    await writeFile(path, "Original notes");
+    const metadataRevision = workspaceFileMetadataRevision(await lstat(path));
+    const scope = { id: randomUUID(), isCurrent: () => true };
+    const owner = new SourceWindow(), other = new SourceWindow(), close = vi.fn();
+    const previewPath = vi.fn(async () => ({ ready: Promise.resolve(true), close }));
+    const native = new NativeWorkspaceFileSource({ resolveSource: async () => ({ path, metadataRevision, isCurrent: () => true }),
+      openPath: vi.fn(), previewPath });
+    const original = { ...request(1, "preview"), path: "notes.txt", revision: metadataRevision };
+    await expect(native.execute(original, scope, owner)).resolves.toEqual({ status: "previewed" });
+    other.emit(event);
+    owner.emit("blur");
+    expect(close).not.toHaveBeenCalled();
+    owner.emit(event);
+    expect(close).toHaveBeenCalledOnce();
+    expect(owner.eventNames()).toEqual([]);
+    await native.execute(original, scope, owner);
+    expect(previewPath).toHaveBeenCalledOnce();
+    await expect(native.execute({ ...original, requestId: request(2, "preview").requestId }, scope, owner)).resolves.toEqual({ status: "previewed" });
+    native.dispose();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(owner.eventNames()).toEqual([]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it("keeps system preview bound to the exact file and initiating window until retirement", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-native-workspace-preview-")));
   try {

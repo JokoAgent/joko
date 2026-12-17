@@ -27,8 +27,8 @@ interface NativeWorkspaceFileSourceOptions {
 interface WorkspaceFileSourceOwner {
   isDestroyed(): boolean;
   isFocused(): boolean;
-  once(event: "blur", listener: () => void): unknown;
-  removeListener(event: "blur", listener: () => void): unknown;
+  once(event: "blur" | "close" | "hide" | "minimize", listener: () => void): unknown;
+  removeListener(event: "blur" | "close" | "hide" | "minimize", listener: () => void): unknown;
 }
 
 export class NativeWorkspaceFileSource {
@@ -53,6 +53,13 @@ export class NativeWorkspaceFileSource {
       if (!this.#options.previewPath) return { status: "unavailable" };
       this.#previews.get(scope.id)?.abort.abort();
       this.#previews.set(scope.id, { requestId: input.requestId, abort });
+      // The window can go to the tray or open a close dialog without destroying its document.
+      const retire = () => this.cancel(input.requestId, scope.id);
+      const events = ["close", "hide", "minimize"] as const;
+      for (const event of events) owner.once(event, retire);
+      abort.signal.addEventListener("abort", () => {
+        for (const event of events) owner.removeListener(event, retire);
+      }, { once: true });
     }
     // Refocusing the window cannot revive a gesture abandoned during source verification.
     const cancelOnBlur = () => abort.abort();
@@ -82,7 +89,8 @@ export class NativeWorkspaceFileSource {
               throw new Error("The original Workspace preview request retired.");
             }
           });
-          const close = () => handle.close();
+          let closed = false;
+          const close = () => { if (!closed) { closed = true; handle.close(); } };
           abort.signal.addEventListener("abort", close, { once: true });
           if (!belongsToWindow() || !source.isCurrent()) { close(); return { status: "cancelled" }; }
           const ready = await handle.ready;
