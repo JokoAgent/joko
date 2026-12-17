@@ -1,0 +1,106 @@
+import { parseProviderSharingLink, type GetHostedAgentCatalogResponse, type ProviderSharingApi,
+  type ProviderSharingOwned } from "@joko/contracts";
+
+export type MobileProviderSharingApi = Pick<ProviderSharingApi, "list" | "createLink" | "revokeLink" | "decide" | "member" | "reshare"> & {
+  catalog(signal: AbortSignal): Promise<GetHostedAgentCatalogResponse>;
+};
+export interface MobileShareProvider {
+  readonly backendId: string;
+  readonly providerId: string;
+  readonly name: string;
+  readonly generation: bigint;
+}
+export interface MobileShareDirectory {
+  readonly providers: readonly MobileShareProvider[];
+  readonly shares: readonly ProviderSharingOwned[];
+}
+export type MobileShareAction =
+  | { kind: "issue"; provider: MobileShareProvider; name: string }
+  | { kind: "revoke"; shareId: string; linkId: string }
+  | { kind: "request"; shareId: string; requestId: string; pairingCode: string; approve: boolean }
+  | { kind: "member"; shareId: string; memberId: string; generation: bigint; action: "pause" | "resume" | "remove" }
+  | { kind: "reshare"; shareId: string; id: string; memberId: string; state: string; approve: boolean };
+
+export interface MobilePrivateInvitation {
+  readonly linkId: string;
+  readonly shareId: string;
+  readonly expiresAt: number;
+  readonly link: string;
+}
+export interface MobileShareReceipt extends MobileShareDirectory {
+  readonly ownerKey: string;
+  readonly isCurrent: () => boolean;
+  readonly execute: (operationId: string, action: MobileShareAction, signal: AbortSignal) => Promise<MobilePrivateInvitation | undefined>;
+  readonly verifyInvitation: (invitation: MobilePrivateInvitation, signal: AbortSignal) => Promise<void>;
+}
+
+export function sameProvider(a: Pick<MobileShareProvider, "backendId" | "providerId">, b: Pick<MobileShareProvider, "backendId" | "providerId">) {
+  return a.backendId === b.backendId && a.providerId === b.providerId;
+}
+function changed(): never { throw new Error("Refresh the original shared account."); }
+function unique<T>(items: readonly T[], match: (item: T) => boolean): T {
+  const values = items.filter(match);
+  return values.length === 1 ? values[0]! : changed();
+}
+
+export async function readShareDirectory(api: MobileProviderSharingApi, signal: AbortSignal): Promise<MobileShareDirectory> {
+  const [{ owned }, catalog] = await Promise.all([api.list(signal), api.catalog(signal)]);
+  signal.throwIfAborted();
+  const providers = (catalog.format === 1 && catalog.remoteControlEnabled ? catalog.backends : []).flatMap(backend =>
+    backend.providers.filter(row => row.connected && row.remoteInvocationEnabled && row.models.length && row.providerId && backend.backendId)
+      .map(row => ({ backendId: backend.backendId, providerId: row.providerId, name: [backend.displayName, row.displayName].filter(Boolean).join(" · ") || row.providerId,
+        generation: backend.instanceGeneration })));
+  return { providers: providers.filter(provider => providers.filter(row => sameProvider(row, provider)).length === 1), shares: owned };
+}
+
+export function checkInvitation(directory: MobileShareDirectory, invitation: MobilePrivateInvitation, now: number) {
+  const share = unique(directory.shares, row => row.shareId === invitation.shareId);
+  unique(directory.providers, row => sameProvider(row, share));
+  unique(share.invitations, row => row.linkId === invitation.linkId && Number(row.expiresAtMs) === invitation.expiresAt && invitation.expiresAt > now);
+}
+
+// Check both the row that was rendered and the one read immediately before dispatch.
+export function checkShareAction(directory: MobileShareDirectory, action: MobileShareAction, now: number) {
+  if (action.kind === "issue") {
+    unique(directory.providers, row => sameProvider(row, action.provider) && row.generation === action.provider.generation && row.name === action.provider.name);
+    if (!action.name.trim() || action.name.trim().length > 200) changed();
+    return;
+  }
+  const share = unique(directory.shares, row => row.shareId === action.shareId);
+  if (action.kind === "revoke") {
+    unique(share.invitations, row => row.linkId === action.linkId && Number(row.expiresAtMs) > now);
+  } else if (action.kind === "member") {
+    if (action.action === "resume") unique(directory.providers, row => sameProvider(row, share));
+    unique(share.members, row => row.memberId === action.memberId && row.generation === action.generation
+      && (row.status === "active" ? action.action !== "resume" : row.status === "paused" && action.action !== "pause"));
+  } else {
+    if (action.approve) unique(directory.providers, row => sameProvider(row, share));
+    if (action.kind === "request") {
+      unique(share.requests, row => row.requestId === action.requestId && row.shareId === action.shareId && row.status === "pending"
+        && Number(row.expiresAtMs) > now && row.pairingCode === action.pairingCode && /^\d{4}$/u.test(row.pairingCode));
+    } else {
+      unique(share.reshares, row => row.id === action.id && row.shareId === action.shareId && row.memberId === action.memberId && row.state === action.state);
+    }
+  }
+}
+
+export async function applyShareAction(api: MobileProviderSharingApi, action: MobileShareAction, operationId: string,
+  signal: AbortSignal, endpointPublicKey: string | undefined, now: () => number): Promise<MobilePrivateInvitation | undefined> {
+  if (action.kind === "issue") {
+    const { backendId, providerId, name: providerName } = action.provider;
+    const result = await api.createLink({ operationId, backendId, providerId, providerName, owner: { name: action.name.trim() } }, signal);
+    const parsed = parseProviderSharingLink(result.link);
+    if (!result.share || !sameProvider(result.share, action.provider) || !result.linkId || !result.share.shareId
+      || endpointPublicKey && parsed.endpointPublicKey !== endpointPublicKey) changed();
+    const invitation = { linkId: result.linkId, link: result.link, expiresAt: Number(result.expiresAtMs), shareId: result.share.shareId };
+    checkInvitation({ providers: [action.provider], shares: [result.share] }, invitation, now());
+    return invitation;
+  }
+  const { shareId } = action;
+  const result = action.kind === "revoke" ? await api.revokeLink({ operationId, shareId, linkId: action.linkId }, signal)
+    : action.kind === "member" ? await api.member({ operationId, shareId, memberId: action.memberId, generation: action.generation, action: action.action }, signal)
+    : action.kind === "request" ? await api.decide(operationId, action.requestId, action.approve, signal)
+    : await api.reshare(operationId, action.id, action.approve, signal);
+  if (result.share?.shareId !== shareId) changed();
+  return undefined;
+}

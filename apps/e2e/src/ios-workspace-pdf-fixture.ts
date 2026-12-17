@@ -63,6 +63,8 @@ async function observePdfTask(): Promise<void> {
       if (phase === "view") await current.arm();
       else if (phase === "record") await current.verifyRecording();
       else if (phase === "share") return { digest: await current.verifyShare() };
+      else if (phase === "invitations") return await current.prepareInvitations();
+      else if (phase === "withdrawn") await current.verifyInvitations();
       else throw new Error("Unknown computer observation.");
       return {};
     };

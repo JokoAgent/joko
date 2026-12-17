@@ -63,6 +63,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       return connections.fence(active[0]!);
     };
     const rows = () => store.listQueueItems({ sessionId: task });
+    let invitations: { shareId: string; selected: string; retained: string } | undefined;
     return {
       inputs,
       async pairingCode() {
@@ -99,6 +100,33 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         if (blob.fileName !== "joko-mobile-diagnostics.json" || blob.mimeType !== "application/json" || digest !== blob.sha256
           || store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3) throw new Error("Expected one original redacted journal.");
         return digest;
+      },
+      async prepareInvitations() {
+        phone();
+        const { hostedAgent, providerSharing } = owner.clients;
+        const settings = await hostedAgent.getHostedAgentSettings({});
+        const computer = await hostedAgent.updateHostedAgentSettings({ expectedRevision: settings.settings!.revision,
+          update: { case: "remoteControl", value: { enabled: true } } });
+        const provider = { backendId: "pi", providerId: REAL_PI_PROVIDER_ID };
+        await hostedAgent.updateHostedAgentSettings({ expectedRevision: computer.settings!.revision,
+          update: { case: "provider", value: { ...provider, enabled: true } } });
+        const issue = () => providerSharing.createProviderShareLink({ operationId: randomUUID(), ...provider,
+          providerName: "Original phone account", owner: { name: "Office" } });
+        const first = await issue(), second = await issue();
+        if (!first.share || first.share.shareId !== second.share?.shareId || first.linkId.slice(0, 8) === second.linkId.slice(0, 8)) {
+          throw new Error("Missing two distinct invitations on the same account.");
+        }
+        invitations = { shareId: first.share.shareId, selected: first.linkId, retained: second.linkId };
+        return { selected: first.linkId.slice(0, 8), retained: second.linkId.slice(0, 8) };
+      },
+      async verifyInvitations() {
+        phone();
+        const expected = invitations;
+        if (!expected) throw new Error("Missing the original invitation receipts.");
+        await waitFor(async () => (await owner.clients.providerSharing.listProviderShares({})).owned
+          .find(share => share.shareId === expected.shareId)?.invitations,
+        links => links?.length === 1 && links[0]!.linkId === expected.retained, "only the second unused invitation", 15_000);
+        if (store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3) throw new Error("Managing invitations dispatched a task.");
       },
       async close() { stop(); await fixture.close(); }
     };

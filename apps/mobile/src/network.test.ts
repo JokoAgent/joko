@@ -4,6 +4,8 @@ import { mobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import { EventCursorSchema, GetProviderUsageRequestSchema, GetProviderUsageResponseSchema, JOKO_API_VERSION,
   StreamEventsRequestSchema, StreamEventsResponseSchema, UnregisterMobilePushRequestSchema, UnregisterMobilePushResponseSchema } from "@joko/contracts";
 import { GetReceivedProviderShareInsightsRequestSchema, GetReceivedProviderShareInsightsResponseSchema, ListProviderSharesResponseSchema } from "@joko/contracts";
+import { GetHostedAgentCatalogRequestSchema, GetHostedAgentCatalogResponseSchema, RevokeProviderShareLinkRequestSchema,
+  RevokeProviderShareLinkResponseSchema } from "@joko/contracts";
 import { ListPartnerTaskOutputsRequestSchema, ListPartnerTaskOutputsResponseSchema,
   PartnerTaskOutputSourceKind, PartnerTaskOutputReadiness, PartnerTaskOutputFileStatus } from "@joko/contracts";
 import { createHash } from "node:crypto";
@@ -218,6 +220,38 @@ describe("Mobile account usage network", () => {
       await expect(mobileNetwork.getProviderUsage!(credential, "backend", "provider")).rejects.toThrow(/Provider changed/u);
       const aborted = new AbortController(); aborted.abort();
       await expect(mobileNetwork.getProviderUsage!(credential, "backend", "provider", aborted.signal)).rejects.toThrow();
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally { fetcher.mockRestore(); }
+  });
+
+  it("routes provider share management to the paired owner and retires the captured transport", async () => {
+    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", serverId: "server",
+      deviceId: "phone", connectionId: "home", origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };
+    const owner = new AbortController(), signal = new AbortController().signal;
+    const check = vi.fn(() => owner.signal.throwIfAborted());
+    const input = { operationId: "one", shareId: "my-share", linkId: "unused" };
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-only");
+      const { origin, pathname } = new URL(String(url));
+      expect(origin).toBe(credential.origin);
+      const headers = { "content-type": "application/proto" };
+      const body = new Uint8Array(init?.body as Uint8Array);
+      if (pathname === "/joko.v1.HostedAgentService/GetHostedAgentCatalog") {
+        expect(fromBinary(GetHostedAgentCatalogRequestSchema, body).format).toBe(1);
+        return new Response(toBinary(GetHostedAgentCatalogResponseSchema, create(GetHostedAgentCatalogResponseSchema, { format: 1 })), { headers });
+      }
+      expect(pathname).toBe("/joko.v1.ProviderSharingService/RevokeProviderShareLink");
+      expect(fromBinary(RevokeProviderShareLinkRequestSchema, body)).toMatchObject(input);
+      return new Response(toBinary(RevokeProviderShareLinkResponseSchema, create(RevokeProviderShareLinkResponseSchema,
+        { share: { shareId: "my-share" } })), { headers });
+    });
+    try {
+      const api = mobileNetwork.providerSharingOwner!(credential, check, owner.signal);
+      expect((await api.catalog(signal)).format).toBe(1);
+      expect((await api.revokeLink(input, signal)).share?.shareId).toBe("my-share");
+      owner.abort();
+      await expect(api.catalog(signal)).rejects.toThrow();
+      await expect(api.revokeLink(input, signal)).rejects.toThrow();
       expect(fetcher).toHaveBeenCalledTimes(2);
     } finally { fetcher.mockRestore(); }
   });

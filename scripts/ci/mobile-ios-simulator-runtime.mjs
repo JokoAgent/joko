@@ -491,7 +491,7 @@ const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
 const groupPhotoPhases = ["prepare", "local-set", "local-reset", "network-set", "network-reset"];
 const protectedPdfRunPhases = ["before", "after"];
-const computerPhases = ["prepare", "pair", "view", "record", "share"];
+const computerPhases = ["prepare", "pair", "view", "record", "share", "invitations", "withdrawn"];
 
 function startWorkspacePdfFixture() {
   const child = fork(join(root, "apps/e2e/src/ios-workspace-pdf-fixture.ts"), [], {
@@ -560,7 +560,8 @@ function startWorkspacePdfFixture() {
       if (phase === "pair" && typeof code === "string") pdfPairingFormActive = true;
       if (phase === "view" && verified === "true") pdfPairingFormActive = false;
       computerReceipts.set(phase, { verified, ...(phase === "prepare" ? { origin, publicKey, serverId, original, ledger, title, extension }
-        : phase === "pair" ? { code } : phase === "share" ? { digest } : {}) });
+        : phase === "pair" ? { code } : phase === "share" ? { digest }
+        : phase === "invitations" ? { selected: message.selected, retained: message.retained } : {}) });
     }
   });
   return {
@@ -712,7 +713,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
   const groupPhotoScreenshots = verifyWorkspacePdf ? ["local-group-photo", "network-group-photo"] : [];
   const computerScreenshots = verifyWorkspacePdf ? ["usage-all", "usage-source", "extensions-all", "extension-source",
-    "diagnostics-recording", "diagnostics-shared"] : [];
+    "diagnostics-recording", "diagnostics-shared", "account-invitations", "account-withdrawn"] : [];
   const protectedPdfScreenshots = ["protected-pdf-rejected-password", "protected-pdf-open", "protected-pdf-system-share"];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",

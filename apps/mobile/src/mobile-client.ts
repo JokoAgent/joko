@@ -497,6 +497,8 @@ import { historyInvalidated, mobileEventWithoutCursorTicket, mobilePiHistoryReti
 import { ProviderSharingInsightsSchema, SnapshotInvalidationReason, SnapshotSchema, type ProviderAccountUsageSnapshot } from "@joko/contracts";
 import { PhoneDiagnosticDecision, type PhoneDiagnosticRequest } from "@joko/contracts";
 import { mobileComputerUsage, mobileUsageGrantIdentity, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
+import { applyShareAction, checkInvitation, checkShareAction, readShareDirectory, type MobileShareAction,
+  type MobilePrivateInvitation, type MobileShareReceipt } from "./mobile-provider-sharing";
 import { mobileProviderUsageIdentity, mobileProviderUsageSupported, mobileUsageTimestamp, type MobileProviderUsageTransport } from "./mobile-account-usage";
 import {
   canRestartMobileAutomationRun,
@@ -4568,6 +4570,41 @@ export class MobileClient {
       check(); pin = rememberEndpointTrust(profile); pinned = true;
       return await read({ profile, network, request, isCurrent, check, prove: proveOwner });
     } finally { unsubscribe(); stop.abort(); }
+  }
+
+  async readProviderShares(profileId: string, signal: AbortSignal): Promise<MobileShareReceipt> {
+    if (this.#state.taskSource?.kind === "joined") throw new CredentialIdentityError();
+    return this.#withSavedComputer(profileId, signal, async ({ network, request, check, prove, isCurrent }) => {
+      if (!network.providerSharingOwner) throw new CredentialIdentityError();
+      const original = await prove();
+      const directory = await readShareDirectory(network.providerSharingOwner(original.credential, check, request), request);
+      if ((await prove(original.credential)).key !== original.key) throw new CredentialIdentityError();
+      const verified = (active: AbortSignal, intent: { operationId: string; action: MobileShareAction } | { invitation: MobilePrivateInvitation }) =>
+        this.#withSavedComputer(profileId, AbortSignal.any([signal, active]), async scope => {
+          if (!isCurrent() || !scope.network.providerSharingOwner) throw new CredentialIdentityError();
+          const confirm = async () => {
+            const current = await scope.prove(original.credential);
+            if (!isCurrent() || current.key !== original.key) throw new CredentialIdentityError();
+          };
+          await confirm();
+          const api = scope.network.providerSharingOwner(original.credential, scope.check, scope.request);
+          const latest = await readShareDirectory(api, scope.request);
+          await confirm();
+          if ("invitation" in intent) {
+            checkInvitation(latest, intent.invitation, this.now());
+            return undefined;
+          }
+          checkShareAction(directory, intent.action, this.now());
+          checkShareAction(latest, intent.action, this.now());
+          const receipt = await applyShareAction(api, intent.action, intent.operationId, scope.request,
+            original.credential.endpointPublicKey, () => this.now());
+          await confirm();
+          return receipt;
+        });
+      return { ...directory, ownerKey: original.key, isCurrent: () => isCurrent() && this.#state.taskSource?.kind !== "joined",
+        execute: (operationId, action, active) => verified(active, { operationId, action }),
+        verifyInvitation: async (invitation, active) => { await verified(active, { invitation }); } };
+    });
   }
 
   /** A foreground, single-computer read. The active task stays on its current connection. */

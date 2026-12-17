@@ -7,7 +7,8 @@ import { acknowledgeViewedPartnerPrivateThread, createProviderAccountResetApi } 
 import { streamLiveEvents, streamTaskActivity } from "@joko/connection-transport";
 import { createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { ProviderGroupService, selectableTaskModelGroupConfig, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
-import { ProviderSharingService, type ProviderSharingInsights, type ProviderSharingReceived } from "@joko/contracts";
+import { createProviderSharingApi, HostedAgentService, ProviderSharingService, type ProviderSharingInsights, type ProviderSharingReceived } from "@joko/contracts";
+import type { MobileProviderSharingApi } from "./mobile-provider-sharing";
 import type { MobileTaskModelGroupCatalog, MobileTaskModelGroupChoice, MobileTaskModelGroupMedia } from "./mobile-task-model-groups";
 import { readSessionArchivePreview, type SessionArchivePreview } from "@joko/contracts";
 import { mobileMediaByteCache } from "./mobile-media-byte-cache";
@@ -246,6 +247,7 @@ export interface MobileNetwork {
     signal?: AbortSignal): Promise<import("@joko/contracts").ProviderAccountUsageSnapshot | undefined>;
   getHomeUsage?(credential: PairedCredential, signal: AbortSignal): Promise<import("@joko/contracts").UsageHistory | undefined>;
   listReceivedProviderShares?(credential: PairedCredential, signal: AbortSignal): Promise<readonly ProviderSharingReceived[]>;
+  providerSharingOwner?(credential: PairedCredential, check: () => void, lifetime: AbortSignal): MobileProviderSharingApi;
   getReceivedProviderShareQuota?(credential: PairedCredential, joinId: string, signal: AbortSignal): Promise<ProviderSharingInsights | undefined>;
   providerAccountResets?(credential: PairedCredential, ownerKey: string, newId: () => string, assertCurrent: (backendId: string, providerId: string) => void): import("@joko/contracts").ProviderAccountResetApi;
   getTaskProviderGroupRebalance?(credential: PairedCredential, sessionId: string, generation: bigint,
@@ -1891,6 +1893,19 @@ export const mobileNetwork: MobileNetwork = {
     const result = await createClient(BackendService, credentialTransport(credential)).getUsageHistory({ days: 1 }, options(signal));
     signal.throwIfAborted();
     return result.history;
+  },
+  providerSharingOwner(credential, check, lifetime) {
+    check();
+    const transport = credentialTransport(credential);
+    const api = createProviderSharingApi(createClient(ProviderSharingService, transport), check, lifetime);
+    return { list: api.list, createLink: api.createLink, revokeLink: api.revokeLink, member: api.member, decide: api.decide, reshare: api.reshare,
+      async catalog(signal) {
+        const request = AbortSignal.any([lifetime, signal]);
+        request.throwIfAborted(); check();
+        const catalog = await createClient(HostedAgentService, transport).getHostedAgentCatalog({ format: 1 }, options(request));
+        request.throwIfAborted(); check();
+        return catalog;
+      } };
   },
   async listReceivedProviderShares(credential, signal) {
     signal.throwIfAborted();

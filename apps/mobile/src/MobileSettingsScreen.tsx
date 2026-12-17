@@ -17,6 +17,7 @@ import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
 import { Code } from "@connectrpc/connect";
 import { mobileComputerUsage, mobileUsageTokenCard } from "./mobile-computer-usage";
+import { MobileProviderSharingSettings } from "./MobileProviderSharingSettings";
 import { mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
 import { ConnectionState, DeviceKind, type Device } from "@joko/contracts";
 import type { MobileClient, MobileState, SavedMobileConnection } from "./mobile-client";
@@ -70,7 +71,7 @@ export interface MobileSettingsColors {
 }
 
 export type MobileSettingsClient = Pick<MobileClient,
-  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "readComputerUsage" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi" | "externalSessionImportApi" | "refresh">>;
+  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "readComputerUsage" | "readProviderShares" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi" | "externalSessionImportApi" | "refresh">>;
 
 export interface MobileSettingsScreenProps {
   readonly wallpaper?: MobileWallpaperStore;
@@ -189,6 +190,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const voiceServiceDraft = useRef<MobileVoiceServiceDraft | undefined>(undefined);
   const [readOnlyOpen, setReadOnlyOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
   const [memoryOwner, setMemoryOwner] = useState<string>();
   const memoryApi = foreground && current && state.taskSource?.kind !== "joined" && state.status === "connected"
     ? client.savedMemoryApi?.() : undefined;
@@ -396,6 +398,15 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       onOpenSession={props.onOpenSession}
       onRefresh={() => client.refresh?.()} />;
   }
+  if (accountsOpen && client.readProviderShares && state.taskSource?.kind !== "joined") {
+    const profiles = state.saved.filter(row => row.profileId && !["missing", "unreadable", "unavailable", "identity-conflict"].includes(row.credentialState)
+      && !(row.profileId === state.activeProfileId && state.status === "revoked")
+      && state.saved.filter(other => other.profileId === row.profileId).length === 1);
+    const scope = JSON.stringify([foreground, state.status, state.activeProfileId, state.owner?.generation.toString(),
+      current?.ownerKey, profiles.map(usageRoute)]);
+    return <MobileProviderSharingSettings key={scope} profiles={foreground ? profiles : []} client={client} colors={colors}
+      zh={locale.effectiveLocale === "zh-CN"} onBack={() => setAccountsOpen(false)} />;
+  }
   if (usageOpen && client.readComputerUsage && state.taskSource?.kind !== "joined") {
     const scope = JSON.stringify([foreground, state.status, state.activeProfileId, state.owner?.generation.toString(),
       current?.ownerKey, current?.profile.entryId, current?.device.version?.revision?.value.toString()]);
@@ -577,6 +588,10 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       colors={colors} onPress={onConnections} />
     {client.readComputerUsage && state.taskSource?.kind !== "joined" && <NavigationRow label={usageLabels.title}
       description={usageLabels.choose} colors={colors} onPress={() => setUsageOpen(true)} />}
+    {client.readProviderShares && state.taskSource?.kind !== "joined" && <NavigationRow colors={colors}
+      label={locale.effectiveLocale === "zh-CN" ? "账号共享" : "Account sharing"}
+      description={locale.effectiveLocale === "zh-CN" ? "选择配对电脑，邀请、审批和管理成员" : "Choose a paired computer, invite people and review access"}
+      onPress={() => setAccountsOpen(true)} />}
 
     <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.thisPhone")}</Text>
     {current ? <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>

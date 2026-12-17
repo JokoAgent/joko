@@ -4,6 +4,10 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { ModelSourceKind, ModelSourceDescriptorSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema, MessageBlockSchema } from "@joko/contracts";
 import { RemoteHostSchema } from "@joko/contracts";
+import { GetHostedAgentCatalogResponseSchema, ListProviderSharesResponseSchema, DecideProviderShareRequestResponseSchema,
+  RevokeProviderShareLinkResponseSchema, SetProviderShareMemberResponseSchema, CreateProviderShareLinkResponseSchema,
+  buildProviderSharingLink } from "@joko/contracts";
+import type { MobileProviderSharingApi } from "./mobile-provider-sharing";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, CollaborationGoalTreeSchema, CollaborationGoalStatus, CollaborationSessionRole, CollaborationWorkerStatus, ErrorInfoSchema } from "@joko/contracts";
 import { SuggestSessionTitleResponseSchema, SessionTitleSuggestionStatus } from "@joko/contracts";
 import type { MobileCollaborationRpc } from "./mobile-collaboration";
@@ -6074,6 +6078,97 @@ describe("explicit saved-computer usage reads", () => {
     vi.mocked(saved.storage.saveConnection).mockClear();
     return { app, saved, network, remote, owner, history };
   }
+
+  async function sharingFixture() {
+    const setup = await fixture();
+    const { network, remote } = setup;
+    const expiresAtMs = BigInt(Date.parse("2026-03-16T13:04:00Z"));
+    const directory = create(ListProviderSharesResponseSchema, { owned: [{
+      shareId: "share-1", backendId: "native", providerId: "account", providerName: "Native · Plan",
+      invitations: [{ linkId: "unused", expiresAtMs }],
+      requests: [{ requestId: "apply", status: "pending", shareId: "share-1", pairingCode: "0123", expiresAtMs }],
+      members: [{ memberId: "member", generation: 4n, status: "active" }]
+    }], received: [{ providerName: "Other owner's account" }] });
+    const share = directory.owned[0]!;
+    const catalog = create(GetHostedAgentCatalogResponseSchema, { format: 1, remoteControlEnabled: true, backends: [{
+      backendId: "native", displayName: "Native", instanceGeneration: 71n, providers: [
+        { providerId: "account", displayName: "Plan", connected: true, remoteInvocationEnabled: true, models: [{}] },
+        { providerId: "off", connected: true, models: [{}] },
+        { providerId: "offline", remoteInvocationEnabled: true, models: [{}] },
+        { providerId: "empty", connected: true, remoteInvocationEnabled: true }
+      ]
+    }] });
+    const link = buildProviderSharingLink("https://computer.example", "x".repeat(43), remote.endpointPublicKey);
+    const api: MobileProviderSharingApi = {
+      list: vi.fn(async () => directory), catalog: vi.fn(async () => catalog),
+      decide: vi.fn(async () => create(DecideProviderShareRequestResponseSchema, { share })),
+      createLink: vi.fn(async () => create(CreateProviderShareLinkResponseSchema, { link, linkId: "unused", expiresAtMs, share })),
+      revokeLink: vi.fn(async () => create(RevokeProviderShareLinkResponseSchema, { share })),
+      member: vi.fn(async () => create(SetProviderShareMemberResponseSchema, { share })), reshare: vi.fn()
+    };
+    network.providerSharingOwner = vi.fn(value => {
+      expect(value.origin).toBe(remote.origin);
+      expect(value.authKey).toBe(remote.authKey);
+      return api;
+    });
+    const signal = new AbortController().signal;
+    const receipt = await setup.app.readProviderShares(remote.profileId, signal);
+    return { ...setup, share, api, catalog, receipt, signal, link };
+  }
+
+  it("keeps the original provider share owner across invite, approval, rejection, removal and withdrawal", async () => {
+    const { api, receipt, signal, app, saved, share, link } = await sharingFixture();
+    const selected = app.state.selectedId;
+    expect(receipt.providers.map(row => row.providerId)).toEqual(["account"]);
+    expect(receipt.shares).toEqual([share]);
+    const invitation = await receipt.execute("invite", { kind: "issue", provider: receipt.providers[0]!, name: "Me" }, signal);
+    expect(invitation?.link).toBe(link);
+    expect(api.createLink).toHaveBeenCalledWith({ operationId: "invite", backendId: "native", providerId: "account", providerName: "Native · Plan",
+      owner: { name: "Me" } }, expect.any(AbortSignal));
+    await receipt.verifyInvitation(invitation!, signal);
+    for (const approve of [false, true]) {
+      await receipt.execute("decide-" + approve, { kind: "request", shareId: "share-1", requestId: "apply", pairingCode: "0123", approve }, signal);
+      expect(api.decide).toHaveBeenCalledWith("decide-" + approve, "apply", approve, expect.any(AbortSignal));
+    }
+    await receipt.execute("remove", { kind: "member", shareId: "share-1", memberId: "member", generation: 4n, action: "remove" }, signal);
+    expect(api.member).toHaveBeenCalledWith({ operationId: "remove", shareId: "share-1", memberId: "member", generation: 4n, action: "remove" }, expect.any(AbortSignal));
+    await receipt.execute("withdraw", { kind: "revoke", shareId: "share-1", linkId: "unused" }, signal);
+    expect(api.revokeLink).toHaveBeenCalledWith({ operationId: "withdraw", shareId: "share-1", linkId: "unused" }, expect.any(AbortSignal));
+    share.invitations = [];
+    await expect(receipt.verifyInvitation(invitation!, signal)).rejects.toThrow();
+    expect(app.state.selectedId).toBe(selected);
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    expect(saved.storage.saveConnection).not.toHaveBeenCalled();
+  });
+
+  it("blocks changed provider share members, withdrawn requests, disabled accounts and replacement credentials before dispatch", async () => {
+    const { api, receipt, signal, catalog, saved, remote, share } = await sharingFixture();
+    const decision = { kind: "request" as const, shareId: "share-1", requestId: "apply", pairingCode: "0123", approve: true };
+    vi.mocked(api.list).mockResolvedValueOnce(create(ListProviderSharesResponseSchema, { owned: [{ ...share, requests: [] }] }))
+      .mockResolvedValueOnce(create(ListProviderSharesResponseSchema, { owned: [{ ...share, members: [{ ...share.members[0]!, generation: 5n }] }] }));
+    await expect(receipt.execute("approve", decision, signal)).rejects.toThrow();
+    await expect(receipt.execute("remove", { kind: "member", shareId: "share-1", memberId: "member", generation: 4n, action: "remove" }, signal)).rejects.toThrow();
+    catalog.remoteControlEnabled = false;
+    await expect(receipt.execute("approve", decision, signal)).rejects.toThrow();
+    await expect(receipt.execute("invite", { kind: "issue", name: "Me", provider: receipt.providers[0]! }, signal)).rejects.toThrow();
+    catalog.remoteControlEnabled = true;
+    vi.mocked(saved.storage.loadCredential).mockResolvedValueOnce({ ...remote, authKey: "replacement" });
+    await expect(receipt.execute("approve", decision, signal)).rejects.toThrow();
+    expect(api.decide).not.toHaveBeenCalled();
+    expect(api.member).not.toHaveBeenCalled();
+    expect(api.createLink).not.toHaveBeenCalled();
+  });
+
+  it("drops the private provider share reply when the original phone leaves the foreground", async () => {
+    const { app, api, receipt, signal, share, link } = await sharingFixture();
+    vi.mocked(api.createLink).mockImplementationOnce(async () => {
+      app.setForeground(false);
+      return create(CreateProviderShareLinkResponseSchema, { link, linkId: "unused", expiresAtMs: share.invitations[0]!.expiresAtMs, share });
+    });
+    await expect(receipt.execute("invite", { kind: "issue", name: "Me", provider: receipt.providers[0]! }, signal)).rejects.toThrow();
+    expect(api.createLink).toHaveBeenCalledTimes(1);
+    expect(receipt.isCurrent()).toBe(false);
+  });
 
   it("only inspects the chosen profile, checks it twice and leaves the active task and automatic pairing alone", async () => {
     const { app, network, saved, remote } = await fixture();

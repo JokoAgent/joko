@@ -600,6 +600,10 @@ jobs:
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-computer-usage.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/MobileSettingsScreen.test.tsx src/network.test.ts -t 'explicit saved-computer usage reads|only reads the tapped saved computer|shows model counts|shows one copy|routes shared quota'
+      - name: Verify Mobile account sharing, invitation withdrawal and the original computer
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/MobileSettingsScreen.test.tsx src/network.test.ts -t 'provider share'
       - name: Verify installed Mobile Extensions on their original paired computers
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash

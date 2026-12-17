@@ -791,6 +791,34 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertEqual(shared["digest"]?.count, 64)
         wait(consent, "exists == false")
         screenshot("diagnostics-shared")
+        returnToPairedHome(from: title)
+        let invitations = try observe("invitations")
+        let selected = "Revoke invitation " + (try XCTUnwrap(invitations["selected"]))
+        let retained = "Revoke invitation " + (try XCTUnwrap(invitations["retained"]))
+        XCTAssertNotEqual(selected, retained)
+        press("Open menu")
+        press("Settings")
+        func reveal(_ label: String) -> XCUIElement {
+            let button = app.buttons[label].firstMatch
+            for _ in 0..<7 where !button.exists || !button.isHittable { app.swipeUp() }
+            wait(button, "exists == true AND hittable == true")
+            return button
+        }
+        tapModelControl(reveal("Account sharing"), "Account sharing")
+        let account = app.buttons["Original phone account"].firstMatch
+        XCTAssertTrue(account.waitForExistence(timeout: 25))
+        tapModelControl(reveal("Original phone account"), "the original account")
+        let revoke = reveal(selected)
+        XCTAssertTrue(app.buttons[retained].firstMatch.exists)
+        screenshot("account-invitations")
+        tapModelControl(revoke, "the selected invitation")
+        let confirm = app.buttons["Confirm"].firstMatch
+        for _ in 0..<4 where !confirm.isHittable { app.swipeDown() }
+        tapModelControl(confirm, "Confirm")
+        _ = try observe("withdrawn")
+        wait(revoke, "exists == false")
+        _ = reveal(retained)
+        screenshot("account-withdrawn")
     }
 
     private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {

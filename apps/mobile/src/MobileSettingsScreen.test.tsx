@@ -15,6 +15,8 @@ import {
   DeviceSchema,
   ProviderAccountUsageSnapshotSchema,
   ProviderSharingInsightsSchema,
+  ProviderSharingOwnedSchema,
+  JoinedTaskShareSchema,
   ProviderSharingReceivedSchema,
   type ProviderAccountUsageSnapshot,
   UsageHistorySchema,
@@ -24,6 +26,7 @@ import { GetServerAccessSettingsResponseSchema, ServerAccessEntrySchema } from '
 import { MobileServerAccessSettings } from './MobileServerAccessSettings';
 import { emptyMobileAutomationsState } from "./mobile-automation";
 import { mobileComputerUsage } from "./mobile-computer-usage";
+import type { MobileShareReceipt } from "./mobile-provider-sharing";
 import type { MobileSavedMemoryApi, MobileState, SavedMobileConnection } from "./mobile-client";
 import { emptyMobileFilesState } from "./workspace-files";
 import { emptyMobilePartnerPrivateState } from "./mobile-partner-private";
@@ -802,6 +805,108 @@ describe("MobileSettingsScreen", () => {
     act(() => { expect(native.hardwareBack?.()).toBe(true); });
     expect(mounted.container.textContent).toContain("Refinement instructions");
     expect(mounted.onBack).not.toHaveBeenCalled();
+  });
+
+  function sharing() {
+    const remote = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example" };
+    const expiresAt = Date.now() + 180_000;
+    const provider = { name: "Native · Plan", backendId: "node", providerId: "plan", generation: 1n };
+    const share = create(ProviderSharingOwnedSchema, {
+      shareId: "office-share", backendId: "node", providerId: "plan", providerName: "Original plan", owner: { name: "Owner" },
+      members: [{ memberId: "member", generation: 3n, status: "active", person: { name: "Ava" }, homeServerId: "home" }],
+      requests: [{ requestId: "request", shareId: "office-share", status: "pending", pairingCode: "0041",
+        person: { name: "Morgan" }, expiresAtMs: BigInt(expiresAt) }]
+    });
+    const invitation = { linkId: "123abcde", shareId: share.shareId, expiresAt, link: "private-invitation" };
+    const execute = vi.fn<MobileShareReceipt["execute"]>(async (_id, action) => {
+      if (action.kind === "issue") {
+        share.invitations = [{ $typeName: "joko.v1.ProviderSharingInvitation", linkId: invitation.linkId, expiresAtMs: BigInt(expiresAt) }];
+        return invitation;
+      }
+      if (action.kind === "revoke") share.invitations = [];
+      if (action.kind === "request") share.requests = [];
+      if (action.kind === "member") share.members = [];
+      return undefined;
+    });
+    const verifyInvitation = vi.fn(async () => {});
+    const read = vi.fn<NonNullable<MobileSettingsClient["readProviderShares"]>>(async (id, signal) => ({
+      providers: id === remote.profileId ? [provider] : [], shares: id === remote.profileId ? [share] : [],
+      isCurrent: () => !signal.aborted, ownerKey: id, execute, verifyInvitation
+    }));
+    const state = mobileState({ saved: [profile, remote] });
+    const view = mount({ state, client: mobileClient({ readProviderShares: read }) });
+    const press = async (label: string) => act(async () => button(view.container, label).click());
+    return { remote, view, read, execute, invitation, verifyInvitation, press, share, state };
+  }
+
+  it("checks a provider share code on the selected same-name computer and reuses an unknown decision before removing a member", async () => {
+    const { view, read, press, execute } = sharing();
+    expect(read).not.toHaveBeenCalled();
+    await press("Account sharing");
+    expect(view.container.textContent).toContain("Field phone · https://office.example");
+    expect(view.container.textContent).toContain("1 pending · 1 member");
+    await press("Original plan");
+    expect(button(view.container, "Approve Morgan").disabled).toBe(true);
+    await press("I compared the code 0041");
+    await press("Approve Morgan");
+    expect(execute).not.toHaveBeenCalled();
+    execute.mockRejectedValueOnce(new Error("lost receipt"));
+    await press("Confirm");
+    await press("Retry original change");
+    expect(execute.mock.calls[0]![0]).toBe(execute.mock.calls[1]![0]);
+    expect(execute.mock.calls[1]![1]).toEqual({ kind: "request", requestId: "request", shareId: "office-share", approve: true, pairingCode: "0041" });
+    expect(view.container.textContent).not.toContain("Morgan");
+    await press("Remove Ava");
+    await press("Confirm");
+    expect(execute.mock.calls[2]![1]).toEqual({ kind: "member", memberId: "member", shareId: "office-share", generation: 3n, action: "remove" });
+    expect(view.container.textContent).not.toContain("Ava");
+    expect(read.mock.calls.map(row => row[0])).toEqual([profile.profileId, "office", "office", "office", "office"]);
+    act(() => { expect(native.hardwareBack?.()).toBe(true); });
+    expect(view.container.textContent).toContain("0 pending");
+    expect(view.onBack).not.toHaveBeenCalled();
+  });
+
+  it("keeps a provider share link private, rechecks copying and refreshes the withdrawn invitation", async () => {
+    const { view, read, press, invitation, verifyInvitation, remote, execute } = sharing();
+    native.copied.mockClear();
+    await press("Account sharing");
+    const choices = view.container.querySelectorAll<HTMLButtonElement>('button[aria-label="Choose an account to share"]');
+    await act(async () => choices[1]!.click());
+    await press("Native · Plan");
+    act(() => changeInput(input(view.container, "Your display name"), "Name"));
+    await press("Create invitation");
+    await press("Confirm");
+    expect(execute.mock.calls[0]![1]).toMatchObject({ kind: "issue", name: "Name", provider: { backendId: "node", providerId: "plan" } });
+    expect(view.container.textContent).not.toContain(invitation.link);
+    verifyInvitation.mockRejectedValueOnce(new Error());
+    await press("Copy invitation link");
+    expect(native.copied).not.toHaveBeenCalled();
+    await press("Copy invitation link");
+    expect(native.copied).toHaveBeenCalledExactlyOnceWith(invitation.link);
+    await press("Revoke invitation 123abcde");
+    await press("Confirm");
+    expect(execute.mock.calls[1]![1]).toEqual({ kind: "revoke", shareId: "office-share", linkId: "123abcde" });
+    expect(view.container.textContent).not.toContain("Copy invitation link");
+    const signal = read.mock.calls.at(-1)![1];
+    view.rerender({ state: mobileState({ saved: [profile, { ...remote, credentialState: "missing" }] }) });
+    expect(signal.aborted).toBe(true);
+    expect(view.container.textContent).not.toContain("Original plan");
+  });
+
+  it("retires a withdrawn provider share request before confirmation and hides the directory from a joined task", async () => {
+    const { view, execute, press, share, state } = sharing();
+    await press("Account sharing");
+    await press("Original plan");
+    await press("Reject Morgan");
+    share.requests = [];
+    await press("Refresh");
+    expect(view.container.textContent).toContain("The original record has changed");
+    expect(view.container.textContent).not.toContain("Confirm");
+    expect(execute).not.toHaveBeenCalled();
+    view.rerender({ state: { ...state, taskSource: { kind: "joined", homeOrigin: profile.origin, homeServerId: profile.serverId,
+      homeProfileId: profile.profileId, joined: create(JoinedTaskShareSchema) } } });
+    expect(view.container.textContent).not.toContain("Account sharing");
+    expect(view.container.textContent).not.toContain("Original plan");
   });
 
   it("only reads the tapped saved computer from Settings and clears its single-source tokens and quotas on replacement", async () => {

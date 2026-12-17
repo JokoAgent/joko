@@ -66,7 +66,8 @@ const evidenceSteps = {
   "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
   "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger"] },
   "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details"] },
-  "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-tool-purpose", "recording-does-not-send", "one-verified-original-phone-journal"] }
+  "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-tool-purpose", "recording-does-not-send", "one-verified-original-phone-journal"] },
+  "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "only-selected-invitation-revoked", "remaining-invitation-refreshed", "no-extra-run"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -89,7 +90,7 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "extensions-all" | "extension-source"
-  | "diagnostics-recording" | "diagnostics-shared" | WallpaperFrame;
+  | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -1003,6 +1004,26 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<vo
     await waitFor(nodes, items => !items.some(item => shows(item, "Share diagnostics")), "dismissed original consent card");
     await screenshot("diagnostics-shared");
     console.info(JSON.stringify({ phase: "android-original-diagnostic-attachment", sha256: digest }));
+    await completeStep();
+
+    await beginStep("withdraw-account-invitation");
+    await returnToAndroidTasks();
+    const labels = await second.prepareInvitations();
+    await tap("Open menu");
+    await tap("Settings", true);
+    await tap("Account sharing", true);
+    await tap("Original phone account", true);
+    const selected = "Revoke invitation " + labels.selected;
+    const retained = "Revoke invitation " + labels.retained;
+    const revoke = await scrollToNode(item => item.clickable && shows(item, selected), "selected original invitation", "later", undefined, true);
+    await screenshot("account-invitations");
+    await interaction("tap", () => tapNode(revoke));
+    const confirm = await scrollToNode(item => item.clickable && shows(item, "Confirm"), "confirm the selected invitation", "earlier");
+    await interaction("tap", () => tapNode(confirm));
+    await second.verifyInvitations();
+    await scrollToNode(item => item.clickable && item.enabled && shows(item, retained), "untouched original invitation", "later", undefined, true);
+    await waitFor(nodes, items => !items.some(item => shows(item, selected)), "selected invitation retired after refresh");
+    await screenshot("account-withdrawn");
     await completeStep();
   } finally {
     try { if (reversed) await adb("reverse", "--remove", port); }
