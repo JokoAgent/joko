@@ -246,12 +246,14 @@ function ProviderLoginDialogOwner({ controller, backendId, provider, loginMethod
     {flow === undefined ? <div className="provider-login">
       {onBack !== undefined && <p className="provider-login__description">{t("providerLogin.security")}</p>}
       {methods.length > 1 && <label className="field"><span>{t("providerLogin.method")}</span><SelectControl value={method} onChange={(event) => setMethod(event.target.value as ProviderLoginMethodView)}>{methods.map((candidate) => <option value={candidate} key={candidate}>{methodLabel(candidate, t)}</option>)}</SelectControl></label>}
+      {method === "setupToken" && <p className="provider-login__description">{t("providerLogin.setupTokenExplanation")}</p>}
       <p className="provider-login__assurance"><ShieldCheck aria-hidden="true" />{t("providerLogin.noPersistence")}</p>
       {error !== undefined && <p className="provider-login__error" role="alert"><AlertTriangle aria-hidden="true" />{error}</p>}
       <ProviderFlowFooter>{onUseApiKey !== undefined && <Button disabled={busy} onClick={onUseApiKey}>{t("providerLogin.useApiKey")}</Button>}<Button tone="primary" disabled={!connected || busy || methods.length === 0} onClick={() => void begin()}>{busy && <LoaderCircle className="spin" aria-hidden="true" />}{t("providerLogin.start")}</Button></ProviderFlowFooter>
     </div> : <div className="provider-login" aria-live="polite">
       {onBack !== undefined && <p className="provider-login__description">{t("providerLogin.security")}</p>}
       {(!terminal || flow.state === "completed") && <p className="provider-login__description">{stateLabel(flow.state, t)}</p>}
+      {flow.method === "setupToken" && !terminal && <p className="provider-login__description">{t("providerLogin.setupTokenPending")}</p>}
       {verificationUri !== undefined && <a className="provider-login__verification" href={verificationUri} target="_blank" rel="noreferrer"><ExternalLink aria-hidden="true" /><span>{t("providerLogin.openVerification")}</span></a>}
       {flow.userCode !== undefined && <div className="provider-login__code"><span>{t("providerLogin.deviceCode")}</span><strong>{flow.userCode}</strong><Button tone="ghost" onClick={() => void navigator.clipboard.writeText(flow.userCode ?? "")}><Copy aria-hidden="true" />{t("timeline.copy")}</Button></div>}
       {flow.pendingPrompt !== undefined && <form className="provider-login__prompt" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
@@ -287,6 +289,7 @@ export function defaultProviderLoginMethod(
 }
 
 function methodLabel(method: ProviderLoginMethodView, t: Translator): string {
+  if (method === "setupToken") return t("providerLogin.setupTokenMethod");
   return method === "apiKey"
     ? t("settings.apiKey")
     : method === "deviceCode" ? t("providerLogin.deviceMethod") : method === "subscription" ? t("providerLogin.subscriptionMethod") : t("providerLogin.browserMethod");

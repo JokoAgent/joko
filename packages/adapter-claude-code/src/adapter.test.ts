@@ -67,6 +67,30 @@ const target: TargetDescriptor = {
 };
 
 describe("ClaudeCodeAdapter", () => {
+  test("advertises setup-token only for an unexpired managed OAuth subscription and a local terminal", async () => {
+    let serialized: string | undefined;
+    const cli = vi.fn(async () => { throw new Error("An account must be selected before launch."); });
+    const credentialPort = { readSerialized: async () => serialized, compareAndSet: async () => false,
+      deleteExact: async () => false, restoreExact: async () => false };
+    const adapter = adapterFor(new FakeSdkRuntime(), { credentialPort, setupTokenTerminal: cli });
+    const noTerminal = adapterFor(new FakeSdkRuntime(), { credentialPort });
+    try {
+      expect((await adapter.describe()).providers?.[0]?.loginMethods).toEqual(["oauth_browser"]);
+      await expect(adapter.beginLogin({ method: "setup_token" })).rejects.toThrow();
+      serialized = JSON.stringify({ format: 1, type: "oauth", accessToken: "original-access", refreshToken: "original-refresh",
+        expiresAt: Date.now() + 3_600_000, scopes: ["user:inference"], subscriptionType: "max", rateLimitTier: null });
+      const signedIn = await adapter.describe();
+      expect(signedIn.providers?.[0]?.loginMethods).toEqual(["oauth_browser", "setup_token"]);
+      expect(signedIn.capabilities.get("provider.login")?.options).toEqual(["oauth_browser", "setup_token"]);
+      expect((await noTerminal.describe()).providers?.[0]?.loginMethods).toEqual(["oauth_browser"]);
+      serialized = JSON.stringify({ format: 1, type: "long_lived_token", accessToken: "sk-ant-oat01-" + "x".repeat(86),
+        expiresAt: Date.now() + 3_600_000, scopes: ["user:inference"], subscriptionType: "max", rateLimitTier: null });
+      expect((await adapter.describe()).providers?.[0]?.loginMethods).toEqual(["oauth_browser"]);
+      await expect(adapter.beginLogin({ method: "setup_token" })).rejects.toThrow();
+      expect(cli).not.toHaveBeenCalled();
+    } finally { await adapter.dispose(); await noTerminal.dispose(); }
+  });
+
   test("starts hosted subscription discovery and queries with only the scoped proxy credential", async () => {
     const runtime = new FakeSdkRuntime();
     const readSerialized = vi.fn(async () => { throw new Error("The SDK must use the scoped proxy."); });

@@ -1188,7 +1188,7 @@ interface OperationOutcome {
   readonly providerLogin?: {
     readonly loginFlowId: string;
     readonly providerId: string;
-    readonly method: NativeProviderLoginFlow["method"];
+    readonly method: BackendProviderLoginFlow["method"];
     readonly verificationUri?: string;
     readonly userCode?: string;
     readonly expiresAt?: number;
@@ -3056,8 +3056,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { models: result.values, page: result.page };
     },
     getProviderLoginFlow: async (request, context) => {
-      authenticate(context);
+      const owner = authenticate(context);
       const backendFlow = dependencies.backendProviderLoginFlows.get(request.loginFlowId);
+      assertLoginOwner(backendFlow, owner);
       if (backendFlow !== undefined) {
         const flow = await withBackendProviderLoginLock(dependencies, request.loginFlowId, async () => {
           const current = dependencies.backendProviderLoginFlows.get(request.loginFlowId);
@@ -5341,9 +5342,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
     },
     cancelProviderLogin: async (request, context) => {
-      authenticate(context);
+      const owner = authenticate(context);
       const flowId = nonBlankRequest(request.loginFlowId, "login_flow_id");
       const backendFlow = dependencies.backendProviderLoginFlows.get(flowId);
+      assertLoginOwner(backendFlow, owner);
       if (backendFlow !== undefined) {
         return withBackendProviderLoginLock(dependencies, flowId, async () => {
         const backendFlow = dependencies.backendProviderLoginFlows.get(flowId);
@@ -11026,10 +11028,12 @@ interface BackendProviderAccountSnapshot {
 type BackendProviderLoginInput =
   | { readonly method: "api_key"; readonly apiKey: string }
   | { readonly method: "oauth_browser" }
+  | { readonly method: "setup_token"; readonly signal: AbortSignal }
   | { readonly method: "device_code" };
 
 type BackendProviderLoginResult =
   | { readonly method: "api_key" }
+  | { readonly method: "setup_token"; readonly loginId: string; readonly completion: Promise<void> }
   | { readonly method: "oauth_browser"; readonly loginId: string; readonly url: string }
   | { readonly method: "device_code"; readonly loginId: string; readonly url: string; readonly userCode: string };
 
@@ -11055,7 +11059,9 @@ interface BackendProviderAccountOperations {
 
 type BackendProviderLoginState = "pending" | "completed" | "cancelled" | "timed_out" | "outcome_unknown" | "error";
 
-interface BackendProviderLoginFlow extends NativeProviderLoginFlow {
+interface BackendProviderLoginFlow extends Omit<NativeProviderLoginFlow, "method"> {
+  readonly method: NativeProviderLoginFlow["method"] | "setup_token";
+  readonly ownerConnectionId?: string;
   readonly backendId: string;
   readonly authenticationEvidence: BackendProviderAuthenticationEvidence;
   readonly state: BackendProviderLoginState;
@@ -12680,17 +12686,25 @@ function mapAuthenticationState(value: NativeProviderDescriptor["authenticationS
   }
 }
 
-function nativeProviderLoginMethod(value: contract.ProviderLoginMethod): NativeProviderLoginFlow["method"] {
+function assertLoginOwner(flow: BackendProviderLoginFlow | undefined, connection: ConnectionRecord): void {
+  if (flow?.ownerConnectionId !== undefined && flow.ownerConnectionId !== connection.id) {
+    throw new ConnectError("Provider login flow not found.", Code.NotFound);
+  }
+}
+
+function nativeProviderLoginMethod(value: contract.ProviderLoginMethod): BackendProviderLoginFlow["method"] {
   switch (value) {
     case contract.ProviderLoginMethod.API_KEY: return "api_key";
     case contract.ProviderLoginMethod.OAUTH_BROWSER: return "oauth_browser";
+    case contract.ProviderLoginMethod.SETUP_TOKEN: return "setup_token";
     case contract.ProviderLoginMethod.DEVICE_CODE: return "device_code";
     case contract.ProviderLoginMethod.SUBSCRIPTION: return "subscription";
     case contract.ProviderLoginMethod.UNSPECIFIED: throw invalidArgument("provider login method is required");
   }
 }
 
-function nativePersistedProviderLoginMethod(value: unknown): NativeProviderLoginFlow["method"] {
+function nativePersistedProviderLoginMethod(value: unknown): BackendProviderLoginFlow["method"] {
+  if (value === "setup_token") return value;
   if (value === "api_key" || value === "oauth_browser" || value === "device_code" || value === "subscription") return value;
   throw new Error("Persisted Provider login method is invalid.");
 }
@@ -13119,7 +13133,7 @@ function mapProviderLoginFlow(
   return create(contract.ProviderLoginFlowSchema, {
     loginFlowId,
     providerId: item.providerId,
-    method: item.method === "api_key"
+    method: item.method === "setup_token" ? contract.ProviderLoginMethod.SETUP_TOKEN : item.method === "api_key"
       ? contract.ProviderLoginMethod.API_KEY
       : item.method === "oauth_browser"
         ? contract.ProviderLoginMethod.OAUTH_BROWSER
@@ -13171,7 +13185,7 @@ function mapPersistedProviderLoginFlow(item: NonNullable<OperationOutcome["provi
   return create(contract.ProviderLoginFlowSchema, {
     loginFlowId: item.loginFlowId,
     providerId: item.providerId,
-    method: item.method === "api_key"
+    method: item.method === "setup_token" ? contract.ProviderLoginMethod.SETUP_TOKEN : item.method === "api_key"
       ? contract.ProviderLoginMethod.API_KEY
       : item.method === "oauth_browser"
         ? contract.ProviderLoginMethod.OAUTH_BROWSER
@@ -24469,6 +24483,7 @@ async function dispatchMutation(
       const providerId = nonBlankRequest(payload.value.providerId, "provider_id");
       const method = nativeProviderLoginMethod(payload.value.method);
       if (managedProviderCatalogApplies(dependencies, backendId, providerId)) {
+        if (method === "setup_token") throw new ConnectError("The Provider does not advertise this login method.", Code.Unimplemented);
         if (backendId !== dependencies.providers.nativeAuthenticationBackendId) throw new ConnectError("Managed runtime credentials are configured in Provider settings.", Code.Unimplemented);
         let flow: NativeProviderLoginFlow | undefined;
         return presented(await host.mutate({
@@ -24547,16 +24562,33 @@ async function dispatchMutation(
             });
             return;
           }
-          const nativeMethod = method === "device_code" ? "device_code" : "oauth_browser";
+          const nativeMethod = method === "setup_token" || method === "device_code" ? method : "oauth_browser";
           const result = await dependencies.sessionHost.invokeBackendAdapter(backendId, async (adapter) => {
-            const { operations } = backendProviderAccountOperations(
+            const { descriptor, operations } = backendProviderAccountOperations(
               dependencies,
               backendId,
               providerId,
               "provider.login",
               adapter
             );
-            const begun = await operations.beginLogin!({ method: nativeMethod });
+            let begun: BackendProviderLoginResult;
+            if (nativeMethod === "setup_token") {
+              const provider = descriptor.providers?.find(candidate => candidate.providerId === providerId);
+              if (!provider?.supportsLogin || !provider.loginMethods.includes(nativeMethod)) {
+                throw new ConnectError("The Provider does not advertise this login method.", Code.Unimplemented);
+              }
+              const revoked = new AbortController();
+              const stop = dependencies.connections.onRevoked(connection.id, () => revoked.abort());
+              try {
+                const current = dependencies.store.getConnection(connection.id);
+                if (current.state === "revoked" || current.authKeyDigest !== connection.authKeyDigest) {
+                  throw new ConnectError("The login owner was revoked.", Code.PermissionDenied);
+                }
+                begun = await operations.beginLogin!({ method: nativeMethod, signal: revoked.signal });
+                if (begun.method === "setup_token") void begun.completion.then(stop, stop);
+                else stop();
+              } catch (error) { stop(); throw error; }
+            } else begun = await operations.beginLogin!({ method: nativeMethod });
             if (begun.method === "api_key") {
               throw new Error("Native Provider returned the wrong login method.");
             }
@@ -24577,7 +24609,7 @@ async function dispatchMutation(
             updatedAt: at,
             expiresAt: at + BACKEND_PROVIDER_LOGIN_TTL_MS,
             nativeLoginId: result.loginId,
-            verificationUri: result.url,
+            ...(result.method === "setup_token" ? { ownerConnectionId: connection.id } : { verificationUri: result.url }),
             ...(result.method === "device_code" ? { userCode: result.userCode } : {})
           });
           try {

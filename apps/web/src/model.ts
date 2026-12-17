@@ -5647,7 +5647,7 @@ export interface ProviderDraft {
   readonly geminiImageBackendSelection?: string;
 }
 
-export type ProviderLoginMethodView = "apiKey" | "oauthBrowser" | "deviceCode" | "subscription";
+export type ProviderLoginMethodView = "apiKey" | "oauthBrowser" | "deviceCode" | "subscription" | "setupToken";
 export type ProviderLoginStateView = "starting" | "pending" | "completed" | "cancelled" | "timedOut" | "outcomeUnknown" | "failed";
 
 export interface ProviderLoginPromptView {

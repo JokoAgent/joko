@@ -4693,6 +4693,11 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
               <div className="provider-detail__actions">
                 {providerRuntime?.supportsLogin === true && providerRuntime.loginMethods.length > 0 && authState !== "authenticated" && <Button tone="primary" onClick={() => { setLoginFromAddWizard(false); setLoginTarget(selectedProviderEntry!); }}>{t("providerLogin.signIn")}</Button>}
                 {authState === "authenticated" && <Pill tone="success"><Check aria-hidden="true" />{t("settings.providerConnected")}</Pill>}
+                {authState === "authenticated" && providerRuntime?.supportsLogin && providerRuntime.loginMethods.includes("setupToken") &&
+                  <Button onClick={() => {
+                    setLoginFromAddWizard(false);
+                    setLoginTarget({ ...selectedProviderEntry!, runtime: { ...providerRuntime, loginMethods: ["setupToken"] } });
+                  }}>{t("providerLogin.setupTokenMethod")}</Button>}
                 {providerRuntime !== undefined && controller.testProviderConnection !== undefined && (providerRuntime.supportsModelRefresh === true || providerConfigurationEditable(selectedProvider)) && <Button data-testid="provider-test-connection" disabled={testingProviderKey !== undefined} onClick={() => void testSelectedProviderConnection(selectedProviderEntry!)}>{testingProviderKey === selectedProviderEntry!.id ? t("settings.testingConnection") : t("settings.testConnection")}</Button>}
                 {providerAuthorizationRemovable(selectedProvider, providerRuntime) && <Button aria-label={`${t("settings.removeProviderAuthorization")} ${selectedProvider.name}`} onClick={() => setProviderRemovalTarget({ entry: selectedProviderEntry!, kind: "authorization" })}>{t("settings.providerDisconnect")}</Button>}
                 <ProviderDetailMenu

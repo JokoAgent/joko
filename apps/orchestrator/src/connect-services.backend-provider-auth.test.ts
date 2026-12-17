@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+import { ClaudeCodeAdapter } from "@joko/adapter-claude-code";
 import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { operationBodyHash, type OperationRecord } from "@joko/store";
@@ -20,6 +22,94 @@ const connection = {
 };
 
 describe("Backend-native Provider account routing", () => {
+  it.each(["success", "account", "organization", "cancel", "revoke", "replaced", "revoke-at-store"] as const)(
+    "binds native setup-token to the originating connection, credential and subscription (%s)", async scenario => {
+      const original = JSON.stringify({ format: 1, type: "oauth", accessToken: "original-access", refreshToken: "original-refresh",
+        expiresAt: Date.now() + 3_600_000, scopes: ["user:inference"], subscriptionType: "max", rateLimitTier: null });
+      const token = "sk-ant-oat01-" + "x".repeat(86);
+      let stored: string | undefined = original;
+      let write: ((data: string) => void) | undefined, exit: ((event: { exitCode: number }) => void) | undefined;
+      let terminalHome = "";
+      const kill = vi.fn(async () => undefined);
+      let restored = false;
+      const adapter = new ClaudeCodeAdapter({
+        id: "native-backend", instanceGeneration: 1, pathToClaudeCodeExecutable: process.execPath,
+        credentialPort: {
+          readSerialized: async () => stored,
+          compareAndSet: async input => {
+            if (stored !== input.expected) return false;
+            stored = input.value;
+            if (scenario === "revoke-at-store") f.revoke();
+            return true;
+          },
+          deleteExact: async () => false,
+          restoreExact: async input => {
+            if (stored !== input.expected) return false;
+            stored = input.value; restored = true; return true;
+          }
+        },
+        oauthFetch: async (_url, init) => {
+          const fresh = new Headers(init?.headers).get("authorization") === "Bearer " + token;
+          return Response.json({
+            account: { uuid: fresh && scenario === "account" ? "99999999-1111-2222-3333-444444444444" : "11111111-1111-2222-3333-444444444444" },
+            organization: { organization_type: "claude_max",
+              uuid: fresh && scenario === "organization" ? "88888888-1111-2222-3333-444444444444" : "22222222-1111-2222-3333-444444444444" }
+          });
+        },
+        setupTokenTerminal: async (binary, args, options) => {
+          expect(binary).toBe(process.execPath);
+          expect(args).toEqual(["setup-token"]);
+          terminalHome = options.cwd;
+          expect(options.env).toEqual({ TERM: "xterm-256color", CLAUDE_CONFIG_DIR: terminalHome });
+          return { onData(listener) { write = listener; }, onExit(listener) { exit = listener; }, kill };
+        }
+      });
+      const f = fixture({ cli: adapter, beginLogin: vi.fn(), refreshBackendDescriptor: async () => undefined });
+      try {
+        const response = await submitLogin(f.services.operation.submitOperation, contract.ProviderLoginMethod.SETUP_TOKEN);
+        const flow = providerLoginResult(response), request = { loginFlowId: flow.loginFlowId };
+        expect(flow).toMatchObject({ method: contract.ProviderLoginMethod.SETUP_TOKEN,
+          state: contract.ProviderLoginFlowState.PENDING, verificationUri: "", userCode: "" });
+        expect(flow.pendingPrompt).toBeUndefined();
+        await vi.waitFor(() => expect(write).toBeDefined());
+        await expect(adapter.beginLogin({ method: "oauth_browser" })).rejects.toThrow(/current CLI login/);
+        f.changeOwner("other-connection");
+        await expect(invoke(f.services.backend.getProviderLoginFlow, request)).rejects.toThrow(/not found/i);
+        await expect(invoke(f.services.credential.cancelProviderLogin, request)).rejects.toThrow(/not found/i);
+        expect(kill).not.toHaveBeenCalled();
+        f.changeOwner(connection.id);
+        if (scenario === "cancel") await invoke(f.services.credential.cancelProviderLogin, request);
+        if (scenario === "revoke") f.revoke();
+        if (scenario === "replaced") stored = "another-credential";
+        write!("Token created successfully\r\n" + token + "\r\nStore this token securely.\r\n");
+        exit!({ exitCode: 0 });
+        const state = scenario === "success" ? contract.ProviderLoginFlowState.COMPLETED
+          : scenario === "account" || scenario === "organization" ? contract.ProviderLoginFlowState.FAILED
+          : contract.ProviderLoginFlowState.CANCELLED;
+        await vi.waitFor(async () => {
+          const observed = await invoke<{ loginFlow: contract.ProviderLoginFlow }>(f.services.backend.getProviderLoginFlow, request);
+          expect(observed.loginFlow.state).toBe(state);
+          expect(JSON.stringify([observed, response, f.diagnostics, [...f.operations.values()]], (_, v) => typeof v === "bigint" ? String(v) : v))
+            .not.toMatch(/sk-ant-oat|original-access|original-refresh|Token created successfully/);
+        });
+        expect(kill).toHaveBeenCalledOnce();
+        expect(restored).toBe(scenario === "revoke-at-store");
+        await vi.waitFor(async () => expect(stat(terminalHome)).rejects.toMatchObject({ code: "ENOENT" }));
+        if (scenario === "success") {
+          expect(JSON.parse(stored!)).toMatchObject({ type: "long_lived_token", accessToken: token });
+          expect(f.acceptedReconciliations).toHaveLength(1);
+        } else expect(stored).toBe(scenario === "replaced" ? "another-credential" : original);
+      } finally { await adapter.dispose(); }
+    }
+  );
+
+  it("refuses a CLI setup request before dispatch on an unadvertised account", async () => {
+    const beginLogin = vi.fn();
+    const f = fixture({ beginLogin, refreshBackendDescriptor: async () => undefined });
+    await expect(submitLogin(f.services.operation.submitOperation, contract.ProviderLoginMethod.SETUP_TOKEN)).rejects.toThrow(/advertise/);
+    expect(beginLogin).not.toHaveBeenCalled();
+  });
+
   it("submits an API key only through the flow-bound credential channel", async () => {
     const beginLogin = vi.fn(async () => ({ method: "api_key" as const }));
     const refreshBackendDescriptor = vi.fn(async () => undefined);
@@ -324,6 +414,7 @@ describe("Backend-native Provider account routing", () => {
 });
 
 function fixture(options: {
+  readonly cli?: ClaudeCodeAdapter;
   readonly beginLogin: (input: unknown) => Promise<unknown>;
   readonly refreshBackendDescriptor: (backendId: string) => Promise<void>;
   readonly consumeProviderLoginInput?: () => string;
@@ -371,7 +462,7 @@ function fixture(options: {
       displayName: "Provider One",
       api: "openai-responses",
       authenticationState: "signed_out" as const,
-      loginMethods: ["api_key", "oauth_browser"] as const,
+      loginMethods: options.cli ? ["oauth_browser", "setup_token"] as const : ["api_key", "oauth_browser"] as const,
       supportsLogin: true,
       supportsLogout: true,
       supportsRefresh: true,
@@ -383,7 +474,10 @@ function fixture(options: {
   };
   const operations = new Map<string, OperationRecord<unknown>>();
   const diagnostics: unknown[] = [];
+  let acting = connection;
+  let revoke = () => {};
   const store = {
+    getConnection: () => connection,
     findOperation: (operationId: string) => operations.get(operationId),
     getBackend: (backendId: string) => {
       if (backendId !== descriptor.id) throw new Error("Backend not found.");
@@ -408,6 +502,12 @@ function fixture(options: {
         listModels: vi.fn(async () => []),
         beginLogin: options.beginLogin,
         cancelLogin: vi.fn(async () => undefined),
+        ...(options.cli ? {
+          readAccount: options.cli.readAccount.bind(options.cli),
+          beginLogin: options.cli.beginLogin.bind(options.cli),
+          cancelLogin: options.cli.cancelLogin.bind(options.cli),
+          readLoginOutcome: options.cli.readLoginOutcome.bind(options.cli)
+        } : {}),
         logout: options.logout ?? vi.fn(async () => undefined),
         ...(options.managedNative === undefined
           ? {}
@@ -463,7 +563,9 @@ function fixture(options: {
   const application = {
     config: { publicOrigin: "https://orchestrator.example.test" },
     store,
-    connections: { authenticate: () => connection },
+    connections: { authenticate: () => acting, onRevoked: (_id: string, listener: () => void) => {
+      revoke = listener; return () => { revoke = () => {}; };
+    } },
     artifacts: {},
     blobTransfers: {},
     artifactRepository: {},
@@ -518,6 +620,7 @@ function fixture(options: {
   } as unknown as OrchestratorApplication;
   return {
     services: createConnectServices(application),
+    changeOwner: (id: string) => { acting = { ...connection, id }; }, revoke: () => revoke(), operations,
     readAccount,
     fenceBackendProviderAuthentication,
     beginBackendProviderAuthenticationEvidence,

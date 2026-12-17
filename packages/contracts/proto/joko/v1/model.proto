@@ -67,6 +67,9 @@ enum ProviderLoginMethod {
   PROVIDER_LOGIN_METHOD_DEVICE_CODE = 2;
   PROVIDER_LOGIN_METHOD_SUBSCRIPTION = 3;
   PROVIDER_LOGIN_METHOD_API_KEY = 4;
+  // Native CLI exchanges an existing owned subscription for a long-lived
+  // credential. No user secret, URL or terminal output crosses this flow.
+  PROVIDER_LOGIN_METHOD_SETUP_TOKEN = 5;
 }
 
 enum ModelPriceSource {

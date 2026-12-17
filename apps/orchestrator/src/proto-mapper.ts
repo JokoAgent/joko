@@ -2158,6 +2158,7 @@ function protoProviderLoginMethod(value: string): ProviderLoginMethod | undefine
   if (value === "oauth_browser") return ProviderLoginMethod.OAUTH_BROWSER;
   if (value === "device_code") return ProviderLoginMethod.DEVICE_CODE;
   if (value === "subscription") return ProviderLoginMethod.SUBSCRIPTION;
+  if (value === "setup_token") return ProviderLoginMethod.SETUP_TOKEN;
   return undefined;
 }
 

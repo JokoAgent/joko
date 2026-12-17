@@ -4,6 +4,9 @@ import { lstat, mkdtemp, open, readFile, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, posix as remotePath, relative, resolve, sep, win32 as win32Path } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
+import { locateClaudeNativeRuntime } from "./native-runtime-locator.js";
+import type { SpawnClaudeSetupTokenTerminal } from "./setup-token.js";
 import {
   createChildRuntimeEnvironment,
   type DurableProcessOwnerOptions
@@ -126,6 +129,7 @@ import {
 } from "./projection.js";
 import {
   CLAUDE_AGENT_SDK_CLI_VERSION,
+  CLAUDE_AGENT_SDK_PACKAGE,
   CLAUDE_AGENT_SDK_VERSION,
   CLAUDE_MANAGED_AGENT_TOOL_NAME,
   DefaultClaudeSdkRuntime,
@@ -404,6 +408,7 @@ export interface ClaudeCodeAdapterOptions extends ClaudeInputResolvers {
   readonly hostedSubscriptionTransport?: { readonly endpoint: string; readonly bearer: string; readonly assertCurrent: () => void;
     readonly registerModels?: (models: readonly Pick<ClaudeSdkModelInfo, "value" | "resolvedModel">[]) => void };
   readonly oauthFetch?: typeof fetch;
+  readonly setupTokenTerminal?: SpawnClaudeSetupTokenTerminal;
   readonly oauthLoginTimeoutMs?: number;
   readonly oauthRefreshTimeoutMs?: number;
   readonly pathToClaudeCodeExecutable?: string;
@@ -742,6 +747,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   readonly #managedProviders: ManagedProviderRuntimePort | undefined;
   readonly #hostedSubscriptionTransport: ClaudeCodeAdapterOptions["hostedSubscriptionTransport"];
   readonly #pathToExecutable: string | undefined;
+  readonly #setupTokenTerminal: SpawnClaudeSetupTokenTerminal | undefined;
   readonly #probeCwd: string;
   readonly #settingSources: readonly ("user" | "project" | "local")[];
   readonly #initializationTimeoutMs: number;
@@ -826,6 +832,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     this.#environment = Object.freeze({ ...childEnvironment.environment, CLAUDE_CONFIG_DIR: nativeMemoryConfigDirectory });
     this.#nativeMemoryConfigDirectory = nativeMemoryConfigDirectory;
     this.#pathToExecutable = options.pathToClaudeCodeExecutable;
+    this.#setupTokenTerminal = options.setupTokenTerminal;
     if (options.probeCwd !== undefined && !isAbsolute(options.probeCwd)) {
       throw new TypeError("probeCwd must be an absolute path.");
     }
@@ -998,6 +1005,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const catalogModels = [...this.#models.values()];
     const supportsLogin = installed && this.#oauthAccount !== undefined;
     const supportsLogout = installed && this.#oauthAccount !== undefined && this.#ownsCredential;
+    const supportsSetupToken = supportsLogout && this.#setupTokenTerminal !== undefined
+      && await this.#oauthAccount?.canSetupToken().catch(() => false);
     const nativeCliProfileSupported = supportsNativeCliProfile(this.#lastCliVersion);
     const supportsAccountUsage = installed && this.#oauthAccount !== undefined && this.#runtime.supportsAccountUsage === true && this.#runtime.readAccountUsage !== undefined
       && nativeCliProfileSupported;
@@ -1027,6 +1036,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         this.#runtime.processInspectionSupported === true && this.#runtime.terminateQueryProcess !== undefined,
         this.#hostCapabilities,
         supportsLogin,
+        supportsSetupToken === true,
         supportsLogout,
         this.#inputResolvers,
         this.#resolveTextResources !== undefined || this.#resolveNativeSkills !== undefined,
@@ -1043,7 +1053,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         accessProduct: "Claude",
         providesModelPricing: false,
         authenticationState,
-        loginMethods: supportsLogin ? ["oauth_browser"] : [],
+        loginMethods: supportsLogin ? supportsSetupToken ? ["oauth_browser", "setup_token"] : ["oauth_browser"] : [],
         supportsLogin,
         supportsLogout,
         supportsRefresh: installed,
@@ -1143,11 +1153,36 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     } finally { authorization.release(); }
   }
 
-  async beginLogin(input: { readonly method: string }): Promise<{
-    readonly method: "oauth_browser";
-    readonly loginId: string;
-    readonly url: string;
-  }> {
+  async beginLogin(input: { readonly method: string; readonly signal?: AbortSignal }): Promise<
+    | { readonly method: "oauth_browser"; readonly loginId: string; readonly url: string }
+    | { readonly method: "setup_token"; readonly loginId: string; readonly completion: Promise<void> }
+  > {
+    if (input.method === "setup_token" && this.#setupTokenTerminal && this.#oauthAccount
+      && await this.#oauthAccount.canSetupToken()) {
+      input.signal?.throwIfAborted();
+      const binary = this.#pathToExecutable ?? (await locateClaudeNativeRuntime({
+        sdkEntry: fileURLToPath(import.meta.resolve(CLAUDE_AGENT_SDK_PACKAGE))
+      })).executable;
+      if (!isAbsolute(binary) || !(await lstat(binary)).isFile()) {
+        throw claudeCodeError("CLAUDE_CODE_CLI_UNAVAILABLE", "The configured native CLI is unavailable.", "authentication");
+      }
+      const cwd = await mkdtemp(join(tmpdir(), "joko-claude-setup-"));
+      const cleanup = () => rm(cwd, { force: true, recursive: true, maxRetries: 3 });
+      try {
+        const flow = this.#oauthAccount.beginSetupTokenLogin({
+          binary, cwd, env: { CLAUDE_CONFIG_DIR: cwd }, spawn: this.#setupTokenTerminal,
+          ...(input.signal ? { signal: input.signal } : {}),
+          beforeStart: () => this.#retireAuthorizedRuntimes()
+        }, cleanup);
+        this.#accountUsage.clear();
+        this.#authenticationState = "pending";
+        this.#models.clear();
+        return flow;
+      } catch (error) {
+        await cleanup();
+        throw error;
+      }
+    }
     if (input.method !== "oauth_browser" || this.#oauthAccount === undefined) {
       throw claudeCodeError(
         "CLAUDE_CODE_LOGIN_METHOD_UNSUPPORTED",
@@ -8656,6 +8691,7 @@ function capabilityManifest(
   processTerminationSupported: boolean,
   hostCapabilities: ReadonlySet<HostComposedCapability>,
   supportsLogin: boolean,
+  supportsSetupToken: boolean,
   supportsLogout: boolean,
   inputResolvers: ClaudeInputResolvers,
   textResourcesSupported: boolean,
@@ -8734,7 +8770,7 @@ function capabilityManifest(
       || key === "session.rewind_to_start" && freshContextSupported && !remoteFreshContextSupported
       ? [SESSION_REWIND_SERVICE_NODE_ONLY_OPTION]
       : key === "provider.login" && supportsLogin
-      ? ["oauth_browser"]
+      ? supportsSetupToken ? ["oauth_browser", "setup_token"] : ["oauth_browser"]
       : key === "permission.modes"
       ? ["ask", "acceptEdits", "auto", "bypassPermissions"]
       : key === "input.image" && available

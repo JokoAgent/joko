@@ -17,6 +17,20 @@ afterEach(async () => {
 });
 
 describe("Provider login ownership", () => {
+  it("uses only the announced CLI channel and cancels without a secret field or a browser URL", async () => {
+    const flow = { ...pending, method: "setupToken" as const };
+    const api = controller({ beginProviderLogin: vi.fn(async () => flow), getProviderLoginFlow: vi.fn(async () => flow) });
+    await mount(api, vi.fn(), ["setupToken"]);
+    expect(document.body.textContent).toContain("providerLogin.setupTokenExplanation");
+    await act(async () => button("providerLogin.start").click());
+    expect(api.beginProviderLogin).toHaveBeenCalledExactlyOnceWith("backend-one", provider.id, "setupToken");
+    expect(document.body.textContent).toContain("providerLogin.setupTokenPending");
+    expect(document.querySelector(".provider-login a, .provider-login input")).toBeNull();
+    expect(api.openHttpLink).not.toHaveBeenCalled();
+    await act(async () => button("common.cancel").click());
+    expect(api.cancelProviderLogin).toHaveBeenCalledExactlyOnceWith(flow.id);
+  });
+
   it.each(["close", "provider", "connection"] as const)("retires pending sign-in on %s without opening a late verification page", async (change) => {
     const begin = deferred<ProviderLoginFlowView>();
     const api = controller({ beginProviderLogin: vi.fn(() => begin.promise) });
@@ -77,10 +91,10 @@ describe("Provider login ownership", () => {
   });
 });
 
-async function mount(api: AppController, onClose = vi.fn()) {
+async function mount(api: AppController, onClose = vi.fn(), methods: ProviderLoginFlowView["method"][] = ["deviceCode"]) {
   const root = createRoot(document.body.appendChild(document.createElement("div"))); roots.push(root);
   const render = async (next: AppController, source = provider) => act(async () => root.render(<ProviderLoginDialog
-    controller={next} backendId="backend-one" provider={source} loginMethods={["deviceCode"]}
+    controller={next} backendId="backend-one" provider={source} loginMethods={methods}
     t={(key) => key} onClose={onClose} />));
   await render(api); return render;
 }

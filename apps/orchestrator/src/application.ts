@@ -71,7 +71,7 @@ import { ContactStore, NotFoundError, OperationalStore, OperationalStoreCorrupti
 import { GitSafetyCoordinator, NodeGitCommandRunner, ProjectGitBootstrap } from "@joko/git-safety";
 import { AndroidAutomationRuntimeFactory } from "@joko/tool-android";
 import { BrowserProvider, type BrowserActivity } from "@joko/tool-browser";
-import { TerminalProvider } from "@joko/tool-terminal";
+import { spawnTerminalHost, terminalEnvironment, TerminalProvider } from "@joko/tool-terminal";
 import { disposeSpreadsheetPreviewWorker } from "@joko/tool-document";
 import { RemoteTerminalRuntimeResolver } from "./remote-terminal-runtime.js";
 import { localCodexHistory } from "./local-codex-history.js";
@@ -2048,6 +2048,9 @@ export async function createOrchestratorApplication(
         }),
         managedProviders: managedRuntime(instanceId, generation, CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT),
         credentialPort: claudeCodeCredentialPort,
+        setupTokenTerminal: (binary, args, options, signal) => spawnTerminalHost(binary, args, {
+          ...options, env: { ...terminalEnvironment(), ...options.env }
+        }, signal),
         resolveSubagentModel: (providerId) => subagentModels.resolve(instanceId, providerId),
         prepareManagedChildWorkspace: input => managedChildWorkspaces.prepare(input),
         resolveNativeMemoryEnabled: () => makerMemory.nativeEnabledForBackend(instanceId),

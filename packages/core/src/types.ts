@@ -538,7 +538,7 @@ export interface ModelReferenceTariff {
   readonly verifiedAt: string;
 }
 
-export type ProviderLoginMethod = "api_key" | "oauth_browser" | "device_code" | "subscription";
+export type ProviderLoginMethod = "api_key" | "oauth_browser" | "device_code" | "subscription" | "setup_token";
 
 export type BackendProviderAccessKind =
   | "managed"

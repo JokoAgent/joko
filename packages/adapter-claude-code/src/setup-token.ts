@@ -3,14 +3,15 @@ import { TerminalScreen } from "./terminal-screen.js";
 export interface ClaudeSetupTokenTerminal {
   onData(listener: (data: string) => void): unknown;
   onExit(listener: (event: { exitCode: number }) => void): unknown;
-  kill(signal?: string): void;
+  kill(signal?: string): void | Promise<void>;
 }
 
 export type SpawnClaudeSetupTokenTerminal = (
   binary: string,
   args: string[],
   options: { cols: number; rows: number; env: Record<string, string>; cwd: string; name: string },
-) => ClaudeSetupTokenTerminal;
+  signal?: AbortSignal,
+) => ClaudeSetupTokenTerminal | Promise<ClaudeSetupTokenTerminal>;
 
 export type ClaudeSetupTokenFailureReason =
   | "login_cancelled"
@@ -71,7 +72,7 @@ export interface RunClaudeSetupTokenOptions {
   readonly onDiagnostic?: (diagnostic: ClaudeSetupTokenDiagnostic) => void;
 }
 
-export function runClaudeSetupToken(options: RunClaudeSetupTokenOptions): Promise<ClaudeSetupTokenResult> {
+export async function runClaudeSetupToken(options: RunClaudeSetupTokenOptions): Promise<ClaudeSetupTokenResult> {
   if (options.signal.aborted) return Promise.resolve({ ok: false, reason: "login_cancelled" });
   const env: Record<string, string> = { TERM: "xterm-256color" };
   for (const [key, value] of Object.entries(options.env)) {
@@ -79,15 +80,20 @@ export function runClaudeSetupToken(options: RunClaudeSetupTokenOptions): Promis
   }
   let terminal: ClaudeSetupTokenTerminal;
   try {
-    terminal = options.spawn(options.binary, ["setup-token"], {
+    const spawned = options.spawn(options.binary, ["setup-token"], {
       cols: COLS,
       rows: ROWS,
       env,
       cwd: options.cwd,
       name: "xterm-256color",
-    });
+    }, options.signal);
+    terminal = "then" in spawned ? await spawned : spawned;
+    if (options.signal.aborted) {
+      await terminal.kill();
+      return { ok: false, reason: "login_cancelled" };
+    }
   } catch {
-    return Promise.resolve({ ok: false, reason: "local_unavailable" });
+    return { ok: false, reason: options.signal.aborted ? "login_cancelled" : "local_unavailable" };
   }
   const settleMs = options.settleMs ?? DEFAULT_SETTLE_MS;
   return new Promise(resolve => {
@@ -101,8 +107,10 @@ export function runClaudeSetupToken(options: RunClaudeSetupTokenOptions): Promis
       clearTimeout(timeout);
       clearTimeout(settleTimer);
       options.signal.removeEventListener("abort", onAbort);
-      try { terminal.kill(); } catch { /* Best-effort PTY teardown. */ }
-      resolve(result);
+      void Promise.resolve().then(() => terminal.kill()).then(
+        () => resolve(options.signal.aborted ? { ok: false, reason: "login_cancelled" } : result),
+        () => resolve({ ok: false, reason: "local_unavailable" })
+      );
     };
     const onAbort = () => finish({ ok: false, reason: "login_cancelled" });
     const timeout = setTimeout(() => finish({ ok: false, reason: "timeout" }), options.timeoutMs);

@@ -99,6 +99,7 @@ export interface ClaudeCodeSetupTokenLoginOptions {
   readonly timeoutMs?: number;
   readonly settleMs?: number;
   readonly spawn: SpawnClaudeSetupTokenTerminal;
+  readonly requireOriginalSubscription?: boolean;
   /** Optional account-isolated config dir for CLI long-lived token persistence. */
   readonly configDir?: string;
   readonly platform?: NodeJS.Platform;
@@ -182,6 +183,7 @@ export class ClaudeCodeOAuthAccount {
   readonly #refreshTimeoutMs: number;
   readonly #expiryMarginMs: number;
   #activeLogin: ActiveLogin | undefined;
+  #activeSetup: { readonly loginId: string; readonly controller: AbortController; readonly completion: Promise<void> } | undefined;
   #loginState: "signed_out" | "pending" | "error" = "signed_out";
   #generation = 0;
   #revoking = false;
@@ -392,6 +394,7 @@ export class ClaudeCodeOAuthAccount {
   }
 
   async beginLogin(beforeStart?: () => Promise<void>): Promise<ClaudeCodeBrowserLogin> {
+    if (this.#activeSetup) throw new Error("The current CLI login must finish before browser sign-in.");
     return this.#transition(() => this.#beginLogin(beforeStart));
   }
 
@@ -473,6 +476,36 @@ export class ClaudeCodeOAuthAccount {
     }
   }
 
+  async canSetupToken(): Promise<boolean> {
+    if (this.#activeSetup) return true;
+    const generation = this.#generation;
+    const value = await this.#credentials.readSerialized();
+    if (!value || !this.#isCurrentCredentialOwner(generation)) return false;
+    try {
+      const account = parseCredential(value);
+      return account.type === "oauth" && account.expiresAt > this.#now();
+    } catch { return false; }
+  }
+
+  beginSetupTokenLogin(options: ClaudeCodeSetupTokenLoginOptions, cleanup: () => Promise<void>) {
+    if (this.#activeSetup || this.#activeLogin || this.#revoking || this.#disposed || options.signal?.aborted) {
+      throw new Error("The subscription authorization is unavailable.");
+    }
+    const loginId = randomUUID(), controller = new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+    this.#rememberLoginOutcome(loginId, "pending");
+    const completion = this.loginWithSetupToken({ ...options, signal, requireOriginalSubscription: true })
+      .then(result => {
+        this.#rememberLoginOutcome(loginId, result.ok ? "completed" : result.reason === "login_cancelled" ? "cancelled" : "error");
+      }, () => this.#rememberLoginOutcome(loginId, "error"))
+      .finally(async () => {
+        if (this.#activeSetup?.loginId === loginId) this.#activeSetup = undefined;
+        await cleanup().catch(() => undefined);
+      });
+    this.#activeSetup = { loginId, controller, completion };
+    return { method: "setup_token" as const, loginId, completion };
+  }
+
   async loginWithSetupToken(options: ClaudeCodeSetupTokenLoginOptions): Promise<ClaudeCodeSetupTokenLoginResult> {
     return this.#transition(() => this.#runSetupTokenLogin(options));
   }
@@ -508,9 +541,20 @@ export class ClaudeCodeOAuthAccount {
         try { this.#rememberCredentialSecrets(parseCredential(previousSerialized)); } catch { /* Ignore corrupt prior credential. */ }
       }
       this.#assertTransitionCurrent(transitionGeneration);
+      let originalPrincipal: string | undefined;
+      if (options.requireOriginalSubscription) {
+        const original = previousSerialized && parseCredential(previousSerialized);
+        if (!original || original.type !== "oauth" || original.expiresAt <= this.#now()) return { ok: false, reason: "login_failed" };
+        const before = await this.#readSubscriptionProfile(original.accessToken, flowAbort.signal);
+        originalPrincipal = before?.subscriptionPrincipal;
+        if (flowAbort.signal.aborted) return { ok: false, reason: "login_cancelled" };
+        if (!originalPrincipal || original.subscriptionPrincipal && original.subscriptionPrincipal !== originalPrincipal) {
+          return { ok: false, reason: "login_failed" };
+        }
+      }
       this.#loginState = "pending";
-      // Release revoking gate while PTY runs so external cancel/logout can advance generation.
-      this.#revoking = false;
+      // Cancellation aborts the PTY directly, without queuing behind this transition.
+      // Keep native startup and refresh blocked until the credential swap settles.
       const result = await runClaudeSetupToken({
         binary: options.binary,
         env: options.env,
@@ -535,6 +579,9 @@ export class ClaudeCodeOAuthAccount {
       if (this.#disposed || transitionGeneration !== this.#generation || flowAbort.signal.aborted) {
         return { ok: false, reason: "login_cancelled" };
       }
+      const verified = originalPrincipal ? await this.#readSubscriptionProfile(result.token, flowAbort.signal) : undefined;
+      if (flowAbort.signal.aborted) return { ok: false, reason: "login_cancelled" };
+      if (originalPrincipal && verified?.subscriptionPrincipal !== originalPrincipal) return { ok: false, reason: "login_failed" };
       const expiresAt = this.#now() + DEFAULT_LONG_LIVED_TOKEN_TTL_MS;
       const nextCredential: OAuthCredential = {
         format: 1,
@@ -542,8 +589,9 @@ export class ClaudeCodeOAuthAccount {
         accessToken: result.token,
         expiresAt,
         scopes: [...OAUTH_SCOPES],
-        subscriptionType: null,
-        rateLimitTier: null,
+        subscriptionType: verified?.subscriptionType ?? null,
+        rateLimitTier: verified?.rateLimitTier ?? null,
+        ...(originalPrincipal ? { subscriptionPrincipal: originalPrincipal } : {}),
       };
       const serialized = serializeCredential(nextCredential);
       if (options.configDir !== undefined) {
@@ -578,7 +626,7 @@ export class ClaudeCodeOAuthAccount {
       }
       await pendingFile?.commit();
       pendingFile = undefined;
-      void this.#backfillSubscriptionProfile(serialized, nextCredential, transitionGeneration).catch(() => undefined);
+      if (!verified) void this.#backfillSubscriptionProfile(serialized, nextCredential, transitionGeneration).catch(() => undefined);
       return { ok: true };
     } catch {
       await pendingFile?.rollback().catch(() => undefined);
@@ -591,6 +639,14 @@ export class ClaudeCodeOAuthAccount {
   }
 
   async cancelLogin(loginId: string): Promise<void> {
+    const active = this.#activeSetup;
+    if (active && active.loginId === loginId) {
+      active.controller.abort();
+      await active.completion;
+      if (this.readLoginOutcome(loginId).outcome !== "cancelled") throw new Error("The CLI login has already settled.");
+      return;
+    }
+    if (active) throw new Error("The login flow is no longer active.");
     return this.#transition(() => this.#cancelLogin(loginId));
   }
 
@@ -618,6 +674,7 @@ export class ClaudeCodeOAuthAccount {
     readonly beforeDelete?: () => Promise<void>;
     readonly onDeleted?: () => void;
   } = {}): Promise<void> {
+    this.#activeSetup?.controller.abort();
     return this.#transition(() => this.#logout(hooks));
   }
 
@@ -657,6 +714,7 @@ export class ClaudeCodeOAuthAccount {
   }
 
   async dispose(): Promise<void> {
+    this.#activeSetup?.controller.abort();
     return this.#transition(() => this.#dispose());
   }
 

@@ -27503,6 +27503,7 @@ export function protoProviderLoginMethod(value: ProviderLoginMethodView): Provid
   if (value === "apiKey") return ProviderLoginMethod.API_KEY;
   if (value === "deviceCode") return ProviderLoginMethod.DEVICE_CODE;
   if (value === "subscription") return ProviderLoginMethod.SUBSCRIPTION;
+  if (value === "setupToken") return ProviderLoginMethod.SETUP_TOKEN;
   return ProviderLoginMethod.OAUTH_BROWSER;
 }
 
@@ -27510,6 +27511,7 @@ export function providerLoginMethod(value: ProviderLoginMethod): ProviderLoginMe
   if (value === ProviderLoginMethod.API_KEY) return "apiKey";
   if (value === ProviderLoginMethod.DEVICE_CODE) return "deviceCode";
   if (value === ProviderLoginMethod.SUBSCRIPTION) return "subscription";
+  if (value === ProviderLoginMethod.SETUP_TOKEN) return "setupToken";
   return "oauthBrowser";
 }
 

@@ -151,6 +151,31 @@ describe("ProviderSettings model visibility", () => {
     })] }), expect.any(AbortSignal));
   });
 
+  it("offers a long-lived CLI token only for the signed-in Backend that advertised it", async () => {
+    const account = provider("shared", "Claude account", { kind: "subscription" });
+    const runtime = providerRuntime(account, { backendId: "native-account", ownerManaged: false, authenticationState: "authenticated",
+      supportsLogin: true, supportsLogout: true, loginMethods: ["oauthBrowser", "setupToken"] });
+    const snapshot = { ...emptySnapshot(), providers: [runtime] };
+    const beginProviderLogin = vi.fn(async () => ({ id: "original-flow", state: "pending", method: "setupToken", providerId: account.id }));
+    const controller = Object.assign(controllerFor(snapshot), { beginProviderLogin, cancelProviderLogin: vi.fn(async () => undefined) });
+    const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+    roots.push(root);
+    const render = async (item: ProviderRuntimeView) => act(async () => root.render(<ProviderSettings
+      controller={controller} snapshot={{ ...snapshot, providers: [item] }} runAction={() => undefined} t={key => key} />));
+    const action = () => [...container.querySelectorAll<HTMLButtonElement>(".provider-detail__actions button")]
+      .find(button => button.textContent === "providerLogin.setupTokenMethod");
+    await render({ ...runtime, loginMethods: ["oauthBrowser"] });
+    expect(action()).toBeUndefined();
+    await render(runtime);
+    await act(async () => required(action() ?? null).click());
+    expect(document.body.textContent).toContain("providerLogin.setupTokenExplanation");
+    expect(beginProviderLogin).not.toHaveBeenCalled();
+    const button = [...document.body.querySelectorAll<HTMLButtonElement>(".provider-login button")]
+      .find(item => item.textContent === "providerLogin.start");
+    await act(async () => required(button ?? null).click());
+    expect(beginProviderLogin).toHaveBeenCalledExactlyOnceWith("native-account", account.id, "setupToken");
+  });
+
   it("keeps authenticated backend-native Provider entries separate when Provider IDs overlap", () => {
     const base = emptySnapshot();
     const configuration = provider("shared", "Shared account", { enabled: false, runtimes: [runtimeConfiguration({ keyless: false })] });
