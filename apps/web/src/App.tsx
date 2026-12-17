@@ -2607,7 +2607,16 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     run: (task: SessionView) => void
   ): (() => void) | null => {
     const task = focusedPaletteTask(focus);
-    return task === undefined ? null : () => run(task);
+    if (!task || !focus) return null;
+    return () => {
+      const current = controllerRef.current;
+      const active = captureTaskCommandFocus(document);
+      if (current.isMachineRouteHandoffPending?.() || !active || active.sessionId !== focus.sessionId
+        || active.generation !== focus.generation || authenticatedConnectionKey(current.state) !== commandOwner
+        || current.state.navigationRevision !== state.navigationRevision) return;
+      const original = focusedCommandTask(current.state, focus);
+      if (original?.targetId === task.targetId && original.backendId === task.backendId) run(original);
+    };
   };
   const windowCommands: WindowCommands = {
     "new-maker": creatingNewSession ? t("commandPalette.alreadyOpen") : () => openCommandRoute({ kind: "newSession" }),

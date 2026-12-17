@@ -53,6 +53,44 @@ afterEach(async () => {
 });
 
 describe("Desktop system handoff App boundary", () => {
+  it("releases the palette before pinning the original split task once and rejects a different focused pane", async () => {
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1_000);
+    const { state, press } = taskWindowShortcutFixture();
+    const [a, b] = state.snapshot.sessions;
+    const profile = state.activeProfile!;
+    const locks: boolean[] = [];
+    const pinSession = vi.fn(async () => { locks.push(document.body.classList.contains("modal-open")); });
+    writeSessionSplitLayout(profile.serverId, addSessionSplit({}, b!.id, a!.id, "right"));
+    const view = renderApp(state, { pinSession });
+    try {
+      await view.render();
+      const focus = (id: string) => act(async () => {
+        view.container.querySelector<HTMLElement>(`[data-session-split-pane="${id}"]`)!
+          .dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      });
+      await focus(b!.id);
+      const trigger = view.container.querySelector<HTMLElement>(".skip-link")!;
+      const showPin = async () => {
+        trigger.focus();
+        await act(async () => { expect(press(trigger, { code: "KeyP", key: "P" })).toBe(true); });
+        const row = document.querySelector<HTMLButtonElement>('[data-command-id="toggle-task-pin"]')!;
+        expect(row.disabled).toBe(false);
+        return row;
+      };
+      const row = await showPin();
+      await act(async () => { row.click(); row.click(); });
+      expect(pinSession).toHaveBeenCalledExactlyOnceWith(b!.id, !b!.pinned);
+      expect(locks).toEqual([false]);
+      const stale = await showPin();
+      await focus(a!.id);
+      await act(async () => { stale.click(); });
+      expect(pinSession).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.dispose();
+      writeSessionSplitLayout(profile.serverId, {});
+    }
+  });
+
   it("uses open task in new window on focused split B while the route stays on A, including from the palette", async () => {
     vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1_000);
     const { state, open, press } = taskWindowShortcutFixture();

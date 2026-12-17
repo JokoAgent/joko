@@ -29,7 +29,7 @@ export type WindowCommands = Readonly<Record<CommandId, CommandAction | {
 }>>;
 
 type PaletteRowAction =
-  | { readonly kind: "command"; readonly run: (() => void) | string }
+  | { readonly kind: "command"; readonly run: (() => void) | string; readonly afterClose: boolean }
   | { readonly kind: "task"; readonly task: PaletteTask }
   | { readonly kind: "project"; readonly project: PaletteProject };
 
@@ -142,7 +142,9 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
     const label = t(definition.labelKey), description = t(definition.descriptionKey);
     const combos = effectiveAppShortcutCombos(id, overrides, platform);
     if (!matchesAppShortcutSearch({ label, description: description + " " + id, combos, platform, query: search })) continue;
-    results.push({ id, label, description, combos, action: { kind: "command", run: resolved } });
+    // The active pane refuses owned commands while any modal holds the keyboard.
+    results.push({ id, label, description, combos, action: { kind: "command", run: resolved,
+      afterClose: typeof command === "object" || id === "search-tasks" } });
   }
   // Pin even the implicit first task. A live reorder must not retarget Enter.
   const active = selected === undefined ? results[0] : results.find(row => row.id === selected);
@@ -183,9 +185,9 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
       return;
     }
     const fn = action.run;
-    if ((id === "focus-composer" || id === "open-model-picker") && typeof fn === "function") focusAfterClose.current = fn;
+    if (action.afterClose && typeof fn === "function") focusAfterClose.current = fn;
     setOpen(false);
-    if (typeof fn === "function" && id !== "focus-composer" && id !== "open-model-picker") fn();
+    if (typeof fn === "function" && !action.afterClose) fn();
   };
   return <Modal open title={title} showClose closeLabel={t("common.close")} className="shortcut-help command-palette"
     onClose={() => setOpen(false)} initialFocus={() => input.current} ownerDocument={document}>
