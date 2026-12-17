@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { base64Decode } from "@bufbuild/protobuf/wire";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -27,27 +27,56 @@ export function MobilePartnerGroupAvatar({ owner, groupKey, digest, read, fallba
     : fallback ?? null;
 }
 
-export function MobilePartnerGroupAvatarSettings({ m, colors, busy, avatar, picture, update }: {
+export function MobilePartnerGroupAvatarSettings({ m, colors, busy, refreshing, avatar, picture, revision, update }: {
   m: ReturnType<typeof partnerGroupMessages>; colors: MobilePartnersColors; busy: boolean; avatar?: string; picture: ReactNode;
+  revision: bigint | undefined; refreshing?: boolean;
   update(value: PartnerGroupAvatarSelection["value"], signal: AbortSignal): Promise<void>;
 }) {
   const pending = useRef<AbortController | undefined>(undefined);
   const [preparing, setPreparing] = useState(false), [error, setError] = useState(false);
-  useEffect(() => () => pending.current?.abort(), []);
+  const [picked, setPicked] = useState<{ controller: AbortController; revision: bigint; jpeg: Uint8Array }>();
+  useLayoutEffect(() => () => pending.current?.abort(), []);
+  const finish = (controller: AbortController, failed: boolean) => {
+    if (pending.current !== controller || controller.signal.aborted) return;
+    pending.current = undefined;
+    setPreparing(false); setError(failed);
+  };
+  // The system picker may return before the paired host has reconnected. Only
+  // the mounted original group can consume this image, once, at its seen revision.
+  useEffect(() => {
+    if (!picked || picked.controller.signal.aborted) return;
+    const timer = setTimeout(() => {
+      setPicked(undefined);
+      finish(picked.controller, true);
+    }, 20_000);
+    return () => clearTimeout(timer);
+  }, [picked]);
+  useEffect(() => {
+    if (!picked || busy || refreshing || picked.controller.signal.aborted || pending.current !== picked.controller) return;
+    const { controller, jpeg } = picked;
+    setPicked(undefined);
+    if (revision !== picked.revision) { finish(controller, true); return; }
+    void update({ case: "jpeg", value: jpeg }, controller.signal).then(
+      () => finish(controller, false), () => finish(controller, true));
+  }, [picked, busy, refreshing, revision, update]);
   const change = async (reset: boolean) => {
-    if (busy || pending.current) return;
+    if (busy || pending.current || revision === undefined) return;
     const controller = new AbortController(); pending.current = controller;
     setPreparing(true); setError(false);
     try {
       if (reset) await update({ case: "reset", value: true }, controller.signal);
       else {
         const photo = await pickMobilePartnerPhoto(controller.signal, partnerGroupAvatarPhoto);
-        if (photo) await update({ case: "jpeg", value: base64Decode(photo.base64) }, controller.signal);
+        controller.signal.throwIfAborted();
+        if (photo) {
+          setPicked({ controller, revision, jpeg: base64Decode(photo.base64) });
+          return;
+        }
       }
-    } catch { if (!controller.signal.aborted) setError(true); }
-    finally { pending.current = undefined; if (!controller.signal.aborted) setPreparing(false); }
+      finish(controller, false);
+    } catch { finish(controller, true); }
   };
-  const disabled = busy || preparing;
+  const disabled = busy || preparing || revision === undefined;
   const button = (label: string, reset: boolean) => <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled}
     onPress={() => void change(reset)} style={[styles.button, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]}>
     <Text style={{ color: colors.ink }}>{label}</Text>

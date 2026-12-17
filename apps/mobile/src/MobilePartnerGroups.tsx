@@ -368,7 +368,8 @@ function MobilePartnerGroupSettings({ view, group, partners, colors, locale, onB
   const update = (patch: wire.PartnerGroupSettingsPatch) => void view.action(signal => view.api.update(current(), patch, signal));
   return <View style={[styles.screen, { backgroundColor: colors.background }]}><View style={styles.header}><MobileGroupAction label={m.back} colors={colors} onPress={onBack} /><Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{m.settings}</Text></View>
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      {group.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={JSON.stringify([view.api.ownerKey, group.id])} m={m} colors={colors} busy={locked} avatar={group.avatarSha256}
+      {group.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={JSON.stringify([view.api.ownerKey, group.id])} m={m} colors={colors} busy={locked} refreshing={state.refreshing}
+        revision={group.revision?.value} avatar={group.avatarSha256}
         picture={<GroupAvatars group={group} partners={partners} colors={colors} api={view.api} />}
         update={async (value, signal) => { await view.action(actionSignal => view.api.update(group, { avatarSelection: { value } }, AbortSignal.any([actionSignal, signal])), true, true); }} />}
       <Text style={{ color: colors.ink }}>{m.name}</Text><TextInput accessibilityLabel={m.name} value={name} onChangeText={setName} maxLength={40} editable={!locked} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />

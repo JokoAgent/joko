@@ -94,6 +94,28 @@ it("updates and resets the original joined room avatar through the native picker
   expect(manage).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: 2n, avatarSelection: { value: { case: "reset", value: true } } }), expect.anything());
   expect(container.querySelector("img")).toBeNull();
 });
+it("uses the reauthenticated room connection once when the system crop outlives the original connection", async () => {
+  const f = fixture(), m = contract.partnerGroupMessages("en");
+  f.room.joinId = "original-join"; f.room.availability = "available"; f.room.supportsGroupAvatar = true;
+  let cropped!: (photo: { base64: string }) => void;
+  vi.mocked(pickMobilePartnerPhoto).mockImplementationOnce(() => new Promise(resolve => { cropped = resolve; }));
+  const { root } = await mount(f);
+  const reconnect = async (api?: MobilePartnerNetworkApi) => act(async () => {
+    root.render(<MobilePartnerNetworkScreen api={api} storage={f.storage} colors={colors} locale="en" foreground={!!api} onBack={() => {}} />);
+    await pause();
+  });
+  await click(f.room.name); await click(m.settings); await click(m.changeAvatar);
+  await reconnect();
+  await act(async () => cropped({ base64: "/9j/2Q==" }));
+  const save = vi.fn(async () => create(contract.ManagePartnerNetworkResponseSchema, { room: f.room }));
+  await reconnect({ ...f.api, ownerKey: "authority:browser:2", managePartnerNetwork: save });
+  expect(f.manage).not.toHaveBeenCalled();
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    roomId: "room", joinId: "original-join", expectedRevision: 1n, action: "group-avatar",
+    avatarSelection: { value: { case: "jpeg", value: Uint8Array.of(255, 216, 255, 217) } }
+  }), expect.objectContaining({ signal: expect.objectContaining({ aborted: false }) }));
+});
+
 it.each([["owner", false], ["member", true]] as const)("keeps room avatar actions unavailable to %s with host capability %s", async (role, supported) => {
   const f = fixture(), m = contract.partnerGroupMessages("en");
   f.room.members[0]!.role = role;

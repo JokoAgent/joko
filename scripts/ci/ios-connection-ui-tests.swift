@@ -988,7 +988,7 @@ final class JokoConnectionUITests: XCTestCase {
             tapModelControl(app.buttons["Choose photo"].firstMatch, "the system picker for the original \(kind) group")
             selectFixturePhoto()
             tapModelControl(app.buttons["Choose"].firstMatch, "confirm the native crop for the original \(kind) group")
-            let saved = try XCTUnwrap(pdfFixtureInput("ci-group-photo/\(kind)-set", method: "POST"))
+            let saved = try XCTUnwrap(pdfFixtureInput("ci-group-photo/\(kind)-set", method: "POST", timeout: 40))
             XCTAssertEqual(saved["verified"], "true")
             XCTAssertEqual(saved["digest"]?.count, 64)
             let reset = app.buttons["Reset avatar"].firstMatch

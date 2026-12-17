@@ -47,7 +47,9 @@ export async function provisionNativeGroupPhotos(manager: PairedClient, backendI
 }
 
 export async function observeNativeGroupPhoto(group: PhotoGroup): Promise<string> {
-  const updated = await waitFor(group.summary, row => row?.avatarSha256 !== undefined, `the saved avatar for ${group.name}`);
+  // The native picker backgrounds the client. Include the authenticated
+  // foreground refresh and the original group's write in the observation.
+  const updated = await waitFor(group.summary, row => row?.avatarSha256 !== undefined, `the saved avatar for ${group.name}`, 30_000);
   const digest = updated!.avatarSha256!;
   const jpeg = await group.photo(digest);
   if (createHash("sha256").update(jpeg).digest("hex") !== digest) throw new Error("The original group returned different photo bytes.");

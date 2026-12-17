@@ -1298,7 +1298,7 @@ export function App() {
                     setFocusTaskComposer(true);
                     setPage("task");
                   }} /> :
-                page === "partner-network" ? <MobilePartnerNetworkScreen key={client.partnerNetworkApi()?.ownerKey ?? "offline"} api={client.partnerNetworkApi()} directory={client.partnerDirectoryTransport()} colors={colors} locale={locale.effectiveLocale} foreground={foreground} storage={mobilePlainStorage} onBack={() => setPage("partner-directory")} /> :
+                page === "partner-network" ? <MobilePartnerNetworkScreen key={client.partnerNetworkPresentationKey() ?? "offline"} api={client.partnerNetworkApi()} directory={client.partnerDirectoryTransport()} colors={colors} locale={locale.effectiveLocale} foreground={foreground} storage={mobilePlainStorage} onBack={() => setPage("partner-directory")} /> :
                 page === "partner-identities" ? <MobilePartnerIdentityScreen key={client.partnerIdentityApi()?.ownerKey ?? "offline"} api={client.partnerIdentityApi()} directory={client.partnerDirectoryTransport()} colors={colors} locale={locale.effectiveLocale} onBack={() => setPage("partner-directory")} onOpen={async joined => { await client.openJoinedTask(joined); setPage("task"); }} /> :
                 page === "partner-directory" ? <MobilePartnerDirectoryScreen colors={colors}
                   onOpenConversations={() => setPage("partner-network")}

@@ -3089,6 +3089,30 @@ describe("paired Partner group sources", () => {
     });
     return { network, saved, groups, calls, app: client(network, saved.storage) };
   }
+  it("retains group presentation through a native picker while retiring the old connection and separating pairings", async () => {
+    const { network, app } = fixture();
+    const guards: ((signal: AbortSignal) => void)[] = [];
+    network.partnerNetworkApi = (_credential, ownerKey, guard) => {
+      guards.push(guard);
+      return { ownerKey } as import("./mobile-partner-network").MobilePartnerNetworkApi;
+    };
+    await app.start();
+    const key = app.partnerNetworkPresentationKey(), owner = app.partnerNetworkApi()!.ownerKey;
+    expect(key).toBeTruthy();
+    app.setForeground(false);
+    expect(app.partnerNetworkPresentationKey()).toBe(key);
+    expect(app.partnerNetworkApi()).toBeUndefined();
+    app.setForeground(true);
+    expect(app.partnerNetworkPresentationKey()).toBe(key);
+    await vi.waitFor(() => expect(app.state.status).toBe("connected"));
+    expect(app.partnerNetworkPresentationKey()).toBe(key);
+    expect(app.partnerNetworkApi()!.ownerKey).not.toBe(owner);
+    expect(() => guards[0]!(new AbortController().signal)).toThrow();
+    await app.connectSaved(otherCredential.profileId);
+    expect(app.partnerNetworkPresentationKey()).toBeTruthy();
+    expect(app.partnerNetworkPresentationKey()).not.toBe(key);
+    app.dispose();
+  });
   it("reads isolated same-ID group catalogs after public identity proof without changing the active node", async () => {
     const { network, saved, app } = fixture(); await app.start();
     vi.mocked(network.inspect).mockClear(); vi.mocked(saved.storage.loadCredential).mockClear();

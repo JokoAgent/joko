@@ -2829,6 +2829,15 @@ export class MobileClient {
         return api.markRead(row.groupId, BigInt(row.throughSequence), active);
       }) };
   }
+  /** Presentation survives an OS photo picker, never a new pairing or authority.
+   * Network calls still require partnerNetworkApi's live foreground epoch. */
+  partnerNetworkPresentationKey(): string | undefined {
+    const credential = this.#credential, { node, owner, status, activeProfileId, origin } = this.#state;
+    if (this.#disposed || this.#joinedTask || !credential || !node || !owner
+      || (status !== "connected" && status !== "connecting") || activeProfileId !== credential.profileId
+      || this.#activeProfileId !== credential.profileId || origin !== credential.origin) return undefined;
+    return this.#pairedPartnerAuthorityKey(credential, node, owner);
+  }
   partnerNetworkApi(): import("./mobile-partner-network").MobilePartnerNetworkApi | undefined {
     const context = this.#partnerPrivateContext(), ownerSignal = this.#abort?.signal, epoch = this.#epoch;
     if (!context || !this.network.partnerNetworkApi || !ownerSignal || this.#joinedTask) return undefined;

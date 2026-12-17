@@ -89,9 +89,15 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [caret, setCaret] = useState<number>();
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number }>();
   const [memberQuery, setMemberQuery] = useState("");
-  const lifetime = useRef(new AbortController()), apiRef = useRef(api), following = useRef(true), list = useRef<FlatList<contract.PartnerNetworkMessage>>(null), request = useRef<{ body: string; id: string } | undefined>(undefined), lastRead = useRef(new Map<string, bigint>()), pages = useRef<bigint[]>([]), draftVersion = useRef(0);
+  const apiRef = useRef(api), following = useRef(true), list = useRef<FlatList<contract.PartnerNetworkMessage>>(null), request = useRef<{ body: string; id: string } | undefined>(undefined), lastRead = useRef(new Map<string, bigint>()), pages = useRef<bigint[]>([]), draftVersion = useRef(0);
   const activeRead = useRef<{ signal: AbortSignal } | undefined>(undefined);
-  const roomSignal = lifetime.current.signal;
+  const [visit, setVisit] = useState(0);
+  const lifetime = useMemo(() => new AbortController(), [visit, api?.ownerKey]);
+  const roomSignal = lifetime.signal;
+  useLayoutEffect(() => {
+    setBusy(false);
+    return () => lifetime.abort();
+  }, [lifetime]);
   const [failureFocus, setFailureFocus] = useState<contract.PartnerNetworkFailurePointer>();
   const [visibleSources, setVisibleSources] = useState<readonly string[]>([]);
   const focusRetries = useRef(0);
@@ -164,8 +170,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   };
   const failure = (reason: unknown) => reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code) ? m.denied : m.unavailable;
   const selectRoom = (next?: contract.PartnerNetworkRoom, rootId = "", focus?: contract.PartnerNetworkFailurePointer) => {
-    lifetime.current.abort();
-    lifetime.current = new AbortController();
+    lifetime.abort();
+    setVisit(previous => previous + 1);
     activeRead.current = undefined;
     pages.current = [];
     openedRead.current = undefined; followAttempt.current = undefined; setThread(rootId); setThreadList(false);
@@ -203,7 +209,6 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   };
   useEffect(() => { let active = true; setJournalReady(false); void journal?.initialize().then(entries => { if (active) { setRetained(entries); setJournalReady(true); } }).catch(() => { if (active) setError(m.unavailable); });
     return () => { active = false; }; }, [journal]);
-  useEffect(() => () => lifetime.current.abort(), []);
   useEffect(() => { if (!members || !foreground || !directory) return; const scope = new AbortController();
     void directory.list(scope.signal).then(result => { if (!scope.signal.aborted) setOwned(result.partners); }).catch(() => { if (!scope.signal.aborted) setOwned([]); });
     return () => scope.abort(); }, [members, foreground, directory?.ownerKey]);
@@ -482,8 +487,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
             onSelectionChange={event => { const selection = event.nativeEvent.selection; mentionSelection.current = selection;
               setCaret(selection.start === selection.end ? selection.end : undefined); setForcedSelection(undefined); }} editable={canSend} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /><View style={styles.actions}>{button(m.continue, () => { void action("continue"); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(m.send, () => { void send(); }, !canSend || !journalReady || busy || !draft.trim())}</View></View></>}
     <Modal visible={members && !!room} animationType="slide" onRequestClose={() => setMembers(false)}><SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={bottom} behavior="padding"><View style={styles.header}>{button(m.back, () => setMembers(false))}<Text style={[styles.title, { color: colors.ink }]}>{m.settings}</Text></View><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline}>
-      {members && admin && room?.state === "active" && room.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={federatedPartnerNetworkPinId(room)}
-        m={contract.partnerGroupMessages(locale)} colors={colors} busy={busy || !foreground} avatar={room.avatarSha256} picture={picture(room)}
+      {members && admin && !denied && room?.state === "active" && room.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={JSON.stringify([federatedPartnerNetworkPinId(room), room.selfId])}
+        m={contract.partnerGroupMessages(locale)} colors={colors} busy={busy || !foreground || !api} revision={room.revision} avatar={room.avatarSha256} picture={picture(room)}
         update={(value, signal) => action("group-avatar", "", "", undefined, { value, signal })} />}
       <TextInput accessibilityLabel={m.name} value={name} maxLength={120} onChangeText={setName} editable={admin && !busy && room?.state !== "dissolved"} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{admin && button(m.save, () => { void action("rename", "", name); }, busy || !name.trim() || name === room?.name)}
       {self?.role === "owner" && self.state === "joined" && room?.state === "active" && contract.supportsNetworkMentionAudiences(room) && <Pressable accessibilityRole="switch" accessibilityState={{ checked: room.allowMentionAllPartners, disabled: busy }} disabled={busy}

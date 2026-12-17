@@ -26,6 +26,7 @@ import type { MobileGroupAttachmentTransport } from "./mobile-partner-groups";
 import type { MobileLocalComposerAttachment } from "./mobile-attachments";
 import { MobilePhotoLibrary } from "./mobile-photo-library";
 import { MobileAttachmentFiles } from "./mobile-attachment-files";
+import * as partnerPhoto from "./mobile-partner-avatar";
 import { MobilePartnerRoster, mobilePartnerRosterSourceKey, type MobilePartnerRosterSourceTransport } from "./mobile-partner-roster";
 import { MobileHomePartners, type MobileHomePartnerEntry } from "./MobileHomePartners";
 import { MobilePartnerGroupRoster, type MobilePartnerGroupSelection } from "./mobile-partner-group-roster";
@@ -564,6 +565,34 @@ it("follows the group tail across growth, pauses at the reading boundary and res
   grow();
   expect(native.scrollToEnd).toHaveBeenCalledTimes(4);
 });
+it.each(["original", "changed revision", "other owner"])("checks the %s local group after a native crop returns before reconnection", async mode => {
+  const f = groupFixture(), active = transport(), m = groupWire.partnerGroupMessages("en");
+  f.group.supportsGroupAvatar = true;
+  const mount = (groupApi?: groupWire.PartnerGroupApi) =>
+    render(active, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { ...f.props, groupApi });
+  let cropped!: (photo: { base64: string }) => void;
+  const picker = vi.spyOn(partnerPhoto, "pickMobilePartnerPhoto").mockImplementation(() => new Promise(resolve => { cropped = resolve; }));
+  try {
+    await mount(f.api);
+    await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+    await press(m.settings);
+    await press(m.changeAvatar);
+    await mount();
+    await act(async () => cropped({ base64: "/9j/2Q==" }));
+    expect(f.api.update).not.toHaveBeenCalled();
+    if (mode === "changed revision") f.group.revision!.value++;
+    const restored = mode === "other owner" ? { ...f.api, ownerKey: "other", update: vi.fn() } : f.api;
+    await mount(restored);
+    if (mode === "original") {
+      expect(f.api.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: f.group.id }),
+        { avatarSelection: { value: { case: "jpeg", value: Uint8Array.of(255, 216, 255, 217) } } }, expect.any(AbortSignal));
+    } else {
+      expect(f.api.update).not.toHaveBeenCalled();
+      expect(restored.update).not.toHaveBeenCalled();
+    }
+  } finally { picker.mockRestore(); }
+});
+
 it("keeps the group draft through settings and reconnection while binding visible reads and failed-step actions to the current owner", async () => {
   const f = groupFixture(), active = transport(), m = groupWire.partnerGroupMessages("en");
   await render(active, undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props); await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
