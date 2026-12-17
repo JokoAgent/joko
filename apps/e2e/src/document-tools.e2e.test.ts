@@ -242,9 +242,20 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
         type Provider = ConstructorParameters<typeof ComputerToolBridgeProvider>[0]["provider"];
         const simulatedDriver = {
           openSession: async (sessionId: string) => ({ sessionId, generation: 1, token: sessionId }),
-          listTools: async () => [{ name: "get_window_state", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }],
-          callTool: async (...[, , args, , context]: Parameters<Provider["callTool"]>) => {
+          listTools: async () => [
+            { name: "get_window_state", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+            { name: "replay_trajectory", inputSchema: { type: "object" }, annotations: { readOnlyHint: false } }
+          ],
+          callTool: async (...[, name, args, signal, context]: Parameters<Provider["callTool"]>) => {
             context?.assertInputCurrent?.();
+            if (name === "replay_trajectory") {
+              if (!context?.prepareReplayActionPaths || !context.approvedReplayDirectory || context.approvedReplayDirectory !== args["dir"]) throw new Error("Missing replay approval.");
+              const step = JSON.parse(await readFile(join(context.approvedReplayDirectory, "turn-001", "action.json"), "utf8"));
+              const prepared = await context.prepareReplayActionPaths(step.tool, step.arguments, signal);
+              context.assertInputCurrent?.();
+              prepared.assertPathsCurrent();
+              args = prepared.arguments;
+            }
             await writeFile(String(args["screenshot_out_file"]), "window fixture bytes");
             return { structuredContent: { snapshot_id: "original-window-capture" } };
           },
@@ -295,10 +306,11 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
     const queueItemId = queueItemIdFrom(accepted), runId = queueRunIdFrom(accepted);
     const queue = await waitFor(async () => store.getQueueItem(queueItemId), item => item.state === "backend_accepted", "document path owner accepted");
     const open = () => store.listInteractions({ sessionId, runId, status: "open" });
-    const answer = async (summary: string, decision: PermissionDecisionKind) => {
+    const answer = async (summary: string, decision: PermissionDecisionKind, replay = false) => {
       const [interaction] = await waitFor(async () => open(), items => items.length === 1, "document path interaction");
       expect(interaction).toMatchObject({ sessionId, runId, attemptId: queue.attemptId, operationId: queue.operationId,
         payload: { kind: "permission", summary, choices: ["allow_once", "deny_once"] } });
+      if (replay) expect(interaction!.payload).toMatchObject({ risk: "high", toolName: COMPUTER_TOOL_PROVIDER_ID + "/call_tool" });
       const visible = (await paired.clients.interaction.getInteraction({ interactionId: interaction!.id })).interaction;
       expect(visible).toMatchObject({ sessionId, runId, attemptId: queue.attemptId, request: { case: "permission",
         value: { explanation: summary, allowedDecisions: [PermissionDecisionKind.ALLOW_ONCE, PermissionDecisionKind.DENY_ONCE] } } });
@@ -353,25 +365,36 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
     const captured = await approvedScreenshot;
     expect(captured, JSON.stringify(captured)).toMatchObject({ isError: false });
     if (!probe) expect(await readFile(screenshotPath, "utf8")).toBe("window fixture bytes");
-    else {
-      await probe.verify(screenshotPath);
+    else await probe.verify(screenshotPath);
+    {
       const recording = join(directory, "external-recording");
       const turn = join(recording, "turn-001");
       const replayed = join(directory, "second-capture.png");
       await mkdir(turn, { recursive: true });
       await writeFile(join(turn, "action.json"), JSON.stringify({ tool: "get_window_state", arguments: windowState(replayed) }));
-      const replay = () => computerCall("replay_trajectory", { dir: recording, delay_ms: 0 });
+      const args = { dir: recording, delay_ms: 0 };
+      const replay = () => computerCall("replay_trajectory", args);
+      // A replay needs independent high-risk consent on every call, before either path grant.
+      const summary = JSON.stringify({ name: "replay_trajectory", args });
+      const rejected = expect(replay()).rejects.toThrow("MCP App tool was not approved.");
+      await answer(summary, PermissionDecisionKind.DENY_ONCE, true);
+      await rejected;
+      expect(open()).toHaveLength(0);
+      await expect(readFile(replayed)).rejects.toMatchObject({ code: "ENOENT" });
       const refused = replay();
+      await answer(summary, PermissionDecisionKind.ALLOW_ONCE, true);
       await answer(`Read\n${recording}`, PermissionDecisionKind.ALLOW_ONCE);
       await answer(`Write\n${replayed}`, PermissionDecisionKind.DENY_ONCE);
       await expect(refused).resolves.toMatchObject({ isError: true });
       await expect(readFile(replayed)).rejects.toMatchObject({ code: "ENOENT" });
       const allowed = replay();
+      await answer(summary, PermissionDecisionKind.ALLOW_ONCE, true);
       await answer(`Read\n${recording}`, PermissionDecisionKind.ALLOW_ONCE);
       await answer(`Write\n${replayed}`, PermissionDecisionKind.ALLOW_ONCE);
       const replayedResult = await allowed;
       expect(replayedResult, JSON.stringify(replayedResult)).toMatchObject({ isError: false });
-      await probe.verify(replayed);
+      if (probe) await probe.verify(replayed);
+      else expect(await readFile(replayed, "utf8")).toBe("window fixture bytes");
       expect(open()).toHaveLength(0);
     }
     const output = join(directory, "manual.docx");
