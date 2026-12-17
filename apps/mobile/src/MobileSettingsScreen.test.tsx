@@ -14,6 +14,8 @@ import {
   DevicePresenceState,
   DeviceSchema,
   ProviderAccountUsageSnapshotSchema,
+  ProviderSharingInsightsSchema,
+  ProviderSharingReceivedSchema,
   type ProviderAccountUsageSnapshot,
   UsageHistorySchema,
   SnapshotSchema
@@ -877,6 +879,51 @@ describe("MobileSettingsScreen", () => {
       expect(view.container.textContent).not.toContain("Local-");
       expect(view.container.textContent).not.toContain("Office-0");
       expect(read.mock.calls.map(([id]) => id)).toEqual([profile.profileId, office.profileId, profile.profileId, profile.profileId, office.profileId]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("shows one copy of each live shared quota across computers and suppresses a retired host revision", async () => {
+    const now = Date.parse("2026-03-16T13:00:00Z"), day = "2026-03-16";
+    vi.useFakeTimers({ now });
+    try {
+      const computer = (id: string, name: string) => ({ ...profile, profileId: id, serverId: id, displayName: name, origin: `https://${id}.example` });
+      const office = computer("office", "Office"), shop = computer("shop", "Workshop"), offline = computer("offline", "Offline");
+      let quotaDisabled = false;
+      const read = vi.fn<NonNullable<MobileSettingsClient["readComputerUsage"]>>(async (profileId, signal) => {
+        if (profileId === offline.profileId) throw new ConnectError("Unreachable", Code.Unavailable);
+        const fromOffice = profileId === office.profileId, independent = profileId === shop.profileId;
+        const disabled = fromOffice && quotaDisabled;
+        const key = "receipt:" + profileId;
+        const grant = create(ProviderSharingReceivedSchema, { hostOrigin: "https://source.example", hostServerId: "source",
+          shareId: independent ? "separate-plan" : "forwarded-plan", joinId: "join-" + profileId, memberId: "member-" + profileId,
+          generation: 1n, accessRevision: disabled ? 8n : 7n, state: "active", visibility: { quota: !disabled },
+          backendId: "shared-" + profileId, nativeBackendId: "pi", providerId: "account", providerName: "Example plan" });
+        const time = now - (fromOffice ? 1_000 : 3_000);
+        const shared = disabled ? [] : [{ grant, insights: create(ProviderSharingInsightsSchema, { visibility: { quota: true }, quotaStatus: "ready",
+          accounts: [{ state: "ready", usage: { providerId: "account", observedAt: { seconds: BigInt(time / 1000) },
+            primaryWindow: { usedPercent: fromOffice ? 26 : independent ? 13 : 55 } } }] }) }];
+        const tokenCard = independent ? undefined : { profileId, day, generatedAt: time, receivedAt: now, totalTokens: fromOffice ? 20n : 8n };
+        return { profileId, name: profileId, receivedAt: now, expiresAt: now + 60_000, partial: false, tokenCard, quotas: [],
+          isCurrent: () => !signal.aborted,
+          sharedQuota: { computer: { profileId, source: { key, providers: [] }, receivedShares: [grant] },
+            snapshot: { sourceKey: key, receivedAt: now, shared } } };
+      });
+      const mounted = mount({ state: mobileState({ saved: [profile, office, shop, offline] }), client: mobileClient({ readComputerUsage: read }) });
+      act(() => button(mounted.container, "Usage and quotas").click());
+      await act(async () => button(mounted.container, "All paired computers").click());
+      expect(mounted.container.textContent).toContain("74% remaining");
+      expect(mounted.container.textContent).toContain("87% remaining");
+      expect(mounted.container.textContent).toContain("20 · " + day + " UTC");
+      expect(mounted.container.textContent).toContain("Offline or unreachable.");
+      expect(mounted.container.textContent).not.toContain("45% remaining");
+      await act(async () => button(mounted.container, "Field phone · " + profile.origin).click());
+      expect(mounted.container.textContent).toContain("45% remaining");
+      expect(mounted.container.textContent).not.toContain("74% remaining");
+      quotaDisabled = true;
+      await act(async () => button(mounted.container, "All paired computers").click());
+      expect(mounted.container.textContent).not.toContain("45% remaining");
+      expect(mounted.container.textContent).not.toContain("74% remaining");
+      expect(mounted.container.textContent).toContain("87% remaining");
     } finally { vi.useRealTimers(); }
   });
 

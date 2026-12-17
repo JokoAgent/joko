@@ -3,6 +3,7 @@ import { ListTaskModelGroupsResponseSchema, PreviewTaskModelGroupRequestSchema, 
 import { mobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import { EventCursorSchema, GetProviderUsageRequestSchema, GetProviderUsageResponseSchema, JOKO_API_VERSION,
   StreamEventsRequestSchema, StreamEventsResponseSchema, UnregisterMobilePushRequestSchema, UnregisterMobilePushResponseSchema } from "@joko/contracts";
+import { GetReceivedProviderShareInsightsRequestSchema, GetReceivedProviderShareInsightsResponseSchema, ListProviderSharesResponseSchema } from "@joko/contracts";
 import { ListPartnerTaskOutputsRequestSchema, ListPartnerTaskOutputsResponseSchema,
   PartnerTaskOutputSourceKind, PartnerTaskOutputReadiness, PartnerTaskOutputFileStatus } from "@joko/contracts";
 import { createHash } from "node:crypto";
@@ -217,6 +218,35 @@ describe("Mobile account usage network", () => {
       await expect(mobileNetwork.getProviderUsage!(credential, "backend", "provider")).rejects.toThrow(/Provider changed/u);
       const aborted = new AbortController(); aborted.abort();
       await expect(mobileNetwork.getProviderUsage!(credential, "backend", "provider", aborted.signal)).rejects.toThrow();
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally { fetcher.mockRestore(); }
+  });
+
+  it("routes shared quota through the original paired computer and requests no usage history", async () => {
+    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", serverId: "server", deviceId: "phone",
+      connectionId: "connection", origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };
+    const list = create(ListProviderSharesResponseSchema, { received: [{ joinId: "original-join", hostOrigin: "https://share.example" }] });
+    const quota = create(GetReceivedProviderShareInsightsResponseSchema, { insights: { quotaStatus: "ready", visibility: { quota: true } } });
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-only");
+      const { origin, pathname } = new URL(String(input));
+      expect(origin).toBe(credential.origin);
+      const headers = { "content-type": "application/proto" };
+      if (pathname === "/joko.v1.ProviderSharingService/ListProviderShares") {
+        return new Response(toBinary(ListProviderSharesResponseSchema, list), { headers });
+      }
+      expect(pathname).toBe("/joko.v1.ProviderSharingService/GetReceivedProviderShareInsights");
+      expect(fromBinary(GetReceivedProviderShareInsightsRequestSchema, new Uint8Array(init?.body as Uint8Array)))
+        .toMatchObject({ joinId: "original-join", includeUsage: false });
+      return new Response(toBinary(GetReceivedProviderShareInsightsResponseSchema, quota), { headers });
+    });
+    try {
+      const controller = new AbortController();
+      const shares = await mobileNetwork.listReceivedProviderShares!(credential, controller.signal);
+      expect(shares).toEqual(list.received);
+      await expect(mobileNetwork.getReceivedProviderShareQuota!(credential, shares[0]!.joinId, controller.signal)).resolves.toEqual(quota.insights);
+      controller.abort();
+      await expect(mobileNetwork.getReceivedProviderShareQuota!(credential, shares[0]!.joinId, controller.signal)).rejects.toThrow();
       expect(fetcher).toHaveBeenCalledTimes(2);
     } finally { fetcher.mockRestore(); }
   });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Alert,
   BackHandler,
@@ -16,7 +16,7 @@ import {
 import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
 import { Code } from "@connectrpc/connect";
-import { mobileUsageTokenCard } from "./mobile-computer-usage";
+import { mobileComputerUsage, mobileUsageTokenCard } from "./mobile-computer-usage";
 import { mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
 import { ConnectionState, DeviceKind, type Device } from "@joko/contracts";
 import type { MobileClient, MobileState, SavedMobileConnection } from "./mobile-client";
@@ -827,6 +827,7 @@ function usageCopy(locale: MobileSupportedLocale) {
     all: "所有已配对电脑", singleLedger: "Token 只显示一台电脑最新的当日快照，不跨电脑相加。", offline: "电脑离线或暂时无法访问。",
     empty: "没有可用的配对电脑。", loading: "正在核对这台电脑的用量…", failed: "无法核实用量。请检查电脑是否在线且仍已配对。",
     source: "统计来源", tokens: "今日 Token", quota: "账户额度", unavailable: "暂无可用数据", partial: "部分账户额度暂不可用。",
+    sharedQuota: "共享额度", unlimited: "不限额",
     byModel: "今日各模型用量", otherModels: "其他模型",
     cancel: "取消读取", refresh: "快照已过期，请重新选择电脑。"
   } : {
@@ -834,6 +835,7 @@ function usageCopy(locale: MobileSupportedLocale) {
     all: "All paired computers", singleLedger: "Tokens come from one computer’s latest snapshot for today, not a sum.", offline: "Offline or unreachable.",
     empty: "No paired computers available.", loading: "Checking usage on this computer…", failed: "Couldn’t verify usage. Check that the computer is online and still paired.",
     source: "Source", tokens: "Today’s tokens", quota: "Account limits", unavailable: "Unavailable", partial: "Some account limits are unavailable.",
+    sharedQuota: "Shared quota", unlimited: "Unlimited",
     byModel: "Today’s tokens by model", otherModels: "Other models",
     cancel: "Cancel read", refresh: "Snapshot expired. Choose the computer again."
   };
@@ -870,6 +872,9 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
   });
   const tokenCard = mobileUsageTokenCard(visible.map(row => row.result?.tokenCard), now);
   const tokenSource = visible.find(row => row.result && row.profile.profileId === tokenCard?.profileId);
+  const shareReceipts = visible.flatMap(({ result }) => result?.sharedQuota ? [result.sharedQuota] : []);
+  const { quotas: sharedQuotas } = mobileComputerUsage(shareReceipts.map(row => row.computer),
+    new Map(shareReceipts.map(row => [row.computer.profileId, row.snapshot])), now);
   const tokens = <>
     <InformationRow label={copy.tokens} value={tokenCard
       ? tokenCard.totalTokens.toString() + " · " + tokenCard.day + " UTC" : copy.unavailable} colors={colors} />
@@ -893,7 +898,8 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
     const consider = (at?: number) => {
       if (at !== undefined && at > now && at < result.expiresAt) nextQuotaChange = Math.min(nextQuotaChange, at);
     };
-    for (const { usage } of result.quotas) {
+    const sharedAccounts = sharedQuotas.filter(row => row.profileId === result.profileId).flatMap(row => row.accounts);
+    for (const { usage } of [...result.quotas, ...sharedAccounts]) {
       for (const window of mobileAccountUsageWindows(usage, undefined, now)) consider(window.resetAt);
       const credits = usage?.resetCredits;
       if (credits && Number.isInteger(credits.availableCount) && credits.availableCount >= 0) consider(mobileUsageTimestamp(credits.earliestExpiryAt));
@@ -987,6 +993,7 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
     </View>}
     {visible.map(({ read, profile, result }) => {
       const label = (result?.name || profile.displayName) + " · " + profile.origin;
+      const shares = sharedQuotas.filter(row => row.profileId === profile.profileId);
       return <View key={read.route} style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <InformationRow label={copy.source} value={result ? label + " · " + new Date(result.receivedAt).toLocaleString(language) : label} colors={colors} />
         {!read.result && !read.error && <>
@@ -998,10 +1005,18 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
         {read.result && !result && <ErrorNotice text={copy.refresh} colors={colors} />}
         {result && <>
           {!read.all && tokens}
-          {!result.quotas.length && <InformationRow label={copy.quota} value={copy.unavailable} colors={colors} />}
+          {!result.quotas.length && !shares.length && <InformationRow label={copy.quota} value={copy.unavailable} colors={colors} />}
           {result.quotas.map(row => <MobileAccountUsageSummary key={JSON.stringify([profile.profileId, row.backendId, row.providerId])}
             snapshot={row.usage} providerName={row.name + " · " + row.backendId} now={now} colors={colors} locale={language} />)}
-          {result.partial && <Text style={{ color: colors.muted }}>{copy.partial}</Text>}
+          {shares.map(row => {
+            const name = (row.providerName ?? row.providerId) + " · " + copy.sharedQuota;
+            return <Fragment key={JSON.stringify([row.backendId, row.providerId])}>
+              {row.accounts.map((account, index) => account.usage
+                ? <MobileAccountUsageSummary key={index} snapshot={account.usage} providerName={name} now={now} colors={colors} locale={language} />
+                : <InformationRow key={index} label={name} value={account.state === "unlimited" ? copy.unlimited : copy.unavailable} colors={colors} />)}
+            </Fragment>;
+          })}
+          {(result.partial || shares.some(row => row.partial)) && <Text style={{ color: colors.muted }}>{copy.partial}</Text>}
         </>}
       </View>;
     })}

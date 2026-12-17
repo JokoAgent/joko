@@ -86,6 +86,7 @@ interface QuotaCard {
   profileId: string;
   backendId: string;
   providerId: string;
+  providerName?: string;
   shared: boolean;
   partial: boolean;
   stale: boolean;
@@ -110,6 +111,11 @@ function currentSnapshot(source: MobileComputerUsageSource, snapshot: MobileComp
 function shareKey(grant: ProviderSharingReceived): string | undefined {
   const identity = [grant.hostOrigin, grant.hostServerId, grant.shareId, grant.nativeBackendId, grant.providerId];
   return identity.every(value => value.trim()) ? JSON.stringify(identity) : undefined;
+}
+
+export function mobileUsageGrantIdentity(grant: ProviderSharingReceived): string {
+  return JSON.stringify([shareKey(grant), grant.joinId, grant.memberId, grant.backendId, grant.state,
+    grant.generation.toString(), grant.accessRevision.toString(), grant.visibility?.quota]);
 }
 
 // accessRevision is the host share's revision, unlike generation which belongs to one member.
@@ -189,7 +195,8 @@ export function mobileComputerUsage(computers: readonly MobileUsageComputer[], s
       const times = observations.map(usage => mobileUsageTimestamp(usage.observedAt) ?? NaN);
       if (times.some(time => !Number.isFinite(time) || time > receivedAt + 60_000)) continue;
       const card: QuotaCard = { profileId, backendId: grant.backendId, providerId: grant.providerId, receivedAt, shared: true,
-        accounts, partial: insights.quotaPartial, stale: observations.some(usage => mobileAccountUsageStale(usage, now)),
+        providerName: grant.providerName || grant.providerId, accounts, partial: insights.quotaPartial,
+        stale: observations.some(usage => mobileAccountUsageStale(usage, now)),
         observedAt: times.length ? Math.min(...times) : undefined };
       const previous = shared.get(key);
       if (!previous || preferQuota(card, previous)) shared.set(key, card);

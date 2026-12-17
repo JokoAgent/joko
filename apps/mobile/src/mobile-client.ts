@@ -492,8 +492,8 @@ import {
 import type { MobileFileShare, MobileFileShareProgress } from "./mobile-file-share";
 import { removeMobileOwnerTask, type MobileOfflineCache, type MobileOfflineCacheSnapshot } from "./mobile-offline-cache";
 import { historyInvalidated, mobileEventWithoutCursorTicket, mobilePiHistoryRetired, retainMobileHistoryPrefix } from "./mobile-history-continuity";
-import { SnapshotInvalidationReason, SnapshotSchema, type ProviderAccountUsageSnapshot } from "@joko/contracts";
-import { mobileComputerUsage } from "./mobile-computer-usage";
+import { ProviderSharingInsightsSchema, SnapshotInvalidationReason, SnapshotSchema, type ProviderAccountUsageSnapshot } from "@joko/contracts";
+import { mobileComputerUsage, mobileUsageGrantIdentity, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
 import { mobileProviderUsageIdentity, mobileProviderUsageSupported, mobileUsageTimestamp, type MobileProviderUsageTransport } from "./mobile-account-usage";
 import {
   canRestartMobileAutomationRun,
@@ -4417,6 +4417,16 @@ export class MobileClient {
     const request = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(20_000)]);
     const unsubscribe = this.subscribe(() => { if (!isCurrent()) stop.abort(); });
     const check = () => { request.throwIfAborted(); if (!isCurrent()) throw new CredentialIdentityError(); };
+    const read = async <T>(effect: () => Promise<T> | undefined) => {
+      check();
+      try { return await effect(); }
+      catch (error) {
+        check();
+        if (isRevoked(error) || isEndpointTrustError(error) || error instanceof CredentialIdentityError
+          || (error as { code?: number })?.code === Code.PermissionDenied) throw error;
+        return undefined;
+      }
+    };
     const prove = async (original?: PairedCredential) => {
       check();
       const node = await network.inspect(profile.origin, request);
@@ -4441,26 +4451,19 @@ export class MobileClient {
         && owner.snapshot.providers.filter(item => item.backendId === provider.backendId && item.providerId === provider.providerId).length === 1
         && !owner.snapshot.models.some(model => model.backendId === provider.backendId && model.key?.providerId === provider.providerId
           && model.source && model.source.kind !== ModelSourceKind.LOCAL));
+      const receivedShares = await read(() => network.listReceivedProviderShares?.(credential, request));
+      check();
       const key = JSON.stringify([profileId, profile.connectionId, profile.deviceId, profile.entryId, pin, pairing, epoch,
         node.serverId, node.apiVersion, owner.snapshot.generation.toString(), revision.toString(),
-        owner.connection.version?.revision?.value.toString(), providers.map(mobileProviderUsageIdentity).sort()]);
-      return { credential, name: node.displayName, key, providers };
+        owner.connection.version?.revision?.value.toString(), providers.map(mobileProviderUsageIdentity).sort(),
+        receivedShares?.map(mobileUsageGrantIdentity).sort()]);
+      return { credential, name: node.displayName, key, providers, receivedShares };
     };
     try {
       check();
       await this.storage.loadEndpointTransport?.(profile);
       check(); pin = rememberEndpointTrust(profile); pinned = true;
       const before = await prove();
-      const read = async <T>(effect: () => Promise<T> | undefined) => {
-        check();
-        try { return await effect(); }
-        catch (error) {
-          check();
-          if (isRevoked(error) || isEndpointTrustError(error) || error instanceof CredentialIdentityError
-            || (error as { code?: number })?.code === Code.PermissionDenied) throw error;
-          return undefined;
-        }
-      };
       const history = await read(() => network.getHomeUsage?.(before.credential, request));
       const providers: { backendId: string; providerId: string; usage: ProviderAccountUsageSnapshot }[] = [];
       for (let offset = 0; offset < before.providers.length; offset += 4) {
@@ -4470,6 +4473,19 @@ export class MobileClient {
           return usage && { backendId, providerId, usage };
         }));
         for (const row of batch) if (row) providers.push(row);
+      }
+      const received = before.receivedShares ?? [];
+      const shares = received.filter(grant => grant.state === "active" && grant.visibility?.quota && grant.joinId
+        && received.filter(item => item.joinId === grant.joinId).length === 1);
+      const shared: NonNullable<MobileComputerUsageSnapshot["shared"]>[number][] = [];
+      for (let offset = 0; offset < shares.length; offset += 4) {
+        const batch = await Promise.all(shares.slice(offset, offset + 4).map(async grant => {
+          const result = await read(() => network.getReceivedProviderShareQuota?.(before.credential, grant.joinId, request));
+          return result && { grant, insights: create(ProviderSharingInsightsSchema, {
+            visibility: result.visibility, quotaStatus: result.quotaStatus, accounts: result.accounts, quotaPartial: result.quotaPartial
+          }) };
+        }));
+        for (const row of batch) if (row) shared.push(row);
       }
       const after = await prove(before.credential);
       check();
@@ -4481,8 +4497,14 @@ export class MobileClient {
       const expiresAt = Math.min(new Date(receivedAt).setUTCHours(24, 0, 0, 0), receivedAt + 5 * 60_000,
         ...fresh.map(quota => (quota.observedAt ?? receivedAt) + 5 * 60_000),
         ...after.providers.map(provider => mobileUsageTimestamp(provider.credentialExpiresAt) ?? Infinity));
+      const sharedQuota = after.receivedShares?.length ? {
+        computer: { profileId, source: { key: after.key, providers: [] }, receivedShares: after.receivedShares } satisfies MobileUsageComputer,
+        snapshot: { sourceKey: before.key, receivedAt, shared } satisfies MobileComputerUsageSnapshot
+      } : undefined;
       return { profileId, name: after.name, receivedAt, expiresAt, tokenCard, isCurrent: () => isCurrent() && this.now() < expiresAt,
-        partial: fresh.length !== after.providers.length, quotas: fresh.map(quota => {
+        ...(sharedQuota ? { sharedQuota } : {}),
+        partial: fresh.length !== after.providers.length || shared.length !== shares.length
+          || shared.some(row => row.insights.quotaStatus !== "ready" && row.insights.visibility?.quota !== false), quotas: fresh.map(quota => {
           const provider = after.providers.find(item => item.backendId === quota.backendId && item.providerId === quota.providerId)!;
           return { backendId: provider.backendId, providerId: provider.providerId, name: provider.displayName || provider.providerId,
             usage: quota.accounts[0]!.usage };

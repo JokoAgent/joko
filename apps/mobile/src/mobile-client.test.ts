@@ -32,7 +32,7 @@ import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerImportRe
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import {
-  AttemptState, AuthenticationState, ProviderAccountUsageSnapshotSchema,
+  AttemptState, AuthenticationState, ProviderAccountUsageSnapshotSchema, ProviderSharingInsightsSchema, ProviderSharingReceivedSchema, ProviderSharingVisibilitySchema,
   AcknowledgementSchema, ArtifactKind, ArtifactSchema, AudioArtifactKind, BackendDescriptorSchema, BackendModelAccessSettingsSchema, BackendSettingsSchema, BlobDisposition, BlobRefSchema,
   CapabilityManifestSchema, CapabilityOptionsSchema, CapabilitySchema, CapabilitySupport, CompactSessionOutcome, ConnectionSchema, ConnectionState,
   ContextUsageSchema, DeviceKind, DevicePresenceState, DeviceSchema, EntityKind, EntityRefSchema, EntityVersionSchema,
@@ -6044,6 +6044,37 @@ describe("explicit saved-computer usage reads", () => {
     const result = await app.readComputerUsage(remote.profileId, new AbortController().signal);
     expect(result.tokenCard?.totalTokens).toBe(9_007_199_254_740_999n);
     expect(result.quotas).toEqual([]); expect(result.partial).toBe(true);
+  });
+
+  it("reads only the chosen computer's quota grant and rejects a replaced share during the read", async () => {
+    const { app, remote, history, network } = await fixture();
+    const grant = create(ProviderSharingReceivedSchema, { joinId: "office-join", memberId: "office-member", generation: 1n,
+      hostOrigin: "https://source.example", hostServerId: "source", shareId: "shared-plan", backendId: "shared", nativeBackendId: "native",
+      providerId: "account", providerName: "Shared plan", state: "active", visibility: { quota: true, usage: true }, accessRevision: 7n });
+    const disabled = create(ProviderSharingVisibilitySchema, { quota: false });
+    const hidden = create(ProviderSharingReceivedSchema, { ...grant, shareId: "hidden", joinId: "hidden-join", visibility: disabled });
+    const listed = vi.fn(async () => [grant, hidden]);
+    const readQuota = vi.fn(async () => create(ProviderSharingInsightsSchema, { visibility: { quota: true, usage: true }, quotaStatus: "ready",
+      accounts: [{ state: "ready", usage: { providerId: "account", observedAt: history.generatedAt, primaryWindow: { usedPercent: 29 } } }],
+      days: [{ day: "2026-03-16", inputTokens: 7_000n }] }));
+    network.listReceivedProviderShares = listed;
+    network.getReceivedProviderShareQuota = readQuota;
+    const result = await app.readComputerUsage(remote.profileId, new AbortController().signal);
+    expect(listed).toHaveBeenCalledTimes(2);
+    expect(listed).toHaveBeenNthCalledWith(2, remote, expect.any(AbortSignal));
+    expect(readQuota).toHaveBeenCalledExactlyOnceWith(remote, grant.joinId, expect.any(AbortSignal));
+    expect(listed.mock.invocationCallOrder[0]).toBeLessThan(readQuota.mock.invocationCallOrder[0]!);
+    expect(listed.mock.invocationCallOrder[1]).toBeGreaterThan(readQuota.mock.invocationCallOrder[0]!);
+    expect(result.sharedQuota?.computer.receivedShares).toEqual([grant, hidden]);
+    expect(result.sharedQuota?.snapshot.shared).toMatchObject([{ grant, insights: { quotaStatus: "ready", days: [] } }]);
+    expect(result.tokenCard?.totalTokens).toBe(9_007_199_254_740_999n);
+
+    listed.mockResolvedValueOnce([grant, hidden]).mockResolvedValueOnce([
+      create(ProviderSharingReceivedSchema, { ...grant, accessRevision: 8n, visibility: disabled }), hidden
+    ]);
+    await expect(app.readComputerUsage(remote.profileId, new AbortController().signal)).rejects.toThrow();
+    expect(readQuota).toHaveBeenCalledTimes(2);
+    expect(app.state.activeProfileId).toBe(credential.profileId);
   });
 
   it("drops a late ledger after backgrounding without starting a quota read", async () => {

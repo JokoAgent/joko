@@ -7,6 +7,7 @@ import { acknowledgeViewedPartnerPrivateThread, createProviderAccountResetApi } 
 import { streamLiveEvents, streamTaskActivity } from "@joko/connection-transport";
 import { createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { ProviderGroupService, selectableTaskModelGroupConfig, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
+import { ProviderSharingService, type ProviderSharingInsights, type ProviderSharingReceived } from "@joko/contracts";
 import type { MobileTaskModelGroupCatalog, MobileTaskModelGroupChoice, MobileTaskModelGroupMedia } from "./mobile-task-model-groups";
 import { readSessionArchivePreview, type SessionArchivePreview } from "@joko/contracts";
 import { mobileMediaByteCache } from "./mobile-media-byte-cache";
@@ -238,6 +239,8 @@ export interface MobileNetwork {
   getProviderUsage?(credential: PairedCredential, backendId: string, providerId: string,
     signal?: AbortSignal): Promise<import("@joko/contracts").ProviderAccountUsageSnapshot | undefined>;
   getHomeUsage?(credential: PairedCredential, signal: AbortSignal): Promise<import("@joko/contracts").UsageHistory | undefined>;
+  listReceivedProviderShares?(credential: PairedCredential, signal: AbortSignal): Promise<readonly ProviderSharingReceived[]>;
+  getReceivedProviderShareQuota?(credential: PairedCredential, joinId: string, signal: AbortSignal): Promise<ProviderSharingInsights | undefined>;
   providerAccountResets?(credential: PairedCredential, ownerKey: string, newId: () => string, assertCurrent: (backendId: string, providerId: string) => void): import("@joko/contracts").ProviderAccountResetApi;
   getTaskProviderGroupRebalance?(credential: PairedCredential, sessionId: string, generation: bigint,
     signal: AbortSignal): Promise<ProviderGroupRebalanceSuggestion | undefined>;
@@ -1882,6 +1885,19 @@ export const mobileNetwork: MobileNetwork = {
     const result = await createClient(BackendService, credentialTransport(credential)).getUsageHistory({ days: 1 }, options(signal));
     signal.throwIfAborted();
     return result.history;
+  },
+  async listReceivedProviderShares(credential, signal) {
+    signal.throwIfAborted();
+    const result = await createClient(ProviderSharingService, credentialTransport(credential)).listProviderShares({}, options(signal));
+    signal.throwIfAborted();
+    return result.received;
+  },
+  async getReceivedProviderShareQuota(credential, joinId, signal) {
+    signal.throwIfAborted();
+    const result = await createClient(ProviderSharingService, credentialTransport(credential))
+      .getReceivedProviderShareInsights({ joinId, includeUsage: false }, options(signal));
+    signal.throwIfAborted();
+    return result.insights;
   },
   providerAccountResets(credential, ownerKey, newId, assertCurrent) {
     return createProviderAccountResetApi({ ownerKey, connectionId: credential.connectionId, transport: credentialTransport(credential),
