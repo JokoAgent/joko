@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { create } from "@bufbuild/protobuf";
-import { ProviderModelWithdrawalReviewSchema, type ProviderModelWithdrawalReview } from "@joko/contracts";
+import { ProviderModelWithdrawalReviewSchema, SetupSettingsOverridesSchema, type ProviderModelWithdrawalReview } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -39,6 +39,33 @@ afterEach(async () => {
 });
 
 describe("ProviderSettings model visibility", () => {
+  it("writes the exact subscription Fast preference and hides unrelated routes and old hosts", async () => {
+    const base = emptySnapshot(), providerId = "openai", backendId = "codex";
+    const account = provider(providerId, "OpenAI", { kind: "subscription", runtimes: [runtimeConfiguration({ backendId, keyless: false })] });
+    const snapshot = { ...base, providers: [providerRuntime(account, { backendId, authenticationState: "authenticated", ownerManaged: false })],
+      settings: { ...base.settings, providers: [] } };
+    const updateBackendSettings = vi.fn(async () => undefined);
+    const controller = Object.assign(controllerFor(snapshot), { updateBackendSettings });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const render = async (entries?: { backendId: string; providerId: string; allowFast?: boolean }[]) =>
+      act(async () => root.render(<ProviderSettings controller={controller} snapshot={{ ...snapshot, settings: { ...snapshot.settings,
+        setupOverrides: entries && create(SetupSettingsOverridesSchema, { providerFastPolicy: { entries } }) } }}
+        runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />));
+    const switches = () => container.querySelectorAll<HTMLButtonElement>('[role="switch"][aria-label^="Allow Fast Mode"]');
+    await render([{ backendId, providerId }, { backendId: "other", providerId, allowFast: false }, { backendId, providerId: "other" }]);
+    expect(switches(), container.textContent ?? "").toHaveLength(1);
+    expect(switches()[0]?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => switches()[0]!.click());
+    expect(updateBackendSettings).toHaveBeenCalledExactlyOnceWith(backendId, { providerFastPolicy: { providerId, allowFast: false } });
+    await render([{ backendId, providerId, allowFast: false }]);
+    expect(switches()[0]?.getAttribute("aria-checked")).toBe("false");
+    await render();
+    expect(switches()).toHaveLength(0);
+  });
+
   it("preserves the Claude Messages declaration on rename and requires a new choice after a route edit", async () => {
     const backend: BackendView = { ...managedBackend(), providerRuntimeSupport: {
       protocols: ["anthropic"], fields: ["keyless", "requestPath", "deferredTools"]

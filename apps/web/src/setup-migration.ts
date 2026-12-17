@@ -1,6 +1,6 @@
 import { create, equals, toBinary, toJsonString } from "@bufbuild/protobuf";
 import {
-  BrowserAutomationTarget, SetupBrowserBackendSchema,
+  BrowserAutomationTarget, SetupBrowserBackendSchema, ProviderFastPoliciesSchema,
   SetupBuiltinTool, SetupBuiltinToolSettingSchema, SetupBuiltinToolSettingsSchema, type SetupBuiltinToolSettings,
   SetupCredentialHintsSchema, type SetupCredentialHints,
   AgentResourceSettingsPatchSchema, ApplySetupSettingsGroupMutationSchema, CollaborationSettingsPatchSchema, GitSafetySettingsPatchSchema,
@@ -39,6 +39,7 @@ export const setupGroupTitles = {
   remoteControl: "settings.setupMigration.remoteControl",
   builtinTools: "settings.toolPolicies.title",
   browserBackend: "settings.automationBrowserTarget",
+  providerFastPolicy: "settings.providerFastPolicy",
   goal: "settings.goalDefaults.title", compaction: "settings.claudeCompaction.title", providerOrder: "settings.providerOrder"
 } as const satisfies Record<SetupGroupId, MessageKey>;
 export const setupGroupIds = Object.keys(setupGroupTitles) as SetupGroupId[];
@@ -516,6 +517,18 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
   if (source.memory) groups.push(previewMemory(source.memory, local.memory));
   if (source.auxiliaryModels?.values.length) groups.push(previewAuxiliary(source.auxiliaryModels, local.auxiliaryModels, catalog));
   if (source.subagentModels) groups.push(previewSubagents(source.subagentModels, local.subagentModels, catalog));
+  if (source.providerFastPolicy) {
+    const fields: SetupFieldPreview[] = [];
+    const patch = create(ProviderFastPoliciesSchema);
+    for (const entry of source.providerFastPolicy.entries) {
+      if (entry.allowFast === undefined) continue;
+      const target = local.providerFastPolicy?.entries.find(row => row.backendId === entry.backendId && row.providerId === entry.providerId);
+      const row = togglePreview("settings.allowProviderFast", entry.allowFast, target?.allowFast, target ? undefined : "settings.setupMigration.unavailable");
+      fields.push({ ...row, backend: `${entry.backendId} / ${entry.providerId}` });
+      if (row.status === "ready") patch.entries.push(entry);
+    }
+    if (fields.length) groups.push({ id: "providerFastPolicy", fields, mutation: { case: "providerFastPolicy", value: patch } });
+  }
   if (source.modelVisibility) groups.push(previewModelVisibility(source.modelVisibility, local.modelVisibility, catalog));
   if (source.modelCatalogOverrides) {
     const incoming = source.modelCatalogOverrides, current = local.modelCatalogOverrides;

@@ -202,6 +202,7 @@ import {
   BrowserSettingsValidationError,
   type BrowserSettingsController
 } from "./browser-settings.js";
+import { portableProviderFastPolicies, subscriptionSpeedCatalog, writeProviderFastPolicies } from "./provider-fast-policy.js";
 import type { BrowserTransferCoordinator } from "./browser-transfers.js";
 import type { AndroidAutomationSettingsController } from "./android-automation-settings.js";
 import type { AndroidToolBridgeProvider } from "./android-tool-bridge.js";
@@ -11392,6 +11393,10 @@ export function backendCatalogModels(
   dependencies: ConnectServiceDependencies,
   backend: BackendDescriptor
 ): readonly ProviderModel[] {
+  return subscriptionSpeedCatalog(dependencies.store, backend, unfilteredBackendModels(dependencies, backend));
+}
+
+function unfilteredBackendModels(dependencies: ConnectServiceDependencies, backend: BackendDescriptor): readonly ProviderModel[] {
   const catalog = modelSourceCatalogModels(dependencies, backend);
   if (
     dependencies.providers === undefined
@@ -16375,6 +16380,7 @@ function setupSettingsOverrides(
   return createProtoMessage(contract.SetupSettingsOverridesSchema, {
     builtinTools: readGroup(() => dependencies.toolPolicies?.portable(includeBuiltinToolDefaults)),
     browserBackend: dependencies.browserProvider && readGroup(() => dependencies.browserSettings?.portable()),
+    providerFastPolicy: readGroup(() => descriptors && portableProviderFastPolicies(dependencies.store, descriptors)),
     customProviders: portable ? readGroup(() => setupProviderCatalog(dependencies)) : undefined,
     credentialHints: portable ? readGroup(() => {
       const { credentials, providers, store } = dependencies;
@@ -17386,6 +17392,7 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
     case "subagentModels":
       if (!dependencies.subagentModels) throw new ConnectError("Subagent settings are unavailable on this node.", Code.FailedPrecondition);
       return applySetupSubagentSettings(dependencies.subagentModels, dependencies.store.listBackends().map(({ descriptor }) => descriptor), group.value);
+    case "providerFastPolicy": return writeProviderFastPolicies(dependencies.store, group.value.entries, true);
     case "modelVisibility": {
       const backends = dependencies.store.listBackends().map(row => row.descriptor);
       const catalogs = new Map<string, readonly ProviderModel[]>();
@@ -23102,6 +23109,21 @@ async function dispatchMutation(
       const patch = payload.value.patch;
       if (patch === undefined) throw invalidArgument("update_backend_settings.patch is required");
       const backendId = nonBlankRequest(patch.backendId, "patch.backend_id");
+      const fast = patch.providerFastPolicy;
+      if (fast) {
+        if (fast.backendId !== backendId || fast.allowFast === undefined || patch.modelAccessUpdate !== undefined
+          || patch.defaultModel !== undefined || patch.defaultPermissionMode !== undefined
+          || patch.defaultPlanMode !== undefined || patch.enabled !== undefined || patch.clearDefaultModel) {
+          throw invalidArgument("Submit a single Fast preference for the selected Backend.");
+        }
+        return presented(await host.mutate({
+          operationId, connection, kind: payload.case, body: mutation,
+          commit: store => {
+            writeProviderFastPolicies(store, [fast], false);
+            return { accepted: true, resultCase: "settings" } satisfies OperationOutcome;
+          }
+        }));
+      }
       const backend = dependencies.store.getBackend(backendId).descriptor;
       const catalogModels = backendCatalogModels(dependencies, backend);
       const modelAccessUpdate = patch.modelAccessUpdate;

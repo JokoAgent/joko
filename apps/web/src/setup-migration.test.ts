@@ -6,6 +6,20 @@ import { BackendMemoryKind, BrowserAutomationTarget, ManagedProcessPriority, Pro
 import { expect, it, vi } from "vitest";
 import { createSetupMigrationPlan, planSetupGroups, setupCredentialChecklist, setupLocalPermissionChecklist } from "./setup-migration.js";
 
+it("copies explicit subscription speed choices only onto the exact unconfigured connection", () => {
+  const document = (rows: [string, string, boolean?][]) => create(SetupSettingsOverridesSchema, {
+    providerFastPolicy: { entries: rows.map(([backendId, providerId, allowFast]) => ({ backendId, providerId, allowFast })) }
+  });
+  const incoming = document([["a", "openai", false], ["b", "openai", false], ["c", "openai", true], ["c", "other", true], ["d", "openai"]]);
+  const target = document([["d", "openai"], ["c", "openai", true], ["b", "openai", true], ["a", "openai"]]);
+  const [group] = planSetupGroups(incoming, target);
+  expect(group?.fields.map(row => [row.backend, row.status])).toEqual([
+    ["a / openai", "ready"], ["b / openai", "keep"], ["c / openai", "same"], ["c / other", "unavailable"]
+  ]);
+  expect(group?.mutation).toMatchObject({ case: "providerFastPolicy", value: { entries: [incoming.providerFastPolicy!.entries[0]] } });
+  expect(planSetupGroups(document([["a", "openai"]]), target)).toEqual([]);
+});
+
 it("offers the browser backend per explicit field and keeps a local login-state choice", () => {
   const source = create(SetupSettingsOverridesSchema, { browserBackend: { automationTarget: BrowserAutomationTarget.USER_BROWSER, useRealProfile: true } });
   expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))[0]?.fields.map(row => row.status)).toEqual(["unavailable", "unavailable"]);

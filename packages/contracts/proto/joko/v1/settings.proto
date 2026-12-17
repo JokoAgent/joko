@@ -1027,6 +1027,7 @@ message SetupSettingsOverrides {
   optional bool remote_desktop_enabled = 30;
   optional bool android_automation_enabled = 31;
   SetupBrowserBackend browser_backend = 32;
+  ProviderFastPolicies provider_fast_policy = 33;
   // An unreadable or oversized group was omitted from this snapshot.
   bool partial = 64;
 }
@@ -1035,6 +1036,17 @@ message SetupSettingsOverrides {
 message SetupBrowserBackend {
   optional BrowserAutomationTarget automation_target = 1;
   optional bool use_real_profile = 2;
+}
+
+message ProviderFastPolicies {
+  repeated ProviderFastPolicy entries = 1;
+}
+
+message ProviderFastPolicy {
+  string backend_id = 1;
+  string provider_id = 2;
+  // Absent advertises a supported subscription with no explicit choice.
+  optional bool allow_fast = 3;
 }
 
 enum SetupBuiltinTool {
@@ -1810,6 +1822,7 @@ message BackendSettingsPatch {
   optional bool enabled = 5;
   bool clear_default_model = 6;
   BackendModelAccessUpdate model_access_update = 7;
+  ProviderFastPolicy provider_fast_policy = 8;
 }
 
 message PiSettingsPatch {

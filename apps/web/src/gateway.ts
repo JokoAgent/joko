@@ -9869,6 +9869,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   async updateBackendSettings(backendId: string, patch: BackendSettingsUpdate): Promise<void> {
+    if (patch.providerFastPolicy && (patch.modelAccessUpdate !== undefined || patch.enabled !== undefined
+      || patch.permissionMode !== undefined || patch.planMode !== undefined || patch.defaultModel !== undefined || patch.clearDefaultModel)) {
+      throw new GatewayError("Submit a subscription Fast preference on its own.");
+    }
     if (patch.defaultModel !== undefined && patch.clearDefaultModel === true) {
       throw new GatewayError("A Backend default model cannot be set and cleared in the same update.");
     }
@@ -9886,6 +9890,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       value: {
         patch: {
           backendId,
+          ...(patch.providerFastPolicy === undefined ? {} : { providerFastPolicy: { ...patch.providerFastPolicy, backendId } }),
           ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
           ...(patch.permissionMode === undefined ? {} : { defaultPermissionMode: protoPermission(patch.permissionMode) }),
           ...(patch.planMode === undefined ? {} : { defaultPlanMode: patch.planMode }),

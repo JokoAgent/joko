@@ -4542,6 +4542,8 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
     ? []
     : snapshot.providers.filter((runtime) => providerRuntimesRelated(providerRuntime, runtime));
   const relatedProviderRouteKeys = new Set(relatedProviderRuntimes.map((runtime) => providerPreferenceKey(runtime.backendId, runtime.id)));
+  const speedPolicies = snapshot.settings.setupOverrides?.providerFastPolicy?.entries.filter(row =>
+    relatedProviderRouteKeys.has(providerPreferenceKey(row.backendId, row.providerId))) ?? [];
   const selectedManagedRuntime = availableModelRuntimes.find((runtime) => runtime.providerRoutes?.some((route) => relatedProviderRouteKeys.has(providerPreferenceKey(route.backendId, route.providerId))));
   useEffect(() => { setPriceModel(undefined); setWithdrawal(undefined); }, [advancedOwnerKey]);
   const chooseManagedRuntime = (runtimeId: string): void => {
@@ -4713,6 +4715,17 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
                 />
               </div>
             </div>
+            {speedPolicies.map(({ backendId, providerId, allowFast }) => {
+              const label = t("settings.allowProviderFast", { backend: `${backendId} / ${providerId}` });
+              const key = providerPreferenceKey(backendId, providerId);
+              return <label className="setting-row" key={key}>
+                <span>{label}<small>{t("settings.providerFastHint")}</small></span>
+                <SwitchControl aria-label={label} checked={allowFast ?? true} onChange={event => {
+                  const checked = event.target.checked;
+                  runAction(`provider-fast:${key}`, () => controller.updateBackendSettings(backendId, { providerFastPolicy: { providerId, allowFast: checked } }));
+                }} />
+              </label>;
+            })}
             {providerRuntime !== undefined && selectedImageCredentialSurfaces.map((surface) => <ProviderImageApiKeyRow
               key={surface.id}
               controller={controller}

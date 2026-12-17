@@ -302,6 +302,7 @@ message ApplySetupSettingsGroupMutation {
     SetupDesktopToggleSetting keep_awake = 23;
     SetupDesktopToggleSetting remote_control = 24;
     SetupBrowserBackend browser_backend = 25;
+    ProviderFastPolicies provider_fast_policy = 26;
   }
 }
 

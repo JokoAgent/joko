@@ -1,0 +1,78 @@
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { ProviderFastPoliciesSchema, type ProviderFastPolicy } from "@joko/contracts";
+import type { BackendDescriptor, ProviderModel } from "@joko/core";
+import type { OperationalStore } from "@joko/store";
+
+type Choice = Pick<ProviderFastPolicy, "providerId" | "backendId" | "allowFast">;
+type ReadStore = Pick<OperationalStore, "findSetting">;
+const key = "settings.provider_fast_policy";
+const limit = 4096;
+const identity = (item: Pick<Choice, "providerId" | "backendId">) => JSON.stringify([item.backendId, item.providerId]);
+
+function eligible(backend: BackendDescriptor, providerId: string): boolean {
+  const provider = backend.providers?.find(candidate => candidate.providerId === providerId);
+  if (!provider || provider.accessKind !== "subscription" && provider.accessKind !== "oauth") return false;
+  return provider.accessProduct === "ChatGPT" || provider.accessProduct === "Claude"
+    || backend.adapterKind === "codex" && provider.api === "openai-responses"
+    || ["claude-code", "claude-agent-sdk-stdio"].includes(backend.adapterKind) && provider.api === "anthropic-messages"
+    || backend.adapterKind === "pi" && ["openai", "openai-codex", "anthropic"].includes(providerId);
+}
+
+function choices(store: ReadStore) {
+  const settings = store.findSetting<unknown>("service", "orchestrator", key);
+  const values = new Map<string, Choice>();
+  if (!settings) return values;
+  const rows = settings.value;
+  const invalid = () => new ConnectError("The original subscription Fast preferences are unreadable.", Code.FailedPrecondition);
+  if (!Array.isArray(rows) || rows.length > limit) throw invalid();
+  for (const row of rows) {
+    if (!row || typeof row.backendId !== "string" || !row.backendId || typeof row.providerId !== "string" || !row.providerId
+      || typeof row.allowFast !== "boolean" || values.has(identity(row))) throw invalid();
+    values.set(identity(row), { backendId: row.backendId, providerId: row.providerId, allowFast: row.allowFast });
+  }
+  return values;
+}
+
+export function subscriptionFastAllowed(store: ReadStore, backend: BackendDescriptor, providerId: string): boolean {
+  if (!eligible(backend, providerId)) return true;
+  try { return choices(store).get(identity({ backendId: backend.id, providerId }))?.allowFast !== false; }
+  catch { return false; }
+}
+
+export function subscriptionSpeedCatalog(store: ReadStore, backend: BackendDescriptor, models: readonly ProviderModel[]) {
+  const restricted = new Set(backend.providers?.filter(row => !subscriptionFastAllowed(store, backend, row.providerId)).map(row => row.providerId));
+  return !restricted.size ? models : models.map(model => restricted.has(model.providerId)
+    ? { ...model, supportsFastMode: false, supportsUltrafastMode: false } : model);
+}
+
+export function portableProviderFastPolicies(store: ReadStore, backends: readonly BackendDescriptor[]) {
+  const saved = choices(store);
+  const entries = backends.flatMap(backend => (backend.providers ?? []).filter(provider => eligible(backend, provider.providerId)).map(provider => {
+    const row = { backendId: backend.id, providerId: provider.providerId };
+    return { ...row, allowFast: saved.get(identity(row))?.allowFast };
+  }));
+  return create(ProviderFastPoliciesSchema, { entries });
+}
+
+export function writeProviderFastPolicies(store: OperationalStore, rows: readonly Choice[], keepExisting: boolean) {
+  const saved = choices(store), seen = new Set<string>();
+  if (!rows.length || rows.length > limit) throw new ConnectError("Choose subscription Fast preferences.", Code.InvalidArgument);
+  let appliedFields = 0;
+  const backends = new Map(store.listBackends().map(row => [row.descriptor.id, row.descriptor]));
+  for (const row of rows) {
+    const id = identity(row), backend = backends.get(row.backendId);
+    if (typeof row.allowFast !== "boolean" || seen.has(id)) throw new ConnectError("Choose one explicit preference per connection.", Code.InvalidArgument);
+    seen.add(id);
+    if (!backend || !eligible(backend, row.providerId)) throw new ConnectError("The original subscription connection is unavailable.", Code.FailedPrecondition);
+    if (keepExisting && saved.has(id)) continue;
+    saved.set(id, { backendId: row.backendId, providerId: row.providerId, allowFast: row.allowFast });
+    appliedFields++;
+  }
+  const values = [...saved.values()];
+  if (values.length > limit || Buffer.byteLength(JSON.stringify(values)) > 256 * 1024) {
+    throw new ConnectError("Too many subscription preferences.", Code.ResourceExhausted);
+  }
+  if (appliedFields) store.setSetting("service", "orchestrator", key, values);
+  return { appliedFields, retainedFields: rows.length - appliedFields };
+}

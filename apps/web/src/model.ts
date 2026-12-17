@@ -5749,6 +5749,7 @@ export interface AppSnapshot {
 }
 
 export interface BackendSettingsUpdate {
+  readonly providerFastPolicy?: { readonly providerId: string; readonly allowFast: boolean };
   readonly enabled?: boolean;
   readonly permissionMode?: PermissionMode;
   readonly planMode?: boolean;

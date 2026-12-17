@@ -6,10 +6,10 @@ import { Code } from "@connectrpc/connect";
 import { BrowserAutomationTarget, SetupBrowserBackendSchema } from "@joko/contracts";
 import { BackendMemoryKind, BlobDisposition, CompletePairingResponseSchema, GitSafetyMode, InputPartSchema, ManagedProcessPriority, McpCredentialTarget, McpServerState, McpTransport, ModelPriceCurrency, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind, RemoteHostAuthenticationMode, RunState, SetupBuiltinTool, SetupProvidersSchema, SetupSettingsOverridesSchema, SetupSshHostsSchema, SubmitOperationRequestSchema, type SubmitOperationRequest } from "@joko/contracts";
 import { RuntimeGovernanceSettingsRepository, SubagentModelSettings } from "@joko/orchestrator";
-import { PI_LIKE_PROFILE } from "@joko/testkit";
+import { CODEX_LIKE_PROFILE, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, expect, it } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, type PairedClient } from "./fixture.js";
-import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import { launchSetupMountedBrowser, type SetupMountedBrowser } from "./setup-mounted-browser.js";
 import { testTimeoutMs } from "./test-deadlines.js";
@@ -450,6 +450,74 @@ it("preserves explicit recovery and memory choices across a service restart and 
   const reset = (await recovered.clients.settings.getSettings({})).settings!.setupOverrides!.memory!;
   expect(reset.makerEnabled).toBeUndefined(); expect(reset.pi?.enabled).toBeUndefined();
 }, 120_000);
+
+it("applies subscription Fast policy to the next queued prompt, preserves task intent and replays only the original receipt", async () => {
+  const backendId = "test-subscription", providerId = "openai", modelId = "text";
+  const route = { backendId, providerId }, speeds: (boolean | "ultrafast")[] = [];
+  class SubscriptionAdapter extends InstrumentedFakeAdapter {
+    override async describe() {
+      return { ...await super.describe(), providers: [{ providerId, displayName: "OpenAI", api: "openai-responses",
+        accessKind: "subscription" as const, accessProduct: "ChatGPT", authenticationState: "not_required" as const,
+        loginMethods: [], supportsLogin: false, supportsLogout: false, supportsModelRefresh: false, supportsRefresh: false }] };
+    }
+    override async send(...args: Parameters<InstrumentedFakeAdapter["send"]>) {
+      const state = await this.inspectSession(node.application.store.getSession(args[1].sessionId).descriptor.binding, args[1]);
+      speeds.push(state.fastMode);
+      return super.send(...args);
+    }
+  }
+  const node = await OrchestratorE2eFixture.start({
+    profiles: [{ ...CODEX_LIKE_PROFILE, id: backendId, models: [{ ...CODEX_LIKE_PROFILE.models[0]!, providerId, modelId, supportsUltrafastMode: true }] }],
+    createAdapter: profile => new SubscriptionAdapter(profile),
+    createAuxiliaryServices: async store => ({ runtimeGovernance: new RuntimeGovernanceSettingsRepository({ store }) })
+  });
+  fixtures.push(node);
+  const actor = await node.pair("Subscription preference owner");
+  const portable = async () => (await actor.clients.settings.getSetupSettingsOverrides({})).overrides?.providerFastPolicy?.entries;
+  const models = async () => (await actor.clients.backend.listModels(route)).models;
+  const group: Payload = { case: "applySetupSettingsGroup", value: { group: {
+    case: "providerFastPolicy", value: { entries: [{ ...route, allowFast: false }] }
+  } } };
+  const patch: Payload = { case: "updateBackendSettings", value: { patch: { backendId, providerFastPolicy: { ...route, allowFast: true } } } };
+  await expect(node.anonymous.operation.submitOperation({ operationId: randomUUID(), connectionId: actor.connectionId,
+    mutation: create(OperationMutationSchema, { payload: group }) })).rejects.toMatchObject({ code: Code.Unauthenticated });
+  await expect(change(actor, { case: "updateBackendSettings", value: { patch: { ...patch.value.patch, enabled: true } } }))
+    .rejects.toMatchObject({ code: Code.InvalidArgument });
+  const inherited = await portable();
+  expect(inherited).toMatchObject([route]);
+  expect(inherited![0]!.allowFast).toBeUndefined();
+  expect(await models()).toMatchObject([{ supportsFastMode: true, supportsUltrafastMode: true }]);
+  const start = (fastMode: boolean) => submit(actor.clients.operation, actor.connectionId,
+    createSessionMutation({ ...route, modelId, targetId: node.targets.get(backendId)!, fastMode }));
+  const sessionId = sessionIdFrom(await start(true));
+  const control = async () => (await actor.clients.queue.getQueueControl({ sessionId })).queueControl!;
+  await submit(actor.clients.operation, actor.connectionId, pauseQueueMutation(await control()));
+  const send = async (id: string, text: string) => {
+    const generation = (await actor.clients.session.getSession({ sessionId: id })).session!.nativeBinding!.runtimeGeneration;
+    return queueRunIdFrom(await submit(actor.clients.operation, actor.connectionId, sendInputMutation(id, generation, text)));
+  };
+  const completed = (runId: string) => expect.poll(async () => (await actor.clients.run.getRun({ runId })).run?.state,
+    { timeout: 15_000 }).toBe(RunState.SUCCEEDED);
+  const first = await send(sessionId, "Already queued");
+  const id = randomUUID(), original = await change(actor, group, id);
+  expect(original.result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 1, retainedFields: 0 } });
+  expect(await portable()).toMatchObject([{ ...route, allowFast: false }]);
+  expect(await models()).toMatchObject([{ supportsFastMode: false, supportsUltrafastMode: false }]);
+  expect(await start(true)).toMatchObject({ state: OperationState.FAILED, error: { code: "FAST_MODE_MODEL_UNSUPPORTED" } });
+  expect(speeds).toEqual([]);
+  await submit(actor.clients.operation, actor.connectionId, resumeQueueMutation(await control()));
+  await completed(first);
+  expect(speeds).toEqual([false]);
+  expect(node.application.store.getSession(sessionId).descriptor.fastMode).toBe(true);
+  const slow = sessionIdFrom(await start(false));
+  expect((await change(actor, patch)).state).toBe(OperationState.SUCCEEDED);
+  expect((await change(actor, group, id)).result?.payload).toEqual(original.result?.payload);
+  expect((await change(actor, group)).result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 0, retainedFields: 1 } });
+  expect(await portable()).toMatchObject([{ ...route, allowFast: true }]);
+  await completed(await send(sessionId, "Restored task choice"));
+  await completed(await send(slow, "Keep standard speed"));
+  expect(speeds).toEqual([false, true, false]);
+});
 
 it("revalidates subagent selections, rolls back a stale second Backend and reconciles the accepted smart-routing generation once", async () => {
   class SubagentAdapter extends InstrumentedFakeAdapter {
