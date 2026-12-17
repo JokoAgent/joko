@@ -16632,6 +16632,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
           allowDownloads: true,
           automationTarget: contract.BrowserAutomationTarget.EXTERNAL,
           useRealProfile: false,
+          pageControlPlugins: [], pageControlKey: "",
           support: contract.CapabilitySupport.UPSTREAM_MISSING,
           supportReason: "No compatible local browser was detected on this Orchestrator node.",
           detectedBrowser: "",
@@ -16658,6 +16659,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
             ? contract.BrowserAutomationTarget.SIDEBAR
             : contract.BrowserAutomationTarget.EXTERNAL,
           useRealProfile: false,
+          pageControlPlugins: [], pageControlKey: "",
           support: contract.CapabilitySupport.TEMPORARILY_UNAVAILABLE,
           supportReason: "Browser settings are unavailable on this Orchestrator node.",
           detectedBrowser: "",

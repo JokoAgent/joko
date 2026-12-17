@@ -103,3 +103,30 @@ request ID on stdout. The host sets `params.downloads` to the exact leased file
 paths for that request. Read those files during the request and return the
 processed result. Node calls use the active tool ID. The host removes private
 paths from worker replies and expires receipts when the approval changes.
+
+## Browser companion
+
+A plugin that supplies a browser companion declares `runtime.browserExtension`
+alongside its Node worker. The owner approves the worker and page control
+separately. For example, a plugin may include this declaration.
+
+```json
+{
+  "pageControl": true,
+  "extensionIds": ["abcdefghijklmnopabcdefghijklmnop"],
+  "nativeHost": { "name": "org.example.browser", "binary": "bin" }
+}
+```
+
+Use the actual Chromium extension IDs and your own native messaging host name.
+Ship the matching host in `bin/<platform>-<arch>/joko-browser-native` with
+`.exe` on Windows. The service verifies the installed package before registration.
+The host receives the browser's origin and a binding request for a local port.
+It checks the origin against the IDs in its adjacent `connections/<port>.json`
+and sends the matching client's ID, origin and public key to the local bridge.
+Keep the connection token inside the native host.
+
+In Automation settings select the user browser and the approved plugin. Automatic
+selection works when exactly one approved installation is available. If you
+replace a selected package, select the new installation again. Changing browser
+mode or revoking approval closes the connection.

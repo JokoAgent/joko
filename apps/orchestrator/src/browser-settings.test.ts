@@ -32,6 +32,33 @@ const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
 
 describe("BrowserSettingsController Target policy", () => {
+  it("persists an exact page control installation and rolls back a selection revoked during activation", async () => {
+    const { store } = createFixture();
+    const first = { key: "a".repeat(64), extensionId: "first", name: "Browser", version: "1.0" };
+    const other = { ...first, key: "b".repeat(64), extensionId: "other" };
+    let approved = [first, other];
+    const rollback = vi.fn(async () => {});
+    const refresh = vi.fn(async ({ next }: BrowserSettingsTransition) => {
+      if (next.pageControlKey === other.key) approved = [first];
+      return rollback;
+    });
+    const createController = () => new BrowserSettingsController({ store, defaults: DEFAULTS, pageControlPlugins: () => approved,
+      hooks: { start: vi.fn(), stop: vi.fn(), refresh } });
+    const controller = createController();
+    const patch = (key: string) => controller.apply(create(BrowserSettingsPatchSchema, {
+      browserProviderId: "browser", automationTarget: BrowserAutomationTarget.USER_BROWSER, pageControlKey: key
+    }));
+    expect(controller.snapshot().pageControlPlugins).toMatchObject([first, other]);
+    await expect(patch("c".repeat(64))).rejects.toBeInstanceOf(BrowserSettingsValidationError);
+    expect(refresh).not.toHaveBeenCalled();
+    await patch(first.key);
+    expect(createController().snapshot().pageControlKey).toBe(first.key);
+    await expect(patch(other.key)).rejects.toBeInstanceOf(BrowserSettingsValidationError);
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(controller.pageControlKey()).toBe(first.key);
+    expect((await patch("")).pageControlKey).toBe("");
+  });
+
   it("uses the same durable placement row for Agent mode changes and compensates authority loss before commit", async () => {
     const fixture = createFixture();
     expect(await fixture.controller.setAutomationTarget("sidebar")).toBe("sidebar");

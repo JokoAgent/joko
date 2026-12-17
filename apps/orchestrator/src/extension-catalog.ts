@@ -6,7 +6,7 @@ import { operationBodyHash, type OperationalStore } from "@joko/store";
 
 import type { CredentialKind, CredentialManager } from "./credential-manager.js";
 import type { ExtensionRuntimeDescriptor, ExtensionRoutineEventsDescriptor, ExtensionMainViewDescriptor, ExtensionTaskViewDescriptor, ExtensionSettingsDescriptor, ExtensionRecommendationDescriptor, ExtensionTaskEngineDescriptor } from "./extension-surface-manifest.js";
-import { EXTENSION_NODE_PERMISSION_ID } from "./extension-surface-manifest.js";
+import { BROWSER_PAGE_CONTROL_PERMISSION_ID, EXTENSION_NODE_PERMISSION_ID } from "./extension-surface-manifest.js";
 import type { ExtensionSourceDescriptor } from "./extension-source-manager.js";
 import type { McpServerDescriptor, McpServerInput } from "./mcp-router.js";
 import type { PiResourceDescriptor } from "./resource-manager.js";
@@ -816,7 +816,7 @@ export class ExtensionCatalogManager {
       tools,
       permissions: definition.permissions.map((permission) => ({
         ...permission,
-        granted: permission.id.startsWith("task-engine:") || permission.id.startsWith("task-engine-accounts:") || permission.id === EXTENSION_NODE_PERMISSION_ID
+        granted: permission.id.startsWith("task-engine:") || permission.id.startsWith("task-engine-accounts:") || permission.id === EXTENSION_NODE_PERMISSION_ID || permission.id === BROWSER_PAGE_CONTROL_PERMISSION_ID
           ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
             && record.authorization?.values[permission.id] === true
           : setup.state === "ready" || setup.state === "not_required"
@@ -920,6 +920,7 @@ function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, for
     ...(runtime.mail ? [{ id: "runtime-mail", label: "Mail drafts", description: "Uses the host mail editor with its provider account adapters.", required: true }] : []),
     ...(runtime.network ? [{ id: `runtime-network:${digest(runtime.network)}`, label: "Network access", description: `HTTPS requests to: ${[...runtime.network.hosts, ...(runtime.network.connections?.length ? ["addresses configured in connection settings"] : [])].join(", ")}. Protected credentials stay in the host.`, required: true }] : []),
     ...(runtime.node ? [NODE_WORKER_SETUP] : []),
+    ...browserPageControlSetup(runtime),
     ...(runtime.agent ? [{ id: "runtime-task-continuation", label: "Task continuation", description: "May continue the original task once after an explicit card action.", required: true }] : []),
     ...(runtime.tasks ? [{ id: "runtime-managed-tasks", label: "Managed tasks", description: "Creates and controls its own ordinary tasks using your selected model and task permissions.", required: true }] : []),
     ...(runtime.targets ? [{ id: "runtime-targets", label: "Deliver to projects, tasks and partners", description: "Lists local target names and sends plugin text or images to a selected target. This does not grant access to its message history.", required: true }] : []),
@@ -957,6 +958,14 @@ function taskEngineSetup(engines: readonly ExtensionTaskEngineDescriptor[]): rea
   }] : [])]);
 }
 
+function browserPageControlSetup(runtime?: ExtensionRuntimeDescriptor): SetupRequirement[] {
+  const declaration = runtime?.browserExtension;
+  if (!declaration) return [];
+  return [{ id: BROWSER_PAGE_CONTROL_PERMISSION_ID, kind: "confirmation", required: true,
+    label: "Allow browser page control",
+    description: `When selected, install the native messaging host ${declaration.nativeHost.name} on this computer. The approved browser extensions can read and interact with pages in your signed-in browser. Extension IDs are ${declaration.extensionIds.join(", ")}.` }];
+}
+
 const NODE_WORKER_SETUP: SetupRequirement = { id: EXTENSION_NODE_PERMISSION_ID, label: "Run the packaged Node worker",
   description: "Runs the installed worker on the service computer under its operating-system account. The worker can read verified downloads for this installation.",
   kind: "confirmation", required: false };
@@ -964,7 +973,7 @@ const NODE_WORKER_SETUP: SetupRequirement = { id: EXTENSION_NODE_PERMISSION_ID, 
 function runtimeSetup(extensionId: string, runtime: ExtensionRuntimeDescriptor | undefined): readonly SetupRequirement[] {
   const network = runtime?.network;
   const pick: readonly SetupRequirement[] = runtime?.pick ? [{ id: "directory-confirmation", label: "Allow directory selection", description: "The plugin can request a native chooser and receive a bounded read deposit only for a directory you explicitly select.", kind: "confirmation", required: true }] : [];
-  const node = runtime?.node ? [NODE_WORKER_SETUP] : [];
+  const node = runtime?.node ? [NODE_WORKER_SETUP, ...browserPageControlSetup(runtime)] : [];
   if (!network) return [...pick, ...node];
   return [...(network.secrets ?? []).filter(secret => secret.source !== "oauth").map(secret => ({ id: `network-secret:${secret.key}`, label: secret.label,
     description: secret.hint ?? `Protected ${secret.inject.header} credential for ${(secret.inject.hosts ?? network.hosts).join(", ")}.`,

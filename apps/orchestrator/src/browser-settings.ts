@@ -37,6 +37,7 @@ export interface BrowserRuntimeSettings {
   readonly allowDownloads: boolean;
   readonly automationTarget: BrowserAutomationMode;
   readonly useRealProfile?: boolean;
+  readonly pageControlKey?: string;
 }
 
 export interface BrowserSettingsTransition {
@@ -62,6 +63,7 @@ export interface BrowserSettingsControllerOptions {
   readonly scopeId?: string;
   readonly now?: () => number;
   readonly detectedBrowser?: string;
+  readonly pageControlPlugins?: () => ReadonlyArray<{ key: string; extensionId: string; name: string; version: string }>;
 }
 
 export type BrowserBackendHealthFailureReason =
@@ -74,6 +76,7 @@ export type BrowserBackendHealthFailureReason =
   | "pluginMissing"
   | "browserMissing"
   | "pluginUpdating"
+  | "nativeBindingUnavailable"
   | "pluginSelectionRequired";
 
 export interface BrowserBackendHealthState {
@@ -92,6 +95,7 @@ interface StoredBrowserServiceSettings {
   readonly allowDownloads: boolean;
   readonly automationTarget: BrowserAutomationMode;
   readonly useRealProfile: boolean;
+  readonly pageControlKey?: string;
 }
 
 interface StoredBrowserTargetSettings {
@@ -135,12 +139,14 @@ export class BrowserSettingsController {
   readonly #defaultEnabled: boolean;
   readonly #now: () => number;
   readonly #detectedBrowser: string;
+  readonly #pageControlPlugins: NonNullable<BrowserSettingsControllerOptions["pageControlPlugins"]>;
   #backendHealth: BrowserBackendHealthState = { active: false, status: "disconnected", canRecover: true };
   #tail: Promise<void> = Promise.resolve();
 
   constructor(options: BrowserSettingsControllerOptions) {
     this.#store = options.store;
     this.#hooks = options.hooks;
+    this.#pageControlPlugins = options.pageControlPlugins ?? (() => []);
     this.#scopeId = nonBlankScopeId(options.scopeId ?? DEFAULT_SCOPE_ID);
     this.#now = options.now ?? Date.now;
     this.#detectedBrowser = options.detectedBrowser?.trim() ?? "";
@@ -174,6 +180,8 @@ export class BrowserSettingsController {
       allowDownloads: value.allowDownloads,
       automationTarget: toProtoAutomationTarget(value.automationTarget),
       useRealProfile: value.useRealProfile,
+      pageControlKey: value.pageControlKey ?? "",
+      pageControlPlugins: [...this.#pageControlPlugins()],
       support: CapabilitySupport.SUPPORTED,
       supportReason: "",
       detectedBrowser: this.#detectedBrowser,
@@ -220,6 +228,7 @@ export class BrowserSettingsController {
 
   profileDisplayName(): string { return this.#serviceSettings().profileDisplayName; }
   automationTarget(): BrowserAutomationMode { return this.#serviceSettings().automationTarget; }
+  pageControlKey(): string { return this.#serviceSettings().pageControlKey ?? ""; }
   useRealProfile(): boolean { return this.#serviceSettings().useRealProfile; }
   takeoverTimeout(): number { return this.#serviceSettings().takeoverTimeoutMs; }
   uploadAllowed(): boolean { return this.#serviceSettings().allowUploads; }
@@ -235,8 +244,16 @@ export class BrowserSettingsController {
 
     const serviceRecord = this.#serviceRecord();
     const previousService = decodeServiceSettings(serviceRecord.value, this.#providerId);
+    const requestedKey = patch.pageControlKey;
+    const requireSelection = () => {
+      if (requestedKey !== undefined && requestedKey !== "" && !this.#pageControlPlugins().some(plugin => plugin.key === requestedKey)) {
+        throw new BrowserSettingsValidationError("patch.page_control_key", "The selected browser plugin installation is no longer authorized.");
+      }
+    };
+    requireSelection();
     const nextService = validateServiceSettings({
       ...previousService,
+      ...(requestedKey === undefined ? {} : { pageControlKey: requestedKey }),
       ...(patch.profileDisplayName === undefined ? {} : { profileDisplayName: validateProfileDisplayName(patch.profileDisplayName, "patch.profile_display_name") }),
       ...(patch.takeoverTimeout === undefined ? {} : { takeoverTimeoutMs: validateTakeoverTimeout(patch.takeoverTimeout) }),
       ...(patch.allowUploads === undefined ? {} : { allowUploads: strictBoolean(patch.allowUploads, "patch.allow_uploads") }),
@@ -270,6 +287,7 @@ export class BrowserSettingsController {
     const at = this.#now();
     try {
       assertCurrent?.();
+      requireSelection();
       this.#store.transaction((store) => {
         if (serviceChanged) store.setSetting(SERVICE_SCOPE_TYPE, this.#scopeId, this.#serviceSettingKey, encodeServiceSettings(nextService), at);
         if (targetChanged && target !== undefined) {
@@ -324,7 +342,7 @@ export class BrowserSettingsController {
 }
 
 function lifecycleEffect(previous: BrowserRuntimeSettings, next: BrowserRuntimeSettings, targetChanged: boolean): BrowserSettingsEffect | undefined {
-  if (previous.automationTarget !== next.automationTarget || (previous.useRealProfile === true) !== (next.useRealProfile === true)) return "refresh";
+  if (previous.automationTarget !== next.automationTarget || previous.pageControlKey !== next.pageControlKey || (previous.useRealProfile === true) !== (next.useRealProfile === true)) return "refresh";
   if (!targetChanged) return undefined;
   if (!previous.enabled && next.enabled) return "start";
   if (previous.enabled && !next.enabled) return "stop";
@@ -340,6 +358,7 @@ function encodeServiceSettings(value: Omit<BrowserRuntimeSettings, "enabled">): 
     allowUploads: value.allowUploads,
     allowDownloads: value.allowDownloads,
     automationTarget: value.automationTarget,
+    ...(value.pageControlKey ? { pageControlKey: value.pageControlKey } : {}),
     useRealProfile: value.useRealProfile === true
   };
 }
@@ -349,6 +368,7 @@ function decodeServiceSettings(value: unknown, expectedProviderId: string): Stor
   const settings = validateServiceSettings({
     browserProviderId: value["browserProviderId"], profileDisplayName: value["profileDisplayName"], takeoverTimeoutMs: value["takeoverTimeoutMs"],
     allowUploads: value["allowUploads"], allowDownloads: value["allowDownloads"], automationTarget: value["automationTarget"],
+    pageControlKey: value["pageControlKey"],
     useRealProfile: value["useRealProfile"] === undefined ? false : value["useRealProfile"]
   });
   if (settings.browserProviderId !== expectedProviderId) throw new BrowserSettingsValidationError("stored.browser_provider_id", "Stored Browser settings belong to a different Provider.");
@@ -364,16 +384,21 @@ function decodeTargetSettings(value: unknown, expectedProviderId: string): Store
 
 function validateRuntimeSettings(value: {
   readonly browserProviderId: unknown; readonly enabled: unknown; readonly profileDisplayName: unknown; readonly takeoverTimeoutMs: unknown;
-  readonly allowUploads: unknown; readonly allowDownloads: unknown; readonly automationTarget: unknown; readonly useRealProfile?: unknown;
+  readonly allowUploads: unknown; readonly allowDownloads: unknown; readonly automationTarget: unknown; readonly useRealProfile?: unknown; readonly pageControlKey?: unknown;
 }): BrowserRuntimeSettings {
   return { ...validateServiceSettings(value), enabled: strictBoolean(value.enabled, "enabled") };
 }
 
 function validateServiceSettings(value: {
   readonly browserProviderId: unknown; readonly profileDisplayName: unknown; readonly takeoverTimeoutMs: unknown;
-  readonly allowUploads: unknown; readonly allowDownloads: unknown; readonly automationTarget: unknown; readonly useRealProfile?: unknown;
+  readonly allowUploads: unknown; readonly allowDownloads: unknown; readonly automationTarget: unknown; readonly useRealProfile?: unknown; readonly pageControlKey?: unknown;
 }): Omit<BrowserRuntimeSettings, "enabled"> & { readonly useRealProfile: boolean } {
+  if (value.pageControlKey !== undefined && value.pageControlKey !== ""
+    && (typeof value.pageControlKey !== "string" || !/^[a-f0-9]{64}$/u.test(value.pageControlKey))) {
+    throw new BrowserSettingsValidationError("page_control_key", "Invalid browser plugin selection.");
+  }
   return {
+    ...(typeof value.pageControlKey === "string" && value.pageControlKey ? { pageControlKey: value.pageControlKey } : {}),
     browserProviderId: validateProviderId(value.browserProviderId, "browser_provider_id"),
     profileDisplayName: validateProfileDisplayName(value.profileDisplayName, "profile_display_name"),
     takeoverTimeoutMs: validateTakeoverTimeoutMilliseconds(value.takeoverTimeoutMs),
@@ -459,6 +484,7 @@ function sameServiceSettings(left: Omit<BrowserRuntimeSettings, "enabled">, righ
   return left.browserProviderId === right.browserProviderId && left.profileDisplayName === right.profileDisplayName
     && left.takeoverTimeoutMs === right.takeoverTimeoutMs && left.allowUploads === right.allowUploads
     && left.allowDownloads === right.allowDownloads && left.automationTarget === right.automationTarget
+    && left.pageControlKey === right.pageControlKey
     && (left.useRealProfile === true) === (right.useRealProfile === true);
 }
 
@@ -471,7 +497,7 @@ function validateBackendHealth(value: BrowserBackendHealthState): BrowserBackend
     || !["ready", "recovering", "disconnected", "unavailable", "error"].includes(value.status)
     || (value.reason !== undefined && ![
       "disposing", "hostUnavailable", "startFailed", "statusFailed", "recoveryFailed",
-      "extensionDisconnected", "pluginMissing", "browserMissing", "pluginUpdating", "pluginSelectionRequired"
+      "extensionDisconnected", "pluginMissing", "browserMissing", "pluginUpdating", "pluginSelectionRequired", "nativeBindingUnavailable"
     ].includes(value.reason))) {
     throw new BrowserSettingsValidationError("backend_health", "Browser Backend health is invalid.");
   }
@@ -500,6 +526,7 @@ function toProtoBackendFailureReason(value: BrowserBackendHealthState["reason"])
     case "browserMissing": return BrowserBackendFailureReason.BROWSER_MISSING;
     case "pluginUpdating": return BrowserBackendFailureReason.PLUGIN_UPDATING;
     case "pluginSelectionRequired": return BrowserBackendFailureReason.PLUGIN_SELECTION_REQUIRED;
+    case "nativeBindingUnavailable": return BrowserBackendFailureReason.NATIVE_BINDING_UNAVAILABLE;
     case undefined: return BrowserBackendFailureReason.UNSPECIFIED;
   }
 }

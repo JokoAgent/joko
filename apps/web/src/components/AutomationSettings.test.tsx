@@ -86,6 +86,19 @@ describe("AutomationSettings", () => {
       .toContain("Your browser extension is connected.");
   });
 
+  it("selects an approved installation by key even with identical browser plugin names", async () => {
+    const controller = controllerFixture();
+    const plugins = ["a", "b"].map(id => ({ key: id.repeat(64), extensionId: "extension-" + id, name: "Browser", version: "1.0" }));
+    const container = await render(controller, snapshot({ target: "user-browser", pageControlPlugins: plugins,
+      backendHealth: { active: false, status: "error", reason: "nativeBindingUnavailable", canRecover: true } }));
+    expect(container.textContent).toContain("Could not register the browser connection");
+    const trigger = required(container.querySelector<HTMLButtonElement>('[aria-label="Browser control plugin"]'));
+    await act(async () => trigger.click());
+    const option = required([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.includes("extension-b")) ?? null);
+    await act(async () => option.click());
+    expect(controller.updateBrowserSettings).toHaveBeenCalledWith("browser-local", { pageControlKey: plugins[1]!.key });
+  });
+
   it("opens a detected external browser and uses a forced external Chrome download when missing", async () => {
     const controller = controllerFixture();
     const detected = await render(controller, snapshot());
@@ -585,6 +598,7 @@ async function renderSettings(root: Root, controller: AppController, value: AppS
 function snapshot(overrides: {
   readonly target?: "sidebar" | "external" | "user-browser";
   readonly useRealProfile?: boolean;
+  readonly pageControlPlugins?: AppSnapshot["settings"]["browsers"][number]["pageControlPlugins"];
   readonly backendHealth?: AppSnapshot["settings"]["browsers"][number]["backendHealth"];
   readonly detectedBrowser?: string;
   readonly browserState?: AppSnapshot["browsers"][number]["state"];
@@ -636,6 +650,7 @@ function snapshot(overrides: {
         allowDownloads: true,
         automationTarget: overrides.target ?? "external",
         useRealProfile: overrides.useRealProfile ?? false,
+        pageControlPlugins: overrides.pageControlPlugins,
         support: "supported",
         supportReason: "",
         detectedBrowser: overrides.detectedBrowser ?? "Google Chrome",

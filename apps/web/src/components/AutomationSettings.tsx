@@ -27,7 +27,7 @@ import type {
   ComputerAutomationSettingsView
 } from "../model.js";
 import type { RunAction, Translator } from "./types.js";
-import { Button, cx, CheckboxControl, SwitchControl } from "./ui.js";
+import { Button, cx, CheckboxControl, SelectControl, SwitchControl } from "./ui.js";
 import {
   androidConnectionGuideKind,
   androidDeviceLabel,
@@ -299,6 +299,20 @@ function BrowserAutomationCard({ controller, settings, targetId, runAction, t }:
                 saveServiceSettings();
               }}
             >
+              {target === "user-browser" && (settings.pageControlPlugins?.length || settings.pageControlKey) ? (
+                <div className="setting-row">
+                  <strong>{t("settings.browserPageControlPlugin")}</strong>
+                  <SelectControl aria-label={t("settings.browserPageControlPlugin")} disabled={!configurable || pending}
+                    value={settings.pageControlKey ?? ""} onChange={event => update({ pageControlKey: event.currentTarget.value })}>
+                    <option value="">{t("settings.browserPageControlAutomatic")}</option>
+                    {settings.pageControlKey && !settings.pageControlPlugins?.some(item => item.key === settings.pageControlKey) &&
+                      <option disabled value={settings.pageControlKey}>{t("settings.automationUnavailable")}</option>}
+                    {settings.pageControlPlugins?.map(plugin => <option value={plugin.key} key={plugin.key}>
+                      {plugin.name} {plugin.version} ({plugin.extensionId})
+                    </option>)}
+                  </SelectControl>
+                </div>
+              ) : null}
               <div className="setting-row">
                 <div>
                   <strong>{t("settings.browserProfile")}</strong>
@@ -1322,6 +1336,7 @@ function browserHealthReasonKey(
     case "pluginMissing": return "settings.automationUserBrowserPluginMissing";
     case "browserMissing": return "settings.automationUserBrowserMissing";
     case "pluginUpdating": return "settings.automationUserBrowserPluginUpdating";
+    case "nativeBindingUnavailable": return "settings.automationUserBrowserNativeUnavailable";
     case "pluginSelectionRequired": return "settings.automationUserBrowserPluginSelectionRequired";
     case undefined: return "settings.automationSidebarError";
   }
@@ -1337,6 +1352,7 @@ function userBrowserHealthReasonKey(
     case "pluginMissing": return "settings.automationUserBrowserPluginMissing";
     case "browserMissing": return "settings.automationUserBrowserMissing";
     case "pluginUpdating": return "settings.automationUserBrowserPluginUpdating";
+    case "nativeBindingUnavailable": return "settings.automationUserBrowserNativeUnavailable";
     case "pluginSelectionRequired": return "settings.automationUserBrowserPluginSelectionRequired";
     default: return browserHealthReasonKey(reason);
   }

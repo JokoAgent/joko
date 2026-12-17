@@ -180,6 +180,7 @@ export class UserBrowserBackend {
   readonly #clientBoots = new Map<string, string>();
   readonly #everReady = new Set<string>();
   #nextAlias = 1;
+  #activeBridge?: BrowserExtensionBridge;
   #disposed = false;
   #lastFailedLaunchAt: number | null = null;
   #preparing: { wantsLaunch: boolean; promise: Promise<string | undefined> } | null = null;
@@ -193,6 +194,12 @@ export class UserBrowserBackend {
       return actionFailed(request.action, "User browser backend is disposed.", "BROWSER_RUNTIME_UNAVAILABLE");
     }
     try {
+      const bridge = this.#options.getPageControl()?.bridge;
+      if (this.#activeBridge !== bridge) {
+        this.#resetTargets();
+        this.#activeBridge = bridge;
+      }
+      const current = () => !this.#disposed && this.#options.getPageControl()?.bridge === bridge;
       let disconnectedMessage: string | undefined;
       if (
         !["status", "doctor", "profiles", "stop"].includes(request.action)
@@ -201,11 +208,10 @@ export class UserBrowserBackend {
       ) {
         disconnectedMessage = await this.#ensureConnected(request);
       }
-      if (this.#disposed) {
-        return actionFailed(request.action, "User browser backend is disposed.", "BROWSER_RUNTIME_UNAVAILABLE");
-      }
+      if (!current()) return actionFailed(request.action, "Browser plugin changed.", "BROWSER_RUNTIME_UNAVAILABLE");
       const result = await this.#dispatch(request, disconnectedMessage);
-      if (!this.#disposed) this.#noteSessionTab(request, result);
+      if (!current()) return actionFailed(request.action, "Browser plugin changed. Check the page before retrying.", "BROWSER_RUNTIME_UNAVAILABLE");
+      this.#noteSessionTab(request, result);
       return result;
     } catch (error) {
       return actionFailed(request.action, error instanceof Error ? error.message : String(error));
@@ -216,7 +222,7 @@ export class UserBrowserBackend {
     const tabs = this.#sessionTabs.get(sessionId);
     this.#sessionTabs.delete(sessionId);
     const control = this.#options.getPageControl();
-    if (!tabs || !control) return;
+    if (!tabs || !control || control.bridge !== this.#activeBridge) return;
     for (const { clientId, tabId } of tabs.values()) {
       if (!this.#parity(control, clientId)) continue;
       await control.bridge.act("unmark", { browser: clientId, tabId }, { taskId: sessionId }).catch(() => undefined);
@@ -225,6 +231,11 @@ export class UserBrowserBackend {
 
   async dispose(): Promise<void> {
     this.#disposed = true;
+    this.#activeBridge = undefined;
+    this.#resetTargets();
+  }
+
+  #resetTargets(): void {
     this.#targets.clear();
     this.#sessionTabs.clear();
     this.#clientBoots.clear();
@@ -677,6 +688,7 @@ export class UserBrowserBackend {
         browser: client.id,
         limit: Math.min(100, Math.max(1, req.limit ?? 50))
       });
+      if (this.#options.getPageControl()?.bridge !== gate.control.bridge) return actionFailed(req.action, "Browser plugin changed.");
       if (!listed.ok) return this.#failureResult(req.action, listed);
       if (listed.truncated !== true) complete.add(client.id);
       for (const tab of (Array.isArray(listed.tabs) ? listed.tabs : []) as Array<Record<string, unknown>>) {
@@ -727,6 +739,7 @@ export class UserBrowserBackend {
     const job = existing && existing.clientId === picked.clientId
       ? await this.#pageJob(gate.control, existing, "navigate", { url: req.url }, req.taskId)
       : await gate.control.bridge.act("open", { url: req.url, browser: picked.clientId }, req.taskId ? { taskId: req.taskId } : undefined);
+    if (this.#options.getPageControl()?.bridge !== gate.control.bridge) return actionFailed(req.action, "Browser plugin changed.");
     if (!job.ok) return this.#failureResult(req.action, job);
     if (typeof job.tabId !== "number") {
       return actionFailed(req.action, "Browser extension did not return a tab id.");

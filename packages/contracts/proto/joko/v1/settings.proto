@@ -570,6 +570,9 @@ message BrowserSettings {
   repeated BrowserTargetSettings target_settings = 11;
   BrowserBackendHealth backend_health = 12;
   bool use_real_profile = 13;
+  repeated BrowserPageControlPlugin page_control_plugins = 14;
+  // Empty selects only a single unambiguous approved installation.
+  string page_control_key = 15;
 }
 
 // Browser tools are frozen into newly-created Agent runtimes per Target.
@@ -602,6 +605,7 @@ enum BrowserBackendFailureReason {
   BROWSER_BACKEND_FAILURE_REASON_BROWSER_MISSING = 8;
   BROWSER_BACKEND_FAILURE_REASON_PLUGIN_UPDATING = 9;
   BROWSER_BACKEND_FAILURE_REASON_PLUGIN_SELECTION_REQUIRED = 10;
+  BROWSER_BACKEND_FAILURE_REASON_NATIVE_BINDING_UNAVAILABLE = 11;
 }
 
 message BrowserBackendHealth {
@@ -1788,6 +1792,7 @@ message BrowserSettingsPatch {
   // Required when enabled is present; ignored for service-level fields.
   string target_id = 8;
   optional bool use_real_profile = 9;
+  optional string page_control_key = 10;
 }
 
 message ComputerAutomationSettingsPatch {
@@ -2020,4 +2025,12 @@ message ToolPolicySettingsPatch {
   string target_id = 2;
   optional bool enabled = 3;
   bool reset = 4;
+}
+
+// Service-owned selection identity. Never contains native tokens or executable paths.
+message BrowserPageControlPlugin {
+  string key = 1;
+  string extension_id = 2;
+  string name = 3;
+  string version = 4;
 }

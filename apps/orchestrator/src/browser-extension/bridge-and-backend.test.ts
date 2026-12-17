@@ -4,7 +4,16 @@ import os from "node:os";
 import path from "node:path";
 
 import { WebSocket } from "ws";
+import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CredentialManager } from "../credential-manager.js";
+import { CredentialVault } from "../credential-vault.js";
+import { ExtensionCatalogManager } from "../extension-catalog.js";
+import { BROWSER_PAGE_CONTROL_PERMISSION_ID, EXTENSION_NODE_PERMISSION_ID, parseExtensionRuntime } from "../extension-surface-manifest.js";
+import { PiResourceManager } from "../resource-manager.js";
+import { mkdtemp } from "../test-paths.js";
+import { createBrowserNativeBinding } from "./native-binding.js";
+import { BrowserPageControlHost } from "./page-control.js";
 
 import {
   BROWSER_EXTENSION_WIRE_VERSION,
@@ -264,6 +273,94 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
       body: JSON.stringify({ taskId: "unseen-task" })
     });
     expect(openDenied.status).toBe(403);
+  });
+
+  it("registers the inspected plugin only after both grants and retires the bridge on revocation", { timeout: 30_000 }, async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "joko-browser-plugin-"));
+    tempDirs.push(root);
+    const store = new OperationalStore(path.join(root, "store.db"));
+    const source = path.join(root, "plugin"), registration = path.join(root, "registration");
+    const extensionId = "c".repeat(32);
+    const name = "ai.joko.test.browser";
+    const declaration = { pageControl: true, extensionIds: [extensionId], nativeHost: { name, binary: "bin" } };
+    const runtime = { html: "ui/index.html", node: { entry: "worker.mjs", methods: ["status"] },
+      tools: [{ name: "status", description: "Browser information", inputSchema: { type: "object" } }],
+      browserExtension: declaration };
+    const manifest = { entry: "extension.ts", runtime };
+    expect(() => parseExtensionRuntime({ ...runtime, node: undefined })).toThrow(/Node worker/u);
+    expect(() => parseExtensionRuntime({ ...runtime, browserExtension: { ...declaration, extensionIds: ["*"] } })).toThrow();
+    expect(() => parseExtensionRuntime({ ...runtime, browserExtension: { ...declaration, nativeHost: { name, binary: "../bin" } } })).toThrow();
+    store.upsertBackend({ id: "pi", displayName: "Pi", version: "1.5.2", health: "healthy", adapterKind: "pi",
+      instanceGeneration: 1, installationState: "installed", authenticationState: "not_required", models: [], tools: [], diagnostics: [],
+      capabilities: new Map([["runtime.resources", { key: "runtime.resources", supported: true, options: ["package"] }]]) });
+    const resources = new PiResourceManager({ store, managedRoot: path.join(root, "resources") });
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(path.join(root, "vault.key")), storagePath: path.join(root, "credentials.json") });
+    const catalog = new ExtensionCatalogManager({ store, credentials });
+    const profile = path.join(root, "private-profile");
+    const host = new BrowserPageControlHost({
+      catalog, resources, directory: path.join(root, "staging"), hostId: "isolated-node",
+      createBridge: options => new BrowserExtensionBridge({ ...options, ports: [0] }),
+      createBinding: options => createBrowserNativeBinding({ ...options, platform: "linux", arch: "x64", root: registration, profiles: [profile] })
+    });
+    const backend = new UserBrowserBackend({ getPageControl: () => host.current(), getUnavailableReason: () => host.unavailableReason() });
+    try {
+      await credentials.initialize();
+      await resources.initialize();
+      catalog.initialize();
+      await fs.mkdir(profile);
+      await fs.mkdir(path.join(source, "bin/linux-x64"), { recursive: true });
+      await fs.mkdir(path.join(source, "ui"));
+      await fs.writeFile(path.join(source, "bin/linux-x64/joko-browser-native"), "fixture-native-host");
+      await fs.writeFile(path.join(source, "package.json"), JSON.stringify({ name: "@joko-test/page-control", version: "0.4.65",
+        pi: { extensions: [manifest.entry] }, joko: { extensionSurfaces: { schemaVersion: 1, extensions: [manifest] } } }));
+      await fs.writeFile(path.join(source, manifest.entry), "export default function setup() {}\n");
+      await fs.writeFile(path.join(source, runtime.html), "<!doctype html><title>Browser plugin</title>");
+      await fs.writeFile(path.join(source, runtime.node.entry), "export {};\n");
+      const discovered = await resources.discoverPackage({ backendId: "pi", scope: "managed", source: { kind: "local", path: source } });
+      await resources.approve(discovered.id, discovered.discoveredRevision, "connection-owner");
+      await resources.install(discovered.id);
+      const resource = await resources.setEnabled(discovered.id, true);
+      let plugin = catalog.reconcile([resource], []).entries.find(item => item.runtime?.browserExtension)!;
+      const approve = (fields: string[]) => {
+        plugin = catalog.beginSetup(plugin.id, plugin.revision);
+        const attemptId = plugin.setup.attemptId!;
+        for (const fieldId of fields) plugin = catalog.submitSetupInteraction({
+          extensionId: plugin.id, attemptId, fieldId, value: true, expectedRevision: plugin.revision
+        });
+        plugin = catalog.completeSetup(plugin.id, attemptId, plugin.revision);
+      };
+      approve([BROWSER_PAGE_CONTROL_PERMISSION_ID]);
+      await host.configure("");
+      expect(host.plugins()).toEqual([]);
+      expect(host.current()).toBeNull();
+      await host.configure(null);
+      approve([BROWSER_PAGE_CONTROL_PERMISSION_ID, EXTENSION_NODE_PERMISSION_ID]);
+      const selected = host.plugins()[0]!;
+      expect(selected.extensionId).toBe(plugin.id);
+      await host.configure("f".repeat(64));
+      expect(host.unavailableReason()).toBe("plugin-selection-required");
+      expect(host.current()).toBeNull();
+      await host.configure(selected.key);
+      const control = host.current();
+      expect(control?.pluginId).toBe(plugin.id);
+      const bridge = control!.bridge;
+      const file = path.join(profile, "NativeMessagingHosts", name + ".json");
+      const installed = JSON.parse(await fs.readFile(file, "utf8")) as { path: string; allowed_origins: string[] };
+      expect(installed.allowed_origins).toEqual(["chrome-extension://" + extensionId + "/"]);
+      expect(await fs.readFile(installed.path, "utf8")).toBe("fixture-native-host");
+      const connection = path.join(path.dirname(installed.path), "connections", bridge.listeningPort + ".json");
+      const { token } = JSON.parse(await fs.readFile(connection, "utf8")) as { token: string };
+      expect(await backend.call({ action: "status" })).toMatchObject({ data: { configured: true, connected: false } });
+      await connectExtension(bridge, { extensionId, nativeToken: token });
+      expect(await backend.call({ action: "status" })).toMatchObject({ data: { plugin: plugin.id, connected: true } });
+      await catalog.revokeSetup(plugin.id, plugin.revision, () => {});
+      expect(host.current()).toBeNull();
+      await host.configure(selected.key);
+      expect(await backend.call({ action: "status" })).toMatchObject({ data: { configured: false } });
+      expect(bridge.listeningPort).toBe(0);
+      await expect(fs.stat(connection)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await host.close(); await backend.dispose(); store.close(); }
   });
 
   it("routes UserBrowserBackend actions, tab aliases, inline uploads, and boot invalidation", async () => {

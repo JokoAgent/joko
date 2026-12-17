@@ -82,6 +82,13 @@ export interface ExtensionEngineAccountWorker {
 
 export const EXTENSION_NODE_PERMISSION_ID = "runtime-node-worker";
 
+export const BROWSER_PAGE_CONTROL_PERMISSION_ID = "runtime-browser-page-control";
+export interface BrowserPageControlDeclaration {
+  readonly pageControl: true;
+  readonly extensionIds: readonly string[];
+  readonly nativeHost: { readonly name: string; readonly binary: string };
+}
+
 export interface ExtensionNodeDescriptor {
   readonly entry: string;
   readonly methods: readonly string[];
@@ -239,6 +246,13 @@ export function parseExtensionSurfaceManifest(
         throw new Error("The engine account worker must be a separate inspected Node entry.");
       }
     }
+    if (runtime?.browserExtension) {
+      const prefix = runtime.browserExtension.nativeHost.binary + "/";
+      if (![...discoveredFiles].some(file => file.startsWith(prefix)
+        && /^(?:(?:linux|darwin)-(?:x64|arm64)\/joko-browser-native|win32-(?:x64|arm64)\/joko-browser-native\.exe)$/u.test(file.slice(prefix.length)))) {
+        throw new Error("Browser page control requires a packaged native messaging host.");
+      }
+    }
     const nodeEntry = runtime?.node?.entry;
     if (nodeEntry !== undefined && (discoveredEntries.has(nodeEntry) || !discoveredFiles.has(nodeEntry)
       || taskEngines?.some(engine => engine.entry === nodeEntry))) throw new Error("Extension Node worker must name a separate packaged file.");
@@ -322,7 +336,7 @@ function parseAccountWorker(value: unknown): ExtensionEngineAccountWorker {
 
 export function parseExtensionRuntime(value: unknown, taskViewAvailable = false): ExtensionRuntimeDescriptor {
   const raw = requirePlainObject(value, "Extension runtime");
-  requireExactKeys(raw, ["html", "tools", "card", "mail", "mailReader", "agent", "network", "node", "tasks", "targets", "text", "showTaskPreferences", "deviceSync", "pick", "image", "subscribe", "form", "mcpApps"], ["html", "tools"], "Extension runtime");
+  requireExactKeys(raw, ["html", "tools", "card", "mail", "mailReader", "agent", "network", "node", "browserExtension", "tasks", "targets", "text", "showTaskPreferences", "deviceSync", "pick", "image", "subscribe", "form", "mcpApps"], ["html", "tools"], "Extension runtime");
   if (raw.form !== undefined && raw.form !== true) throw new Error("Extension form permission is invalid.");
   const html = requirePortablePath(raw.html, "Extension runtime HTML");
   if (extname(html) !== ".html" || posix.dirname(html) === ".") throw new Error("Extension runtime HTML must be in a self-contained directory.");
@@ -358,6 +372,8 @@ export function parseExtensionRuntime(value: unknown, taskViewAvailable = false)
   if (mailReader === null || mailReader && (raw.mail !== true || !tools.some(tool => tool.name === mailReader.tool))) throw new Error("Mail reader must name a declared tool and mail capability.");
   const network = raw.network === undefined ? undefined : parseExtensionNetwork(raw.network);
   const node = raw.node === undefined ? undefined : parseExtensionNode(raw.node);
+  const browserExtension = raw.browserExtension === undefined ? undefined : parseBrowserPageControl(raw.browserExtension);
+  if (browserExtension && !node) throw new Error("Browser page control requires a declared Node worker.");
   if (node && tools.length === 0) throw new Error("Extension Node workers require a declared runtime tool.");
   let tasks: ExtensionRuntimeDescriptor["tasks"];
   if (raw.tasks !== undefined) {
@@ -376,13 +392,30 @@ export function parseExtensionRuntime(value: unknown, taskViewAvailable = false)
   if (raw.showTaskPreferences !== undefined && typeof raw.showTaskPreferences !== "boolean") throw new Error("showTaskPreferences must be boolean.");
   const mcpApps = raw.mcpApps === undefined ? undefined : parseExtensionApps(raw.mcpApps, tools, network?.hosts ?? []);
   return { html, tools, ...(mcpApps === undefined ? {} : { mcpApps }), ...(card === undefined ? {} : { card }), ...(raw.mail === true ? { mail: true } : {}), ...(mailReader ? { mailReader } : {}), ...(raw.agent === true ? { agent: true } : {}), ...(network ? { network } : {}),
-    ...(node === undefined ? {} : { node }), ...(raw.deviceSync === true ? { deviceSync: true } : {}),
+    ...(node === undefined ? {} : { node }), ...(browserExtension ? { browserExtension } : {}), ...(raw.deviceSync === true ? { deviceSync: true } : {}),
     ...(raw.pick === true ? { pick: true } : {}),
     ...(raw.form === true ? { form: true } : {}),
     ...(raw.image === undefined ? {} : { image: ["generate"] as const }),
     ...(raw.targets === true ? { targets: true } : {}),
     ...(subscribe === undefined ? {} : { subscribe }),
     ...(tasks ? { tasks } : {}), ...(text ? { text } : {}), ...(typeof raw.showTaskPreferences === "boolean" ? { showTaskPreferences: raw.showTaskPreferences } : {}) };
+}
+
+function parseBrowserPageControl(value: unknown): BrowserPageControlDeclaration {
+  const raw = requirePlainObject(value, "Browser page control");
+  const fields = ["pageControl", "extensionIds", "nativeHost"];
+  requireExactKeys(raw, fields, fields, "Browser page control");
+  const native = requirePlainObject(raw.nativeHost, "Native messaging host");
+  requireExactKeys(native, ["name", "binary"], ["name", "binary"], "Native messaging host");
+  const ids = raw.extensionIds;
+  if (raw.pageControl !== true || !Array.isArray(ids) || !ids.length || ids.length > 16
+    || ids.some(id => typeof id !== "string" || !/^[a-p]{32}$/u.test(id)) || new Set(ids).size !== ids.length
+    || typeof native.name !== "string" || native.name.length > 128 || !/^[a-z0-9_]+(?:\.[a-z0-9_]+)*$/u.test(native.name)) {
+    throw new Error("Invalid browser page control declaration.");
+  }
+  return { pageControl: true, extensionIds: [...ids], nativeHost: {
+    name: native.name, binary: requirePortablePath(native.binary, "Native messaging host directory")
+  } };
 }
 
 function parseExtensionNode(value: unknown): ExtensionNodeDescriptor {
@@ -723,6 +756,7 @@ export interface ExtensionRuntimeDescriptor {
   readonly targets?: true;
   readonly network?: ExtensionNetworkDeclaration;
   readonly node?: ExtensionNodeDescriptor;
+  readonly browserExtension?: BrowserPageControlDeclaration;
   readonly tasks?: { readonly hidden?: true };
   readonly text?: { readonly oneshot: true; readonly model?: string };
   readonly showTaskPreferences?: boolean;

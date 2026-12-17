@@ -1,0 +1,205 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { ExtensionCatalogManager } from "../extension-catalog.js";
+import { BROWSER_PAGE_CONTROL_PERMISSION_ID, EXTENSION_NODE_PERMISSION_ID, type BrowserPageControlDeclaration } from "../extension-surface-manifest.js";
+import { inspectPiPackageCatalog } from "../pi-package-compatibility.js";
+import type { PiInstalledPackageLeaseInput, PiResourceManager } from "../resource-manager.js";
+import { BrowserExtensionBridge } from "./bridge.js";
+import { createBrowserNativeBinding, type BrowserNativeBinding } from "./native-binding.js";
+import type { UserBrowserPageControl } from "./user-browser-backend.js";
+
+interface PageControlPlugin {
+  readonly key: string;
+  readonly extensionId: string;
+  readonly name: string;
+  readonly version: string;
+}
+interface Candidate extends PageControlPlugin {
+  readonly lease: PiInstalledPackageLeaseInput;
+  readonly entry: string;
+  readonly declaration: BrowserPageControlDeclaration;
+}
+interface Connection extends UserBrowserPageControl {
+  readonly key: string;
+  readonly binding: BrowserNativeBinding;
+}
+interface Options {
+  readonly hostId: string;
+  readonly directory: string;
+  readonly catalog: Pick<ExtensionCatalogManager, "snapshot" | "onAuthorityChanged">;
+  readonly resources: Pick<PiResourceManager, "get" | "acquireInstalledPackage">;
+  readonly createBinding?: typeof createBrowserNativeBinding;
+  readonly createBridge?: (options: ConstructorParameters<typeof BrowserExtensionBridge>[0]) => BrowserExtensionBridge;
+  readonly onChange?: () => void;
+}
+
+async function retire(connection: Connection): Promise<void> {
+  try { await connection.bridge.close(); }
+  finally { await connection.binding.close(); }
+}
+
+/** Only an approved, installed plugin can supply a page-control identity and executable. */
+export class BrowserPageControlHost {
+  readonly #unsubscribe: () => void;
+  #selection: string | null = null;
+  #active?: Connection;
+  #opening?: AbortController;
+  #tail: Promise<void> = Promise.resolve();
+  #closed = false;
+  #failed = false;
+  #generation = 0;
+
+  constructor(private readonly options: Options) {
+    this.#unsubscribe = options.catalog.onAuthorityChanged(ids => {
+      if (this.#selection === null || this.#closed) return;
+      if (this.#active && !ids.includes(this.#active.pluginId) && this.current()) return;
+      void this.configure(this.#selection).then(() => options.onChange?.()).catch(() => undefined);
+    });
+  }
+
+  #candidates(): Candidate[] {
+    const candidates: Candidate[] = [];
+    for (const plugin of this.options.catalog.snapshot().entries) {
+      const owner = plugin.owner;
+      if (owner.kind !== "resource" || !plugin.installed || !plugin.enabled || plugin.setup.state !== "ready"
+        || !plugin.runtime?.node || !plugin.runtime.browserExtension
+        || ![EXTENSION_NODE_PERMISSION_ID, BROWSER_PAGE_CONTROL_PERMISSION_ID].every(id =>
+          plugin.permissions.some(permission => permission.id === id && permission.granted))) continue;
+      try {
+        const resource = this.options.resources.get(owner.resourceId);
+        const { extensionEntry, browserExtension } = plugin.runtime;
+        if (!resource.enabled || resource.kind !== "package" || resource.scope !== "managed" || !resource.packageIdentity
+          || !["installed", "loaded", "update_available"].includes(resource.state)
+          || resource.versionNumber !== owner.resourceVersion || resource.discoveredRevision !== owner.discoveredRevision
+          || resource.resourceDetails.filter(detail => detail.kind === "extension" && detail.entryPath === extensionEntry
+            && JSON.stringify(detail.runtime?.browserExtension) === JSON.stringify(browserExtension)).length !== 1) continue;
+        const key = createHash("sha256").update(JSON.stringify([plugin.id, resource.backendId, resource.id,
+          resource.packageIdentity, resource.discoveredRevision, extensionEntry])).digest("hex");
+        candidates.push({ key, extensionId: plugin.id, name: plugin.name, version: plugin.version ?? "",
+          declaration: browserExtension, entry: extensionEntry,
+          lease: { resourceId: resource.id, backendId: resource.backendId, expectedResourceVersion: resource.versionNumber,
+            expectedPackageIdentity: resource.packageIdentity, expectedPackageVersion: resource.version,
+            expectedDiscoveredRevision: owner.discoveredRevision } });
+      } catch { /* The package may already have retired before catalog reconciliation. */ }
+    }
+    return candidates;
+  }
+
+  plugins(): PageControlPlugin[] {
+    return this.#candidates().map(({ key, extensionId, name, version }) => ({ key, extensionId, name, version }));
+  }
+
+  #selected(): Candidate | undefined {
+    if (this.#selection === null || this.#closed) return undefined;
+    const entries = this.#candidates();
+    return this.#selection ? entries.find(entry => entry.key === this.#selection) : entries.length === 1 ? entries[0] : undefined;
+  }
+
+  current(): UserBrowserPageControl | null {
+    const entry = this.#active;
+    return entry && entry.key === this.#selected()?.key && entry.binding.status() === "ready" ? entry : null;
+  }
+
+  get nativeUnavailable(): boolean {
+    return this.#failed || this.#active?.binding.status() === "unavailable";
+  }
+
+  unavailableReason(): "plugin-missing" | "plugin-updating" | "plugin-selection-required" {
+    if (this.#opening) return "plugin-updating";
+    return this.#candidates().length ? "plugin-selection-required" : "plugin-missing";
+  }
+
+  // null means another automation target. An empty selection allows only one eligible installation.
+  configure(selection: string | null, assertCurrent?: () => void): Promise<void> {
+    if (this.#closed) return Promise.resolve();
+    assertCurrent?.();
+    this.#selection = selection;
+    if (this.current()) return Promise.resolve();
+    const generation = ++this.#generation;
+    this.#opening?.abort();
+    const old = this.#active;
+    this.#active = undefined;
+    this.#failed = false;
+    const retired = old ? retire(old) : undefined;
+    this.#tail = Promise.all([this.#tail, retired]).then(async () => {
+      const candidate = this.#selected();
+      if (!candidate || generation !== this.#generation) return;
+      const opening = new AbortController();
+      this.#opening = opening;
+      const guard = () => {
+        opening.signal.throwIfAborted();
+        assertCurrent?.();
+        const latest = this.#selected();
+        if (generation !== this.#generation || latest?.key !== candidate.key
+          || latest.lease.expectedResourceVersion !== candidate.lease.expectedResourceVersion) throw new Error("Browser plugin authorization changed.");
+      };
+      try {
+        const active = await this.#install(candidate, opening.signal, guard);
+        try { guard(); }
+        catch (error) { await retire(active); throw error; }
+        this.#active = active;
+      } catch {
+        if (generation === this.#generation) this.#failed = true;
+      } finally {
+        if (this.#opening === opening) this.#opening = undefined;
+      }
+    }).catch(() => { if (generation === this.#generation) this.#failed = true; });
+    return this.#tail;
+  }
+
+  async #install(candidate: Candidate, signal: AbortSignal, guard: () => void): Promise<Connection> {
+    const { resources, hostId, directory } = this.options;
+    const { nativeHost, extensionIds } = candidate.declaration;
+    guard();
+    const lease = await resources.acquireInstalledPackage(candidate.lease);
+    let temporary: string | undefined;
+    let connection: Connection | undefined;
+    try {
+      try {
+        guard();
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        temporary = await mkdtemp(join(directory, "registration-"));
+        await lease.snapshotTo(temporary, signal);
+        const catalog = await inspectPiPackageCatalog(temporary);
+        const runtime = catalog.extensions.find(entry => entry.relativePath === candidate.entry)?.runtime;
+        if (!runtime?.node || JSON.stringify(runtime.browserExtension) !== JSON.stringify(candidate.declaration)) {
+          throw new Error("The packaged browser extension declaration changed.");
+        }
+        await lease.assertCurrent(signal);
+        guard();
+        const binding = (this.options.createBinding ?? createBrowserNativeBinding)({
+          hostName: nativeHost.name, binaryDir: join(temporary, nativeHost.binary),
+          registrationKey: createHash("sha256").update(JSON.stringify([hostId, candidate.extensionId, nativeHost.name])).digest("hex"),
+          assertCurrent: guard
+        });
+        const bridgeOptions = { hostId, installedVersion: candidate.version, extensionIds, nativeToken: binding.token };
+        const bridge = this.options.createBridge?.(bridgeOptions) ?? new BrowserExtensionBridge(bridgeOptions);
+        connection = { key: candidate.key, pluginId: candidate.extensionId, pluginName: candidate.name, bridge, binding };
+        await bridge.start();
+        guard();
+        const result = await binding.install(bridge.listeningPort, extensionIds);
+        if (!result.ok) throw new Error(result.reason);
+        await lease.assertCurrent(signal);
+      } finally {
+        try { await lease.release(); }
+        finally { if (temporary) await rm(temporary, { recursive: true, force: true, maxRetries: 3 }); }
+      }
+      guard();
+      return connection;
+    } catch (error) {
+      if (connection) await retire(connection);
+      throw error;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.#unsubscribe();
+    this.#closed = true;
+    ++this.#generation;
+    this.#opening?.abort();
+    const entry = this.#active;
+    this.#active = undefined;
+    await Promise.all([this.#tail, entry && retire(entry)]);
+  }
+}

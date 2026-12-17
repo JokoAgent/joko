@@ -344,8 +344,10 @@ $values = @(foreach ($key in $keys) {
     if (anyLive) return;
     if (platform === "win32") {
       const reg = path.win32.join(env.SystemRoot || env.WINDIR || "C:\\Windows", "System32", "reg.exe");
+      const current = await readWindowsRegistryValues(await options.loadWindowsManifestReader?.());
       for (const key of windowsRegistryKeys) {
-        await run(reg, ["DELETE", key, "/f"], { windowsHide: true, timeout: 10_000 }).catch(() => undefined);
+        if (current.get(key) !== registrationFile) continue;
+        await run(reg, ["DELETE", key, "/ve", "/f"], { windowsHide: true, timeout: 10_000 });
       }
       await fs.rm(registrationFile, { force: true });
       return;
@@ -837,7 +839,7 @@ $values = @(foreach ($key in $keys) {
 
   async function close(): Promise<void> {
     if (!config) return;
-    const data = await fs.readFile(config, "utf8").catch(() => "");
+    const data = (await readBoundedFileNoFollow(config, MAX_MANIFEST_BYTES).catch(() => null))?.toString("utf8") ?? "";
     let saved: unknown;
     try {
       saved = (JSON.parse(data) as { token?: unknown }).token;

@@ -132,7 +132,7 @@ import {
   AuthenticatedBrowserRemoteNodeRouter,
   BrowserAutomationNodeExecutor
 } from "./browser-automation-node.js";
-import { BrowserExtensionBridge } from "./browser-extension/bridge.js";
+import { BrowserPageControlHost } from "./browser-extension/page-control.js";
 import { UserBrowserBackend } from "./browser-extension/user-browser-backend.js";
 import { BrowserSettingsController, type BrowserBackendHealthState } from "./browser-settings.js";
 import {
@@ -696,7 +696,7 @@ export interface OrchestratorApplication {
   readonly browser?: BrowserProvider;
   readonly browserTransfers?: BrowserTransferCoordinator;
   readonly browserSettings?: BrowserSettingsController;
-  readonly browserExtensionBridge?: BrowserExtensionBridge;
+  readonly browserPageControl?: BrowserPageControlHost;
   readonly userBrowserBackend?: UserBrowserBackend;
   readonly refreshUserBrowserHealth?: () => Promise<void>;
   readonly browserAutomationNode?: BrowserAutomationNodeExecutor;
@@ -3607,7 +3607,7 @@ export async function createOrchestratorApplication(
   let browser: BrowserProvider | undefined;
   let browserTransfers: BrowserTransferCoordinator | undefined;
   let browserSettings: BrowserSettingsController | undefined;
-  let browserExtensionBridge: BrowserExtensionBridge | undefined;
+  let browserPageControl: BrowserPageControlHost | undefined;
   let userBrowserBackend: UserBrowserBackend | undefined;
   let refreshUserBrowserHealth: (() => Promise<void>) | undefined;
   let browserAutomationNode: BrowserAutomationNodeExecutor | undefined;
@@ -4075,18 +4075,21 @@ export async function createOrchestratorApplication(
         onActivityTransition: runtimeActivity.markBlockingActivity
       });
       browserTransfers = configuredTransfers;
-      const configuredExtensionBridge = new BrowserExtensionBridge({
-        hostId: serverId,
-        installedVersion: "0.1.0",
-        extensionIds: []
+      const pageControl = new BrowserPageControlHost({
+        hostId: serverId, directory: join(config.dataDirectory, "browser-page-control"),
+        catalog: extensionCatalog, resources: piResources,
+        onChange: () => {
+          if (browserSettings?.automationTarget() === "user-browser") {
+            void probeUserBrowserHealth().then(health => {
+              if (browserSettings?.automationTarget() === "user-browser") browserSettings.setBackendHealth(health);
+            });
+          }
+        }
       });
-      browserExtensionBridge = configuredExtensionBridge;
+      browserPageControl = pageControl;
       const configuredUserBrowser = new UserBrowserBackend({
-        getPageControl: () => ({
-          bridge: configuredExtensionBridge,
-          pluginId: "joko-browser-extension",
-          pluginName: "Joko Browser Extension"
-        }),
+        getPageControl: () => pageControl.current(),
+        getUnavailableReason: () => pageControl.unavailableReason(),
         uploadRoots: [config.workspace.root, config.artifactDirectory],
         resolveUploadFile: async (artifactId) => {
           const artifact = await artifacts.get(artifactId);
@@ -4101,6 +4104,7 @@ export async function createOrchestratorApplication(
       userBrowserBackend = configuredUserBrowser;
       const probeUserBrowserHealth = async (): Promise<BrowserBackendHealthState> => {
         try {
+          if (pageControl.nativeUnavailable) return { active: false, status: "error", canRecover: true, reason: "nativeBindingUnavailable" };
           const status = await configuredUserBrowser.call({ action: "status" });
           const data = status.data;
           if (status.ok && data?.connected === true) {
@@ -4123,8 +4127,10 @@ export async function createOrchestratorApplication(
         }
       };
       refreshUserBrowserHealth = async () => {
+        if (browserSettings?.automationTarget() !== "user-browser") return;
+        await pageControl.configure(browserSettings.pageControlKey());
         const health = await probeUserBrowserHealth();
-        browserSettings?.setBackendHealth(health);
+        if (browserSettings.automationTarget() === "user-browser") browserSettings.setBackendHealth(health);
       };
       const configuredSettings = new BrowserSettingsController({
         store,
@@ -4139,6 +4145,7 @@ export async function createOrchestratorApplication(
           useRealProfile: false
         },
         detectedBrowser: browserDisplayName(config.browser.executablePath),
+        pageControlPlugins: () => pageControl.plugins(),
         hooks: {
           start: async () => {
             // Enabling Browser access publishes the Tool for new Sessions but
@@ -4164,7 +4171,7 @@ export async function createOrchestratorApplication(
           refresh: async ({ previous, next, assertCurrent }) => {
             const targetChanged = previous.automationTarget !== next.automationTarget;
             const realProfileChanged = (previous.useRealProfile === true) !== (next.useRealProfile === true);
-            if (!targetChanged && !realProfileChanged) return;
+            if (!targetChanged && !realProfileChanged && (previous.pageControlKey === next.pageControlKey || next.automationTarget !== "user-browser")) return;
             assertCurrent?.();
             browserSettings?.setBackendHealth({ active: false, status: "recovering", canRecover: false });
             const wasRunning = configuredBrowser.running;
@@ -4172,6 +4179,7 @@ export async function createOrchestratorApplication(
             const rollback = async () => {
               configuredTransfers.fenceBeforeGeneration(configuredBrowser.generation + 1);
               await configuredBrowser.stop();
+              await pageControl.configure(previous.automationTarget === "user-browser" ? previous.pageControlKey ?? "" : null);
               if (previous.automationTarget !== "user-browser") {
                 await configuredBrowser.setTargetMode(previous.automationTarget);
                 await configuredBrowser.setUseRealProfile(previous.automationTarget === "external" && previous.useRealProfile === true);
@@ -4188,6 +4196,8 @@ export async function createOrchestratorApplication(
             try {
               configuredTransfers.fenceBeforeGeneration(configuredBrowser.generation + 1);
               await configuredBrowser.stop();
+              assertCurrent?.();
+              await pageControl.configure(next.automationTarget === "user-browser" ? next.pageControlKey ?? "" : null, assertCurrent);
               assertCurrent?.();
               if (next.automationTarget === "user-browser") {
                 await configuredBrowser.setUseRealProfile(false);
@@ -4276,6 +4286,7 @@ export async function createOrchestratorApplication(
       browserNodeRouter.attachLocal(browserAutomationNode);
       unregisterBrowserBridge = mcpRouter.registerBridgeToolProvider(browserBridge);
       if (initialTarget === "user-browser") {
+        await pageControl.configure(configuredSettings.pageControlKey());
         configuredSettings.setBackendHealth(await probeUserBrowserHealth());
       } else {
         configuredSettings.setBackendHealth({ active: false, status: "disconnected", canRecover: true });
@@ -4373,7 +4384,7 @@ export async function createOrchestratorApplication(
     }));
     await attempt(() => browser?.stop());
     await attempt(() => userBrowserBackend?.dispose());
-    await attempt(() => browserExtensionBridge?.close());
+    await attempt(() => browserPageControl?.close());
     await attempt(() => computerBridge?.close());
     await attempt(() => computerRuntime.dispose());
     await attempt(() => androidRuntime.dispose());
@@ -4618,7 +4629,7 @@ export async function createOrchestratorApplication(
     ...(browser === undefined ? {} : { browser }),
     ...(browserTransfers === undefined ? {} : { browserTransfers }),
     ...(browserSettings === undefined ? {} : { browserSettings }),
-    ...(browserExtensionBridge === undefined ? {} : { browserExtensionBridge }),
+    ...(browserPageControl === undefined ? {} : { browserPageControl }),
     ...(userBrowserBackend === undefined ? {} : { userBrowserBackend }),
     ...(refreshUserBrowserHealth === undefined ? {} : { refreshUserBrowserHealth }),
     ...(browserAutomationNode === undefined ? {} : { browserAutomationNode }),
@@ -4735,7 +4746,7 @@ export async function createOrchestratorApplication(
         await attempt(() => browserSettings?.setBackendHealth({ active: false, status: "unavailable", canRecover: false, reason: "disposing" }));
         await attempt(() => browser?.stop());
         await attempt(() => userBrowserBackend?.dispose());
-        await attempt(() => browserExtensionBridge?.close());
+        await attempt(() => browserPageControl?.close());
         await attempt(() => computerBridge?.close());
         await attempt(() => computerRuntime.dispose());
         await attempt(() => androidRuntime.dispose());

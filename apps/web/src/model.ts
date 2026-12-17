@@ -5078,6 +5078,8 @@ export interface BrowserSettingsView {
   readonly allowDownloads: boolean;
   readonly automationTarget: "sidebar" | "external" | "user-browser";
   readonly useRealProfile: boolean;
+  readonly pageControlPlugins?: readonly { key: string; extensionId: string; name: string; version: string }[];
+  readonly pageControlKey?: string;
   readonly support: AutomationCapabilitySupportView;
   readonly supportReason: string;
   readonly detectedBrowser: string;
@@ -5102,6 +5104,7 @@ export interface BrowserBackendHealthView {
     | "pluginMissing"
     | "browserMissing"
     | "pluginUpdating"
+    | "nativeBindingUnavailable"
     | "pluginSelectionRequired";
 }
 
@@ -5114,6 +5117,7 @@ export interface BrowserSettingsPatchView {
   readonly allowDownloads?: boolean;
   readonly automationTarget?: "sidebar" | "external" | "user-browser";
   readonly useRealProfile?: boolean;
+  readonly pageControlKey?: string;
 }
 
 export type AutomationCapabilitySupportView =

@@ -13134,6 +13134,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           ...(patch.automationTarget === undefined ? {} : {
             automationTarget: protoBrowserAutomationTarget(patch.automationTarget)
           }),
+          ...(patch.pageControlKey === undefined ? {} : { pageControlKey: patch.pageControlKey }),
           ...(patch.useRealProfile === undefined ? {} : { useRealProfile: patch.useRealProfile })
         }
       }
@@ -22909,6 +22910,8 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
       allowDownloads: browser.allowDownloads,
       automationTarget: browserAutomationTarget(browser.automationTarget),
       useRealProfile: browser.useRealProfile,
+      pageControlKey: browser.pageControlKey,
+      pageControlPlugins: browser.pageControlPlugins.map(({ key, extensionId, name, version }) => ({ key, extensionId, name, version })),
       support: automationCapabilitySupport(browser.support),
       supportReason: browser.supportReason,
       detectedBrowser: browser.detectedBrowser
@@ -27938,6 +27941,7 @@ function browserBackendFailureReason(
     case BrowserBackendFailureReason.PLUGIN_MISSING: return { reason: "pluginMissing" };
     case BrowserBackendFailureReason.BROWSER_MISSING: return { reason: "browserMissing" };
     case BrowserBackendFailureReason.PLUGIN_UPDATING: return { reason: "pluginUpdating" };
+    case BrowserBackendFailureReason.NATIVE_BINDING_UNAVAILABLE: return { reason: "nativeBindingUnavailable" };
     case BrowserBackendFailureReason.PLUGIN_SELECTION_REQUIRED: return { reason: "pluginSelectionRequired" };
     case BrowserBackendFailureReason.UNSPECIFIED:
     case undefined: return {};

@@ -176,8 +176,13 @@ describe("createBrowserNativeBinding", () => {
     expect(registry.get(edgeKey)).toBe(registry.get(chromeKey));
     expect(registry.get(braveKey)).toBe(registry.get(chromeKey));
 
-    // Close cleans up when no other owner is active.
+    // Another installation can take over one browser independently between install and close.
+    registry.set(edgeKey, oldManifestPath);
     await binding.close();
+    expect(registry.get(edgeKey)).toBe(oldManifestPath);
+    expect(registry.has(chromeKey)).toBe(false);
+    expect(registry.has(braveKey)).toBe(false);
+    expect(run).toHaveBeenCalledWith(expect.any(String), ["DELETE", chromeKey, "/ve", "/f"], expect.anything());
   });
 
   it("refuses takeover when another live host is active unless takeover is approved", async () => {
