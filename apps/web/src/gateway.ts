@@ -7828,6 +7828,20 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const native = typeof window === "undefined" ? undefined : window.jokoDesktop?.extensionOAuth, profile = this.#profile;
     const assertCurrent = () => { owner.signal.throwIfAborted(); if (this.#transport !== transport || this.#abort !== owner) throw new GatewayError("Extension connection changed."); };
     return {
+      reviewArchive: async (request, options) => {
+        assertCurrent();
+        if (this.#taskSharing) throw new GatewayError("Archive is unavailable for shared tasks.");
+        const signal = options?.signal ? AbortSignal.any([options.signal, owner.signal]) : owner.signal;
+        const result = await client.reviewArchive(request, { ...options, signal });
+        assertCurrent(); signal.throwIfAborted(); return result;
+      },
+      archiveAfterMerge: async (sessionId, cardId, reviewDigest, signal) => {
+        assertCurrent();
+        if (this.#taskSharing || !reviewDigest) throw new GatewayError("A task archive review is required.");
+        await this.submit({ case: "archiveSession", value: { sessionId, archived: true, afterMerge: { cardId, reviewDigest } } },
+          true, [], AbortSignal.any([signal, owner.signal]));
+        assertCurrent();
+      },
       canAuthorizeAccount: native !== undefined,
       formScope: sessionId => extensionCardFormDeliveryScope(owner.signal, sessionId),
         loadMedia: async (sessionId, cardId, uri, signal) => {

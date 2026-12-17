@@ -805,6 +805,12 @@ message ArchiveSessionMutation {
   bool archived = 2;
   string archive_confirmation = 3;
   ProjectArchiveSessionGuard project_archive = 4;
+  ExtensionCardArchiveGuard after_merge = 5;
+}
+
+message ExtensionCardArchiveGuard {
+  string card_id = 1;
+  string review_digest = 2;
 }
 
 message SetSessionSnoozeMutation {

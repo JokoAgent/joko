@@ -4866,6 +4866,7 @@ describe("OperationalStore", () => {
     });
 
     expect(store.findLatestVisibleUserMessageAt("session-1")).toBe(200);
+    expect(store.findLatestVisibleUserMessage("session-1")).toEqual({ id: "user-activity", emittedAt: 200 });
   });
 
   it("uses optimistic revisions and active-state checks to fence revoke races", () => {

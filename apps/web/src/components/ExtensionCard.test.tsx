@@ -2,7 +2,9 @@
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionCardPendingPhase, ExtensionCardPendingStateSchema, ExtensionCardSchema, ExtensionCardServiceGetResponseSchema, ExtensionAuthorizationPhase, extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
+import { MergedTaskArchive } from "./MergedTaskArchive.js";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
+import { ExtensionCardArchiveStatus as Archive, ExtensionCardPendingPhase, ExtensionCardPendingStateSchema, ExtensionCardSchema, ExtensionCardServiceGetResponseSchema, ExtensionAuthorizationPhase, extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import type { ExtensionCardApi } from "../model.js";
@@ -487,4 +489,82 @@ it("hydrates declarative PR status, open-only, merge-ready, archive, copy-link, 
     guestBridge.call(guestPoster, { isTrusted: true, target: guestPoster.querySelector("button[data-joko-session-link]"), preventDefault() {} } as unknown as Event);
   });
   expect(navigate).not.toHaveBeenCalled();
+});
+
+function archiveVisit() {
+  const { root, element } = mount();
+  const ready = { status: Archive.READY, reviewDigest: "original-review" };
+  const reviewArchive = vi.fn(async () => ready);
+  const archiveAfterMerge = vi.fn(async () => {});
+  const archiveSession = vi.fn(async () => {});
+  const readDraft = vi.fn(async (): Promise<unknown> => undefined);
+  const original = create(ExtensionCardSchema, { cardId: "extension-card:merge", sessionId: "task", extensionId: "github",
+    html: '<button data-joko-task-archive="acme/app#42" data-joko-task-archive-auto="">Archive</button>', updatedAt: timestampFromMs(555) });
+  const session = { id: "task", name: "Original task", generation: 5n, lastUserInputAt: 123, archived: false,
+    codeHostPullRequests: [{ key: "acme/app#42", webUrl: "https://github.com/acme/app/pull/42", projection: { state: "merged" } }] };
+  const render = async (viewed: string[] = ["task"], key = "owner") => {
+    const owner = controller({ reviewArchive, archiveAfterMerge } as unknown as ExtensionCardApi);
+    Object.assign(owner, { archiveSession, readDraft });
+    Object.assign(owner.state, { snapshot: { ...emptySnapshot(), sessions: [{ ...session }], timelineBySession: new Map([["task", [{ extensionCard: original }]]]) } });
+    await act(async () => root.render(<StrictMode><MergedTaskArchive key={key} controller={owner} t={t} viewed={viewed}
+      runAction={(_key, action) => { void action(); }} /></StrictMode>));
+  };
+  return { element, ready, session, reviewArchive, archiveAfterMerge, archiveSession, readDraft, render };
+}
+
+it("rechecks the exact merge on leaving the last split, then offers undo for the original task", async () => {
+  const f = archiveVisit();
+  await f.render();
+  expect(f.element.textContent).toContain("Original task");
+  expect(f.element.textContent).toContain("Keep open");
+  await f.render(["other", "task"]);
+  expect(f.archiveAfterMerge).not.toHaveBeenCalled();
+  f.reviewArchive.mockClear();
+  await f.render(["other"]);
+  expect(f.reviewArchive).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "task", sessionGeneration: 5n,
+    cardId: "extension-card:merge", lastUserInputAtMs: 123n, cardUpdatedAt: timestampFromMs(555) }), expect.objectContaining({ signal: expect.anything() }));
+  expect(f.archiveAfterMerge).toHaveBeenCalledExactlyOnceWith("task", "extension-card:merge", "original-review", expect.anything());
+  f.session.archived = true;
+  await f.render(["other"]);
+  expect(f.element.textContent).toContain("Undo archive");
+  await act(async () => f.element.querySelector("button")!.click());
+  expect(f.archiveSession).toHaveBeenCalledExactlyOnceWith("task", false);
+});
+
+it.each(["cancel", "continued", "draft", "dirty", "opted out", "new owner", "return"] as const)(
+  "keeps the original task open after %s", async reason => {
+    const f = archiveVisit();
+    await f.render();
+    expect(f.element.textContent).toContain("Keep open");
+    if (reason === "cancel") await act(async () => f.element.querySelector("button")!.click());
+    if (reason === "continued") { f.session.lastUserInputAt++; await f.render(); }
+    if (reason === "draft") f.readDraft.mockResolvedValue({ text: "unsent", attachments: [], mentions: [] });
+    if (reason === "dirty") f.reviewArchive.mockResolvedValue({ status: Archive.DIRTY, reviewDigest: "" });
+    if (reason === "opted out") f.reviewArchive.mockResolvedValue({ status: Archive.DISABLED, reviewDigest: "" });
+    const late = Promise.withResolvers<typeof f.ready>();
+    if (reason === "return" || reason === "new owner") f.reviewArchive.mockReturnValueOnce(late.promise);
+    await f.render([]);
+    if (reason === "return") await f.render();
+    if (reason === "new owner") await f.render([], "replacement");
+    await act(async () => { late.resolve(f.ready); });
+    expect(f.archiveAfterMerge).not.toHaveBeenCalled();
+    if (reason === "dirty") expect(f.element.textContent).toContain("local changes");
+    if (reason === "cancel" || reason === "continued") {
+      await f.render();
+      expect(f.element.textContent).not.toContain("Keep open");
+    }
+  });
+
+it("retries an unmerged departure once fresh data is available without archiving a reopened task", async () => {
+  vi.useFakeTimers();
+  const f = archiveVisit();
+  f.session.codeHostPullRequests[0]!.projection.state = "open";
+  await f.render();
+  f.reviewArchive.mockResolvedValueOnce({ status: Archive.WAITING, reviewDigest: "" });
+  await f.render([]);
+  expect(f.archiveAfterMerge).not.toHaveBeenCalled();
+  await act(async () => vi.advanceTimersByTimeAsync(300_000));
+  expect(f.archiveAfterMerge).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTimeAsync(300_000));
+  expect(f.archiveAfterMerge).toHaveBeenCalledTimes(1);
 });

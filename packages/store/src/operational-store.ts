@@ -14364,11 +14364,15 @@ export class OperationalStore {
    * Service-owned continuations are control traffic, not user activity.
    */
   findLatestVisibleUserMessageAt(sessionId: string): number | undefined {
+    return this.findLatestVisibleUserMessage(sessionId)?.emittedAt;
+  }
+
+  findLatestVisibleUserMessage(sessionId: string): { readonly id: string; readonly emittedAt: number } | undefined {
     this.assertOpen();
     const normalizedSessionId = nonBlank(sessionId, "User message activity Session ID");
     this.getSession(normalizedSessionId);
     const row = this.database.prepare(`
-      SELECT event.emitted_at
+      SELECT event.id, event.emitted_at
       FROM events AS event
       LEFT JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
       WHERE event.session_id = ?
@@ -14380,7 +14384,7 @@ export class OperationalStore {
       ORDER BY event.global_cursor DESC
       LIMIT 1
     `).get(normalizedSessionId) as Row | undefined;
-    return row === undefined ? undefined : numberValue(row["emitted_at"]);
+    return row === undefined ? undefined : { id: stringValue(row["id"]), emittedAt: numberValue(row["emitted_at"]) };
   }
 
   /**

@@ -132,7 +132,31 @@ message ExtensionCardServiceReadMediaResponse {
   BlobRef blob = 2;
 }
 
+// An archive review is scoped to one approved card occurrence and task generation.
+// A client must obtain READY on the current connection before submitting a guard.
+enum ExtensionCardArchiveStatus {
+  EXTENSION_CARD_ARCHIVE_STATUS_UNSPECIFIED = 0;
+  EXTENSION_CARD_ARCHIVE_STATUS_DISABLED = 1;
+  EXTENSION_CARD_ARCHIVE_STATUS_WAITING = 2;
+  EXTENSION_CARD_ARCHIVE_STATUS_READY = 3;
+  EXTENSION_CARD_ARCHIVE_STATUS_DIRTY = 4;
+}
+
+message ExtensionCardServiceReviewArchiveRequest {
+  string session_id = 1;
+  string card_id = 2;
+  google.protobuf.Timestamp card_updated_at = 3;
+  uint64 session_generation = 4;
+  optional int64 last_user_input_at_ms = 5;
+}
+
+message ExtensionCardServiceReviewArchiveResponse {
+  ExtensionCardArchiveStatus status = 1;
+  string review_digest = 2;
+}
+
 service ExtensionCardService {
+  rpc ReviewArchive(ExtensionCardServiceReviewArchiveRequest) returns (ExtensionCardServiceReviewArchiveResponse);
   rpc Get(ExtensionCardServiceGetRequest) returns (ExtensionCardServiceGetResponse);
   rpc Dispatch(ExtensionCardServiceDispatchRequest) returns (ExtensionCardServiceDispatchResponse);
   rpc AuthorizeLink(ExtensionCardServiceAuthorizeLinkRequest) returns (ExtensionCardServiceAuthorizeLinkResponse);

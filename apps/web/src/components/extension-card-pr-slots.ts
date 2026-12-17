@@ -141,15 +141,26 @@ function buildPullRequestStatusItems(pr: CodeHostPullRequestView, t: Translator)
   return items;
 }
 
-export interface ExtensionCardSlotHydrationResult {
-  readonly autoArchive: boolean;
+const archiveSlots = new WeakMap<import("@joko/contracts").ExtensionCard, string | null>();
+
+/** Inspect the inert, sanitized original even when the timeline virtualizes its poster. */
+export function automaticArchiveSlot(card: import("@joko/contracts").ExtensionCard): string | null {
+  if (!card.html.includes(" data-joko-task-archive-auto=")) return null;
+  if (archiveSlots.has(card)) return archiveSlots.get(card)!;
+  const template = document.createElement("template");
+  template.innerHTML = card.html;
+  const first = template.content.querySelector(TASK_ARCHIVE_SELECTOR);
+  const slot = first?.hasAttribute("data-joko-task-archive-auto") && first.getAttribute("data-joko-task-archive-state") !== "closed"
+    ? first.getAttribute("data-joko-task-archive") : null;
+  archiveSlots.set(card, slot);
+  return slot;
 }
 
 export function hydrateExtensionCardSlots(
   doc: Document,
   pullRequests: readonly CodeHostPullRequestView[],
   options: { readonly taskArchiveEligible: boolean; readonly t: Translator },
-): ExtensionCardSlotHydrationResult {
+): void {
   const { taskArchiveEligible, t } = options;
 
   for (const el of doc.querySelectorAll<HTMLElement>(COPY_LINK_SELECTOR)) {
@@ -195,7 +206,6 @@ export function hydrateExtensionCardSlots(
     }
   }
 
-  let autoArchive = false;
   for (const el of doc.querySelectorAll<HTMLElement>(TASK_ARCHIVE_SELECTOR)) {
     const pr = matchExtensionCardPullRequest(el.getAttribute("data-joko-task-archive") ?? "", pullRequests);
     const live = pr?.projection?.state;
@@ -206,7 +216,6 @@ export function hydrateExtensionCardSlots(
     el.style.cursor = "pointer";
     if (visible) el.style.setProperty("display", "inline-flex", "important");
     else el.style.setProperty("display", "none", "important");
-    if (visible && live === "merged" && el.hasAttribute("data-joko-task-archive-auto")) autoArchive = true;
   }
 
   for (const slot of doc.querySelectorAll<HTMLElement>(PR_STATUS_SELECTOR)) {
@@ -240,5 +249,4 @@ export function hydrateExtensionCardSlots(
     slot.replaceChildren(row);
   }
 
-  return { autoArchive };
 }

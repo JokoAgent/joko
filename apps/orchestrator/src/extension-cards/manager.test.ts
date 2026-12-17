@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { OperationalStore } from "@joko/store";
 import { create } from "@bufbuild/protobuf";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
+import { ExtensionCardArchiveStatus as Archive, ExtensionCardArchiveGuardSchema, ExtensionCardServiceReviewArchiveRequestSchema } from "@joko/contracts";
+import { SessionCodeHostContextRuntime } from "../session-code-host-context.js";
+import { assertCardArchive, reviewCardArchive } from "./archive.js";
 import { readMailCard, TaskModelGroupSchema, TaskModelGroupSelectionSchema, TaskModelGroupStrategy, type AppDefaultModelRouteValue, type MailCardData } from "@joko/contracts";
 import { TaskModelGroups } from "../task-model-groups.js";
 import { ProviderGroupDirectory } from "../provider-group-directory.js";
@@ -223,4 +227,55 @@ it("tracks per-click pending state, locks duplicate labeled clicks, enforces ack
   expect(await f.manager.cards.handleCardUpdate("extension-one", f.source().key,
     { type: "card-update", version: 1, callId: id, html: '<p>Merged</p>' }, () => {})).toEqual({ accepted: true });
   expect(f.manager.get("task", id).pending).toBeUndefined();
+});
+
+async function archiveFixture(other: "open" | "closed" | "merged" | "error" = "merged", count = 2) {
+  const f = await fixture();
+  const id = f.register();
+  const extra = Array.from({ length: count - 1 }, (_, index) => '<div data-joko-pr-status="acme/app#' + (index + 2) + '"></div>').join("");
+  const html = '<button data-joko-task-archive="acme/app#1" data-joko-task-archive-auto>Archive</button>' + extra;
+  expect((await f.publish(id, html)).accepted).toBe(true);
+  await f.manager.finalizeCall(id);
+  const updatedAt = f.manager.get("task", id).card.updatedAt;
+  const request = create(ExtensionCardServiceReviewArchiveRequestSchema, {
+    sessionId: "task", cardId: id, cardUpdatedAt: timestampFromMs(updatedAt), sessionGeneration: 1n
+  });
+  const deps = { store: f.store, extensionCards: f.manager };
+  const runtime = new SessionCodeHostContextRuntime({ store: f.store, providers: [{
+    capability: "code-host.pull-request", supports: () => true, getPullRequest: async ref => {
+      const state = ref.webUrl.endsWith("/1") ? "merged" : other;
+      if (state === "error") throw new Error("Offline");
+      return { state, draft: false, title: "PR", headBranch: "fix" };
+    }
+  }] });
+  return { ...f, id, request, deps, runtime, review: () => reviewCardArchive(deps, runtime, request, () => {}) };
+}
+
+it("authorizes a merged archive only while the original card, authority, user input and complete PR set match", async () => {
+  const f = await archiveFixture();
+  const review = await f.review();
+  expect(review.status).toBe(Archive.READY);
+  const guard = create(ExtensionCardArchiveGuardSchema, { cardId: f.id, reviewDigest: review.reviewDigest });
+  expect(() => assertCardArchive(f.deps, "task", guard)).not.toThrow();
+  expect(() => assertCardArchive(f.deps, "other-task", guard)).toThrow();
+  f.request.sessionGeneration++;
+  expect((await f.review()).status).toBe(Archive.DISABLED);
+  f.request.sessionGeneration--;
+  f.request.lastUserInputAtMs = 123n;
+  expect((await f.review()).status).toBe(Archive.DISABLED);
+  f.setSource({ ...f.source(), key: "replacement" });
+  expect(() => assertCardArchive(f.deps, "task", guard)).toThrow();
+});
+
+it.each([["open", Archive.WAITING], ["error", Archive.WAITING], ["closed", Archive.DISABLED]] as const)(
+  "blocks an opted-in merge with another %s review", async (other, status) => {
+    const f = await archiveFixture(other);
+    expect(await f.review()).toEqual({ status, reviewDigest: "" });
+  });
+it("never authorizes from a truncated card projection or a departed owner", async () => {
+  const f = await archiveFixture("merged", 17);
+  expect((await f.review()).status).toBe(Archive.DISABLED);
+  const ordinary = await archiveFixture();
+  const current = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error("Revoked"); });
+  await expect(reviewCardArchive(ordinary.deps, ordinary.runtime, ordinary.request, current)).rejects.toThrow("Revoked");
 });

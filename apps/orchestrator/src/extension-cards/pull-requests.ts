@@ -19,16 +19,35 @@ export function cardPullRequestUrl(tag: string, field: string, raw: string): str
   return reference?.webUrl === value ? reference.webUrl : undefined;
 }
 
-export function cardPullRequestUrls(html: string): readonly string[] {
+/** Only the first declared archive button grants an opt-in, never text or a fallback link. */
+export function automaticArchiveReference(html: string): string | undefined {
+  if (!html.includes(" data-joko-task-archive-auto=")) return;
+  const pending: DefaultTreeAdapterTypes.Node[] = [parseFragment(html)];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if ("tagName" in node && node.tagName === "button") {
+      const fields = new Map(node.attrs.map(attr => [attr.name, attr.value]));
+      const declaration = fields.get("data-joko-task-archive");
+      if (declaration) {
+        if (!fields.has("data-joko-task-archive-auto") || fields.get("data-joko-task-archive-state") === "closed") return;
+        return cardPullRequestUrl("button", "data-joko-task-archive", declaration);
+      }
+    }
+    if ("childNodes" in node) for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]!);
+  }
+}
+
+export function cardPullRequestUrls(html: string, detectOverflow = false): readonly string[] {
+  const limit = detectOverflow ? 17 : 16;
   if (!html.includes(" data-joko-pr-") && !html.includes(" data-joko-task-archive=")) return [];
   const result = new Set<string>();
   const pending: DefaultTreeAdapterTypes.Node[] = [parseFragment(html)];
-  while (pending.length && result.size < 16) {
+  while (pending.length && result.size < limit) {
     const node = pending.pop()!;
     if ("tagName" in node) {
       for (const attr of node.attrs) {
         const url = cardPullRequestUrl(node.tagName, attr.name, attr.value);
-        if (url && result.size < 16) result.add(url);
+        if (url && result.size < limit) result.add(url);
       }
     }
     if ("childNodes" in node) for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]!);

@@ -31,6 +31,7 @@ import { createPartnerNetworkService, createPartnerNetworkGuestService } from ".
 import { createPartnerIdentityService, createPartnerIdentityGuestService } from "./partner-identity-connect-service.js";
 import { HOSTED_AGENT_WIRE_ENVELOPE_BYTES } from "./hosted-agent-wire.js";
 import { createMcpAppConnectService } from "./mcp-apps/connect-service.js";
+import { assertCardArchive, reviewCardArchive } from "./extension-cards/archive.js";
 import { createExtensionCardConnectService } from "./extension-cards/connect-service.js";
 import { createExtensionNetworkConnectService } from "./extension-cards/network-connect-service.js";
 import { createExtensionOAuthConnectService } from "./extension-cards/oauth-connect-service.js";
@@ -614,6 +615,7 @@ import {
 import type { LocalCodexRuntime, LocalBackendRuntimeSnapshot } from "./local-codex-runtime.js";
 
 export interface ConnectServiceDependencies {
+  readonly extensionCards?: OrchestratorApplication["extensionCards"];
   readonly hostedAgentSources?: OrchestratorApplication["hostedAgentSources"];
   readonly taskShares?: TaskShareStore;
   readonly connections: ConnectionManager;
@@ -1474,6 +1476,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     application.registerServiceCleanup?.(() => remoteDesktopCoordinator.close());
   }
   const dependencies: ConnectServiceDependencies = {
+    extensionCards: application.extensionCards,
     ...(application.taskSharingHome === undefined ? {} : { taskShares: new TaskShareStore(application.store) }),
     connections: application.connections,
     store: application.store,
@@ -7394,7 +7397,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
     extensionNetwork: createExtensionNetworkConnectService(application.extensionNetwork, dependencies.connections, () => reconcileExtensionCatalog(dependencies)),
     extensionOAuth: createExtensionOAuthConnectService(application.extensionOAuth, dependencies.connections, () => reconcileExtensionCatalog(dependencies)),
     extensionTasks: createExtensionTaskConnectService(application.extensionTasks, dependencies.connections, () => reconcileExtensionCatalog(dependencies)),
-    extensionCards: createExtensionCardConnectService(application.extensionCards, dependencies.connections), mcpApps: createMcpAppConnectService(application.mcpApps, application.mcpAppSurfaces, dependencies.connections), mcpAppsNative: createMcpAppNativeService(application.mcpApps, dependencies.connections), help: createHelpConnectService(application.helpAssistant, application.helpFeedback, dependencies.connections), appDefaultModel: createAppDefaultModelConnectService(application.appDefaultModels, dependencies.connections), connection, event, operation, backend, target, session, objective, portableSession, run, subagent, review, queue, scheduler, interaction, workspace, worktree, artifact, historyMaintenance, credential, settings, messaging, contact, partner, partnerRoutine, partnerGroup, partnerImport, partnerHome, collaborationGoal, managedModelRuntime, tool, extension, skill, browser, remoteHost, devicePeer, remoteDesktop, sshKey, voiceInput, terminal, pi };
+    extensionCards: createExtensionCardConnectService(application.extensionCards, dependencies.connections,
+      (request, current) => reviewCardArchive(dependencies, sessionCodeHostContext, request, current)), mcpApps: createMcpAppConnectService(application.mcpApps, application.mcpAppSurfaces, dependencies.connections), mcpAppsNative: createMcpAppNativeService(application.mcpApps, dependencies.connections), help: createHelpConnectService(application.helpAssistant, application.helpFeedback, dependencies.connections), appDefaultModel: createAppDefaultModelConnectService(application.appDefaultModels, dependencies.connections), connection, event, operation, backend, target, session, objective, portableSession, run, subagent, review, queue, scheduler, interaction, workspace, worktree, artifact, historyMaintenance, credential, settings, messaging, contact, partner, partnerRoutine, partnerGroup, partnerImport, partnerHome, collaborationGoal, managedModelRuntime, tool, extension, skill, browser, remoteHost, devicePeer, remoteDesktop, sshKey, voiceInput, terminal, pi };
 }
 
 function requireAuthentication(dependencies: ConnectServiceDependencies, context: HandlerContext): ConnectionRecord {
@@ -20290,6 +20294,10 @@ async function dispatchMutation(
     }
     case "archiveSession": {
       const existing = dependencies.store.getSession(payload.value.sessionId);
+      const afterMerge = payload.value.afterMerge;
+      if (afterMerge && (!payload.value.archived || payload.value.projectArchive || payload.value.archiveConfirmation || offline)) {
+        throw invalidArgument("A card archive must be a standalone task archive.");
+      }
       const projectArchive = payload.value.projectArchive;
       const reviewedTargetRevision = projectArchive?.targetRevision;
       if (projectArchive !== undefined) {
@@ -20346,6 +20354,9 @@ async function dispatchMutation(
           sessionLifecycleFenceId: payload.value.sessionId,
           precondition: (store) => {
             if (offline && store.findSessionLifecycleCleanup(operationId) === undefined) assertOfflineCompletion(dependencies, offline);
+            if (afterMerge && !store.findSessionLifecycleCleanup(operationId)) {
+              assertCardArchive(dependencies, payload.value.sessionId, afterMerge);
+            }
             if (projectArchive !== undefined && store.findSessionLifecycleCleanup(operationId) === undefined) {
               validatePreconditions(store, mutation);
               const project = requireLocalProjectArchiveTarget(store, projectArchive.targetId);
@@ -20387,6 +20398,15 @@ async function dispatchMutation(
             }
           },
           effect: async () => {
+            if (afterMerge && !dependencies.store.findSessionLifecycleCleanup(operationId)) {
+              if (existing.descriptor.worktree) {
+                const preview = await dependencies.sessionWorktrees?.previewRemoval(payload.value.sessionId);
+                if (!preview?.hasWorktree || preview.dirty) throw new ConnectError("Review local changes before archiving this task.", Code.FailedPrecondition);
+              }
+              dependencies.connections.fence(connection);
+              assertCardArchive(dependencies, payload.value.sessionId, afterMerge);
+              host.assertSessionLifecycleIdle(payload.value.sessionId);
+            }
             if (offline && !dependencies.store.findSessionLifecycleCleanup(operationId)) {
               if (existing.descriptor.worktree) {
                 const preview = await dependencies.sessionWorktrees?.previewRemoval(offline.sessionId);

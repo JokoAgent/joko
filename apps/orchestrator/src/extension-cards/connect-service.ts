@@ -3,10 +3,13 @@ import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import type { ConnectionManager } from "../connection-manager.js";
+import type { reviewCardArchive } from "./archive.js";
 import type { ExtensionCardsManager } from "./manager.js";
 import { toProtoBlobRef } from "../proto-mapper.js";
 
-export function createExtensionCardConnectService(manager: ExtensionCardsManager | undefined, connections: ConnectionManager): ServiceImpl<typeof contract.ExtensionCardService> {
+export function createExtensionCardConnectService(manager: ExtensionCardsManager | undefined, connections: ConnectionManager,
+  review?: (request: contract.ExtensionCardServiceReviewArchiveRequest, current: () => void) => ReturnType<typeof reviewCardArchive>
+): ServiceImpl<typeof contract.ExtensionCardService> {
   const required = () => { if (!manager) throw new ConnectError("Extension cards are unavailable.", Code.Unavailable); return manager; };
   const validate = (sessionId: string, cardId: string) => {
     if (!sessionId || sessionId.length > 256 || !cardId || cardId.length > 128) throw new ConnectError("Invalid extension card scope.", Code.InvalidArgument);
@@ -18,6 +21,13 @@ export function createExtensionCardConnectService(manager: ExtensionCardsManager
     }
   };
   return {
+    reviewArchive: async (request, context) => {
+      const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+      validate(request.sessionId, request.cardId);
+      if (!review) throw new ConnectError("Task archive review is unavailable.", Code.Unavailable);
+      return effect(async () => create(contract.ExtensionCardServiceReviewArchiveResponseSchema,
+        await review(request, () => { context.signal.throwIfAborted(); connections.fence(connection); })));
+    },
     get: async (request, context) => {
       const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
       validate(request.sessionId, request.cardId); context.signal.throwIfAborted();

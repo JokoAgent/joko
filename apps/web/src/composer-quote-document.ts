@@ -368,6 +368,17 @@ export function composerDocumentWithoutLostProjectReferences(document: JSONConte
   };
 }
 
+export function composerDraftIsEmpty(draft: import("./model.js").ComposerDraft): boolean {
+  return composerDocumentIsEmpty(normalizeComposerDocument(draft.editorDocument, draft.text))
+    && draft.attachments.length === 0
+    && (draft.browserComments?.length ?? 0) === 0
+    && draft.mentions.length === 0
+    && (draft.inlineMentionRanges?.length ?? 0) === 0
+    && (draft.extraDirectoryIds?.length ?? 0) === 0
+    && draft.replyQuote === undefined
+    && draft.todoQuote === undefined;
+}
+
 export function composerDocumentIsEmpty(document: unknown): boolean {
   const normalized = normalizeComposerDocument(document);
   let empty = true;

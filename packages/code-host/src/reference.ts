@@ -7,7 +7,8 @@ const MAX_CHANGE_NUMBER = 2_147_483_647;
 
 /** Extract a bounded, de-duplicated set without retaining the source text. */
 export function extractCodeHostPullRequestReferences(
-  context: Iterable<string>
+  context: Iterable<string>,
+  options?: { readonly detectOverflow: true }
 ): readonly CodeHostPullRequestReference[] {
   const references = new Map<string, CodeHostPullRequestReference>();
   for (const text of context) {
@@ -17,7 +18,7 @@ export function extractCodeHostPullRequestReferences(
       const reference = parseCodeHostPullRequestReference(candidate);
       if (reference === undefined || references.has(reference.key)) continue;
       references.set(reference.key, reference);
-      if (references.size >= MAX_REFERENCE_COUNT) return [...references.values()];
+      if (references.size >= MAX_REFERENCE_COUNT + (options?.detectOverflow ? 1 : 0)) return [...references.values()];
     }
   }
   return [...references.values()];

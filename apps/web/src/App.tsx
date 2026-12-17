@@ -55,6 +55,7 @@ import { PortableSessionDialogHost, type PortableSessionImportRequest } from "./
 import { TaskCopyDialog } from "./components/TaskCopyDialog.js";
 import { taskCopySourceSupported } from "./task-copy-ui.js";
 import { authenticatedConnectionKey } from "./connection-owner.js";
+import { MergedTaskArchive } from "./components/MergedTaskArchive.js";
 import { useOfflineTaskInbox, usePairedTaskInbox } from "./offline-task-inbox.js";
 import type { RemoteInboxChoice } from "./task-inbox-sources.js";
 import type { PortableSessionImportOwner } from "./portable-session-import-connection.js";
@@ -2843,6 +2844,11 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       </div>
     )}
     <div className="app-banners">
+      {connectionOwner && !state.sessionAccess && state.taskSource?.kind !== "joined" && !state.machineRouteHandoffPending
+        && <MergedTaskArchive key={connectionOwner} controller={controller} t={t} runAction={runAction}
+          viewed={activeSession && !directedBackgroundTask
+            ? [activeSession.id, ...(state.route.kind === "session" ? sessionSplitPanes(sessionSplitLayout.root).map(pane => pane.sessionId) : [])]
+            : []} />}
       {layoutNotice !== undefined && <div className="offline-banner" role="status"><span>{layoutNotice}</span><IconButton label={t("common.dismiss")} onClick={() => setLayoutNotice(undefined)}><X aria-hidden="true" /></IconButton></div>}
       {state.connectionState === "offline" && <div className="offline-banner" role="status"><AlertTriangle aria-hidden="true" /><span>{t("error.offline")}</span><Button tone="ghost" onClick={() => runAction("refresh", controller.refresh)}><RefreshCcw aria-hidden="true" />{t("common.refresh")}</Button></div>}
       {state.snapshot.server.health === "degraded" && <div className="degraded-banner" role="status"><ServerCrash aria-hidden="true" /><span>{t("app.degraded")}</span></div>}

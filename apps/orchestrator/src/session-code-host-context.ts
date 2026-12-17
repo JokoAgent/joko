@@ -448,8 +448,14 @@ function parseReferences(urls: readonly string[]): readonly CodeHostPullRequestR
   });
 }
 
-function effectiveReferences(store: OperationalStore, session: StoredSession): readonly CodeHostPullRequestReference[] {
-  const automatic = extractCodeHostPullRequestReferences(sessionCodeHostContext(store, session));
+/** A truncated display projection must never authorize archiving a task. */
+export function archiveReferences(store: OperationalStore, session: StoredSession): readonly CodeHostPullRequestReference[] {
+  return effectiveReferences(store, session, true);
+}
+
+function effectiveReferences(store: OperationalStore, session: StoredSession, forArchive = false): readonly CodeHostPullRequestReference[] {
+  const automatic = extractCodeHostPullRequestReferences(sessionCodeHostContext(store, session, forArchive), forArchive ? { detectOverflow: true } : undefined);
+  if (forArchive && automatic.length > MAXIMUM_ASSOCIATIONS) return [];
   const manual = associationSetting(store, session.descriptor.id)?.value;
   if (manual === undefined) return automatic;
   const removed = new Set(parseReferences(manual.removedUrls).map(reference => reference.key));
@@ -459,14 +465,16 @@ function effectiveReferences(store: OperationalStore, session: StoredSession): r
     ...configured.filter(reference => !pinned.has(reference.webUrl))].map(reference => [reference.key, reference]));
   for (const reference of automatic) {
     if (!removed.has(reference.key) && !ordered.has(reference.key)) ordered.set(reference.key, reference);
-    if (ordered.size >= MAXIMUM_ASSOCIATIONS) break;
+    if (forArchive && ordered.size > MAXIMUM_ASSOCIATIONS) return [];
+    if (!forArchive && ordered.size >= MAXIMUM_ASSOCIATIONS) break;
   }
   return [...ordered.values()].slice(0, MAXIMUM_ASSOCIATIONS);
 }
 
 function* sessionCodeHostContext(
   store: Pick<OperationalStore, "listEvents" | "getBackend" | "findSetting">,
-  session: StoredSession
+  session: StoredSession,
+  forArchive = false
 ): Generator<string> {
   const activeNativeTimeline = usesPiTimeline(store, session.descriptor.backendId);
   const validTargets = new Set<string>([session.descriptor.targetId]);
@@ -492,7 +500,7 @@ function* sessionCodeHostContext(
         if (card.sessionId !== session.descriptor.id || !validTargets.has(event.targetId)
           || event.backendId !== session.descriptor.backendId || event.traceId !== "extension-card:" + card.id) continue;
         const key = JSON.stringify([card.extensionId, card.id]);
-        const refs = latestCardRefs.get(key) ?? cardPullRequestUrls(card.html);
+        const refs = latestCardRefs.get(key) ?? cardPullRequestUrls(card.html, forArchive);
         if (event.id.startsWith("extension-card-created:")) {
           latestCardRefs.delete(key);
           if (refs.length && (activeNativeTimeline || store.listEvents({ sessionId: card.sessionId, activeNativeTimeline: true,

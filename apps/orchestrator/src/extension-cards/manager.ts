@@ -125,6 +125,13 @@ export class ExtensionCardsManager {
     this.cards.registerCall(callId, scope);
     return callId;
   }
+  archiveCard(sessionId: string, cardId: string): ExtensionCardRow | undefined {
+    const row = this.#read(sessionId, cardId).row;
+    const source = this.assertAuthority(row);
+    if (!source.runtime.card || isHostAuthorization(row.html) || readMailCard(row.html)?.supersededBy || this.options.store.findSessionRuntimePolicy(sessionId)?.policy === "review_read_only"
+      || this.cards.inFlightCallInfoOf(cardId) || this.pending.view(cardId)) return;
+    return row;
+  }
   matchesOccurrence(sessionId: string, cardId: string, html: string): boolean { return this.#read(sessionId, cardId).row.html === html; }
   async publishHostAuthorization(callId: string, scope: ExtensionCardScope, html: string, current: () => void): Promise<void> {
     current(); this.assertAuthority(scope);

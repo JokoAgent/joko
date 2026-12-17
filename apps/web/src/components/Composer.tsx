@@ -34,7 +34,7 @@ import { checkPairedDraftRoundTrip } from "@joko/contracts";
 import { draftLabels, followPairedDraft, type DraftNotice } from "@joko/connection-transport";
 import { decodeWebDraft, encodeWebDraft } from "../paired-composer-draft.js";
 import { sha256HexSync as draftDigest } from "../web-crypto.js";
-import { appendQuoteToComposerDocument, appendTextToComposerDocument, composerDirectoryReferencesAllowed, composerDocumentEndsWithWhitespace, composerDocumentIsEmpty, composerDocumentKeepingQuotes, composerDocumentPlainText, composerDocumentQuotes, emptyComposerDocument, normalizeComposerDocument, plainTextToComposerDocument } from "../composer-quote-document.js";
+import { composerDraftIsEmpty, appendQuoteToComposerDocument, appendTextToComposerDocument, composerDirectoryReferencesAllowed, composerDocumentEndsWithWhitespace, composerDocumentIsEmpty, composerDocumentKeepingQuotes, composerDocumentPlainText, composerDocumentQuotes, emptyComposerDocument, normalizeComposerDocument, plainTextToComposerDocument } from "../composer-quote-document.js";
 import { advertisedQueueDeliveryModes } from "./backend-control-capabilities.js";
 import { upsertComposerMention } from "../message-reference.js";
 import { normalizeSelectionQuoteDrafts } from "../selection-quote.js";
@@ -3745,17 +3745,6 @@ export function sameObjectiveInvocationDraft(left: ComposerDraft, right: Compose
     };
   };
   return JSON.stringify(comparable(left)) === JSON.stringify(comparable(right));
-}
-
-function composerDraftIsEmpty(draft: ComposerDraft): boolean {
-  return composerDocumentIsEmpty(normalizeComposerDocument(draft.editorDocument, draft.text))
-    && draft.attachments.length === 0
-    && (draft.browserComments?.length ?? 0) === 0
-    && draft.mentions.length === 0
-    && (draft.inlineMentionRanges?.length ?? 0) === 0
-    && (draft.extraDirectoryIds?.length ?? 0) === 0
-    && draft.replyQuote === undefined
-    && draft.todoQuote === undefined;
 }
 
 function comparableAttachment(attachment: AttachmentDraft): object {

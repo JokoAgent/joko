@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
+import { CredentialVault } from "./credential-vault.js";
+import { ExtensionCardsManager } from "./extension-cards/manager.js";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import {
@@ -29,6 +32,56 @@ afterEach(() => {
 });
 
 describe("durable task lifecycle cleanup", () => {
+  it.each(["clean", "dirty", "revoked", "changed"] as const)("rechecks an opted-in merged card before durable worktree cleanup (%s)", async mode => {
+    const f = createFixture();
+    const { store, sessionId } = f;
+    let approved = true;
+    const cards = new ExtensionCardsManager({
+      store, vault: await CredentialVault.open(join(f.directory, "cards.key")),
+      authority: () => approved ? { key: "original", name: "Reviews", runtime: { html: "index.html", tools: [], card: {} } } : undefined,
+      redact: text => text, dispatch: async () => {}
+    });
+    try {
+      const cardId = cards.registerCall("reviews", "original", sessionId, "tool");
+      const update = await cards.cards.handleCardUpdate("reviews", "original", { type: "card-update", version: 1, callId: cardId,
+        html: '<button data-joko-task-archive="acme/app#12" data-joko-task-archive-auto>Archive</button>' }, () => {});
+      expect(update.accepted).toBe(true);
+      await cards.finalizeCall(cardId);
+      let checks = 0;
+      const services = servicesFor(f, {
+        extensionCards: cards,
+        codeHostProviders: [{ capability: "code-host.pull-request", supports: () => true,
+          getPullRequest: async () => ({ state: "merged", draft: false, title: "PR", headBranch: "fix" }) }],
+        sessionWorktrees: { archive: f.archiveWorktree, release: f.releaseWorktree, previewRemoval: async () => {
+          if (++checks > 1) {
+            if (mode === "revoked") approved = false;
+            if (mode === "changed") store.updateSession(sessionId, { pinned: true });
+          }
+          return { hasWorktree: true, dirty: checks > 1 && mode === "dirty" };
+        } }
+      });
+      const review = await services.extensionCards.reviewArchive(create(contract.ExtensionCardServiceReviewArchiveRequestSchema, {
+        cardId, sessionId, sessionGeneration: 0n, cardUpdatedAt: timestampFromMs(cards.get(sessionId, cardId).card.updatedAt)
+      }), context());
+      expect(review.status).toBe(contract.ExtensionCardArchiveStatus.READY);
+      const request = archiveRequest(f.connection.id, "after-merge", sessionId);
+      const payload = request.mutation!.payload;
+      if (payload.case !== "archiveSession") throw new Error("Missing archive");
+      payload.value.afterMerge = create(contract.ExtensionCardArchiveGuardSchema, { cardId, reviewDigest: review.reviewDigest });
+      const submitted = services.operation.submitOperation(request, context());
+      if (mode === "clean") {
+        await submitted;
+        expect(store.getSession(sessionId).descriptor.archived).toBe(true);
+        expect(f.archiveWorktree).toHaveBeenCalledExactlyOnceWith(sessionId);
+      } else {
+        await expect(submitted).rejects.toThrow();
+        expect(f.prepareSessionLifecycleClose).not.toHaveBeenCalled();
+        expect(store.findSessionLifecycleCleanup("after-merge")).toBeUndefined();
+        expect(store.getSession(sessionId).descriptor.archived).toBe(false);
+      }
+      expect(checks).toBe(2);
+    } finally { await cards.dispose(); }
+  });
   it("rejects generic archive before changing the original Partner task or closing its runtime", async () => {
     const fixture = createFixture();
     const profiles = new PartnerStore(":memory:");

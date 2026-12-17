@@ -6809,6 +6809,8 @@ export type ExtensionOAuthApi = Pick<import("@connectrpc/connect").Client<typeof
 };
 
 export type ExtensionCardApi = Pick<import("@connectrpc/connect").Client<typeof import("@joko/contracts").ExtensionCardService>, "get" | "dispatch" | "authorizeLink" | "previewMail" | "beginAttachment" | "readMedia"> & {
+  readonly reviewArchive?: import("@connectrpc/connect").Client<typeof import("@joko/contracts").ExtensionCardService>["reviewArchive"];
+  archiveAfterMerge?(sessionId: string, cardId: string, reviewDigest: string, signal: AbortSignal): Promise<void>;
   readonly canAuthorizeAccount?: boolean;
   formScope(sessionId: string): string;
   uploadAttachment(sessionId: string, cardId: string, file: File, inline: boolean, signal: AbortSignal): Promise<string>;
