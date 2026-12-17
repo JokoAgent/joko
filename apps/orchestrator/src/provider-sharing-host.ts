@@ -38,8 +38,22 @@ export class ProviderSharingHost {
       this.#issued.set(input.operationId, { link: contract.buildProviderSharingLink(this.origin(), secret, this.options.endpointPublicKey), linkId: digest, expiresAt: link.expiresAt, shareId: share.id }); return share.id;
     });
     const issued = this.#issued.get(input.operationId);
-    if (!issued || issued.expiresAt <= this.now()) { this.#issued.delete(input.operationId); throw new ConnectError("The private link reply expired. Generate a new link explicitly.", Code.FailedPrecondition); }
+    if (!issued || issued.expiresAt <= this.now() || this.records.link(issued.linkId).state !== "unused") {
+      this.#issued.delete(input.operationId);
+      throw new ConnectError("The private link reply expired. Generate a new link explicitly.", Code.FailedPrecondition);
+    }
     this.#changed(); return create(contract.CreateProviderShareLinkResponseSchema, { link: issued.link, linkId: issued.linkId, expiresAtMs: BigInt(issued.expiresAt), share: this.owned(this.records.get(result.value)) });
+  }
+  revokeLink(input: contract.RevokeProviderShareLinkRequest): contract.ProviderSharingOwned {
+    this.#assertOpen();
+    const body = { shareId: id(input.shareId), linkId: digest(input.linkId) };
+    const result = this.options.store.runOperation({ id: id(input.operationId), kind: "provider_share_revoke_link", body }, () => {
+      this.records.revokeLink(body.shareId, body.linkId);
+      return body.shareId;
+    });
+    for (const [key, value] of this.#issued) if (value.linkId === body.linkId) this.#issued.delete(key);
+    this.#changed();
+    return this.owned(this.records.get(result.value));
   }
   inspect(secret: string): contract.ProviderSharingPreview {
     this.#assertOpen(); invitation(secret); this.records.expire(); const link = this.records.link(hash(secret)), share = this.records.get(link.shareId);
@@ -242,6 +256,7 @@ export class ProviderSharingHost {
     return create(contract.ProviderSharingOwnedSchema, { shareId: share.id, generation: BigInt(share.generation), backendId: share.backendId, providerId: share.providerId,
       providerName: share.providerName, owner: toPerson(share.owner), revision: BigInt(share.revision), members: share.members.filter(member => ["active", "paused"].includes(member.status)).map(publicMember),
       requests: this.records.requests(share.id).filter(row => row.status === "pending").map(publicRequest),
+      invitations: this.records.invitations(share.id).map(row => ({ linkId: row.digest, expiresAtMs: BigInt(row.expiresAt) })),
       reshares: this.records.reshares().filter(row => row.shareId === share.id).map(publicReshare),
       providerModelAccess: contract.toRemoteModelAccess(this.options.native.settings.modelIds(share.backendId, share.providerId)),
       availableModels: [...this.options.native.availableRemoteModels(share.backendId, share.providerId)],

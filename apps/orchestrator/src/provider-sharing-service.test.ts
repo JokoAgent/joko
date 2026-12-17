@@ -97,6 +97,39 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
     close: async () => { await home.close(); sharing.close(); await native.close(); database.close(); if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe fixture cleanup."); await rm(root, { recursive: true, force: true }); } };
 }
 
+it("fences an owner's invitation withdrawal, replay and the applicant's competing withdrawal", async () => {
+  const f = await fixture();
+  try {
+    const owner = (auth: string) => createClient(contract.ProviderSharingService,
+      createRouterTransport(router => router.service(contract.ProviderSharingService, createProviderSharingConnectService({
+        host: f.sharing, home: f.home(), connections: f.connections
+      })), { transport: { interceptors: [next => async request => {
+        request.header.set("authorization", auth);
+        return next(request);
+      }] } }));
+    const rpc = owner("Bearer private-owner-key");
+    const input = { operationId: "issue-private", backendId: "native", providerId: "provider", providerName: "Shared", owner: { name: "Owner" } };
+    const invitation = await rpc.createProviderShareLink(input);
+    const parsed = contract.parseProviderSharingLink(invitation.link);
+    expect(invitation.share!.invitations.map(row => row.linkId)).toEqual([invitation.linkId]);
+    const request = { operationId: "cancel-invitation", shareId: invitation.share!.shareId, linkId: invitation.linkId };
+    await expect(owner("ProviderShareGuest foreign").revokeProviderShareLink(request)).rejects.toBeDefined();
+    expect(f.sharing.inspect(parsed.secret).state).toBe("unused");
+    expect((await rpc.revokeProviderShareLink(request)).share!.invitations).toEqual([]);
+    expect(f.sharing.inspect(parsed.secret).state).toBe("used");
+    await expect(rpc.createProviderShareLink(input)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const second = f.issue();
+    expect((await rpc.revokeProviderShareLink(request)).share!.invitations.map(row => row.linkId)).toEqual([second.linkId]);
+    await expect(rpc.revokeProviderShareLink({ ...request, linkId: second.linkId })).rejects.toBeDefined();
+    const intent = await f.apply(second.link);
+    await expect(rpc.revokeProviderShareLink({ ...request, operationId: "too-late", linkId: second.linkId })).rejects.toBeDefined();
+    expect((await rpc.listProviderShares({})).owned[0]!.requests[0]!.requestId).toBe(intent.request!.requestId);
+    await f.home().withdraw("withdraw-request", intent.operationId, f.authority);
+    expect((await rpc.listProviderShares({})).owned[0]).toMatchObject({ requests: [], invitations: [], members: [] });
+    await expect(rpc.decideProviderShareRequest({ operationId: "stale", requestId: intent.request!.requestId, approve: true })).rejects.toBeDefined();
+  } finally { await f.close(); }
+});
+
 it("retains separate working and maximum capacities through the original shared catalog and recipient restart", async () => {
   const f = await fixture();
   try {

@@ -78,6 +78,20 @@ export class ProviderSharingStore {
     if (!found || found.value.format !== 1 || found.value.digest !== digest || !["unused", "pending", "consumed", "rejected", "withdrawn", "expired"].includes(found.value.state)) throw new ProviderSharingStoreError("NOT_FOUND");
     return found.value;
   }
+  invitations(shareId: string): readonly ProviderSharingLinkRecord[] {
+    const now = this.now();
+    return this.store.listSettingsByKeyPrefix("service", SCOPE, "link:")
+      .map(row => this.link(row.key.slice("link:".length)))
+      .filter(row => row.shareId === shareId && row.state === "unused" && row.expiresAt > now);
+  }
+  revokeLink(shareId: string, digest: string): void {
+    this.store.transaction(() => {
+      const link = this.link(digest);
+      if (link.shareId !== shareId) throw new ProviderSharingStoreError("DENIED");
+      if (link.state !== "unused" || link.expiresAt <= this.now()) throw new ProviderSharingStoreError("STALE");
+      this.put(`link:${link.digest}`, { ...link, state: "withdrawn" });
+    });
+  }
   issue(input: { readonly shareId: string; readonly backendId: string; readonly providerId: string; readonly providerName: string;
     readonly owner: ProviderSharingPerson; readonly linkDigest: string }): { share: ProviderSharingShareRecord; link: ProviderSharingLinkRecord } {
     return this.store.transaction(() => {

@@ -12,6 +12,26 @@ function setup() {
   return { database, store, issue, apply, advance: (ms: number) => { now += ms; } };
 }
 
+it("withdraws only the original unused Provider invitation and preserves a racing application", () => {
+  const s = setup();
+  try {
+    const { share, link } = s.issue("first");
+    const other = s.issue("second").link;
+    expect(() => s.store.revokeLink("another-share", link.digest)).toThrow();
+    expect(s.store.invitations(share.id)).toHaveLength(2);
+    s.store.revokeLink(share.id, link.digest);
+    expect(() => s.apply("first")).toThrow();
+    expect(s.store.invitations(share.id)).toEqual([other]);
+    const pending = s.apply("second");
+    expect(() => s.store.revokeLink(share.id, other.digest)).toThrow();
+    expect(s.store.request(pending.id).status).toBe("pending");
+    const late = s.issue("late").link;
+    s.advance(PROVIDER_SHARING_LINK_TTL);
+    expect(s.store.invitations(share.id)).toEqual([]);
+    expect(() => s.store.revokeLink(share.id, late.digest)).toThrow();
+  } finally { s.database.close(); }
+});
+
 it("keeps credential and member indexes pinned through another approval and retirement", () => {
   const s = setup();
   try {

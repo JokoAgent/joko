@@ -27,6 +27,7 @@ export function createProviderSharingConnectService(options: ProviderSharingConn
   return {
     listProviderShares: (_request, context) => owner(context, list),
     createProviderShareLink: (request, context) => owner(context, () => options.host.issue(request)),
+    revokeProviderShareLink: (request, context) => owner(context, () => create(contract.RevokeProviderShareLinkResponseSchema, { share: options.host.revokeLink(request) })),
     decideProviderShareRequest: (request, context) => owner(context, () => create(contract.DecideProviderShareRequestResponseSchema, { share: options.host.decide(request) })),
     setProviderShareMember: (request, context) => owner(context, () => create(contract.SetProviderShareMemberResponseSchema, { share: options.host.member(request) })),
     setProviderShareModelAccess: (request, context) => owner(context, () => create(contract.SetProviderShareModelAccessResponseSchema, { share: options.host.setModelAccess(request) })),
