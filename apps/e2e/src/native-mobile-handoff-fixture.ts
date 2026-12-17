@@ -1,15 +1,25 @@
 import { create } from "@bufbuild/protobuf";
 import { OperationMutationSchema, OperationState, RunState, sessionHandoffMetricsLabel } from "@joko/contracts";
+import type { AdapterContext, PromptInput } from "@joko/core";
 import type { FakeAdapterProfile } from "@joko/testkit";
 
-import { waitFor, type OrchestratorE2eFixture, type PairedClient } from "./fixture.js";
+import { InstrumentedFakeAdapter, waitFor, type OrchestratorE2eFixture, type PairedClient } from "./fixture.js";
 import { mobileFavoriteModel } from "./native-mobile-model-fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 export const nativeHandoffReceiverId = "native-handoff-receiver";
 export const nativeHandoffTaskTitle = "Original mobile handoff task";
 export const nativeHandoffPriorInput = "Remember the obsidian hinge for the mobile handoff.";
+export const nativeHandoffReply = "I can continue with the obsidian hinge.";
 const receiverModel = { providerId: "continuation", modelId: "text" };
+
+export class NativeMobileHandoffReceiver extends InstrumentedFakeAdapter {
+  override async send(input: PromptInput, context: AdapterContext): Promise<void> {
+    this.sendCalls.push(input);
+    await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: nativeHandoffReply }] });
+    await context.emit({ type: "done", outcome: "completed" });
+  }
+}
 
 export function nativeHandoffProfiles(original: FakeAdapterProfile): FakeAdapterProfile[] {
   const sender = { ...original, capabilities: original.capabilities.map(capability => capability.key === "permission.modes"

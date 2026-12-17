@@ -13,9 +13,9 @@ import type { AdapterContext, PromptInput, SessionTree, SessionTreeNode } from "
 import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor, type PairedClient } from "./fixture.js";
+import { OrchestratorE2eFixture, waitFor, type PairedClient } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
-import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffTaskTitle, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
+import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffReply, nativeHandoffTaskTitle, NativeMobileHandoffReceiver, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
@@ -309,7 +309,7 @@ async function runNativeScenario(): Promise<void> {
   const externalImport = nativeMobileImportFixture();
   fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
     distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true,
-    createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new AndroidResourceAdapter(entry), collaborationGoals: true,
+    createAdapter: entry => entry.id === nativeHandoffReceiverId ? new NativeMobileHandoffReceiver(entry) : new AndroidResourceAdapter(entry), collaborationGoals: true,
     webRtc: connectionTransport === 'webrtc', httpConnect: connectionTransport === 'http-connect' });
   const current = fixture;
   await mkdir(join(current.workspaceDirectory, "images"));
@@ -1107,11 +1107,11 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
   await returnToAndroidTasks();
   await openFixtureTask(nativeHandoffTaskTitle);
   await waitNode(item => shows(item, nativeHandoffTaskTitle), "the original task that owns the handoff");
+  await scrollToNode(item => shows(item, nativeHandoffReply), "the original continuation reply", "later", "task.timeline");
   const copy = sessionHandoffDetails("en");
   const handoffToggle = (item: AndroidUiNode, label: string) => item.clickable && item.enabled
     && item.resourceId?.endsWith("task.runtimeHandoff.toggle") === true && shows(item, label);
-  // The receiving runtime echoes the entire continuation. Seek within the
-  // original timeline, retaining enough overlap for the metrics AND button.
+  // Keep the metrics and toggle together when moving through the original timeline.
   const seek = async (target: (item: AndroidUiNode) => boolean, label: string, direction: "earlier" | "later",
     checkFrame: (items: readonly AndroidUiNode[]) => boolean = () => true, beforeTap?: () => Promise<void>) => {
     const viewport = (item: AndroidUiNode) => item.enabled && item.scrollable && item.resourceId?.endsWith("task.timeline");

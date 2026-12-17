@@ -28,7 +28,7 @@ import type { AdapterContext, AudioArtifactMetadata as CoreAudioArtifactMetadata
 import { VoiceInputCoordinator, type VoiceInputProviderFactory } from "@joko/orchestrator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
-import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
+import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffReply, NativeMobileHandoffReceiver, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { NativeMobileModelAdapter, nativeMobileModelProfile } from "./native-mobile-model-fixture.js";
 import {
@@ -2407,7 +2407,8 @@ describe("native mobile device through the durable product chain", () => {
       profiles: nativeHandoffProfiles(profile),
       distinctBackendWorkspaceIds: true,
       collaborationGoals: true,
-      createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new Sender(entry)
+      createAdapter: entry => entry.id !== nativeHandoffReceiverId ? new Sender(entry)
+        : Sender === PdfTaskAdapter ? new InstrumentedFakeAdapter(entry) : new NativeMobileHandoffReceiver(entry)
     });
     try {
       const manager = await fixture.pair("Workspace authority check", DeviceKind.MOBILE);
@@ -2429,6 +2430,10 @@ describe("native mobile device through the durable product chain", () => {
       if (Sender === PdfTaskAdapter) {
         expect(handoff.preview).toContain("The obsidian hinge is recorded.");
         expect(handoff.preview).not.toContain("manual.pdf");
+      } else {
+        const messages = fixture.application.store.listEvents({ sessionId: handoff.sessionId, activeNativeTimeline: true });
+        expect(messages.filter(({ payload }) => payload.type === "message_complete" && payload.role === "assistant"
+          && payload.blocks.some(block => block.kind === "text" && block.text === nativeHandoffReply))).toHaveLength(1);
       }
     } finally {
       await fixture.close();
