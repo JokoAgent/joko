@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { EngineAccountUnavailable, type EngineAccountLease, type ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
 import type { EngineAccountHandoff } from "./extension-engine-account-handoff.js";
+import { ACP_CONTEXT_SNAPSHOT_MAX_BYTES, type AcpContextSnapshot, type AcpContextSnapshots } from "./extension-acp-context.js";
+export type { AcpContextSnapshot } from "./extension-acp-context.js";
 import type { AcpHttpServer } from "./extension-acp-workspace.js";
 import {
   ACP_ELICITATION_CREATE_METHOD,
@@ -43,7 +45,6 @@ const MAXIMUM_REPLY_CHARS = 1_000_000;
 const MAXIMUM_TOOL_OUTPUT_CHARS = 8_192;
 const MAXIMUM_CLOSED_TOOL_IDS = 4_096;
 const MAXIMUM_IMAGE_BYTES = 8 * 1024 * 1024;
-const ACP_CONTEXT_SNAPSHOT_MAX_BYTES = 256 * 1024;
 const STOP_GRACE_MS = 5_000;
 const OPEN_TOOL_QUIET_MS = 30 * 60_000;
 const BACKGROUND_REPLY_IDLE_MS = 2_000;
@@ -74,12 +75,6 @@ export interface AcpAccountSelection {
   readonly handoff?: EngineAccountHandoff;
 }
 
-export interface AcpContextSnapshot {
-  readonly snapshotId: string;
-  readonly text: string;
-  readonly onApplied?: (nativeSessionId: string) => void;
-}
-
 export interface ExtensionAcpAdapterOptions {
   readonly id: string;
   readonly generation: number;
@@ -103,6 +98,8 @@ export interface ExtensionAcpAdapterOptions {
   readonly managedSkillDirs?: readonly string[];
   readonly resolveManagedSkills?: (context: AdapterContext, signal: AbortSignal) => Promise<readonly AcpBriefingSkill[]>;
   readonly resolveSessionSystemPrompt?: (context: AdapterContext, signal: AbortSignal) => Promise<string | undefined> | string | undefined;
+  readonly contextSnapshots?: AcpContextSnapshots;
+  readonly allowContextSnapshot?: (context: AdapterContext) => boolean;
   readonly resolveContextSnapshot?: (
     context: AdapterContext,
     acceptedMcpServers: readonly string[],
@@ -161,6 +158,7 @@ interface AcpLiveSession {
   steeringOffered: boolean;
   waitingForInteractionAnswer: number;
   needsSkillBriefing?: boolean;
+  legacyDispatched?: () => void;
   pendingFallbackSystemPrompt?: string;
   readonly binding: NativeSessionBinding;
   readonly planPrefix: string;
@@ -513,6 +511,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
             dispatchedModel = { modelId, requestedAt: Date.now() };
           }
           context.onNativeTurnDispatch?.();
+          session.legacyDispatched?.();
+          session.legacyDispatched = undefined;
           session.needsWorkspaceNote = false;
           session.needsSkillBriefing = false;
           session.pendingFallbackSystemPrompt = undefined;
@@ -681,10 +681,15 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           if (current !== undefined) void this.stop(id, current, true).catch(() => undefined);
         }
       });
+      const hostToolsOnly = this.options.hosted?.hostToolsOnly;
+      const snapshotEnabled = !hostToolsOnly && !context.privateMemoryDisabled
+        && (this.options.contextSnapshots || this.options.resolveContextSnapshot)
+        && this.options.allowContextSnapshot?.(context) !== false;
       const initialize = record(await transport.request("initialize", {
         protocolVersion: ACP_PROTOCOL_VERSION,
         clientCapabilities: this.options.hosted?.hostToolsOnly === undefined ? { elicitation: { form: {} } } : {},
-        clientInfo: { name: "joko", title: "Joko", version: "1" }
+        clientInfo: { name: "joko", title: "Joko", version: "1" },
+        ...(snapshotEnabled ? { _meta: { joko: { contextSnapshot: { version: 1 } } } } : {})
       }, { signal: context.signal, beforeDispatch: owner.assertCurrent }));
       if (initialize?.["protocolVersion"] !== ACP_PROTOCOL_VERSION) throw acpError("ACP_PROTOCOL_UNAVAILABLE", "The task engine did not negotiate ACP version 1.");
       const capabilities = record(initialize["agentCapabilities"]);
@@ -699,61 +704,57 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const canResume = record(sessionCapabilities?.["resume"]) !== undefined || sessionCapabilities?.["resume"] === true
         ? "session/resume" : capabilities?.["loadSession"] === true ? "session/load" : undefined;
       if (nativeId !== undefined && canResume === undefined) throw acpError("ACP_RESUME_UNAVAILABLE", "The task engine did not negotiate session resume.");
-      const hostToolsOnly = this.options.hosted?.hostToolsOnly;
       const acceptedMcpServers = [...(this.options.hosted?.servers ?? [])];
       const sessionMeta: Record<string, RpcValue> = {};
       if (hostToolsOnly !== undefined) {
         sessionMeta["joko"] = { hostToolsOnly: true, storageDirectory: hostToolsOnly.storageDirectory };
       }
 
+      const serverNames = acceptedMcpServers.map(server => server.name);
+      const source = snapshotEnabled ? this.options.contextSnapshots?.open(context, this.options.generation, owner.account, nativeId, serverNames) : undefined;
+      const assertLaunch = () => {
+        owner!.assertCurrent(); context.signal.throwIfAborted(); assertCreation?.();
+        if (snapshotEnabled && this.options.allowContextSnapshot?.(context) === false) {
+          throw acpError("ACP_SESSION_UNAVAILABLE", "The task context is no longer available.");
+        }
+      };
+      // The service supplies local launch instructions. Hosted engines can
+      // only receive the source workspace's already authorized projection.
+      const resolvedPrompt = hostToolsOnly ? undefined
+        : (await this.options.resolveSessionSystemPrompt?.(context, context.signal))?.trim() || (source && !this.options.hosted
+          ? [context.ordinaryMemoryPrompt?.trim(), context.appendSystemPrompt?.trim()].filter(Boolean).join("\n\n") || undefined : undefined);
+      assertLaunch();
+      let briefing: Promise<string | undefined> | undefined;
+      const skillBriefing = () => briefing ??= this.discoverSkillsForRoot(context.target.workspaceRoot, context).then(formatAcpSkillBriefing);
+      const workspaceNote = () => this.options.hosted && !hostToolsOnly
+        ? hostedExecutionEnvironmentNote(this.options.hosted.execution) + "\nUse the joko_source_exec MCP server for all project file and shell operations."
+        : undefined;
       let negotiatedSnapshot: AcpContextSnapshot | undefined;
-      if (hostToolsOnly === undefined && this.options.resolveContextSnapshot !== undefined) {
-        const snapshotOffer = record(record(record(initialize["_meta"])?.["joko"])?.["contextSnapshot"]);
-        const offerLimit = snapshotOffer?.["maxUtf8Bytes"];
-        if (snapshotOffer?.["version"] === 1 && typeof offerLimit === "number" && Number.isSafeInteger(offerLimit) && offerLimit > 0) {
-          const budget = Math.min(offerLimit, ACP_CONTEXT_SNAPSHOT_MAX_BYTES);
-          const candidate = await this.options.resolveContextSnapshot(context, acceptedMcpServers.map(server => server.name), context.signal);
-          owner.assertCurrent(); context.signal.throwIfAborted();
-          if (candidate !== undefined && safeIdentifier(candidate.snapshotId) !== undefined
-            && Buffer.byteLength(candidate.text, "utf8") <= budget) {
+      if (snapshotEnabled) {
+        const offer = record(record(record(initialize["_meta"])?.["joko"])?.["contextSnapshot"]);
+        const limit = offer?.["maxUtf8Bytes"];
+        if (offer?.["version"] === 1 && typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0) {
+          const candidate = this.options.resolveContextSnapshot
+            ? await this.options.resolveContextSnapshot(context, serverNames, context.signal)
+            : source?.read([workspaceNote(), await skillBriefing(),
+              serverNames.length ? "Available MCP servers: " + JSON.stringify(serverNames) : undefined, resolvedPrompt]
+              .filter(Boolean).join("\n\n"));
+          assertLaunch();
+          if (candidate && safeIdentifier(candidate.snapshotId) !== undefined
+            && Buffer.byteLength(candidate.text, "utf8") <= Math.min(limit, ACP_CONTEXT_SNAPSHOT_MAX_BYTES)) {
             negotiatedSnapshot = candidate;
-            sessionMeta["joko"] = {
-              contextSnapshot: { version: 1, snapshotId: candidate.snapshotId, text: candidate.text }
-            };
+            sessionMeta["joko"] = { contextSnapshot: { version: 1, snapshotId: candidate.snapshotId, text: candidate.text } };
           }
         }
       }
 
-      let deliveredSystemPrompt = false;
-      let deliveredWorkspaceNote = false;
-      let deliveredSkillBriefing = false;
-      let fallbackSystemPrompt: string | undefined;
+      const legacyDispatched = !negotiatedSnapshot ? source?.legacyDispatched : undefined;
+      const needsBriefing = !hostToolsOnly && !negotiatedSnapshot && (nativeId === undefined || legacyDispatched !== undefined);
       let systemPromptParam: { mode: "append"; content: [{ type: "text"; text: string }] } | undefined;
-      if (hostToolsOnly === undefined && negotiatedSnapshot === undefined) {
-        const resolvedPrompt = (await this.options.resolveSessionSystemPrompt?.(context, context.signal))?.trim() || undefined;
-        owner.assertCurrent(); context.signal.throwIfAborted();
-        if (supportsSystemPrompt) {
-          const parts: string[] = [];
-          if (resolvedPrompt !== undefined) parts.push(resolvedPrompt);
-          if (nativeId === undefined) {
-            if (this.options.hosted) {
-              parts.push(hostedExecutionEnvironmentNote(this.options.hosted.execution)
-                + "\nUse the joko_source_exec MCP server for all project file and shell operations.");
-              deliveredWorkspaceNote = true;
-            }
-            const skills = await this.discoverSkillsForRoot(context.target.workspaceRoot, context);
-            owner.assertCurrent(); context.signal.throwIfAborted();
-            const skillBriefing = formatAcpSkillBriefing(skills);
-            if (skillBriefing !== undefined) parts.push(skillBriefing);
-            deliveredSkillBriefing = true;
-          }
-          if (parts.length > 0) {
-            systemPromptParam = { mode: "append", content: [{ type: "text", text: parts.join("\n\n") }] };
-            deliveredSystemPrompt = true;
-          }
-        } else if (nativeId === undefined && resolvedPrompt !== undefined) {
-          fallbackSystemPrompt = resolvedPrompt;
-        }
+      if (!hostToolsOnly && !negotiatedSnapshot && supportsSystemPrompt) {
+        const parts = [resolvedPrompt, ...(needsBriefing ? [workspaceNote(), await skillBriefing()] : [])].filter(Boolean);
+        assertLaunch();
+        if (parts.length > 0) systemPromptParam = { mode: "append", content: [{ type: "text", text: parts.join("\n\n") }] };
       }
 
       const result = record(await transport.request(nativeId === undefined ? "session/new" : canResume!, {
@@ -762,7 +763,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         ...(nativeId === undefined ? {} : { sessionId: nativeId }),
         ...(systemPromptParam === undefined ? {} : { systemPrompt: systemPromptParam }),
         ...(Object.keys(sessionMeta).length === 0 ? {} : { _meta: sessionMeta })
-      }, { signal: context.signal, beforeDispatch: () => { owner!.assertCurrent(); assertCreation?.(); },
+      }, { signal: context.signal, beforeDispatch: assertLaunch,
         onDispatch: () => { nativeRequestSent = true; }, mutation: true }));
       const bindingId = nativeId ?? safeIdentifier(result?.["sessionId"]);
       if (bindingId === undefined || engineExited || result === undefined ||
@@ -779,9 +780,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const configurations = configOptions(result["configOptions"]);
       live = {
         id, owner, providerId: owner.account?.providerId ?? this.providerId, drainNotifications: () => delivered,
-        ...(this.options.hosted && !hostToolsOnly && nativeId === undefined && !negotiatedSnapshot && !deliveredWorkspaceNote ? { needsWorkspaceNote: true } : {}),
-        ...(!hostToolsOnly && nativeId === undefined && !negotiatedSnapshot && !deliveredSkillBriefing ? { needsSkillBriefing: true } : {}),
-        ...(!deliveredSystemPrompt && fallbackSystemPrompt !== undefined ? { pendingFallbackSystemPrompt: fallbackSystemPrompt } : {}),
+        ...(needsBriefing && !supportsSystemPrompt ? { needsSkillBriefing: true,
+          ...(this.options.hosted ? { needsWorkspaceNote: true } : {}),
+          ...(resolvedPrompt ? { pendingFallbackSystemPrompt: resolvedPrompt } : {}) } : {}),
+        ...(legacyDispatched ? { legacyDispatched } : {}),
         canResume, canUseImages: record(capabilities?.["promptCapabilities"])?.["image"] === true,
         skillsRoot: context.target.workspaceRoot,
         steeringOffered, waitingForInteractionAnswer: 0,
@@ -793,7 +795,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       };
       await this.applyPermissionMode(live, permissionMode);
       if (engineExited || !transport.running) throw acpError("ACP_SESSION_UNAVAILABLE", "The task engine exited before confirming its session.");
-      owner.assertCurrent(); context.signal.throwIfAborted();
+      assertLaunch();
       negotiatedSnapshot?.onApplied?.(bindingId);
       this.sessions.set(id, live);
       this.confirmedIdleExits.delete(JSON.stringify([id, live.binding.opaqueRef, live.binding.generation]));

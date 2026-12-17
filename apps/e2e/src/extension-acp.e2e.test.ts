@@ -57,7 +57,8 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       }] } }
     }));
     await writeFile(join(packageRoot, "extensions", "index.js"), "export default function setup() {}");
-    await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared) : ENGINE_SOURCE, "utf8");
+    await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared)
+      : `const negotiateSnapshot = ${scenario === "native resume"};\n` + ENGINE_SOURCE, "utf8");
     if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
     const mutate = (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) =>
@@ -162,6 +163,12 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       await waitFor(async () => released, value => value, "the failed launch released its original package lease");
       expect(releaseAttempts).toBe(2);
       expect(await readdir(join(fixture.rootDirectory, "data", "extension-acp", "snapshots"))).toEqual([]);
+    }
+    const contextLog = join(fixture.workspaceDirectory, "acp-context.jsonl");
+    if (scenario === "native resume") {
+      const dir = join(fixture.workspaceDirectory, ".agents", "skills", "fixture-approved-context");
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "SKILL.md"), "---\nname: fixture-approved-context\ndescription: Check negotiated context\n---\nDo not send this skill body.\n");
     }
     const created = await createTask();
     expect(created.state, created.error?.message).toBe(OperationState.SUCCEEDED);
@@ -476,6 +483,11 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     expect(history.history[0]?.sessionId).toBe(sessionId);
     expect(history.history[0]).toMatchObject({ zeroCost: false, costAttribution: ScheduleRunCostAttribution.UNAVAILABLE });
     expect(await readFile(launches, "utf8")).toBe("new\nload\n");
+    const contextReceipts = (await readFile(contextLog, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    expect(contextReceipts).toEqual([
+      { mode: "new", nativeId: binding.nativeSessionId, snapshotId: expect.any(String) },
+      { mode: "load", nativeId: binding.nativeSessionId, snapshotId: contextReceipts[0].snapshotId }
+    ]);
     expect(store.getSession(sessionId).descriptor.binding).toMatchObject({
       nativeSessionId: binding.nativeSessionId, opaqueRef: binding.opaqueRef, generation: detachedGeneration + 1
     });
@@ -491,6 +503,9 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     expect(second.state, second.error?.message).toBe(OperationState.SUCCEEDED);
     const secondId = sessionIdFrom(second);
     expect(store.getSession(secondId).descriptor.binding.nativeSessionId).toBe("second-acp-session");
+    const nextSnapshot = JSON.parse((await readFile(contextLog, "utf8")).trim().split("\n").at(-1)!);
+    expect(nextSnapshot).toMatchObject({ mode: "new", nativeId: "second-acp-session" });
+    expect(nextSnapshot.snapshotId).not.toBe(contextReceipts[0].snapshotId);
     expect(await models(secondId)).toEqual(["gamma", "delta"]);
     expect(await models(sessionId)).toEqual(["alpha", "beta"]);
     await waitFor(async () => (await clients.backend.listModels({ backendId, page: { pageSize: 100 } })).models.map(model => model.key?.modelId),
@@ -590,7 +605,9 @@ input.on("line", line => {
       update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "report" } });
     }, 400);
   } else if (method === "initialize") {
+    if (negotiateSnapshot && params._meta?.joko?.contextSnapshot?.version !== 1) throw new Error("Missing context negotiation");
     respond(id, { protocolVersion: 1, agentInfo: { name: "fixture", version: "1.0.0" },
+      ...(negotiateSnapshot ? { _meta: { joko: { contextSnapshot: { version: 1, maxUtf8Bytes: 65536 } } } } : {}),
       agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } });
   } else if (method === "session/new" || method === "session/load") {
     mode = method === "session/new" ? "new" : "load";
@@ -616,13 +633,23 @@ input.on("line", line => {
     if (mode === "new" && savedSessions) appendFileSync(savedSessions, nativeId + "\\n");
     model = nativeId === "managed-acp-session" ? "alpha" : "gamma";
     appendFileSync(launches, mode + "\\n");
-    respond(id, { sessionId: nativeId, configOptions: options() });
+    const snapshot = params._meta?.joko?.contextSnapshot;
+    if (negotiateSnapshot) {
+      if (snapshot?.version !== 1 || !snapshot.snapshotId || params.systemPrompt || Buffer.byteLength(snapshot.text) > 32768
+        || !snapshot.text.includes("fixture-approved-context") || snapshot.text.includes("Do not send this skill body.")) {
+        throw new Error("Missing or invalid workspace context");
+      }
+      appendFileSync(join(cwd, "acp-context.jsonl"), JSON.stringify({ mode, nativeId, snapshotId: snapshot.snapshotId }) + "\\n");
+    } else if (snapshot) throw new Error("Unnegotiated context");
+    respond(id, { sessionId: nativeId, configOptions: options(), ...(snapshot
+      ? { _meta: { joko: { contextSnapshot: { snapshotId: snapshot.snapshotId } } } } : {}) });
   } else if (method === "session/set_config_option") {
     if (params.sessionId !== nativeId || params.configId !== "model") throw new Error("Wrong model owner");
     model = params.value;
     appendFileSync(join(cwd, "acp-models.txt"), nativeId + " " + model + "\\n");
     respond(id, { configOptions: options() });
   } else if (method === "session/prompt") {
+    if (negotiateSnapshot && JSON.stringify(params.prompt).includes("fixture-approved-context")) throw new Error("Duplicate context");
     const prompt = params.prompt.findLast(part => part.type === "text")?.text ?? "";
     if (prompt.includes("check-account-handoff")) {
       appendFileSync(join(cwd, "engine-handoff-prompts"), JSON.stringify({ nativeId, prompt }) + "\\n");

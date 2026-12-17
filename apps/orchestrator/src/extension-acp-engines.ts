@@ -6,6 +6,7 @@ import type { AdapterContext, BlobRef, ProviderModel, TargetDescriptor } from "@
 import { createChildRuntimeEnvironment, DurableProcessOwner, type ProcessIdentitySupervisor } from "@joko/runtime-governance";
 import type { OperationalStore } from "@joko/store";
 import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
+import { AcpContextSnapshots } from "./extension-acp-context.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpAccountSelection, type ExtensionAcpProcess } from "./extension-acp-adapter.js";
 import { ExtensionEngineAccountPool, taskEngineAccountBinding } from "./extension-engine-accounts.js";
 import { ExtensionEngineAccountWorker } from "./extension-engine-account-worker.js";
@@ -28,6 +29,7 @@ interface EngineSlot {
   accounts?: ExtensionEngineAccountPool;
   unregisterHosted?: () => void;
   readonly hostedAdapters: Set<ExtensionAcpAdapter>;
+  readonly contextSnapshots: AcpContextSnapshots;
   mustStop: boolean;
 }
 
@@ -42,6 +44,7 @@ interface ExtensionAcpEngineOptions {
   readonly credentials: CredentialManager;
   readonly workspace: { readonly id: string; readonly root: string; readonly trusted: boolean };
   readonly globalSkillDirs?: readonly string[];
+  readonly allowContextSnapshot?: (context: AdapterContext) => boolean;
   readonly readBlob: (blob: BlobRef) => Promise<Uint8Array>;
   readonly hosted: HostedAgentRuntime;
   readonly remoteModels: (backendId: string) => readonly ProviderModel[];
@@ -141,6 +144,7 @@ export class ExtensionAcpEngines {
     for (const slot of this.slots.values()) {
       if (slot.approval === undefined || (!this.closed && current(slot.approval))) continue;
       slot.approval = undefined;
+      slot.contextSnapshots.clear();
       slot.mustStop = true;
       const unregister = slot.unregisterHosted;
       delete slot.unregisterHosted;
@@ -160,7 +164,7 @@ export class ExtensionAcpEngines {
       if (this.recoveryFailures.has(id)) continue;
       const existing = this.slots.get(id);
       if (existing?.mustStop || existing?.approval !== undefined) continue;
-      const slot: EngineSlot = existing ?? { id, name: grant.engine.name, mustStop: false, hostedAdapters: new Set() };
+      const slot: EngineSlot = existing ?? { id, name: grant.engine.name, mustStop: false, hostedAdapters: new Set(), contextSnapshots: new AcpContextSnapshots() };
       slot.approval = grant;
       this.slots.set(id, slot);
       try {
@@ -185,6 +189,8 @@ export class ExtensionAcpEngines {
                 id, generation, name: slot.name, approved: () => !this.closed && slot.approval !== undefined && current(slot.approval),
                 accounts: () => slot.accounts,
                 ...(this.options.globalSkillDirs === undefined ? {} : { globalSkillDirs: this.options.globalSkillDirs }),
+                contextSnapshots: slot.contextSnapshots,
+                allowContextSnapshot: context => this.options.allowContextSnapshot?.(context) !== false,
                 resolveManagedSkills: (context, signal) => this.options.resources.approvedSkillBriefings(context.target.id, signal),
                 remoteWorkspace: () => this.remoteWorkspace(slot),
                 open: (context, selection) => this.open(slot, generation, context, selection), readBlob: this.options.readBlob,
@@ -295,6 +301,7 @@ export class ExtensionAcpEngines {
         : [workspace!.server, ...(routes?.servers ?? [])];
       adapter = new ExtensionAcpAdapter({
         id: slot.id, name: slot.name, generation, approved, remoteWorkspace: () => this.remoteWorkspace(slot), accounts: () => slot.accounts,
+        contextSnapshots: slot.contextSnapshots,
         hosted: {
           execution: creation.execution,
           servers,

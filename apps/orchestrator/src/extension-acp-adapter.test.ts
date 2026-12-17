@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AcpContextSnapshots } from "./extension-acp-context.js";
 import { ACP_ENGINE_KIND, canonicalAcpCwd, ExtensionAcpAdapter, type ExtensionAcpAdapterOptions } from "./extension-acp-adapter.js";
 import { ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
@@ -1937,6 +1938,7 @@ it("negotiates sessionParams.systemPrompt (append) and confirmed contextSnapshot
   async function runScenario(opts: {
     readonly initResult: Record<string, unknown>;
     readonly sessionNewMeta?: Record<string, unknown>;
+    readonly dropSupportOnResume?: boolean;
     readonly snapshotText?: string;
     readonly systemPromptText?: string;
     readonly onApplied?: (id: string) => void;
@@ -1956,12 +1958,15 @@ it("negotiates sessionParams.systemPrompt (append) and confirmed contextSnapshot
             const { id, method, params } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string; params: Record<string, unknown> };
             requests.push({ method, params });
             if (method === "initialize") {
-              peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1, ...opts.initResult } }) + "\n");
-            } else if (method === "session/new") {
+              const resumed = opts.dropSupportOnResume && requests.some(req => req.method === "session/new");
+              const caps = resumed ? { agentCapabilities: { loadSession: true } } : opts.initResult;
+              peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1, ...caps } }) + "\n");
+            } else if (method === "session/new" || method === "session/load") {
+              const sessionNewMeta = opts.dropSupportOnResume ? params["_meta"] : opts.sessionNewMeta;
               peer.onData(JSON.stringify({
                 jsonrpc: "2.0",
                 id,
-                result: { sessionId: "sess-native-1", ...(opts.sessionNewMeta ? { _meta: opts.sessionNewMeta } : {}) }
+                result: { sessionId: "sess-native-1", ...(sessionNewMeta ? { _meta: sessionNewMeta } : {}) }
               }) + "\n");
             } else if (method === "session/prompt") {
               peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } }) + "\n");
@@ -1982,6 +1987,7 @@ it("negotiates sessionParams.systemPrompt (append) and confirmed contextSnapshot
       id: "ext:d2d3", name: "D2D3", generation: 1, approved: () => true,
       globalSkillDirs: [],
       ...(opts.systemPromptText !== undefined ? { resolveSessionSystemPrompt: () => opts.systemPromptText } : {}),
+      ...(opts.dropSupportOnResume ? { contextSnapshots: new AcpContextSnapshots() } : {}),
       ...(opts.snapshotText !== undefined ? {
         resolveContextSnapshot: () => ({ snapshotId: "snap-1", text: opts.snapshotText!, onApplied: opts.onApplied })
       } : {}),
@@ -2011,6 +2017,14 @@ it("negotiates sessionParams.systemPrompt (append) and confirmed contextSnapshot
       context = { ...context, binding };
       await adapter.send({ text: "hello", disposition: "prompt", images: [], files: [], mentions: [] }, context);
       await vi.waitFor(() => expect(requests.some(req => req.method === "session/prompt")).toBe(true));
+      if (opts.dropSupportOnResume) {
+        for (const text of ["after downgrade", "after delivery"]) {
+          await vi.waitFor(() => expect(adapter.readLiveTurnRunning(binding, context)).toBe(false));
+          await adapter.detachSession(binding, context);
+          await adapter.resumeSession(binding, context);
+          await adapter.send({ text, disposition: "prompt", images: [], files: [], mentions: [] }, context);
+        }
+      }
       return requests;
     } finally {
       await adapter.dispose();
@@ -2018,6 +2032,33 @@ it("negotiates sessionParams.systemPrompt (append) and confirmed contextSnapshot
   }
 
   try {
+    const snapshots = new AcpContextSnapshots();
+    const local: AdapterContext = {
+      sessionId: "task-d2d3", target, generation: 1, signal: new AbortController().signal,
+      emit: async () => {}, requestInteraction: async () => ({ kind: "cancelled" }),
+      artifactCapacityBytes: 1024, storeArtifact: async () => { throw new Error("unused"); }
+    };
+    const account = { id: "original", directory: root, providerId: "engine" };
+    const open = (id = "original", servers = ["a", "b"], context = local) =>
+      snapshots.open(context, 1, { ...account, id }, "native", servers);
+    const created = snapshots.open(local, 1, account, undefined, ["b", "a", "b"]).read("briefing");
+    expect(open().legacyDispatched).toBeUndefined();
+    created.onApplied!("native");
+    expect(open().read("briefing").snapshotId).toBe(created.snapshotId);
+    expect(open().read("new instructions").snapshotId).not.toBe(created.snapshotId);
+    expect(open("another").read("briefing").snapshotId).not.toBe(created.snapshotId);
+    expect(open("original", ["a"]).read("briefing").snapshotId).not.toBe(created.snapshotId);
+    expect(open("original", ["a", "b"], { ...local, sessionId: "another" }).legacyDispatched).toBeUndefined();
+    expect(open("original", ["a", "b"], { ...local, target: { ...target, workspaceRoot: join(root, "other") } }).legacyDispatched).toBeUndefined();
+    const stale = open().legacyDispatched!;
+    open().read("new instructions").onApplied!("native");
+    stale();
+    expect(open().legacyDispatched).toBeDefined();
+    open().legacyDispatched!();
+    expect(open().legacyDispatched).toBeUndefined();
+    snapshots.clear();
+    expect(open().read("briefing").snapshotId).not.toBe(created.snapshotId);
+
     // 1. Explicit object `sessionCapabilities.systemPrompt` negotiates append system prompt and avoids duplicate first-turn briefing.
     const negotiated = await runScenario({
       initResult: { agentCapabilities: { sessionCapabilities: { systemPrompt: {} } } },
@@ -2052,6 +2093,7 @@ it("negotiates sessionParams.systemPrompt (append) and confirmed contextSnapshot
       systemPromptText: "Should not send when snapshot applies",
       onApplied
     });
+    expect(snapOk.find(req => req.method === "initialize")!.params["_meta"]).toEqual({ joko: { contextSnapshot: { version: 1 } } });
     expect(snapOk.find(req => req.method === "session/new")!.params["_meta"]).toEqual({
       joko: { contextSnapshot: { version: 1, snapshotId: "snap-1", text: "Confirmed snapshot body" } }
     });
@@ -2077,6 +2119,29 @@ it("negotiates sessionParams.systemPrompt (append) and confirmed contextSnapshot
     expect(oversized.find(req => req.method === "session/new")!.params["_meta"]).toBeUndefined();
     expect(oversized.find(req => req.method === "session/new")!.params["systemPrompt"]).toMatchObject({ mode: "append" });
 
+    const atLimit = "界".repeat(10_922) + "ab";
+    expect(Buffer.byteLength(atLimit, "utf8")).toBe(32_768);
+    const generous = { _meta: { joko: { contextSnapshot: { version: 1, maxUtf8Bytes: 262_144 } } } };
+    const exact = await runScenario({ initResult: generous, snapshotText: atLimit,
+      sessionNewMeta: { joko: { contextSnapshot: { snapshotId: "snap-1" } } } });
+    expect(exact.find(req => req.method === "session/new")!.params["_meta"]).toMatchObject({
+      joko: { contextSnapshot: { snapshotId: "snap-1", text: atLimit } }
+    });
+    const tooLarge = await runScenario({ initResult: generous, snapshotText: atLimit + "c", systemPromptText: "Original policy" });
+    expect(tooLarge.find(req => req.method === "session/new")!.params["_meta"]).toBeUndefined();
+    expect(tooLarge.find(req => req.method === "session/prompt")!.params["prompt"]).toEqual([
+      { type: "text", text: "Original policy" }, { type: "text", text: expect.stringContaining("inspect-code") }, { type: "text", text: "hello" }
+    ]);
+
+    const downgrade = await runScenario({ initResult: generous, dropSupportOnResume: true, systemPromptText: "Scoped instructions" });
+    expect(downgrade.filter(row => row.method === "session/load").map(row => row.params["_meta"])).toEqual([undefined, undefined]);
+    expect(downgrade.filter(row => row.method === "session/prompt").map(row => row.params["prompt"])).toEqual([
+      [{ type: "text", text: "hello" }],
+      [{ type: "text", text: "Scoped instructions" }, { type: "text", text: expect.stringContaining("inspect-code") },
+        { type: "text", text: "after downgrade" }],
+      [{ type: "text", text: "after delivery" }]
+    ]);
+
     // 5. hostToolsOnly never sends systemPrompt or contextSnapshot even when advertised.
     const isolated = await runScenario({
       initResult: {
@@ -2087,6 +2152,7 @@ it("negotiates sessionParams.systemPrompt (append) and confirmed contextSnapshot
       systemPromptText: "Must never leak in hostToolsOnly",
       hostToolsOnly: true
     });
+    expect(isolated.find(req => req.method === "initialize")!.params["_meta"]).toBeUndefined();
     const isolatedNew = isolated.find(req => req.method === "session/new")!;
     expect(isolatedNew.params["systemPrompt"]).toBeUndefined();
     expect(isolatedNew.params["_meta"]).toEqual({ joko: { hostToolsOnly: true, storageDirectory: root } });

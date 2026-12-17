@@ -3951,6 +3951,13 @@ export async function createOrchestratorApplication(
       store, catalog: extensionCatalog, resources: piResources, registry: backendInstances, host: sessionHost, credentials, hosted: hostedAgents, remoteModels: nativeRemoteModels,
       directories: join(config.dataDirectory, "extension-acp"), supervisor: createDefaultManagedProcessSupervisor(),
       workspace: config.workspace, globalSkillDirs: defaultAcpGlobalSkillDirs([join(config.piAgentHome, "skills")]),
+      allowContextSnapshot: context => {
+        const target = store.getTarget(context.target.id);
+        const kind = (target.metadata as { kind?: unknown } | null)?.kind;
+        return target.descriptor.trusted && !target.descriptor.remoteWorkspace && !context.target.remoteWorkspace
+          && !partnerStore.getSessionLink(context.sessionId) && canUsePrivateMemory(context.sessionId)
+          && !(typeof kind === "string" && kind.startsWith("partner_"));
+      },
       readBlob: async blob => (await artifacts.readBlob(blob)).data
     });
     startupExtensionAcpEngines = extensionAcpEngines;
