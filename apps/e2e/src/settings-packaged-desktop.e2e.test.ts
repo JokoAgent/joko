@@ -80,7 +80,8 @@ afterEach(async ({ task }) => {
       }
       profileDirectory = undefined;
       trace("removing profile");
-      await rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      if (process.platform === "win32" && image) await removeOpenedImageProfile(target, image);
+      else await rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
       trace("profile removed");
     }
   }
@@ -198,6 +199,28 @@ nativeSystemPackagedIt("opens an original paired room image in the default syste
       sha256: createHash("sha256").update(materialized).digest("hex") }));
   } finally { await Promise.all([foreign?.close({ removeRoot: true }), receiver.close({ removeRoot: true })]); }
 });
+
+async function removeOpenedImageProfile(target: string, image: string): Promise<void> {
+  // Recursive rm retries at every directory level. Share a single deadline across
+  // the owned profile, including a viewer which finished launching after app exit.
+  const deadline = Date.now() + 40_000;
+  let nextViewerCheck = 0;
+  for (;;) {
+    try {
+      await rm(target, { recursive: true, force: true, maxRetries: 0 });
+      return;
+    } catch (error) {
+      const { code, path } = error as NodeJS.ErrnoException;
+      if (!code || !["EBUSY", "EACCES", "ENOTEMPTY", "EPERM", "EMFILE", "ENFILE"].includes(code) || Date.now() >= deadline) throw error;
+      if (Date.now() >= nextViewerCheck) {
+        console.info("Room image profile still in use", code, path && relative(target, path));
+        await closeOpenedWindowsImage(image);
+        nextViewerCheck = Date.now() + 2_000;
+      }
+      await new Promise(resolveRetry => setTimeout(resolveRetry, 300));
+    }
+  }
+}
 
 async function closeOpenedWindowsImage(fileName: string): Promise<void> {
   if (!/^Original room image [a-f0-9-]{36}\.png$/u.test(fileName)) throw new Error("Unexpected room image fixture name.");
