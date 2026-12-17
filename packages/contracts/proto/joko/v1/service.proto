@@ -304,6 +304,7 @@ service SettingsService {
   rpc BrowseSavedMemory(BrowseSavedMemoryRequest) returns (BrowseSavedMemoryResponse);
   rpc ChangeSavedMemory(ChangeSavedMemoryRequest) returns (ChangeSavedMemoryResponse);
   rpc GetSetupSettingsOverrides(GetSetupSettingsOverridesRequest) returns (GetSetupSettingsOverridesResponse);
+  rpc WatchDesktopSetupCredentialNotices(WatchDesktopSetupCredentialNoticesRequest) returns (stream WatchDesktopSetupCredentialNoticesResponse);
   rpc PrepareSetupMcpCredentialTransfer(PrepareSetupMcpCredentialTransferRequest) returns (PrepareSetupMcpCredentialTransferResponse);
   rpc RequestSetupMcpCredentialTransfer(RequestSetupMcpCredentialTransferRequest) returns (RequestSetupMcpCredentialTransferResponse);
   rpc ListSetupMcpCredentialTransfers(ListSetupMcpCredentialTransfersRequest) returns (ListSetupMcpCredentialTransfersResponse);

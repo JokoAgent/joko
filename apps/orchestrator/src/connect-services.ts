@@ -55,6 +55,7 @@ import type { ModelCatalogImageInput } from "./model-catalog-image-input.js";
 import { toSetupBaseModelDisplay, toSetupLocalModelCatalog } from "./local-model-catalog-settings.js";
 import { localMediaModelName } from "./model-catalog-media-display.js";
 import { checkSetupSettingsSize } from "./setup-settings-limits.js";
+import { watchSetupCredentialReviews } from "./setup-credential-exchange.js";
 import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -5504,6 +5505,42 @@ export function createConnectServices(application: OrchestratorApplication, proj
           || overrides?.computerAutomationEnabled === true || overrides?.androidAutomationEnabled === true || overrides?.remoteDesktopEnabled === true
           || Boolean(hints?.nativeProviders.length || hints?.messagingChannels.length
             || hints?.builtinCredentials.some(row => row.saved) || hints?.pluginCredentials.some(row => row.saved))) : {}) };
+    },
+    watchDesktopSetupCredentialNotices: async function* (_request, context) {
+      const actor = setupCredentialActor(context), proof = context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined;
+      const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
+      const check = () => {
+        signal.throwIfAborted(); actor.assertCurrent();
+        requireDesktopHostAuthentication(dependencies, actor.connection, proof);
+      };
+      check();
+      const queue = new AsyncEventQueue<true>(signal, 1);
+      const changed = () => { queue.push(true); };
+      const detach = watchSetupCredentialReviews(dependencies.store, changed);
+      const revoke = dependencies.connections.onRevoked(actor.connection.id, () => queue.close());
+      const kind = contract.SetupCredentialTransferKind;
+      const summary = (kind: contract.SetupCredentialTransferKind, rows: readonly Pick<contract.DesktopSetupCredentialNotice,
+        "transferId" | "requesterDeviceName" | "confirmationCode" | "expiresAt">[] = []) =>
+        rows.map(({ transferId, requesterDeviceName, confirmationCode, expiresAt }) =>
+          ({ kind, transferId, requesterDeviceName, confirmationCode, expiresAt }));
+      let expiry: ReturnType<typeof setTimeout> | undefined;
+      try {
+        changed();
+        while (await queue.next()) {
+          check();
+          clearTimeout(expiry);
+          const pending = [
+            ...summary(kind.MCP, application.setupMcpCredentials?.list(actor).reviews),
+            ...summary(kind.PROVIDER, setupProviderCredentials?.list(actor).reviews),
+            ...summary(kind.BUILTIN, application.setupBuiltinCredentials?.list(actor).reviews),
+            ...summary(kind.PLUGIN, application.setupPluginCredentials?.list(actor).reviews)
+          ];
+          const deadline = Math.min(...pending.map(item => fromProtoTimestamp(item.expiresAt) ?? Infinity));
+          if (Number.isFinite(deadline)) expiry = setTimeout(changed, Math.max(1, deadline - now() + 1));
+          check();
+          yield createProtoMessage(contract.WatchDesktopSetupCredentialNoticesResponseSchema, { pending });
+        }
+      } finally { clearTimeout(expiry); revoke(); detach(); queue.close(); }
     },
     prepareSetupMcpCredentialTransfer: async (request, context) => {
       const actor = setupMcpCredentialActor(context);

@@ -4,6 +4,7 @@ import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/p
 import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import * as contract from "@joko/contracts";
+import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerDesktopSetupPort } from "@joko/device-peer";
 import { chromium, type Browser, type Page, type Route } from "playwright-core";
 import { expect, it, vi } from "vitest";
@@ -370,8 +371,14 @@ it("copies only a reviewed Provider's Backend-bound Vault credentials and settle
 
 it("copies only an approved sealed HTTPS MCP header and restores the original receipt across both service restarts", { timeout: 150_000 }, async () => {
   let source = await RealPiSystemFixture.start(), destination = await RealPiSystemFixture.start();
+  const stop = new AbortController();
   try {
-    const sourceDesktop = managed(source).owner, receiver = managed(destination).owner;
+    const { owner: sourceDesktop, hostKey } = managed(source), receiver = managed(destination).owner;
+    const settings = sourceDesktop.clients.settings;
+    const headers = { [DESKTOP_HOST_AUTHORIZATION_HEADER]: "Bearer " + hostKey };
+    await expect(settings.watchDesktopSetupCredentialNotices({})[Symbol.asyncIterator]().next()).rejects.toMatchObject({ code: Code.Unauthenticated });
+    const watch = settings.watchDesktopSetupCredentialNotices({}, { headers, signal: stop.signal, timeoutMs: 30_000 })[Symbol.asyncIterator]();
+    expect((await watch.next()).value).toEqual(create(contract.WatchDesktopSetupCredentialNoticesResponseSchema));
     const requester = await source.pair("Receiving computer for MCP");
     const unrelated = await source.pair("Other paired connection");
     const destinationVisitor = await destination.pair("Other receiving connection");
@@ -391,6 +398,10 @@ it("copies only an approved sealed HTTPS MCP header and restores the original re
 
     const requested = await requester.clients.settings.requestSetupMcpCredentialTransfer({ offer });
     expect(requested.review).toMatchObject({ requesterDeviceName: "Receiving computer for MCP", state: contract.SetupMcpCredentialTransferState.PENDING });
+    expect((await watch.next()).value).toEqual(create(contract.WatchDesktopSetupCredentialNoticesResponseSchema, {
+      pending: [{ kind: contract.SetupCredentialTransferKind.MCP, transferId, requesterDeviceName: "Receiving computer for MCP",
+        confirmationCode: requested.review!.confirmationCode, expiresAt: requested.review!.expiresAt }]
+    }));
     expect(requested.sealed).toBeUndefined();
     expect(destination.application.mcpRouter!.list().find(row => row.id === id)).toBeUndefined();
     await expect(unrelated.clients.settings.requestSetupMcpCredentialTransfer({ offer })).rejects.toMatchObject({ code: Code.PermissionDenied });
@@ -400,6 +411,8 @@ it("copies only an approved sealed HTTPS MCP header and restores the original re
     expect(reviews[0]).toMatchObject({ transferId, confirmationCode: requested.review!.confirmationCode, server: { endpoint } });
     expect((await sourceDesktop.clients.settings.resolveSetupMcpCredentialTransfer({ transferId, approve: true })).review?.state)
       .toBe(contract.SetupMcpCredentialTransferState.APPROVED);
+    expect((await watch.next()).value).toEqual(create(contract.WatchDesktopSetupCredentialNoticesResponseSchema));
+    stop.abort();
     const sealed = (await requester.clients.settings.requestSetupMcpCredentialTransfer({ offer })).sealed!;
     expect(sealed?.ciphertext.byteLength).toBeGreaterThan(0);
     expect(Buffer.from(sealed.ciphertext).includes(secret)).toBe(false);
@@ -449,7 +462,7 @@ it("copies only an approved sealed HTTPS MCP header and restores the original re
     expect((await originalReceipt.listSetupMcpCredentialTransfers({})).received).toMatchObject([{ transferId, itemId: id,
       displayName: server!.displayName, sourceServerId: source.application.serverId }]);
     expect(destination.application.mcpRouter!.list().find(row => row.id === id)).toBeUndefined();
-  } finally { await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]); }
+  } finally { stop.abort(); await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]); }
 });
 
 async function pairBrowserWithDesktop(page: Page, node: RealPiSystemFixture, owner: PairedClient, name: string) {

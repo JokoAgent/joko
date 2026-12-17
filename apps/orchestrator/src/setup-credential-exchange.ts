@@ -17,6 +17,20 @@ const NODE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 export const SetupCredentialReviewState = { PENDING: 1, APPROVED: 2, DECLINED: 3, EXPIRED: 4 } as const;
 type ReviewState = typeof SetupCredentialReviewState[keyof typeof SetupCredentialReviewState];
 const State = SetupCredentialReviewState;
+const listeners = new WeakMap<OperationalStore, Set<() => void>>();
+
+export function watchSetupCredentialReviews(store: OperationalStore, changed: () => void) {
+  const active = listeners.get(store) ?? new Set<() => void>();
+  listeners.set(store, active);
+  active.add(changed);
+  return () => { active.delete(changed); };
+}
+
+function reviewsChanged(store: OperationalStore) {
+  for (const changed of listeners.get(store) ?? []) {
+    try { changed(); } catch { /* A retired notice cannot change an approved or pending request. */ }
+  }
+}
 
 interface TransferRecord {
   readonly offer: string;
@@ -244,7 +258,8 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
     }
     const requested = this.protocol.validateSubject(this.protocol.subject(offer));
     const encoded = this.#encodeOffer(offer), scope = this.protocol.sourceScope;
-    return this.host.store.transaction(store => {
+    let created = false;
+    const result = this.host.store.transaction(store => {
       cleanSetupCredentialExports(store, scope, now);
       const previous = store.findSetting<Offered>("service", scope, offer.transferId)?.value;
       if (previous) {
@@ -265,8 +280,11 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
       const requester = store.getDevice(actor.connection.deviceId).name;
       const next = { ...this.#owner(actor), offer: encoded, requester, witness, expiresAt: expiry, state: State.PENDING } satisfies Offered;
       store.setSetting("service", scope, offer.transferId, next);
+      created = true;
       return { review: this.#review(next, now) };
     });
+    if (created) reviewsChanged(this.host.store);
+    return result;
   }
 
   list(actor: SetupCredentialTransferActor) {
@@ -310,7 +328,7 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
   resolve(actor: SetupCredentialTransferActor, id: string, approve: boolean) {
     this.#assertDesktop(actor);
     const scope = this.protocol.sourceScope;
-    return this.host.store.transaction(store => {
+    const result = this.host.store.transaction(store => {
       const row = store.findSetting<Offered>("service", scope, id)?.value;
       if (!row) throw new ConnectError("The source review was not found.", Code.NotFound);
       const now = this.#now(), review = this.#review(row, now);
@@ -334,6 +352,8 @@ export class SetupCredentialExchange<Subject, Offer extends SetupCredentialOffer
       store.setSetting("service", scope, id, next);
       return this.#review(next, now);
     });
+    reviewsChanged(this.host.store);
+    return result;
   }
 
   async apply(actor: SetupCredentialTransferActor, id: string, sealed?: SetupCredentialCiphertext) {

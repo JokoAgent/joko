@@ -90,6 +90,7 @@ export interface DesktopRemoteDesktopMainOptions {
   readonly systemAudioMute: SystemAudioMuteGuard<number | object>;
   readonly getMainWindow: () => BrowserWindow | undefined;
   readonly changed: (state: DesktopRemoteDesktopState | undefined) => void;
+  readonly hidePrivateNotices?: () => void;
   readonly retired?: () => void;
   readonly controllerDirectory?: DesktopRemoteDesktopControllerDirectory;
   readonly appearance?: () => { readonly dark: boolean; readonly locale: DesktopLocale };
@@ -353,7 +354,7 @@ export function createDesktopRemoteDesktopMainHost(
         ...(process.platform === "linux" ? { lockState: readDesktopRemoteDesktopLinuxCredentialLockState } : {}) } } : {}),
     ...(privacy === undefined ? {} : { privacyScreen: {
       set: async (owner: object, displayId: string, current: () => boolean, signal: AbortSignal) => {
-        privacyRequested = true; controlledOverlay?.update(null);
+        privacyRequested = true; controlledOverlay?.update(null); options.hidePrivateNotices?.();
         try { await privacy.set(owner, displayId, current, signal); }
         catch (error) { if (!privacy.active) privacyRequested = false; syncOverlay(); throw error; }
       },
@@ -424,6 +425,7 @@ export function createDesktopRemoteDesktopMainHost(
       options.changed(state);
     },
     localNoticeVisible: () => controlledOverlay?.visible === true,
+    privacyRequested: () => privacyRequested || privacy?.active === true,
     retired: () => {
       nativeTheme?.removeListener("updated", refreshAppearance);
       controlledOverlay?.stop();

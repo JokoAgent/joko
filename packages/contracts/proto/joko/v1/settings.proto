@@ -1145,6 +1145,19 @@ enum SetupCredentialTransferKind {
   SETUP_CREDENTIAL_TRANSFER_KIND_PLUGIN = 4;
 }
 
+// The managed source Desktop receives only a summary. Approval still requires
+// the original request review, connection, and credential-specific checks.
+message WatchDesktopSetupCredentialNoticesRequest {}
+message WatchDesktopSetupCredentialNoticesResponse {
+  repeated DesktopSetupCredentialNotice pending = 1;
+}
+message DesktopSetupCredentialNotice {
+  SetupCredentialTransferKind kind = 1;
+  string transfer_id = 2;
+  string requester_device_name = 3;
+  string confirmation_code = 4;
+  google.protobuf.Timestamp expires_at = 5;
+}
 message ResumeSetupCredentialTransferRequest {
   SetupCredentialTransferKind kind = 1;
   string transfer_id = 2;

@@ -217,6 +217,7 @@ export interface DesktopRemoteDesktopHostDependencies {
     signal: AbortSignal): Promise<import("@joko/device-peer").RemoteDesktopViewerDisplayHandle>;
   changed(state: DesktopRemoteDesktopState | undefined): void;
   localNoticeVisible?(): boolean;
+  privacyRequested?(): boolean;
   retired?(): void;
   onDisplayChange?(listener: (displayId: string, geometryChanged: boolean,
     geometry?: { readonly width: number; readonly height: number; readonly metrics: readonly string[] }) => void): () => void;
@@ -564,6 +565,7 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
   }
 
   get localNoticeVisible(): boolean { return this.#dependencies.localNoticeVisible?.() === true; }
+  get privacyRequested(): boolean { return this.#dependencies.privacyRequested?.() === true; }
 
   /** Main's compositor poll must not invalidate a change already owned by this lease. */
   managesDisplayGeometry(displayId: string, width: number, height: number): boolean {

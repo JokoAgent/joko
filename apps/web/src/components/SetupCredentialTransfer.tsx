@@ -97,7 +97,9 @@ function ReviewSetupCredentials<Review extends ReviewRow>({ api, section, descri
     void latest.current.list(initial.signal).then(rows => { if (!initial.signal.aborted) setReviews(rows); })
       .catch(reason => { if (!initial.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason)); })
       .finally(() => { if (request.current === initial) request.current = undefined; });
-    return () => request.current?.abort();
+    const refresh = () => run(load);
+    window.addEventListener("focus", refresh);
+    return () => { window.removeEventListener("focus", refresh); request.current?.abort(); };
   }, []);
   if (!reviews && !error) return null;
   return <section className="settings-card" aria-label={t(`${section}.credentialRequests`)}>
