@@ -22,6 +22,10 @@ import {
   type MobileExtension,
   type MobileExtensionCatalog,
   type MobileExtensionCommand,
+  type MobileExtensionComputer,
+  type MobileExtensionComputerCatalog,
+  type MobileExtensionComputers,
+  type MobileExtensionComputerSelection,
   type MobileExtensionCredentialKind,
   type MobileExtensionTaskChoice,
   type MobileExtensionTransport,
@@ -40,6 +44,7 @@ export interface MobileExtensionsScreenProps {
   readonly colors: MobilePartnersColors;
   readonly locale: MobileSupportedLocale;
   readonly transport?: MobileExtensionTransport;
+  readonly computers?: MobileExtensionComputers;
   readonly onBack: () => void;
   readonly onOpenNewTask: () => void;
   readonly onOpenTask: () => void;
@@ -150,14 +155,167 @@ function Capability({ label, available, colors, locale }: {
   </View>;
 }
 
-export function MobileExtensionsScreen({
+export function MobileExtensionsScreen(props: MobileExtensionsScreenProps) {
+  return props.computers && props.computers.sources.length > 1
+    ? <MobileExtensionComputerDirectory {...props} computers={props.computers} />
+    : <MobileExtensionsOnComputer {...props} />;
+}
+
+function MobileExtensionComputerDirectory({ computers, ...props }:
+  MobileExtensionsScreenProps & { readonly computers: MobileExtensionComputers }) {
+  const { colors, locale } = props;
+  const current = useRef(computers);
+  current.current = computers;
+  const navigation = useRef<AbortController | undefined>(undefined);
+  const [results, setResults] = useState<ReadonlyMap<string, MobileExtensionComputerCatalog | "unavailable" | "unsupported">>(new Map());
+  const [filter, setFilter] = useState("");
+  const [query, setQuery] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const [opening, setOpening] = useState(false);
+  const [openFailed, setOpenFailed] = useState(false);
+  const [view, setView] = useState<"browse" | { readonly computer: MobileExtensionComputer; readonly selection: MobileExtensionComputerSelection }>();
+  const sourcesKey = JSON.stringify(computers.sources.map(source => source.key));
+
+  useEffect(() => {
+    if (view) return;
+    const captured = current.current;
+    const abort = new AbortController();
+    setResults(new Map());
+    const loaded = async (source: MobileExtensionComputer) => {
+      try { return await captured.read(source, abort.signal) ?? "unsupported"; }
+      catch { return "unavailable"; }
+    };
+    void (async () => {
+      for (let offset = 0; offset < captured.sources.length && !abort.signal.aborted; offset += 4) {
+        await Promise.all(captured.sources.slice(offset, offset + 4).map(async source => {
+          const result = await loaded(source);
+          if (abort.signal.aborted) return;
+          setResults(previous => new Map(previous).set(source.key, result));
+        }));
+      }
+    })();
+    return () => abort.abort();
+  }, [attempt, computers.revision, sourcesKey, view]);
+
+  useEffect(() => () => navigation.current?.abort(), []);
+
+  const returnToComputers = () => {
+    setView(undefined);
+    setAttempt(value => value + 1);
+  };
+  const scopedView = typeof view === "object" ? view : undefined;
+  const viewCurrent = scopedView === undefined || props.transport?.ownerKey === scopedView.selection.ownerKey
+    && computers.sources.some(source => source.key === scopedView.computer.key);
+  useEffect(() => {
+    if (viewCurrent || !view) return;
+    setView(undefined);
+    setOpenFailed(true);
+    setAttempt(value => value + 1);
+  }, [view, viewCurrent]);
+
+  useEffect(() => {
+    if (view) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => { props.onBack(); return true; });
+    return () => subscription.remove();
+  }, [props.onBack, view]);
+
+  const open = async (computer: MobileExtensionComputer, extension: MobileExtension) => {
+    if (navigation.current) return;
+    const abort = new AbortController();
+    navigation.current = abort;
+    setOpening(true);
+    setOpenFailed(false);
+    try {
+      const selection = await current.current.open(computer, extension, abort.signal);
+      if (!abort.signal.aborted && current.current.sources.some(source => source.key === computer.key)) {
+        setView({ computer, selection });
+      }
+    } catch { if (!abort.signal.aborted) setOpenFailed(true); }
+    finally {
+      if (navigation.current === abort) navigation.current = undefined;
+      if (!abort.signal.aborted) setOpening(false);
+    }
+  };
+
+  if (view && viewCurrent) return <MobileExtensionsOnComputer
+    {...props} key={scopedView?.selection.ownerKey ?? "browse"} onBack={returnToComputers}
+    initial={scopedView?.selection} computerName={scopedView?.computer.name} initialBrowse={view === "browse"} />;
+
+  const supported = computers.sources.filter(source => results.get(source.key) !== "unsupported");
+  const selected = supported.some(source => source.key === filter) ? filter : "";
+  const scoped = supported.filter(source => !selected || source.key === selected);
+  const unavailable: string[] = [];
+  const rows = scoped.flatMap(computer => {
+    const result = results.get(computer.key);
+    if (result === "unavailable") unavailable.push(computer.name);
+    return typeof result === "object" && result.isCurrent()
+      ? filterMobileExtensions(result.catalog.extensions, query).map(extension => ({ computer, extension })) : [];
+  });
+  const loading = scoped.some(source => !results.has(source.key));
+  return <View style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} testID="extensions.computers">
+    <View style={styles.header}>
+      <Action label={mobileMessage(locale, "common.back")} colors={colors} onPress={props.onBack} />
+      <Text style={[styles.grow, styles.title, { color: colors.ink }]}>{mobileMessage(locale, "extension.title")}</Text>
+      <Action label={mobileMessage(locale, "extension.refresh")} colors={colors} disabled={loading || opening}
+        onPress={() => { setOpenFailed(false); setAttempt(value => value + 1); }} testID="extensions.computers.refresh" />
+    </View>
+    <View style={styles.computerFilters}>
+      <ScrollView horizontal contentContainerStyle={styles.computerFilterActions}>
+        <Action label={mobileMessage(locale, "extension.computers.all")} colors={colors} selected={!selected}
+          disabled={opening} onPress={() => setFilter("")} />
+        {supported.map(computer => <Action key={computer.key} label={computer.name} colors={colors} selected={selected === computer.key}
+          disabled={opening} onPress={() => setFilter(computer.key)} />)}
+      </ScrollView>
+    </View>
+    <View style={[styles.search, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <TextInput value={query} onChangeText={setQuery} accessibilityLabel={mobileMessage(locale, "extension.search")}
+        placeholder={mobileMessage(locale, "extension.search")} placeholderTextColor={colors.muted} autoCorrect={false}
+        style={[styles.searchInput, { color: colors.ink }]} />
+    </View>
+    {unavailable.length > 0 && <Text accessibilityRole="alert" style={[styles.notice, styles.caption, { color: colors.muted }]}>
+      {mobileMessage(locale, "extension.computers.unavailable", { names: unavailable.join(", ") })}
+    </Text>}
+    {openFailed && <Text accessibilityRole="alert" style={[styles.notice, styles.caption, { color: colors.negative }]}>
+      {mobileMessage(locale, "extension.detailError")}
+    </Text>}
+    {opening && <ActivityIndicator color={colors.accent} accessibilityLabel={mobileMessage(locale, "extension.detailLoading")} />}
+    <FlatList data={rows} keyExtractor={({ computer, extension }) => JSON.stringify([computer.key, extension.extensionId])}
+      contentContainerStyle={rows.length ? styles.rows : styles.emptyList}
+      ListEmptyComponent={<Centered colors={colors} loading={loading} text={mobileMessage(locale,
+        loading ? "extension.loading" : unavailable.length === scoped.length && scoped.length > 0
+          ? "extension.error" : query.trim() ? "extension.noResults" : "extension.computers.empty")} />}
+      renderItem={({ item: { computer, extension } }) => <Pressable accessibilityRole="button"
+        accessibilityLabel={mobileMessage(locale, "extension.computers.open", { name: extension.name, computer: computer.name })}
+        disabled={opening} onPress={() => void open(computer, extension)}
+        testID={`extensions.computer.${computer.profileId}.${extension.extensionId}`}
+        style={[styles.row, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <View style={styles.grow}>
+          <Text style={[styles.label, { color: colors.ink }]}>{extension.name}</Text>
+          <Text style={[styles.caption, { color: colors.muted }]}>{[computer.name, source(extension, locale), extension.version].filter(Boolean).join(" · ")}</Text>
+        </View>
+        <Text style={[styles.chevron, { color: colors.muted }]}>›</Text>
+      </Pressable>} />
+    {props.transport?.browse && <View style={styles.computerFilters}>
+      <Action colors={colors} label={mobileMessage(locale, "extension.package.browse")} disabled={opening} onPress={() => setView("browse")} />
+    </View>}
+  </View>;
+}
+
+function MobileExtensionsOnComputer({
   colors,
   locale,
   transport,
+  initial,
+  initialBrowse = false,
+  computerName,
   onBack,
   onOpenNewTask,
   onOpenTask
-}: MobileExtensionsScreenProps) {
+}: MobileExtensionsScreenProps & {
+  readonly initial?: MobileExtensionComputerSelection;
+  readonly initialBrowse?: boolean;
+  readonly computerName?: string;
+}) {
   const { width } = useWindowDimensions();
   const wide = width >= 780;
   const transportRef = useRef(transport);
@@ -172,9 +330,11 @@ export function MobileExtensionsScreen({
   const useInFlight = useRef(false);
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
-  const [browseAvailable, setBrowseAvailable] = useState(false);
-  const [directory, setDirectory] = useState<DirectoryState>(emptyDirectory);
-  const [detail, setDetail] = useState<DetailState>(emptyDetail);
+  const [browseAvailable, setBrowseAvailable] = useState(initialBrowse);
+  const [directory, setDirectory] = useState<DirectoryState>(() => initial
+    ? { ownerKey: initial.ownerKey, catalog: initial.catalog, status: "ready", refreshing: false } : emptyDirectory);
+  const [detail, setDetail] = useState<DetailState>(() => initial
+    ? { ownerKey: initial.ownerKey, extension: initial.extension, extensionId: initial.extension.extensionId, status: "ready" } : emptyDetail);
   const [mutation, setMutation] = useState<MutationState | undefined>();
   const [mutationError, setMutationError] = useState<string | undefined>();
   const [setupValues, setSetupValues] = useState<Readonly<Record<string, string>>>({});
@@ -199,6 +359,7 @@ export function MobileExtensionsScreen({
   }, [detail.ownerKey, detail.extension?.extensionId, detail.extension?.setup.attemptId]);
 
   useEffect(() => {
+    if (initial && initial.ownerKey === ownerKey && attempt === 0 && !browseAvailable) return;
     detailAbort.current?.abort();
     mutationAbort.current?.abort();
     detailOccurrence.current = undefined;
@@ -214,7 +375,7 @@ export function MobileExtensionsScreen({
       setUseBusy(false);
       setUseError(undefined);
     }
-  }, [attempt, browseAvailable, ownerKey]);
+  }, [attempt, browseAvailable, initial, ownerKey]);
 
   useEffect(() => {
     listAbort.current?.abort();
@@ -255,6 +416,7 @@ export function MobileExtensionsScreen({
   }, []);
 
   const closeDetail = () => {
+    if (initial) { onBack(); return; }
     setMainView(undefined);
     setLibraryView(undefined);
     detailAbort.current?.abort();
@@ -556,7 +718,7 @@ export function MobileExtensionsScreen({
         onPress={closeDetail} />}
       <View style={styles.grow}>
         <Text style={[styles.heading, { color: colors.ink }]}>{selected?.name ?? mobileMessage(locale, "extension.title")}</Text>
-        {selected && <Text style={[styles.caption, { color: colors.muted }]}>{source(selected, locale)}</Text>}
+        {selected && <Text style={[styles.caption, { color: colors.muted }]}>{[computerName, source(selected, locale)].filter(Boolean).join(" · ")}</Text>}
       </View>
       {selected && <Action label={mobileMessage(locale, "common.refresh")} colors={colors}
         disabled={visibleDetail.status === "loading" || mutation !== undefined} onPress={() => openDetail(selected)} />}
@@ -1012,6 +1174,8 @@ const styles = StyleSheet.create({
     justifyContent: "center", minHeight: 44, minWidth: 44, paddingHorizontal: 12 },
   actionText: { fontSize: 14, fontWeight: "600" },
   disabled: { opacity: 0.45 },
+  computerFilters: { marginHorizontal: 12, marginBottom: 8 },
+  computerFilterActions: { gap: 8 },
   notice: { borderRadius: mobileRadius.panel, borderWidth: StyleSheet.hairlineWidth, marginHorizontal: 12, marginBottom: 8, padding: 12 },
   search: { alignItems: "center", borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row", gap: 8, marginHorizontal: 12, marginBottom: 8, paddingLeft: 12 },

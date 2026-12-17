@@ -188,7 +188,7 @@ const onBack = vi.fn();
 const onOpenNewTask = vi.fn();
 const onOpenTask = vi.fn();
 
-async function render(active?: MobileExtensionTransport) {
+async function render(active?: MobileExtensionTransport, computers?: MobileExtensionsScreenProps["computers"]) {
   if (!root) {
     container = document.createElement("div");
     document.body.append(container);
@@ -196,7 +196,7 @@ async function render(active?: MobileExtensionTransport) {
   }
   await act(async () => {
     root.render(createElement(MobileExtensionsScreen, {
-      colors, locale: "en", transport: active, onBack, onOpenNewTask, onOpenTask
+      colors, locale: "en", transport: active, computers, onBack, onOpenNewTask, onOpenTask
     }));
   });
 }
@@ -239,6 +239,44 @@ afterEach(() => {
 });
 
 describe("MobileExtensionsScreen", () => {
+  it("shows same-name Extensions by computer, preserves reachable results and removes only from the opened source", async () => {
+    const home = { key: "home-key", profileId: "home", name: "Home" };
+    const office = { key: "office-key", profileId: "office", name: "Office" };
+    const offline = { key: "offline-key", profileId: "offline", name: "Laptop" };
+    const homeTransport = transport("home-owner", catalog([mail]));
+    homeTransport.removePackage = vi.fn(async () => catalog([]));
+    const officeTransport = transport("office-owner", catalog([mail]));
+    officeTransport.removePackage = vi.fn(async () => catalog([]));
+    let officeCatalog = catalog([mail]);
+    let settle!: (value: { ownerKey: string; extension: MobileExtension; catalog: MobileExtensionCatalog }) => void;
+    const computers = { revision: "online", sources: [home, office, offline],
+      read: vi.fn(async (source: typeof home) => {
+        if (source === offline) throw new Error("offline");
+        return { isCurrent: () => true, catalog: source === office ? officeCatalog : catalog([mail]) };
+      }),
+      open: vi.fn((_source: typeof home, _extension: MobileExtension, _signal: AbortSignal) =>
+        new Promise<Parameters<typeof settle>[0]>(resolve => { settle = resolve; })) };
+    await render(homeTransport, computers);
+    expect(container.textContent).toContain("Unavailable: Laptop");
+    const row = (computer: string) => container.querySelector(`button[aria-label="View Mail on ${computer}"]`);
+    expect(row("Home")).toBeTruthy(); expect(row("Office")).toBeTruthy();
+    await press("Office");
+    expect(row("Home")).toBeNull(); expect(row("Office")).toBeTruthy();
+    await press("View Mail on Office");
+    expect(computers.open).toHaveBeenCalledExactlyOnceWith(office, mail, expect.any(AbortSignal));
+    await render(officeTransport, computers);
+    await act(async () => settle({ ownerKey: officeTransport.ownerKey, catalog: officeCatalog, extension: mail }));
+    await press("Remove package");
+    officeCatalog = catalog([]);
+    const buttons = native.alert.mock.calls[0]![2] as Array<{ onPress?: () => void }>;
+    await act(async () => buttons[1]!.onPress?.());
+    expect(officeTransport.removePackage).toHaveBeenCalledExactlyOnceWith(mail, expect.any(AbortSignal));
+    expect(homeTransport.removePackage).not.toHaveBeenCalled();
+    await press("Back");
+    await press("All computers");
+    expect(row("Home")).toBeTruthy(); expect(row("Office")).toBeNull();
+  });
+
   it.each([false, true])("adopts a successful uninstall with an available package remaining when browsing is %s", async (browse) => {
     const available = { ...calendar, installed: false, installState: "available" as const };
     const active = transport("owner-package", catalog([mail]));

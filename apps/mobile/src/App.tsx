@@ -1291,7 +1291,7 @@ export function App() {
                   locale={locale.effectiveLocale}
                   onBack={() => setPage("home")} onOpenTask={() => setPage("task")} /> :
                 page === "extensions" ? <MobileExtensionsScreen colors={colors}
-                  locale={locale.effectiveLocale} transport={client.extensionCatalogTransport()}
+                  locale={locale.effectiveLocale} transport={client.extensionCatalogTransport()} computers={client.extensionComputers()}
                   onBack={() => setPage("home")}
                   onOpenNewTask={() => setPage("new")}
                   onOpenTask={() => {

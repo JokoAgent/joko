@@ -585,6 +585,12 @@ jobs:
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-computer-usage.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/MobileSettingsScreen.test.tsx src/network.test.ts -t 'explicit saved-computer usage reads|only reads the tapped saved computer|shows model counts|shows one copy|routes shared quota'
+      - name: Verify installed Mobile Extensions on their original paired computers
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileExtensionsScreen.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'mobile Extension catalog authority|explicit saved-computer usage reads'
       - name: Verify group navigation, acknowledged reactions and mobile inbox dispositions
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

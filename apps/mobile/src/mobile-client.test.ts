@@ -3595,6 +3595,75 @@ describe("Mobile Remote Desktop presentation transition authority", () => {
 });
 
 describe("mobile Extension catalog authority", () => {
+  async function pairedExtensionComputers() {
+    const remote = { ...otherCredential, origin: "http://192.168.1.73:4318", serverId: "extension-node" };
+    const network = fakeNetwork(), saved = memoryStorage([credential, remote], credential.profileId);
+    const desktop = { ...node, serverId: remote.serverId, displayName: "Office" };
+    const phone = create(DeviceSchema, { ...otherDevice, platform: "android", presence: DevicePresenceState.ONLINE });
+    const extension = mobileExtensionFixture();
+    const localOwner = mobileExtensionOwnerSnapshot();
+    const remoteOwner = create(SnapshotSchema, { ...localOwner, server: { ...snapshot.server!, serverId: remote.serverId },
+      connections: [otherConnection], devices: [phone] });
+    vi.mocked(network.inspect).mockImplementation(async origin => origin === remote.origin ? desktop : node);
+    vi.mocked(network.readOwner).mockImplementation(async value => value.profileId === remote.profileId
+      ? { connection: otherConnection, device: phone, snapshot: remoteOwner } : { connection, device, snapshot: localOwner });
+    let removed = false;
+    network.getExtension = vi.fn(async () => extension);
+    network.listExtensions = vi.fn(async value => ({ revision: 1n, recoveredFromCorruption: false,
+      extensions: value.profileId === remote.profileId && removed ? [] : [extension] }));
+    network.submit = vi.fn(async (value, operationId) => {
+      if (value.profileId === remote.profileId) removed = true;
+      return create(OperationSchema, { operationId, connectionId: value.connectionId, state: OperationState.SUCCEEDED,
+        result: { payload: { case: "resource", value: create(ManagedResourceSchema, { resourceId: "resource-1" }) } } });
+    });
+    const app = client(network, saved.storage);
+    await app.start();
+    const computers = app.extensionComputers()!;
+    const original = computers.sources.find(source => source.profileId === remote.profileId)!;
+    const local = computers.sources.find(source => source.profileId === credential.profileId)!;
+    return { app, saved, remote, network, computers, original, local, extension, phone, remoteOwner };
+  }
+
+  it("loads both paired Extension computers without switching and removes a lookalike only on its original computer", async () => {
+    const { app, saved, remote, network, computers, original, local, extension } = await pairedExtensionComputers();
+    const signal = new AbortController().signal;
+    const observed = await Promise.all([computers.read(local, signal), computers.read(original, signal)]);
+    expect(observed.map(value => value?.catalog.extensions)).toEqual([[extension], [extension]]);
+    expect(vi.mocked(network.listExtensions).mock.calls.map(call => call[0].connectionId).sort())
+      .toEqual([credential.connectionId, remote.connectionId].sort());
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    expect(saved.automaticProfile()).toBe(credential.profileId);
+    const opened = await computers.open(original, extension, signal);
+    const transport = app.extensionCatalogTransport()!;
+    expect(transport.ownerKey).toBe(opened.ownerKey);
+    await expect(transport.removePackage!(opened.extension, signal)).resolves.toMatchObject({ extensions: [] });
+    expect(network.submit).toHaveBeenCalledOnce();
+    const [operationOwner, , mutation] = vi.mocked(network.submit).mock.calls[0]!;
+    expect(operationOwner).toMatchObject({ connectionId: remote.connectionId });
+    expect(mutation.payload).toMatchObject({ case: "removeExtensionPackage",
+      value: { extensionId: extension.extensionId, expectedRevision: { value: extension.revision } } });
+    expect((await app.extensionComputers()!.read(local, signal))?.catalog.extensions).toEqual([extension]);
+  });
+
+  it("refuses a replaced or revoked paired Extension computer before adopting it", async () => {
+    const { app, remote, network, computers, original, extension, phone, remoteOwner } = await pairedExtensionComputers();
+    const signal = new AbortController().signal;
+    const returned = await computers.read(original, signal);
+    expect(returned?.catalog.extensions).toEqual([extension]);
+    vi.mocked(network.listExtensions).mockResolvedValueOnce({ revision: 2n, recoveredFromCorruption: false,
+      extensions: [{ ...extension, revision: 2n }] });
+    await expect(computers.open(original, extension, signal)).rejects.toThrow(/changed on its original computer/u);
+    vi.mocked(network.readOwner).mockImplementation(async value => {
+      if (value.profileId !== remote.profileId) return { connection, device, snapshot };
+      const revoked = create(DeviceSchema, { ...phone, revoked: true });
+      return { connection: otherConnection, device: revoked, snapshot: create(SnapshotSchema, { ...remoteOwner, devices: [revoked] }) };
+    });
+    await expect(computers.open(original, extension, signal)).rejects.toThrow();
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    expect(network.getExtension).not.toHaveBeenCalled();
+    expect(network.submit).not.toHaveBeenCalled();
+  });
+
   it("preserves compatible plugin task directories, clears incompatible ones and retires old writes", async () => {
     const network = fakeNetwork(), extension = mobileExtensionFixture();
     network.getExtension = vi.fn(async () => extension);

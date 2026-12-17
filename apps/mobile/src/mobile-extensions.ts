@@ -123,6 +123,30 @@ export interface MobileExtensionCatalog {
   readonly extensions: readonly MobileExtension[];
 }
 
+export interface MobileExtensionComputer {
+  readonly key: string;
+  readonly profileId: string;
+  readonly name: string;
+}
+
+export interface MobileExtensionComputerCatalog {
+  readonly catalog: MobileExtensionCatalog;
+  readonly isCurrent: () => boolean;
+}
+
+export interface MobileExtensionComputerSelection {
+  readonly ownerKey: string;
+  readonly catalog: MobileExtensionCatalog;
+  readonly extension: MobileExtension;
+}
+
+export interface MobileExtensionComputers {
+  readonly revision: string;
+  readonly sources: readonly MobileExtensionComputer[];
+  read(source: MobileExtensionComputer, signal: AbortSignal): Promise<MobileExtensionComputerCatalog | undefined>;
+  open(source: MobileExtensionComputer, extension: MobileExtension, signal: AbortSignal): Promise<MobileExtensionComputerSelection>;
+}
+
 export interface MobileExtensionCatalogPage {
   readonly revision: bigint;
   readonly recoveredFromCorruption: boolean;

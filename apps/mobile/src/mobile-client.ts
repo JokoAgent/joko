@@ -181,6 +181,8 @@ import {
   sameMobileExtensionMainViewSurface,
   type MobileExtension,
   type MobileExtensionCommand,
+  type MobileExtensionComputer,
+  type MobileExtensionComputers,
   type MobileExtensionCredentialKind,
   type MobileExtensionMainViewSurface,
   type MobileExtensionMutationResult,
@@ -3075,6 +3077,72 @@ export class MobileClient {
     };
   }
 
+  extensionComputers(): MobileExtensionComputers | undefined {
+    if (this.#disposed || !this.#foreground || this.#joinedTask) return undefined;
+    const keyOf = (profile: MobileConnectionProfile) => JSON.stringify([mobilePartnerRosterSourceKey(profile),
+      profile.entryId, profile.endpointPublicKey, profile.transportKind ?? "https"]);
+    const sources = this.partnerRosterSources().map(({ profile }) => ({
+      key: keyOf(profile), profileId: profile.profileId, name: profile.displayName || profile.origin
+    }));
+    const exactCatalog = async (source: MobileExtensionComputer, signal: AbortSignal) => {
+      return this.#withSavedComputer(source.profileId, signal, async ({ profile, network, request, isCurrent, check, prove }) => {
+        if (keyOf(profile) !== source.key) throw new CredentialIdentityError();
+        const before = await prove();
+        const catalog = await network.listExtensions(before.credential, request).catch(error => {
+          check();
+          if ((error as { code?: number })?.code === Code.Unimplemented) return undefined;
+          throw error;
+        });
+        const after = await prove(before.credential);
+        if (before.key !== after.key) throw new CredentialIdentityError();
+        return catalog && { credential: after.credential, catalog: {
+          ...catalog, extensions: catalog.extensions.filter(extension => extension.installed)
+        }, isCurrent };
+      });
+    };
+    return {
+      revision: JSON.stringify([this.#epoch, this.#connectionAttemptEpoch, this.#state.status]),
+      sources,
+      read: async (source, signal) => {
+        const result = await exactCatalog(source, signal);
+        return result && { catalog: result.catalog, isCurrent: result.isCurrent };
+      },
+      open: async (source, expected, signal) => {
+        const exact = (extensions: readonly MobileExtension[]) => {
+          const matches = extensions.filter(extension => extension.extensionId === expected.extensionId);
+          if (matches.length !== 1 || !matches[0]!.installed || mobileExtensionKey(matches[0]!) !== mobileExtensionKey(expected)) {
+            throw new Error("The selected Extension changed on its original computer.");
+          }
+          return matches[0]!;
+        };
+        const original = await exactCatalog(source, signal);
+        if (!original) throw new Error("Extensions are unavailable on the original computer.");
+        exact(original.catalog.extensions);
+        if (this.#activeProfileId !== source.profileId || this.#state.status !== "connected") {
+          await this.composerDrafts?.flush(); await this.newTaskDrafts?.flush();
+          signal.throwIfAborted();
+          if (!original.isCurrent()) throw new CredentialIdentityError();
+          await this.#connectSavedWithAttempt(source.profileId, { caller: signal });
+        }
+        const credential = this.#credential, transport = this.extensionCatalogTransport();
+        const check = () => {
+          signal.throwIfAborted();
+          if (!credential || this.#credential !== credential || this.#state.status !== "connected" || this.#joinedTask || !this.#foreground
+            || this.#activeProfileId !== source.profileId || keyOf(credential) !== source.key
+            || credential.authKey !== original.credential.authKey || !transport
+            || transport.ownerKey !== this.#partnerPrivateAuthorityKey(this.#state)) throw new CredentialIdentityError();
+        };
+        check();
+        if (!transport) throw new CredentialIdentityError();
+        const catalog = await transport.list(signal);
+        check();
+        const extension = await transport.detail(exact(catalog.extensions), signal);
+        check();
+        return { ownerKey: transport.ownerKey, catalog, extension: exact([extension]) };
+      }
+    };
+  }
+
   extensionCatalogTransport(): MobileExtensionTransport | undefined {
     const context = this.#partnerPrivateContext();
     if (!context) return this.#extensionOAuthRetention?.current() ? this.#extensionOAuthRetention.transport : undefined;
@@ -4392,8 +4460,16 @@ export class MobileClient {
     return mobilePushRetirementRoute(this.#ready(), current.endpointPublicKey);
   }
 
-  /** A foreground, single-computer read. Never switch profiles or route through a joined task. */
-  async readComputerUsage(profileId: string, signal: AbortSignal) {
+  async #withSavedComputer<T>(profileId: string, signal: AbortSignal, read: (scope: {
+    profile: MobileConnectionProfile;
+    network: MobileNetwork;
+    request: AbortSignal;
+    isCurrent: () => boolean;
+    check: () => void;
+    prove: (original?: PairedCredential) => Promise<{
+      credential: PairedCredential; node: NodeIdentity; owner: Awaited<ReturnType<MobileNetwork["readOwner"]>>; key: string;
+    }>;
+  }) => Promise<T>): Promise<T> {
     const matches = this.#profiles.filter(item => item.profileId === profileId);
     const profile = matches.length === 1 ? matches[0] : undefined;
     if (!profile || !profileId) throw new CredentialIdentityError();
@@ -4417,17 +4493,7 @@ export class MobileClient {
     const request = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(20_000)]);
     const unsubscribe = this.subscribe(() => { if (!isCurrent()) stop.abort(); });
     const check = () => { request.throwIfAborted(); if (!isCurrent()) throw new CredentialIdentityError(); };
-    const read = async <T>(effect: () => Promise<T> | undefined) => {
-      check();
-      try { return await effect(); }
-      catch (error) {
-        check();
-        if (isRevoked(error) || isEndpointTrustError(error) || error instanceof CredentialIdentityError
-          || (error as { code?: number })?.code === Code.PermissionDenied) throw error;
-        return undefined;
-      }
-    };
-    const prove = async (original?: PairedCredential) => {
+    const proveOwner = async (original?: PairedCredential) => {
       check();
       const node = await network.inspect(profile.origin, request);
       check();
@@ -4446,23 +4512,45 @@ export class MobileClient {
       const revision = owner.device.version?.revision?.value ?? 0n;
       if (owner.snapshot.generation < 1n || revision < 1n || !owner.device.connectionIds.includes(profile.connectionId)
         || owner.device.platform.trim().toLowerCase() !== this.platform) throw new CredentialIdentityError();
-      const providers = owner.snapshot.providers.filter(provider => mobileProviderUsageSupported(provider)
-        && (!provider.credentialExpiresAt || (mobileUsageTimestamp(provider.credentialExpiresAt) ?? 0) > this.now())
-        && owner.snapshot.providers.filter(item => item.backendId === provider.backendId && item.providerId === provider.providerId).length === 1
-        && !owner.snapshot.models.some(model => model.backendId === provider.backendId && model.key?.providerId === provider.providerId
-          && model.source && model.source.kind !== ModelSourceKind.LOCAL));
-      const receivedShares = await read(() => network.listReceivedProviderShares?.(credential, request));
-      check();
       const key = JSON.stringify([profileId, profile.connectionId, profile.deviceId, profile.entryId, pin, pairing, epoch,
         node.serverId, node.apiVersion, owner.snapshot.generation.toString(), revision.toString(),
-        owner.connection.version?.revision?.value.toString(), providers.map(mobileProviderUsageIdentity).sort(),
-        receivedShares?.map(mobileUsageGrantIdentity).sort()]);
-      return { credential, name: node.displayName, key, providers, receivedShares };
+        owner.connection.version?.revision?.value.toString()]);
+      return { credential, node, owner, key };
     };
     try {
       check();
       await this.storage.loadEndpointTransport?.(profile);
       check(); pin = rememberEndpointTrust(profile); pinned = true;
+      return await read({ profile, network, request, isCurrent, check, prove: proveOwner });
+    } finally { unsubscribe(); stop.abort(); }
+  }
+
+  /** A foreground, single-computer read. The active task stays on its current connection. */
+  async readComputerUsage(profileId: string, signal: AbortSignal) {
+    return this.#withSavedComputer(profileId, signal, async ({ network, request, isCurrent, check, prove: proveOwner }) => {
+      const read = async <T>(effect: () => Promise<T> | undefined) => {
+        check();
+        try { return await effect(); }
+        catch (error) {
+          check();
+          if (isRevoked(error) || isEndpointTrustError(error) || error instanceof CredentialIdentityError
+            || (error as { code?: number })?.code === Code.PermissionDenied) throw error;
+          return undefined;
+        }
+      };
+      const prove = async (original?: PairedCredential) => {
+        const { credential, node, owner, key: ownerKey } = await proveOwner(original);
+        const providers = owner.snapshot.providers.filter(provider => mobileProviderUsageSupported(provider)
+          && (!provider.credentialExpiresAt || (mobileUsageTimestamp(provider.credentialExpiresAt) ?? 0) > this.now())
+          && owner.snapshot.providers.filter(item => item.backendId === provider.backendId && item.providerId === provider.providerId).length === 1
+          && !owner.snapshot.models.some(model => model.backendId === provider.backendId && model.key?.providerId === provider.providerId
+            && model.source && model.source.kind !== ModelSourceKind.LOCAL));
+        const receivedShares = await read(() => network.listReceivedProviderShares?.(credential, request));
+        check();
+        const key = JSON.stringify([ownerKey, providers.map(mobileProviderUsageIdentity).sort(),
+          receivedShares?.map(mobileUsageGrantIdentity).sort()]);
+        return { credential, name: node.displayName, key, providers, receivedShares };
+      };
       const before = await prove();
       const history = await read(() => network.getHomeUsage?.(before.credential, request));
       const providers: { backendId: string; providerId: string; usage: ProviderAccountUsageSnapshot }[] = [];
@@ -4509,7 +4597,7 @@ export class MobileClient {
           return { backendId: provider.backendId, providerId: provider.providerId, name: provider.displayName || provider.providerId,
             usage: quota.accounts[0]!.usage };
         }) };
-    } finally { unsubscribe(); stop.abort(); }
+    });
   }
 
   homeSurfaceUsage(): import("./mobile-home-surfaces").HomeSurfaceUsageSource | undefined {
