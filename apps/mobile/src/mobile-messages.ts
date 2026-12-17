@@ -14,6 +14,29 @@ import { mobileFilesMessages } from "./mobile-files-messages";
 import { mobileTaskTagMessages } from "./mobile-task-tag-messages";
 import { mobileExtensionMessages } from "./mobile-extension-messages";
 
+const phoneDiagnosticsEnglish = {
+  "phoneDiagnostics.title": "{computer} requests phone diagnostics",
+  "phoneDiagnostics.shareBody": "Your redacted logs will be attached to a new message in this task.",
+  "phoneDiagnostics.recordBody": "Enable local recording, reproduce the issue, then choose whether to share the new logs.",
+  "phoneDiagnostics.recording": "Recording is on. Reproduce the issue before sharing.",
+  "phoneDiagnostics.empty": "There are no new diagnostic events to share yet.",
+  "phoneDiagnostics.failed": "The original request could not be completed. Try again while viewing this task.",
+  "phoneDiagnostics.record": "Enable recording",
+  "phoneDiagnostics.share": "Share diagnostics",
+  "phoneDiagnostics.decline": "Decline"
+} as const;
+const phoneDiagnosticsChinese: Readonly<Record<keyof typeof phoneDiagnosticsEnglish, string>> = {
+  "phoneDiagnostics.title": "{computer} 请求手机诊断日志",
+  "phoneDiagnostics.shareBody": "脱敏日志将作为附件发送到此任务的新消息。",
+  "phoneDiagnostics.recordBody": "开启本地记录，复现问题，再决定是否发送新日志。",
+  "phoneDiagnostics.recording": "已开启记录。请先复现问题，再发送日志。",
+  "phoneDiagnostics.empty": "尚无可发送的新诊断事件。",
+  "phoneDiagnostics.failed": "未能完成原请求。请留在此任务并重试。",
+  "phoneDiagnostics.record": "开启记录",
+  "phoneDiagnostics.share": "发送诊断日志",
+  "phoneDiagnostics.decline": "拒绝"
+};
+
 const taskInboxEnglish = {
   "taskInbox.offlineSummary": "{age} · Inbox changes will sync when this computer reconnects",
   "taskInbox.pending": "Waiting for the task’s computer", "taskInbox.rejected": "The computer could not apply an offline inbox change. Review the current task.",
@@ -24,6 +47,7 @@ const taskInboxEnglish = {
 } as const;
 
 const en = {
+  ...phoneDiagnosticsEnglish,
   ...taskInboxEnglish,
   ...serverAccessEnglish,
   ...mobileObjectiveMessages.en,
@@ -389,6 +413,7 @@ export type MobileMessageKey = keyof typeof en;
 type MobileMessageCatalog = { readonly [K in MobileMessageKey]: string };
 
 const zhCN: MobileMessageCatalog = {
+  ...phoneDiagnosticsChinese,
   "taskInbox.offlineSummary": "{age} · 收件箱更改将在电脑重新连接时同步",
   "taskInbox.pending": "等待任务所在电脑确认", "taskInbox.rejected": "电脑未能应用一项离线收件箱更改，请查看任务现状。",
   "taskInbox.title": "任务收件箱", "taskInbox.inbox": "收件箱", "taskInbox.working": "工作中", "taskInbox.snoozed": "稍后处理",
@@ -756,6 +781,7 @@ const zhCN: MobileMessageCatalog = {
 };
 
 const zhTW: MobileMessageCatalog = {
+  ...phoneDiagnosticsEnglish,
   ...taskInboxEnglish,
   ...serverAccessChinese,
   ...mobileObjectiveMessages["zh-TW"],
@@ -1118,6 +1144,7 @@ const zhTW: MobileMessageCatalog = {
 };
 
 const ja: MobileMessageCatalog = {
+  ...phoneDiagnosticsEnglish,
   ...taskInboxEnglish,
   ...serverAccessEnglish,
   ...mobileObjectiveMessages.ja,
@@ -1480,6 +1507,7 @@ const ja: MobileMessageCatalog = {
 };
 
 const ko: MobileMessageCatalog = {
+  ...phoneDiagnosticsEnglish,
   ...taskInboxEnglish,
   ...serverAccessEnglish,
   ...mobileObjectiveMessages.ko,

@@ -390,6 +390,7 @@ import {
   COLLABORATION_TOOL_POLICY_ID,
   SessionHelperToolBridgeProvider
 } from "./session-helper-tool-provider.js";
+import { PhoneDiagnosticRequests } from "./phone-diagnostic-requests.js";
 import { ExternalSessionImportManager } from "./external-session-import.js";
 import { createDevicePeerHistoryRemote, type HistoryQueryTool } from "./history-peer.js";
 import { SessionHost, withSessionReferenceCapability } from "./session-host.js";
@@ -507,6 +508,7 @@ export interface OrchestratorApplication {
   readonly config: OrchestratorConfig;
   readonly store: OperationalStore;
   readonly connections: ConnectionManager;
+  readonly phoneDiagnostics?: PhoneDiagnosticRequests;
   /** Stable, public node identity used by ServerInfo and LAN discovery deduplication. */
   readonly serverId: string;
   readonly linkspanIdentity?: LinkspanIdentity;
@@ -1449,6 +1451,8 @@ export async function createOrchestratorApplication(
       }
     }
   });
+  const phoneDiagnostics = new PhoneDiagnosticRequests({ store, connections, artifacts,
+    host: () => sessionHostForHelperTools, computerName: contactSyncDisplayName() });
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     store,
     host: () => sessionHostForHelperTools,
@@ -1457,6 +1461,7 @@ export async function createOrchestratorApplication(
     historyRemote: () => historyRemote,
     githubRead: () => githubReadService,
     terminals: () => terminals,
+    requestPhoneDiagnostics: (context, purpose) => phoneDiagnostics.request(context, credentials.redactText(purpose)).requestId,
     approveTerminalAction: async (request, signal) => {
       const host = sessionHostForHelperTools;
       const queueScope = request.context.inputQueueItem;
@@ -4484,6 +4489,7 @@ export async function createOrchestratorApplication(
     taskSharingHome,
     store,
     connections,
+    phoneDiagnostics,
     serverId,
     linkspanIdentity,
     serverAccess,

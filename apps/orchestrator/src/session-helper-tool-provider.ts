@@ -330,6 +330,13 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   ...GITHUB_READ_TOOLS,
   ...TERMINAL_HELPER_TOOLS,
   nestedTool(
+    "request_phone_diagnostic_logs",
+    "control",
+    "Ask the paired phone that sent this turn and is viewing this task to share its redacted diagnostics. The phone owner chooses whether to record or share. If recording is off, ask them to reproduce the issue after enabling it. An approved attachment arrives as a later user input.",
+    objectSchema({ purpose: { type: "string", minLength: 1, maxLength: 400 } }, ["purpose"]),
+    false
+  ),
+  nestedTool(
     "get_capabilities",
     "product",
     "Inspect the live product, workspace, helper, search, and Backend capability surface. Omit key for a compact index.",
@@ -732,6 +739,7 @@ export interface SessionHelperToolProviderOptions {
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
   readonly githubRead?: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly terminals?: () => TerminalProvider | undefined;
+  readonly requestPhoneDiagnostics?: (context: BridgeToolCallContext, purpose: string) => string;
   readonly approveTerminalAction?: (
     request: {
       readonly session: SessionDescriptor;
@@ -803,6 +811,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
   readonly #githubRead: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly #terminals: () => TerminalProvider | undefined;
+  readonly #requestPhoneDiagnostics: SessionHelperToolProviderOptions["requestPhoneDiagnostics"];
   readonly #approveTerminalAction: SessionHelperToolProviderOptions["approveTerminalAction"];
   readonly #now: () => number;
   readonly #taskSenderPartner: NonNullable<SessionHelperToolProviderOptions["taskSenderPartner"]>;
@@ -818,13 +827,14 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#historyRemote = options.historyRemote ?? (() => undefined);
     this.#githubRead = options.githubRead ?? (() => undefined);
     this.#terminals = options.terminals ?? (() => undefined);
+    this.#requestPhoneDiagnostics = options.requestPhoneDiagnostics;
     this.#approveTerminalAction = options.approveTerminalAction;
     this.#now = options.now ?? Date.now;
     this.#taskSenderPartner = options.taskSenderPartner ?? (() => undefined);
     this.#canSendTaskMessage = options.canSendTaskMessage ?? (() => true);
     this.#isPartnerCanonicalTask = options.isPartnerCanonicalTask ?? (() => false);
-    if (SESSION_HELPER_NESTED_TOOLS.length !== 41) {
-      throw new Error("The task helper catalog must expose exactly forty-one applicable nested tools.");
+    if (SESSION_HELPER_NESTED_TOOLS.length !== 42) {
+      throw new Error("The task helper catalog must expose exactly forty-two applicable nested tools.");
     }
   }
 
@@ -1292,6 +1302,12 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "unarchive_sessions": return this.#setArchived(input, caller, false);
       case "update_session_queued_message": return this.#updateQueuedMessage(input, caller);
       case "cancel_session_queued_message": return this.#cancelQueuedMessage(input, caller);
+      case "request_phone_diagnostic_logs": {
+        assertKeys(input, ["purpose"]);
+        if (!this.#requestPhoneDiagnostics) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This node cannot request phone diagnostics.");
+        const requestId = this.#requestPhoneDiagnostics(context, requiredText(input, "purpose", 400));
+        return { requestId, message: "The paired phone's owner can choose whether to share a redacted diagnostic attachment." };
+      }
       case "steer_session": return this.#steerSession(input, caller);
       case "stop_session_turn": return this.#stopSessionTurn(input);
       case "get_session_runtime": return this.#getSessionRuntime(input, caller);

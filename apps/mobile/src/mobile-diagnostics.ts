@@ -1,23 +1,18 @@
 import type { MobilePlainStorageDriver } from "./connection-storage";
-
-export const MOBILE_DIAGNOSTIC_EVENT_LIMIT = 500;
-export const MOBILE_DIAGNOSTIC_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
-export const MOBILE_DIAGNOSTIC_STORAGE_BYTES = 256 * 1_024;
+import {
+  encodeMobileDiagnosticJournal, MOBILE_DIAGNOSTIC_EVENT_LIMIT, MOBILE_DIAGNOSTIC_RETENTION_MS, MOBILE_DIAGNOSTIC_STORAGE_BYTES,
+  projectMobileDiagnosticEvent, restoreMobileDiagnosticEvents,
+  type MobileDiagnosticEvent, type MobileDiagnosticEventName, type MobileDiagnosticsExportMetadata
+} from "@joko/contracts";
+export {
+  MOBILE_DIAGNOSTIC_EVENT_LIMIT, MOBILE_DIAGNOSTIC_RETENTION_MS, MOBILE_DIAGNOSTIC_STORAGE_BYTES,
+  projectMobileDiagnosticEvent, restoreMobileDiagnosticEvents,
+  type MobileDiagnosticEvent, type MobileDiagnosticEventName, type MobileDiagnosticField, type MobileDiagnosticsExportMetadata
+} from "@joko/contracts";
 
 const STORAGE_KEY = "joko.mobile.diagnostics.v1";
 const EXPORT_ROOT = "joko-mobile-diagnostics";
 const EXPORT_FILE_NAME = "joko-mobile-diagnostics.json";
-const CONNECTION_STATES = ["starting", "unpaired", "connecting", "connected", "offline", "revoked"] as const;
-const APP_STATES = ["active", "inactive", "background", "unknown"] as const;
-
-export type MobileDiagnosticEventName = "app.started" | "app.lifecycle" | "connection.state" | "js.stall";
-export type MobileDiagnosticField = boolean | number | string;
-
-export interface MobileDiagnosticEvent {
-  readonly at: number;
-  readonly name: MobileDiagnosticEventName;
-  readonly fields: Readonly<Record<string, MobileDiagnosticField>>;
-}
 
 export interface MobileDiagnosticsState {
   readonly status: "loading" | "ready" | "error";
@@ -42,11 +37,6 @@ export interface MobileDiagnosticsExportDriver {
   share(file: MobileDiagnosticsTemporaryFile): Promise<void>;
 }
 
-export interface MobileDiagnosticsExportMetadata {
-  readonly appVersion: string;
-  readonly platform: "android" | "ios" | "unknown";
-}
-
 export class MobileDiagnosticsStore {
   #state: MobileDiagnosticsState = {
     status: "loading",
@@ -60,6 +50,7 @@ export class MobileDiagnosticsStore {
   #hydrate?: Promise<void>;
   #hydrated = false;
   #enabled = false;
+  #enabledAt?: number;
   #exporting = false;
   #persistenceError?: string;
   #actionError?: string;
@@ -107,7 +98,9 @@ export class MobileDiagnosticsStore {
     if (this.#exporting) throw new Error("Wait for the local diagnostics export to finish.");
     if (this.#enabled === value && this.#state.status === "ready") return;
 
-    this.#prune(this.now());
+    const now = this.now();
+    this.#prune(now);
+    this.#enabledAt = value && this.#events.length ? now + 1 : undefined;
 
     if (!value) this.#enabled = false;
     this.#publish({
@@ -207,7 +200,6 @@ export class MobileDiagnosticsStore {
     if (!this.#hydrated) await this.hydrate();
     if (this.#exporting) throw new Error("A local diagnostics export is already in progress.");
     if (this.#state.saving) throw new Error("Wait for the local diagnostics preference to finish saving.");
-    const normalized = normalizeExportMetadata(metadata);
     this.#exporting = true;
     this.#publish({ ...this.#state, exporting: true });
     let temporary: MobileDiagnosticsTemporaryFile | undefined;
@@ -218,19 +210,7 @@ export class MobileDiagnosticsStore {
       if (!await this.exportDriver.sharingAvailable()) {
         throw new Error("System sharing is unavailable on this device.");
       }
-      const generatedAt = this.now();
-      const events = restoreMobileDiagnosticEvents(this.#events, generatedAt);
-      const bytes = new TextEncoder().encode(JSON.stringify({
-        format: "joko.mobile.diagnostics",
-        version: 1,
-        generatedAt,
-        app: normalized,
-        retentionDays: 7,
-        events
-      }));
-      if (bytes.byteLength > MOBILE_DIAGNOSTIC_STORAGE_BYTES) {
-        throw new Error("The bounded local diagnostics export is unexpectedly large.");
-      }
+      const bytes = encodeMobileDiagnosticJournal(metadata, this.#events, this.now());
       temporary = await this.exportDriver.stage(bytes, safeOperationId(this.newId()));
       if (!validTemporaryFile(temporary) || temporary.byteSize !== bytes.byteLength) {
         throw new Error("The local diagnostics export failed byte verification.");
@@ -252,6 +232,14 @@ export class MobileDiagnosticsStore {
     }
   }
 
+  async taskAttachment(metadata: MobileDiagnosticsExportMetadata): Promise<Uint8Array | undefined> {
+    if (!this.#hydrated) await this.hydrate();
+    if (!this.#enabled || this.#state.saving) return undefined;
+    const now = this.now();
+    const events = restoreMobileDiagnosticEvents(this.#events, now).filter(event => event.at >= (this.#enabledAt ?? 0));
+    return events.length ? encodeMobileDiagnosticJournal(metadata, events, now) : undefined;
+  }
+
   eventsForTesting(): readonly MobileDiagnosticEvent[] {
     return restoreMobileDiagnosticEvents(this.#events, this.now());
   }
@@ -262,6 +250,7 @@ export class MobileDiagnosticsStore {
       if (raw !== null) {
         const parsed = parseStoredDiagnostics(raw, this.now());
         this.#enabled = parsed.enabled;
+        this.#enabledAt = parsed.enabledAt;
         this.#events = parsed.events;
         if (parsed.pruned) this.#revision += 1;
       }
@@ -270,6 +259,7 @@ export class MobileDiagnosticsStore {
     } catch (cause) {
       this.#hydrated = true;
       this.#enabled = false;
+      this.#enabledAt = undefined;
       this.#events = [];
       this.#revision = 0;
       this.#persistedRevision = 0;
@@ -289,7 +279,8 @@ export class MobileDiagnosticsStore {
 
   async #persist(revision: number, enabled: boolean): Promise<void> {
     const events = restoreMobileDiagnosticEvents(this.#events, this.now());
-    const serialized = JSON.stringify({ version: 1, enabled, events });
+    const serialized = JSON.stringify({ version: 1, enabled, events, ...(enabled && this.#enabledAt !== undefined
+      ? { enabledAt: this.#enabledAt } : {}) });
     if (new TextEncoder().encode(serialized).byteLength > MOBILE_DIAGNOSTIC_STORAGE_BYTES) {
       throw new Error("the bounded current-v1 record exceeds its storage budget");
     }
@@ -351,44 +342,9 @@ export class MobileDiagnosticsStore {
   }
 }
 
-export function projectMobileDiagnosticEvent(value: unknown, now = Date.now()): MobileDiagnosticEvent | undefined {
-  if (!isRecord(value) || !exactKeys(value, ["at", "fields", "name"])) return undefined;
-  if (!Number.isSafeInteger(value.at) || (value.at as number) < 0 || (value.at as number) > now) return undefined;
-  if (!isRecord(value.fields)) return undefined;
-  const fields = value.fields;
-  switch (value.name) {
-    case "app.started":
-    case "app.lifecycle":
-      if (!exactKeys(fields, ["state"]) || !includes(APP_STATES, fields.state)) return undefined;
-      return { at: value.at as number, name: value.name, fields: { state: fields.state } };
-    case "connection.state":
-      if (!exactKeys(fields, ["foreground", "state"]) || !includes(CONNECTION_STATES, fields.state)
-        || typeof fields.foreground !== "boolean") return undefined;
-      return { at: value.at as number, name: value.name, fields: {
-        foreground: fields.foreground,
-        state: fields.state
-      } };
-    case "js.stall":
-      if (!exactKeys(fields, ["elapsedMs"]) || !boundedTiming(fields.elapsedMs)) return undefined;
-      return { at: value.at as number, name: value.name, fields: { elapsedMs: fields.elapsedMs } };
-    default:
-      return undefined;
-  }
-}
-
-export function restoreMobileDiagnosticEvents(value: unknown, now = Date.now()): MobileDiagnosticEvent[] {
-  if (!Array.isArray(value) || value.length > MOBILE_DIAGNOSTIC_EVENT_LIMIT) return [];
-  const events: MobileDiagnosticEvent[] = [];
-  for (const row of value) {
-    const event = projectMobileDiagnosticEvent(row, now);
-    if (!event) return [];
-    if (event.at >= now - MOBILE_DIAGNOSTIC_RETENTION_MS) events.push(event);
-  }
-  return events;
-}
-
 function parseStoredDiagnostics(raw: string, now: number): {
   readonly enabled: boolean;
+  readonly enabledAt?: number;
   readonly events: MobileDiagnosticEvent[];
   readonly pruned: boolean;
 } {
@@ -396,8 +352,9 @@ function parseStoredDiagnostics(raw: string, now: number): {
     throw new Error("the record exceeds its storage budget");
   }
   const value: unknown = JSON.parse(raw);
-  if (!isRecord(value) || !exactKeys(value, ["enabled", "events", "version"])
+  if (!isRecord(value) || !exactKeys(value, "enabledAt" in value ? ["enabled", "enabledAt", "events", "version"] : ["enabled", "events", "version"])
     || value.version !== 1 || typeof value.enabled !== "boolean" || !Array.isArray(value.events)
+    || (value.enabledAt !== undefined && (!value.enabled || typeof value.enabledAt !== "number" || !Number.isSafeInteger(value.enabledAt) || value.enabledAt < 0))
     || value.events.length > MOBILE_DIAGNOSTIC_EVENT_LIMIT) {
     throw new Error("the record is not the strict current-v1 shape");
   }
@@ -413,16 +370,7 @@ function parseStoredDiagnostics(raw: string, now: number): {
       if (!projectMobileDiagnosticEvent(row, now)) throw new Error("the event journal failed its privacy projection");
     }
   }
-  return { enabled: value.enabled, events, pruned: events.length !== value.events.length };
-}
-
-function normalizeExportMetadata(metadata: MobileDiagnosticsExportMetadata): MobileDiagnosticsExportMetadata {
-  const version = typeof metadata?.appVersion === "string" ? metadata.appVersion.trim() : "";
-  const appVersion = version.length > 0 && version.length <= 64 && /^[A-Za-z0-9._+-]+$/u.test(version)
-    ? version
-    : "unknown";
-  const platform = metadata?.platform === "android" || metadata?.platform === "ios" ? metadata.platform : "unknown";
-  return { appVersion, platform };
+  return { enabled: value.enabled, ...(value.enabledAt === undefined ? {} : { enabledAt: value.enabledAt }), events, pruned: events.length !== value.events.length };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -432,14 +380,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function exactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
   const keys = Object.keys(value).sort();
   return keys.length === expected.length && keys.every((key, index) => key === expected[index]);
-}
-
-function includes<T extends string>(values: readonly T[], value: unknown): value is T {
-  return typeof value === "string" && (values as readonly string[]).includes(value);
-}
-
-function boundedTiming(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 86_400_000;
 }
 
 function safeOperationId(value: string): string {

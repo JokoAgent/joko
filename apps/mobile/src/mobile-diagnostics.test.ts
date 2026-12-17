@@ -89,6 +89,27 @@ describe("mobile diagnostic privacy projection", () => {
 });
 
 describe("MobileDiagnosticsStore", () => {
+  it("shares only events from the current recording after re-enabling and a cold restart", async () => {
+    let now = NOW;
+    const saved = storage(JSON.stringify({ version: 1, enabled: false, events: [event(NOW - 1)] }));
+    const io = exportDriver();
+    const metadata = { appVersion: "0.1.0", platform: "android" as const };
+    const first = new MobileDiagnosticsStore(saved, io.driver, () => now);
+    expect(await first.taskAttachment(metadata)).toBeUndefined();
+    await first.setEnabled(true);
+    expect(await first.taskAttachment(metadata)).toBeUndefined();
+    now += 10;
+    first.record("js.stall", { elapsedMs: 1_000 });
+    await first.flush();
+    const restarted = new MobileDiagnosticsStore(saved, io.driver, () => now);
+    const bytes = await restarted.taskAttachment(metadata);
+    expect(bytes && JSON.parse(new TextDecoder().decode(bytes)).events).toEqual([
+      { at: now, name: "js.stall", fields: { elapsedMs: 1_000 } }
+    ]);
+    expect(JSON.parse(saved.read()!).events).toHaveLength(2);
+    expect(io.driver.share).not.toHaveBeenCalled();
+  });
+
   it("hydrates only strict current-v1 state, prunes retention, and records nothing while disabled", async () => {
     const saved = storage(JSON.stringify({
       version: 1,

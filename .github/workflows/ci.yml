@@ -598,6 +598,13 @@ jobs:
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileExtensionsScreen.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'mobile Extension catalog authority|explicit saved-computer usage reads'
+      - name: Verify task-scoped phone diagnostic consent and the original attachment
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-helper-tool-provider.test.ts src/connect-services.task-activity.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePhoneDiagnosticsCard.test.tsx src/mobile-diagnostics.test.ts
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/phone-diagnostics.e2e.test.ts
       - name: Verify group navigation, acknowledged reactions and mobile inbox dispositions
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

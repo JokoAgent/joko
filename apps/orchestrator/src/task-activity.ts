@@ -106,6 +106,17 @@ export class TaskActivityRegistry {
     }
     return false;
   }
+  hasConnectionTaskView(sessionId: string, connection: Authority): boolean {
+    const views = this.#sessionViews.get(sessionId);
+    if (!views || !this.#live(sessionId)) return false;
+    const current = this.#authority.current(connection);
+    for (const token of views) {
+      const view = this.#views.get(token);
+      if (view?.authority.id === current.id && view.authority.authKeyDigest === current.authKeyDigest
+        && view.deviceId === current.deviceId) return true;
+    }
+    return false;
+  }
   subscribe(listener: () => void): () => void {
     this.#listeners.add(listener);
     if (this.#listeners.size === 1) {

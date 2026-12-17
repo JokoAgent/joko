@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package joko.v1;
+
+service PhoneDiagnosticsService {
+  // Only the original authenticated mobile sender viewing this task can read its request.
+  rpc GetPhoneDiagnosticRequest(GetPhoneDiagnosticRequestRequest) returns (GetPhoneDiagnosticRequestResponse);
+  rpc ResolvePhoneDiagnosticRequest(ResolvePhoneDiagnosticRequestRequest) returns (ResolvePhoneDiagnosticRequestResponse);
+}
+
+message PhoneDiagnosticRequest {
+  string request_id = 1;
+  uint64 revision = 2;
+  string session_id = 3;
+  uint64 session_generation = 4;
+  string purpose = 5;
+  string computer_name = 6;
+  uint64 expires_at_ms = 7;
+}
+
+message GetPhoneDiagnosticRequestRequest {
+  string session_id = 1;
+  uint64 session_generation = 2;
+}
+
+message GetPhoneDiagnosticRequestResponse {
+  PhoneDiagnosticRequest request = 1;
+}
+
+enum PhoneDiagnosticDecision {
+  PHONE_DIAGNOSTIC_DECISION_UNSPECIFIED = 0;
+  PHONE_DIAGNOSTIC_DECISION_DECLINE = 1;
+  PHONE_DIAGNOSTIC_DECISION_SHARE = 2;
+}
+
+message ResolvePhoneDiagnosticRequestRequest {
+  string request_id = 1;
+  uint64 expected_revision = 2;
+  string session_id = 3;
+  uint64 session_generation = 4;
+  PhoneDiagnosticDecision decision = 5;
+  // A bounded v1 export of the phone's user-enabled diagnostic journal.
+  bytes diagnostics_json = 6;
+}
+
+message ResolvePhoneDiagnosticRequestResponse {
+  string request_id = 1;
+  uint64 revision = 2;
+  PhoneDiagnosticDecision decision = 3;
+  optional string queue_item_id = 4;
+}

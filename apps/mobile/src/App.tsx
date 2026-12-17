@@ -278,6 +278,7 @@ import {
 } from "./mobile-composer-quote";
 import { MobileInteractionSheet } from "./MobileInteractionSheet";
 import { MobileInputHandoffPanel } from "./MobileInputHandoffPanel";
+import { MobilePhoneDiagnosticsCard } from "./MobilePhoneDiagnosticsCard";
 import { MobileInputHandoffTasks } from "./MobileInputHandoffTasks";
 import { MobileRuntimeControlsSheet } from "./MobileRuntimeControlsSheet";
 import { MobileNewTaskModelSelector } from "./MobileNewTaskModelSelector";
@@ -8888,6 +8889,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       <Action label={mobileMessage(locale, "task.returnLatest")} colors={colors} compact onPress={jumpToLatestTimeline} />
     </View>}
     </View>
+    {voiceSurfaceActive && !drawerMounted && !conversationShare.active && <MobilePhoneDiagnosticsCard
+      transport={client.phoneDiagnosticsTransport?.()} diagnostics={mobileDiagnostics} colors={colors} locale={locale}
+      metadata={{ appVersion: Constants.expoConfig?.version || "unknown",
+        platform: Platform.OS === "android" || Platform.OS === "ios" ? Platform.OS : "unknown" }} />}
     <View testID="task.controls-viewport" pointerEvents="box-none" style={controlsRegion}>
     {state.window !== undefined && unsentOutbox.length > 0 && <View style={styles.queueRegion} testID="task.local-outbox">
       <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "task.outbox")}</Text>

@@ -357,8 +357,8 @@ export class RealPiSystemFixture {
     }
   }
 
-  async pair(displayName = "Real Pi binary Connect E2E", deviceKind?: DeviceKind): Promise<PairedClient> {
-    const identity = deviceKind === undefined ? {} : { deviceKind, platform: process.platform, deviceNameSource: { defaultDisplayName: displayName } };
+  async pair(displayName = "Real Pi binary Connect E2E", deviceKind?: DeviceKind, platform: string = process.platform): Promise<PairedClient> {
+    const identity = deviceKind === undefined ? {} : { deviceKind, platform, deviceNameSource: { defaultDisplayName: displayName } };
     const begun = await this.anonymous.connection.beginPairing({ deviceDisplayName: displayName, ...identity });
     const challenge = begun.challenge;
     if (challenge === undefined) throw new Error("Orchestrator returned no pairing challenge.");

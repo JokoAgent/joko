@@ -495,6 +495,7 @@ import type { MobileFileShare, MobileFileShareProgress } from "./mobile-file-sha
 import { removeMobileOwnerTask, type MobileOfflineCache, type MobileOfflineCacheSnapshot } from "./mobile-offline-cache";
 import { historyInvalidated, mobileEventWithoutCursorTicket, mobilePiHistoryRetired, retainMobileHistoryPrefix } from "./mobile-history-continuity";
 import { ProviderSharingInsightsSchema, SnapshotInvalidationReason, SnapshotSchema, type ProviderAccountUsageSnapshot } from "@joko/contracts";
+import { PhoneDiagnosticDecision, type PhoneDiagnosticRequest } from "@joko/contracts";
 import { mobileComputerUsage, mobileUsageGrantIdentity, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
 import { mobileProviderUsageIdentity, mobileProviderUsageSupported, mobileUsageTimestamp, type MobileProviderUsageTransport } from "./mobile-account-usage";
 import {
@@ -2920,6 +2921,44 @@ export class MobileClient {
       assertCurrent: active => { active.throwIfAborted(); signal.throwIfAborted();
         if (this.#credential !== credential || this.#joinedTask || !this.#foreground || this.taskHeaderSourceKey() !== ownerKey
           || this.#selectedSession()?.archived) throw new Error("The input handoff owner changed."); } });
+  }
+
+  phoneDiagnosticsTransport(): import("./MobilePhoneDiagnosticsCard").MobilePhoneDiagnosticsTransport | undefined {
+    const ownerKey = this.taskHeaderSourceKey(), credential = this.#credential, task = this.#selectedSession();
+    const get = this.network.getPhoneDiagnosticRequest, resolve = this.network.resolvePhoneDiagnosticRequest;
+    const generation = task?.nativeBinding?.runtimeGeneration, ownerSignal = this.#abort?.signal;
+    if (!ownerKey || !credential || !task || task.archived || !generation || !ownerSignal || !get || !resolve
+      || this.#joinedTask || !this.#foreground || this.#state.status !== "connected") return undefined;
+    const assertCurrent = (signal: AbortSignal) => {
+      signal.throwIfAborted(); ownerSignal.throwIfAborted();
+      if (this.#credential !== credential || this.taskHeaderSourceKey() !== ownerKey || !this.#foreground
+        || this.#joinedTask || this.#state.status !== "connected" || this.#selectedSession()?.archived
+        || this.#selectedSession()?.nativeBinding?.runtimeGeneration !== generation) throw new Error("The phone diagnostics task changed.");
+    };
+    const matches = (request: PhoneDiagnosticRequest) => request.sessionId === task.sessionId && request.sessionGeneration === generation
+      && request.revision > 0n && /^[a-z0-9-]{1,128}$/iu.test(request.requestId);
+    return {
+      ownerKey: JSON.stringify([ownerKey, generation.toString()]),
+      read: async caller => {
+        const signal = AbortSignal.any([caller, ownerSignal]);
+        assertCurrent(signal);
+        const request = await get.call(this.network, credential, task.sessionId, generation, signal);
+        assertCurrent(signal);
+        if (request && !matches(request)) throw new Error("The phone diagnostic request belongs to a different task.");
+        return request;
+      },
+      finish: async (request, bytes, caller) => {
+        const signal = AbortSignal.any([caller, ownerSignal]);
+        assertCurrent(signal);
+        if (!matches(request)) throw new Error("The phone diagnostic request belongs to a different task.");
+        const decision = bytes ? PhoneDiagnosticDecision.SHARE : PhoneDiagnosticDecision.DECLINE;
+        const receipt = await resolve.call(this.network, credential, { requestId: request.requestId, expectedRevision: request.revision,
+          sessionId: task.sessionId, sessionGeneration: generation, decision, ...(bytes ? { diagnosticsJson: bytes } : {}) }, signal);
+        assertCurrent(signal);
+        if (receipt.requestId !== request.requestId || receipt.revision !== request.revision || receipt.decision !== decision
+          || Boolean(receipt.queueItemId) !== Boolean(bytes)) throw new Error("The original phone diagnostic receipt could not be verified.");
+      }
+    };
   }
 
   mcpAppApi(sessionId: string): import("./mobile-mcp-app-api").MobileMcpAppApi | undefined {

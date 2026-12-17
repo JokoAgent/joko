@@ -23,6 +23,8 @@ import { create } from "@bufbuild/protobuf";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { OperationMutationSchema } from "@joko/contracts";
+import { PhoneDiagnosticsService, type PhoneDiagnosticRequest, type ResolvePhoneDiagnosticRequestRequest,
+  type ResolvePhoneDiagnosticRequestResponse } from "@joko/contracts";
 import { DevicePeerService, RemoteHostService, type RemoteHost } from "@joko/contracts";
 import { RemoteDesktopSystemActionKind, type RemoteDesktopSystemAction } from "@joko/contracts";
 import { CollaborationService } from "@joko/contracts";
@@ -220,6 +222,10 @@ export interface MobilePushCapabilityResult {
 }
 
 export interface MobileNetwork {
+  getPhoneDiagnosticRequest?(credential: PairedCredential, sessionId: string, generation: bigint,
+    signal: AbortSignal): Promise<PhoneDiagnosticRequest | undefined>;
+  resolvePhoneDiagnosticRequest?(credential: PairedCredential, request: Omit<Partial<ResolvePhoneDiagnosticRequestRequest>, "$typeName">,
+    signal: AbortSignal): Promise<ResolvePhoneDiagnosticRequestResponse>;
   discoverNativeSessions?(credential: PairedCredential, targetId: string, signal: AbortSignal): Promise<readonly NativeSessionCandidate[]>;
   controlPartnerVoice?(credential: PairedCredential, partnerId: string, control: ControlDesktopVoiceConversationRequest,
     signal?: AbortSignal): Promise<ControlDesktopVoiceConversationResponse>;
@@ -3297,6 +3303,14 @@ export const mobileNetwork: MobileNetwork = {
     const result = await createClient(SessionService, credentialTransport(credential))
       .getSessionRuntimeControl({ sessionId, handoffEventId: eventId }, options(signal));
     return result.handoff;
+  },
+  async getPhoneDiagnosticRequest(credential, sessionId, sessionGeneration, signal) {
+    const result = await createClient(PhoneDiagnosticsService, credentialTransport(credential))
+      .getPhoneDiagnosticRequest({ sessionId, sessionGeneration }, options(signal));
+    return result.request;
+  },
+  async resolvePhoneDiagnosticRequest(credential, request, signal) {
+    return createClient(PhoneDiagnosticsService, credentialTransport(credential)).resolvePhoneDiagnosticRequest(request, options(signal));
   },
   async listRuntimeCommands(credential, sessionId, signal) {
     if (!validCatalogIdentity(sessionId, 1_024)) throw new Error("A current task is required for its runtime command catalog.");
