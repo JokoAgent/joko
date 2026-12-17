@@ -1594,6 +1594,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       )) {
         throw new SessionHelperError("PERMISSION_DENIED", "Read-only or plan-mode tasks cannot mutate interactive terminals.");
       }
+      if (mutating && latest.permissionMode !== caller.permissionMode) {
+        throw new SessionHelperError("PERMISSION_DENIED", "Command permissions changed. Request the terminal action again.");
+      }
       if (latest.targetId !== caller.targetId || effectiveWorkdir(this.#store, latest) !== rawRoot) {
         throw new SessionHelperError("TERMINAL_SCOPE_CHANGED", "The task workspace changed during the terminal request.");
       }

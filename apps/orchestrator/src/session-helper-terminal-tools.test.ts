@@ -214,6 +214,30 @@ async function createFixture(options: {
 }
 
 describe("SessionHelperToolBridgeProvider terminal_* tools", () => {
+  it("rechecks command permissions after resolving the workspace and after owner approval", async () => {
+    const f = await createFixture({ permissionMode: "auto" });
+    const opening = f.call("terminal_start", {});
+    f.store.updateSession("session-a", { permissionMode: "ask" });
+    expect(parseStructured(await opening)).toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+    expect(f.spawn).not.toHaveBeenCalled();
+
+    const g = await createFixture({
+      permissionMode: "acceptEdits",
+      approve: async tool => {
+        if (tool === "terminal_write") g.store.updateSession("session-a", { permissionMode: "ask" });
+        return true;
+      }
+    });
+    const started = parseStructured(await g.call("terminal_start", {}));
+    const id = (started["data"] as { job: { id: string } }).job.id;
+    expect(parseStructured(await g.call("terminal_write", { id, data: "echo stale\n" })))
+      .toMatchObject({ ok: false, errorCode: "PERMISSION_DENIED" });
+    expect(g.ptys[0]!.writes).toEqual([]);
+    expect(parseStructured(await g.call("terminal_write", { id, data: "echo fresh\n" }))).toMatchObject({ ok: true });
+    expect(g.ptys[0]!.writes).toEqual(["echo fresh\n"]);
+    expect(g.approvals.map(item => item.tool)).toEqual(["terminal_start", "terminal_write", "terminal_write"]);
+  });
+
   it("supports the full start/list/write/read/resize/stop/forget PTY lifecycle with session isolation", async () => {
     const f = await createFixture({ permissionMode: "auto" });
 
