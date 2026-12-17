@@ -267,6 +267,13 @@ jobs:
           path: ${{ runner.temp }}/native-codex-commands.log
           if-no-files-found: warn
           retention-days: 3
+      - name: Verify the original Codex rollout after index damage and account-slot changes
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/application.native-memory.test.ts -t 'reopens the adopted Codex rollout'
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'repairs an adopted local Codex thread'
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'requires the current native leaf and a completed Codex turn'
       - name: Verify supplier compaction thresholds on the three native Backends
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && steps.native_prerequisites.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
