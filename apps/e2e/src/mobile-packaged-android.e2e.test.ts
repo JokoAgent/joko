@@ -1232,6 +1232,9 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
   const copy = sessionHandoffDetails("en");
   const handoffToggle = (item: AndroidUiNode, label: string) => item.clickable && item.enabled
     && item.resourceId?.endsWith("task.runtimeHandoff.toggle") === true && shows(item, label);
+  const expectedPreview = handoff.preview.replace(/\s+/gu, " ").trim();
+  const preview = (item: AndroidUiNode) => [item.text, item.contentDescription]
+    .some(text => text?.replace(/\s+/gu, " ").trim().startsWith(expectedPreview.slice(0, 100)));
   // Keep the metrics and toggle together when moving through the original timeline.
   const seek = async (target: (item: AndroidUiNode) => boolean, label: string, direction: "earlier" | "later",
     checkFrame: (items: readonly AndroidUiNode[]) => boolean = () => true, beforeTap?: () => Promise<void>) => {
@@ -1263,16 +1266,22 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
         const x = Math.round(x1 + (x2 - x1) * (stationary ? 0.18 : 0.028));
         const inset = Math.round((y2 - y1) * (match ? 0.43 : 0.32));
         const [from, to] = way === "earlier" ? [y1 + inset, y2 - inset] : [y2 - inset, y1 + inset];
+        // A selectable TextView taller than the viewport reports the same clipped
+        // bounds and the same text throughout a scroll. Compare actual frames
+        // before treating two identical accessibility dumps as an end stop.
         const before = signature(items);
+        const frame = items.some(preview) ? await captureAndroidFrame() : undefined;
         await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(from), String(x), String(to), "540"));
         items = await nodes();
-        stationary = before === signature(items) ? stationary + 1 : 0;
+        const sameTree = before === signature(items);
+        const sameFrame = sameTree && (!frame || frame.equals(await captureAndroidFrame()));
+        trace.push({ way, sameTree, comparedFrame: sameTree && !!frame, sameFrame });
+        stationary = sameFrame ? stationary + 1 : 0;
       }
     }
     console.info(JSON.stringify({ phase: "locate-original-runtime-handoff", label, trace }));
     throw new Error("Could not locate " + label + " in the original task timeline.");
   };
-  const expectedPreview = handoff.preview.replace(/\s+/gu, " ").trim();
   const view = await seek(item => handoffToggle(item, copy.show), "the original handoff card", "earlier",
     items => items.some(item => shows(item, handoff.metrics)), async () => {
       expect(await nativeHandoffPreviewIsVisible(expectedPreview)).toBe(false);
@@ -1281,8 +1290,6 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
     throw error;
   });
   expect(view.enabled).toBe(true);
-  const preview = (item: AndroidUiNode) => [item.text, item.contentDescription]
-    .some(text => text?.replace(/\s+/gu, " ").trim().startsWith(expectedPreview.slice(0, 100)));
   await interaction("tap", () => tapNode(view));
   try {
     // Expanding the card can anchor its text in view and move the toggle above the native viewport.
@@ -2202,7 +2209,7 @@ async function digest(path: string): Promise<string> {
   return hash.digest("hex");
 }
 
-async function screenshot(name: EvidenceScreenshot): Promise<EvidenceStep["screenshots"][number]> {
+async function captureAndroidFrame(): Promise<Buffer> {
   const deadline = Date.now() + 30_000;
   const capture = async (): Promise<Buffer | undefined> => {
     // Read the actual framebuffer in one ADB command. A disconnected stream
@@ -2223,7 +2230,11 @@ async function screenshot(name: EvidenceScreenshot): Promise<EvidenceStep["scree
     png = await capture();
   }
   if (png === undefined) throw new Error("The Android screenshot did not contain a complete PNG.");
+  return png;
+}
 
+async function screenshot(name: EvidenceScreenshot): Promise<EvidenceStep["screenshots"][number]> {
+  const png = await captureAndroidFrame();
   const directory = join(dirname(apkPath!), "ui-evidence");
   await mkdir(directory, { recursive: true });
   const file = name + ".png";
