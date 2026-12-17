@@ -309,7 +309,8 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func replace(_ field: XCUIElement, with text: String, knownPublicInvitation: Bool = false,
-                         traceFirstAddressEntry: Bool = false) {
+                         traceFirstAddressEntry: Bool = false, extraEmptyValues: [String] = [],
+                         file: StaticString = #filePath, line: UInt = #line) {
         tap(field, atCenter: true)
         if traceFirstAddressEntry { reportCheckpoint("04-address-tapped") }
         let keyboard = app.keyboards.firstMatch
@@ -324,7 +325,7 @@ final class JokoConnectionUITests: XCTestCase {
             || dismissedGuide
         let readyToType = field.hasFocus || (keyboardReady && keyboard.exists)
         if !readyToType { recordPublicInputMismatch(field, expected: text, knownPublicInvitation: knownPublicInvitation, stage: "focus") }
-        XCTAssertTrue(readyToType, "Tapping the native field must make text input available.")
+        XCTAssertTrue(readyToType, "Tapping the native field must make text input available.", file: file, line: line)
         guard readyToType else { return }
         // WKWebView's default hit point and repeated taps can leave the caret
         // at the start without selecting text. Move to the trailing side of
@@ -335,7 +336,7 @@ final class JokoConnectionUITests: XCTestCase {
         let formPlaceholder = ["Joko node address": "http://192.168.1.20:4318",
                                "Trusted node invitation or public key": "ed25519:…",
                                "Pairing code": "XXXX-XXXX"][field.label] ?? ""
-        let emptyValues = ["", field.placeholderValue ?? "", formPlaceholder]
+        let emptyValues = ["", field.placeholderValue ?? "", formPlaceholder] + extraEmptyValues
         if let value = field.value as? String, !emptyValues.contains(value) {
             if field.elementType == .textView {
                 // The preceding CONNECT invitation can wrap and scroll. Clear
@@ -353,8 +354,11 @@ final class JokoConnectionUITests: XCTestCase {
             let cleared = XCTNSPredicateExpectation(predicate: NSPredicate(
                 format: "exists == true AND (value == nil OR value IN %@)", argumentArray: [emptyValues]), object: field)
             let clearedResult = XCTWaiter.wait(for: [cleared], timeout: 10)
+            if clearedResult != .completed {
+                recordPublicInputMismatch(field, expected: text, knownPublicInvitation: knownPublicInvitation, stage: "clear")
+            }
             XCTAssertEqual(clearedResult, .completed,
-                           "The native address field must be empty before replacement.")
+                           "The native field must be empty before replacement.", file: file, line: line)
         }
         if traceFirstAddressEntry { reportCheckpoint("04-address-typing") }
         field.typeText(text)
@@ -390,7 +394,7 @@ final class JokoConnectionUITests: XCTestCase {
             valueMatches = (field.value as? String) == text
         } while !valueMatches && valueDeadline.timeIntervalSinceNow > 0
         if !valueMatches { recordPublicInputMismatch(field, expected: text, knownPublicInvitation: knownPublicInvitation, stage: "replace") }
-        XCTAssertTrue(valueMatches, "The native field must contain the exact requested value.")
+        XCTAssertTrue(valueMatches, "The native field must contain the exact requested value.", file: file, line: line)
         // The URL keyboard's real Done accessory dismisses it. On a layout
         // without that accessory, tapping the form heading blurs the field.
         let done = app.buttons["Done"].firstMatch
@@ -877,7 +881,8 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(task, "the already paired workspace task")
         let composer = app.webViews.textViews["Task message"].firstMatch
         wait(composer, "exists == true AND enabled == true", timeout: 25)
-        replace(composer, with: "Show the wallpaper reading sample")
+        replace(composer, with: "Show the wallpaper reading sample",
+                extraEmptyValues: ["Task message", "Message Joko…", "Type a message or hold to talk"])
         tapModelControl(app.buttons["Send"].firstMatch, "Send the wallpaper reading sample")
         let code = app.staticTexts["CEDAR"].firstMatch
         wait(code, "exists == true AND hittable == true", timeout: 25)
