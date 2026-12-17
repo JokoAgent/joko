@@ -1265,7 +1265,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Full Windows builds can reach packaged GUI at minute 141. Preserve the
     # individual deadlines for GUI, smoke, both viewers and artifact capture.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && matrix.workload == 'product' && ((!inputs.scope || inputs.scope == 'full') && 225 || 150) || 120 }}
+    # macOS full builds can reach packaged smoke at minute 116.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && matrix.workload == 'product' && ((!inputs.scope || inputs.scope == 'full') && 225 || 150) || matrix.os == 'macos-15' && matrix.workload == 'product' && (!inputs.scope || inputs.scope == 'full') && 180 || 120 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1657,7 +1658,7 @@ jobs:
 
       - name: Run Connect end-to-end tests (Windows/macOS)
         id: workspace_e2e_desktop
-        timeout-minutes: ${{ matrix.os == 'windows-latest' && (matrix.workload == 'e2e-3' || matrix.workload == 'e2e-4') && 50 || 35 }}
+        timeout-minutes: ${{ (matrix.workload == 'e2e-4' || (matrix.os == 'windows-latest' && matrix.workload == 'e2e-3')) && 50 || 35 }}
         if: ${{ startsWith(matrix.workload, 'e2e-') && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
         shell: bash
         run: pnpm --filter @joko/e2e test --shard=${{ matrix.workload == 'e2e-1' && '1/4' || matrix.workload == 'e2e-2' && '2/4' || matrix.workload == 'e2e-3' && '3/4' || '4/4' }} 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/tests-e2e.log"
