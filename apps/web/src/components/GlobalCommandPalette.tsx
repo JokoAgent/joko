@@ -144,7 +144,8 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
   }
   const commandLimit = results.length + (commandsOnly || terms.length ? 30 : 8);
   if (open && !scope && !projectsOnly) for (const id of commandIds) {
-    if (!isAppShortcutAvailableOnPlatform(id, platform) || !shortcutAvailableInWindow(id)) continue;
+    // Settings is a cross-platform route. Only its native accelerator belongs to macOS.
+    if (!shortcutAvailableInWindow(id) || (id !== "open-settings" && !isAppShortcutAvailableOnPlatform(id, platform))) continue;
     const command = actions[id];
     const resolved = command !== null && typeof command === "object" ? command.forTask(taskFocus) : command;
     if (resolved === null) continue;

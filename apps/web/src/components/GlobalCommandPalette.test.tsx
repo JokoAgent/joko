@@ -91,6 +91,25 @@ function makeStubCommands(overrides: Partial<WindowCommands> = {}): WindowComman
 }
 
 describe("GlobalCommandPalette @ projects, task commands, and settings/files mounting", () => {
+  it("opens settings from the commands palette on every platform and shows only a registered accelerator", async () => {
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    const trigger = document.body.appendChild(document.createElement("button"));
+    const open = vi.fn();
+    await act(async () => root.render(<GlobalCommandPalette actions={makeStubCommands({ "open-settings": open })} overrides={{}}
+      t={(key, values) => translate("en", key, values)} />));
+    trigger.focus();
+    await act(async () => { expect(pressPaletteShortcut(trigger, "KeyP")).toBe(true); });
+    const input = document.querySelector<HTMLInputElement>('.command-palette [role="combobox"]')!;
+    await setInputValue(input, "open-settings");
+    const option = document.querySelector('[data-command-id="open-settings"][aria-selected="true"]');
+    expect(option).not.toBeNull();
+    expect(Boolean(option?.querySelector("kbd"))).toBe(mac);
+    await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".command-palette")).toBeNull();
+  });
+
   it("searches inside the selected project, restores its query and never substitutes another node's namesake", async () => {
     const root = createRoot(document.body.appendChild(document.createElement("div")));
     roots.push(root);
