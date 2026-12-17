@@ -136,7 +136,8 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/runtime-governance-settings.test.ts src/setup-silent-stop-auto-resume.test.ts src/model-catalog-image-input.test.ts src/model-catalog-base-display.test.ts src/model-source-catalog.test.ts src/local-model-catalog-settings.test.ts src/local-model-catalog-validation.test.ts src/managed-model-runtime-controller.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/mcp-router.test.ts -t 'exports only portable remote MCP settings'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/mcp-router.test.ts -t 'exports only portable remote MCP settings|keeps a disabled Android provider callable only through an already-frozen two-tool grant'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/tool-policy-settings.test.ts src/lsp-tool-bridge.test.ts
           pnpm --filter @joko/local-model-runtime exec vitest run --reporter=verbose src/manager.test.ts src/runtime-launcher.test.ts src/ollama-client.test.ts src/installer.test.ts src/curated-catalog.test.ts src/local-catalog-overrides.test.ts src/llama-cpp-manager.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderSettings.model-advanced.test.tsx src/components/ProviderSettings.model-visibility.test.tsx src/components/ManagedModelRuntimeSettings.test.tsx src/components/ProviderEditor.test.tsx src/dev/VisualHarness.scheduler.test.tsx
           pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/cdp.test.ts src/recipe-guard.test.ts
@@ -471,7 +472,8 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Orchestrator reproduced regressions
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ (inputs.platform == 'windows' || inputs.platform == 'macos') && 65 || 45 }}
+    # Leave room for the mounted and native suites after type checking.
+    timeout-minutes: ${{ (inputs.platform == 'windows' || inputs.platform == 'macos') && 105 || 75 }}
     steps:
       - *regression_checkout
       - *regression_pnpm
@@ -980,7 +982,7 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Native settlement and service recovery
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ (inputs.platform == 'windows' || inputs.platform == 'macos') && 75 || 45 }}
     steps:
       - *regression_checkout
       - *regression_pnpm
