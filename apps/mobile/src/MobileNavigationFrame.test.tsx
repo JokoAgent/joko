@@ -69,12 +69,13 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => ({
 }));
 vi.mock("@expo/ui/swift-ui", async () => {
   const { createElement: element } = await import("react");
-  type NativeProps = { children?: ReactNode; modifiers?: unknown; testID?: string; onPress?: () => void };
+  type NativeProps = { children?: ReactNode; modifiers?: { name: string; args: unknown[] }[]; testID?: string; onPress?: () => void };
   const box = (props: NativeProps) => element("div", { "data-native-modifiers": JSON.stringify(props.modifiers) }, props.children);
   return {
     HStack: box, VStack: box, RNHostView: box,
     Button: (props: NativeProps) => element("button", {
-      "data-testid": props.testID,
+      "data-inner-id": props.testID,
+      "data-testid": props.modifiers?.find(item => item.name === "accessibilityIdentifier")?.args[0],
       "data-native-modifiers": JSON.stringify(props.modifiers),
       onClick: props.onPress
     }, props.children)
@@ -227,10 +228,13 @@ it("preserves iOS SwiftUI button traits, identifier, and disabled state after ac
     act(() => root.render(createElement(MobileTaskHeaderButtonsIos, {
       colors: { surface: "#fff", ink: "#111", dark: false },
       buttons: [
+        { id: "back", label: "Back to Tasks", symbol: "chevron.backward", disabled: false, onPress: vi.fn() },
         { id: "files", label: "Files", symbol: "folder", disabled: true, onPress: onFiles },
         { id: "more", label: "Task actions", symbol: "ellipsis", disabled: false, expanded: true, onPress: vi.fn() }
       ]
     })));
+    expect(host.querySelectorAll("button[data-inner-id]")).toHaveLength(0);
+    expect(host.querySelectorAll('[data-testid="task.header.back"]')).toHaveLength(1);
     const filesButton = host.querySelector('[data-testid="task.header.files"]')!;
     const filesModifiers = JSON.parse(filesButton.getAttribute("data-native-modifiers")!) as { name: string; args: unknown[] }[];
     const ignoreIndex = filesModifiers.findIndex(item => item.name === "accessibilityElement");

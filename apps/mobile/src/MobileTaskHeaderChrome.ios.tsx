@@ -14,8 +14,9 @@ export function MobileTaskHeaderButtons({ buttons, colors, focusRef }: MobileTas
       {buttons.map(button => <Button key={button.id}
         {...(button.id === "remote-desktop" || button.id === "files" || button.id === "list" || button.id === "new"
           ? {} : { systemImage: button.id === "back" ? "chevron.backward" as const : "ellipsis" as const, label: button.label })} onPress={button.onPress}
-        testID={`task.header.${button.id}`} modifiers={[labelStyle("iconOnly"), buttonStyle("borderless"),
+        modifiers={[labelStyle("iconOnly"), buttonStyle("borderless"),
           frame({ width: 44, height: 44 }), contentShape(shapes.rectangle()),
+          // Expo applies testID to the inner SwiftUI button. Identify only the combined accessibility element.
           accessibilityElement("ignore"), accessibilityLabel(button.label),
           accessibilityIdentifier(`task.header.${button.id}`),
           accessibilityAddTraits(button.expanded ? ["isButton", "isSelected"] : ["isButton"]),
