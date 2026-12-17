@@ -137,6 +137,7 @@ export function SetupMigrationSettings({ api, t, initial }: { api: SetupMigratio
           disabled={!group.fields.some(field => field.status === "ready") || pending.some(row => row.groupId === group.id && row.intentDigest !== group.intentDigest)}
           onChange={event => setSelected(value => event.target.checked ? [...value, group.id] : value.filter(id => id !== group.id))} />
           {t(setupGroupTitles[group.id])}</label>}</legend>
+        {group.id === "browserBackend" && <p>{t("settings.setupMigration.browserBackendLocal")}</p>}
         {pending.some(row => row.groupId === group.id && row.intentDigest === (group.id === "builtinTools" ? toolSelection?.intentDigest : group.intentDigest))
           && <p>{t("settings.setupMigration.retry")}</p>}
         <ul>{group.fields.map(field => {

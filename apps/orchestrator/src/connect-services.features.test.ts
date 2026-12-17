@@ -3074,6 +3074,40 @@ describe("Connect typed feature boundaries", () => {
     expect(upload).not.toHaveBeenCalled();
   });
 
+  it("commits browser backend migration and its original receipt together and rejects a revoked source of changes", async () => {
+    const store = new OperationalStore(":memory:"), host = new SessionHost(store, {} as never, []);
+    const connections = new ConnectionManager(store);
+    const actor = store.createConnection({ id: "browser-reviewer", name: "Browser reviewer", authKeyDigest: digestAuthKey("browser-key") });
+    const refresh = vi.fn(async () => {});
+    const browserSettings = new BrowserSettingsController({ store, defaults: { browserProviderId: "browser", enabled: true,
+      profileDisplayName: "Local", takeoverTimeoutMs: 60_000, allowUploads: false, allowDownloads: true, automationTarget: "external" },
+      hooks: { start: vi.fn(), stop: vi.fn(), refresh } });
+    const services = createConnectServices(stubApplication({
+      store, connections, sessionHost: { mutate: host.mutate.bind(host) }, browser: { id: "browser" }, browserSettings
+    }));
+    const submit = (operationId: string, value: Partial<contract.SetupBrowserBackend>) =>
+      invoke<contract.SubmitOperationResponse>(services.operation.submitOperation, create(contract.SubmitOperationRequestSchema, {
+        operationId, connectionId: actor.id, mutation: { payload: { case: "applySetupSettingsGroup", value: { group: { case: "browserBackend", value } } } }
+      }), { requestHeader: new Headers({ authorization: "Bearer browser-key" }) });
+    try {
+      const desired = { automationTarget: contract.BrowserAutomationTarget.SIDEBAR, useRealProfile: false };
+      await expect(submit("bad-browser", {})).rejects.toMatchObject({ code: Code.InvalidArgument });
+      const first = await submit("copy-browser", desired);
+      expect(first.operation).toMatchObject({ state: contract.OperationState.SUCCEEDED,
+        result: { payload: { case: "setupSettingsGroup", value: { appliedFields: 2, retainedFields: 0 } } } });
+      expect(browserSettings.automationTarget()).toBe("sidebar");
+      await browserSettings.setAutomationTarget("external");
+      expect((await submit("copy-browser", desired)).operation?.result).toEqual(first.operation?.result);
+      expect((await submit("keep-browser", desired)).operation?.result?.payload).toMatchObject({
+        case: "setupSettingsGroup", value: { appliedFields: 0, retainedFields: 2 }
+      });
+      expect(browserSettings.automationTarget()).toBe("external");
+      expect(refresh).toHaveBeenCalledTimes(2);
+      connections.revokeDevice(actor.deviceId);
+      await expect(submit("revoked-browser", desired)).rejects.toBeDefined();
+    } finally { await host.dispose(); store.close(); }
+  });
+
   it("rejects a queued upload policy change after the requesting device is revoked", async () => {
     const store = new OperationalStore(":memory:");
     const host = new SessionHost(store, {} as never, []);

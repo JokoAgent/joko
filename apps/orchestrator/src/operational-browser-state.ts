@@ -212,6 +212,11 @@ export class OperationalBrowserState implements BrowserTransferRepository {
     return this.#pageCatalog.lastGenerations.find((item) => item.browserProviderId === browserProviderId)?.generation ?? 0;
   }
 
+  hasActiveTaskPage(browserProviderId: string): boolean {
+    return this.#pageCatalog.openEntries.some(page => page.browserProviderId === browserProviderId
+      && this.#store.listRuns({ sessionId: page.sessionId, activeOnly: true, limit: 1 }).length > 0);
+  }
+
   activePageId(browserProviderId: string): string | undefined {
     if (!safeOpaqueId(browserProviderId)) return undefined;
     const activePageId = this.#pageCatalog.activePages.find((item) => item.browserProviderId === browserProviderId)?.pageId;

@@ -7,6 +7,8 @@ import {
   BrowserSettingsSchema,
   BrowserSettingsPatchSchema,
   BrowserTargetSettingsSchema,
+  SetupBrowserBackendSchema,
+  type SetupBrowserBackend,
   CapabilitySupport,
   type BrowserSettings,
   type BrowserSettingsPatch,
@@ -88,6 +90,7 @@ export interface BrowserBackendHealthState {
 
 interface StoredBrowserServiceSettings {
   readonly format: 1;
+  readonly selected?: readonly BackendField[];
   readonly browserProviderId: string;
   readonly profileDisplayName: string;
   readonly takeoverTimeoutMs: number;
@@ -97,6 +100,8 @@ interface StoredBrowserServiceSettings {
   readonly useRealProfile: boolean;
   readonly pageControlKey?: string;
 }
+type BackendField = "automationTarget" | "useRealProfile";
+const backendFields = ["automationTarget", "useRealProfile"] as const;
 
 interface StoredBrowserTargetSettings {
   readonly format: 1;
@@ -137,6 +142,7 @@ export class BrowserSettingsController {
   readonly #targetSettingKey: string;
   readonly #providerId: string;
   readonly #defaultEnabled: boolean;
+  readonly #defaults: BrowserRuntimeSettings;
   readonly #now: () => number;
   readonly #detectedBrowser: string;
   readonly #pageControlPlugins: NonNullable<BrowserSettingsControllerOptions["pageControlPlugins"]>;
@@ -151,6 +157,7 @@ export class BrowserSettingsController {
     this.#now = options.now ?? Date.now;
     this.#detectedBrowser = options.detectedBrowser?.trim() ?? "";
     const defaults = validateRuntimeSettings(options.defaults);
+    this.#defaults = defaults;
     this.#providerId = defaults.browserProviderId;
     this.#defaultEnabled = defaults.enabled;
     this.#serviceSettingKey = `settings.browser.${this.#providerId}`;
@@ -158,7 +165,7 @@ export class BrowserSettingsController {
 
     const stored = this.#store.findSetting<unknown>(SERVICE_SCOPE_TYPE, this.#scopeId, this.#serviceSettingKey);
     if (stored === undefined) {
-      this.#store.setSetting(SERVICE_SCOPE_TYPE, this.#scopeId, this.#serviceSettingKey, encodeServiceSettings(defaults), this.#now());
+      this.#store.setSetting(SERVICE_SCOPE_TYPE, this.#scopeId, this.#serviceSettingKey, { ...encodeServiceSettings(defaults), selected: [] }, this.#now());
     } else {
       decodeServiceSettings(stored.value, this.#providerId);
     }
@@ -196,10 +203,53 @@ export class BrowserSettingsController {
     });
   }
 
-  apply(patch: BrowserSettingsPatch, assertCurrent?: () => void): Promise<BrowserSettings> {
-    const task = this.#tail.then(() => this.#apply(patch, assertCurrent));
+  #enqueue<T>(change: () => Promise<T>): Promise<T> {
+    const task = this.#tail.then(change);
     this.#tail = task.then(() => undefined, () => undefined);
     return task;
+  }
+
+  apply(patch: BrowserSettingsPatch, assertCurrent?: () => void): Promise<BrowserSettings> {
+    return this.#enqueue(async () => {
+      await this.#apply(patch, assertCurrent, persist => this.#store.transaction(persist));
+      return this.snapshot();
+    });
+  }
+
+  #selected(value: StoredBrowserServiceSettings): readonly BackendField[] {
+    return value.selected ?? backendFields.filter(key => value[key] !== this.#defaults[key]);
+  }
+
+  portable(): SetupBrowserBackend {
+    const value = this.#serviceSettings(), selected = this.#selected(value);
+    return create(SetupBrowserBackendSchema, {
+      automationTarget: selected.includes("automationTarget") ? toProtoAutomationTarget(value.automationTarget) : undefined,
+      useRealProfile: selected.includes("useRealProfile") ? value.useRealProfile : undefined
+    });
+  }
+
+  // Serialize with regular settings changes. The Operation owner commits both the
+  // reviewed service row and the counted result in its final Store transaction.
+  applySetup<T>(incoming: SetupBrowserBackend, assertCurrent: () => void,
+    finish: (counts: { appliedFields: number; retainedFields: number }, persist: (store: OperationalStore) => void) => T,
+    assertIdle: () => void): Promise<T> {
+    return this.#enqueue(async () => {
+      assertCurrent();
+      const current = this.portable(), fields = backendFields.filter(key => incoming[key] !== undefined);
+      if (!fields.length) throw new BrowserSettingsValidationError("browser_backend", "Choose a browser preference.");
+      if (incoming.automationTarget !== undefined) fromProtoAutomationTarget(incoming.automationTarget, "browser_backend.automation_target");
+      const patch = create(BrowserSettingsPatchSchema, { browserProviderId: this.#providerId });
+      let appliedFields = 0;
+      for (const key of fields) {
+        if (current[key] !== undefined) continue;
+        Object.assign(patch, { [key]: incoming[key] });
+        appliedFields++;
+      }
+      const switching = patch.automationTarget !== undefined && patch.automationTarget !== toProtoAutomationTarget(this.automationTarget())
+        || patch.useRealProfile !== undefined && patch.useRealProfile !== this.useRealProfile();
+      const check = () => { assertCurrent(); if (switching) assertIdle(); };
+      return this.#apply(patch, check, persist => finish({ appliedFields, retainedFields: fields.length - appliedFields }, persist));
+    });
   }
 
   async setAutomationTarget(target: BrowserAutomationMode, assertCurrent?: () => void): Promise<BrowserAutomationMode> {
@@ -234,7 +284,8 @@ export class BrowserSettingsController {
   uploadAllowed(): boolean { return this.#serviceSettings().allowUploads; }
   downloadAllowed(): boolean { return this.#serviceSettings().allowDownloads; }
 
-  async #apply(patch: BrowserSettingsPatch, assertCurrent?: () => void): Promise<BrowserSettings> {
+  async #apply<T>(patch: BrowserSettingsPatch, assertCurrent: (() => void) | undefined,
+    finish: (persist: (store: OperationalStore) => void) => T): Promise<T> {
     assertCurrent?.();
     if (patch === null || typeof patch !== "object") throw new BrowserSettingsValidationError("patch", "Browser settings patch is required.");
     const providerId = validateProviderId(patch.browserProviderId, "patch.browser_provider_id");
@@ -264,9 +315,11 @@ export class BrowserSettingsController {
     const target = patch.enabled === undefined ? undefined : this.#requireTarget(patch.targetId);
     const previousEnabled = target === undefined ? this.#defaultEnabled : this.#targetValue(target).enabled;
     const nextEnabled = patch.enabled === undefined ? previousEnabled : strictBoolean(patch.enabled, "patch.enabled");
-    const serviceChanged = !sameServiceSettings(previousService, nextService);
+    const previousSelection = this.#selected(previousService);
+    const selected = backendFields.filter(key => previousSelection.includes(key) || patch[key] !== undefined);
+    const serviceChanged = !sameServiceSettings(previousService, nextService) || selected.length !== previousSelection.length;
     const targetChanged = target !== undefined && previousEnabled !== nextEnabled;
-    if (!serviceChanged && !targetChanged) return this.snapshot();
+    if (!serviceChanged && !targetChanged) return finish(() => {});
 
     const previous = runtimeSettings(previousService, previousEnabled);
     const next = runtimeSettings(nextService, nextEnabled);
@@ -288,8 +341,8 @@ export class BrowserSettingsController {
     try {
       assertCurrent?.();
       requireSelection();
-      this.#store.transaction((store) => {
-        if (serviceChanged) store.setSetting(SERVICE_SCOPE_TYPE, this.#scopeId, this.#serviceSettingKey, encodeServiceSettings(nextService), at);
+      return finish((store) => {
+        if (serviceChanged) store.setSetting(SERVICE_SCOPE_TYPE, this.#scopeId, this.#serviceSettingKey, { ...encodeServiceSettings(nextService), selected }, at);
         if (targetChanged && target !== undefined) {
           store.setSetting<StoredBrowserTargetSettings>(TARGET_SCOPE_TYPE, target.descriptor.id, this.#targetSettingKey, {
             format: 1,
@@ -302,13 +355,12 @@ export class BrowserSettingsController {
       await rollback?.();
       throw error;
     }
-    return this.snapshot();
   }
 
   #serviceRecord(): SettingRecord<StoredBrowserServiceSettings> {
     const record = this.#store.getSetting<unknown>(SERVICE_SCOPE_TYPE, this.#scopeId, this.#serviceSettingKey);
     const value = decodeServiceSettings(record.value, this.#providerId);
-    return { ...record, value: encodeServiceSettings(value) };
+    return { ...record, value };
   }
 
   #serviceSettings(): StoredBrowserServiceSettings { return decodeServiceSettings(this.#serviceRecord().value, this.#providerId); }
@@ -372,7 +424,10 @@ function decodeServiceSettings(value: unknown, expectedProviderId: string): Stor
     useRealProfile: value["useRealProfile"] === undefined ? false : value["useRealProfile"]
   });
   if (settings.browserProviderId !== expectedProviderId) throw new BrowserSettingsValidationError("stored.browser_provider_id", "Stored Browser settings belong to a different Provider.");
-  return { format: 1, ...settings };
+  const selected = value["selected"];
+  if (selected !== undefined && (!Array.isArray(selected) || selected.some(key => !backendFields.includes(key))
+    || new Set(selected).size !== selected.length)) throw new BrowserSettingsValidationError("stored.selected", "Invalid Browser preference selection.");
+  return { format: 1, ...settings, ...(selected === undefined ? {} : { selected }) };
 }
 
 function decodeTargetSettings(value: unknown, expectedProviderId: string): StoredBrowserTargetSettings {

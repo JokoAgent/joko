@@ -301,6 +301,7 @@ message ApplySetupSettingsGroupMutation {
     SetupBuiltinToolSettings builtin_tools = 22;
     SetupDesktopToggleSetting keep_awake = 23;
     SetupDesktopToggleSetting remote_control = 24;
+    SetupBrowserBackend browser_backend = 25;
   }
 }
 

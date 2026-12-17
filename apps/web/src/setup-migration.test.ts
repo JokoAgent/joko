@@ -1,10 +1,21 @@
 import { create } from "@bufbuild/protobuf";
-import { BackendMemoryKind, ManagedProcessPriority, ProviderKind, SetupBuiltinTool, SetupCredentialHintsSchema, SetupDesktopMenubarSetting_Currency as MenuCurrency,
+import { BackendMemoryKind, BrowserAutomationTarget, ManagedProcessPriority, ProviderKind, SetupBuiltinTool, SetupCredentialHintsSchema, SetupDesktopMenubarSetting_Currency as MenuCurrency,
   SetupDesktopMenubarSetting_Scope as MenuScope, SetupDesktopMenubarSetting_StatusText as MenuStatus,
   SetupDesktopWindowCloseSetting_Choice as CloseChoice, SetupMcpServersSchema, SetupSettingsOverridesSchema, encodeRendererPreferences,
   decodeRendererPreferences, rendererPreferenceCount, type RendererAppShortcuts } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { createSetupMigrationPlan, planSetupGroups, setupCredentialChecklist, setupLocalPermissionChecklist } from "./setup-migration.js";
+
+it("offers the browser backend per explicit field and keeps a local login-state choice", () => {
+  const source = create(SetupSettingsOverridesSchema, { browserBackend: { automationTarget: BrowserAutomationTarget.USER_BROWSER, useRealProfile: true } });
+  expect(planSetupGroups(source, create(SetupSettingsOverridesSchema))[0]?.fields.map(row => row.status)).toEqual(["unavailable", "unavailable"]);
+  const [group] = planSetupGroups(source, create(SetupSettingsOverridesSchema, { browserBackend: { useRealProfile: false } }));
+  expect(group).toMatchObject({ id: "browserBackend", fields: [{ incoming: "settings.automationUserBrowser", status: "ready" },
+    { incoming: true, local: false, status: "keep" }] });
+  if (group!.mutation.case !== "browserBackend") throw new Error("Missing browser backend");
+  expect(group!.mutation.value.automationTarget).toBe(BrowserAutomationTarget.USER_BROWSER);
+  expect(group!.mutation.value.useRealProfile).toBeUndefined();
+});
 
 it("previews only same-platform application shortcuts and validates the whole ordered selection against local bindings", () => {
   const setup = (appShortcuts?: RendererAppShortcuts) => create(SetupSettingsOverridesSchema, {

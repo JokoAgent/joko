@@ -3,6 +3,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { create, fromBinary, toJsonString, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
+import { BrowserAutomationTarget, SetupBrowserBackendSchema } from "@joko/contracts";
 import { BackendMemoryKind, BlobDisposition, CompletePairingResponseSchema, GitSafetyMode, InputPartSchema, ManagedProcessPriority, McpCredentialTarget, McpServerState, McpTransport, ModelPriceCurrency, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind, RemoteHostAuthenticationMode, RunState, SetupBuiltinTool, SetupProvidersSchema, SetupSettingsOverridesSchema, SetupSshHostsSchema, SubmitOperationRequestSchema, type SubmitOperationRequest } from "@joko/contracts";
 import { RuntimeGovernanceSettingsRepository, SubagentModelSettings } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -847,6 +848,51 @@ mounted("reviews remote MCP entries on two paired nodes, keeps local configurati
     state: OperationState.SUCCEEDED, mutation: recorded.mutation, requestSha256Hex: recorded.requestSha256Hex,
     result: { payload: { case: "acknowledgement", value: { accepted: true } } }
   });
+});
+
+mounted("imports reviewed browser placement through its lifecycle owner without moving project grants or browser data", { timeout: 150_000 }, async () => {
+  const externalBrowserExecutable = process.env.JOKO_BROWSER_EXECUTABLE!, targetId = "workspace-real-pi";
+  const receiver = await RealPiSystemFixture.start({ externalBrowserExecutable, webDirectory: process.env.JOKO_MOUNTED_WEB_DIR });
+  fixtures.push(receiver);
+  const source = await RealPiSystemFixture.start({ externalBrowserExecutable, corsOrigins: [receiver.baseUrl] }); fixtures.push(source);
+  const from = await source.pair("Source browser settings"), to = await receiver.pair("Target browser settings");
+  const portable = async (client: PairedClient) => (await client.clients.settings.getSetupSettingsOverrides({})).overrides?.browserBackend;
+  expect(await portable(to)).toEqual(create(SetupBrowserBackendSchema));
+  const incoming = { automationTarget: BrowserAutomationTarget.SIDEBAR, useRealProfile: false };
+  expect((await change(from, { case: "updateBrowserSettings", value: { patch: {
+    browserProviderId: "browser", ...incoming, targetId, enabled: false, profileDisplayName: "Source profile", allowUploads: false
+  } } })).state).toBe(OperationState.SUCCEEDED);
+  expect(await portable(from)).toEqual(create(SetupBrowserBackendSchema, incoming));
+  const browser = await launchSettingsBrowser(), context = await browser.newContext();
+  await routeFixtureDiscovery(context, receiver.baseUrl);
+  const page = await context.newPage();
+  await page.goto(receiver.baseUrl + "/#/tasks");
+  await pairMountedNode(page, source, "Source settings");
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await pairMountedNode(page, receiver, "Receiving settings");
+  await page.goto(receiver.baseUrl + "/#/settings/general");
+  const card = page.locator("section.settings-card").filter({ has: page.getByRole("heading", { name: "Migrate settings", exact: true }) });
+  await card.getByRole("combobox").selectOption({ index: 1 });
+  await card.getByRole("button", { name: "Preview source settings" }).click();
+  const group = card.getByRole("checkbox", { name: "Automation browser target", exact: true });
+  expect(await group.isChecked()).toBe(false);
+  await card.getByText(/Browser data stays on each computer/u).waitFor();
+  await group.check();
+  expect((await change(to, { case: "updateBrowserSettings", value: { patch: { browserProviderId: "browser", useRealProfile: false } } })).state)
+    .toBe(OperationState.SUCCEEDED);
+  await card.getByRole("button", { name: "Apply selected groups" }).click();
+  await card.getByText(/Automation browser target.*1 copied.*1 kept/u).waitFor();
+  expect(await portable(to)).toEqual(create(SetupBrowserBackendSchema, incoming));
+  const owner = receiver.application.browserSettings!;
+  expect(owner.snapshot()).toMatchObject({ automationTarget: BrowserAutomationTarget.SIDEBAR, useRealProfile: false, allowUploads: true,
+    profileDisplayName: "Joko", pageControlKey: "" });
+  expect(owner.enabled(targetId)).toBe(true);
+  const id = randomUUID(), body: Payload = { case: "applySetupSettingsGroup", value: { group: { case: "browserBackend", value: incoming } } };
+  const kept = await change(to, body, id);
+  expect(kept.result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 0, retainedFields: 2 } });
+  await owner.setAutomationTarget("external");
+  expect((await change(to, body, id)).result).toEqual(kept.result);
+  expect(owner.automationTarget()).toBe("external");
 });
 
 mounted.each([false, true])("imports only a selected built-in tool into new native tasks and preserves a later explicit choice and the original receipt (include language tools: %s)", { timeout: 180_000 }, async includeLanguage => {

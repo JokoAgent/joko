@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
-import { BrowserAutomationTarget, BrowserSettingsPatchSchema } from "@joko/contracts";
+import { BrowserAutomationTarget, BrowserSettingsPatchSchema, SetupBrowserBackendSchema } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -32,6 +32,48 @@ const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
 
 describe("BrowserSettingsController Target policy", () => {
+  it("only offers explicit backend choices, keeps intervening writes and commits the receiving preference with its setup receipt", async () => {
+    const { store, controller, calls } = createFixture();
+    expect(controller.portable().automationTarget).toBeUndefined();
+    const finish = (counts: { appliedFields: number; retainedFields: number }, persist: (store: OperationalStore) => void) =>
+      store.transaction(tx => { persist(tx); return counts; });
+    const incoming = create(SetupBrowserBackendSchema, { automationTarget: BrowserAutomationTarget.SIDEBAR, useRealProfile: true });
+    const local = controller.apply(create(BrowserSettingsPatchSchema, { browserProviderId: "browser", targetId: "target-a", enabled: false,
+      automationTarget: BrowserAutomationTarget.EXTERNAL, allowUploads: false, profileDisplayName: "Local" }));
+    const apply = controller.applySetup(incoming, () => {}, finish, () => {});
+    await local;
+    expect(await apply).toEqual({ appliedFields: 1, retainedFields: 1 });
+    expect(calls.map(row => row.effect)).toEqual(["stop", "refresh"]);
+    expect(controller.snapshot()).toMatchObject({ automationTarget: BrowserAutomationTarget.EXTERNAL, useRealProfile: true,
+      profileDisplayName: "Local", allowUploads: false, pageControlKey: "" });
+    expect(controller.enabled("target-a")).toBe(false);
+    const next = new BrowserSettingsController({ defaults: DEFAULTS, store, hooks: { start: vi.fn(), stop: vi.fn(), refresh: vi.fn() } });
+    expect(next.portable()).toEqual(create(SetupBrowserBackendSchema, { automationTarget: BrowserAutomationTarget.EXTERNAL, useRealProfile: true }));
+    expect(await next.applySetup(incoming, () => {}, finish, () => { throw new Error("not idle"); })).toEqual({ appliedFields: 0, retainedFields: 2 });
+  });
+
+  it("compensates a failed setup receipt and fences an active browser task before switching", async () => {
+    const { store } = createFixture();
+    const rollback = vi.fn(async () => {}), refresh = vi.fn(async () => rollback);
+    const controller = new BrowserSettingsController({ store, defaults: DEFAULTS, hooks: { start: vi.fn(), stop: vi.fn(), refresh } });
+    const incoming = create(SetupBrowserBackendSchema, { automationTarget: BrowserAutomationTarget.SIDEBAR, useRealProfile: false });
+    const finish = (_counts: unknown, persist: (store: OperationalStore) => void) =>
+      store.transaction(tx => { persist(tx); throw new Error("receipt unavailable"); });
+    await expect(controller.applySetup(incoming, () => {}, finish, () => { throw new Error("active task"); })).rejects.toThrow("active task");
+    expect(refresh).not.toHaveBeenCalled();
+    await expect(controller.applySetup(incoming, () => {}, finish, () => {})).rejects.toThrow("receipt unavailable");
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(controller.portable()).toEqual(create(SetupBrowserBackendSchema));
+    expect(controller.automationTarget()).toBe("external");
+  });
+
+  it("imports only non-default choices from a legacy browser row and preserves a later explicit false", async () => {
+    const { controller } = createFixture({ beforeController: store => store.setSetting("service", "orchestrator", "settings.browser.browser",
+      { ...DEFAULTS, format: 1, automationTarget: "sidebar", useRealProfile: false }) });
+    expect(controller.portable()).toEqual(create(SetupBrowserBackendSchema, { automationTarget: BrowserAutomationTarget.SIDEBAR }));
+    await controller.setUseRealProfile(false);
+    expect(controller.portable()).toEqual(create(SetupBrowserBackendSchema, { automationTarget: BrowserAutomationTarget.SIDEBAR, useRealProfile: false }));
+  });
   it("persists an exact page control installation and rolls back a selection revoked during activation", async () => {
     const { store } = createFixture();
     const first = { key: "a".repeat(64), extensionId: "first", name: "Browser", version: "1.0" };

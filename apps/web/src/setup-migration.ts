@@ -1,5 +1,6 @@
 import { create, equals, toBinary, toJsonString } from "@bufbuild/protobuf";
 import {
+  BrowserAutomationTarget, SetupBrowserBackendSchema,
   SetupBuiltinTool, SetupBuiltinToolSettingSchema, SetupBuiltinToolSettingsSchema, type SetupBuiltinToolSettings,
   SetupCredentialHintsSchema, type SetupCredentialHints,
   AgentResourceSettingsPatchSchema, ApplySetupSettingsGroupMutationSchema, CollaborationSettingsPatchSchema, GitSafetySettingsPatchSchema,
@@ -37,6 +38,7 @@ export const setupGroupTitles = {
   keepAwake: "settings.keepAwake",
   remoteControl: "settings.setupMigration.remoteControl",
   builtinTools: "settings.toolPolicies.title",
+  browserBackend: "settings.automationBrowserTarget",
   goal: "settings.goalDefaults.title", compaction: "settings.claudeCompaction.title", providerOrder: "settings.providerOrder"
 } as const satisfies Record<SetupGroupId, MessageKey>;
 export const setupGroupIds = Object.keys(setupGroupTitles) as SetupGroupId[];
@@ -469,6 +471,18 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
     { id: "collaboration", fields: collaboration.rows, mutation: { case: "collaboration", value: collaboration.patch } },
     { id: "gitSafety", fields: git.rows, mutation: { case: "gitSafety", value: git.patch } }
   ];
+  if (source.browserBackend) {
+    const browser = previewFields(source.browserBackend, local.browserBackend, create(SetupBrowserBackendSchema), [
+      { key: "automationTarget", label: "settings.automationBrowserTarget", display: value => {
+        if (value === BrowserAutomationTarget.EXTERNAL) return "settings.automationExternal";
+        if (value === BrowserAutomationTarget.SIDEBAR) return "settings.automationSidebar";
+        if (value === BrowserAutomationTarget.USER_BROWSER) return "settings.automationUserBrowser";
+        throw new Error("Unsupported browser automation target.");
+      } },
+      { key: "useRealProfile", label: "settings.automationBrowserUseRealProfile" }
+    ]);
+    groups.push({ id: "browserBackend", fields: browser.rows, mutation: { case: "browserBackend", value: browser.patch } });
+  }
   for (const id of ["silentEncryptedRetry", "sessionRuntimeFallback", "silentStopAutoResume"] as const) {
     const incoming = source[id]?.enabled;
     if (incoming === undefined) continue;

@@ -16337,6 +16337,7 @@ function setupSettingsOverrides(
   const descriptors = readGroup(() => (backendRecords ?? dependencies.store.listBackends()).map(({ descriptor }) => descriptor));
   return createProtoMessage(contract.SetupSettingsOverridesSchema, {
     builtinTools: readGroup(() => dependencies.toolPolicies?.portable(includeBuiltinToolDefaults)),
+    browserBackend: dependencies.browserProvider && readGroup(() => dependencies.browserSettings?.portable()),
     customProviders: portable ? readGroup(() => setupProviderCatalog(dependencies)) : undefined,
     credentialHints: portable ? readGroup(() => {
       const { credentials, providers, store } = dependencies;
@@ -17271,6 +17272,8 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
     return { appliedFields, retainedFields: keys.length - appliedFields, priorityChanged: Object.hasOwn(patch, "processPriority") };
   }
   switch (group.case) {
+    case "browserBackend":
+      throw new ConnectError("Browser preferences require the Browser lifecycle owner.", Code.FailedPrecondition);
     case "autoUpdate":
     case "updateChannel":
     case "menubar":
@@ -22750,6 +22753,28 @@ async function dispatchMutation(
     }
     case "applySetupSettingsGroup": {
       const group = payload.value.group;
+      if (group.case === "browserBackend") {
+        const owner = dependencies.browserSettings;
+        if (!owner || !dependencies.browserProvider) throw new ConnectError("Browser settings are unavailable on this node.", Code.FailedPrecondition);
+        const { automationTarget, useRealProfile } = group.value;
+        if (automationTarget === undefined && useRealProfile === undefined || automationTarget !== undefined && ![
+          contract.BrowserAutomationTarget.EXTERNAL, contract.BrowserAutomationTarget.SIDEBAR, contract.BrowserAutomationTarget.USER_BROWSER
+        ].includes(automationTarget)) throw invalidArgument("Choose supported browser preferences.");
+        const current = () => { dependencies.connections.fence(connection); };
+        let receipt: NonNullable<OperationOutcome["setupSettingsGroup"]>;
+        return presented(await host.mutate<OperationOutcome>({
+          operationId, connection, kind: payload.case, body: mutation,
+          commit: () => ({ accepted: true, setupSettingsGroup: receipt }),
+          complete: commit => owner.applySetup(group.value, current, (counts, persist) => {
+            receipt = counts;
+            return commit(persist);
+          }, () => {
+            if (dependencies.browserState?.hasActiveTaskPage(BROWSER_PROVIDER_ID)) {
+              throw new ConnectError("Finish the active browser task before changing its backend.", Code.FailedPrecondition);
+            }
+          })
+        }));
+      }
       if (group.case === "remoteControl") {
         const { ownerDeviceId, enabled } = group.value;
         if (!ownerDeviceId || enabled !== true) throw invalidArgument("Choose to enable remote control on its receiving Desktop.");

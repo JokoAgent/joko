@@ -1026,8 +1026,15 @@ message SetupSettingsOverrides {
   optional bool computer_automation_enabled = 29;
   optional bool remote_desktop_enabled = 30;
   optional bool android_automation_enabled = 31;
+  SetupBrowserBackend browser_backend = 32;
   // An unreadable or oversized group was omitted from this snapshot.
   bool partial = 64;
+}
+
+// Only explicit service preferences. Browser data, plugins, and project grants stay local.
+message SetupBrowserBackend {
+  optional BrowserAutomationTarget automation_target = 1;
+  optional bool use_real_profile = 2;
 }
 
 enum SetupBuiltinTool {
