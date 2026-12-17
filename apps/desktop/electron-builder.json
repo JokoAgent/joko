@@ -216,6 +216,11 @@
   "win": {
     "icon": "icon-light.svg",
     "forceCodeSigning": false,
+    "extraResources": [{
+      "from": "dist/native-file-preview",
+      "to": "native-file-preview",
+      "filter": ["manifest.json", "joko-windows-file-preview.exe"]
+    }],
     "target": [
       "nsis",
       "zip"

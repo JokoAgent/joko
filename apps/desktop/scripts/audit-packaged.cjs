@@ -4,7 +4,7 @@ const { createRequire } = require("node:module");
 const { basename, extname, isAbsolute, join, relative, resolve, sep } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { SIMPLE_NATIVE_ARTIFACTS, REMOTE_NATIVE_DIGEST_ARTIFACTS } = require("./native-helper-artifacts.cjs");
-const { sealWindowsNativeHardware, sealWindowsNativeVoiceShortcut, restoreWindowsNativeRemoteDesktop } = require("./seal-windows-native-hardware.cjs");
+const { sealWindowsNativeHardware, sealWindowsNativeVoiceShortcut, sealWindowsNativeFilePreview, restoreWindowsNativeRemoteDesktop } = require("./seal-windows-native-hardware.cjs");
 
 const FORBIDDEN_SEGMENTS = new Set([
   "__tests__",
@@ -151,6 +151,8 @@ module.exports = async function auditPackaged(context) {
     context.electronPlatformName, targetArch);
   await sealWindowsNativeHardware(context, targetArch, auditNativeHardware);
   await auditNativeHardware(resolve(resourcesRoot, "native-hardware"), context.electronPlatformName, targetArch);
+  await sealWindowsNativeFilePreview(context, targetArch, (root, platform, architecture) =>
+    auditNativeWindowsHelper(root, platform, architecture, SIMPLE_NATIVE_ARTIFACTS.filePreview, "file preview helper"));
   await auditNativeGamepad(resolve(resourcesRoot, "native-gamepad"), context.electronPlatformName, targetArch);
   await auditNativeMenuBar(resolve(resourcesRoot, "native-menu-bar"), context.electronPlatformName, targetArch);
   if (context.electronPlatformName === "darwin") {
@@ -926,32 +928,36 @@ async function auditNativeSystemFrontmostInput(root, platform, targetArch) {
 }
 
 async function auditNativeHardware(root, platform, targetArch) {
-  const helper = SIMPLE_NATIVE_ARTIFACTS.hardware.helpers[platform] ?? null;
+  return auditNativeWindowsHelper(root, platform, targetArch, SIMPLE_NATIVE_ARTIFACTS.hardware, "native USB helper");
+}
+
+async function auditNativeWindowsHelper(root, platform, targetArch, artifact, label) {
+  const helper = artifact.helpers[platform] ?? null;
   const expected = ["manifest.json", ...(helper === null ? [] : [helper])].sort();
   const entries = await readdir(root, { withFileTypes: true });
   const names = entries.map(entry => entry.name).sort();
-  if (names.join(",") !== expected.join(",")) throw new Error("The packaged native USB helper directory is incomplete.");
+  if (names.join(",") !== expected.join(",")) throw new Error(`The packaged ${label} directory is incomplete.`);
   for (const entry of entries) {
-    await assertCanonicalRegularFile(resolve(root, entry.name), "The packaged native USB helper file is unsafe.");
+    await assertCanonicalRegularFile(resolve(root, entry.name), `The packaged ${label} file is unsafe.`);
   }
-  const manifest = await readJsonManifest(resolve(root, "manifest.json"), "native USB helper");
+  const manifest = await readJsonManifest(resolve(root, "manifest.json"), label);
   if (Object.keys(manifest).sort().join(",") !== "architecture,helper,platform,protocolVersion,sha256" ||
       manifest.platform !== platform || manifest.architecture !== targetArch || manifest.protocolVersion !== 1 ||
       manifest.helper !== helper || (helper === null ? manifest.sha256 !== null :
         typeof manifest.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(manifest.sha256))) {
-    throw new Error("The packaged native USB helper identity does not match the artifact target.");
+    throw new Error(`The packaged ${label} identity does not match the artifact target.`);
   }
   if (helper === null) return;
-  if (!["x64", "arm64"].includes(targetArch)) throw new Error("The native USB helper architecture is unsupported.");
+  if (!["x64", "arm64"].includes(targetArch)) throw new Error(`The ${label} architecture is unsupported.`);
   const path = resolve(root, helper);
   const info = await lstat(path);
-  if (info.size < 64 || info.size > 8 * 1024 * 1024) throw new Error("The native USB helper size is invalid.");
+  if (info.size < 64 || info.size > artifact.maximumBytes) throw new Error(`The ${label} size is invalid.`);
   const bytes = await readFile(path);
   const offset = bytes.readUInt32LE(0x3c);
   if (createHash("sha256").update(bytes).digest("hex") !== manifest.sha256 ||
       bytes.readUInt16LE(0) !== 0x5a4d || offset > bytes.length - 6 || bytes.readUInt32LE(offset) !== 0x4550 ||
       bytes.readUInt16LE(offset + 4) !== (targetArch === "arm64" ? 0xaa64 : 0x8664)) {
-    throw new Error("The packaged native USB helper binary does not match its identity.");
+    throw new Error(`The packaged ${label} binary does not match its identity.`);
   }
 }
 

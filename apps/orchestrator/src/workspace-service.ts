@@ -7,6 +7,7 @@ import { WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES, reviewImageRasterMimeByExtension, 
 import { JokoError, type RemoteWorkspaceBinding } from "@joko/core";
 import { isWithin } from "@joko/core/policy";
 import createIgnore from "ignore";
+import { isSensitiveCredentialPath } from "./hosted-agent-credential-paths.js";
 import {
   decodeWorkspaceTextPreview,
   isWorkspaceTextMediaType as isTextMediaType,
@@ -925,6 +926,25 @@ export class WorkspaceService {
       throw new WorkspaceFilePreviewError("Workspace file changed before opening the original.", "stale");
     }
     return { absolutePath: original.absolute, metadataRevision };
+  }
+
+  async resolveLocalSystemPreviewSource(workspaceId: string, path: string, expectedRevision: string, request: WorkspaceFileRequestAuthority):
+  Promise<{ readonly absolutePath: string; readonly metadataRevision: string }> {
+    request.assertCurrent();
+    const workspace = this.requireWorkspace(workspaceId);
+    if (workspace.remote !== undefined || !workspace.trusted) {
+      throw new WorkspaceFilePreviewError("System preview requires a trusted local project.", "unsupported");
+    }
+    const file = await this.#resolveWorkspacePreviewFile(workspace, path);
+    request.assertCurrent();
+    if (isSensitiveCredentialPath(file.absolute)) {
+      throw new WorkspaceFilePreviewError("System preview is unavailable for protected files.", "unsupported");
+    }
+    const metadataRevision = metadataFileRevision(file.info);
+    if (this.requireWorkspace(workspaceId) !== workspace || expectedRevision !== metadataRevision) {
+      throw new WorkspaceFilePreviewError("Workspace file changed before opening system preview.", "stale");
+    }
+    return { absolutePath: file.absolute, metadataRevision };
   }
 
   /** The calling task supplies the current trusted checkout and owns the read authority. */

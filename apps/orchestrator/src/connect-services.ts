@@ -4320,7 +4320,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const revision = nonBlankRequest(request.expectedRevision?.opaqueRevision ?? "", "expected_revision");
       const owner = captureWorkspaceFileRequest(dependencies.connections, connection, context.signal);
       try {
-        const resolved = await dependencies.workspaceService.resolveLocalPdfSource(request.workspaceId, request.relativePath, revision, owner);
+        const resolved = request.systemPreview
+          ? await dependencies.workspaceService.resolveLocalSystemPreviewSource(request.workspaceId, request.relativePath, revision, owner)
+          : await dependencies.workspaceService.resolveLocalPdfSource(request.workspaceId, request.relativePath, revision, owner);
         owner.assertCurrent();
         requireDesktopHostAuthentication(dependencies, connection, hostAuthorization);
         return { absolutePath: resolved.absolutePath, verifiedMetadataRevision: { opaqueRevision: resolved.metadataRevision } };

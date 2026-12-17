@@ -460,6 +460,7 @@ import {
 } from "./desktop-open-with-document.js";
 import { NativeArtifactSourceRevealer } from "./native-artifact-source-revealer.js";
 import { NativeWorkspaceFileSource } from "./native-workspace-file-source.js";
+import { showNativeWorkspaceSystemPreview } from "./native-workspace-system-preview.js";
 import { NativeWorkspaceDirectoryDownload } from "./native-workspace-directory-download.js";
 import { DesktopPersonalDevelopmentHost } from "./personal-development-native-host.js";
 import { DesktopInputHandoffHost } from "./input-handoff-native-host.js";
@@ -10701,7 +10702,7 @@ function registerIpc(): void {
   });
   ipcMain.handle(DESKTOP_CHANNELS.openWorkspaceFileSource, (event, ...parameters: unknown[]) => {
     const owner = assertFocusedTrustedIpcSender(event);
-    if (parameters.length !== 1) throw new TypeError("An original Workspace PDF action requires one request object.");
+    if (parameters.length !== 1) throw new TypeError("An original Workspace file action requires one request object.");
     nativeWorkspaceFileSource ??= new NativeWorkspaceFileSource({
       resolveSource: async (request, signal) => {
         const authority = managedDesktopHostAuthority(request.profileId, request.serverId, signal);
@@ -10709,18 +10710,24 @@ function registerIpc(): void {
           ...authority,
           workspaceId: request.workspaceId,
           path: request.path,
-          revision: request.revision
+          revision: request.revision,
+          systemPreview: request.action === "preview"
         });
         return { ...source, isCurrent: () => authority.isAuthorityCurrent(authority.connection) };
       },
-      openPath: (path) => shell.openPath(path)
+      openPath: (path) => shell.openPath(path),
+      previewPath: (path, window, assertCurrent) => {
+        if (!(window instanceof BrowserWindow)) throw new Error("The original Desktop preview window is unavailable.");
+        return showNativeWorkspaceSystemPreview(path, window, resolve(app.isPackaged ? process.resourcesPath : sourceDirectory,
+          "native-file-preview"), assertCurrent);
+      }
     });
     return nativeWorkspaceFileSource.execute(parameters[0], nativeFileActionScope(event), owner);
   });
   ipcMain.handle(DESKTOP_CHANNELS.cancelWorkspaceFileSource, (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
     if (parameters.length !== 1 || typeof parameters[0] !== "string") {
-      throw new TypeError("Workspace PDF action cancellation requires one identity.");
+      throw new TypeError("Workspace file action cancellation requires one identity.");
     }
     const scope = nativeFileActionScopes.get(event.sender);
     if (scope !== undefined) nativeWorkspaceFileSource?.cancel(parameters[0], scope.id);

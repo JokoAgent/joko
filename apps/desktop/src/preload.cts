@@ -405,6 +405,7 @@ const desktopCapabilities = Object.freeze([
   ...(openWithDocumentOccurrence === undefined ? [] : ["files.openWith" as const]),
   "files.revealSource",
   "files.openWorkspaceSource",
+  ...(mainDocumentOccurrence !== undefined && (process.platform === "darwin" || process.platform === "win32") ? ["files.systemWorkspacePreview" as const] : []),
   "files.workspaceDirectoryDownload",
   "hardware.dedicatedInput",
   ...(nativeGamepadDocumentOccurrence === undefined ? [] : ["hardware.nativeGamepad" as const]),
@@ -2877,11 +2878,11 @@ function isOpaqueFileActionIdentity(value: unknown): value is string {
 function parseWorkspaceFileSourceResult(value: unknown): DesktopWorkspaceFileSourceResult {
   if (typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).join() === "status") {
     const { status } = value as Record<string, unknown>;
-    if (status === "opened" || status === "revealed" || status === "cancelled" || status === "unavailable" || status === "failed") {
+    if (status === "opened" || status === "revealed" || status === "previewed" || status === "cancelled" || status === "unavailable" || status === "failed") {
       return { status };
     }
   }
-  throw new TypeError("Invalid Workspace PDF action result.");
+  throw new TypeError("Invalid Workspace file action result.");
 }
 
 function parseArtifactSourceRevealResult(value: unknown): DesktopRevealArtifactSourceResult {

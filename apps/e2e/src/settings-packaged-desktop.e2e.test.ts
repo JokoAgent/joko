@@ -10,8 +10,9 @@ import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { create } from "@bufbuild/protobuf";
 import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { buildMenubarView, capabilityNames, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES, OperationMutationSchema,
-  TargetWorkspaceInputSchema, OperationState, RunState, TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
+import { buildMenubarView, capabilityNames, ConnectionService, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES,
+  OperationMutationSchema, OperationService, RunState, SetWorkspaceTrustMutationSchema, TargetWorkspaceInputSchema, OperationState,
+  TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
 import { WorkspaceTextFileWriteError } from "@joko/orchestrator";
 import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
 import { afterEach, expect, it, vi } from "vitest";
@@ -21,6 +22,7 @@ import { withExternalHistoryProductFixture } from "./external-history-product-fi
 import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID } from "./real-pi-fixture.js";
 import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
+import { observeNativeWorkspacePreview } from "./packaged-workspace-preview-native.js";
 
 const packagedIt = process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim() ? it : it.skip;
 const windowsPackagedIt = process.platform === "win32" ? packagedIt : it.skip;
@@ -197,6 +199,84 @@ nativeSystemPackagedIt("restores the original owner feed in the same packaged wi
     expect(store.listConnections().filter(connection => connection.deviceId === deviceId).map(connection => connection.id))
       .toEqual([connectionId]);
   } finally { resume(); }
+});
+
+nativeSystemPackagedIt("opens and retires the original system preview from the packaged workspace file list", { timeout: 150_000 }, async () => {
+  const { application, profilePath } = await launchSettingsDesktop(undefined, undefined, true);
+  const page = await application.firstWindow();
+  const original = "Original native preview.txt", alternative = "Other native preview.txt";
+  const directory = join(profilePath, "preview-project");
+  await mkdir(directory);
+  const projectPath = await realpath(directory);
+  await Promise.all([original, alternative].map(name => writeFile(join(projectPath, name), `Packaged preview fixture for ${name}\n`)));
+  const internetFile = "Downloaded native preview.txt";
+  if (process.platform === "win32") {
+    await writeFile(join(projectPath, internetFile), "Windows attachment without external resources.\n");
+    await writeFile(join(projectPath, internetFile + ":Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3\r\n");
+  }
+  const authority = await waitFor(() => page.evaluate(async () => {
+    const api = (window as unknown as { jokoDesktop?: {
+      managedOrchestrator: { getConnection(): Promise<{ origin: string; deviceId: string; profileId: string } | undefined> };
+      credentials: { get(profileId: string): Promise<string | undefined> };
+    } }).jokoDesktop;
+    const connection = await api?.managedOrchestrator.getConnection();
+    if (!connection) return undefined;
+    const authKey = await api?.credentials.get(connection.profileId);
+    return authKey ? { connection, authKey } : undefined;
+  }), value => value !== undefined, "original local Desktop connection", 45_000);
+  if (!authority) throw new Error("The packaged Desktop has no local connection.");
+  const { connection, authKey } = authority;
+  const transport = createConnectTransport({ baseUrl: connection.origin, httpVersion: "1.1",
+    interceptors: [next => request => { request.header.set("authorization", `Bearer ${authKey}`); return next(request); }] });
+  const connectionId = (await createClient(ConnectionService, transport).listConnections({}))
+    .connections.find(row => row.deviceId === connection.deviceId && row.connectionProfileId === connection.profileId)?.connectionId;
+  if (!connectionId) throw new Error("The preview project has no original owner.");
+  const operations = createClient(OperationService, transport);
+  const project = await submit(operations, connectionId, create(OperationMutationSchema, {
+    payload: { case: "createTarget", value: create(CreateTargetMutationSchema, {
+      backendId: "pi", displayName: "Native preview project",
+      workspace: create(TargetWorkspaceInputSchema, { kind: WorkspaceKind.USER_PROJECT, serverPath: projectPath })
+    }) }
+  }));
+  if (project.result?.payload.case !== "target") throw new Error("The packaged preview project returned no Target.");
+  const { targetId, workspaceId } = project.result.payload.value;
+  const trust = await submit(operations, connectionId, create(OperationMutationSchema, {
+    payload: { case: "setWorkspaceTrust", value: create(SetWorkspaceTrustMutationSchema, { workspaceId, trusted: true }) }
+  }));
+  expect(trust.state).toBe(OperationState.SUCCEEDED);
+  const sessionId = sessionIdFrom(await submit(operations, connectionId,
+    createSessionMutation({ backendId: "pi", targetId, displayName: "Native preview task" })));
+  const localConnect = page.locator("[data-managed-local-connect]");
+  await localConnect.or(page.locator(".app")).first().waitFor({ state: "visible", timeout: 30_000 });
+  if (await localConnect.isVisible()) await localConnect.click();
+  await page.locator(".app").waitFor({ state: "visible", timeout: 30_000 });
+  await page.evaluate(hash => { location.hash = hash; }, `#/files/${encodeURIComponent(sessionId)}?file=${encodeURIComponent(alternative)}`);
+  const row = (name: string) => page.locator(`[role="treeitem"][data-relative-path="${name}"]`);
+  const shortcut = process.platform === "win32" ? "Alt+P" : "Space";
+  await expect.poll(() => row(original).getAttribute("aria-keyshortcuts")).toBe(shortcut);
+  await expect.poll(() => row(alternative).getAttribute("aria-selected")).toBe("true");
+  const nativeWindow = await application.browserWindow(page);
+  const observe = await observeNativeWorkspacePreview(application, page);
+  await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
+  await expect.poll(() => nativeWindow.evaluate(owner => owner.isFocused())).toBe(true);
+  await row(original).focus();
+  await page.keyboard.press(shortcut);
+  await expect.poll(() => observe.opened(join(projectPath, original)), { timeout: 15_000 }).toBe(true);
+  expect(await row(alternative).getAttribute("aria-selected")).toBe("true");
+  await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
+  await row(alternative).focus();
+  await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
+  if (process.platform === "win32") {
+    await row(internetFile).focus();
+    await page.keyboard.press(shortcut);
+    await page.getByText(/This file cannot be previewed in Joko\.|Joko 无法预览此文件。/u).waitFor({ state: "visible", timeout: 15_000 });
+    expect(await observe.closed()).toBe(true);
+    await row(alternative).focus();
+  }
+  await page.keyboard.press(shortcut);
+  await expect.poll(() => observe.opened(join(projectPath, alternative)), { timeout: 15_000 }).toBe(true);
+  await nativeWindow.evaluate(owner => { setTimeout(() => owner.close(), 0); });
+  await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
 });
 
 macPackagedIt("navigates and sends from the packaged macOS main window at its narrow split size", { timeout: 120_000 }, async () => {
@@ -1115,7 +1195,8 @@ windowsPackagedIt("uses the original native CONNECT host after a real file draft
   }
 });
 
-async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: string): Promise<{ readonly application: ElectronApplication; readonly profilePath: string; readonly startupReceipt: string }> {
+async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: string, managedOrchestrator = false):
+  Promise<{ readonly application: ElectronApplication; readonly profilePath: string; readonly startupReceipt: string }> {
   const executablePath = resolve(process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!);
   const profilePath = existingProfile ?? await mkdtemp(join(tmpdir(), "joko-settings-desktop-"));
   profileDirectory = profilePath;
@@ -1126,7 +1207,7 @@ async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: 
     env: {
       ...process.env,
       ...(developmentUrl === undefined ? {} : { JOKO_WEB_DEV_URL: developmentUrl }),
-      JOKO_DESKTOP_MANAGED_ORCHESTRATOR: "0",
+      JOKO_DESKTOP_MANAGED_ORCHESTRATOR: managedOrchestrator ? "1" : "0",
       JOKO_DESKTOP_PACKAGED_SMOKE: "1",
       JOKO_DESKTOP_SMOKE_SCOPE: "external",
       ...startupEnvironment,

@@ -218,6 +218,11 @@ export interface WorkspaceFilesSidebarProps {
   readonly searchFocusToken?: number;
   readonly allowEntryDrag?: boolean;
   readonly documentActions?: WorkspaceFilesDocumentActions;
+  readonly systemPreview?: {
+    readonly shortcut: "Space" | "Alt+P";
+    readonly open: (path: string, revision: string) => void;
+    readonly focusChanged: (path: string) => void;
+  };
   readonly ignoredDirectories?: { readonly shown: boolean; readonly onToggle: () => void };
   readonly loadDirectory: (input: { readonly workspaceId: string; readonly parentPath: string }) => Promise<readonly WorkspaceFilesEntryView[]>;
   readonly loadFileIndex?: (input: { readonly workspaceId: string }, signal: AbortSignal) => Promise<WorkspaceFilesFileIndexPage>;
@@ -383,6 +388,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
   searchFocusToken,
   allowEntryDrag = true,
   documentActions,
+  systemPreview,
   ignoredDirectories,
   loadDirectory,
   loadFileIndex,
@@ -541,6 +547,14 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
   }, [labels.actionFailed, onSelectFile, pathStyle, workspaceId]);
 
   const handleTreeKey = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>, row: WorkspaceVisibleTreeRow): void => {
+    if (systemPreview && row.entry.kind === "file" && row.entry.revision?.startsWith("meta:")
+      && !event.defaultPrevented && !event.nativeEvent.isComposing && !event.metaKey && !event.ctrlKey && !event.shiftKey
+      && (systemPreview.shortcut === "Space" ? event.key === " " && !event.altKey : event.code === "KeyP" && event.altKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) systemPreview.open(row.entry.path, row.entry.revision);
+      return;
+    }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const action = resolveWorkspaceTreeKeyboardAction(visibleRows, row.entry.path, event.key, tree.expanded);
     if (action === undefined) return;
@@ -551,7 +565,7 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
       setFocusedPath(action.focusPath);
       rowRefs.current.get(action.focusPath)?.focus({ preventScroll: true });
     }
-  }, [selectFile, tree, visibleRows]);
+  }, [selectFile, systemPreview, tree, visibleRows]);
 
   const indexedPaths = fileIndex.status === "loaded"
     ? fileIndex.paths
@@ -838,11 +852,12 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
                 aria-level={row.depth + 1}
                 aria-expanded={row.entry.kind === "directory" ? expanded : undefined}
                 aria-selected={row.entry.kind === "file" ? canonicalSelectedPath === row.entry.path : undefined}
+                aria-keyshortcuts={row.entry.kind === "file" && row.entry.revision?.startsWith("meta:") ? systemPreview?.shortcut : undefined}
                 tabIndex={effectiveFocusPath === row.entry.path ? 0 : -1}
                 draggable={allowEntryDrag}
                 className={cx("workspace-files-tree__row", canonicalSelectedPath === row.entry.path && "is-selected")}
                 style={{ "--workspace-tree-depth": row.depth } as CSSProperties}
-                onFocus={() => setFocusedPath(row.entry.path)}
+                onFocus={() => { setFocusedPath(row.entry.path); systemPreview?.focusChanged(row.entry.path); }}
                 onClick={() => { if (row.entry.kind === "directory") tree.toggleDirectory(row.entry.path); else void selectFile(row.entry.path); }}
                 onKeyDown={(event) => handleTreeKey(event, row)}
                 onContextMenu={(event) => openContextMenu(event, row.entry)}

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { lstat, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
@@ -70,6 +70,42 @@ describe("Connect formal Workspace Files contracts", () => {
       await workspace.register({ ...registration, trusted: false });
       await expect(workspace.resolveLocalPdfSource(registration.id, relativePath, original.entry.revision,
         { signal, assertCurrent: () => signal.throwIfAborted() })).rejects.toMatchObject({ kind: "unsupported" });
+    } finally {
+      await workspace.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves a system preview only for the original trusted directory revision and current Desktop host", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-workspace-system-preview-"));
+    const hostAuthorization = "Bearer desktop-preview-fixture";
+    const workspace = new WorkspaceService();
+    let remainingAuthorizations = Infinity;
+    try {
+      const registration = await workspace.register({ id: "preview-project", root, displayName: "Preview project", trusted: true });
+      const path = join(registration.root, "notes.txt");
+      await writeFile(path, "Original document");
+      const revision = contract.workspaceFileMetadataRevision(await lstat(path));
+      const services = createConnectServices(application({ workspaces: workspace, authenticateDesktopHost: (record, authorization) => {
+        if (record !== connection || authorization !== hostAuthorization || remainingAuthorizations-- <= 0) throw new Error("Desktop host authority unavailable.");
+      } }));
+      const request = create(contract.ResolveWorkspaceFileSourceRequestSchema, { workspaceId: registration.id,
+        relativePath: "notes.txt", expectedRevision: { opaqueRevision: revision }, systemPreview: true });
+      const resolve = () => services.workspace.resolveWorkspaceFileSource(request, context(hostAuthorization));
+      await expect(services.workspace.resolveWorkspaceFileSource(request, context())).rejects.toMatchObject({ code: Code.Unauthenticated });
+      await expect(resolve()).resolves.toEqual({ absolutePath: path, verifiedMetadataRevision: { opaqueRevision: revision } });
+      remainingAuthorizations = 1;
+      await expect(resolve()).rejects.toMatchObject({ code: Code.Unauthenticated });
+      remainingAuthorizations = Infinity;
+      await expect(services.workspace.resolveWorkspaceFileSource({ ...request, systemPreview: false }, context(hostAuthorization))).rejects.toThrow();
+      await expect(services.workspace.resolveWorkspaceFileSource({ ...request, relativePath: "../outside.txt" }, context(hostAuthorization))).rejects.toThrow();
+      const keyPath = join(registration.root, ".env");
+      await writeFile(keyPath, "ISOLATED_TEST_VALUE=example");
+      await expect(services.workspace.resolveWorkspaceFileSource({ ...request, relativePath: ".env",
+        expectedRevision: create(contract.FileRevisionSchema, { opaqueRevision: contract.workspaceFileMetadataRevision(await lstat(keyPath)) })
+      }, context(hostAuthorization))).rejects.toThrow("protected files");
+      await writeFile(path, "A changed and longer document");
+      await expect(resolve()).rejects.toMatchObject({ code: Code.Aborted });
     } finally {
       await workspace.close();
       await rm(root, { recursive: true, force: true });

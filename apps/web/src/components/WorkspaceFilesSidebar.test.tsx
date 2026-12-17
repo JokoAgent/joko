@@ -102,6 +102,36 @@ describe("WorkspaceFilesSidebar static document-host surface", () => {
   });
 });
 
+it.each(["Space", "Alt+P"] as const)("uses %s to preview the focused directory entry and its observed revision", async shortcut => {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  roots.push(root);
+  const entries = [{ path: "notes.txt", name: "notes.txt", kind: "file" as const, revision: "meta:notes" },
+    { path: "draft.txt", name: "draft.txt", kind: "file" as const }, { path: "src", name: "src", kind: "directory" as const, revision: "meta:src" }];
+  const preview = vi.fn(), focusChanged = vi.fn(), select = vi.fn();
+  await act(async () => root.render(<WorkspaceFilesSidebar workspaceId="workspace-a" workspaceDisplayName="Project"
+    selectedPath="draft.txt" initialDirectories={new Map([["", entries]])} loadDirectory={vi.fn(async () => entries)}
+    systemPreview={{ shortcut, open: preview, focusChanged }} searchWorkspace={vi.fn(emptyWorkspaceSearch)}
+    onSelectFile={select} onOpenSearchMatch={vi.fn()} onLeaveDocumentMode={vi.fn()} />));
+  const notes = container.querySelector<HTMLButtonElement>('[data-relative-path="notes.txt"]')!;
+  const draft = container.querySelector<HTMLButtonElement>('[data-relative-path="draft.txt"]')!;
+  const directory = container.querySelector<HTMLButtonElement>('[data-relative-path="src"]')!;
+  expect(notes.getAttribute("aria-keyshortcuts")).toBe(shortcut);
+  expect(draft.getAttribute("aria-keyshortcuts")).toBeNull();
+  expect(directory.getAttribute("aria-keyshortcuts")).toBeNull();
+  const key: KeyboardEventInit = shortcut === "Space" ? { key: " ", code: "Space" } : { key: "p", code: "KeyP", altKey: true };
+  await act(async () => {
+    notes.focus();
+    notes.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true, ctrlKey: true }));
+    notes.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true, repeat: true }));
+    notes.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true }));
+    draft.focus();
+  });
+  expect(preview).toHaveBeenCalledExactlyOnceWith("notes.txt", "meta:notes");
+  expect(focusChanged.mock.calls).toEqual([["notes.txt"], ["draft.txt"]]);
+  expect(select).not.toHaveBeenCalled();
+});
+
 describe("WorkspaceFilesSidebar search clearing", () => {
   const type = (input: HTMLInputElement, value: string) => act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);

@@ -37,6 +37,7 @@ import {
   workspaceChatRailDragWidth
 } from "../workspace-chat-rail.js";
 import { CLIENT_LAYOUT_RESET_EVENT } from "../client-layout-reset.js";
+import { nativeWorkspaceSystemPreviewShortcut, openNativeWorkspaceFileSource } from "../native-file-actions.js";
 import { workspaceDocumentController, type WorkspaceLeaveChoice, type WorkspaceLeavePromptInput } from "../workspace-document-controller.js";
 import { registerWorkspaceDocumentLeaveGate, requestWorkspaceDocumentLeave } from "../workspace-document-lifecycle.js";
 import { nextActiveWorkspaceTab, workspaceOpenTabsStore } from "../workspace-open-tabs.js";
@@ -252,6 +253,28 @@ export function WorkspaceFilesRoute({
   const fileRouteOwner = JSON.stringify([session.id, previewOwnerKey]);
   const fileRouteOwnerRef = useRef(fileRouteOwner);
   fileRouteOwnerRef.current = fileRouteOwner;
+  const activeSystemPreview = useRef<{ readonly path: string; readonly abort: AbortController } | undefined>(undefined);
+  const retireSystemPreview = useCallback(() => {
+    activeSystemPreview.current?.abort.abort();
+    activeSystemPreview.current = undefined;
+  }, []);
+  const systemPreviewShortcut = profile?.managedLocal === true && workspace.trusted && target.trusted
+    && workspace.remoteWorkspace === undefined && target.remoteWorkspace === undefined && typeof window !== "undefined"
+    ? nativeWorkspaceSystemPreviewShortcut(window.jokoDesktop) : undefined;
+  useLayoutEffect(() => retireSystemPreview, [fileRouteOwner, retireSystemPreview, selectedPath, systemPreviewShortcut]);
+  const openSystemPreview = (path: string, revision: string) => {
+    const ownerDocument = rootRef.current?.ownerDocument;
+    if (!profile || !systemPreviewShortcut || !ownerDocument) return;
+    retireSystemPreview();
+    const abort = new AbortController();
+    activeSystemPreview.current = { path, abort };
+    void openNativeWorkspaceFileSource({ profileId: profile.id, serverId: profile.serverId, workspaceId: workspace.id,
+      path, revision, action: "preview" }, { ownerDocument, signal: abort.signal }).catch(() => {
+      if (abort.signal.aborted) return;
+      retireSystemPreview();
+      onError(t("workspace.filePreviewUnavailable"));
+    });
+  };
   const fileNavigationRevision = useRef(0);
   const canWrite = backend.capabilities.get("workspace.files.write")?.supported === true;
   const canWatchFiles = backend.capabilities.get("workspace.files.watch")?.supported === true;
@@ -438,6 +461,10 @@ export function WorkspaceFilesRoute({
     const abort = new AbortController();
     let lastSequence = 0n;
     const invalidate = async (change: WorkspaceFilesExternalChange): Promise<void> => {
+      const current = activeSystemPreview.current;
+      if (current && (change.kind === "overflow" || change.kind === "resync"
+        || change.path && workspacePathHasPrefix(current.path, change.path)
+        || change.previousPath && workspacePathHasPrefix(current.path, change.previousPath))) retireSystemPreview();
       await sidebarRef.current?.invalidateChange(change);
       if (abort.signal.aborted) return;
       if (change.kind === "overflow" || change.kind === "resync") {
@@ -488,7 +515,7 @@ export function WorkspaceFilesRoute({
     };
     void consume();
     return () => abort.abort();
-  }, [canWatchFiles, workspace.id]);
+  }, [canWatchFiles, retireSystemPreview, workspace.id]);
 
   useEffect(() => {
     if (route.file !== undefined) return;
@@ -881,6 +908,11 @@ export function WorkspaceFilesRoute({
             writeStorage(WORKSPACE_SHOW_IGNORED_DIRECTORIES_KEY, String(next));
           } }}
           documentActions={documentActions}
+          systemPreview={systemPreviewShortcut === undefined ? undefined : {
+            shortcut: systemPreviewShortcut,
+            open: openSystemPreview,
+            focusChanged: path => { if (activeSystemPreview.current?.path !== path) retireSystemPreview(); }
+          }}
           loadDirectory={loadDirectory}
           loadFileIndex={loadFileIndex}
           searchWorkspace={searchWorkspace}

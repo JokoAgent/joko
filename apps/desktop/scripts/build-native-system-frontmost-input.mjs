@@ -200,8 +200,30 @@ function buildWindows(architecture, includeRoot, nodeLibrary) {
       "/DELAYLOAD:node.exe", nodeLibrary, "user32.lib", "delayimp.lib"], environment);
     if (!existsSync(temporary)) throw new Error("The system frontmost native build produced no sampler.");
     renameSync(temporary, output);
+    buildWindowsFilePreview(architecture, environment);
   } finally {
     for (const file of temporaryFiles) { if (existsSync(file)) rmSync(file); }
+  }
+}
+
+function buildWindowsFilePreview(architecture, environment) {
+  const artifact = nativeArtifacts.SIMPLE_NATIVE_ARTIFACTS.filePreview;
+  const directory = join(desktopRoot, "dist", artifact.directory);
+  const helper = artifact.helpers.win32;
+  const destination = join(directory, helper);
+  const binary = join(directory, "joko-file-preview.build.exe");
+  const object = join(directory, "joko-file-preview.build.obj");
+  mkdirSync(directory, { recursive: true });
+  try {
+    run("cl.exe", ["/nologo", "/std:c++17", "/O2", "/MT", "/EHsc", "/DUNICODE", "/D_UNICODE", "/DNOMINMAX",
+      `/Fo${object}`, `/Fe${binary}`, join(desktopRoot, "native", "file-preview", "windows-file-preview.cc"),
+      "/link", "/BREPRO", `/MACHINE:${architecture.machine}`, "user32.lib", "gdi32.lib", "ole32.lib", "shell32.lib",
+      "shlwapi.lib", "urlmon.lib", "uuid.lib"], environment);
+    renameSync(binary, destination);
+    writeFileSync(join(directory, "manifest.json"), `${JSON.stringify({ platform: "win32", architecture: process.arch, helper,
+      protocolVersion: 1, sha256: digest(readFileSync(destination)) }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  } finally {
+    for (const file of [binary, object]) if (existsSync(file)) rmSync(file);
   }
 }
 

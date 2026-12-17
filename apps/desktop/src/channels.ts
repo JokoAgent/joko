@@ -1054,10 +1054,10 @@ export interface DesktopWorkspaceFileSourceRequest {
   readonly workspaceId: string;
   readonly path: string;
   readonly revision: string;
-  readonly action: "open" | "reveal";
+  readonly action: "open" | "reveal" | "preview";
 }
 
-export type DesktopWorkspaceFileSourceResult = { readonly status: "opened" | "revealed" | "cancelled" | "unavailable" | "failed" };
+export type DesktopWorkspaceFileSourceResult = { readonly status: "opened" | "revealed" | "previewed" | "cancelled" | "unavailable" | "failed" };
 
 export type DesktopMainWindowCloseBehavior = "tray" | "minimize" | "quit";
 

@@ -131,3 +131,42 @@ function deferred<T>() {
   const promise = new Promise<T>((accept) => { resolve = accept; });
   return { promise, resolve };
 }
+
+it("keeps system preview bound to the exact file and initiating window until retirement", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-native-workspace-preview-")));
+  try {
+    const path = join(root, "notes.txt");
+    await writeFile(path, "Original notes");
+    const metadataRevision = workspaceFileMetadataRevision(await lstat(path));
+    const owner = new SourceWindow(), other = new SourceWindow();
+    const scope = { id: randomUUID(), isCurrent: () => true }, otherScope = { id: randomUUID(), isCurrent: () => true };
+    const closeOwner = vi.fn(), closeOther = vi.fn();
+    const previewPath = vi.fn<NonNullable<ConstructorParameters<typeof NativeWorkspaceFileSource>[0]["previewPath"]>>(
+      async (_path, window, assertCurrent) => {
+        await assertCurrent();
+        return { ready: Promise.resolve(true), close: window === owner ? closeOwner : closeOther };
+      }
+    );
+    const openPath = vi.fn(async () => "");
+    const native = new NativeWorkspaceFileSource({ resolveSource: async () => ({ path, metadataRevision, isCurrent: () => true }), openPath, previewPath });
+    const original = { ...request(1, "preview"), path: "notes.txt", revision: metadataRevision };
+    await expect(native.execute(original, scope, owner)).resolves.toEqual({ status: "previewed" });
+    await expect(native.execute(original, otherScope, other)).resolves.toEqual({ status: "previewed" });
+    expect(previewPath).toHaveBeenNthCalledWith(2, path, other, expect.any(Function));
+    native.cancel(original.requestId, scope.id);
+    expect(closeOwner).toHaveBeenCalledOnce();
+    expect(closeOther).not.toHaveBeenCalled();
+
+    previewPath.mockImplementationOnce(async (_path, _window, assertCurrent) => {
+      await writeFile(path, "Changed after preparing the preview action");
+      await assertCurrent();
+      throw new Error("The stale file reached the native handler.");
+    });
+    await expect(native.execute({ ...request(2, "preview"), path: "notes.txt" }, scope, owner)).resolves.toEqual({ status: "failed" });
+    expect(closeOther).not.toHaveBeenCalled();
+    native.retireScope(otherScope.id);
+    expect(closeOther).toHaveBeenCalledOnce();
+    expect(openPath).not.toHaveBeenCalled();
+    native.dispose();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

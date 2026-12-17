@@ -56,6 +56,13 @@ export function nativeWorkspaceFileSourceAvailable(desktop: Window["jokoDesktop"
     typeof desktop.openWorkspaceFileSource === "function" && typeof desktop.cancelWorkspaceFileSource === "function";
 }
 
+export function nativeWorkspaceSystemPreviewShortcut(desktop: Window["jokoDesktop"]): "Space" | "Alt+P" | undefined {
+  if (!nativeWorkspaceFileSourceAvailable(desktop) || !desktop.capabilities.includes("files.systemWorkspacePreview")) return undefined;
+  if (desktop.platform === "darwin") return "Space";
+  if (desktop.platform === "win32") return "Alt+P";
+  return undefined;
+}
+
 /** Capture the trusted host before asynchronous retrieval, independently of the view Document. */
 export function captureNativeFileCopy(): Pick<NonNullable<Window["jokoDesktop"]>, "copyFile" | "cancelFileCopy"> | undefined {
   if (!nativeFileCopyAvailable()) return undefined;
@@ -298,17 +305,22 @@ export async function openNativeWorkspaceFileSource(
 ): Promise<void> {
   assertBrowserActionCurrent(context);
   const desktop = context.ownerDocument.defaultView?.jokoDesktop;
-  if (!nativeWorkspaceFileSourceAvailable(desktop)) throw new Error("Original Workspace PDF actions are unavailable.");
+  if (!nativeWorkspaceFileSourceAvailable(desktop) || input.action === "preview" && !nativeWorkspaceSystemPreviewShortcut(desktop)) {
+    throw new Error("Original Workspace file actions are unavailable.");
+  }
   const requestId = nextNativeFileActionId(context.ownerDocument);
   const cancel = (): void => { void desktop.cancelWorkspaceFileSource(requestId).catch(() => undefined); };
   context.signal.addEventListener("abort", cancel, { once: true });
+  let previewOpen = false;
   try {
     assertBrowserActionCurrent(context);
     const result = await desktop.openWorkspaceFileSource({ requestId, ...input });
-    if (result.status !== (input.action === "open" ? "opened" : "revealed")) {
-      throw new Error("The original Workspace PDF action failed.");
+    const expected = input.action === "open" ? "opened" : input.action === "reveal" ? "revealed" : "previewed";
+    if (result.status !== expected) {
+      throw new Error("The original Workspace file action failed.");
     }
+    previewOpen = expected === "previewed";
   } finally {
-    context.signal.removeEventListener("abort", cancel);
+    if (!previewOpen) context.signal.removeEventListener("abort", cancel);
   }
 }

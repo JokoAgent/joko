@@ -7,6 +7,8 @@ const { join, resolve } = require("node:path");
 const SIMPLE_NATIVE_ARTIFACTS = Object.freeze({
   hardware: Object.freeze({ directory: "native-hardware", maximumBytes: 8 * 1024 * 1024,
     helpers: Object.freeze({ win32: "joko-windows-micro-helper.exe" }) }),
+  filePreview: Object.freeze({ directory: "native-file-preview", maximumBytes: 2 * 1024 * 1024,
+    helpers: Object.freeze({ win32: "joko-windows-file-preview.exe" }) }),
   gamepad: Object.freeze({ directory: "native-gamepad", maximumBytes: 16 * 1024 * 1024,
     helpers: Object.freeze({ darwin: "joko-macos-gamepad-helper" }) }),
   menuBar: Object.freeze({ directory: "native-menu-bar", maximumBytes: 16 * 1024 * 1024,

@@ -194,11 +194,11 @@ interface JokoDesktopWorkspaceFileSourceRequest {
   readonly workspaceId: string;
   readonly path: string;
   readonly revision: string;
-  readonly action: "open" | "reveal";
+  readonly action: "open" | "reveal" | "preview";
 }
 
 interface JokoDesktopWorkspaceFileSourceResult {
-  readonly status: "opened" | "revealed" | "cancelled" | "unavailable" | "failed";
+  readonly status: "opened" | "revealed" | "previewed" | "cancelled" | "unavailable" | "failed";
 }
 
 interface JokoDesktopAutoRelaunchSettings {
@@ -269,6 +269,7 @@ type JokoDesktopCapability =
   | "files.openWith"
   | "files.revealSource"
   | "files.openWorkspaceSource"
+  | "files.systemWorkspacePreview"
   | "files.workspaceDirectoryDownload"
   | "hardware.dedicatedInput"
   | "hardware.nativeGamepad"

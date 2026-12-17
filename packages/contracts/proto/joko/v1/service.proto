@@ -2420,6 +2420,8 @@ message ResolveWorkspaceFileSourceRequest {
   string workspace_id = 1;
   string relative_path = 2;
   FileRevision expected_revision = 3;
+  // The explicitly focused Desktop asked for a read-only system preview of a directory-list revision.
+  bool system_preview = 4;
 }
 
 message ResolveWorkspaceFileSourceResponse {

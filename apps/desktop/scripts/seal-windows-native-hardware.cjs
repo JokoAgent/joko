@@ -13,6 +13,10 @@ function sealWindowsNativeVoiceShortcut(context, architecture, audit, sourceRoot
   return sealWindowsNativeArtifact(context, architecture, audit, SIMPLE_NATIVE_ARTIFACTS.voiceShortcut, sourceRoot);
 }
 
+function sealWindowsNativeFilePreview(context, architecture, audit) {
+  return sealWindowsNativeArtifact(context, architecture, audit, SIMPLE_NATIVE_ARTIFACTS.filePreview);
+}
+
 async function sealWindowsNativeArtifact(context, architecture, audit, artifact, sourceRoot = resolve(__dirname, "..", "dist", artifact.directory)) {
   if (context.electronPlatformName !== "win32") return;
   if (!["x64", "arm64"].includes(architecture) || typeof context.packager?.signIf !== "function") {
@@ -56,4 +60,4 @@ async function restoreWindowsNativeRemoteDesktop(context, audit, sourceRoot = re
   await audit(root, "win32", manifest.architecture);
 }
 
-module.exports = { sealWindowsNativeHardware, sealWindowsNativeVoiceShortcut, restoreWindowsNativeRemoteDesktop };
+module.exports = { sealWindowsNativeHardware, sealWindowsNativeVoiceShortcut, sealWindowsNativeFilePreview, restoreWindowsNativeRemoteDesktop };
