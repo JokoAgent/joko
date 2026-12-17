@@ -1440,16 +1440,16 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
       const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
       // Sparse OCR sometimes joins a clipped row above the quote to its first
       // glyph. Read both layouts from the same PNG and keep exact words only.
-      const transcripts = level === 90 ? await Promise.all([
-        readAndroidScreenshotText(frame.file, true), readAndroidScreenshotText(frame.file, true, "6")
-      ]) : [];
+      const transcripts = level === 90 ? [
+        await readAndroidScreenshotText(frame.file, true), await readAndroidScreenshotText(frame.file, true, "6")
+      ] : [];
       const words = transcripts.flatMap(readAndroidOcrWords).map(({ text, x, y, w, h }) => ({
         text, bounds: [x / width, y / height, w / width, h / height]
       }));
       const observed = JSON.parse(await runWallpaperObserver("observe", path, String(level), theme, JSON.stringify(words))) as { passed: boolean };
-      console.info(JSON.stringify({ phase: name, screenshotSha256: frame.sha256, observed }));
+      console.info(JSON.stringify({ phase: name, screenshotSha256: frame.sha256, wordCount: words.length, observed }));
       return observed;
-    }, result => result.passed, `rendered wallpaper and reading surfaces at ${theme} ${level}%`, 14_000);
+    }, result => result.passed, `rendered wallpaper and reading surfaces at ${theme} ${level}%`, level === 90 ? 45_000 : 14_000);
     expect(observation.passed).toBe(true);
     if (theme === "dark" && image === 90) break;
     await tap("Back to Tasks", true);
@@ -1539,8 +1539,13 @@ async function assertRestoredMarkdown(): Promise<void> {
 async function readAndroidScreenshotText(file: string, tsv = false, segmentation: "6" | "11" = "11"): Promise<string> {
   const path = join(dirname(apkPath!), "ui-evidence", file);
   return new Promise((resolve) => {
+    // The AVD and OCR share the hosted runner. Avoid competing OpenMP pools and distinguish a killed read from a blank page.
     execFile("tesseract", [path, "stdout", "-l", "eng", "--psm", segmentation, ...(tsv ? ["tsv"] : [])],
-      { timeout: 12_000, maxBuffer: 64 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? "" : stdout));
+      { timeout: 12_000, maxBuffer: 64 * 1024, windowsHide: true, env: { ...process.env, OMP_THREAD_LIMIT: "1" } },
+      (error, stdout) => {
+        if (error) console.warn(JSON.stringify({ phase: "android-ocr", segmentation, code: error.code, signal: error.signal }));
+        resolve(error ? "" : stdout);
+      });
   });
 }
 
