@@ -8,7 +8,7 @@ import { assertNoNotificationStartupError, isSimulatorStartupTimeout, isUiRunner
 
 test("requires the iOS draft reference chips frame and the paired node's readback of all revisions", () => {
   const steps = ["first", "second", "routes", "cleared"].map(phase => ({ name: `13-paired-draft-${phase}`, screenshotExported: true }));
-  const observations = Object.fromEntries(["first", "second", "routes", "clear", "reply"].map(phase => [phase, { verified: true }]));
+  const observations = Object.fromEntries(["first", "second", "routes", "clear", "reply", "clear-reply"].map(phase => [phase, { verified: true }]));
   assert.deepEqual(pairedDraftScreenshots, steps.map(step => step.name));
   assert.equal(pairedDraftVerified(observations, steps), true);
   for (const step of steps) assert.equal(pairedDraftVerified(observations, steps.filter(item => item !== step)), false);

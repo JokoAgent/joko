@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 
-export const pairedDraftPhases = ["first", "second", "routes", "clear", "reply"];
+export const pairedDraftPhases = ["first", "second", "routes", "clear", "reply", "clear-reply"];
 export const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-routes", "13-paired-draft-cleared"];
 
 export function pairedDraftVerified(observations, steps) {

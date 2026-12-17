@@ -186,12 +186,14 @@ async function observePdfTask(): Promise<void> {
 
     const pairedDraft = nativeMobileDraftFixture(fixture, manager, sessionId);
     let draftRevision: bigint | undefined;
+    let replyRevision: bigint | undefined;
     let routeDraft: PairedComposerDraft | undefined;
     observePairedDraft = message => {
       if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
         || !("kind" in message) || message.kind !== "paired-draft-read" || !("phase" in message)) return;
       const { phase } = message;
-      if (phase !== "first" && phase !== "second" && phase !== "routes" && phase !== "clear" && phase !== "reply") return;
+      if (phase !== "first" && phase !== "second" && phase !== "routes" && phase !== "clear" && phase !== "reply"
+        && phase !== "clear-reply") return;
       const reply = (verified: boolean, text = ""): void => {
         if (process.connected) process.send?.({ kind: "paired-draft-receipt", phase, verified, text });
       };
@@ -199,8 +201,16 @@ async function observePdfTask(): Promise<void> {
         if (phase === "first") draftRevision = await pairedDraft.waitForMobileText("Quartz");
         if (draftRevision === undefined) throw new Error("The original native draft was not committed.");
         if (phase === "reply") {
-          await pairedDraft.waitForMobileText("Quartz", draftRevision);
+          replyRevision = await pairedDraft.waitForMobileText("Quartz", draftRevision);
           return "Quartz";
+        }
+        if (phase === "clear-reply") {
+          // Compare and clear only the Quartz revision read back from this phone.
+          if (replyRevision === undefined) throw new Error("Missing the mobile editor's exact reply.");
+          draftRevision = await pairedDraft.write(replyRevision);
+          replyRevision = undefined;
+          if (await pairedDraft.waitForEmpty() !== draftRevision) throw new Error("The paired reply changed before the wallpaper test.");
+          return;
         }
         if (phase === "routes") {
           const routes = await pairedDraft.writeRoutes(draftRevision, "docs");

@@ -309,7 +309,7 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func replace(_ field: XCUIElement, with text: String, knownPublicInvitation: Bool = false,
-                         traceFirstAddressEntry: Bool = false, extraEmptyValues: [String] = [],
+                         traceFirstAddressEntry: Bool = false,
                          file: StaticString = #filePath, line: UInt = #line) {
         tap(field, atCenter: true)
         if traceFirstAddressEntry { reportCheckpoint("04-address-tapped") }
@@ -336,7 +336,7 @@ final class JokoConnectionUITests: XCTestCase {
         let formPlaceholder = ["Joko node address": "http://192.168.1.20:4318",
                                "Trusted node invitation or public key": "ed25519:…",
                                "Pairing code": "XXXX-XXXX"][field.label] ?? ""
-        let emptyValues = ["", field.placeholderValue ?? "", formPlaceholder] + extraEmptyValues
+        let emptyValues = ["", field.placeholderValue ?? "", formPlaceholder]
         if let value = field.value as? String, !emptyValues.contains(value) {
             if field.elementType == .textView {
                 // The preceding CONNECT invitation can wrap and scroll. Clear
@@ -1003,8 +1003,14 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(task, "the already paired workspace task")
         let composer = app.webViews.textViews["Task message"].firstMatch
         wait(composer, "exists == true AND enabled == true", timeout: 25)
-        replace(composer, with: "Show the wallpaper reading sample",
-                extraEmptyValues: ["Task message", "Message Joko…", "Type a message or hold to talk"])
+        wait(composer, "value == 'Quartz'", timeout: 20)
+        let reset = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/clear-reply", method: "POST"))
+        XCTAssertEqual(reset["verified"], "true", "The paired node must clear only the original Quartz reply without starting a Run.")
+        wait(composer, "value == nil OR value IN {'', 'Task message', 'Message Joko…', 'Type a message or hold to talk'}", timeout: 20)
+        tap(composer, atCenter: true)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        composer.typeText("Show the wallpaper reading sample")
+        wait(composer, "value == 'Show the wallpaper reading sample'")
         tapModelControl(app.buttons["Send"].firstMatch, "Send the wallpaper reading sample")
         let code = app.staticTexts["CEDAR"].firstMatch
         wait(code, "exists == true AND hittable == true", timeout: 25)
