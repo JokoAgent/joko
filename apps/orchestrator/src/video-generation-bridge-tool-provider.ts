@@ -7,8 +7,9 @@ import type { BridgeToolCallContext, BridgeToolCallResult, BridgeToolProvider, M
 import { PinnedHttpsAudioResultDownloader } from "./mcp-audio-result-mapping.js";
 import type { SessionHost } from "./session-host.js";
 import {
-  parseVideoGenerationInput, pollVideoGeneration, submitVideoGeneration, VideoGenerationRejected,
-  VIDEO_GENERATION_ASPECT_RATIOS, VIDEO_GENERATION_DURATIONS, VIDEO_GENERATION_RESOLUTIONS
+  GROK_VIDEO_15_ASPECT_RATIOS, GROK_VIDEO_15_MAX_KEYFRAMES, GROK_VIDEO_15_MAX_REFERENCE_IMAGES,
+  isGrokVideo15, parseVideoGenerationInput, pollVideoGeneration, submitVideoGeneration, VideoGenerationRejected,
+  VIDEO_GENERATION_ASPECT_RATIOS, VIDEO_GENERATION_DURATIONS, VIDEO_GENERATION_RESOLUTIONS, type VideoGenerationImages
 } from "./video-generation-protocol.js";
 
 const providerId = "joko-video-generation";
@@ -18,6 +19,7 @@ const purpose = { purpose: "xai_video" } as const;
 const operationKind = "mcp_video_generation";
 const receiptPattern = /^mcp-video:[a-f0-9]{64}$/u;
 const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
+const maximumImageBytes = 24 * 1024 * 1024;
 
 interface VideoRoute {
   readonly key: string;
@@ -73,17 +75,29 @@ export class VideoGenerationBridgeToolProvider implements BridgeToolProvider {
 
   get tools(): readonly McpToolDescriptor[] {
     if (!this.available) return [];
+    const hasGrok15 = this.#routes.some(route => isGrokVideo15(route.modelId));
+    const hasGrok15Images = this.#routes.some(route => route.supportsImages && isGrokVideo15(route.modelId));
+    const imageId = { type: "string", minLength: 1 };
     return [{
       serverId: this.id, name: generateTool, runtimeName: generateTool, requiresPermission: true, requiresNativeRoot: true,
       description: "Submit a single video generation request using an explicitly configured video model. Use video_status with the returned receipt to check this request.",
-      inputSchema: { type: "object", additionalProperties: false, required: ["model", "prompt"], properties: {
+      inputSchema: { type: "object", additionalProperties: false, required: hasGrok15Images ? ["model"] : ["model", "prompt"], properties: {
         model: { type: "string", enum: this.#routes.map(route => route.key) },
-        prompt: { type: "string", minLength: 1 },
+        prompt: { type: "string", minLength: 1, description: "Optional when a frame is pinned on Grok Imagine Video 1.5." },
         duration: { type: "integer", ...VIDEO_GENERATION_DURATIONS },
-        resolution: { type: "string", enum: VIDEO_GENERATION_RESOLUTIONS },
-        aspect_ratio: { type: "string", enum: VIDEO_GENERATION_ASPECT_RATIOS },
+        resolution: { type: "string", enum: VIDEO_GENERATION_RESOLUTIONS, description: "Up to 720p with a last frame, keyframes, or references." },
+        aspect_ratio: { type: "string", enum: hasGrok15 ? GROK_VIDEO_15_ASPECT_RATIOS : VIDEO_GENERATION_ASPECT_RATIOS },
         ...(this.#routes.some(route => route.supportsImages) ? {
-          image_blob_id: { type: "string", description: "A single image attached to the active user message." }
+          image_blob_id: { ...imageId, description: "First frame from an image attached to the active user message." }
+        } : {}),
+        ...(hasGrok15Images ? {
+          last_frame_blob_id: { ...imageId, description: "Last frame from the active user message for Grok Imagine Video 1.5." },
+          reference_image_blob_ids: { type: "array", items: imageId, minItems: 1, maxItems: GROK_VIDEO_15_MAX_REFERENCE_IMAGES,
+            description: "Ordered reference images from the active user message for Grok Imagine Video 1.5." },
+          keyframes: { type: "array", minItems: 1, maxItems: GROK_VIDEO_15_MAX_KEYFRAMES,
+            items: { type: "object", additionalProperties: false, required: ["image_blob_id", "timestamp_s"], properties: {
+              image_blob_id: imageId, timestamp_s: { type: "number", exclusiveMinimum: 0 }
+            } }, description: "Grok Imagine Video 1.5 frames inside the clip at distinct third-second positions." }
         } : {})
       } }
     }, {
@@ -172,8 +186,6 @@ export class VideoGenerationBridgeToolProvider implements BridgeToolProvider {
 
   async #generate(value: Readonly<Record<string, unknown>>, owner: VideoCaller,
     context: BridgeToolCallContext, signal?: AbortSignal): Promise<BridgeToolCallResult> {
-    const allowed = new Set(["model", "prompt", "duration", "resolution", "aspect_ratio", "image_blob_id"]);
-    if (Object.keys(value).some(key => !allowed.has(key))) throw new Error("The video request contains an unsupported field.");
     const route = this.#routes.find(candidate => candidate.key === value["model"]);
     const receipt = `mcp-video:${context.requestIdentity ?? ""}`;
     const requestBodyHash = context.requestBodyHash;
@@ -183,22 +195,22 @@ export class VideoGenerationBridgeToolProvider implements BridgeToolProvider {
     if (owner.queue.executionOverrides?.planMode ?? this.options.store.getSession(context.sessionId).descriptor.planMode) {
       throw new Error("Video generation requires an ordinary execution turn.");
     }
-    const options = parseVideoGenerationInput(value);
+    const { options, images } = parseVideoGenerationInput(value, route.modelId, route.supportsImages);
     const assertCurrent = () => {
       owner.assertCurrent();
       if (this.options.providers.describeInferenceRoute(route.backendId, route.providerId, route.modelId, purpose)?.generationId !== route.generationId) {
         throw new Error("The original video model connection changed.");
       }
     };
-    const imageUrl = value["image_blob_id"] === undefined ? undefined : await this.#imageUrl(value["image_blob_id"], route, owner);
+    const imageInputs = await this.#resolveImages(images, owner.queue, assertCurrent);
     const { store, fetch } = this.options;
     const connection = this.#resolve(route);
     let operation: { readonly id: string; readonly bodyHash: string } | undefined;
     let replayed = false;
     try {
       const requestId = await submitVideoGeneration({
-        modelId: route.modelId, options, connection: videoConnection(connection), fetch,
-        ...(imageUrl === undefined ? {} : { imageUrl }), ...(signal === undefined ? {} : { signal }),
+        modelId: route.modelId, options, images: imageInputs, connection: videoConnection(connection), fetch,
+        ...(signal === undefined ? {} : { signal }),
         beforeDispatch: () => {
           assertCurrent();
           const body: VideoOperationBody = { ...owner.identity, requestBodyHash, route };
@@ -228,15 +240,38 @@ export class VideoGenerationBridgeToolProvider implements BridgeToolProvider {
     }
   }
 
-  async #imageUrl(value: unknown, route: VideoRoute, owner: VideoCaller): Promise<string> {
-    const blob = owner.queue.body.images.find(image => image.blob.id === value)?.blob;
-    if (!route.supportsImages || blob === undefined || blob.byteLength > 24 * 1024 * 1024 || !imageMimeTypes.has(blob.mimeType)) {
-      throw new Error("Select one supported image from the active user message.");
+  async #resolveImages(images: VideoGenerationImages<string>, queue: QueueItemRecord, assertCurrent: () => void):
+    Promise<VideoGenerationImages<{ readonly url: string }>> {
+    const { image, last_frame: last, reference_images: references, keyframes } = images;
+    const ids = [image, last, ...(references ?? []), ...(keyframes ?? []).map(frame => frame.image)]
+      .filter((id): id is string => id !== undefined);
+    if (!ids.length) return {};
+    const attached = new Map(queue.body.images.map(({ blob }) => [blob.id, blob]));
+    const selected = ids.map(id => {
+      const blob = attached.get(id);
+      if (blob === undefined || blob.byteLength < 1 || blob.byteLength > maximumImageBytes || !imageMimeTypes.has(blob.mimeType)) {
+        throw new Error("Select a supported image from the active user message.");
+      }
+      return blob;
+    });
+    const { artifacts } = this.options;
+    if (selected.reduce((sum, blob) => sum + blob.byteLength, 0) > artifacts.maximumBlobBytes) {
+      throw new Error("The selected images exceed the configured size limit when combined.");
     }
-    const { data, mimeType } = await this.options.artifacts.readBlob(blob);
-    owner.assertCurrent();
-    if (mimeType !== blob.mimeType || data.byteLength !== blob.byteLength) throw new Error("The selected image changed.");
-    return `data:${mimeType};base64,${Buffer.from(data).toString("base64")}`;
+    const urls = new Map<string, { readonly url: string }>();
+    for (const blob of new Set(selected)) {
+      assertCurrent();
+      const { data, mimeType } = await artifacts.readBlob(blob);
+      assertCurrent();
+      if (mimeType !== blob.mimeType || data.byteLength !== blob.byteLength) throw new Error("The selected image changed.");
+      urls.set(blob.id, { url: `data:${mimeType};base64,${Buffer.from(data).toString("base64")}` });
+    }
+    return {
+      ...(image === undefined ? {} : { image: urls.get(image)! }),
+      ...(last === undefined ? {} : { last_frame: urls.get(last)! }),
+      ...(references === undefined ? {} : { reference_images: references.map(id => urls.get(id)!) }),
+      ...(keyframes === undefined ? {} : { keyframes: keyframes.map(frame => ({ ...frame, image: urls.get(frame.image)! })) })
+    };
   }
 
   async #status(receipt: string, owner: VideoCaller, signal?: AbortSignal): Promise<BridgeToolCallResult> {

@@ -9,32 +9,50 @@ import {
 } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { waitFor } from "./fixture.js";
-import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { abortRunMutation, createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture, type RealPiSystemFixtureOptions } from "./real-pi-fixture.js";
 
-it("submits one configured video request and recovers the original clip after restart", { timeout: 100_000 }, async () => {
+it("keeps configured video requests, frames, cancellation and clip recovery tied to the original turn", { timeout: 120_000 }, async () => {
   const fixtureKey = "owned-video-fixture-key";
   const providerTaskId = "controlled-video-job";
+  const grok15 = "grok-imagine-video-1.5";
   const lostReplyPrompt = "The provider accepts the request and loses its reply.";
+  const cancelledPrompt = "Hold the reply until the owner stops the original turn.";
   const clip = Buffer.from("000000186674797069736f6d0000020069736f6d6d703431", "hex");
   const submissions: { authenticated: boolean; body: unknown }[] = [];
   const polls: { authenticated: boolean; original: boolean }[] = [];
+  const grok15Jobs = new Set<string>();
+  const grok15Polls: { authenticated: boolean; requestId: string }[] = [];
   const downloads: { hasCredential: boolean }[] = [];
+  let cancelledRequestClosed = false;
   const upstream = createServer((request, response) => {
     void (async () => {
       if (request.method === "POST" && request.url === "/gateway/v1/videos/generations") {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
-        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { readonly prompt?: string };
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { readonly model?: string; readonly prompt?: string };
         submissions.push({ authenticated: request.headers.authorization === `Bearer ${fixtureKey}`, body });
         if (body.prompt === lostReplyPrompt) { response.destroy(); return; }
+        if (body.prompt === cancelledPrompt) {
+          response.once("close", () => { cancelledRequestClosed = true; });
+          return;
+        }
+        const requestId = body.model === grok15 ? `controlled-15-job-${submissions.length}` : providerTaskId;
+        if (body.model === grok15) grok15Jobs.add(requestId);
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ request_id: providerTaskId }));
+        response.end(JSON.stringify({ request_id: requestId }));
         return;
       }
       if (request.method === "GET" && request.url?.startsWith("/gateway/v1/videos/")) {
-        polls.push({ authenticated: request.headers.authorization === `Bearer ${fixtureKey}`,
-          original: request.url === `/gateway/v1/videos/${providerTaskId}` });
+        const requestId = request.url.slice("/gateway/v1/videos/".length);
+        const authenticated = request.headers.authorization === `Bearer ${fixtureKey}`;
+        if (grok15Jobs.has(requestId)) {
+          grok15Polls.push({ authenticated, requestId });
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({ status: "pending" }));
+          return;
+        }
+        polls.push({ authenticated, original: requestId === providerTaskId });
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify(polls.length === 1 ? { status: "pending" }
           : { status: "done", video: { url: `${origin}/clip.mp4?ticket=fixture`, duration: 5 } }));
@@ -94,8 +112,8 @@ it("submits one configured video request and recovers the original clip after re
         backendId: "pi", endpoint: `${origin}/gateway`, credentialOrigin: origin,
         apiCompatibility: ProviderApiCompatibility.OPENAI_COMPLETIONS, credentialReferenceId: "video-owned-credential",
         apiKeyEnvironment: "JOKO_FIXTURE_VIDEO_KEY", authHeader: true,
-        models: [{ modelId: "local-video", displayName: "Fixture video model", mode: "xai_video",
-          inputModalities: [ModelInputModality.TEXT, ModelInputModality.IMAGE] }]
+        models: ["local-video", "grok-imagine-video", grok15].map(modelId => ({ modelId, displayName: modelId, mode: "xai_video",
+          inputModalities: [ModelInputModality.TEXT, ModelInputModality.IMAGE] }))
       }]
     } } });
     expect(added.state, added.error?.message).toBe(OperationState.SUCCEEDED);
@@ -109,16 +127,20 @@ it("submits one configured video request and recovers the original clip after re
     })));
     const sessionId = await createTask();
     const otherId = await createTask();
-    const invoke = async (task: string, name: string, id: string = randomUUID(), image?: BlobRef) => {
+    const startToolInput = async (task: string, name: string, id: string = randomUUID(), images: readonly BlobRef[] = []) => {
       const store = fixture!.application.store;
       const generation = BigInt(store.getSession(task).descriptor.binding.generation);
       const input = sendInputMutation(task, generation, `Run fixture tool ${name}.`);
-      if (image !== undefined && input.payload.case === "sendInput") {
-        input.payload.value.input!.parts.push(create(InputPartSchema, { content: { case: "image", value: { blob: image } } }));
+      if (input.payload.case === "sendInput") {
+        input.payload.value.input!.parts.push(...images.map(blob => create(InputPartSchema, { content: { case: "image", value: { blob } } })));
       }
       const operation = await submit(clients.operation, owner.connectionId, input, id);
       expect(operation.state, operation.error?.message).toBe(OperationState.SUCCEEDED);
-      const runId = queueRunIdFrom(operation);
+      return queueRunIdFrom(operation);
+    };
+    const invoke = async (task: string, name: string, id?: string, images?: readonly BlobRef[]) => {
+      const store = fixture!.application.store;
+      const runId = await startToolInput(task, name, id, images);
       const terminal = await waitFor(async () => store.getRun(runId).descriptor,
         run => run.state === "completed" || run.state === "failed", "the original video tool turn", 20_000);
       expect(terminal.state, terminal.error?.code).toBe("completed");
@@ -127,9 +149,9 @@ it("submits one configured video request and recovers the original clip after re
       if (result?.payload.type !== "tool_result") throw new Error("The original video tool result is unavailable.");
       return result.payload;
     };
-    const tool = (task: string, name: string, args: Readonly<Record<string, unknown>>, id?: string, image?: BlobRef) => {
+    const tool = (task: string, name: string, args: Readonly<Record<string, unknown>>, id?: string, images?: readonly BlobRef[]) => {
       nextTool = { name, arguments: args };
-      return invoke(task, name, id, image);
+      return invoke(task, name, id, images);
     };
     const arguments_ = { model: "pi/fixture-video/local-video", prompt: "A still view of the shoreline.", duration: 5, resolution: "720p" };
     const operationId = randomUUID();
@@ -173,17 +195,20 @@ it("submits one configured video request and recovers the original clip after re
     expect(first.output).not.toMatch(/controlled-video-job|fixture-key|ticket=/u);
 
     const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
-    const upload = (await clients.artifact.beginBlobUpload({ fileName: "pixel.png", mediaType: "image/png",
-      byteSize: BigInt(pixel.length), sha256Hex: createHash("sha256").update(pixel).digest("hex"),
-      disposition: BlobDisposition.ATTACHMENT })).upload!;
-    const put = await fetch(new URL(upload.ticket!.relativeEndpoint, fixture.baseUrl), { method: "PUT",
-      headers: { authorization: `Bearer ${owner.authKey}`, "content-type": "application/octet-stream" }, body: pixel });
-    expect(put.status).toBe(201);
-    const attached = (await clients.artifact.completeBlobUpload({ uploadId: upload.uploadId })).blob!;
+    const uploadImage = async (bytes: Buffer<ArrayBuffer>, fileName: string) => {
+      const upload = (await clients.artifact.beginBlobUpload({ fileName, mediaType: "image/png",
+        byteSize: BigInt(bytes.length), sha256Hex: createHash("sha256").update(bytes).digest("hex"),
+        disposition: BlobDisposition.ATTACHMENT })).upload!;
+      const put = await fetch(new URL(upload.ticket!.relativeEndpoint, fixture!.baseUrl), { method: "PUT",
+        headers: { authorization: `Bearer ${owner.authKey}`, "content-type": "application/octet-stream" }, body: bytes });
+      expect(put.status).toBe(201);
+      return (await clients.artifact.completeBlobUpload({ uploadId: upload.uploadId })).blob!;
+    };
+    const attached = await uploadImage(pixel, "pixel.png");
     const imageRequest = { ...arguments_, image_blob_id: attached.blobId };
     expect((await tool(sessionId, "video_generate", imageRequest)).isError).toBe(true);
     expect(submissions).toHaveLength(1);
-    const animated = await tool(sessionId, "video_generate", imageRequest, undefined, attached);
+    const animated = await tool(sessionId, "video_generate", imageRequest, undefined, [attached]);
     expect(animated.isError, animated.output).toBe(false);
     expect(submissions).toHaveLength(2);
     expect(submissions[1]).toMatchObject({ authenticated: true,
@@ -199,11 +224,61 @@ it("submits one configured video request and recovers the original clip after re
     expect(submissions).toHaveLength(3);
     expect(polls).toHaveLength(3);
 
+    const closingPixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==", "base64");
+    const closing = await uploadImage(closingPixel, "closing.png");
+    const model = `pi/fixture-video/${grok15}`;
+    const sourceImages = [attached, closing];
+    const pins = { model, image_blob_id: attached.blobId, last_frame_blob_id: closing.blobId, resolution: "720p" };
+    for (const [invalid, admitted] of [
+      [{ ...pins, model: "pi/fixture-video/grok-imagine-video", prompt: "Interpolate." }, sourceImages],
+      [{ ...pins, resolution: "1080p" }, sourceImages],
+      [pins, [attached]],
+      [{ model, prompt: "Use these references.", reference_image_blob_ids: Array(15).fill(attached.blobId) }, sourceImages],
+      [{ model, keyframes: [{ image_blob_id: attached.blobId, timestamp_s: 8 }] }, sourceImages],
+      [{ model, keyframes: [1.01, 1.1].map(timestamp_s => ({ image_blob_id: attached.blobId, timestamp_s })) }, sourceImages]
+    ] as const) {
+      expect((await tool(sessionId, "video_generate", invalid, undefined, admitted)).isError).toBe(true);
+      expect(submissions).toHaveLength(3);
+    }
+    const pinned = await tool(sessionId, "video_generate", pins, undefined, sourceImages);
+    expect(pinned.isError, pinned.output).toBe(false);
+    const firstFrame = { url: `data:image/png;base64,${pixel.toString("base64")}` };
+    const lastFrame = { url: `data:image/png;base64,${closingPixel.toString("base64")}` };
+    expect(submissions[3]).toEqual({ authenticated: true, body: { model: grok15, resolution: "720p", image: firstFrame, last_frame: lastFrame } });
+    const referenceIds = Array.from({ length: 14 }, (_, index) => sourceImages[(index + 1) % 2]!.blobId);
+    const referencePrompt = "Use the ordered color references.";
+    const referenced = await tool(sessionId, "video_generate", { model, prompt: referencePrompt, resolution: "720p", aspect_ratio: "21:9",
+      reference_image_blob_ids: referenceIds }, undefined, sourceImages);
+    expect(referenced.isError, referenced.output).toBe(false);
+    expect(submissions[4]).toEqual({ authenticated: true, body: { model: grok15, prompt: referencePrompt, resolution: "720p", aspect_ratio: "21:9",
+      reference_images: Array.from({ length: 14 }, (_, index) => index % 2 === 0 ? lastFrame : firstFrame) } });
+    const keyed = await tool(sessionId, "video_generate", { ...pins, duration: 6,
+      keyframes: [{ image_blob_id: closing.blobId, timestamp_s: 2 }, { image_blob_id: attached.blobId, timestamp_s: 4 }] }, undefined, sourceImages);
+    expect(keyed.isError, keyed.output).toBe(false);
+    expect(submissions[5]).toEqual({ authenticated: true, body: { model: grok15, resolution: "720p", duration: 6, image: firstFrame,
+      last_frame: lastFrame, keyframes: [{ image: lastFrame, timestamp_s: 2 }, { image: firstFrame, timestamp_s: 4 }] } });
+    const receipts = [pinned, referenced, keyed].map(result => (JSON.parse(result.output) as { receipt: string }).receipt);
+    expect(new Set(receipts).size).toBe(3);
+
+    nextTool = { name: "video_generate", arguments: { ...pins, prompt: cancelledPrompt } };
+    const cancelledRun = await startToolInput(sessionId, "video_generate", undefined, sourceImages);
+    await waitFor(async () => submissions.length, count => count === 7, "the pinned request waiting on its provider reply");
+    const aborted = await submit(clients.operation, owner.connectionId, abortRunMutation(cancelledRun));
+    expect(aborted.state, aborted.error?.message).toBe(OperationState.SUCCEEDED);
+    const store = fixture.application.store;
+    await waitFor(async () => store.getRun(cancelledRun).descriptor.state, state => state === "aborted", "the original cancelled Run");
+    await waitFor(async () => cancelledRequestClosed, closed => closed, "the original video HTTP connection to close");
+
+    for (const receipt of receipts) {
+      expect(JSON.parse((await tool(sessionId, "video_status", { receipt })).output)).toEqual({ receipt, status: "pending" });
+    }
+    expect(grok15Polls).toEqual([...grok15Jobs].map(requestId => ({ authenticated: true, requestId })));
+
     const animatedReceipt = (JSON.parse(animated.output) as { receipt: string }).receipt;
     await saveCredential("replacement-owned-video-key");
     const stale = await tool(sessionId, "video_status", { receipt: animatedReceipt });
     expect(stale.isError).toBe(true);
-    expect(submissions).toHaveLength(3);
+    expect(submissions).toHaveLength(7);
     expect(polls).toHaveLength(3);
   } finally {
     try { await fixture?.close({ removeRoot: true }); }
