@@ -1,0 +1,109 @@
+import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { DeviceKind, PermissionMode, RunState, verifyMobileDiagnosticJournal } from "@joko/contracts";
+
+import { installLibraryExtension, writeLibraryPackageCatalog } from "./extension-library-system-fixture.js";
+import { waitFor } from "./fixture.js";
+import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
+
+export const diagnosticsTask = "Phone recording check";
+export const diagnosticsPrompt = "Check my connection";
+export const diagnosticsPurpose = "Check the connection on this phone.";
+
+// Keep the first paired node alive. Only this second node has the package,
+// the usage sample, and the task that can request the phone's diagnostics.
+export async function provisionMobileComputer(platform: "android" | "ios") {
+  const helper = "mcp__joko_session_helper__call_tool";
+  let armed = false;
+  let requested = false;
+  const fixture = await RealPiSystemFixture.start({
+    workspaceTrusted: true, enableInternalServer: true, taskSharing: true,
+    providerUsage: { promptTokens: 31, completionTokens: 6 },
+    providerResponder: ({ request }) => {
+      const tools = request.body["tools"] as readonly { function?: { name?: string } }[] | undefined;
+      if (armed && !requested && tools?.some(tool => tool.function?.name === helper)
+        && JSON.stringify(request.body["messages"] ?? []).includes(diagnosticsPrompt)) {
+        requested = true;
+        return { kind: "tool", name: helper, callId: "phone-" + randomUUID(),
+          arguments: { name: "request_phone_diagnostic_logs", args: { purpose: diagnosticsPurpose } } };
+      }
+      return { kind: "text", text: "Connection observed." };
+    }
+  });
+  try {
+    const { store, connections, artifacts, linkspanIdentity } = fixture.application;
+    if (!linkspanIdentity) throw new Error("Missing the second computer's public identity.");
+    const owner = await fixture.pair("Mobile computer observer", DeviceKind.WEB);
+    const catalogDirectory = join(fixture.rootDirectory, "catalog");
+    await writeLibraryPackageCatalog(catalogDirectory, false);
+    const installed = await installLibraryExtension({ catalogDirectory }, owner);
+    const task = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+      backendId: "pi", targetId: "workspace-real-pi", displayName: diagnosticsTask,
+      providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, permissionMode: PermissionMode.BYPASS_PERMISSIONS
+    })));
+    const generation = BigInt(store.getSession(task).descriptor.binding.generation);
+    const seed = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(task, generation, "Start a usage sample")));
+    const completed = (runId: string) => waitFor(async () => (await owner.clients.run.getRun({ runId })).run?.state,
+      state => state === RunState.SUCCEEDED, "the second computer's completed Pi turn", 45_000);
+    await completed(seed);
+    const usage = await owner.clients.backend.getUsageHistory({ days: 1 });
+    const day = usage.history?.days.find(row => row.day === new Date().toISOString().slice(0, 10));
+    if (day?.usage?.totalTokens !== 37n) throw new Error("The original computer did not record the exact token sample.");
+    const inputs = { origin: fixture.baseUrl, publicKey: linkspanIdentity.publicKey, serverId: fixture.application.serverId,
+      ledger: "37 · " + day.day + " UTC", extension: installed.name, title: diagnosticsTask };
+    const codes: string[] = [];
+    const stop = connections.onPairingIssued(({ code }) => { codes.push(code); });
+    connections.openPairingWindow();
+    const phone = () => {
+      const phones = store.listDevices().filter(item => item.kind === "mobile" && item.platform === platform);
+      const active = store.listConnections().filter(item => item.deviceId === phones[0]?.id && item.state === "active");
+      if (codes.length !== 1 || phones.length !== 1 || active.length !== 1) throw new Error("Expected one native pairing on the second node.");
+      return connections.fence(active[0]!);
+    };
+    const rows = () => store.listQueueItems({ sessionId: task });
+    return {
+      inputs,
+      async pairingCode() {
+        await waitFor(async () => codes.length, count => count === 1, "one pairing request on the second computer", 25_000);
+        return codes[0]!;
+      },
+      async arm() {
+        const original = phone();
+        await waitFor(async () => connections.taskActivity.hasConnectionTaskView(task, original), Boolean,
+          "the original phone viewing the second computer's task", 25_000);
+        if (store.listRuns({ sessionId: task }).length !== 1 || rows().length !== 1) throw new Error("Browsing created an extra Run.");
+        armed = true;
+      },
+      async verifyRecording() {
+        const input = rows().find(row => row.body.text === diagnosticsPrompt);
+        if (!requested || !input || store.getOperation(input.operationId).connectionId !== phone().id) {
+          throw new Error("The diagnostic tool request did not originate from this phone.");
+        }
+        await completed(input.runId);
+        if (rows().length !== 2 || rows().some(row => row.body.files?.length) || store.listRuns({ sessionId: task }).length !== 2) {
+          throw new Error("Enabling recording must not attach or dispatch anything.");
+        }
+      },
+      async verifyShare() {
+        await waitFor(async () => rows().length, count => count >= 3, "the phone's explicit share", 25_000);
+        const shared = rows().filter(row => row.operationId.startsWith("phone-diagnostic:"));
+        const row = shared[0];
+        if (shared.length !== 1 || !row || row.body.files?.length !== 1
+          || store.getOperation(row.operationId).connectionId !== phone().id) throw new Error("Unexpected diagnostic attachment owner.");
+        await completed(row.runId);
+        const blob = row.body.files[0]!.blob;
+        const { data } = await artifacts.readBlob(blob);
+        const digest = createHash("sha256").update(verifyMobileDiagnosticJournal(data, platform)).digest("hex");
+        if (blob.fileName !== "joko-mobile-diagnostics.json" || blob.mimeType !== "application/json" || digest !== blob.sha256
+          || store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3) throw new Error("Expected one original redacted journal.");
+        return digest;
+      },
+      async close() { stop(); await fixture.close(); }
+    };
+  } catch (error) {
+    await fixture.close();
+    throw error;
+  }
+}

@@ -682,6 +682,115 @@ final class JokoConnectionUITests: XCTestCase {
         try checkImportedWallpaper()
         try checkProtectedWorkspacePdf(returningTo: title)
         try checkOriginalGroupPhotos()
+        try checkPairedComputers()
+    }
+
+    private func checkPairedComputers() throws {
+        func observe(_ phase: String, timeout: TimeInterval = 45) throws -> [String: String] {
+            let result = try XCTUnwrap(pdfFixtureInput("ci-computer/\(phase)", method: "POST", timeout: timeout))
+            XCTAssertEqual(result["verified"], "true", "The additional computer must confirm \(phase).")
+            return result
+        }
+        func press(_ label: String) {
+            tapModelControl(app.buttons[label].firstMatch, label)
+        }
+        let inputs = try observe("prepare", timeout: 120)
+        let origin = try XCTUnwrap(inputs["origin"])
+        let original = try XCTUnwrap(inputs["original"])
+        let key = try XCTUnwrap(inputs["publicKey"])
+        let server = try XCTUnwrap(inputs["serverId"])
+        let title = try XCTUnwrap(inputs["title"])
+        let ledger = try XCTUnwrap(inputs["ledger"])
+        let packageName = try XCTUnwrap(inputs["extension"])
+        XCTAssertNotEqual(origin, original)
+        // Settings, the network room, the room list, then the Partner directory.
+        for _ in 0..<4 {
+            if app.buttons["Open menu"].firstMatch.exists { break }
+            press("Back")
+        }
+        press("Open menu")
+        press("Switch or add Joko node")
+        tap(tab("Add Joko node"), atCenter: true)
+        tap(button("Manual configuration"), atCenter: true)
+        let https = connectionPage.switches["HTTPS / WSS"].firstMatch
+        tap(https)
+        wait(https, "value == '1'")
+        replace(connectionPage.textFields["Joko node address"].firstMatch, with: origin)
+        replace(connectionPage.textViews["Trusted node invitation or public key"].firstMatch, with: key)
+        tap(button("Check node identity"), atCenter: true)
+        let request = button("Request pairing")
+        wait(request, "exists == true AND enabled == true", timeout: 120)
+        let identity = connectionPage.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@", "Identity: " + server)).firstMatch
+        if !identity.exists { connectionPage.swipeUp() }
+        XCTAssertTrue(identity.waitForExistence(timeout: 10))
+        tap(request, atCenter: true)
+        let code = try XCTUnwrap(try observe("pair")["code"])
+        replace(connectionPage.textFields["Pairing code"].firstMatch, with: code)
+        tap(button("Pair this device"))
+        let task = app.buttons["Open task " + title].firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout: 45))
+
+        press("Open menu")
+        press("Settings")
+        let usage = app.buttons["Usage and quotas"].firstMatch
+        for _ in 0..<7 where !usage.exists || !usage.isHittable { app.swipeUp() }
+        tapModelControl(usage, "Usage and quotas")
+        func computer(_ address: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", " · " + address)).firstMatch
+        }
+        XCTAssertTrue(computer(original).waitForExistence(timeout: 10))
+        XCTAssertTrue(computer(origin).exists)
+        press("All paired computers")
+        XCTAssertTrue(app.staticTexts["Today’s tokens"].firstMatch.waitForExistence(timeout: 20))
+        for address in [original, origin] {
+            let receipt = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", " · " + address + " · ")).firstMatch
+            XCTAssertTrue(receipt.waitForExistence(timeout: 25), "The original computer must return a timestamped usage receipt.")
+        }
+        screenshot("usage-all")
+        tapModelControl(computer(origin), "the additional computer's ledger")
+        let tokens = app.staticTexts[ledger].firstMatch
+        XCTAssertTrue(tokens.waitForExistence(timeout: 20))
+        if !tokens.isHittable { app.swipeUp() }
+        wait(tokens, "hittable == true")
+        screenshot("usage-source")
+        press("Back to Settings")
+        press("Back to Joko")
+
+        press("Open menu")
+        press("Extensions")
+        XCTAssertTrue(app.buttons["All computers"].firstMatch.waitForExistence(timeout: 15))
+        let installed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@",
+            "View " + packageName + " on ", origin)).firstMatch
+        wait(installed, "exists == true AND enabled == true", timeout: 30)
+        screenshot("extensions-all")
+        tapModelControl(installed, "the additional computer's package")
+        XCTAssertTrue(app.staticTexts[packageName].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Remove package"].firstMatch.waitForExistence(timeout: 15))
+        screenshot("extension-source")
+        press("Back to Extensions")
+        press("Back")
+
+        tapModelControl(task, "the second computer's task")
+        let composer = app.webViews.textViews["Task message"].firstMatch
+        wait(composer, "exists == true AND enabled == true", timeout: 25)
+        _ = try observe("view")
+        tap(composer, atCenter: true)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        composer.typeText("Check my connection")
+        wait(composer, "value == 'Check my connection'")
+        press("Send")
+        XCTAssertTrue(app.staticTexts["Check the connection on this phone."].firstMatch.waitForExistence(timeout: 45))
+        press("Enable recording")
+        let consent = app.buttons["Share diagnostics"].firstMatch
+        wait(consent, "exists == true AND enabled == true")
+        _ = try observe("record")
+        screenshot("diagnostics-recording")
+        tapModelControl(consent, "explicitly share a redacted diagnostic journal")
+        let shared = try observe("share", timeout: 75)
+        XCTAssertEqual(shared["digest"]?.count, 64)
+        wait(consent, "exists == false")
+        screenshot("diagnostics-shared")
     }
 
     private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {

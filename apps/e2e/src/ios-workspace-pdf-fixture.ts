@@ -12,6 +12,7 @@ import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDra
 import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { nativeLocalGroupName, nativeNetworkGroupName, observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
+import { provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -42,6 +43,36 @@ async function observePdfTask(): Promise<void> {
   let observeRuntimeHandoff: ((message: unknown) => void) | undefined;
   let observeGroupPhoto: ((message: unknown) => void) | undefined;
   let observeProtectedPdf: ((message: unknown) => void) | undefined;
+  let computer: ReturnType<typeof provisionMobileComputer> | undefined;
+  const observeComputer = (message: unknown) => {
+    if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
+      || !("kind" in message) || message.kind !== "computer-read" || !("phase" in message)) return;
+    const { phase } = message;
+    const read = async () => {
+      if (phase === "prepare") {
+        computer ??= provisionMobileComputer("ios");
+        const { inputs } = await computer;
+        if (inputs.origin === fixture.baseUrl || inputs.publicKey === fixture.application.linkspanIdentity?.publicKey) {
+          throw new Error("The additional computer must have an independent identity.");
+        }
+        return { ...inputs, original: fixture.baseUrl };
+      }
+      if (!computer) throw new Error("Missing the additional computer.");
+      const current = await computer;
+      if (phase === "pair") return { code: await current.pairingCode() };
+      if (phase === "view") await current.arm();
+      else if (phase === "record") await current.verifyRecording();
+      else if (phase === "share") return { digest: await current.verifyShare() };
+      else throw new Error("Unknown computer observation.");
+      return {};
+    };
+    void read().then(value => {
+      if (process.connected) process.send?.({ kind: "computer-receipt", phase, verified: "true", ...value });
+    }, error => {
+      console.error("Computer observation failed", phase, error instanceof Error ? error.name : "unknown");
+      if (process.connected) process.send?.({ kind: "computer-receipt", phase, verified: "false" });
+    });
+  };
   const openForSimulator = (message: unknown): void => {
     if (openedForSimulator || !process.connected || !message || typeof message !== "object"
       || !("kind" in message) || message.kind !== "openSimulatorPairingWindow") return;
@@ -261,6 +292,7 @@ async function observePdfTask(): Promise<void> {
     process.on("message", observeRuntimeHandoff);
     process.on("message", observeGroupPhoto);
     process.on("message", observeProtectedPdf);
+    process.on("message", observeComputer);
     process.send({ kind: "ready", origin: fixture.baseUrl, publicKey, pdfSha256: createHash("sha256").update(bytes).digest("hex"),
       protectedPdfSha256: createHash("sha256").update(encryptedPdf).digest("hex") });
     await disconnected;
@@ -273,10 +305,11 @@ async function observePdfTask(): Promise<void> {
     if (observeRuntimeHandoff) process.off("message", observeRuntimeHandoff);
     if (observeGroupPhoto) process.off("message", observeGroupPhoto);
     if (observeProtectedPdf) process.off("message", observeProtectedPdf);
+    process.off("message", observeComputer);
     removePairingListener?.();
     externalImport.release();
     fixture.dropPublicConnections();
-    await fixture.close();
+    await Promise.all([fixture.close(), computer?.then(value => value.close())]);
   }
 }
 

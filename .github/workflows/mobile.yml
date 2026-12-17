@@ -759,7 +759,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/joko-ios-artifact/joko-ios-simulator-debug.tar.gz" -C "$RUNNER_TEMP/joko-ios-simulator-app"
 
       - name: Observe actual iOS startup, native GUI, paired PDF copy and model favorites
-        timeout-minutes: 39
+        timeout-minutes: 47
         run: node scripts/ci/mobile-ios-simulator-runtime.mjs
         env:
           JOKO_IOS_SDK_RUNTIME: ${{ inputs.sdk_runtime || 'relay' }}

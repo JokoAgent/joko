@@ -20,6 +20,7 @@ import { observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mo
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
+import { diagnosticsPrompt, diagnosticsPurpose, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 const evidenceSteps = {
@@ -61,7 +62,11 @@ const evidenceSteps = {
   "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text"] },
   "share-protected-workspace-pdf": { action: "system-share", assertions: ["original-file-in-android-chooser", "cancel-returns-to-original-task", "no-extra-run"] },
   "update-local-group-photo": { action: "group-photo", assertions: ["original-paired-group", "system-image-picker-and-crop", "original-avatar-bytes-and-reset"] },
-  "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "no-extra-run"] }
+  "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "no-extra-run"] },
+  "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
+  "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger"] },
+  "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details"] },
+  "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-tool-purpose", "recording-does-not-send", "one-verified-original-phone-journal"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -83,7 +88,8 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
-  | "local-group-photo" | "network-group-photo" | WallpaperFrame;
+  | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "extensions-all" | "extension-source"
+  | "diagnostics-recording" | "diagnostics-shared" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -876,7 +882,11 @@ async function runNativeScenario(): Promise<void> {
     ["wallpaper appearance", () => verifyAndroidReadingAppearance(current, manager, profile.id)],
     ["runtime handoff", () => verifyAndroidRuntimeHandoff(current, manager, profile.id)],
     ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)],
-    ["original group photos", () => verifyAndroidGroupPhotos(current, manager, profile.id)]
+    ["original group photos", () => verifyAndroidGroupPhotos(current, manager, profile.id)],
+    // Keep CONNECT-only builds isolated from direct loopback listeners.
+    ...(connectionTransport === "http-connect" ? [] : [
+      ["paired computer actions", () => verifyAndroidComputers(current)] as const
+    ])
   ] as const;
   const failures: Error[] = [];
   let recoverHome = false;
@@ -909,6 +919,96 @@ async function runNativeScenario(): Promise<void> {
 }
 
 const shows = (item: AndroidUiNode, value: string): boolean => item.text === value || item.contentDescription === value;
+
+async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<void> {
+  await beginStep("pair-another-computer");
+  await stopAndroidApplication();
+  await connectSavedAndroidNode();
+  await returnToAndroidTasks();
+  const second = await provisionMobileComputer("android");
+  const { origin, publicKey, title, ledger, extension } = second.inputs;
+  const port = "tcp:" + new URL(origin).port;
+  let reversed = false;
+  try {
+    expect(origin).not.toBe(first.baseUrl);
+    expect(publicKey).not.toBe(first.application.linkspanIdentity!.publicKey);
+    await adb("reverse", port, port);
+    reversed = true;
+    await tap("Open menu");
+    await tap("Switch or add Joko node", true);
+    await tap("Add Joko node");
+    await waitNode(item => shows(item, "Connect to Joko"), "the second node's configuration");
+    await tap("Manual configuration", true);
+    await tap("HTTPS / WSS", true);
+    await fill("Joko node address", origin, true);
+    await fill("Trusted node invitation or public key", publicKey, true, true);
+    await tap("Check node identity", true);
+    await tap("Request pairing", true);
+    await fill("Pairing code", await second.pairingCode(), true);
+    await tap("Pair this device", true);
+    await waitNode(item => item.enabled && shows(item, "Open task " + title), "second node's Pi task", 45_000);
+    await completeStep();
+
+    await beginStep("read-computer-usage");
+    await tap("Open menu");
+    await tap("Settings", true);
+    await tap("Usage and quotas", true);
+    const computer = (url: string) => (item: AndroidUiNode) => item.enabled && item.clickable
+      && item.contentDescription?.endsWith(" · " + url) === true;
+    await waitNode(computer(first.baseUrl), "the first paired computer's usage action");
+    await waitNode(computer(origin), "the second paired computer's usage action");
+    await tap("All paired computers");
+    await waitNode(item => shows(item, "Today’s tokens"), "one daily ledger across paired computers");
+    for (const address of [first.baseUrl, origin]) {
+      await scrollToNode(item => item.text?.includes(" · " + address + " · ") === true,
+        "a successful timestamped receipt from the original computer", "later", undefined, true);
+    }
+    await screenshot("usage-all");
+    const source = await scrollToNode(computer(origin), "the original single-computer action", "earlier");
+    await interaction("tap", () => tapNode(source));
+    await scrollToNode(item => shows(item, ledger), "the exact usage on the second computer", "later", undefined, true);
+    await screenshot("usage-source");
+    await completeStep();
+
+    await beginStep("browse-computer-extensions");
+    await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+    const back = await scrollToNode(item => item.clickable && shows(item, "Back to Joko"), "return to Home", "earlier");
+    await interaction("tap", () => tapNode(back));
+    await tap("Open menu");
+    await tap("Extensions", true);
+    await waitNode(item => item.clickable && shows(item, "All computers"), "paired computer filters");
+    const row = await waitNode(item => item.clickable && item.enabled && item.contentDescription?.startsWith("View " + extension + " on ") === true
+      && item.contentDescription.endsWith(origin), "the second computer's installed package");
+    await screenshot("extensions-all");
+    await interaction("tap", () => tapNode(row));
+    await waitNode(item => shows(item, extension), "the original package details");
+    await scrollToNode(item => shows(item, "Remove package"), "management actions for the installed package");
+    await screenshot("extension-source");
+    await completeStep();
+
+    await beginStep("consent-to-task-diagnostics");
+    await tap("Back to Extensions");
+    await tap("Back");
+    await openFixtureTask(title);
+    await second.arm();
+    await fill("Task message", diagnosticsPrompt);
+    await tap("Send");
+    await waitNode(item => shows(item, diagnosticsPurpose), "the original Pi diagnostic request", 45_000);
+    await tap("Enable recording");
+    await waitNode(item => item.enabled && shows(item, "Share diagnostics"), "separate consent after enabling recording");
+    await second.verifyRecording();
+    await screenshot("diagnostics-recording");
+    await tap("Share diagnostics");
+    const digest = await second.verifyShare();
+    await waitFor(nodes, items => !items.some(item => shows(item, "Share diagnostics")), "dismissed original consent card");
+    await screenshot("diagnostics-shared");
+    console.info(JSON.stringify({ phase: "android-original-diagnostic-attachment", sha256: digest }));
+    await completeStep();
+  } finally {
+    try { if (reversed) await adb("reverse", "--remove", port); }
+    finally { await second.close(); }
+  }
+}
 
 async function returnToAndroidTasks(): Promise<void> {
   if ((await nodes()).some(item => item.enabled && item.clickable && shows(item, "Back to Tasks"))) {
