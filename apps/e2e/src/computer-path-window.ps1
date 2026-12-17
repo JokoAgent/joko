@@ -24,6 +24,15 @@ if ($VerifyImage) {
 }
 
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class JokoFixtureWindow {
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+}
+'@
 $form = [System.Windows.Forms.Form]::new()
 $form.Text = 'Joko Computer path test'
 $form.ClientSize = [System.Drawing.Size]::new(480, 240)
@@ -38,9 +47,17 @@ $panel.Dock = 'Right'
 $panel.Width = 240
 $form.Controls.Add($panel)
 $form.Add_Shown({
+    # The hidden console's startup flags can suppress the first ShowWindow.
+    # Explicitly show only the fixture on the isolated hosted runner.
+    [void][JokoFixtureWindow]::ShowWindow($form.Handle, 5)
     $form.Activate()
     $form.BringToFront()
     $form.Refresh()
+    [uint32]$owner = 0
+    [void][JokoFixtureWindow]::GetWindowThreadProcessId($form.Handle, [ref]$owner)
+    if ($owner -ne $PID -or ![JokoFixtureWindow]::IsWindowVisible($form.Handle)) {
+        throw 'The original test window is not visible in its owning process.'
+    }
     [Console]::WriteLine($form.Handle.ToInt64())
     [Console]::Out.Flush()
 })

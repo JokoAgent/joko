@@ -336,6 +336,18 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
     await answer(`Write\n${screenshotPath}`, PermissionDecisionKind.DENY_ONCE);
     await expect(deniedScreenshot).resolves.toMatchObject({ isError: true });
     await expect(readFile(screenshotPath)).rejects.toMatchObject({ code: "ENOENT" });
+    if (probe) {
+      const observed = await computerCall("list_windows", { pid: probe.pid, on_screen_only: true });
+      expect(observed.isError).toBe(false);
+      const block = observed.content[0];
+      if (!block || typeof block !== "object" || !("text" in block) || typeof block.text !== "string") {
+        throw new Error("Missing driver window enumeration.");
+      }
+      const result: unknown = JSON.parse(block.text);
+      expect(result).toMatchObject({ ok: true, data: { windows: expect.arrayContaining([expect.objectContaining({
+        pid: probe.pid, window_id: probe.windowId, title: "Joko Computer path test", is_on_screen: true
+      })]) } });
+    }
     const approvedScreenshot = screenshot(screenshotPath);
     await answer(`Write\n${screenshotPath}`, PermissionDecisionKind.ALLOW_ONCE);
     const captured = await approvedScreenshot;
