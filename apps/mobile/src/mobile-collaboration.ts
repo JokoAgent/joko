@@ -49,6 +49,15 @@ export interface MobileCollaborationView {
   readonly self?: CollaborationWorker;
   readonly settings?: CollaborationSettings;
 }
+export function mobileWorkerRuntimeScope(view: MobileCollaborationView, worker: CollaborationWorker): string | undefined {
+  const goal = view.tree?.goal;
+  if (view.role !== "lead" || !goal?.goalId || !goal.leadSessionId || !goal.sessionGeneration || !goal.revision?.value
+    || goal.status !== CollaborationGoalStatus.ACTIVE || worker.goalId !== goal.goalId || !worker.workerId
+    || !worker.sessionId || !worker.sessionGeneration || !worker.revision?.value
+    || [CollaborationWorkerStatus.STOPPING, CollaborationWorkerStatus.STOPPED, CollaborationWorkerStatus.ARCHIVED].includes(worker.status)) return undefined;
+  return JSON.stringify([goal.goalId, goal.leadSessionId, goal.sessionGeneration.toString(), goal.revision.value.toString(),
+    worker.workerId, worker.sessionId, worker.sessionGeneration.toString(), worker.revision.value.toString()]);
+}
 export interface MobileWorkerRuntimeSelection {
   readonly backendId: string;
   readonly providerId: string;

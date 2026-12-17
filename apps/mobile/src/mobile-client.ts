@@ -48,7 +48,7 @@ import { CreateRemoteTargetMutationSchema, CreateDevicePeerTargetMutationSchema 
 import { resolveMobileSharedContextControls } from "./mobile-context-controls";
 import { normalizeMobileObjectiveInput, type MobileObjectiveInput, type MobileObjectiveApi, type MobileObjectiveLimits } from "./mobile-objective";
 import { MobileObjectiveRecovery, type MobileObjectiveRecoveryIdentity } from "./mobile-objective-recovery";
-import { mobileWorkerTargets, mobileWorkerInitialTask, normalizeMobileWorkerForm,
+import { mobileWorkerTargets, mobileWorkerInitialTask, mobileWorkerRuntimeScope, normalizeMobileWorkerForm,
   type MobileCollaborationApi, type MobileCollaborationView, type MobileWorkerForm } from "./mobile-collaboration";
 import { createMobileWorkerWithAvailableLabel, mobileWorkerLabelRefusal } from "./mobile-worker-label";
 import { MobileWorkerStorage, mobileWorkerFormIdentity, workerFormSourceMatches } from "./mobile-worker-storage";
@@ -15651,27 +15651,39 @@ export class MobileClient {
       ...(this.network.getSessionRuntimeControl ? {
         setWorkerRuntime: (shown, worker, selection, signal) => write(signal, async (fresh, request) => {
           sameGoal(shown, fresh); lead(fresh);
+          const goal = fresh.tree!.goal!, scope = mobileWorkerRuntimeScope(shown, worker);
           const exact = fresh.tree!.workers.find(value => value.workerId === worker.workerId);
-          if (!exact?.sessionId || exact.status === CollaborationWorkerStatus.ARCHIVED || exact.status === CollaborationWorkerStatus.STOPPED) {
-            throw new Error("The selected worker cannot change runtime.");
+          if (!scope || !exact?.sessionId || goal.sessionGeneration !== generation || mobileWorkerRuntimeScope(fresh, exact) !== scope) {
+            throw new Error("The selected worker changed. Refresh this team.");
+          }
+          if (this.#state.pending.some(item => item.kind === "session-model" && item.sessionId === exact.sessionId)) {
+            throw new Error("Check the previous Worker runtime change before sending another one.");
           }
           const control = await this.network.getSessionRuntimeControl!(credential, exact.sessionId, request);
           assert(request);
+          if (!control.workerTargetSupported) throw new Error("Update the host before changing a Worker runtime.");
           if (control.handoffState === "unknown") {
             throw new Error("Recover the previous model source handoff before changing this worker runtime.");
           }
-          await this.#submitTerminal(create(OperationMutationSchema, {
+          const result = await this.#submitTerminal(create(OperationMutationSchema, {
             payload: { case: "setSessionRuntime", value: create(SetSessionRuntimeMutationSchema, {
               sessionId: exact.sessionId,
               expectedRuntimeGeneration: control.generation,
+              workerTarget: { goalId: goal.goalId, leadSessionId: session.sessionId, expectedGoalRevision: goal.revision!,
+                workerId: exact.workerId, expectedWorkerRevision: exact.revision!, expectedSessionGeneration: exact.sessionGeneration! },
               backendId: selection.backendId,
               providerId: selection.providerId,
               modelId: selection.modelId,
               effort: selection.effortId ?? "",
               ...encodeModelSpeed(selection.fastMode)
             }) }
-          }), { kind: "session-model", sessionId: exact.sessionId });
+          }), { kind: "session-model", sessionId: exact.sessionId }, undefined, false, false, {
+            signal: request, isCurrent: () => this.#collaborationOwnerKey() === key, retireUndispatched: true
+          });
           assert(request);
+          if (!result.accepted || !result.definitive) {
+            throw new Error(result.operation?.error?.message || "The Worker runtime change was not confirmed. Check its status.");
+          }
           return load(request);
         })
       } : {}),

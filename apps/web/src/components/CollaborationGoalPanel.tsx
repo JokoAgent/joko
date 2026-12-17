@@ -138,7 +138,7 @@ export function CollaborationGoalPanel({
   const [destination, setDestination] = useState<{ scope: string; selected: WorkerDestination | null }>();
   const pairedOperations = useRef(new Map<string, { id: string; goal: CollaborationGoalView; original: PairedWorkerActionView }>());
   const [workerEdit, setWorkerEdit] = useState<WorkerEditDraft>();
-  const [workerRuntimeEdit, setWorkerRuntimeEdit] = useState<{ readonly workerId: string; readonly backendId: string; readonly modelKey: string; readonly effort: string; readonly fastMode: boolean | "ultrafast" }>();
+  const [workerRuntimeEdit, setWorkerRuntimeEdit] = useState<{ readonly scope: string; readonly backendId: string; readonly modelKey: string; readonly effort: string; readonly fastMode: boolean | "ultrafast" }>();
   const [message, setMessage] = useState("");
   const [dispatchEdit, setDispatchEdit] = useState<{ dispatchId: string; message: string }>();
   const [selectedDispatchIds, setSelectedDispatchIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -327,6 +327,11 @@ export function CollaborationGoalPanel({
     && !tree.queue.some(pendingQueueEntry);
   const goalActive = tree?.goal.status === "active";
   const executionScope = JSON.stringify([ownerKey, tree?.goal.id, tree?.goal.sessionGeneration.toString()]);
+  const runtimeScope = goalActive && !collaborationReadOnly && tree.goal.sessionGeneration === session.generation
+    && tree.goal.revision && selectedWorker?.sessionId && selectedWorker.goalId === tree.goal.id
+    && selectedWorker.revision && selectedWorker.sessionGeneration && !["archived", "stopping", "stopped"].includes(selectedWorker.status)
+    ? JSON.stringify([executionScope, tree.goal.revision.toString(), selectedWorker.id, selectedWorker.revision.toString(),
+      selectedWorker.sessionId, selectedWorker.sessionGeneration.toString()]) : undefined;
   const remote = destination?.scope === executionScope ? destination.selected : undefined;
   const runPaired = (action: PairedWorkerActionView) => {
     const manage = latestControllerRef.current.managePairedWorker;
@@ -631,7 +636,7 @@ export function CollaborationGoalPanel({
               <label className="is-wide">{t("collaboration.workerAssignment")}<textarea maxLength={32_000} rows={3} value={workerEdit.assignment} onChange={(event) => { const value = event.currentTarget.value; setWorkerEdit((current) => current === undefined ? current : ({ ...current, assignment: value })); }} /></label>
               <div><Button type="submit" disabled={collaborationReadOnly || pendingAction !== undefined}><Save aria-hidden="true" />{t("common.save")}</Button><Button onClick={() => setWorkerEdit(undefined)}>{t("common.cancel")}</Button></div>
             </form> : <p className="collaboration-panel__assignment">{selectedWorker.assignment}</p>}
-            {workerRuntimeEdit?.workerId === selectedWorker.id && selectedWorker.sessionId !== undefined && (() => {
+            {runtimeScope && workerRuntimeEdit?.scope === runtimeScope && (() => {
               const runtimeBackends = [...new Map(workerTargets.map((candidate) => [candidate.backendId, controller.state.snapshot.backends.find((backend) => backend.id === candidate.backendId)?.name ?? candidate.backendId])).entries()];
               const runtimeModels = models.filter((candidate) => candidate.available && candidate.backendId === workerRuntimeEdit.backendId);
               const selectedRuntimeModel = runtimeModels.find((candidate) => modelKey(candidate) === workerRuntimeEdit.modelKey);
@@ -644,17 +649,17 @@ export function CollaborationGoalPanel({
                 const edit = workerRuntimeEdit;
                 const targetSessionId = selectedWorker.sessionId!;
                 void runMutation(`worker-runtime:${selectedWorker.id}`, async (signal) => {
-                  if (typeof latestControllerRef.current.setRuntimeModel === "function") {
-                    await latestControllerRef.current.setRuntimeModel(targetSessionId, {
-                      backendId: edit.backendId,
-                      providerId: selectedRuntimeModel.providerId,
-                      modelId: selectedRuntimeModel.modelId,
-                      ...(edit.effort === "" ? {} : { effort: edit.effort }),
-                      fastMode: edit.fastMode
-                    });
-                  } else {
-                    await latestControllerRef.current.setModel(targetSessionId, selectedRuntimeModel.providerId, selectedRuntimeModel.modelId, edit.effort === "" ? undefined : edit.effort, edit.fastMode);
-                  }
+                  signal.throwIfAborted();
+                  if (!latestControllerRef.current.setRuntimeModel) throw new Error(t("collaboration.actionFailed"));
+                  await latestControllerRef.current.setRuntimeModel(targetSessionId, {
+                    workerTarget: { goalId: tree.goal.id, leadSessionId: session.id, expectedGoalRevision: { value: tree.goal.revision },
+                      workerId: selectedWorker.id, expectedWorkerRevision: { value: selectedWorker.revision }, expectedSessionGeneration: selectedWorker.sessionGeneration! },
+                    backendId: edit.backendId,
+                    providerId: selectedRuntimeModel.providerId,
+                    modelId: selectedRuntimeModel.modelId,
+                    ...(edit.effort === "" ? {} : { effort: edit.effort }),
+                    fastMode: edit.fastMode
+                  });
                   return latestControllerRef.current.getCollaborationGoal(tree.goal.id, session.id, signal);
                 }).then((succeeded) => {
                   if (succeeded) {
@@ -703,14 +708,14 @@ export function CollaborationGoalPanel({
               {selectedWorker.sessionId !== undefined && <Button onClick={() => latestControllerRef.current.navigate({ kind: "session", sessionId: selectedWorker.sessionId! })}><Play aria-hidden="true" />{t("collaboration.workerTask")}</Button>}
               {goalActive && selectedWorker.status !== "archived" && !selectedWorker.focused && <Button disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => void runMutation(`focus:${selectedWorker.id}`, (signal) => latestControllerRef.current.focusCollaborationWorker(tree.goal, selectedWorker, signal))}><Target aria-hidden="true" />{t("collaboration.focus")}</Button>}
               {goalActive && selectedWorker.status !== "archived" && <Button disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => setWorkerEdit({ workerId: selectedWorker.id, label: selectedWorker.label, role: selectedWorker.role, assignment: selectedWorker.assignment })}><Pencil aria-hidden="true" />{t("common.edit")}</Button>}
-              {goalActive && selectedWorker.status !== "archived" && selectedWorker.sessionId !== undefined && !collaborationReadOnly && <Button disabled={pendingAction !== undefined} onClick={() => {
+              {runtimeScope && <Button disabled={pendingAction !== undefined} onClick={() => {
                 const liveSession = controller.state.snapshot.sessions.find((candidate) => candidate.id === selectedWorker.sessionId);
                 const currentBackendId = liveSession?.backendId ?? selectedWorker.route.backendId ?? workerTargets.find((candidate) => candidate.id === selectedWorker.route.targetId)?.backendId ?? controller.state.snapshot.backends[0]?.id ?? "";
                 const backendModels = models.filter((candidate) => candidate.available && candidate.backendId === currentBackendId);
                 const matchedModel = backendModels.find((candidate) => candidate.providerId === (liveSession?.model?.providerId ?? selectedWorker.route.providerId) && candidate.modelId === (liveSession?.model?.modelId ?? selectedWorker.route.modelId)) ?? backendModels[0];
                 setWorkerEdit(undefined);
                 setWorkerRuntimeEdit({
-                  workerId: selectedWorker.id,
+                  scope: runtimeScope,
                   backendId: currentBackendId,
                   modelKey: matchedModel === undefined ? "" : modelKey(matchedModel),
                   effort: liveSession?.effort ?? selectedWorker.route.effort ?? "",

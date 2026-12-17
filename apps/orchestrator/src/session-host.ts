@@ -3207,6 +3207,7 @@ export class SessionHost {
     return this.#withSessionRuntimeControlLock(input.sessionId, async () => {
       input.assertAuthority?.();
       await this.takeOverLocalAgentVisibleSession(input.sessionId);
+      input.assertAuthority?.();
       const stored = this.#store.getSession(input.sessionId);
       if (stored.descriptor.deletedAt !== undefined || stored.descriptor.archived) {
         throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "Archived or deleted tasks cannot change runtime selection.");

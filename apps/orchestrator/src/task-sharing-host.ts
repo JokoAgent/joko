@@ -337,6 +337,7 @@ export class TaskSharingHost {
     }
     if (payload.case === "setSessionRuntime") {
       const change = payload.value;
+      if (change.workerTarget) throw denied("Worker runtime changes require the task owner.");
       if (change.backendId !== undefined && change.backendId !== this.options.store.getSession(lease.scope.sessionId).descriptor.backendId) throw denied("Changing Backend requires the task owner.");
       if (change.expectedRuntimeGeneration < 0n || change.expectedRuntimeGeneration > BigInt(Number.MAX_SAFE_INTEGER)
         || [change.backendId, change.providerId, change.modelId].some(field => field !== undefined && (!field || field.length > 256 || /[\u0000-\u001f\u007f]/u.test(field)))

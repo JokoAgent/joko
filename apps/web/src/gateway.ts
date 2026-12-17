@@ -4252,7 +4252,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   }
 
   setRuntimeModel(sessionId: string, selection: SessionRuntimeModelSelection): Promise<void> {
-    if (this.#taskSharing !== undefined) return this.setSharedTaskRuntime(sessionId, selection);
+    if (this.#taskSharing !== undefined) {
+      if (selection.workerTarget) throw new GatewayError("Worker runtime changes require the task owner.");
+      return this.setSharedTaskRuntime(sessionId, selection);
+    }
     return this.sessionRuntimeGateway().setRuntimeModel(sessionId, selection);
   }
 

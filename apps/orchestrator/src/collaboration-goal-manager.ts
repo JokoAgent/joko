@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { assertExtensionWorkerPlan, isExtensionTaskControlled, resolveExtensionWorkerPermissionMode } from "./extension-tasks.js";
 import { activeIncomingWorkers, incomingPairedWorker } from "./paired-worker-execution.js";
+import { currentWorkerRuntimeSession } from "./worker-runtime-target.js";
 import { assertPairedWorkerLabelAvailable } from "./collaboration-worker-label.js";
 import { collaborationInputDelivery } from "./collaboration-input-delivery.js";
 import { readWorkerDispatches } from "./worker-dispatch-receipts.js";
@@ -2209,7 +2210,8 @@ export class CollaborationGoalManager {
       }
       throw new StoreError(`Collaboration worker not found: ${input.workerRef}`);
     }
-    if (worker.status === "archived" || worker.status === "stopped" || worker.sessionId === undefined) {
+    if (worker.status === "archived" || worker.status === "stopping" || worker.status === "stopped"
+      || worker.sessionId === undefined || worker.sessionGeneration === undefined) {
       throw new CollaborationGoalManagerError("WORKER_NOT_MUTABLE", "Cannot change runtime on a stopped, archived, or unprovisioned worker.");
     }
     const { patch } = input;
@@ -2232,15 +2234,20 @@ export class CollaborationGoalManager {
     ) {
       throw new CollaborationGoalManagerError("INVALID_ARGS", "At least one runtime selection axis is required.");
     }
-    if (isExtensionTaskControlled(this.#store, input.callerLeadSessionId)) {
-      const workerSession = this.#store.getSession(worker.sessionId).descriptor;
-      if (patch.modelGroup !== undefined || (patch.backendId !== undefined && patch.backendId !== workerSession.backendId)) {
+    const sessionId = worker.sessionId;
+    const target = { goalId: goal.id, leadSessionId: goal.leadSessionId, goalRevision: goal.revision,
+      workerId: worker.id, workerRevision: worker.revision, sessionId, sessionGeneration: BigInt(worker.sessionGeneration) };
+    const assertWorker = () => {
+      assertCurrent();
+      const workerSession = currentWorkerRuntimeSession(this.#store, target);
+      if (!workerSession) throw new CollaborationGoalManagerError("WORKER_NOT_MUTABLE", "The worker or its team changed.");
+      if (isExtensionTaskControlled(this.#store, input.callerLeadSessionId)
+        && (patch.modelGroup !== undefined || (patch.backendId !== undefined && patch.backendId !== workerSession.backendId))) {
         throw new AuthorizationError("A plugin team worker cannot switch backends or model groups outside its approved plan.");
       }
-    }
-    const sessionId = worker.sessionId;
+    };
     return this.#withLock(worker.id, async () => {
-      assertCurrent();
+      assertWorker();
       if (this.#sessionHost.getSessionRuntimeControl === undefined || this.#sessionHost.setSessionRuntimeControl === undefined) {
         throw new CollaborationGoalManagerError("COLLABORATION_WORKER_ROUTE_UNAVAILABLE", "Runtime switching is unavailable on this host.");
       }
@@ -2257,7 +2264,7 @@ export class CollaborationGoalManager {
           expectedGeneration,
           ...(patch.effort === undefined ? {} : { effort: patch.effort }),
           ...(patch.fastMode === undefined ? {} : { fastMode: patch.fastMode }),
-          assertAuthority: assertCurrent,
+          assertAuthority: assertWorker,
           ...(input.signal === undefined ? {} : { signal: input.signal })
         });
       } else {
@@ -2272,7 +2279,7 @@ export class CollaborationGoalManager {
             ...(patch.fastMode === undefined ? {} : { fastMode: patch.fastMode })
           },
           source: "agent",
-          assertAuthority: assertCurrent,
+          assertAuthority: assertWorker,
           allowNativeProviderHandoff: true
         });
       }

@@ -203,6 +203,12 @@ it("does not let a task guest dispatch, resume, approve or switch through an own
   if (switchSource.mutation?.payload.case !== "setSessionRuntime") throw new Error("Missing runtime selection");
   switchSource.mutation.payload.value.backendId = "another-local";
   expect(() => runtime.prepareOperation(guest.lease, switchSource)).toThrow(/not available/);
+  switchSource.mutation.payload.value.backendId = local.id;
+  switchSource.mutation.payload.value.workerTarget = create(contract.CollaborationWorkerRuntimeTargetSchema, {
+    goalId: "team", leadSessionId: "lead", workerId: "worker", expectedGoalRevision: { value: 1n },
+    expectedWorkerRevision: { value: 1n }, expectedSessionGeneration: 1n
+  });
+  expect(() => runtime.prepareOperation(guest.lease, switchSource)).toThrow(/not available/);
   f.store.upsertBackend({ ...local, capabilities: new Map([["model.remote_execution", { key: "model.remote_execution", supported: true }]]) });
   const requests = [
     create(contract.SubmitOperationRequestSchema, { operationId: "guest-resume", mutation: { payload: { case: "resumeSession", value: { sessionId: "session" } } } }),

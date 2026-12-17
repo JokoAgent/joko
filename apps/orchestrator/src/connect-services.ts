@@ -388,6 +388,7 @@ import {
 } from "./schedule-extensions.js";
 import { nextOccurrence, type ScheduleTiming } from "./scheduler.js";
 import { materializedSessionRuntimeState, SESSION_RUNTIME_STATE_SETTING_KEY } from "./session-runtime-state.js";
+import { assertWorkerRuntimeTarget } from "./worker-runtime-target.js";
 import { validDraftId } from "./session-prewarm.js";
 import {
   configuredSessionRuntimeFallback,
@@ -3187,7 +3188,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const control = dependencies.sessionHost.getSessionRuntimeControl(request.sessionId);
       const handoff = request.handoffEventId === undefined ? undefined : new SessionRuntimeHandoffStore(dependencies.store)
         .inspect(request.sessionId, strictDerivationIdentity(request.handoffEventId, "handoff_event_id"));
-      return { control: { generation: BigInt(control.generation), baseline: toProtoRuntimeProfile(control.baseline),
+      return { control: { generation: BigInt(control.generation), workerTargetSupported: true, baseline: toProtoRuntimeProfile(control.baseline),
         effective: toProtoRuntimeProfile(control.effective),
         ...(control.pending ? { pending: toProtoRuntimeProfile(control.pending.profile), pendingGeneration: BigInt(control.pending.generation) } : {}),
         handoffState: control.handoffState ?? "", ...dependencies.sessionHost.taskModelGroupSelectionState(request.sessionId, control) },
@@ -20761,6 +20762,11 @@ async function dispatchMutation(
       const value = payload.value, expectedGeneration = Number(value.expectedRuntimeGeneration);
       if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration < 0) throw invalidArgument("The runtime generation is invalid.");
       return effectOperation(dependencies, operationId, connection, mutation, payload.case, { accepted: true }, async () => {
+        const assertAuthority = () => {
+          dependencies.connections.fence(connection);
+          assertWorkerRuntimeTarget(dependencies.store, value);
+        };
+        if (value.workerTarget) assertAuthority();
         const modelGroupSwitch = value.taskModelGroupSwitch;
         const explicitRoute = value.backendId !== undefined || value.providerId !== undefined || value.modelId !== undefined
           || value.effort !== undefined || value.fastMode !== undefined || value.ultrafastMode !== undefined;
@@ -20790,7 +20796,7 @@ async function dispatchMutation(
             ...(value.modelId === undefined ? {} : { modelId: value.modelId }),
             ...(value.effort === undefined ? {} : { effort: value.effort }),
             ...(value.fastMode === undefined && value.ultrafastMode === undefined ? {} : { fastMode: contract.decodeModelSpeed(value) }) },
-          assertAuthority: () => dependencies.connections.fence(connection), allowNativeProviderHandoff: true, ownerOperationId: operationId });
+          assertAuthority, allowNativeProviderHandoff: true, ownerOperationId: operationId });
       });
     }
     case "setSessionModel": {

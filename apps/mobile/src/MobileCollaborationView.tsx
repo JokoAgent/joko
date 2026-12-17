@@ -4,7 +4,7 @@ import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
 import type { MobileTaskModelGroupCatalog } from "./mobile-task-model-groups";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
-import { mobileWorkerRoles, normalizeMobileWorkerForm, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerRuntimeSelection, type MobileWorkerTarget } from "./mobile-collaboration";
+import { mobileWorkerRoles, mobileWorkerRuntimeScope, normalizeMobileWorkerForm, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerRuntimeSelection, type MobileWorkerTarget } from "./mobile-collaboration";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileModelSupportsSpeed, mobilePermissionModeLabel } from "./mobile-runtime-controls";
@@ -91,7 +91,7 @@ export function mobilePairedActionLabel(kind: MobilePairedAction["kind"], locale
 }
 export function MobileCollaborationViewContent(props: MobileCollaborationViewProps) {
   const { colors, locale, view, form } = props, copy = mobileCollaborationCopy(locale), disabled = props.busy || props.disabled;
-  const [runtimeWorkerId, setRuntimeWorkerId] = useState<string>();
+  const [runtimeWorkerScope, setRuntimeWorkerScope] = useState<string>();
   const button = (label: string, onPress: () => void, extra = false) => <Pressable key={label} accessibilityRole="button" accessibilityLabel={label}
     disabled={disabled || extra} onPress={onPress} style={[styles.button, { borderColor: colors.border }, (disabled || extra) && styles.disabled]}>
     <Text style={{ color: colors.ink }}>{label}</Text></Pressable>;
@@ -114,20 +114,23 @@ export function MobileCollaborationViewContent(props: MobileCollaborationViewPro
       return <>
         <Text style={[styles.title, { color: colors.ink }]}>{copy.workers}</Text>
         {mobileCollaborationCapacity(view, locale) && <Text style={{ color: colors.muted }}>{mobileCollaborationCapacity(view, locale)}</Text>}
-        {activeLocal.map(worker => <View key={worker.workerId}>
-          <Pressable accessibilityRole="button" accessibilityLabel={`${worker.label} · ${mobileWorkerStatus(worker, locale)}`}
-            accessibilityHint={copy.archive} disabled={disabled || !worker.sessionId}
-            onPress={() => props.onOpen(worker)} onLongPress={() => props.onArchive(worker)} style={[styles.worker, { borderColor: colors.border }]}>
-            <Text style={{ color: colors.ink }}>{worker.label} · {worker.role}</Text><Text style={{ color: colors.muted }}>{mobileWorkerStatus(worker, locale)}</Text>
-            {!!worker.error?.message && <Text style={{ color: colors.negative }}>{worker.error.message}</Text>}
-          </Pressable>
-          {props.onWorkerRuntime && worker.sessionId && view.tree?.goal?.status === CollaborationGoalStatus.ACTIVE && props.targets.length > 0 && (
-            runtimeWorkerId === worker.workerId
-              ? <WorkerRuntimeEditor worker={worker} targets={props.targets} colors={colors} locale={locale} disabled={disabled} onSave={(selection) => { setRuntimeWorkerId(undefined); props.onWorkerRuntime!(worker, selection); }} onCancel={() => setRuntimeWorkerId(undefined)} />
-              : button(`${copy.changeRuntime} · ${worker.label}`, () => setRuntimeWorkerId(worker.workerId))
-          )}
-          {button(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
-        </View>)}
+        {activeLocal.map(worker => {
+          const scope = mobileWorkerRuntimeScope(view, worker);
+          return <View key={worker.workerId}>
+            <Pressable accessibilityRole="button" accessibilityLabel={`${worker.label} · ${mobileWorkerStatus(worker, locale)}`}
+              accessibilityHint={copy.archive} disabled={disabled || !worker.sessionId}
+              onPress={() => props.onOpen(worker)} onLongPress={() => props.onArchive(worker)} style={[styles.worker, { borderColor: colors.border }]}>
+              <Text style={{ color: colors.ink }}>{worker.label} · {worker.role}</Text><Text style={{ color: colors.muted }}>{mobileWorkerStatus(worker, locale)}</Text>
+              {!!worker.error?.message && <Text style={{ color: colors.negative }}>{worker.error.message}</Text>}
+            </Pressable>
+            {props.onWorkerRuntime && scope && props.targets.length > 0 && (
+              runtimeWorkerScope === scope
+                ? <WorkerRuntimeEditor worker={worker} targets={props.targets} colors={colors} locale={locale} disabled={disabled} onSave={(selection) => { setRuntimeWorkerScope(undefined); props.onWorkerRuntime!(worker, selection); }} onCancel={() => setRuntimeWorkerScope(undefined)} />
+                : button(`${copy.changeRuntime} · ${worker.label}`, () => setRuntimeWorkerScope(scope))
+            )}
+            {button(`${copy.archive} · ${worker.label}`, () => props.onArchive(worker))}
+          </View>;
+        })}
         {activePaired.map(worker => <PairedWorkerRow key={worker.workerId} worker={worker} {...props} />)}
         {(archivedLocal.length > 0 || archivedPaired.length > 0) && <>
           <Text style={[styles.label, { color: colors.muted }]}>{copy.archived}</Text>

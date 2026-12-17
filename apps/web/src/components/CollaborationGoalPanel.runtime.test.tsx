@@ -222,6 +222,8 @@ describe("CollaborationGoalPanel in-place worker runtime switching (D3-A3)", () 
     await act(async () => saveBtn.click());
 
     await vi.waitFor(() => expect(setRuntimeModel).toHaveBeenCalledWith("worker-session-1", {
+      workerTarget: { goalId: "goal-1", leadSessionId: "lead-1", expectedGoalRevision: { value: 1n },
+        workerId: "worker-1", expectedWorkerRevision: { value: 1n }, expectedSessionGeneration: 1n },
       backendId: "codex",
       providerId: "openai",
       modelId: "gpt-5.4",

@@ -486,6 +486,20 @@ describe("Collaboration Goal production chain", () => {
     tree = required(second.tree, "second worker tree");
     expect(second.worker).toMatchObject({ assignment: "", status: CollaborationWorkerStatus.IDLE });
     expect(tree.queue.filter(entry => entry.dispatch?.workerId === second.worker!.workerId)).toEqual([]);
+    const idleWorker = required(second.worker, "idle Worker");
+    const idleSession = required(idleWorker.sessionId, "idle Worker Session");
+    const readRuntime = async () => required((await paired.clients.session.getSessionRuntimeControl({ sessionId: idleSession })).control, "Worker runtime");
+    const originalRuntime = await readRuntime();
+    expect(originalRuntime.workerTargetSupported).toBe(true);
+    const stale = await submit(paired.clients.operation, paired.connectionId, create(OperationMutationSchema, {
+      payload: { case: "setSessionRuntime", value: { sessionId: idleSession, expectedRuntimeGeneration: originalRuntime.generation,
+        backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effort: "off", fastMode: false,
+        workerTarget: { goalId, leadSessionId, expectedGoalRevision: tree.goal!.revision!, workerId: idleWorker.workerId,
+          expectedWorkerRevision: idleWorker.revision!, expectedSessionGeneration: required(idleWorker.sessionGeneration, "Worker generation") + 1n } } }
+    }), "collaboration-e2e-stale-worker-runtime");
+    expect(stale.state).toBe(OperationState.FAILED);
+    expect(stale.error?.message).toContain("Worker or its team changed");
+    expect(await readRuntime()).toEqual(originalRuntime);
     const explicitWork = await sendWorkerMessage(paired, tree, second.worker!.workerId, "Verify the second durable result.", "collaboration-e2e-explicit-first-work");
     expect(explicitWork.dispatch?.workerId).toBe(second.worker!.workerId);
     const sessionCountBeforeHardLimit = fixture.application.store.listSessions({ includeArchived: true }).length;

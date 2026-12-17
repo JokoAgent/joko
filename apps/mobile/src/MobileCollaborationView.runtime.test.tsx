@@ -70,6 +70,8 @@ describe("MobileCollaborationViewContent in-place worker runtime switching (D3-A
       label: "Reviewer",
       role: "reviewer",
       sessionId: "worker-sess-1",
+      sessionGeneration: 3n,
+      revision: { value: 5n },
       status: CollaborationWorkerStatus.IDLE,
       route: create(CollaborationWorkerRouteSchema, {
         backendId: "pi",
@@ -84,6 +86,8 @@ describe("MobileCollaborationViewContent in-place worker runtime switching (D3-A
       goal: create(CollaborationGoalSchema, {
         goalId: "g-1",
         leadSessionId: "lead-1",
+        sessionGeneration: 1n,
+        revision: { value: 2n },
         status: CollaborationGoalStatus.ACTIVE
       }),
       workers: [worker]
@@ -138,7 +142,7 @@ describe("MobileCollaborationViewContent in-place worker runtime switching (D3-A
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     roots.push(root);
-    await act(async () => {
+    const renderTeam = () => act(async () => {
       root.render(createElement(MobileCollaborationViewContent, {
         colors: {
           surface: "#151517",
@@ -172,6 +176,7 @@ describe("MobileCollaborationViewContent in-place worker runtime switching (D3-A
       }));
     });
 
+    await renderTeam();
     const clickLabel = async (label: string) => {
       const btn = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
       expect(btn, `Expected button "${label}"`).not.toBeNull();
@@ -192,5 +197,12 @@ describe("MobileCollaborationViewContent in-place worker runtime switching (D3-A
       effortId: "high",
       fastMode: false
     });
+
+    await clickLabel("Change runtime · Reviewer");
+    expect(host.querySelector('button[aria-label="Save runtime"]')).not.toBeNull();
+    tree.workers[0] = { ...worker, sessionGeneration: 4n };
+    await renderTeam();
+    expect(host.querySelector('button[aria-label="Save runtime"]')).toBeNull();
+    expect(onWorkerRuntime).toHaveBeenCalledOnce();
   });
 });

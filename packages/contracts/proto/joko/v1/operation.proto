@@ -991,6 +991,7 @@ message SetSessionRuntimeMutation {
   TaskModelGroupSwitch task_model_group_switch = 9;
   TaskModelGroupSelection task_model_group = 10;
   uint64 task_model_group_session_generation = 11;
+  CollaborationWorkerRuntimeTarget worker_target = 12;
 }
 
 message SendInputMutation {
@@ -2078,4 +2079,15 @@ message ProjectArchiveSessionGuard {
 
 message ProjectArchiveFinalGuard {
   repeated string reviewed_skipped_session_ids = 1;
+}
+
+// A change initiated from the Lead's team view must still refer to the
+// observed local worker, independently of the model control generation.
+message CollaborationWorkerRuntimeTarget {
+  string goal_id = 1;
+  string lead_session_id = 2;
+  Revision expected_goal_revision = 3;
+  string worker_id = 4;
+  Revision expected_worker_revision = 5;
+  uint64 expected_session_generation = 6;
 }

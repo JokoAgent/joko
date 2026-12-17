@@ -9403,6 +9403,53 @@ describe("native mobile connection and operation ownership", () => {
     }
   });
 
+  it("binds Worker runtime changes to the observed team, task and generation and retains unknown receipts", async () => {
+    const network = fakeNetwork(), tree = create(CollaborationGoalTreeSchema, {
+      goal: { goalId: "team", leadSessionId: "session", sessionGeneration: 8n, status: CollaborationGoalStatus.ACTIVE, revision: { value: 5n } },
+      workers: [{ workerId: "worker", goalId: "team", sessionId: "worker-session", sessionGeneration: 11n,
+        revision: { value: 7n }, status: CollaborationWorkerStatus.IDLE }]
+    });
+    network.collaborationRpc = vi.fn((_credential, _id, _generation, assert) => ({
+      list: async (signal: AbortSignal) => {
+        assert(signal); return [{ $typeName: "joko.v1.CollaborationGoalAccess", goal: tree.goal, role: CollaborationSessionRole.LEAD }];
+      }, get: async () => clone(CollaborationGoalTreeSchema, tree)
+    } as unknown as MobileCollaborationRpc));
+    const readControl = vi.fn(async () => create(TaskShareRuntimeControlSchema, { generation: 23n, workerTargetSupported: true }));
+    network.getSessionRuntimeControl = readControl;
+    const app = client(network, memoryStorage(credential).storage); await app.start(); await app.select("session");
+    const api = app.taskCollaborationApi()!, signal = new AbortController().signal, view = await api.load(signal);
+    const worker = view.tree!.workers[0]!, change = () => api.setWorkerRuntime!(view, worker, {
+      backendId: "backend", providerId: "provider", modelId: "model", effortId: "high", fastMode: "ultrafast"
+    }, signal);
+    for (const patch of [{ sessionGeneration: 12n }, { sessionId: "different" }, { status: CollaborationWorkerStatus.STOPPING },
+      { revision: { ...worker.revision!, value: 8n } }]) {
+      tree.workers[0] = { ...worker, ...patch };
+      await expect(change()).rejects.toThrow("selected worker changed");
+    }
+    expect(readControl).not.toHaveBeenCalled();
+    tree.workers[0] = worker;
+    readControl.mockResolvedValueOnce(create(TaskShareRuntimeControlSchema, { generation: 23n }));
+    await expect(change()).rejects.toThrow("Update the host");
+    expect(network.submit).not.toHaveBeenCalled();
+    await expect(change()).resolves.toMatchObject({ role: "lead" });
+    expect(vi.mocked(network.submit).mock.calls[0]?.[2].payload).toMatchObject({ case: "setSessionRuntime", value: {
+      sessionId: "worker-session", expectedRuntimeGeneration: 23n, backendId: "backend", providerId: "provider", modelId: "model",
+      effort: "high", ultrafastMode: true, workerTarget: { goalId: "team", leadSessionId: "session", expectedGoalRevision: { value: 5n },
+        workerId: "worker", expectedWorkerRevision: { value: 7n }, expectedSessionGeneration: 11n }
+    } });
+    vi.mocked(network.submit).mockImplementationOnce(async (_, operationId) => create(OperationSchema, {
+      operationId, connectionId: credential.connectionId, state: OperationState.CONFLICT, error: { message: "Worker changed" }
+    }));
+    await expect(change()).rejects.toThrow("Worker changed");
+    expect(app.state.pending).toEqual([]);
+    vi.mocked(network.submit).mockRejectedValueOnce(new Error("lost response"));
+    await expect(change()).rejects.toThrow("not confirmed");
+    expect(app.state.pending).toMatchObject([{ kind: "session-model", sessionId: "worker-session" }]);
+    await expect(change()).rejects.toThrow("previous Worker runtime");
+    expect(network.submit).toHaveBeenCalledTimes(3);
+    app.dispose();
+  });
+
   it("denies worker escalation, archives only self with original lead authority, and retires collaboration reads", async () => {
     const network = fakeNetwork(), tree = create(CollaborationGoalTreeSchema, { goal: { goalId: "goal", leadSessionId: "lead-session", revision: { value: 1n } },
       workers: [{ workerId: "self", goalId: "goal", sessionId: "session", revision: { value: 1n }, status: CollaborationWorkerStatus.IDLE },

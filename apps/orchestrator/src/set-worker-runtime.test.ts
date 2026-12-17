@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { create } from "@bufbuild/protobuf";
+import { SetSessionRuntimeMutationSchema } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
 import { EXTENSION_TASK_OWNER_SCOPE, OperationalStore } from "@joko/store";
@@ -13,6 +15,7 @@ import {
 } from "./collaboration-tool-provider.js";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { SessionRuntimeControlError } from "./session-host.js";
+import { assertWorkerRuntimeTarget } from "./worker-runtime-target.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -311,7 +314,46 @@ async function createFixture() {
   return { store, goal: goalTree.goal, worker, manager, provider, makeCtx, callTool, setSessionRuntimeControl, selectWorkerTaskModelGroup };
 }
 
+it("revalidates the original team and Worker under the runtime lock without fencing ordinary task changes", async () => {
+  const f = await createFixture();
+  const goal = f.store.getCollaborationGoal(f.goal.id), worker = f.store.getCollaborationWorker(f.worker.id);
+  const change = create(SetSessionRuntimeMutationSchema, {
+    sessionId: worker.sessionId!, expectedRuntimeGeneration: 4n, backendId: "pi", modelId: "gpt-5.4",
+    workerTarget: { goalId: goal.id, leadSessionId: goal.leadSessionId, expectedGoalRevision: { value: goal.revision },
+      workerId: worker.id, expectedWorkerRevision: { value: worker.revision }, expectedSessionGeneration: BigInt(worker.sessionGeneration!) }
+  });
+  const target = change.workerTarget!;
+  expect(() => assertWorkerRuntimeTarget(f.store, change)).not.toThrow();
+  for (const patch of [{ leadSessionId: worker.sessionId! }, { workerId: "another" },
+    { expectedGoalRevision: { ...target.expectedGoalRevision!, value: goal.revision + 1n } },
+    { expectedSessionGeneration: target.expectedSessionGeneration + 1n }]) {
+    expect(() => assertWorkerRuntimeTarget(f.store, { ...change, workerTarget: { ...target, ...patch } })).toThrow(/changed/);
+  }
+  expect(() => assertWorkerRuntimeTarget(f.store, { ...change, sessionId: goal.leadSessionId })).toThrow(/changed/);
+  expect(() => assertWorkerRuntimeTarget(f.store, { ...change, workerTarget: { ...target, expectedSessionGeneration: 0n } })).toThrow(/original team/);
+  f.store.setSetting("service", EXTENSION_TASK_OWNER_SCOPE, goal.leadSessionId, {
+    version: 1, extensionId: "ext.demo", resourceId: "res-1", installation: "inst-1",
+    operationId: "op-ext-1", fingerprint: "fp-1", sessionId: goal.leadSessionId
+  });
+  expect(() => assertWorkerRuntimeTarget(f.store, { ...change, backendId: "codex" })).toThrow(/approved Backend/);
+  f.store.updateCollaborationWorkerAssignment({ workerId: worker.id, callerLeadSessionId: goal.leadSessionId,
+    expectedRevision: worker.revision, assignment: "Recheck the edited task" });
+  expect(() => assertWorkerRuntimeTarget(f.store, change)).toThrow(/changed/);
+  expect(() => assertWorkerRuntimeTarget(f.store, create(SetSessionRuntimeMutationSchema, { sessionId: worker.sessionId! }))).not.toThrow();
+});
+
 describe("set_worker_runtime collaboration tool (D3-A3)", () => {
+  it("rejects a Worker revision change while waiting for the worker lock", async () => {
+    const f = await createFixture();
+    const worker = f.store.getCollaborationWorker(f.worker.id);
+    const pending = f.manager.setWorkerRuntime({ goalId: f.goal.id, callerLeadSessionId: f.goal.leadSessionId,
+      workerRef: worker.id, patch: { effort: "high" } });
+    f.store.updateCollaborationWorkerAssignment({ workerId: worker.id, callerLeadSessionId: f.goal.leadSessionId,
+      expectedRevision: worker.revision, assignment: "Re-evaluate the new assignment" });
+    await expect(pending).rejects.toMatchObject({ code: "WORKER_NOT_MUTABLE" });
+    expect(f.setSessionRuntimeControl).not.toHaveBeenCalled();
+  });
+
   it("exposes set_worker_runtime to leads, applies in-place model/effort/fast switches, stages cross-backend handoffs, and supports model_group", async () => {
     expect(COLLABORATION_GOAL_NESTED_TOOLS.some((tool) => tool.name === "set_worker_runtime" && tool.role === "lead")).toBe(true);
     const f = await createFixture();

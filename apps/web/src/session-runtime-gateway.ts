@@ -1,6 +1,6 @@
-import { create } from "@bufbuild/protobuf";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { createClient, type Transport } from "@connectrpc/connect";
-import { SessionService, SetSessionRuntimeMutationSchema, encodeModelSpeed, type OperationMutation, type TaskShareRuntimeControl } from "@joko/contracts";
+import { SessionService, SetSessionRuntimeMutationSchema, encodeModelSpeed, type CollaborationWorkerRuntimeTargetSchema, type OperationMutation, type TaskShareRuntimeControl } from "@joko/contracts";
 
 export interface SessionRuntimeModelSelection {
   readonly backendId: string;
@@ -8,6 +8,7 @@ export interface SessionRuntimeModelSelection {
   readonly modelId: string;
   readonly effort?: string;
   readonly fastMode: boolean | "ultrafast";
+  readonly workerTarget?: MessageInitShape<typeof CollaborationWorkerRuntimeTargetSchema>;
 }
 export interface SessionRuntimeGatewayPort {
   capture(): { readonly transport: Transport; readonly signal: AbortSignal; readonly assertCurrent: () => void };
@@ -31,7 +32,9 @@ export function createSessionRuntimeGateway(port: SessionRuntimeGatewayPort) {
       const control = await createClient(SessionService, scope.transport).getSessionRuntimeControl({ sessionId }, { signal: scope.signal });
       scope.assertCurrent();
       if (!control.control || control.control.handoffState === "unknown") throw new Error("The previous runtime handoff needs to be recovered.");
+      if (selection.workerTarget && !control.control.workerTargetSupported) throw new Error("Update the host before changing a Worker runtime.");
       await port.submit({ case: "setSessionRuntime", value: create(SetSessionRuntimeMutationSchema, { sessionId,
+        ...(selection.workerTarget && { workerTarget: selection.workerTarget }),
         expectedRuntimeGeneration: control.control.generation, backendId: selection.backendId,
         providerId: selection.providerId, modelId: selection.modelId,
         ...(selection.effort === undefined ? {} : { effort: selection.effort }), ...encodeModelSpeed(selection.fastMode) }) });
