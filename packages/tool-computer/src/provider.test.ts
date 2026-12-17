@@ -1877,7 +1877,7 @@ describe("public computer automation surface", () => {
       expect(connection.callRequests).toHaveLength(beforePidBlock);
 
       // USER_INPUT_ACTIVE blocks bring_to_front when idle < 3000ms, negative, NaN, or rejected.
-      for (const activeValue of [2_999, -1, Number.NaN]) {
+      for (const activeValue of [2_999, -1, Number.NaN, undefined]) {
         idleMs = activeValue;
         await expect(provider.callTool(fence, "bring_to_front", { pid: 42, window_id: 7 }))
           .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "USER_INPUT_ACTIVE" } });

@@ -760,18 +760,18 @@ export class ComputerToolProvider {
     } catch (error) {
       if (operationSignal.aborted || isAbortError(error)) throw abortError();
       if (error instanceof ComputerToolProviderError) throw error;
-      assertCurrent();
+    }
+    assertCurrent();
+    if (idleMs === undefined) {
       return errorToolResult("USER_INPUT_ACTIVE", {
         tool: name,
         action: name,
         idle_ms: null,
         required_idle_ms: USER_INPUT_ACTIVE_WINDOW_MS,
-        message: "Physical keyboard or pointer activity could not be verified idle; foreground input was not sent.",
-        hint: "Physical keyboard or pointer input was active within the last 3 seconds. Wait for the user to finish or use background window-targeted actions."
+        message: "Could not verify that the keyboard and pointer are idle. Foreground input was blocked.",
+        hint: "Reconnect the desktop host or use background window-targeted actions."
       });
     }
-    assertCurrent();
-    if (idleMs === undefined) return undefined;
     if (!Number.isFinite(idleMs) || idleMs < USER_INPUT_ACTIVE_WINDOW_MS) {
       return errorToolResult("USER_INPUT_ACTIVE", {
         tool: name,

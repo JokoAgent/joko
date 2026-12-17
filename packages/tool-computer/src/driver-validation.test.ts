@@ -74,7 +74,7 @@ describe("Computer D4-4B-C4: outputSchema validation, fullscreen input fence, ma
 
   it("blocks desktop pointer input when physical input occurred after get_desktop_state capture started", async () => {
     let nowMs = 100_000;
-    let systemIdleMs = 10_000;
+    let systemIdleMs: number | undefined = 10_000;
     const callTool = vi.fn(async (name: string) => {
       if (name === "get_desktop_state") {
         nowMs += 500;
@@ -130,6 +130,14 @@ describe("Computer D4-4B-C4: outputSchema validation, fullscreen input fence, ma
     const cap = await provider.callTool(fence, "get_desktop_state", { screenshot_out_file: "/tmp/unused.png" });
     expect(cap.isError).not.toBe(true);
     const captureId = (cap.structuredContent as { capture_id: string }).capture_id;
+
+    // The host can disappear after capture. Missing telemetry cannot prove that the user stayed idle.
+    systemIdleMs = undefined;
+    await expect(provider.callTool(fence, "click", {
+      target: { kind: "desktop", display_id: "primary" },
+      delivery_mode: "foreground", capture_id: captureId, x: 100, y: 100
+    })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "USER_INPUT_ACTIVE", data: { idle_ms: null } } });
+    expect(callTool.mock.calls.filter(([toolName]) => toolName === "click")).toHaveLength(0);
 
     // Advance 10s; user moved the mouse 4s ago (idle > 3s, BUT AFTER captureStartedAt = 100_000!).
     nowMs = 110_000;
