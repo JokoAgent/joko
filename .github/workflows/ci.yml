@@ -201,7 +201,9 @@ jobs:
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         env: *mounted_env
         shell: bash
-        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-desktop-updates.e2e.test.ts
+        run: |
+          pnpm --filter @joko/device-peer exec vitest run --reporter=verbose src/node-agent-executor.test.ts -t 'counts each reviewed application shortcut'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-desktop-updates.e2e.test.ts
       - name: Verify reviewed SSH host creation and its original key and trust receipt
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         shell: bash

@@ -28,6 +28,7 @@ import {
   desktopWindowSetupPatch,
   desktopAppearanceSetupPatch,
   decodeRendererPreferences,
+  rendererPreferenceCount,
   DevicePeerAcknowledgementSchema,
   DevicePeerCapabilityKind,
   HostedAgentPeerMethod,
@@ -434,10 +435,12 @@ export class NodeDevicePeerAgentExecutor {
             operationId: action.operationId, ownerDeviceId: action.ownerDeviceId, rendererReviewRejected: true }) };
         }
         if (action.group.case === "menubar" || action.group.case === "windowBehavior" || action.group.case === "appearance" || action.group.case === "rendererPreferences") {
-          const fields = action.group.case === "menubar" ? menubarSetupPatch(action.group.value) : action.group.case === "windowBehavior"
-            ? desktopWindowSetupPatch(action.group.value) : action.group.case === "appearance" ? desktopAppearanceSetupPatch(action.group.value) : decodeRendererPreferences(action.group.value, true);
+          const fieldCount = action.group.case === "rendererPreferences"
+            ? rendererPreferenceCount(decodeRendererPreferences(action.group.value, true))
+            : Object.keys(action.group.case === "menubar" ? menubarSetupPatch(action.group.value)
+              : action.group.case === "windowBehavior" ? desktopWindowSetupPatch(action.group.value) : desktopAppearanceSetupPatch(action.group.value)).length;
           if (typeof receipt === "boolean" || ![receipt.appliedFields, receipt.retainedFields].every(n => Number.isInteger(n) && n >= 0)
-            || receipt.appliedFields + receipt.retainedFields !== Object.keys(fields).length) {
+            || receipt.appliedFields + receipt.retainedFields !== fieldCount) {
             throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);
           }
         } else if (typeof receipt !== "boolean") throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);

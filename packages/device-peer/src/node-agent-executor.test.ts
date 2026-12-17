@@ -10,6 +10,7 @@ import {
   DevicePeerCapabilityKind,
   type DevicePeerCommand,
   DevicePeerCommandSchema,
+  encodeRendererPreferences,
   DevicePeerCreateRemoteDesktopOfferActionSchema,
   DevicePeerEffectKind,
   DevicePeerExchangeRemoteDesktopIceActionSchema,
@@ -116,6 +117,34 @@ const roots: string[] = [];
 afterEach(async () => {
   vi.useRealTimers();
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
+});
+
+it("counts each reviewed application shortcut in the original Desktop receipt and rejects a collapsed count", async () => {
+  const ownerDeviceId = crypto.randomUUID();
+  const command = create(DevicePeerCommandSchema, {
+    capability: DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS, effect: DevicePeerEffectKind.SIDE_EFFECT,
+    controllerDeviceId: ownerDeviceId, action: { case: "applyDesktopSetupSetting", value: {
+      ownerDeviceId, operationId: crypto.randomUUID(), connectionId: crypto.randomUUID(),
+      group: { case: "rendererPreferences", value: {
+        ownerDeviceId, clientStoreId: crypto.randomUUID(),
+        ...encodeRendererPreferences({ streamFadeEnabled: false, appShortcuts: { platform: "linux", entries: [
+          { action: "search-tasks", combo: { code: "KeyJ", key: "j", meta: false, ctrl: true, alt: true, shift: true } },
+          { action: "toggle-sidebar", combo: null }, { action: "open-terminal", combo: null }
+        ] } })
+      } }
+    } }
+  });
+  const apply = vi.fn().mockResolvedValueOnce({ appliedFields: 3, retainedFields: 1 })
+    .mockResolvedValueOnce({ appliedFields: 1, retainedFields: 1 });
+  const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(await testRoot(), "recent.json"),
+    desktopSetup: { read: vi.fn(), apply } });
+  try {
+    expect((await execute(executor, command)).at(-1)?.payload).toMatchObject({
+      case: "desktopSetupSetting", value: { ownerDeviceId, copied: true, appliedFields: 3, retainedFields: 1 }
+    });
+    expect((await execute(executor, command)).at(-1)?.phase).toBe(DevicePeerResponsePhase.FAILED);
+    expect(apply).toHaveBeenCalledTimes(2);
+  } finally { await executor.retire(); }
 });
 
 describe("Node Device peer recent project ownership", () => {
