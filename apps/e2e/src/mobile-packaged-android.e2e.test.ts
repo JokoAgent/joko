@@ -1195,9 +1195,12 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
     await interaction("tap", () => tapNode(action));
   };
   const assertQueued = async () => {
-    await scrollToNode(item => shows(item, "Queued new tasks"), "the queued task section", "earlier", "newTask.form");
+    // Android exposes the section label even when only the bottom of its cancel
+    // button is visible. Seek the queued row, never the editable title field.
+    const queuedTitle = (item: AndroidUiNode) => item.className !== "android.widget.EditText" && shows(item, title);
+    await scrollToNode(queuedTitle, "the original queued task title", "earlier", "newTask.form");
     await waitFor(nodes, items => items.some(item => shows(item, "Queued new tasks"))
-      && items.some(item => shows(item, title)) && items.some(item => shows(item, "Waiting for the original node")), "the original queued task in the native editor");
+      && items.some(queuedTitle) && items.some(item => shows(item, "Waiting for the original node")), "the original queued task in the native editor");
     expect(await task()).toEqual([]);
   };
   await returnToAndroidTasks();
