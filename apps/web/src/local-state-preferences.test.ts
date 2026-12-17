@@ -2,13 +2,34 @@ import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_UI_PREFERENCES, LocalState, type UiPreferences } from "./local-state.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, withSidebarOwnerLayout } from "./sidebar-layout.js";
 import { subscribeAppearancePreferencesChange } from "./appearance-preference-sync.js";
-import { withAppShortcutOverride, type AppShortcutCombo } from "./app-shortcuts.js";
+import { currentAppShortcutPlatform, withAppShortcutOverride, type AppShortcutCombo } from "./app-shortcuts.js";
 import { subscribeAppShortcutPreferencesChange } from "./app-shortcut-preference-sync.js";
 import { subscribeSessionNotificationPreferenceChange } from "./session-notification-preference-sync.js";
 import { subscribeLocalePreferenceChange } from "./locale-preference-sync.js";
 import { subscribeConversationPreferencesChange } from "./conversation-preference-sync.js";
 
 describe("cross-window durable UI preference mutations", () => {
+  it("rechecks approved application shortcuts against late edits and replays the original per-action receipt", async () => {
+    const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database), check = () => {};
+    const clientStoreId = await local.initializeSetupAppearanceOwner(), retire = local.bindRendererDocument(clientStoreId);
+    const combo = { code: "KeyG", ctrl: true, alt: true, shift: true, meta: false };
+    const platform = currentAppShortcutPlatform(), entries = [{ action: "search-tasks", combo }, { action: "new-maker", combo: null },
+      { action: "toggle-sidebar", combo: null }, { action: "open-partner:p-1", combo: { ...combo, code: "KeyM" } }];
+    const body = { kind: "applyPreferences" as const, requestId: crypto.randomUUID(), clientStoreId, expiresAt: Date.now() + 60_000,
+      operationKey: "a".repeat(64), bodyHash: "b".repeat(64), values: { appShortcuts: { platform, entries } } };
+    local.approveRendererPreferences(clientStoreId, body.operationKey, body.bodyHash, body.expiresAt, check);
+    await local.savePreferences({ ...DEFAULT_UI_PREFERENCES, appShortcutOverrides: { "open-terminal": combo, "new-maker": { ...combo, code: "KeyY" } } });
+    await expect(local.applySetupRendererPreferences({ ...body, values: { appShortcuts: {
+      platform: platform === "win32" ? "linux" : "win32", entries } } }, check)).rejects.toThrow("platform");
+    const receipt = { kind: "applied", appliedFields: 2, retainedFields: 2 };
+    expect(await local.applySetupRendererPreferences(body, check)).toEqual(receipt);
+    expect((await local.readSetupRendererPreferences(clientStoreId, check)).appShortcuts).toEqual({ platform,
+      entries: [{ action: "open-terminal", combo }, { action: "new-maker", combo: { ...combo, code: "KeyY" } }, entries[2], entries[3]] });
+    await local.mutatePreferences(current => ({ ...current, appShortcutOverrides: {} }));
+    expect(await local.applySetupRendererPreferences(body, check)).toEqual(receipt);
+    expect((await local.readSetupRendererPreferences(clientStoreId, check)).appShortcuts).toBeUndefined();
+    retire();
+  });
   it("binds application preference approval to this document, database, body and expiry while replaying a committed original independently", async () => {
     const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database), check = () => {};
     const clientStoreId = await local.initializeSetupAppearanceOwner(), retire = local.bindRendererDocument(clientStoreId);

@@ -607,6 +607,7 @@ const desktopApi = Object.freeze({
         if (request.kind === "apply" && Object.entries(request.values as object).some(([field, value]) => !["uiFamily", "codeFamily", "terminalFamily",
           "uiSize", "codeSize", "terminalSize", "windowZoom"].includes(field) || !(typeof value === "number" || typeof value === "string" && value.length <= 256))) return;
         if (request.kind === "applyPreferences" && Object.entries(request.values as object).some(([field, value]) => {
+          if (field === "appShortcuts") return !validSetupShortcuts(value);
           if (field === "theme") return !["system", "dark", "light"].includes(value);
           if (field === "locale") return !["system", "en", "zh-CN"].includes(value);
           if (field === "composerSendShortcut") return !["enter", "modifier-enter"].includes(value);
@@ -2634,6 +2635,25 @@ function isPortableExtensionLibraryPath(value: unknown): value is string {
     && !segment.startsWith(".") && !segment.endsWith(".") && !segment.endsWith(" ")
     && EXTENSION_LIBRARY_PATH_SEGMENT.test(segment) && !EXTENSION_LIBRARY_WINDOWS_RESERVED.test(segment)
     && !EXTENSION_LIBRARY_SQLITE_SIDECAR.test(segment));
+}
+
+function validSetupShortcuts(value: unknown): boolean {
+  if (!exactRecord(value, ["platform", "entries"]) || value.platform !== process.platform
+    || !Array.isArray(value.entries) || !value.entries.length || value.entries.length > 1024) return false;
+  const actions = new Set<string>();
+  for (const entry of value.entries) {
+    if (!exactRecord(entry, ["action", "combo"]) || typeof entry.action !== "string"
+      || !/^[a-zA-Z][a-zA-Z0-9._:-]{0,159}$/u.test(entry.action) || Object.hasOwn(Object.prototype, entry.action) || actions.has(entry.action)) return false;
+    actions.add(entry.action);
+    const combo = entry.combo;
+    if (combo === null) continue;
+    const keys = ["code", "meta", "ctrl", "alt", "shift"];
+    if (!exactRecord(combo, keys) && !exactRecord(combo, [...keys, "key"])) return false;
+    if (typeof combo.code !== "string" || !/^[a-zA-Z][a-zA-Z0-9]{0,63}$/u.test(combo.code)
+      || combo.key !== undefined && (typeof combo.key !== "string" || combo.key.length > 64 || /\p{Cc}/u.test(combo.key))
+      || ["meta", "ctrl", "alt", "shift"].some(key => typeof combo[key] !== "boolean")) return false;
+  }
+  return true;
 }
 
 function exactRecord(value: unknown, keys: readonly string[]): value is Record<string, unknown> {

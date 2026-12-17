@@ -39,12 +39,17 @@ export function createDesktopSetupUpdatePort(options: {
         options.appearance?.readPreferences?.(() => fence(check)), options.keepAwake?.().readPortable()]);
       const remoteDesktopEnabled = options.remoteDesktopEnabled?.();
       fence(check);
+      const platform = process.platform;
+      const appShortcuts = platform === "win32" || platform === "darwin" || platform === "linux"
+        ? { platform, entries: preferences?.values.appShortcuts?.entries ?? [] } as const : undefined;
+      if (preferences?.values.appShortcuts && preferences.values.appShortcuts.platform !== platform) throw new Error("Shortcut platform changed.");
       return create(DevicePeerDesktopSetupSettingsResultSchema, {
         ...(auto ? { autoUpdate: { ownerDeviceId: deviceId, ...auto } } : {}),
         ...(channel ? { updateChannel: { ownerDeviceId: deviceId, ...channel } } : {}),
         menubar, windowBehavior: window?.windowBehavior,
         appearance: appearance && { ownerDeviceId: deviceId, clientStoreId: appearance.clientStoreId, ...appearance.values },
-        rendererPreferences: preferences && { ownerDeviceId: deviceId, clientStoreId: preferences.clientStoreId, ...encodeRendererPreferences(preferences.values) },
+        rendererPreferences: preferences && { ownerDeviceId: deviceId, clientStoreId: preferences.clientStoreId,
+          ...encodeRendererPreferences({ ...preferences.values, ...(appShortcuts && { appShortcuts }) }) },
         keepAwake: keepAwake && { ownerDeviceId: deviceId, ...keepAwake },
         remoteDesktopEnabled,
         partial: supported && !menubar || window?.partial === true || Boolean(options.appearance && !appearance
@@ -68,6 +73,7 @@ export function createDesktopSetupUpdatePort(options: {
           throw new Error("Choose these preferences in the local reviewing Desktop.");
         }
         const values = decodeRendererPreferences(group, true);
+        if (values.appShortcuts && values.appShortcuts.platform !== process.platform) throw new Error("Choose shortcuts for this operating system.");
         const bodyHash = createHash("sha256").update(toBinary(SetupRendererPreferencesSchema, group)).digest("hex");
         return options.appearance.applyPreferences(group.clientStoreId, { kind: "applyPreferences", operationKey: desktopSetupKey([...scope, "rendererPreferences"]), bodyHash, values }, current);
       }

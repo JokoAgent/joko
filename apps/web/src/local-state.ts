@@ -25,7 +25,7 @@ import {
 import { persistentWebSecretEncryptionAvailable, randomUuid, sha256HexSync } from "./web-crypto.js";
 import { assertSavedConnectionOwner } from "./connection-owner.js";
 import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue, readDesktopAppearanceValues,
-  readRendererPreferenceValues, rendererPreferenceFields, type RendererPreferenceField, type RendererPreferenceValues,
+  readRendererPreferenceValues, rendererPreferenceCount, rendererPreferenceFields, type RendererPreferenceField, type RendererPreferenceValues,
   type DesktopAppearanceField, type DesktopAppearanceRequest, type DesktopAppearanceValues } from "@joko/contracts";
 import type { PendingTaskSharingAction } from "./task-sharing.js";
 import { extensionSettingsProfileKey, parsePendingExtensionSettingsOperation, sameExtensionSettingsOperation, type PendingExtensionSettingsOperation } from "./extension-settings-operation.js";
@@ -40,7 +40,8 @@ import { normalizeSelectionQuoteDrafts } from "./selection-quote.js";
 import { appendQuoteToComposerDocument } from "./composer-quote-document.js";
 import type { PendingHistoryRewind, PendingMessageEdit, PendingMessageFork, PendingSideChatDraft } from "./model.js";
 import { mergeRejectedComposerDraft } from "./composer-draft-recovery.js";
-import { normalizeAppShortcutOverrides, type AppShortcutOverrides } from "./app-shortcuts.js";
+import { currentAppShortcutPlatform, normalizeAppShortcutOverrides, type AppShortcutOverrides } from "./app-shortcuts.js";
+import { mergeSetupAppShortcuts } from "./setup-app-shortcuts.js";
 import {
   DEFAULT_APPEARANCE_PREFERENCES,
   normalizeAppearancePreferences,
@@ -2262,15 +2263,18 @@ export class LocalState {
     check();
     if (owner !== clientStoreId || !isDesktopAppearanceStoreId(owner)) throw new Error("The original application database is unavailable.");
     const current = readableSetupPreferences(stored), defaults = rendererDefaults(selected, stored);
-    return readRendererPreferenceValues(Object.fromEntries(rendererPreferenceFields
+    const entries = Object.entries(current.appShortcutOverrides).map(([action, combo]) => ({ action, combo }));
+    return readRendererPreferenceValues({ ...Object.fromEntries(rendererPreferenceFields
       .filter(key => (current[key] !== DEFAULT_UI_PREFERENCES[key] || defaults.has(key) || receiving && key === "theme" && defaults.has("legacyTheme"))
         && (key !== "locale" || current.locale !== "en-XA"))
-      .map(key => [key, current[key]])));
+      .map(key => [key, current[key]])), ...(entries.length ? { appShortcuts: { platform: currentAppShortcutPlatform(), entries } } : {}) });
   }
 
   async applySetupRendererPreferences(request: Extract<DesktopAppearanceRequest, { kind: "applyPreferences" }>, check: () => void) {
     const values = readRendererPreferenceValues(request.values), fields = rendererPreferenceFields.filter(key => values[key] !== undefined);
-    if (!fields.length || !/^[0-9a-f]{64}$/.test(request.operationKey) || !/^[0-9a-f]{64}$/.test(request.bodyHash)) throw new Error("Invalid application preference operation.");
+    const count = rendererPreferenceCount(values);
+    if (!count || !/^[0-9a-f]{64}$/.test(request.operationKey) || !/^[0-9a-f]{64}$/.test(request.bodyHash)) throw new Error("Invalid application preference operation.");
+    if (values.appShortcuts && values.appShortcuts.platform !== currentAppShortcutPlatform()) throw new Error("Shortcut platform changed.");
     check();
     const transaction = this.#database.transaction(PREFERENCE_STORE, "readwrite"), store = transaction.objectStore(PREFERENCE_STORE);
     const done = transactionDone(transaction); void done.catch(() => {});
@@ -2282,7 +2286,7 @@ export class LocalState {
       check();
       if (original !== undefined) {
         if (!original || original.bodyHash !== request.bodyHash || !Number.isInteger(original.appliedFields) || !Number.isInteger(original.retainedFields)
-          || original.appliedFields < 0 || original.retainedFields < 0 || original.appliedFields + original.retainedFields !== fields.length) throw new Error("Invalid original preference receipt.");
+          || original.appliedFields < 0 || original.retainedFields < 0 || original.appliedFields + original.retainedFields !== count) throw new Error("Invalid original preference receipt.");
         await done;
         return { kind: "applied", appliedFields: original.appliedFields as number, retainedFields: original.retainedFields as number } as const;
       }
@@ -2298,7 +2302,12 @@ export class LocalState {
         if (values[key] === DEFAULT_UI_PREFERENCES[key]) defaults.add(key);
         appliedFields++;
       }
-      const counts = { appliedFields, retainedFields: fields.length - appliedFields };
+      if (values.appShortcuts) {
+        const merged = mergeSetupAppShortcuts(values.appShortcuts, currentAppShortcutPlatform(), current.appShortcutOverrides);
+        next.appShortcutOverrides = merged.next;
+        appliedFields += merged.accepted.length;
+      }
+      const counts = { appliedFields, retainedFields: count - appliedFields };
       check();
       if (appliedFields) { store.put(persistedUiPreferences(next), "ui"); store.put([...defaults], setupRendererDefaults); }
       store.put({ bodyHash: request.bodyHash, ...counts }, receiptKey);

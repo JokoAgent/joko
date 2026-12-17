@@ -3922,7 +3922,11 @@ export function useAppController(): AppController {
           } else {
             const existing = await local.readSetupRendererPreferences(target.clientStoreId, assertCurrent, true);
             assertCurrent(); signal.throwIfAborted();
-            destinationOverrides = { ...destinationOverrides, rendererPreferences: { ...target, ...encodeRendererPreferences(existing) } };
+            const refreshed = encodeRendererPreferences(existing);
+            const appShortcuts = target.appShortcuts && (refreshed.appShortcuts
+              ? refreshed.appShortcuts.platform === target.appShortcuts.platform ? refreshed.appShortcuts : undefined
+              : { ...target.appShortcuts, entries: [] });
+            destinationOverrides = { ...destinationOverrides, rendererPreferences: { ...target, ...refreshed, appShortcuts } };
           }
         }
         let skills: import("./setup-skill-migration.js").SetupSkillsPreview | undefined;

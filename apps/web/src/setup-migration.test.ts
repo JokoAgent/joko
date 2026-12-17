@@ -1,9 +1,41 @@
 import { create } from "@bufbuild/protobuf";
 import { BackendMemoryKind, ManagedProcessPriority, ProviderKind, SetupBuiltinTool, SetupCredentialHintsSchema, SetupDesktopMenubarSetting_Currency as MenuCurrency,
   SetupDesktopMenubarSetting_Scope as MenuScope, SetupDesktopMenubarSetting_StatusText as MenuStatus,
-  SetupDesktopWindowCloseSetting_Choice as CloseChoice, SetupMcpServersSchema, SetupSettingsOverridesSchema, encodeRendererPreferences } from "@joko/contracts";
+  SetupDesktopWindowCloseSetting_Choice as CloseChoice, SetupMcpServersSchema, SetupSettingsOverridesSchema, encodeRendererPreferences,
+  decodeRendererPreferences, rendererPreferenceCount, type RendererAppShortcuts } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { createSetupMigrationPlan, planSetupGroups, setupCredentialChecklist, setupLocalPermissionChecklist } from "./setup-migration.js";
+
+it("previews only same-platform application shortcuts and validates the whole ordered selection against local bindings", () => {
+  const setup = (appShortcuts?: RendererAppShortcuts) => create(SetupSettingsOverridesSchema, {
+    rendererPreferences: { ownerDeviceId: "desktop", clientStoreId: crypto.randomUUID(), ...encodeRendererPreferences(appShortcuts ? { appShortcuts } : {}) }
+  });
+  const combo = { code: "KeyJ", key: "j", meta: true, ctrl: true, alt: true, shift: false };
+  const entries = [
+    { action: "search-tasks", combo }, { action: "open-partner:p-1", combo }, { action: "toggle-sidebar", combo: null },
+    { action: "new-maker", combo }, { action: "session-prev", combo: null }, { action: "unknown-action", combo: null },
+    { action: "open-terminal", combo: { ...combo, ctrl: false, alt: false, code: "KeyQ" } },
+    { action: "open-partner:p-2", combo: { ...combo, code: "KeyG" } }
+  ];
+  const source = setup({ platform: "darwin", entries });
+  for (const other of [setup(), setup({ platform: "win32", entries: [] })]) {
+    const [group] = planSetupGroups(source, other);
+    expect(group!.fields.map(row => row.status)).toEqual(entries.map(() => "unavailable"));
+    expect(group!.mutation.value).not.toHaveProperty("appShortcuts", expect.anything());
+  }
+  const destination = setup({ platform: "darwin", entries: [{ action: "new-maker", combo: null }, { action: "session-prev", combo: null }] });
+  const [group] = planSetupGroups(source, destination);
+  expect(group!.fields.map(row => row.status)).toEqual(["ready", "unavailable", "ready", "keep", "same", "unavailable", "unavailable", "ready"]);
+  if (group!.mutation.case !== "rendererPreferences") throw new Error("Missing renderer mutation");
+  const result = decodeRendererPreferences(group!.mutation.value, true);
+  expect(result.appShortcuts?.entries).toEqual([entries[0], entries[2], entries[7]]);
+  expect(rendererPreferenceCount(result)).toBe(3);
+  expect(() => decodeRendererPreferences(setup({ platform: "darwin", entries: [] }).rendererPreferences!, true)).toThrow("at least one");
+  expect(() => setup({ platform: "linux", entries: [entries[0]!, entries[0]!] })).toThrow("Unsupported");
+  const broken = setup({ platform: "linux", entries: [{ action: "search-tasks", combo: null }] }).rendererPreferences!;
+  broken.appShortcuts!.entries[0]!.override = { case: "disabled", value: false };
+  expect(() => decodeRendererPreferences(broken)).toThrow("disable");
+});
 
 it("offers the language tool setting only when the receiving service supports it and has not opted out", () => {
   const tool = SetupBuiltinTool.LANGUAGE_TOOLS;

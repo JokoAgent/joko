@@ -595,6 +595,15 @@ describe("main application preload deep-link occurrence fence", () => {
     expect(receive).not.toHaveBeenCalled();
     deliver({}, { occurrence: "current", request });
     expect(receive).toHaveBeenCalledExactlyOnceWith(request);
+    const combo = { code: "KeyJ", ctrl: true, alt: true, shift: true, meta: false };
+    const entries = [{ action: "search-tasks", combo }, { action: "toggle-sidebar", combo: null }];
+    const migrate = (appShortcuts: unknown) => deliver({}, { occurrence: "current", request: { ...request, kind: "applyPreferences", values: { appShortcuts } } });
+    migrate({ platform: "linux", entries });
+    migrate({ platform: "win32", entries: [...entries, entries[0]] });
+    migrate({ platform: "win32", entries: [{ action: "search-tasks", combo: { ...combo, path: "file:///local" } }] });
+    expect(receive).toHaveBeenCalledTimes(1);
+    migrate({ platform: "win32", entries });
+    expect(receive).toHaveBeenCalledTimes(2);
     expect(api.authorize(id)).toBe(false);
     expect(loaded.synchronousChannels).toContain(DESKTOP_CHANNELS.setupAppearanceAuthorize);
     await api.ready(id);

@@ -47,9 +47,9 @@ export async function applyDesktopSetup(options: { peers: DevicePeerOwner; store
     throw new ConnectError("Review these application preferences on their receiving Desktop.", Code.PermissionDenied);
   }
   if (group.case === "menubar" || group.case === "windowBehavior" || group.case === "appearance" || group.case === "rendererPreferences") {
-    try { fieldCount = Object.keys(group.case === "menubar" ? contract.menubarSetupPatch(group.value) : group.case === "windowBehavior"
-      ? contract.desktopWindowSetupPatch(group.value) : group.case === "appearance" ? contract.desktopAppearanceSetupPatch(group.value)
-      : contract.decodeRendererPreferences(group.value, true)).length; }
+    try { fieldCount = group.case === "rendererPreferences" ? contract.rendererPreferenceCount(contract.decodeRendererPreferences(group.value, true))
+      : Object.keys(group.case === "menubar" ? contract.menubarSetupPatch(group.value) : group.case === "windowBehavior"
+        ? contract.desktopWindowSetupPatch(group.value) : contract.desktopAppearanceSetupPatch(group.value)).length; }
     catch { throw new ConnectError("Choose supported native preferences for one destination.", Code.InvalidArgument); }
     actionGroup = group;
   } else {
@@ -67,7 +67,8 @@ export async function applyDesktopSetup(options: { peers: DevicePeerOwner; store
     if (current[group.case]?.ownerDeviceId !== ownerDeviceId || group.case === "windowBehavior" &&
       contract.desktopWindowSetupFields.some(field => group.value[field] && !current.windowBehavior?.[field])
       || group.case === "appearance" && current.appearance?.clientStoreId !== group.value.clientStoreId
-      || group.case === "rendererPreferences" && current.rendererPreferences?.clientStoreId !== group.value.clientStoreId) {
+      || group.case === "rendererPreferences" && (current.rendererPreferences?.clientStoreId !== group.value.clientStoreId
+        || group.value.appShortcuts && current.rendererPreferences.appShortcuts?.platform !== group.value.appShortcuts.platform)) {
       throw new ConnectError("The destination Desktop does not expose these native settings.", Code.FailedPrecondition);
     }
   }

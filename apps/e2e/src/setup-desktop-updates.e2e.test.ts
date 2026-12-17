@@ -968,7 +968,7 @@ mounted("reviews the same code in two managed Desktop settings and saves the MCP
   }
 });
 
-mounted("imports application preferences only from the reviewing managed document and recovers its original database receipt", { timeout: 180_000 }, async () => {
+mounted.each([false, true])("imports application preferences only from the reviewing managed document and recovers its original database receipt (shortcuts %s)", { timeout: 180_000 }, async includeShortcuts => {
   const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR!;
   let destination = await RealPiSystemFixture.start({ webDirectory });
   const source = await RealPiSystemFixture.start({ webDirectory, corsOrigins: [destination.baseUrl] });
@@ -984,12 +984,17 @@ mounted("imports application preferences only from the reviewing managed documen
     let targetRenderer = await mountAppearanceRenderer(targetContext, destination.baseUrl, native);
     const incoming = { theme: "light", locale: "en", sessionNotificationsEnabled: false, streamFadeEnabled: false, messageNavRailEnabled: false,
       composerSendShortcut: "modifier-enter", composerFollowUpBehavior: "steer", webLinkOpenPreference: "sidebar" } as const;
-    await appearanceRow(sourceRenderer.page, { ...incoming, localLinkOpenPreference: "external", personalizationPrompts: { private: "source only" } });
+    const combo = { code: "KeyJ", key: "j", meta: false, ctrl: true, alt: true, shift: true };
+    const entries = includeShortcuts ? [{ action: "search-tasks", combo }, { action: "toggle-sidebar", combo: null },
+      { action: "open-terminal", combo: null }] : [];
+    const overrides = Object.fromEntries(entries.map(({ action, combo }) => [action, combo]));
+    await appearanceRow(sourceRenderer.page, { ...incoming, localLinkOpenPreference: "external", personalizationPrompts: { private: "source only" },
+      ...(includeShortcuts ? { appShortcutOverrides: overrides } : {}) });
     await appearanceRow(targetRenderer.page, { sessionNotificationsEnabled: false, chatWidthPercent: 70 });
     sourceHost = await attach(source, from.owner, from.hostKey, false, false, undefined, sourceRenderer.host);
     targetHost = await attach(destination, to.owner, to.hostKey, "rendererPreferences", false, undefined, targetRenderer.host);
     const sourceState = await waitFor(() => read(from.owner), value => Boolean(value.rendererPreferences), "original source application database", 20_000);
-    expect(contract.decodeRendererPreferences(sourceState.rendererPreferences!)).toEqual(incoming);
+    expect(contract.decodeRendererPreferences(sourceState.rendererPreferences!)).toEqual({ ...incoming, appShortcuts: { platform: process.platform, entries } });
     const targetState = await waitFor(() => read(to.owner), value => Boolean(value.rendererPreferences), "original local reviewer database", 20_000);
     const owner = targetState.rendererPreferences!, setting = { ownerDeviceId: owner.ownerDeviceId, clientStoreId: owner.clientStoreId, streamFadeEnabled: false };
     expect(setting.clientStoreId).not.toBe(sourceState.rendererPreferences!.clientStoreId);
@@ -1000,6 +1005,10 @@ mounted("imports application preferences only from the reviewing managed documen
     await submit(to.owner, { case: "setDeviceControllerAllowed", value: { controllerDeviceId: outside.deviceId, allowed: true } });
     expect((await read(outside)).rendererPreferences?.ownerDeviceId).toBe(to.owner.deviceId);
     await expect(submit(outside, payload)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    if (includeShortcuts) await expect(submit(to.owner, { case: "applySetupSettingsGroup", value: { group: {
+      case: "rendererPreferences", value: { ...setting, appShortcuts: { ...sourceState.rendererPreferences!.appShortcuts!,
+        platform: process.platform === "win32" ? "darwin" : "win32" } }
+    } } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
     const unreviewedId = randomUUID();
     expect((await submit(to.owner, payload, unreviewedId)).operation?.state).toBe(contract.OperationState.FAILED);
     expect((await to.owner.clients.operation.getOperation({ operationId: unreviewedId })).operation?.state).toBe(contract.OperationState.FAILED);
@@ -1031,10 +1040,11 @@ mounted("imports application preferences only from the reviewing managed documen
     await section.getByRole("button", { name: "Preview source settings" }).click();
     const group = section.locator("fieldset").filter({ has: page.getByRole("checkbox", { name: "Application preferences", exact: true }) });
     await group.waitFor();
-    expect(await group.locator("li").count()).toBe(8);
+    expect(await group.locator("li").count()).toBe(8 + entries.length);
     expect(await group.getByRole("checkbox").isChecked()).toBe(false);
     await group.getByRole("checkbox").check();
-    await appearanceRow(page, { composerSendShortcut: "modifier-enter" });
+    const lateBinding = { ...combo, code: "KeyG", key: "g" };
+    await appearanceRow(page, { composerSendShortcut: "modifier-enter", ...(includeShortcuts ? { appShortcutOverrides: { "open-terminal": lateBinding } } : {}) });
     const requests: Uint8Array[] = [];
     function observe(document: Page) { document.on("request", r => {
       if (r.url() !== destination.baseUrl + "/joko.v1.OperationService/SubmitOperation") return;
@@ -1052,6 +1062,10 @@ mounted("imports application preferences only from the reviewing managed documen
     const pending = (await to.owner.clients.operation.getOperation({ operationId: original.operationId })).operation!;
     expect(pending.state).toBe(contract.OperationState.RUNNING);
     expect(await appearanceRow(page)).toMatchObject({ ...incoming, chatWidthPercent: 70 });
+    if (includeShortcuts) {
+      expect((await appearanceRow(page)).appShortcutOverrides).toEqual({ ...overrides, "open-terminal": lateBinding });
+      expect(original.mutation!.payload).toMatchObject({ value: { group: { value: { appShortcuts: sourceState.rendererPreferences!.appShortcuts } } } });
+    }
     expect(await appearanceRow(page)).not.toHaveProperty("personalizationPrompts");
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe("light");
     const preference = page.getByRole("combobox", { name: "Messages sent during a run", exact: true });
@@ -1079,11 +1093,13 @@ mounted("imports application preferences only from the reviewing managed documen
     await restored.getByRole("button", { name: "Check original receipt" }).click();
     expect(requests).toHaveLength(1);
     await restored.getByRole("button", { name: "Retry original Desktop setting" }).click();
-    await restored.getByText("Application preferences · 6 copied · 1 kept locally during apply", { exact: true }).waitFor();
+    await restored.getByText(includeShortcuts ? "Application preferences · 8 copied · 2 kept locally during apply"
+      : "Application preferences · 6 copied · 1 kept locally during apply", { exact: true }).waitFor();
     expect(requests).toHaveLength(2); expect(requests[1]).toEqual(requests[0]);
     expect((await resumed.clients.operation.getOperation({ operationId: original.operationId })).operation).toMatchObject({
       state: contract.OperationState.SUCCEEDED, requestSha256Hex: pending.requestSha256Hex,
-      result: { payload: { case: "setupSettingsGroup", value: { appliedFields: 6, retainedFields: 1 } } } });
+      result: { payload: { case: "setupSettingsGroup", value: includeShortcuts ? { appliedFields: 8, retainedFields: 2 } : { appliedFields: 6, retainedFields: 1 } } } });
+    if (includeShortcuts) expect((await appearanceRow(targetRenderer.page)).appShortcutOverrides).toEqual({ ...overrides, "open-terminal": lateBinding });
     expect((await appearanceRow(targetRenderer.page)).composerFollowUpBehavior).toBeUndefined();
   } finally {
     await Promise.allSettled([sourceHost?.close(), targetHost?.close(), browser.close()]);

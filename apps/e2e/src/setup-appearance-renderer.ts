@@ -38,7 +38,7 @@ export async function mountAppearanceRenderer(context: BrowserContext, origin: s
   if (managed) await page.exposeBinding("managedSetupFixtureIpc", (sender, channel: string, id?: string, value?: string) => {
     if (sender.frame !== page.mainFrame() || new URL(sender.frame.url()).origin !== origin) throw new Error("Wrong local application document.");
     if (channel === "joko:app:get-info") return { name: managed.connection.name, version: "0.1.0", defaultDeviceName: managed.connection.name,
-      platform: "linux", electronVersion: "39.0.0", persistentCredentialStorage: true };
+      platform: process.platform, electronVersion: "39.0.0", persistentCredentialStorage: true };
     if (channel === "joko:discovery:scan") return [];
     if (channel === "joko:managed-orchestrator:get-connection") return managed.connection;
     if (channel === "joko:managed-orchestrator:get-status") return { state: "ready", connection: managed.connection };
@@ -63,7 +63,7 @@ export async function mountAppearanceRenderer(context: BrowserContext, origin: s
     return route.fulfill({ contentType: "text/plain", body: String(allowed) });
   });
   await page.addInitScript({ content: `(() => {
-    const module = { exports: {} }, exports = module.exports, process = { platform: "linux", argv: [] };
+    const module = { exports: {} }, exports = module.exports, process = { platform: ${JSON.stringify(process.platform)}, argv: [] };
     const listeners = new Map(), occurrence = ${JSON.stringify(occurrence)}, authorize = ${JSON.stringify(authorize)};
     window.addEventListener("fixture-electron-message", e => listeners.get(e.detail.channel)?.({}, e.detail.value));
     const require = () => ({

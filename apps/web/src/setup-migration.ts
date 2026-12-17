@@ -10,13 +10,16 @@ import {
   SetupDesktopMenubarSetting_StatusText as MenuStatus, SetupDesktopMenubarSourceListSchema, menubarSetupPatch, menubarSourceLists, type SetupDesktopMenubarSetting,
   SetupDesktopWindowBehaviorSettingSchema, SetupDesktopWindowCloseSetting_Choice as CloseChoice, type SetupDesktopWindowBehaviorSetting,
   SetupDesktopAppearanceSettingSchema, desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue, type SetupDesktopAppearanceSetting,
-  SetupRendererPreferencesSchema, decodeRendererPreferences, rendererPreferenceFields, type RendererPreferenceField, type SetupRendererPreferences,
+  SetupRendererPreferencesSchema, decodeRendererPreferences, encodeRendererPreferences, rendererPreferenceFields, type RendererPreferenceField, type SetupRendererPreferences,
   type ApplySetupSettingsGroupMutation, type ModelRouteRefList, type Operation, type SetupMemorySettings, type SetupModelPriceEntry,
   type SetupBaseModelDisplayEntries, type SetupCatalogModelPatch, type SetupLocalModelCatalog, type SetupModelPriceOverrides, type SetupModelVisibility, type SetupSettingsOverrides, type SetupSubagentSettings
 } from "@joko/contracts";
 import type { MessageKey } from "./i18n.js";
 import type { ConnectionProfile, ModelRouteRefView, SubagentModelSettingsView } from "./model.js";
 import { sha256HexSync } from "./web-crypto.js";
+import { APP_SHORTCUT_DEFINITIONS, formatAppShortcutCombo, isAppShortcutId, isPartnerShortcutId, normalizeAppShortcutOverrides,
+  partnerIdFromShortcut, type AppShortcutOverrideValue } from "./app-shortcuts.js";
+import { mergeSetupAppShortcuts } from "./setup-app-shortcuts.js";
 
 type SettingsGroup = Exclude<ApplySetupSettingsGroupMutation["group"], { case: undefined }>;
 export type SetupGroupId = SettingsGroup["case"];
@@ -192,7 +195,8 @@ export function setupLocalPermissionChecklist(source: SetupSettingsOverrides, re
 }
 
 function hasRendererPreferences(value?: SetupRendererPreferences): value is SetupRendererPreferences {
-  return Boolean(value?.ownerDeviceId && isDesktopAppearanceStoreId(value.clientStoreId) && rendererPreferenceFields.some(key => value[key] !== undefined));
+  return Boolean(value?.ownerDeviceId && isDesktopAppearanceStoreId(value.clientStoreId)
+    && (rendererPreferenceFields.some(key => value[key] !== undefined) || value.appShortcuts?.entries.length));
 }
 
 function previewRendererPreferences(source: SetupRendererPreferences, local?: SetupRendererPreferences): SetupGroupPreview {
@@ -213,6 +217,23 @@ function previewRendererPreferences(source: SetupRendererPreferences, local?: Se
     fields.push({ label: labels[key], status, incoming: show(value), ...(saved === undefined ? {} : { local: show(saved) }),
       ...(current ? {} : { reason: "settings.setupMigration.reviewThisDesktop" as const }) });
     if (status === "ready") Object.assign(patch, { [key]: source[key] });
+  }
+  if (incoming.appShortcuts) {
+    const shortcuts = incoming.appShortcuts, destination = current?.appShortcuts;
+    const saved = destination ? normalizeAppShortcutOverrides(Object.fromEntries(destination.entries.map(item => [item.action, item.combo])), destination.platform) : {};
+    const { rows, accepted } = mergeSetupAppShortcuts(shortcuts, destination?.platform, saved);
+    const shortcutValue = (combo: AppShortcutOverrideValue): FieldValue => combo === null ? "settings.shortcuts.none"
+      : { text: formatAppShortcutCombo(combo, shortcuts.platform) };
+    for (const { entry: { action, combo }, status, saved } of rows) {
+      const label = isAppShortcutId(action) && !isPartnerShortcutId(action)
+        ? { label: APP_SHORTCUT_DEFINITIONS[action].labelKey }
+        : { label: "settings.setupMigration.shortcut" as const, backend: isPartnerShortcutId(action) ? partnerIdFromShortcut(action) : action };
+      fields.push({ ...label, status, incoming: shortcutValue(combo), ...(saved === undefined ? {} : { local: shortcutValue(saved) }),
+        ...(!destination ? { reason: "settings.setupMigration.reviewThisDesktop" as const }
+          : destination.platform !== shortcuts.platform ? { reason: "settings.setupMigration.samePlatform" as const }
+          : status === "unavailable" ? { reason: "settings.setupMigration.shortcutUnavailable" as const } : {}) });
+    }
+    if (accepted.length) patch.appShortcuts = encodeRendererPreferences({ appShortcuts: { platform: shortcuts.platform, entries: accepted } }).appShortcuts;
   }
   return { id: "rendererPreferences", fields, mutation: { case: "rendererPreferences", value: patch } };
 }

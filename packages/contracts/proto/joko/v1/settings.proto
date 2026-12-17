@@ -1527,6 +1527,28 @@ message SetupRendererPreferences {
   optional SendShortcut composer_send_shortcut = 8;
   optional FollowUp composer_follow_up_behavior = 9;
   optional WebLink web_link_open_preference = 10;
+  SetupAppShortcuts app_shortcuts = 11;
+}
+
+message SetupAppShortcuts {
+  // Supplied by the trusted Desktop host. Empty entries advertise support.
+  string platform = 1;
+  repeated SetupAppShortcut entries = 2;
+}
+message SetupAppShortcut {
+  string action = 1;
+  oneof override {
+    bool disabled = 2;
+    SetupAppShortcutCombo combo = 3;
+  }
+}
+message SetupAppShortcutCombo {
+  string code = 1;
+  optional string key = 2;
+  bool meta = 3;
+  bool ctrl = 4;
+  bool alt = 5;
+  bool shift = 6;
 }
 
 message SetupDesktopMenubarSetting {

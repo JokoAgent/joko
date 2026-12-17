@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isDesktopAppearanceStoreId, readDesktopAppearanceValues, readRendererPreferenceValues, type DesktopAppearanceReply,
+import { isDesktopAppearanceStoreId, readDesktopAppearanceValues, readRendererPreferenceValues, rendererPreferenceCount, type DesktopAppearanceReply,
   type DesktopAppearanceRequest, type DesktopAppearanceValues, type RendererPreferenceValues } from "@joko/contracts";
 import type { IpcMain, IpcMainEvent, IpcMainInvokeEvent } from "electron";
 import { DESKTOP_CHANNELS } from "./channels.js";
@@ -58,7 +58,8 @@ export class DesktopSetupAppearanceHost {
       if ((pending.request.kind !== "apply" && pending.request.kind !== "applyPreferences") || raw.kind !== "applied" || Object.keys(raw).length !== 3 || !("appliedFields" in raw) ||
         !("retainedFields" in raw) || typeof raw.appliedFields !== "number" || typeof raw.retainedFields !== "number"
         || ![raw.appliedFields, raw.retainedFields].every(n => Number.isInteger(n) && n >= 0)
-        || raw.appliedFields + raw.retainedFields !== Object.keys(pending.request.values).length) throw new TypeError();
+        || raw.appliedFields + raw.retainedFields !== (pending.request.kind === "applyPreferences"
+          ? rendererPreferenceCount(pending.request.values) : Object.keys(pending.request.values).length)) throw new TypeError();
       pending.finish({ kind: "applied", appliedFields: raw.appliedFields, retainedFields: raw.retainedFields });
     } catch { pending.finish(); throw new TypeError("Invalid appearance receipt from the original application document."); }
   }
