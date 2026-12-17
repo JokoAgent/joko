@@ -438,9 +438,31 @@ describe("Hidden Partner group native execution", () => {
       const reset = (await client.updatePartnerGroup({ groupId, expectedRevision: image.revision, avatarSelection: { value: { case: "reset", value: true } } })).group!;
       expect(reset.avatarSha256).toBeUndefined();
       await expect(client.readPartnerGroupAvatar({ groupId, sha256: image.avatarSha256 })).rejects.toMatchObject({ code: Code.NotFound });
-      await client.sendPartnerGroupMessage({ groupId, expectedRevision: reset.revision, clientId: "formal-group-message", text: "Inspect the result" });
-      await vi.waitFor(() => expect(groups.detail(groupId, paired.connection.deviceId).round.canContinue).toBe(true), { timeout: 5_000 });
-      const detail = await client.getPartnerGroup({ groupId }); expect(detail.detail?.messages.filter(message => message.authorKind === contract.PartnerGroupAuthorKind.PARTNER).length).toBeGreaterThan(0);
+      // Do not repeatedly rebuild the whole projection while the six native
+      // replies are being committed. Listen for this group's durable end.
+      let finish!: () => void;
+      const ended = new Promise<void>(resolve => { finish = resolve; });
+      const unsubscribe = f.groups.subscribe(notice => {
+        if (notice.groupId === groupId && notice.change === "round"
+          && f.groups.messages(groupId, { limit: 1 }).messages[0]?.kind === "round-end") finish();
+      });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await client.sendPartnerGroupMessage({ groupId, expectedRevision: reset.revision, clientId: "formal-group-message", text: "Inspect the result" });
+        await Promise.race([ended, new Promise<void>((_, reject) => {
+          timer = setTimeout(() => {
+            const { round, messages } = groups.detail(groupId, paired.connection.deviceId);
+            const receipts = messages.map(message => [message.authorKind, message.kind, message.noticeCode]);
+            reject(new Error("Group did not finish in 5s: " + JSON.stringify({ status: round.status, speakers: round.speakers.length, receipts })));
+          }, 5_000);
+        })]);
+      } finally { clearTimeout(timer); unsubscribe(); }
+      expect(groups.detail(groupId, paired.connection.deviceId).round.canContinue).toBe(true);
+      const detail = await client.getPartnerGroup({ groupId });
+      expect(detail.detail).toMatchObject({ roundRunning: false, canContinue: true });
+      const replies = detail.detail!.messages.filter(message => message.authorKind === contract.PartnerGroupAuthorKind.PARTNER);
+      expect(replies).toHaveLength(6);
+      for (const member of f.members) expect(replies.filter(message => message.authorPartnerId === member.id)).toHaveLength(3);
       expect(detail.detail!.group!.projectionDigest).not.toBe(avatar.projectionDigest);
       expect(detail.changeSequence).toBeGreaterThan(BigInt(cursor));
       const beforeRead = await readGroup();
