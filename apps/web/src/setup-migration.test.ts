@@ -5,6 +5,18 @@ import { BackendMemoryKind, ManagedProcessPriority, ProviderKind, SetupBuiltinTo
 import { expect, it, vi } from "vitest";
 import { createSetupMigrationPlan, planSetupGroups, setupCredentialChecklist, setupLocalPermissionChecklist } from "./setup-migration.js";
 
+it("offers the language tool setting only when the receiving service supports it and has not opted out", () => {
+  const tool = SetupBuiltinTool.LANGUAGE_TOOLS;
+  const source = create(SetupSettingsOverridesSchema, { builtinTools: { entries: [{ tool, enabled: true }] } });
+  for (const status of ["unavailable", "ready", "keep", "same"] as const) {
+    const destination = create(SetupSettingsOverridesSchema, { builtinTools: { entries: status === "unavailable" ? [] :
+      [{ tool, productDefaultEnabled: false, ...(status === "ready" ? {} : { enabled: status === "same" }) }] } });
+    const preview = createSetupMigrationPlan({ sourceOwner: "origin", source, destination, assertCurrent() {}, readSource: async () => source, submit: vi.fn() });
+    expect(preview.groups).toMatchObject([{ id: "builtinTools", fields: [{ label: "settings.languageTools.title", status }] }]);
+    expect(Boolean(preview.selectBuiltinTools?.([tool]))).toBe(status === "ready");
+  }
+});
+
 it("selects only the requested built-in tools and binds the receipt to that selection", async () => {
   const { DOCUMENTS, SSH, COLLABORATION } = SetupBuiltinTool;
   const source = create(SetupSettingsOverridesSchema, { builtinTools: { entries: [DOCUMENTS, SSH, COLLABORATION].map(tool => ({ tool, enabled: false })) } });

@@ -3,7 +3,9 @@ import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ToolPolicyEffectiveSource } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { SetupBuiltinTool, SetupBuiltinToolSettingsSchema, ToolPolicyEffectiveSource } from "@joko/contracts";
+import { LANGUAGE_TOOL_SETTING_KEY, languageToolsEnabled } from "./lsp-tool-bridge.js";
 import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -25,6 +27,24 @@ const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
 
 describe("ToolPolicySettingsRepository", () => {
+  it("migrates only an unset language tool preference through the original runtime setting", () => {
+    const { repository, store } = createFixture();
+    try {
+      const tool = SetupBuiltinTool.LANGUAGE_TOOLS;
+      const incoming = create(SetupBuiltinToolSettingsSchema, { entries: [{ tool, enabled: true }] });
+      expect(repository.portable(false).entries).toEqual([]);
+      expect(repository.portable(true).entries).toMatchObject([{ tool, productDefaultEnabled: false }]);
+      expect(repository.applyPortable(incoming)).toEqual({ appliedFields: 1, retainedFields: 0 });
+      expect(languageToolsEnabled(store.findSetting("service", "orchestrator", LANGUAGE_TOOL_SETTING_KEY)?.value)).toBe(true);
+      store.setSetting("service", "orchestrator", LANGUAGE_TOOL_SETTING_KEY, { enabled: false });
+      expect(repository.applyPortable(incoming)).toEqual({ appliedFields: 0, retainedFields: 1 });
+      expect(repository.portable(false).entries).toMatchObject([{ tool, enabled: false }]);
+      store.setSetting("service", "orchestrator", LANGUAGE_TOOL_SETTING_KEY, { enabled: "invalid" });
+      expect(() => repository.applyPortable(incoming)).toThrow();
+      expect(store.findSetting("service", "orchestrator", LANGUAGE_TOOL_SETTING_KEY)?.value).toEqual({ enabled: "invalid" });
+    } finally { store.close(); }
+  });
+
   it("resolves product, user, and project scopes with explicit reset state", () => {
     const fixture = createFixture();
     try {

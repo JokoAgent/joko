@@ -113,7 +113,8 @@ function previewBuiltinTools(source: SetupBuiltinToolSettings, local?: SetupBuil
   const labels = new Map<SetupBuiltinTool, MessageKey>([
     [SetupBuiltinTool.DOCUMENTS, "settings.setupMigration.builtinDocuments"],
     [SetupBuiltinTool.SSH, "settings.setupMigration.builtinSsh"],
-    [SetupBuiltinTool.COLLABORATION, "settings.collaboration.title"]
+    [SetupBuiltinTool.COLLABORATION, "settings.collaboration.title"],
+    [SetupBuiltinTool.LANGUAGE_TOOLS, "settings.languageTools.title"]
   ]);
   const fields: SetupFieldPreview[] = [];
   const value = create(SetupBuiltinToolSettingsSchema);

@@ -849,7 +849,7 @@ mounted("reviews remote MCP entries on two paired nodes, keeps local configurati
   });
 });
 
-mounted("imports only a selected built-in tool into new native tasks and preserves a later explicit choice and the original receipt", { timeout: 180_000 }, async () => {
+mounted.each([false, true])("imports only a selected built-in tool into new native tasks and preserves a later explicit choice and the original receipt (include language tools: %s)", { timeout: 180_000 }, async includeLanguage => {
   const targetId = "workspace-real-pi";
   const receiver = await RealPiSystemFixture.start({ enableInternalServer: true, webDirectory: process.env.JOKO_MOUNTED_WEB_DIR });
   fixtures.push(receiver);
@@ -861,8 +861,11 @@ mounted("imports only a selected built-in tool into new native tasks and preserv
   expect((await set(originalOwner, documentPolicy, false)).state).toBe(OperationState.SUCCEEDED);
   expect((await set(originalOwner, hostPolicy, false)).state).toBe(OperationState.SUCCEEDED);
   expect((await set(originalOwner, collabPolicy, false, targetId)).state).toBe(OperationState.SUCCEEDED);
+  if (includeLanguage) expect((await change(originalOwner, { case: "updateLanguageToolSettings", value: { patch: { enabled: true } } })).state).toBe(OperationState.SUCCEEDED);
+  const language = includeLanguage ? [{ tool: SetupBuiltinTool.LANGUAGE_TOOLS, enabled: true }] : [];
   const { overrides } = await originalOwner.clients.settings.getSetupSettingsOverrides({ inspectComputer: true });
-  expect(overrides?.builtinTools?.entries).toMatchObject([{ tool: SetupBuiltinTool.DOCUMENTS, enabled: false }, { tool: SetupBuiltinTool.SSH, enabled: false }]);
+  expect(overrides?.builtinTools?.entries).toMatchObject([{ tool: SetupBuiltinTool.DOCUMENTS, enabled: false }, { tool: SetupBuiltinTool.SSH, enabled: false },
+    ...language]);
   expect(overrides?.builtinTools?.entries.every(row => row.productDefaultEnabled === undefined)).toBe(true);
 
   expect((await change(targetOwner, { case: "setWorkspaceTrust", value: { workspaceId: targetId, trusted: true } })).state).toBe(OperationState.SUCCEEDED);
@@ -873,6 +876,7 @@ mounted("imports only a selected built-in tool into new native tasks and preserv
     const generation = (await targetOwner.clients.session.getSession({ sessionId: id })).session!.nativeBinding!.runtimeGeneration;
     return { id, generation };
   };
+  if (includeLanguage) await writeFile(join(receiver.workspaceDirectory, "tsconfig.json"), "{}");
   const before = await newTask("Before built-in tool migration");
   const browser = await launchSettingsBrowser();
   const context = await browser.newContext();
@@ -887,6 +891,7 @@ mounted("imports only a selected built-in tool into new native tasks and preserv
   await section.getByRole("combobox").selectOption({ index: 1 });
   await section.getByRole("button", { name: "Preview source settings" }).click();
   await section.getByRole("checkbox", { name: "Document tools", exact: true }).check();
+  if (includeLanguage) await section.getByRole("checkbox", { name: "Language intelligence (Beta)", exact: true }).check();
   expect(await section.getByRole("checkbox", { name: "Remote Host", exact: true }).isChecked()).toBe(false);
   const attempts: SubmitOperationRequest[] = [];
   await page.route("**/joko.v1.OperationService/SubmitOperation", async route => {
@@ -896,14 +901,16 @@ mounted("imports only a selected built-in tool into new native tasks and preserv
     await route.continue();
   });
   await section.getByRole("button", { name: "Apply selected groups" }).click();
-  await section.getByText(/Built-in tools.*1 copied.*0 kept/u).waitFor();
+  await section.getByText(includeLanguage ? /Built-in tools.*2 copied.*0 kept/u : /Built-in tools.*1 copied.*0 kept/u).waitFor();
   expect(attempts[0]?.mutation?.payload).toMatchObject({ case: "applySetupSettingsGroup", value: { group: {
-    case: "builtinTools", value: { entries: [{ tool: SetupBuiltinTool.DOCUMENTS, enabled: false }] }
+    case: "builtinTools", value: { entries: [{ tool: SetupBuiltinTool.DOCUMENTS, enabled: false }, ...language] }
   } } });
   const choices = async () => (await targetOwner.clients.settings.getSetupSettingsOverrides({ includeBuiltinToolDefaults: true })).overrides!.builtinTools!.entries;
   expect(await choices()).toMatchObject([{ tool: SetupBuiltinTool.DOCUMENTS, enabled: false },
-    { tool: SetupBuiltinTool.SSH, productDefaultEnabled: true }, { tool: SetupBuiltinTool.COLLABORATION, productDefaultEnabled: true }]);
-  expect((await choices()).filter(row => row.tool !== SetupBuiltinTool.DOCUMENTS).every(row => row.enabled === undefined)).toBe(true);
+    { tool: SetupBuiltinTool.SSH, productDefaultEnabled: true }, { tool: SetupBuiltinTool.COLLABORATION, productDefaultEnabled: true },
+    { tool: SetupBuiltinTool.LANGUAGE_TOOLS, ...(includeLanguage && { enabled: true }), productDefaultEnabled: false }]);
+  expect((await choices()).filter(row => row.tool !== SetupBuiltinTool.DOCUMENTS && (!includeLanguage || row.tool !== SetupBuiltinTool.LANGUAGE_TOOLS))
+    .every(row => row.enabled === undefined)).toBe(true);
 
   const after = await newTask("After built-in tool migration");
   for (const [task, hasDocumentTools] of [[before, true], [after, false]] as const) {
@@ -913,6 +920,7 @@ mounted("imports only a selected built-in tool into new native tasks and preserv
     await expect.poll(async () => (await targetOwner.clients.run.getRun({ runId })).run?.state, { timeout: 30_000 }).toBe(RunState.SUCCEEDED);
     const request = receiver.providerRequests.find(call => JSON.stringify(call.body["messages"]).includes(marker))!;
     expect((JSON.stringify(request.body["tools"]) ?? "").includes("make_docx")).toBe(hasDocumentTools);
+    expect((JSON.stringify(request.body["tools"]) ?? "").includes("goto_definition")).toBe(includeLanguage && !hasDocumentTools);
   }
   const body: Payload = { case: "applySetupSettingsGroup", value: { group: { case: "builtinTools",
     value: { entries: [{ tool: SetupBuiltinTool.SSH, enabled: false }] } } } };

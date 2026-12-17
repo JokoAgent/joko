@@ -3,6 +3,7 @@ import * as contract from "@joko/contracts";
 import type { OperationalStore, SettingRecord } from "@joko/store";
 
 import type { BridgeToolPolicyDeclaration } from "./mcp-router.js";
+import { LANGUAGE_TOOL_SETTING_KEY } from "./lsp-tool-bridge.js";
 import { toProtoEntityVersion } from "./proto-mapper.js";
 
 const USER_SCOPE_ID = "orchestrator";
@@ -130,6 +131,12 @@ export class ToolPolicySettingsRepository {
       if (includeDefaults || explicit !== undefined) entries.push({ tool, enabled: explicit?.enabled,
         ...(includeDefaults && { productDefaultEnabled: declaration.productDefaultEnabled }) });
     }
+    // Language tools have their own opt-in setting, sampled only at task creation.
+    const language = this.#store.findSetting<{ enabled?: unknown }>("service", USER_SCOPE_ID, LANGUAGE_TOOL_SETTING_KEY);
+    if (language && typeof language.value?.enabled !== "boolean") throw new Error("Invalid language tool setting.");
+    if (includeDefaults || language) entries.push({ tool: contract.SetupBuiltinTool.LANGUAGE_TOOLS,
+      enabled: typeof language?.value.enabled === "boolean" ? language.value.enabled : undefined,
+      ...(includeDefaults && { productDefaultEnabled: false }) });
     return create(contract.SetupBuiltinToolSettingsSchema, { entries });
   }
 
@@ -144,7 +151,12 @@ export class ToolPolicySettingsRepository {
       for (const row of input.entries) {
         const current = allowed.get(row.tool)!;
         if (current.enabled !== undefined || current.productDefaultEnabled === row.enabled) continue;
-        this.apply({ toolProviderId: setupToolPolicies.get(row.tool)!, enabled: row.enabled, reset: false });
+        if (row.tool === contract.SetupBuiltinTool.LANGUAGE_TOOLS) {
+          this.#store.setSetting("service", USER_SCOPE_ID, LANGUAGE_TOOL_SETTING_KEY,
+            create(contract.LanguageToolSettingsPatchSchema, { enabled: row.enabled }), this.#now());
+        } else {
+          this.apply({ toolProviderId: setupToolPolicies.get(row.tool)!, enabled: row.enabled, reset: false });
+        }
         appliedFields++;
       }
       return { appliedFields, retainedFields: input.entries.length - appliedFields };
