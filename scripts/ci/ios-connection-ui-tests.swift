@@ -753,27 +753,40 @@ final class JokoConnectionUITests: XCTestCase {
         // A retained project or new-task form also has a "Back to Tasks" action.
         // Only the active task's SwiftUI header owns task.header.back.
         let back = app.buttons.matching(identifier: "task.header.back")
-        func activeButtons() -> [XCUIElement] {
-            guard header.exists, header.label == title else { return [] }
-            let row = header.frame
-            return back.allElementsBoundByIndex.filter { button in
-                button.label == "Back to Tasks" && button.isEnabled && button.isHittable
-                    && button.frame.minY <= row.midY && button.frame.maxY >= row.midY
-                    && button.frame.midX < row.minX
+        let window = app.windows.firstMatch
+        func activeFrames() -> [CGRect] {
+            guard window.exists, header.exists, header.label == title,
+                  let row = try? header.snapshot().frame, !row.isEmpty, window.frame.contains(row) else { return [] }
+            return back.allElementsBoundByIndex.compactMap { button in
+                guard let snapshot = try? button.snapshot(), snapshot.label == "Back to Tasks" else { return nil }
+                let frame = snapshot.frame
+                guard !frame.isEmpty, window.frame.contains(frame), frame.minY <= row.midY,
+                      frame.maxY >= row.midY, frame.midX < row.minX, button.isEnabled else { return nil }
+                return frame
             }
         }
         let ready = NSPredicate { _, _ in
-            activeButtons().count == 1
+            activeFrames().count == 1
         }
         guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 30) == .completed,
-              let button = activeButtons().first else {
+              let frame = activeFrames().first else {
             let headerExists = header.exists
             let headerLabel = headerExists ? header.label : "<none>"
-            let candidates = back.allElementsBoundByIndex.map { "\($0.frame) enabled=\($0.isEnabled) hittable=\($0.isHittable)" }
-            XCTFail("The original task must own one hittable Back button before leaving \(title). headerExists=\(headerExists), headerLabel=\(headerLabel), task buttons=\(candidates).")
+            let candidates = back.allElementsBoundByIndex.compactMap { try? $0.snapshot().frame }
+            XCTFail("The original task must own one visible Back button before leaving \(title). headerExists=\(headerExists), headerLabel=\(headerLabel), task buttons=\(candidates).")
             return
         }
-        tap(button, atCenter: true)
+        // SwiftUI can retain inaccessible buttons while the controls sheet closes.
+        // Use the center of the original header's measured Back button.
+        dismissDevelopmentNotice(overlapping: frame, beforeConnectionInput: false)
+        let verified = activeFrames()
+        guard verified.count == 1, let hit = verified.first else {
+            XCTFail("The original task Back button changed before tapping \(title).")
+            return
+        }
+        let windowFrame = window.frame
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: hit.midX - windowFrame.minX, dy: hit.midY - windowFrame.minY)).tap()
         let menu = app.buttons["Open menu"].firstMatch
         let restored = NSPredicate { _, _ in
             !header.exists && back.count == 0 && menu.exists && menu.isEnabled && menu.isHittable
