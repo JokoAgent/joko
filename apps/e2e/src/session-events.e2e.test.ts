@@ -1123,6 +1123,66 @@ describe("session host, durable events, and reconnect semantics", () => {
     }
   });
 
+  mountedTimelineIt("uses keyboard help and both command palettes to open the original project's task from Settings", { timeout: 90_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+    const owner = await fixture.pair("Palette owner");
+    const backendId = fixture.adapter().id;
+    const targetId = "release-planning", displayName = "Release planning";
+    const root = join(fixture.rootDirectory, targetId);
+    await mkdir(root);
+    await fixture.application.workspaces.register({ id: targetId, root, displayName, trusted: true });
+    await fixture.application.sessionHost.registerTarget({ id: targetId, backendId, displayName,
+      workspaceRoot: root, managed: false, trusted: true }, { workspaceId: targetId });
+    const title = "Review milestones";
+    const task = async (targetId: string) => sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId, targetId, displayName: title })));
+    const original = await task(targetId);
+    const namesake = await task(fixture.targetId());
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "Palette Web");
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    const trigger = page.locator(".app .skip-link");
+    await page.locator(`button[data-session-id="${original}"]`).first().waitFor();
+    await trigger.focus();
+    await page.keyboard.press(`${mod}+Slash`);
+    const help = page.locator(".shortcut-help");
+    await help.locator('[data-shortcut-help="command-palette"] kbd').first().waitFor();
+    await help.locator('[data-shortcut-help="command-palette-commands"] kbd').first().waitFor();
+    await page.keyboard.press("Escape");
+    await help.waitFor({ state: "hidden" });
+    await expect.poll(() => trigger.evaluate(el => el === document.activeElement)).toBe(true);
+    await page.keyboard.press(`${mod}+Shift+KeyP`);
+    const palette = page.locator(".command-palette");
+    const search = palette.getByRole("combobox");
+    await search.fill("open-settings");
+    await palette.locator('[data-command-id="open-settings"][aria-selected="true"]').waitFor();
+    expect(await palette.locator("[data-task-option]").count()).toBe(0);
+    await search.press("Enter");
+    const selectedTab = page.locator('.settings-nav [aria-selected="true"]');
+    await selectedTab.focus();
+    await page.keyboard.press(`${mod}+Shift+KeyK`);
+    await search.fill("@Release planning");
+    const project = palette.locator('[data-project-option][aria-selected="true"]');
+    await project.getByText(displayName, { exact: true }).waitFor();
+    await search.press("Tab");
+    const options = palette.locator("[data-task-option]");
+    await options.getByText(title, { exact: true }).waitFor();
+    expect(await options.count()).toBe(1);
+    await search.press("Backspace");
+    await project.waitFor();
+    expect(await search.inputValue()).toBe("@Release planning");
+    await search.press("Tab");
+    await search.fill(title);
+    await options.getByText(title, { exact: true }).waitFor();
+    await search.press("Enter");
+    await palette.waitFor({ state: "hidden" });
+    await page.locator(`.timeline[data-timeline-session-id="${original}"]`).waitFor();
+    expect(await page.locator(`.timeline[data-timeline-session-id="${namesake}"]`).count()).toBe(0);
+    expect(fixture.application.store.listRuns({})).toHaveLength(0);
+  });
+
   mountedTimelineIt("announces the original project and device of identical pinned task titles in Chromium", { timeout: 100_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start({ serverId: "pinned-task-home", webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
     const home = fixture;
