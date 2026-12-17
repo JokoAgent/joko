@@ -6,25 +6,15 @@ import { join } from "node:path";
 import { equals } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { capabilityNames, decodeModelSpeed, DeviceKind, ModelSelectionSchema, RunState, type PairedComposerDraft } from "@joko/contracts";
-import type { AdapterContext, PromptInput } from "@joko/core";
 
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { nativeLocalGroupName, nativeNetworkGroupName, observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
-import { mobileFavoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
-import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
+import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
+import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
-
-class PdfTaskAdapter extends NativeMobileModelAdapter {
-  override async send(input: PromptInput, context: AdapterContext): Promise<void> {
-    await context.emit({ type: "message_complete", role: "assistant", blocks: [
-      { kind: "text", text: input.text === nativeWallpaperPrompt ? nativeWallpaperReply : "[Reference PDF](./docs/manual.pdf)" }
-    ] });
-    await context.emit({ type: "done", outcome: "completed" });
-  }
-}
 
 async function observePdfTask(): Promise<void> {
   if (!process.send || !process.connected) throw new Error("The iOS PDF fixture requires its owned supervisor.");

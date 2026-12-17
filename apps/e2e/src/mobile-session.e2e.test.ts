@@ -28,7 +28,8 @@ import type { AdapterContext, AudioArtifactMetadata as CoreAudioArtifactMetadata
 import { VoiceInputCoordinator, type VoiceInputProviderFactory } from "@joko/orchestrator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
-import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
+import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
+import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { NativeMobileModelAdapter, nativeMobileModelProfile } from "./native-mobile-model-fixture.js";
 import {
   archiveMutation, cancelQueuedInputMutation, createSessionMutation, deleteMutation, deleteSessionMessageMutation,
@@ -2399,13 +2400,14 @@ describe("native mobile device through the durable product chain", () => {
     ]));
   });
 
-  it("keeps mobile workspace file authority valid when native handoff profiles use distinct backend workspaces", async () => {
+  it.each([["regular sender", NativeMobileModelAdapter], ["iOS PDF sender", PdfTaskAdapter]] as const)(
+    "keeps mobile workspace file authority valid when native handoff profiles use distinct backend workspaces (%s)", async (_, Sender) => {
     const profile = nativeMobileModelProfile([{ key: capabilityNames.workspaceFiles, supported: true }]);
     const fixture = await OrchestratorE2eFixture.start({
       profiles: nativeHandoffProfiles(profile),
       distinctBackendWorkspaceIds: true,
       collaborationGoals: true,
-      createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new NativeMobileModelAdapter(entry)
+      createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new Sender(entry)
     });
     try {
       const manager = await fixture.pair("Workspace authority check", DeviceKind.MOBILE);
@@ -2423,6 +2425,11 @@ describe("native mobile device through the durable product chain", () => {
       expect(authority?.workspace.targetId).toBe(fixture.targetId(profile.id));
       const handoff = await provisionNativeHandoff(fixture, manager, profile.id);
       expect(handoff.sessionId).toBeTruthy();
+      expect(handoff.preview).toContain(nativeHandoffPriorInput);
+      if (Sender === PdfTaskAdapter) {
+        expect(handoff.preview).toContain("The obsidian hinge is recorded.");
+        expect(handoff.preview).not.toContain("manual.pdf");
+      }
     } finally {
       await fixture.close();
     }
