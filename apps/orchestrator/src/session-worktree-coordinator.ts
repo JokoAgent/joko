@@ -4,10 +4,12 @@ import { readWorkerWorkspaceBinding, workerDirectoryCurrent, workerWorkspaceTarg
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { SessionWorktreeBinding, TargetDescriptor } from "@joko/core";
-import { operationBodyHash, StoreError, type NativeSessionDerivationRecord, type OperationalStore, type StoredSession, type StoredTarget } from "@joko/store";
+import { operationBodyHash, SessionRuntimeHandoffStore, StoreError, type NativeSessionDerivationRecord, type OperationalStore, type StoredSession, type StoredTarget } from "@joko/store";
 import type { RemoteGitCheckoutInspection, RemoteGitCheckoutLease, RemoteGitCheckoutPlan } from "@joko/remote-ssh";
 import {
   EphemeralWorktreeService,
+  ProvisionalWorktreePool,
+  WorktreeServiceError,
   normalizeComparablePath,
   readWorktreeBranchStatus,
   resolvePhysicalOrMissingPath,
@@ -219,6 +221,7 @@ export class SessionWorktreeCoordinator {
   readonly #store: OperationalStore;
   readonly #workspaces: WorkspaceService;
   readonly #service: EphemeralWorktreeService;
+  readonly #pool: ProvisionalWorktreePool;
   readonly #remoteOwner: RemoteWorktreeOwnerPort | undefined;
   readonly #activeBindings = new Map<string, SessionWorktreeBinding>();
   readonly #sendRestores = new Map<string, { manualRestoreRequested: boolean }>();
@@ -237,12 +240,21 @@ export class SessionWorktreeCoordinator {
     readonly workspaces: WorkspaceService;
     readonly storageRoot: string;
     readonly service?: EphemeralWorktreeService;
+    readonly poolOwnerId?: string;
     readonly remoteOwner?: RemoteWorktreeOwnerPort;
   }) {
     this.#store = options.store;
     this.#workspaces = options.workspaces;
     this.#service = options.service ?? new EphemeralWorktreeService({ storageRoot: options.storageRoot, recycle: true });
     this.#remoteOwner = options.remoteOwner;
+    this.#pool = new ProvisionalWorktreePool({
+      service: this.#service,
+      currentOwnerId: () => this.#recycleStopped ? undefined : options.poolOwnerId ?? resolve(options.storageRoot),
+      isSessionLive: async (_, lease) => this.#hasPoolReference(lease) || await this.#hasPhysicalLiveReference(lease),
+      assertUnused: lease => {
+        if (this.#hasPoolReference(lease)) throw new WorktreeServiceError("SESSION_CONFLICT", "The original checkout is in use.");
+      }
+    });
     this.#cleanup = new SessionWorktreeCleanupEngine({
       store: options.store,
       storageRoot: options.storageRoot,
@@ -374,6 +386,7 @@ export class SessionWorktreeCoordinator {
         }
       }
     }
+    await this.#pool.recover();
     this.#initialized = true;
   }
 
@@ -419,7 +432,7 @@ export class SessionWorktreeCoordinator {
 
   async acquire(input: AcquireSessionWorktreeInput): Promise<SessionWorktreeBinding> {
     this.#requireInitialized();
-    const result = await this.#service.acquire({
+    const result = await this.#pool.acquire({
       sessionId: input.sessionId,
       cwd: input.target.workspaceRoot,
       ...(input.sourceRef === undefined ? {} : { sourceRef: input.sourceRef }),
@@ -1036,6 +1049,26 @@ export class SessionWorktreeCoordinator {
     return retired && !this.#recycleStopped && safeReferences() && !await this.#hasPhysicalLiveReference(lease);
   }
 
+  #hasPoolReference(lease: WorktreeLease): boolean {
+    const { sessionId, path } = lease;
+    if (this.#recycleStopped || this.#store.findSession(sessionId) || this.#store.findPendingSessionLifecycleCleanup(sessionId)
+      || this.#workerReferencesLease(lease.id) || this.#reviewUsesCheckout(sessionId)
+      || new SessionRuntimeHandoffStore(this.#store).hasOpenCreation(sessionId, path)
+      || this.#store.listUnadoptedNativeSessionDerivations().some(record => record.sessionId === sessionId
+        || record.sourceSessionId === sessionId || record.worktree?.leaseId === lease.id)
+      || this.#store.listPendingPortableReplacementCleanups().some(record => record.replacedSessionId === sessionId)) return true;
+    for (const [id, binding] of this.#activeBindings) {
+      if (id === sessionId ? !sameLease(lease, binding) : !binding.remote && localPathWithin(path, binding.path)) return true;
+    }
+    if (this.#store.listTargets().some(target => !isTargetDeleted(target) && !target.descriptor.remoteWorkspace
+      && localPathWithin(path, target.descriptor.workspaceRoot))) return true;
+    return this.#store.listSessions({ includeArchived: true, includeDeleted: false }).some(({ descriptor }) => {
+      if (descriptor.worktree?.remote) return false;
+      const root = readWorkerWorkspaceBinding(this.#store, descriptor.id)?.path ?? descriptor.worktree?.path;
+      return root !== undefined && localPathWithin(path, root);
+    });
+  }
+
   async #hasPhysicalLiveReference(lease: WorktreeLease): Promise<boolean> {
     try {
       const root = await physicalPath(lease.path);
@@ -1108,13 +1141,45 @@ export class SessionWorktreeCoordinator {
   async release(
     sessionId: string,
     expectedBinding?: SessionWorktreeBinding,
-    options?: { readonly retiredCleanupOperationId?: string; readonly deleteUnmodifiedBranch?: boolean }
+    options?: { readonly retiredCleanupOperationId?: string; readonly deleteUnmodifiedBranch?: boolean;
+      readonly parkUnadoptedLeaseId?: string }
   ): Promise<void> {
     this.#requireInitialized();
     const session = this.#store.listSessions({ includeArchived: true, includeDeleted: true })
       .find((candidate) => candidate.descriptor.id === sessionId);
     const persistedBinding = session?.descriptor.worktree;
     const binding = expectedBinding ?? persistedBinding ?? this.#activeBindings.get(sessionId);
+    if (options?.parkUnadoptedLeaseId !== undefined) {
+      const leaseId = options.parkUnadoptedLeaseId;
+      const owner = () => this.#store.findSetting<{ readonly leaseId?: string; readonly phase?: string }>(
+        "service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY);
+      const original = owner();
+      if (session || options.deleteUnmodifiedBranch || options.retiredCleanupOperationId || original?.value.leaseId !== leaseId
+        || original.value.phase !== "creating") throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+      // A restart may fall between parking the lease and retiring the scheduler marker.
+      if (this.#pool.listPooled().some(entry => entry.lease.sessionId === sessionId && entry.lease.id === leaseId
+        && (!expectedBinding || sameLease(entry.lease, expectedBinding)))) return;
+      const lease = this.#service.snapshot().active.find(candidate => candidate.sessionId === sessionId);
+      const active = this.#activeBindings.get(sessionId);
+      if (!lease || lease.id !== leaseId || !binding || !active || !sameLease(lease, binding) || !sameLease(lease, active)) {
+        throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+      }
+      const assertCurrent = () => {
+        if (owner()?.revision !== original.revision || this.#activeBindings.get(sessionId) !== active) {
+          throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+        }
+      };
+      const outcome = await this.#pool.releaseProvisional(lease, { parkForReuse: true, assertCurrent });
+      assertCurrent();
+      if (outcome.status !== "pooled" && (outcome.status !== "preserved"
+        || !["dirty", "keep_sentinel"].includes(outcome.reason) || this.#hasPoolReference(lease))) {
+        throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+      }
+      this.#activeBindings.delete(sessionId);
+      this.#workspaces.unregister(binding.workspaceId);
+      this.unregisterWorkerWorkspace(sessionId);
+      return;
+    }
     const reviewGuard = { assertCurrent: () => this.#assertCheckoutNotUnderReview(sessionId) };
     if (binding !== undefined && binding.remote === undefined) reviewGuard.assertCurrent();
     if (binding?.remote === undefined && binding && this.#workerReferencesLease(binding.leaseId)) {

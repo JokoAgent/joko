@@ -63,6 +63,9 @@ export interface ManagedWorktreeEntry {
   readonly source: WorktreeSourceResolution;
   readonly sessionId: string;
   readonly status: ManagedWorktreeStatus;
+  /** A retired checkout is never an active Session lease. Record a pending
+   * branch rename before Git changes HEAD so recovery can reconcile either name. */
+  readonly pool?: { readonly owner: string; readonly fingerprint: string; readonly nextBranch?: string };
   /** Cleanup requires a confirmed exit from the original Git mutation. */
   readonly creationGitExitUnconfirmed?: true;
   /** Durable evidence distinguishing a clean archive from one that requires
@@ -152,6 +155,19 @@ export class WorktreeStateStore {
     assertCurrent?.();
     const accepted = validateEntry(entry);
     const next = new Map(this.#entries);
+    next.set(accepted.id, freezeEntry(accepted));
+    await this.persist(control, next, assertCurrent);
+  }
+
+  async replaceLease(previous: ManagedWorktreeEntry, replacement: ManagedWorktreeEntry, control: WorktreeOperationControl, assertCurrent?: () => void): Promise<void> {
+    const accepted = validateEntry(replacement);
+    if (!previous.pool || this.#entries.get(previous.id) !== previous || this.#entries.has(accepted.id)
+      || !samePath(previous.path, accepted.path) || !samePath(previous.repositoryRoot, accepted.repositoryRoot)
+      || this.entries().some(entry => entry.sessionId === accepted.sessionId)) {
+      throw new WorktreeServiceError("SESSION_CONFLICT", "The pooled worktree lease changed.");
+    }
+    const next = new Map(this.#entries);
+    next.delete(previous.id);
     next.set(accepted.id, freezeEntry(accepted));
     await this.persist(control, next, assertCurrent);
   }
@@ -317,6 +333,19 @@ function validateEntry(value: unknown): ManagedWorktreeEntry {
   const checkoutRemoval = validateWorktreeRemovalEvidence(value["checkoutRemoval"]);
   const deletionTransfer = validateDeletionTransfer(value["deletionTransfer"]);
   const recycle = validateRecyclePolicy(value["recycle"]);
+  const parked = value["pool"];
+  let pool: ManagedWorktreeEntry["pool"];
+  if (parked !== undefined) {
+    if (status !== "active" || archiveSnapshot || recycle || checkoutRemoval || !isRecord(parked)
+      || typeof parked["owner"] !== "string" || !/^[0-9a-f]{64}$/u.test(parked["owner"])
+      || typeof parked["fingerprint"] !== "string" || !/^[0-9a-f]{64}$/u.test(parked["fingerprint"])
+      || (parked["nextBranch"] !== undefined && (typeof parked["nextBranch"] !== "string"
+        || !/^joko\/ephemeral\/[a-f0-9]{12}-[a-f0-9]{8}$/u.test(parked["nextBranch"])))) {
+      throw new WorktreeServiceError("STATE_CORRUPT", "The parked checkout has invalid ownership metadata.");
+    }
+    pool = { owner: parked["owner"], fingerprint: parked["fingerprint"],
+      ...(parked["nextBranch"] === undefined ? {} : { nextBranch: parked["nextBranch"] }) };
+  }
   if (pendingOwnerRefTransition !== undefined
     && (archiveSnapshot?.kind !== "dirty" || archiveSnapshot.sha !== pendingOwnerRefTransition.sha)) {
     throw new WorktreeServiceError("STATE_CORRUPT", "A pending owner ref does not match its dirty archive identity.");
@@ -366,6 +395,7 @@ function validateEntry(value: unknown): ManagedWorktreeEntry {
     ...(checkoutRemoval === undefined ? {} : { checkoutRemoval }),
     ...(deletionTransfer === undefined ? {} : { deletionTransfer }),
     ...(recycle === undefined ? {} : { recycle }),
+    ...(pool === undefined ? {} : { pool }),
     createdAt: createdAt as number,
     updatedAt: updatedAt as number
   };
@@ -491,6 +521,7 @@ function freezeEntry(entry: ManagedWorktreeEntry): ManagedWorktreeEntry {
   return Object.freeze({
     ...entry,
     source: Object.freeze({ ...entry.source }),
+    ...(entry.pool === undefined ? {} : { pool: Object.freeze({ ...entry.pool }) }),
     ...(entry.archiveSnapshot === undefined
       ? {}
       : { archiveSnapshot: Object.freeze({ ...entry.archiveSnapshot }) }),

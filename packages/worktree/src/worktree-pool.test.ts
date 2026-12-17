@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { access, readFile, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -55,6 +55,101 @@ async function createRepoFixture() {
 }
 
 describe("ProvisionalWorktreePool", () => {
+  it.each(["tracked", "ignored", "committed", "keep", "live", "owner"] as const)(
+    "preserves a checkout changed after parking (%s)", { timeout: 45_000 }, async mode => {
+      const f = await createRepoFixture();
+      let live = false, owner = "one";
+      const pool = new ProvisionalWorktreePool({ service: f.service, currentOwnerId: () => owner, isSessionLive: () => live });
+      try {
+        const first = await pool.acquire({ sessionId: "before", cwd: f.repo });
+        if (!first.ok) throw new Error(first.error.code);
+        const original = first.value.lease;
+        expect((await pool.releaseProvisional(original, { parkForReuse: true })).status).toBe("pooled");
+        expect(f.service.snapshot().active).toHaveLength(0);
+        const file = join(original.path, mode === "ignored" ? ".env.local" : mode === "keep" ? ".worktree-keep" : "README.md");
+        if (mode === "live") live = true;
+        else if (mode === "owner") owner = "two";
+        else await writeFile(file, "personal edits");
+        if (mode === "committed") {
+          await git(original.path, "add", "README.md");
+          await git(original.path, "commit", "-m", "preserve");
+        }
+        const originalBytes = await readFile(file);
+        const head = await git(original.path, "rev-parse", "HEAD");
+        const next = await pool.acquire({ sessionId: "after", cwd: f.repo });
+        if (!next.ok) throw new Error(next.error.code);
+        expect(next.reusedFromPool).not.toBe(true);
+        expect(next.value.lease.path).not.toBe(original.path);
+        await pool.drainAll();
+        expect(await readFile(file)).toEqual(originalBytes);
+        expect(await git(original.path, "rev-parse", "HEAD")).toBe(head);
+        expect(await git(original.path, "branch", "--show-current")).toBe(original.branch);
+      } finally { f.service.dispose(); }
+    });
+
+  it("transfers one clean lease once across competing requests for a nested project", { timeout: 45_000 }, async () => {
+    const f = await createRepoFixture();
+    const pool = new ProvisionalWorktreePool({ service: f.service });
+    try {
+      const first = await pool.acquire({ sessionId: "before", cwd: f.repo });
+      if (!first.ok) throw new Error(first.error.code);
+      const lease = first.value.lease;
+      expect((await pool.releaseProvisional(lease, { parkForReuse: true })).status).toBe("pooled");
+      expect(await f.service.previewRemoval({ sessionId: lease.sessionId, leaseId: lease.id }))
+        .toMatchObject({ ok: false, error: { code: "SESSION_CONFLICT" } });
+      const nested = join(f.repo, "subdirectory");
+      await mkdir(nested);
+      const results = await Promise.all(["a", "b"].map(sessionId => pool.acquire({ sessionId, cwd: nested })));
+      expect(results.filter(result => result.reusedFromPool)).toHaveLength(1);
+      const leases = results.map(result => {
+        if (!result.ok) throw new Error(result.error.code);
+        return result.value.lease;
+      });
+      expect(new Set(leases.map(entry => entry.path)).size).toBe(2);
+      expect(leases.map(entry => entry.path)).toContain(lease.path);
+      expect(new Set(leases.map(entry => entry.id)).size).toBe(2);
+      expect(f.service.snapshot().active.map(entry => entry.sessionId).sort()).toEqual(["a", "b"]);
+    } finally { f.service.dispose(); }
+  });
+
+  it("never reuses stale ignored credentials after an include changes in the source", { timeout: 45_000 }, async () => {
+    const f = await createRepoFixture();
+    const pool = new ProvisionalWorktreePool({ service: f.service });
+    try {
+      const first = await pool.acquire({ sessionId: "before", cwd: f.repo });
+      if (!first.ok) throw new Error(first.error.code);
+      const lease = first.value.lease;
+      expect((await pool.releaseProvisional(lease, { parkForReuse: true })).status).toBe("pooled");
+      await writeFile(join(f.repo, ".env.local"), "TOKEN=rotated\n");
+      const next = await pool.acquire({ sessionId: "after", cwd: f.repo });
+      if (!next.ok) throw new Error(next.error.code);
+      expect(next.value.lease.path).not.toBe(lease.path);
+      expect(await readFile(join(next.value.lease.path, ".env.local"), "utf8")).toBe("TOKEN=rotated\n");
+      expect(await readFile(join(lease.path, ".env.local"), "utf8")).toBe("TOKEN=dev\n");
+    } finally { f.service.dispose(); }
+  });
+
+  it("recovers a parked directory after restart under the same owner only", { timeout: 45_000 }, async () => {
+    const f = await createRepoFixture();
+    const pool = new ProvisionalWorktreePool({ service: f.service, currentOwnerId: () => "one" });
+    const first = await pool.acquire({ sessionId: "before", cwd: f.repo });
+    if (!first.ok) throw new Error(first.error.code);
+    expect((await pool.releaseProvisional(first.value.lease, { parkForReuse: true })).status).toBe("pooled");
+    f.service.dispose();
+    const service = new EphemeralWorktreeService({ storageRoot: join(f.root, "storage") });
+    try {
+      expect((await service.initialize()).ok).toBe(true);
+      const other = new ProvisionalWorktreePool({ service, currentOwnerId: () => "other" });
+      await other.recover();
+      expect(other.listPooled()).toHaveLength(0);
+      const restored = new ProvisionalWorktreePool({ service, currentOwnerId: () => "one" });
+      await restored.recover();
+      expect(restored.isCancelled("before")).toBe(true);
+      expect(restored.listPooled()).toHaveLength(1);
+      const next = await restored.acquire({ sessionId: "after", cwd: f.repo });
+      expect(next).toMatchObject({ ok: true, reusedFromPool: true, value: { lease: { path: first.value.lease.path } } });
+    } finally { service.dispose(); }
+  });
   it("pools clean provisional worktrees, reuses them on subsequent acquire, and discards directory and temporary branch cleanly", { timeout: 30_000 }, async () => {
     const f = await createRepoFixture();
     const pool = new ProvisionalWorktreePool({ service: f.service });
@@ -81,6 +176,13 @@ describe("ProvisionalWorktreePool", () => {
       expect(second.reusedFromPool).toBe(true);
       expect(pool.listPooled()).toHaveLength(0);
       if (!second.ok) return;
+      expect(second.value.lease.path).toBe(firstLease.path);
+      expect(second.value.lease.id).not.toBe(firstLease.id);
+      expect(second.value.lease.sessionId).toBe("draft-2");
+      expect(second.value.lease.branch).not.toBe(firstLease.branch);
+      const { id, ...original } = firstLease;
+      expect(await f.service.releaseExact({ ...original, leaseId: id })).toMatchObject({ ok: false, error: { code: "SESSION_CONFLICT" } });
+      expect((await git(second.value.lease.path, "branch", "--show-current")).trim()).toBe(second.value.lease.branch);
       const branchesAfterReuse = await git(f.repo, "branch", "--list");
       expect(branchesAfterReuse).not.toContain(firstLease.branch);
       expect(branchesAfterReuse).toContain(second.value.lease.branch);

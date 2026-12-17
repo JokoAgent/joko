@@ -121,6 +121,13 @@ export class SessionRuntimeHandoffStore {
       && input.generation === 1 && input.workspaceRoot === target.descriptor.workspaceRoot
       && input.sessionId === `session-${createHash("sha256").update(operation.id).digest("hex").slice(0, 24)}`;
   }
+  hasOpenCreation(sessionId: string, workspaceRoot: string): boolean {
+    return this.store.listSettings("service", RUNTIME_CREATION_SCOPE).some(setting => {
+      const current = this.creation(setting.key);
+      return current !== undefined && current.phase !== "closed"
+        && (current.sessionId === sessionId || current.workspaceRoot === workspaceRoot);
+    });
+  }
   creation(operationId: string): RuntimeCreationAdmission | undefined {
     const value = this.store.findSetting("service", RUNTIME_CREATION_SCOPE, operationId)?.value;
     if (value === undefined) return undefined;

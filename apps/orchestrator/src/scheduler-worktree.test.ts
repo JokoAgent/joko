@@ -600,6 +600,7 @@ describe("scheduled isolated workspaces", () => {
     await eventually(() => fixture.store.getRun(dispatched.runId).descriptor.state === "completed");
     await fixture.host.reconcileScheduledWorktrees();
     expect(fixture.worktrees.releases).toEqual([dispatched.sessionId]);
+    expect(fixture.worktrees.parked).toEqual([]);
     expect(fixture.store.getSession(dispatched.sessionId!).descriptor).toMatchObject({
       archived: true,
       worktree: { state: "preserved" }
@@ -678,6 +679,7 @@ describe("scheduled isolated workspaces", () => {
 
     expect(fixture.worktrees.acquisitions).toHaveLength(1);
     expect(fixture.worktrees.releases).toEqual([fixture.worktrees.acquisitions[0]!.sessionId]);
+    expect(fixture.worktrees.parked).toEqual(["lease-1"]);
     expect(fixture.store.listSessions({ includeArchived: true, includeDeleted: true })).toEqual([]);
     expect(ownerSettings(fixture.store)).toEqual([]);
     expect(fixture.store.listDiagnostics({ component: "create_scheduled_session" })).toEqual([
@@ -863,6 +865,7 @@ async function createFixture(
 class FakeSessionWorktrees {
   readonly acquisitions: AcquireSessionWorktreeInput[] = [];
   readonly releases: string[] = [];
+  readonly parked: string[] = [];
   readonly restores: string[] = [];
   readonly #store: OperationalStore;
   readonly #root: string;
@@ -905,7 +908,8 @@ class FakeSessionWorktrees {
     await this.release(sessionId);
   }
 
-  async release(sessionId: string): Promise<void> {
+  async release(sessionId: string, _binding?: SessionWorktreeBinding, options?: { readonly parkUnadoptedLeaseId?: string }): Promise<void> {
+    if (options?.parkUnadoptedLeaseId) this.parked.push(options.parkUnadoptedLeaseId);
     this.releases.push(sessionId);
     const binding = this.#store.findSessionWorktree(sessionId);
     if (binding?.state === "active") this.#store.updateSessionWorktreeState(sessionId, "preserved");

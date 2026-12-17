@@ -2301,6 +2301,7 @@ export async function createOrchestratorApplication(
     store,
     workspaces,
     storageRoot: join(config.dataDirectory, "worktrees"),
+    poolOwnerId: serverId,
     remoteOwner: new RemoteClaudeWorktreeOwner({ store, remoteExecution })
   });
   const workspaceCapture = new DurableWorkspaceRunCapture(store, workspaceChanges, workspaces, gitSafety);

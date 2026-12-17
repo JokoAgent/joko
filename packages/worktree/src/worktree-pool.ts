@@ -2,10 +2,8 @@ import { createHash } from "node:crypto";
 import { access, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { runGit } from "./git.js";
-import { copyWorktreeIncludeFiles } from "./include-files.js";
-import { DEFAULT_WORKTREE_OPERATION_TIMEOUT_MS, WorktreeOperationControl } from "./operation.js";
-import { isWorktreeCleanIgnoringIgnored } from "./repository.js";
+import { WorktreeServiceError } from "./errors.js";
+import { DEFAULT_WORKTREE_OPERATION_TIMEOUT_MS } from "./operation.js";
 import type { EphemeralWorktreeService } from "./service.js";
 import type {
   WorktreeAcquireOptions,
@@ -22,6 +20,7 @@ export interface ProvisionalWorktreePoolOptions {
   readonly service: EphemeralWorktreeService;
   readonly currentOwnerId?: () => string | undefined;
   readonly isSessionLive?: (sessionId: string, lease: WorktreeLease) => boolean | Promise<boolean>;
+  readonly assertUnused?: (lease: WorktreeLease) => void;
   readonly maxPooled?: number;
   readonly operationTimeoutMs?: number;
   readonly now?: () => number;
@@ -71,6 +70,7 @@ export class ProvisionalWorktreePool {
   readonly #service: EphemeralWorktreeService;
   readonly #currentOwnerId: () => string | undefined;
   readonly #isSessionLive: (sessionId: string, lease: WorktreeLease) => boolean | Promise<boolean>;
+  readonly #assertUnused: ProvisionalWorktreePoolOptions["assertUnused"];
   readonly #maxPooled: number;
   readonly #operationTimeoutMs: number;
   readonly #now: () => number;
@@ -80,6 +80,7 @@ export class ProvisionalWorktreePool {
 
   constructor(options: ProvisionalWorktreePoolOptions) {
     this.#service = options.service;
+    this.#assertUnused = options.assertUnused;
     this.#currentOwnerId = options.currentOwnerId ?? (() => "local");
     this.#isSessionLive = options.isSessionLive ?? (() => false);
     this.#maxPooled = Math.max(1, Math.min(32, Math.floor(options.maxPooled ?? DEFAULT_MAX_POOLED_WORKTREES)));
@@ -100,203 +101,158 @@ export class ProvisionalWorktreePool {
     return [...this.#poolByRepo.values()];
   }
 
-  /**
-   * Acquire an isolated worktree for a provisional or real session, reusing a clean pooled
-   * checkout for the same owner & repository when available and safe, or creating fresh.
-   */
+  /** Recover parked leases for this data owner, never revive prior Session IDs. */
+  async recover(): Promise<void> {
+    const ownerId = this.#currentOwnerId();
+    if (!ownerId) return;
+    for (const lease of this.#service.pooledLeases(ownerHash(ownerId))) {
+      if (this.#currentOwnerId() !== ownerId) return;
+      this.sealCancellation(lease.sessionId, ownerId);
+      const repositoryKey = await canonicalRepoKey(lease.repositoryRoot, ownerId);
+      if (await this.#isSessionLive(lease.sessionId, lease) || this.#currentOwnerId() !== ownerId) continue;
+      const previous = this.#poolByRepo.get(repositoryKey);
+      if (previous && previous.lease.id !== lease.id) await this.#releaseLease(previous);
+      this.#poolByRepo.set(repositoryKey, { repositoryKey, ownerId, lease, parkedAt: lease.acquiredAt });
+      await this.#evictOverLimit(repositoryKey);
+    }
+  }
+
   async acquire(
     request: WorktreeAcquireRequest,
     options?: WorktreeAcquireOptions
   ): Promise<WorktreeResult<WorktreeAcquisition> & { readonly reusedFromPool?: boolean }> {
     const ownerId = this.#currentOwnerId();
-    if (!ownerId || this.isCancelled(request.sessionId, ownerId)) {
-      return {
-        ok: false,
-        error: {
-          code: "ABORTED",
-          message: "Provisional worktree creation was cancelled; start a new draft."
-        }
-      };
+    const cancelled = () => this.#currentOwnerId() !== ownerId || !ownerId || this.isCancelled(request.sessionId, ownerId);
+    if (!ownerId || cancelled()) return aborted();
+    const guarded = { ...options, assertCurrent: () => {
+      options?.assertCurrent?.();
+      if (cancelled()) throw new WorktreeServiceError("ABORTED", "The worktree request was retired.");
+    } };
+    if (!this.#poolByRepo.size) return this.#service.acquire(request, guarded);
+    let key = await canonicalRepoKey(request.cwd, ownerId);
+    if (!this.#poolByRepo.has(key)) {
+      // Project targets can point at a subdirectory or a nested Git repository.
+      const detection = await this.#service.detectCwd(request.cwd, guarded);
+      if (!detection.ok) return detection;
+      key = await canonicalRepoKey(detection.value.repositoryRoot, ownerId);
     }
-
-    const repoKey = await canonicalRepoKey(request.cwd, ownerId);
-    this.#inflightRepos.add(repoKey);
+    const candidate = this.#poolByRepo.get(key);
+    if (!candidate || this.#inflightRepos.has(key)) return this.#service.acquire(request, guarded);
+    this.#inflightRepos.add(key);
     try {
-      const candidate = this.#poolByRepo.get(repoKey);
-      if (candidate !== undefined && candidate.ownerId === ownerId) {
-        this.#poolByRepo.delete(repoKey);
-        const reused = await this.#tryReuseEntry(candidate, request, options);
-        if (reused !== undefined) {
-          return { ...reused, reusedFromPool: true };
-        }
-        // Clean up unusable entry before falling back to fresh creation.
-        await this.#releaseLease(candidate.lease).catch(() => undefined);
+      if (await this.#isSessionLive(candidate.lease.sessionId, candidate.lease)) {
+        this.#poolByRepo.delete(key);
+        return this.#service.acquire(request, guarded);
       }
-
-      if (this.#currentOwnerId() !== ownerId || this.isCancelled(request.sessionId, ownerId)) {
-        return {
-          ok: false,
-          error: {
-            code: "ABORTED",
-            message: "Provisional worktree owner changed or was cancelled."
-          }
-        };
+      const result = await this.#service.acquire(request, guarded, {
+        lease: candidate.lease, owner: ownerHash(ownerId), assertUnused: () => this.#assertUnused?.(candidate.lease)
+      });
+      if (result.ok) {
+        if (result.value.lease.path !== candidate.lease.path) return result;
+        this.#poolByRepo.delete(key);
+        return { ...result, reusedFromPool: true };
       }
-
-      return await this.#service.acquire(request, options);
-    } finally {
-      this.#inflightRepos.delete(repoKey);
-    }
+      if (cancelled() || options?.signal?.aborted || result.error.code === "ABORTED") return result;
+      // Preserve a changed checkout under its old durable owner. A failed
+      // validation is never permission to clean files, drop a branch or reset.
+      this.#poolByRepo.delete(key);
+      return this.#service.acquire(request, guarded);
+    } finally { this.#inflightRepos.delete(key); }
   }
 
-  /**
-   * Release a discarded provisional worktree. When `parkForReuse` is true and the checkout is clean,
-   * unkept, and unreferenced, parks it for instant reuse on the next draft in the same repo;
-   * otherwise deletes the worktree directory and temporary branch immediately.
-   */
   async releaseProvisional(
     lease: WorktreeLease,
-    options: { readonly parkForReuse?: boolean } = {}
+    options: { readonly parkForReuse?: boolean; readonly assertCurrent?: () => void } = {}
   ): Promise<ProvisionalPoolReleaseOutcome> {
     const ownerId = this.#currentOwnerId();
-    if (!ownerId) {
-      return { status: "preserved", reason: "owner_changed" };
-    }
+    if (!ownerId) return { status: "preserved", reason: "owner_changed" };
     this.sealCancellation(lease.sessionId, ownerId);
-
-    if (await this.#isSessionLive(lease.sessionId, lease)) {
-      return { status: "preserved", reason: "live_session" };
-    }
-
-    const pathExists = await exists(lease.path);
-    if (!pathExists) {
-      const released = await this.#releaseLease(lease);
-      return released
+    if (await this.#isSessionLive(lease.sessionId, lease)) return { status: "preserved", reason: "live_session" };
+    if (!await exists(lease.path)) return { status: "preserved", reason: "missing" };
+    if (await exists(join(lease.path, KEEP_SENTINEL_FILE))) return { status: "preserved", reason: "keep_sentinel" };
+    const repositoryKey = await canonicalRepoKey(lease.repositoryRoot, ownerId);
+    if (this.#inflightRepos.has(repositoryKey)) return { status: "preserved", reason: "inflight" };
+    this.#inflightRepos.add(repositoryKey);
+    try {
+      const current = this.#poolByRepo.get(repositoryKey);
+      if (current?.lease.id === lease.id && options.parkForReuse) return { status: "pooled", entry: current };
+      if (this.#currentOwnerId() !== ownerId) return { status: "preserved", reason: "owner_changed" };
+      const entry = { ownerId, repositoryKey, lease, parkedAt: this.#now() };
+      if (current?.lease.id !== lease.id) {
+        const parked = await this.#service.parkLease(lease, ownerHash(ownerId), {
+          timeoutMs: this.#operationTimeoutMs,
+          assertCurrent: () => {
+            if (this.#currentOwnerId() !== ownerId) throw new WorktreeServiceError("ABORTED", "Worktree owner changed.");
+          }
+        }, () => {
+          options.assertCurrent?.();
+          this.#assertUnused?.(lease);
+        });
+        if (!parked.ok) return { status: "preserved", reason: "dirty" };
+      }
+      if (options.parkForReuse) {
+        if (current && current.lease.id !== lease.id) await this.#releaseLease(current);
+        if (this.#currentOwnerId() !== ownerId) return { status: "preserved", reason: "owner_changed" };
+        this.#poolByRepo.set(repositoryKey, entry);
+        await this.#evictOverLimit(repositoryKey);
+        return { status: "pooled", entry };
+      }
+      if (current?.lease.id === lease.id) this.#poolByRepo.delete(repositoryKey);
+      return await this.#releaseLease(entry)
         ? { status: "discarded", branchDeleted: true }
-        : { status: "preserved", reason: "missing" };
-    }
-
-    if (await exists(join(lease.path, KEEP_SENTINEL_FILE))) {
-      return { status: "preserved", reason: "keep_sentinel" };
-    }
-
-    const control = new WorktreeOperationControl(undefined, this.#operationTimeoutMs, this.#now);
-    const clean = await isWorktreeCleanIgnoringIgnored(lease.path, control).catch(() => false);
-    if (!clean) {
-      return { status: "preserved", reason: "dirty" };
-    }
-
-    const repoKey = await canonicalRepoKey(lease.repositoryRoot, ownerId);
-    if (options.parkForReuse === true && !this.#inflightRepos.has(repoKey)) {
-      const existing = this.#poolByRepo.get(repoKey);
-      if (existing !== undefined && existing.lease.sessionId !== lease.sessionId) {
-        this.#poolByRepo.delete(repoKey);
-        await this.#releaseLease(existing.lease).catch(() => undefined);
-      }
-      if (this.#currentOwnerId() !== ownerId) {
-        return { status: "preserved", reason: "owner_changed" };
-      }
-      const entry: PooledWorktreeEntry = {
-        ownerId,
-        repositoryKey: repoKey,
-        lease,
-        parkedAt: this.#now()
-      };
-      this.#poolByRepo.set(repoKey, entry);
-      await this.#evictOverLimit(repoKey);
-      return { status: "pooled", entry };
-    }
-
-    const released = await this.#releaseLease(lease);
-    return released
-      ? { status: "discarded", branchDeleted: true }
-      : { status: "preserved", reason: "dirty" };
+        : { status: "preserved", reason: "dirty" };
+    } finally { this.#inflightRepos.delete(repositoryKey); }
   }
 
-  /** Immediately remove any pooled worktree for a repository (directory + temporary branch). */
   async drainRepository(repositoryRoot: string): Promise<boolean> {
     const ownerId = this.#currentOwnerId();
     if (!ownerId) return false;
-    const repoKey = await canonicalRepoKey(repositoryRoot, ownerId);
-    const entry = this.#poolByRepo.get(repoKey);
-    if (entry === undefined) return false;
-    this.#poolByRepo.delete(repoKey);
-    return this.#releaseLease(entry.lease);
+    const key = await canonicalRepoKey(repositoryRoot, ownerId);
+    const entry = this.#poolByRepo.get(key);
+    if (!entry || this.#inflightRepos.has(key)) return false;
+    this.#poolByRepo.delete(key);
+    return this.#releaseLease(entry);
   }
 
-  /** Immediately remove all pooled worktrees and clear state. */
   async drainAll(): Promise<void> {
-    const entries = [...this.#poolByRepo.values()];
-    this.#poolByRepo.clear();
-    for (const entry of entries) {
-      await this.#releaseLease(entry.lease).catch(() => undefined);
+    for (const entry of this.listPooled()) {
+      if (entry.ownerId === this.#currentOwnerId()) await this.drainRepository(entry.lease.repositoryRoot);
     }
   }
 
-  async #tryReuseEntry(
-    entry: PooledWorktreeEntry,
-    request: WorktreeAcquireRequest,
-    options?: WorktreeAcquireOptions
-  ): Promise<WorktreeResult<WorktreeAcquisition> | undefined> {
-    if (await this.#isSessionLive(entry.lease.sessionId, entry.lease)) return undefined;
-    if (!(await exists(entry.lease.path)) || (await exists(join(entry.lease.path, KEEP_SENTINEL_FILE)))) {
-      return undefined;
-    }
-
-    const control = new WorktreeOperationControl(options, this.#operationTimeoutMs, this.#now);
-    const clean = await isWorktreeCleanIgnoringIgnored(entry.lease.path, control).catch(() => false);
-    if (!clean) return undefined;
-
-    const resolvedSource = await this.#service.resolveSource(
-      {
-        cwd: entry.lease.repositoryRoot,
-        ...(request.sourceRef === undefined ? {} : { sourceRef: request.sourceRef }),
-        ...(request.refreshRemote === undefined ? {} : { refreshRemote: request.refreshRemote })
-      },
-      options
-    );
-    if (!resolvedSource.ok) return undefined;
-
-    // Reset the pooled checkout cleanly onto the target commit, clean ignored build detritus,
-    // and refresh `.worktreeinclude` before delegating ownership.
-    const previousBranch = entry.lease.branch;
-    const targetCommit = resolvedSource.value.commit;
-    try {
-      await runGit(["checkout", "--detach", targetCommit], entry.lease.path, control);
-      await runGit(["reset", "--hard", targetCommit], entry.lease.path, control);
-      await runGit(["clean", "-fdx"], entry.lease.path, control);
-      await copyWorktreeIncludeFiles(entry.lease.repositoryRoot, entry.lease.path, control).catch(() => undefined);
-      // Release the old pooled lease record and re-acquire cleanly under the new sessionId.
-      // Releasing removes the old branch reference cleanly without leaving orphaned refs.
-      await runGit(["branch", "-D", previousBranch], entry.lease.repositoryRoot, control).catch(() => undefined);
-      await this.#releaseLease(entry.lease);
-      return await this.#service.acquire(request, options);
-    } catch {
-      return undefined;
-    }
+  #guard(entry: PooledWorktreeEntry) {
+    return { timeoutMs: this.#operationTimeoutMs, assertCurrent: () => {
+      if (this.#currentOwnerId() !== entry.ownerId) throw new WorktreeServiceError("ABORTED", "Worktree owner changed.");
+      this.#assertUnused?.(entry.lease);
+    } };
   }
 
-  async #releaseLease(lease: WorktreeLease): Promise<boolean> {
-    const result = await this.#service.releaseExact({
-      sessionId: lease.sessionId,
-      leaseId: lease.id,
-      path: lease.path,
-      repositoryRoot: lease.repositoryRoot,
-      branch: lease.branch,
-      source: lease.source,
-      acquiredAt: lease.acquiredAt
-    }, { deleteUnmodifiedBranch: true });
-    return result.ok && (result.value.status === "destroyed" || result.value.status === "not_found");
+  async #releaseLease(entry: PooledWorktreeEntry): Promise<boolean> {
+    const { lease } = entry;
+    if (await this.#isSessionLive(lease.sessionId, lease)) return false;
+    const { id, ...original } = lease;
+    const result = await this.#service.releaseExact({ ...original, leaseId: id },
+      { ...this.#guard(entry), deleteUnmodifiedBranch: true }, ownerHash(entry.ownerId));
+    return result.ok && result.value.status === "destroyed" && !result.value.branchPreserved;
   }
 
   async #evictOverLimit(keepKey: string): Promise<void> {
     while (this.#poolByRepo.size > this.#maxPooled) {
       const oldest = [...this.#poolByRepo.values()]
-        .filter(entry => entry.repositoryKey !== keepKey)
+        .filter(entry => entry.repositoryKey !== keepKey && entry.ownerId === this.#currentOwnerId()
+          && !this.#inflightRepos.has(entry.repositoryKey))
         .sort((left, right) => left.parkedAt - right.parkedAt)[0];
-      if (oldest === undefined) break;
+      if (!oldest) return;
       this.#poolByRepo.delete(oldest.repositoryKey);
-      await this.#releaseLease(oldest.lease).catch(() => undefined);
+      await this.#releaseLease(oldest);
     }
   }
+}
+
+function ownerHash(ownerId: string): string {
+  return createHash("sha256").update(ownerId).digest("hex");
+}
+
+function aborted(): WorktreeResult<never> {
+  return { ok: false, error: { code: "ABORTED", message: "The worktree owner or draft was retired." } };
 }

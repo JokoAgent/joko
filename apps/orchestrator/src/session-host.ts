@@ -4142,8 +4142,12 @@ export class SessionHost {
     const current = this.#store.findSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY);
     const currentOwner = scheduledWorktreeOwner(current?.value);
     if (currentOwner === undefined || currentOwner.runId !== owner.runId || currentOwner.leaseId !== owner.leaseId) return;
-    await this.#worktrees!.release(sessionId);
+    if (session === undefined && owner.phase !== "creating") return;
+    await this.#worktrees!.release(sessionId, undefined,
+      session === undefined ? { parkUnadoptedLeaseId: owner.leaseId } : undefined);
+    if (this.#store.findSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY)?.revision === current?.revision) {
       this.#store.deleteSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY);
+    }
     } finally {
       releaseBackendAdmission?.();
     }
@@ -16525,9 +16529,16 @@ export class SessionHost {
       }
       if (acquiredWorktree !== undefined && this.#worktrees !== undefined) {
         if ((!personalNativeCreationDispatched && !groupCreationEffectDispatched) || personalNativeCreationClosed) {
-          await this.#worktrees.release(acquiredWorktree.sessionId, acquiredWorktree.binding).catch(() => undefined);
+          const { sessionId, binding } = acquiredWorktree;
+          const marker = this.#store.findSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY);
+          const park = scheduledWorktreeSessionId === sessionId && !binding.remote && marker !== undefined;
+          try {
+            await this.#worktrees.release(sessionId, binding, park ? { parkUnadoptedLeaseId: binding.leaseId } : undefined);
+            if (marker && this.#store.findSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY)?.revision === marker.revision) {
+              this.#store.deleteSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY);
+            }
+          } catch { /* Reconcile the original scheduler marker after cleanup becomes safe. */ }
         }
-        this.#store.deleteSetting("service", acquiredWorktree.sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY);
       }
       if (preparedWorkerSessionId !== undefined && ((!personalNativeCreationDispatched && !groupCreationEffectDispatched) || personalNativeCreationClosed)) {
         this.#worktrees?.unregisterWorkerWorkspace(preparedWorkerSessionId);

@@ -225,6 +225,30 @@ function checkoutBytesChanged(): WorktreeServiceError {
   return new WorktreeServiceError("SESSION_CONFLICT", "File bytes changed after archive capture.");
 }
 
+/** Reuse must not leak ignored files from the previous task. Only exact
+ * regular copies of the currently declared include set are transferable. */
+export async function assertPooledIncludes(source: string, destination: string, control: WorktreeOperationControl): Promise<void> {
+  const matches = await readWorktreeIncludeMatcher(source);
+  const actual = new Set((await runGit(["ls-files", "--others", "-z"], destination, control)).stdout.split("\0").filter(Boolean));
+  if (!matches) {
+    if (actual.size) throw checkoutBytesChanged();
+    return;
+  }
+  for (const flags of [[], ["--ignored"]]) {
+    const paths = await runGit(["ls-files", "--others", ...flags, "--exclude-standard", "-z", "--", ":(top,exclude)node_modules"],
+      source, control, { selectOutputPath: matches, environment: { GIT_LITERAL_PATHSPECS: "0", GIT_ICASE_PATHSPECS: "0" } });
+    for (const key of paths.stdout.split("\0").filter(Boolean)) {
+      const from = resolve(source, key), to = resolve(destination, key);
+      if (!actual.delete(key) || !inside(source, from) || !inside(destination, to)) throw checkoutBytesChanged();
+      await ordinaryParents(source, from, false);
+      await ordinaryParents(destination, to, false);
+      if (!(await lstat(from)).isFile() || !(await lstat(to)).isFile()
+        || await checkoutFileDigest(from, control) !== await checkoutFileDigest(to, control)) throw checkoutBytesChanged();
+    }
+  }
+  if (actual.size) throw checkoutBytesChanged();
+}
+
 async function checkoutFileDigest(path: string, control: WorktreeOperationControl): Promise<string> {
   const info = await lstat(path, { bigint: true });
   if (info.isSymbolicLink()) return `link:${(await readlink(path, { encoding: "buffer" })).toString("hex")}`;

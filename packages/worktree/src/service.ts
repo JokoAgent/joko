@@ -11,7 +11,7 @@ import {
   assertReadOnlyGitReady,
   withTemporaryObjectStore
 } from "./read-only-git.js";
-import { assertTrackedCheckoutBytes, cleanCapturedUntrackedFiles, copyWorktreeIncludeFiles, readWorktreeIncludeMatcher } from "./include-files.js";
+import { assertPooledIncludes, assertTrackedCheckoutBytes, cleanCapturedUntrackedFiles, copyWorktreeIncludeFiles, readWorktreeIncludeMatcher } from "./include-files.js";
 import { cancelWorktreeSourceUses, withWorktreeSourceLock } from "./source-use.js";
 import { hasGitOperation, isManagedDetachedOperation, isOperationCheckoutArchived, moveOperationCheckout,
   needsOperationCheckout, prepareOperationArchive } from "./operation-checkout.js";
@@ -157,6 +157,11 @@ export class EphemeralWorktreeService {
       const records: WorktreeSweepRecord[] = [];
       for (const entry of store.entries()) {
         control.check();
+        if (entry.pool) {
+          if (entry.pool.nextBranch) await this.#recoverPooledBranch(entry, control).catch(() => undefined);
+          records.push(sweepRecord(entry, "preserved", "parked_checkout"));
+          continue;
+        }
         if (options?.deferRecycle === true && entry.recycle !== undefined) {
           records.push(sweepRecord(entry, "preserved", "pending_recycle"));
           continue;
@@ -240,9 +245,97 @@ export class EphemeralWorktreeService {
     });
   }
 
+  pooledLeases(owner: string): readonly WorktreeLease[] {
+    return (this.#store?.entries() ?? []).filter(entry => entry.pool?.owner === owner && !entry.pool.nextBranch).map(leaseFromEntry);
+  }
+
+  parkLease(lease: WorktreeLease, owner: string, options?: WorktreeCallOptions, assertUnused?: () => void): Promise<WorktreeResult<WorktreeLease>> {
+    return this.#serialize(options, true, async control => {
+      const store = this.#requireStore();
+      const entry = store.get(lease.id);
+      if (!entry || entry.status !== "active" || entry.recycle || entry.archiveSnapshot || entry.pool
+        || !sameExactReleaseLease(leaseFromEntry(entry), { ...lease, leaseId: lease.id })) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The original checkout cannot be parked.");
+      }
+      return withWorktreeSourceLock(entry.path, async () => {
+        const fingerprint = await this.#poolFingerprint(entry, control);
+        await store.set({ ...entry, pool: { owner, fingerprint }, updatedAt: this.#now() }, control, assertUnused);
+        return leaseFromEntry(entry);
+      }, control.signal);
+    });
+  }
+
+  async #poolFingerprint(entry: ManagedWorktreeEntry, control: WorktreeOperationControl): Promise<string> {
+    await this.#validateManagedPath(entry, true);
+    const changed = () => new WorktreeServiceError("SESSION_CONFLICT", "The parked checkout changed or is still in use.");
+    if (await pathExists(join(entry.path, ".worktree-keep")) || await cancelWorktreeSourceUses(entry.path)) throw changed();
+    const records = (await runGit(["worktree", "list", "--porcelain", "-z"], entry.repositoryRoot, control))
+      .stdout.split("\0\0").map(record => record.split("\0"));
+    const attached = records.filter(record => record.includes("branch refs/heads/" + entry.branch));
+    const registration = attached[0];
+    if (attached.length !== 1 || !registration?.[0]?.startsWith("worktree ") || !samePath(registration[0].slice(9), entry.path)
+      || !registration.includes("HEAD " + entry.source.commit) || registration.some(line => /^(?:locked|prunable)\b/u.test(line))
+      || await attachedWorktreeBranch(entry.path, control) !== entry.branch
+      || await worktreeHeadCommit(entry.path, control) !== entry.source.commit
+      || !(await isWorktreeCleanIgnoringIgnored(entry.path, control))) throw changed();
+    const before = await captureWorktreeRemovalEvidence(entry.path, control);
+    if (!before) throw changed();
+    await assertTrackedCheckoutBytes(entry.path, entry.source.commit, control);
+    await assertPooledIncludes(entry.repositoryRoot, entry.path, control);
+    const fingerprint = createHash("sha256").update(JSON.stringify(before)).digest("hex");
+    if (entry.pool && fingerprint !== entry.pool.fingerprint) throw changed();
+    if (JSON.stringify(await captureWorktreeRemovalEvidence(entry.path, control)) !== JSON.stringify(before)) throw changed();
+    control.check();
+    return fingerprint;
+  }
+
+  async #recoverPooledBranch(entry: ManagedWorktreeEntry, control: WorktreeOperationControl): Promise<void> {
+    if (!entry.pool?.nextBranch) return;
+    await withWorktreeSourceLock(entry.path, async () => {
+      await this.#validateManagedPath(entry, true);
+      const attached = await attachedWorktreeBranch(entry.path, control);
+      if (!entry.pool || !attached || (attached !== entry.branch && attached !== entry.pool.nextBranch)) return;
+      const settled = { ...entry, branch: attached, pool: { owner: entry.pool.owner, fingerprint: entry.pool.fingerprint } };
+      await this.#poolFingerprint(settled, control);
+      await this.#requireStore().set(settled, control);
+    }, control.signal);
+  }
+
+  async #claimPooledCheckout(candidate: { readonly lease: WorktreeLease; readonly owner: string; readonly assertUnused?: () => void },
+    sessionId: string, root: string, source: WorktreeSourceResolution, control: WorktreeOperationControl
+  ): Promise<ManagedWorktreeEntry | undefined> {
+    const store = this.#requireStore();
+    const entry = store.get(candidate.lease.id);
+    // Transfer only a byte-identical base. A different source requires a fresh
+    // checkout and cannot authorize resetting or cleaning this directory.
+    if (!entry?.pool || entry.pool.owner !== candidate.owner || entry.pool.nextBranch || !samePath(root, entry.repositoryRoot)
+      || source.commit !== entry.source.commit || !sameExactReleaseLease(leaseFromEntry(entry),
+        { ...candidate.lease, leaseId: candidate.lease.id })) return;
+    const pool = entry.pool;
+    return withWorktreeSourceLock(entry.path, async () => {
+      const branch = await this.#uniqueBranch(sessionId, root, control);
+      await this.#poolFingerprint(entry, control);
+      await store.set({ ...entry, pool: { ...pool, nextBranch: branch } }, control, candidate.assertUnused);
+      // Rename, without force, while preserving the original files and index.
+      // An interrupted state commit leaves both possible names in the journal.
+      candidate.assertUnused?.();
+      await runGit(["branch", "-m", entry.branch, branch], entry.path, control);
+      await this.#poolFingerprint({ ...entry, branch }, control);
+      const now = this.#now();
+      const next: ManagedWorktreeEntry = {
+        id: createHash("sha256").update(randomUUID()).digest("hex").slice(0, 24),
+        slotId: entry.slotId, repositoryId: entry.repositoryId, repositoryRoot: entry.repositoryRoot,
+        path: entry.path, sessionId, source, branch, status: "active", createdAt: now, updatedAt: now
+      };
+      await store.replaceLease(store.get(entry.id)!, next, control, candidate.assertUnused);
+      return next;
+    }, control.signal);
+  }
+
   acquire(
     request: WorktreeAcquireRequest,
-    options?: WorktreeAcquireOptions
+    options?: WorktreeAcquireOptions,
+    candidate?: { readonly lease: WorktreeLease; readonly owner: string; readonly assertUnused?: () => void }
   ): Promise<WorktreeResult<WorktreeAcquisition>> {
     return this.#serialize(options, true, async (control) => {
       const accepted = validateAcquireRequest(request);
@@ -250,6 +343,7 @@ export class EphemeralWorktreeService {
       const existing = store.entries().find((entry) => entry.sessionId === accepted.sessionId);
       const detection = await probeWorktreeCwd(accepted.cwd, control);
       if (existing !== undefined) {
+        if (existing.pool) throw new WorktreeServiceError("SESSION_CONFLICT", "The prior worktree owner is retired.");
         if (!samePath(existing.repositoryRoot, detection.repositoryRoot)) {
           throw new WorktreeServiceError(
             "SESSION_CONFLICT",
@@ -280,6 +374,10 @@ export class EphemeralWorktreeService {
         control
       );
 
+      if (candidate) {
+        const reused = await this.#claimPooledCheckout(candidate, accepted.sessionId, detection.repositoryRoot, source, control);
+        if (reused) return Object.freeze({ lease: leaseFromEntry(reused), existing: false });
+      }
       const created = await this.#createEntry(detection, accepted.sessionId, source, control);
       return Object.freeze({ lease: leaseFromEntry(created), existing: false });
     });
@@ -300,7 +398,7 @@ export class EphemeralWorktreeService {
         );
       }
       const source = store.entries().find((entry) => entry.sessionId === accepted.sourceSessionId);
-      if (source === undefined || source.id !== accepted.sourceLeaseId || source.status !== "active") {
+      if (source === undefined || source.id !== accepted.sourceLeaseId || source.pool || source.status !== "active") {
         throw new WorktreeServiceError(
           "SESSION_CONFLICT",
           "The source Session no longer owns the active worktree lease.",
@@ -470,7 +568,7 @@ export class EphemeralWorktreeService {
       const entry = this.#requireStore().entries().find(
         (candidate) => candidate.sessionId === accepted.sessionId && candidate.id === accepted.leaseId
       );
-      if (entry === undefined) {
+      if (entry === undefined || entry.pool) {
         throw new WorktreeServiceError(
           "SESSION_CONFLICT",
           "The Session no longer owns the requested worktree lease.",
@@ -578,8 +676,8 @@ export class EphemeralWorktreeService {
     const entries = this.#store?.entries() ?? [];
     return Object.freeze({
       initialized: this.#initialized,
-      active: Object.freeze(entries.filter((entry) => entry.status === "active").map(leaseFromEntry)),
-      residualCount: entries.filter((entry) => entry.status !== "active").length
+      active: Object.freeze(entries.filter((entry) => entry.status === "active" && !entry.pool).map(leaseFromEntry)),
+      residualCount: entries.filter((entry) => entry.status !== "active" || entry.pool).length
     });
   }
 
@@ -820,12 +918,22 @@ export class EphemeralWorktreeService {
     retainForRestore: boolean,
     control: WorktreeOperationControl,
     canRecycle?: WorktreeRecycleGuard,
-    deleteUnmodifiedBranch = false
+    deleteUnmodifiedBranch = false,
+    poolOwner?: string
   ): Promise<WorktreeRelease> {
     return withWorktreeSourceLock(entry.path, async () => {
       const store = this.#requireStore();
       let current = store.get(entry.id);
       if (current === undefined) throw new WorktreeServiceError("SESSION_CONFLICT", "The worktree release owner changed.");
+      if (current.pool) {
+        if (current.pool.owner !== poolOwner || current.pool.nextBranch || retainForRestore) {
+          throw new WorktreeServiceError("SESSION_CONFLICT", "The pooled worktree is no longer owned by this Session.");
+        }
+        await this.#poolFingerprint(current, control);
+        const { pool: _parked, ...unparked } = current;
+        await store.set(unparked, control);
+        current = unparked;
+      }
       if (this.#recycle) {
         if (current.recycle === undefined || current.recycle.retainForRestore !== retainForRestore) {
           const previous = current.recycle;
@@ -1377,7 +1485,8 @@ export class EphemeralWorktreeService {
    * the path check distinguishes a completed release from lost owner state. */
   releaseExact(
     input: WorktreeExactReleaseRequest,
-    options?: WorktreeReleaseOptions
+    options?: WorktreeReleaseOptions,
+    poolOwner?: string
   ): Promise<WorktreeResult<WorktreeRelease>> {
     return this.#serialize(options, true, async (control) => {
       if (options?.retainForRestore !== undefined && typeof options.retainForRestore !== "boolean") {
@@ -1406,7 +1515,7 @@ export class EphemeralWorktreeService {
       if (byId.status === "creating") {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The Session worktree is changing ownership.");
       }
-      return this.#releaseEntry(byId, options?.retainForRestore === true, control, undefined, options?.deleteUnmodifiedBranch === true);
+      return this.#releaseEntry(byId, options?.retainForRestore === true, control, undefined, options?.deleteUnmodifiedBranch === true, poolOwner);
     });
   }
 

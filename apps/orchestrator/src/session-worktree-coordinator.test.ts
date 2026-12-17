@@ -33,6 +33,7 @@ import { DurableReviewEvidenceProvider } from "./review-evidence-provider.js";
 import { SessionHost } from "./session-host.js";
 import {
   readWorktreeMergedRefreshNotice,
+  SCHEDULED_WORKTREE_OWNER_SETTING_KEY,
   SessionWorktreeCoordinator
 } from "./session-worktree-coordinator.js";
 import type { WorkspaceChangeSetService } from "./workspace-change-set.js";
@@ -304,6 +305,74 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
     await eventually(() => store.getRun(second.value.runId).descriptor.state === "completed");
     expect(deliveredPrompts).toHaveLength(2);
     expect(deliveredPrompts[1]).toBe("Follow-up prompt");
+  });
+
+  test("reuses only an unadopted scheduler checkout across a restart and rejects its retired lease", { timeout: 60_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-worktree-park-"));
+    const repositoryRoot = await createRepository(join(root, "project"));
+    const storageRoot = join(root, "worktrees");
+    const store = new OperationalStore(join(root, "store.db"));
+    const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"),
+      repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
+    const adapter = new TargetCaptureAdapter();
+    let workspaces = new WorkspaceService();
+    let worktrees = new SessionWorktreeCoordinator({ store, workspaces, storageRoot, poolOwnerId: "server" });
+    let host = new SessionHost(store, artifacts, [adapter], { worktrees });
+    cleanups.push(async () => {
+      await host.dispose().catch(() => undefined);
+      worktrees.dispose(); await workspaces.close(); store.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    });
+    await artifacts.initialize();
+    await worktrees.initialize();
+    await host.initialize();
+    await host.registerTarget({ id: "project", backendId: adapter.id, displayName: "Project",
+      workspaceRoot: repositoryRoot, managed: false, trusted: true });
+    const target = store.getTarget("project").descriptor;
+    const sessionId = "scheduled-before-adoption";
+    const original = await worktrees.acquire({ sessionId, target });
+    const directory = await lstat(original.path, { bigint: true });
+    const marker = { format: 1, scheduleId: "schedule", runId: "scheduled-run", phase: "creating",
+      leaseId: original.leaseId, createdAt: 1 };
+    store.setSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY, marker);
+    const interrupted = { format: 1, sessionId, operationId: "dispatch", operationBodyHash: "body",
+      backendId: adapter.id, backendInstanceGeneration: 1, workspaceRoot: original.path,
+      targetId: target.id, targetRevision: "1", phase: "unknown" };
+    store.setSetting("service", "session.runtime-creations", "dispatch", interrupted);
+    await host.reconcileScheduledWorktrees();
+    expect(store.findSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY)?.value).toEqual(marker);
+    expect(worktrees.activeWorkspacePath(sessionId, original)).toBe(resolve(original.path));
+    store.setSetting("service", "session.runtime-creations", "dispatch", { ...interrupted, phase: "closed" });
+    await host.reconcileScheduledWorktrees();
+    expect(store.findSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY)).toBeUndefined();
+    expect(worktrees.activeWorkspacePath(sessionId, original)).toBeUndefined();
+    await expect(workspaces.list(original.workspaceId)).rejects.toThrow();
+    await host.dispose(); worktrees.dispose(); await workspaces.close();
+
+    // Replay a crash after the pool journal was committed but before the scheduler marker was retired.
+    store.setSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY, marker);
+    workspaces = new WorkspaceService();
+    worktrees = new SessionWorktreeCoordinator({ store, workspaces, storageRoot, poolOwnerId: "server" });
+    await worktrees.initialize();
+    host = new SessionHost(store, artifacts, [adapter], { worktrees });
+    await host.initialize();
+    expect(store.findSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY)).toBeUndefined();
+    await expect(worktrees.acquire({ sessionId, target })).rejects.toMatchObject({ code: "ABORTED" });
+    const next = await worktrees.acquire({ sessionId: "new-task", target });
+    expect(next.path).toBe(original.path);
+    expect((await lstat(next.path, { bigint: true })).ino).toBe(directory.ino);
+    expect(next.leaseId).not.toBe(original.leaseId);
+    expect(next.branch).not.toBe(original.branch);
+    await expect(worktrees.release(sessionId, original)).rejects.toMatchObject({ code: "SESSION_CONFLICT" });
+    expect(worktrees.activeWorkspacePath("new-task", next)).toBe(resolve(next.path));
+    expect((await git(next.path, ["branch", "--show-current"])).trim()).toBe(next.branch);
+    store.createSession({ id: "new-task", backendId: target.backendId, targetId: target.id, title: "Adopted",
+      binding: { opaqueRef: "native/task", generation: 0 }, worktree: next,
+      pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    store.setSetting("service", "new-task", SCHEDULED_WORKTREE_OWNER_SETTING_KEY, { ...marker, leaseId: next.leaseId });
+    await expect(worktrees.release("new-task", next, { parkUnadoptedLeaseId: next.leaseId }))
+      .rejects.toMatchObject({ code: "SESSION_CONFLICT" });
+    expect(worktrees.activeWorkspacePath("new-task", next)).toBe(resolve(next.path));
   });
 
   test("adopts a removed checkout when the original archive resumes after restart", { timeout: 40_000 }, async () => {
