@@ -6,9 +6,15 @@ import type { AppSnapshot, ConnectionProfile, SessionView } from "../model.js";
 import { reviewRunForReviewerSession } from "./reviewer-session.js";
 
 export type PaletteTaskScope = (profile: ConnectionProfile, snapshot: AppSnapshot) => readonly SessionView[];
+export interface PaletteProjectNavigation {
+  canReveal(targetId: string): boolean;
+  reveal(targetId: string, stillVisible: () => boolean): void;
+}
 
 export interface PaletteTask {
   readonly key: string;
+  readonly projectKey?: string;
+  readonly workspacePath?: string;
   readonly profileId: string;
   readonly serverId: string;
   readonly remote: boolean;
@@ -18,6 +24,10 @@ export interface PaletteTask {
   readonly description: string;
   readonly tags: string;
   readonly updatedAt: number;
+}
+
+function projectKey(owner: string, source: string, epoch: number | undefined, generation: bigint, targetId: string): string {
+  return JSON.stringify(["project", owner, source, epoch ?? null, generation.toString(), targetId]);
 }
 
 function savedOwner(state: ControllerState, profile: ConnectionProfile): boolean {
@@ -66,21 +76,24 @@ export function paletteTasks(state: ControllerState, scope: PaletteTaskScope): r
   const tasks: PaletteTask[] = [];
   const add = (profile: ConnectionProfile, snapshot: AppSnapshot, epoch?: number) => {
     if (snapshot.generation <= 0n) return;
-    const projects = new Map(snapshot.targets.filter(target => !target.archived).map(target => [target.id, target.name]));
+    const projects = new Map(snapshot.targets.filter(target => !target.archived).map(target => [target.id, target]));
+    const paths = new Map(snapshot.workspaces.map(workspace => [workspace.targetId, workspace.serverPath]));
     const sourceKey = savedConnectionProfileKey(profile);
     const liveSessions = new Map(snapshot.sessions.map(session => [session.id, session]));
     for (const session of scope(profile, snapshot)) {
       const current = liveSessions.get(session.id);
       if (!current || current.hidden || current.derivationOrigin?.sideChat || current.generation <= 0n
         || current.generation !== session.generation || current.targetId !== session.targetId || current.backendId !== session.backendId) continue;
-      const project = session.projectId === undefined ? undefined : projects.get(session.projectId);
+      const project = projects.get(current.projectId ?? current.targetId);
       tasks.push({
         // This token stays in memory. Document IDs must not contain connection material or task identifiers.
         key: JSON.stringify([owner, sourceKey, epoch ?? null, snapshot.generation.toString(), session.id,
-          session.generation.toString(), session.targetId, session.backendId]),
+          session.generation.toString(), session.targetId, session.backendId, current.projectId ?? null]),
+        ...(project ? { projectKey: projectKey(owner, sourceKey, epoch, snapshot.generation, project.id),
+          workspacePath: paths.get(project.id) ?? project.workspaceName ?? "" } : {}),
         profileId: profile.id, serverId: profile.serverId, remote: epoch !== undefined,
         sessionId: session.id, generation: session.generation, updatedAt: session.updatedAt,
-        label: session.name, description: project ? profile.name + " · " + project : profile.name,
+        label: session.name, description: project ? profile.name + " · " + project.name : profile.name,
         tags: session.taskTags?.map(tag => tag.name).join(" ") ?? ""
       });
     }
@@ -111,7 +124,7 @@ export interface PaletteProject {
 }
 
 /** Authorized non-archived projects across selected live nodes for `@` filtering and direct switching. */
-export function paletteProjects(state: ControllerState): readonly PaletteProject[] {
+export function paletteProjects(state: ControllerState, scope?: PaletteTaskScope): readonly PaletteProject[] {
   const owner = authenticatedConnectionKey(state);
   const primary = state.activeProfile;
   if (!state.ready || !primary || !owner || state.sessionAccess !== undefined || state.taskSource?.kind === "joined"
@@ -125,16 +138,21 @@ export function paletteProjects(state: ControllerState): readonly PaletteProject
     if (snapshot.generation <= 0n) return;
     const workspacesByTarget = new Map(snapshot.workspaces.map(ws => [ws.targetId, ws.serverPath]));
     const sourceKey = savedConnectionProfileKey(profile);
+    const visible = scope && new Map(scope(profile, snapshot).map(task => [task.id, task.generation]));
+    const latestByProject = new Map<string, SessionView>();
+    for (const session of snapshot.sessions) {
+      if (session.archived || session.hidden || session.derivationOrigin?.sideChat || session.generation <= 0n
+        || visible && visible.get(session.id) !== session.generation) continue;
+      const id = session.projectId ?? session.targetId;
+      const previous = latestByProject.get(id);
+      if (!previous || session.updatedAt > previous.updatedAt) latestByProject.set(id, session);
+    }
     for (const target of snapshot.targets) {
       if (target.archived) continue;
-      const sessions = snapshot.sessions
-        .filter(session => !session.archived && !session.hidden && session.derivationOrigin?.sideChat !== true
-          && (session.projectId === target.id || session.targetId === target.id))
-        .sort((left, right) => right.updatedAt - left.updatedAt);
-      const latest = sessions[0];
+      const latest = latestByProject.get(target.id);
       const workspacePath = workspacesByTarget.get(target.id) ?? target.workspaceName ?? "";
       projects.push({
-        key: JSON.stringify(["project", owner, sourceKey, epoch ?? null, snapshot.generation.toString(), target.id]),
+        key: projectKey(owner, sourceKey, epoch, snapshot.generation, target.id),
         profileId: profile.id,
         serverId: profile.serverId,
         remote: epoch !== undefined,

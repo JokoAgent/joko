@@ -91,6 +91,74 @@ function makeStubCommands(overrides: Partial<WindowCommands> = {}): WindowComman
 }
 
 describe("GlobalCommandPalette @ projects, task commands, and settings/files mounting", () => {
+  it("searches inside the selected project, restores its query and never substitutes another node's namesake", async () => {
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    const trigger = document.body.appendChild(document.createElement("button"));
+    const local = { key: "local-key", profileId: "local", serverId: "s1", remote: false, targetId: "project",
+      label: "Engine", description: "Local", workspacePath: "/work/engine", updatedAt: 20 };
+    const remote = { ...local, key: "remote-key", profileId: "remote", serverId: "s2", remote: true, description: "Second" };
+    const other = { ...local, key: "other-key", targetId: "other", label: "Tools", updatedAt: 30 };
+    const task = { key: "remote-task", profileId: remote.profileId, serverId: remote.serverId, remote: true, sessionId: "task",
+      generation: 1n, label: "Build", tags: "today", description: "Second", projectKey: remote.key, updatedAt: 15 };
+    const namesake = { ...task, key: "local-task", profileId: local.profileId, serverId: local.serverId, remote: false,
+      description: "Local", projectKey: local.key };
+    const openTask = vi.fn(() => true), openProject = vi.fn(() => true);
+    const render = (inbox: boolean, online = true) => act(async () => {
+      const projects = online ? [other, local, remote] : [other, local];
+      root.render(<GlobalCommandPalette actions={makeStubCommands()} overrides={{}} t={(key, values) => translate("en", key, values)}
+        tasks={{ list: () => [namesake, task], contains: key => key === namesake.key || online && key === task.key, open: openTask }}
+        projects={{ inbox, list: () => projects, contains: key => projects.some(project => project.key === key), open: openProject }} />);
+    });
+    const input = () => document.querySelector<HTMLInputElement>('.command-palette [role="combobox"]')!;
+    const chosen = () => document.querySelector<HTMLElement>('.command-palette [aria-selected="true"]');
+    const press = async (key: string, extra: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra });
+      await act(async () => { input().dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    await render(false);
+    trigger.focus();
+    await act(async () => { expect(pressPaletteShortcut(trigger)).toBe(true); });
+    await setInputValue(input(), "@engine");
+    expect(chosen()?.textContent).toContain("Local");
+    await press("ArrowDown");
+    expect(chosen()?.textContent).toContain("Second");
+    input().setSelectionRange(0, 0);
+    expect(await press("ArrowRight")).toBe(false);
+    expect(await press("ArrowRight", { isComposing: true })).toBe(false);
+    expect(await press("Tab")).toBe(true);
+    expect(input().placeholder).toContain("Engine");
+    expect(input().value).toBe("");
+    expect(document.querySelectorAll('.command-palette [role="option"]')).toHaveLength(1);
+    expect(chosen()?.textContent).toContain("Second");
+    await setInputValue(input(), ">new");
+    expect(chosen()).toBeNull();
+    expect(await press("Backspace")).toBe(false);
+    expect(await press("Tab", { shiftKey: true })).toBe(true);
+    expect(input().value).toBe("@engine");
+    expect(chosen()?.textContent).toContain("Second");
+    input().setSelectionRange(7, 7);
+    expect(await press("ArrowRight")).toBe(true);
+    expect(await press("Backspace")).toBe(true);
+    await render(true);
+    await press("Enter");
+    expect(chosen()?.textContent).toContain("Second");
+    await render(true, false);
+    expect(document.querySelectorAll('.command-palette [role="option"]')).toHaveLength(0);
+    await press("Enter");
+    expect(openTask).not.toHaveBeenCalled();
+    await press("ArrowLeft");
+    expect(input().value).toBe("@engine");
+    expect(chosen()).toBeNull();
+    await press("ArrowDown");
+    await press("Enter");
+    await setInputValue(input(), "today");
+    await press("Enter");
+    expect(openTask).toHaveBeenCalledExactlyOnceWith(namesake, expect.any(Function));
+    expect(openProject).not.toHaveBeenCalled();
+  });
+
   it("filters projects with @ prefix, executes task commands when active, and omits null task commands", async () => {
     const openTerminal = vi.fn();
     const openProject = vi.fn(() => true);
@@ -238,7 +306,12 @@ describe("GlobalCommandPalette @ projects, task commands, and settings/files mou
     await setInputValue(input1, "@Joko");
     const projBtn1 = dialog1!.querySelector<HTMLButtonElement>("[data-project-option]")!;
     expect(projBtn1.textContent).toContain("Joko Core");
-    await act(async () => { projBtn1.click(); });
+    await act(async () => { input1.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })); });
+    await setInputValue(input1, "/repo/joko");
+    expect(dialog1!.querySelector('[data-task-option]')?.textContent).toContain("Refactor Palette");
+    await act(async () => { dialog1!.querySelector<HTMLButtonElement>('[aria-label="Back to project results"]')!.click(); });
+    expect(input1.value).toBe("@Joko");
+    await act(async () => { dialog1!.querySelector<HTMLButtonElement>("[data-project-option]")!.click(); });
     expect(settingsCase.navigate).toHaveBeenCalledWith(
       { kind: "session", sessionId: "sess-1", openAtLatest: true },
       expect.objectContaining({ isCurrent: expect.any(Function) })

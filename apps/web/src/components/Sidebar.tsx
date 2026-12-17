@@ -151,7 +151,7 @@ import {
 } from "./conversation-search.js";
 import type { Translator } from "./types.js";
 import { eventMatchesAppShortcut, currentAppShortcutPlatform } from "../app-shortcuts.js";
-import type { PaletteTaskScope } from "./command-palette-tasks.js";
+import type { PaletteProjectNavigation, PaletteTaskScope } from "./command-palette-tasks.js";
 import { SidebarErrorBoundary, type SidebarRecovery } from "./SidebarErrorBoundary.js";
 import { SidebarFrameBody, SidebarFrameShell, type SidebarFrameProps } from "./SidebarFrame.js";
 import { sidebarSessionInfoPieces } from "./sidebar-session-info.js";
@@ -383,7 +383,7 @@ function SidebarIdentityMarks({ pieces, t }: { readonly pieces: readonly Sidebar
 }
 export interface SidebarProps {
   readonly appShortcutOverrides?: SidebarFrameProps["appShortcutOverrides"];
-  readonly renderTaskPalette?: (scope: PaletteTaskScope) => ReactNode;
+  readonly renderTaskPalette?: (scope: PaletteTaskScope, navigation: PaletteProjectNavigation) => ReactNode;
   readonly groupNavigation?: ReactNode;
   readonly partnerController?: AppController;
   readonly snapshot: AppSnapshot;
@@ -1241,6 +1241,31 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const visibleProjectGroupIds = orderedTargets
     .filter((target) => !target.archived && recent.some((session) => session.projectId === target.id))
     .map((target) => target.id);
+  const [paletteReveal, setPaletteReveal] = useState<{ targetId: string; stillVisible(): boolean }>();
+  const canReveal = (targetId: string) => !inboxMode && !normalizedQuery && !showArchived
+    && sidebarLayout.groupBy === "project" && visibleProjectGroupIds.includes(targetId);
+  useEffect(() => {
+    if (!paletteReveal) return;
+    const clear = () => setPaletteReveal(current => current === paletteReveal ? undefined : current);
+    if (!paletteReveal.stillVisible() || !canReveal(paletteReveal.targetId)) { clear(); return; }
+    if (props.mode !== "expanded") {
+      const timeout = window.setTimeout(clear, 1_000);
+      window.addEventListener("pointerdown", clear, true);
+      window.addEventListener("keydown", clear, true);
+      return () => {
+        window.clearTimeout(timeout);
+        window.removeEventListener("pointerdown", clear, true);
+        window.removeEventListener("keydown", clear, true);
+      };
+    }
+    clear();
+    const list = sessionListRef.current;
+    if (!list || list.ownerDocument.body.classList.contains("modal-open") || list.ownerDocument.visibilityState === "hidden") return;
+    const header = [...list.querySelectorAll<HTMLElement>("[data-project-header]")]
+      .find(element => element.dataset.projectHeader === paletteReveal.targetId && !element.closest("[hidden],[inert],[aria-hidden='true']"));
+    header?.scrollIntoView?.({ block: "nearest" });
+    header?.focus({ preventScroll: true });
+  }, [paletteReveal, props.mode, snapshot, sidebarLayout]);
   const visibleDialogueGrouped = sidebarLayout.groupBy === "project"
     && sidebarLayout.groupDialogue
     && recent.some((session) => sidebarNavigationProjectId(session, hiddenProjectIds) === undefined);
@@ -2486,7 +2511,14 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     </div>
   );
 
-  return <>{props.renderTaskPalette?.(paletteScope)}
+  return <>{props.renderTaskPalette?.(paletteScope, {
+    canReveal,
+    reveal: (targetId, stillVisible) => {
+      if (!canReveal(targetId) || !stillVisible()) return;
+      if (collapsedTargets.has(targetId)) toggleTarget(targetId);
+      setPaletteReveal({ targetId, stillVisible });
+    }
+  })}
   {extensionPlacementMenu !== undefined && <ExtensionPlacementMenu {...extensionPlacementMenu} t={t} onClose={() => setExtensionPlacementMenu(undefined)} />}<SidebarFrameBody
     t={t}
     railSearchButtonRef={railSearchButtonRef}
@@ -6049,7 +6081,7 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
     ref={hover?.ref}
     role="button"
     tabIndex={editing ? -1 : 0}
-    data-project-header=""
+    data-project-header={target.id}
     className={cx("project-group__header", rail && "project-group__header--rail", editing && "project-group__header--editing")}
     aria-expanded={!collapsed}
     aria-controls={hover?.["aria-controls"]}

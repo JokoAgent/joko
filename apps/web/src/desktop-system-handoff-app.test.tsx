@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, createElement } from "react";
+import { withSidebarOwnerLayout } from "./sidebar-layout.js";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -717,6 +718,38 @@ describe("Desktop system handoff App boundary", () => {
     expect(fixture.container.textContent).toContain("This linked task is unavailable on the current machine.");
     expect(fixture.container.textContent).toContain("Joko will not guess a destination.");
     await fixture.dispose();
+  });
+
+  it("reveals the selected collapsed project in the sidebar without opening its latest task", async () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const base = connectedState({ route: { kind: "session", sessionId: "current" },
+      sessions: [session("current"), { ...session("latest"), projectId: "target", updatedAt: 50 }] });
+    const state: ControllerState = { ...base, machinePresenceByProfile: { "profile-a": "current" },
+      preferences: { ...base.preferences, sidebarOwnerLayouts: withSidebarOwnerLayout({}, "server-a", { collapsedProjectIds: ["target"] }) },
+      snapshot: { ...base.snapshot, generation: 1n, targets: [{ id: "target", backendId: "backend", name: "Engine",
+        workspaceId: "ws", workspaceName: "project", revision: 1n, trusted: true, pinned: false, archived: false }] } };
+    const navigate = vi.fn(), setSidebarOwnerLayout = vi.fn(async () => undefined);
+    const view = renderApp(state, { navigate, setSidebarOwnerLayout });
+    try {
+      await view.render();
+      const header = view.container.querySelector<HTMLElement>('[data-project-header="target"]')!;
+      expect(header.getAttribute("aria-expanded")).toBe("false");
+      const trigger = view.container.querySelector<HTMLAnchorElement>(".skip-link")!;
+      trigger.focus();
+      const mac = currentAppShortcutPlatform() === "darwin";
+      await act(async () => { trigger.dispatchEvent(new KeyboardEvent("keydown", {
+        bubbles: true, cancelable: true, key: "K", code: "KeyK", shiftKey: true, ctrlKey: !mac, metaKey: mac
+      })); });
+      const input = document.querySelector<HTMLInputElement>('.command-palette [role="combobox"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "@engine");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+      expect(setSidebarOwnerLayout).toHaveBeenCalledWith({ collapsedProjectIds: [] });
+      expect(document.activeElement).toBe(header);
+      expect(navigate).not.toHaveBeenCalled();
+    } finally { await view.dispose(); }
   });
 
   it("uses only selected live tasks in the mixed palette and disarms a retired task instead of choosing its namesake", async () => {

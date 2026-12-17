@@ -84,7 +84,7 @@ import { useAppShortcut } from "./use-app-shortcut.js";
 import { shortcutAvailableInWindow } from "./components/AppShortcutsSettings.js";
 import { canOpenShortcutDialog, ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
-import { captureTaskCommandFocus, focusedCommandTask, paletteProjects, paletteTasks, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
+import { captureTaskCommandFocus, focusedCommandTask, paletteProjects, paletteTasks, type PaletteProjectNavigation, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
 import { dispatchAppInputComposerAction, dispatchAppInputOwnedCommand } from "./app-input-owners.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
 import { useSessionHistoryInput } from "./use-session-history-input.js";
@@ -2661,12 +2661,14 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     "zoom-out": zoomCommand("zoom-out", "decrease"),
     "zoom-reset": zoomCommand("zoom-reset", "reset")
   };
-  const renderTaskPalette = (scope: PaletteTaskScope) => commandOwner === undefined
+  const renderTaskPalette = (scope: PaletteTaskScope, navigation?: PaletteProjectNavigation) => commandOwner === undefined
     || explicitSessionOwnerPending || backgroundTaskPending ? null : <GlobalCommandPalette
     key={`${commandKey}:mixed`} actions={windowCommands} overrides={shortcutOverrides} t={t}
     projects={{
-      list: () => paletteProjects(state),
-      contains: key => paletteProjects(controllerRef.current.state).some(project => project.key === key),
+      inbox: state.preferences.sidebarDisplayPreferences.listMode === "inbox",
+      searchOnly: project => navigation !== undefined && (project.remote || !navigation.canReveal(project.targetId)),
+      list: () => paletteProjects(state, scope),
+      contains: key => paletteProjects(controllerRef.current.state, scope).some(project => project.key === key),
       open: (project, stillVisible) => {
         const isCurrent = () => {
           const current = controllerRef.current.state;
@@ -2676,6 +2678,14 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         };
         const current = controllerRef.current;
         if (current.isMachineRouteHandoffPending?.() || !isCurrent()) return false;
+        if (navigation) {
+          if (project.remote || !navigation.canReveal(project.targetId)) return false;
+          if (navigationMode !== "expanded") setNavigationMode("expanded");
+          navigation.reveal(project.targetId, isCurrent);
+          return true;
+        }
+        const latest = paletteProjects(current.state, scope).find(candidate => candidate.key === project.key);
+        if (!latest || latest.latestSessionId !== project.latestSessionId || latest.latestSessionGeneration !== project.latestSessionGeneration) return false;
         if (project.remote) {
           if (project.latestSessionId !== undefined && project.latestSessionGeneration !== undefined) {
             runAction("open-machine-project:" + project.profileId + ":" + project.latestSessionId, () =>

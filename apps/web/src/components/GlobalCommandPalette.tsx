@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type JSX } from "react";
-import { Search } from "lucide-react";
+import { ArrowLeft, Search } from "lucide-react";
 import {
   currentAppShortcutPlatform, effectiveAppShortcutCombos, getAppShortcutDefinition, isAppShortcutAvailableOnPlatform,
   matchesAppShortcutSearch, type AppShortcutCombo, type AppShortcutOverrides, type BuiltInAppShortcutId
@@ -48,6 +48,8 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
     readonly open: (task: PaletteTask, stillVisible: () => boolean) => boolean;
   };
   readonly projects?: {
+    readonly inbox?: boolean;
+    readonly searchOnly?: (project: PaletteProject) => boolean;
     readonly list: () => readonly PaletteProject[];
     readonly contains: (key: string) => boolean;
     readonly open: (project: PaletteProject, stillVisible: () => boolean) => boolean;
@@ -59,6 +61,7 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
   const [open, setOpen] = useState(false);
   const [taskFocus, setTaskFocus] = useState<TaskCommandFocus>();
   const [query, setQuery] = useState("");
+  const [scope, setScope] = useState<{ key: string; query: string }>();
   const [selected, setSelected] = useState<string | null>();
   const containsTask = useRef(tasks?.contains);
   const containsProject = useRef(projects?.contains);
@@ -102,6 +105,7 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
       return entry !== null && typeof entry === "object" && shortcutAvailableInWindow(id);
     });
     setTaskFocus(needsTask ? captureTaskCommandFocus(document) : undefined);
+    setScope(undefined);
     setQuery("");
     setSelected(undefined);
     setOpen(true);
@@ -109,31 +113,37 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
   }, { stopImmediate: true, platform });
 
   const trimmedStart = query.trimStart();
-  const commandsOnly = !tasks || trimmedStart.startsWith(">");
-  const projectsOnly = Boolean(tasks && projects) && !commandsOnly && trimmedStart.startsWith("@");
+  const commandsOnly = !scope && (!tasks || trimmedStart.startsWith(">"));
+  const projectsOnly = !scope && Boolean(tasks && projects) && !commandsOnly && trimmedStart.startsWith("@");
   const search = tasks && (commandsOnly || projectsOnly) ? trimmedStart.slice(1).trimStart() : query;
+  const terms = search.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
   const results: PaletteRow[] = [];
-  if (open && tasks && !commandsOnly && !projectsOnly) {
-    const terms = search.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
+  const projectList = open && !commandsOnly && (scope || projectsOnly || terms.length) ? projects?.list() ?? [] : [];
+  const scopedProject = scope && projectList.find(project => project.key === scope.key);
+  if (!scope) {
+    const matches = projectList.flatMap(project => {
+      const name = project.label.toLocaleLowerCase();
+      const text = [name, project.description, project.workspacePath].join(" ").toLocaleLowerCase();
+      if (!terms.every(term => text.includes(term))) return [];
+      const rank = !terms.every(term => name.includes(term)) ? 2 : name.startsWith(terms[0] ?? "") ? 0 : 1;
+      return [{ project, rank }];
+    });
+    for (const { project } of matches.sort((a, b) => a.rank - b.rank).slice(0, projectsOnly ? 50 : 3)) {
+      results.push({ id: project.key, label: project.label, description: project.description, combos: [], action: { kind: "project", project } });
+    }
+  }
+  if (open && tasks && !commandsOnly && !projectsOnly && (!scope || scopedProject)) {
+    const limit = results.length + (scope ? 50 : terms.length ? 12 : 6);
     for (const task of tasks.list()) {
-      const text = [task.label, task.description, task.tags].join(" ").toLocaleLowerCase();
+      if (scope && task.projectKey !== scope.key) continue;
+      const text = [task.label, scope ? "" : task.description, task.tags, task.workspacePath].join(" ").toLocaleLowerCase();
       if (!terms.every(term => text.includes(term))) continue;
       results.push({ id: task.key, label: task.label, description: task.description, combos: [], action: { kind: "task", task } });
-      if (results.length === (terms.length ? 12 : 6)) break;
+      if (results.length === limit) break;
     }
   }
-  if (open && projects && !commandsOnly && (projectsOnly || search.trim().length > 0)) {
-    const terms = search.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
-    let addedProjects = 0;
-    for (const project of projects.list()) {
-      const text = [project.label, project.description, project.workspacePath].join(" ").toLocaleLowerCase();
-      if (!terms.every(term => text.includes(term))) continue;
-      results.push({ id: project.key, label: project.label, description: project.description, combos: [], action: { kind: "project", project } });
-      addedProjects += 1;
-      if (addedProjects === (projectsOnly ? 20 : 6)) break;
-    }
-  }
-  if (open && !projectsOnly) for (const id of commandIds) {
+  const commandLimit = results.length + (commandsOnly || terms.length ? 30 : 8);
+  if (open && !scope && !projectsOnly) for (const id of commandIds) {
     if (!isAppShortcutAvailableOnPlatform(id, platform) || !shortcutAvailableInWindow(id)) continue;
     const command = actions[id];
     const resolved = command !== null && typeof command === "object" ? command.forTask(taskFocus) : command;
@@ -145,6 +155,7 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
     // The active pane refuses owned commands while any modal holds the keyboard.
     results.push({ id, label, description, combos, action: { kind: "command", run: resolved,
       afterClose: typeof command === "object" || id === "search-tasks" } });
+    if (results.length === commandLimit) break;
   }
   // Pin even the implicit first task. A live reorder must not retarget Enter.
   const active = selected === undefined ? results[0] : results.find(row => row.id === selected);
@@ -160,14 +171,34 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
   }, [activeId]);
   if (!open) return null;
   const title = t(tasks ? "commandPalette.mixedTitle" : "commandPalette.title");
-  const placeholder = t(tasks ? (projects ? "commandPalette.mixedSearchWithProjects" : "commandPalette.mixedSearch") : "settings.shortcuts.searchPlaceholder");
+  const placeholder = scope ? t("commandPalette.projectTasks", { project: scopedProject?.label ?? t("common.unavailable") })
+    : t(tasks ? (projects ? "commandPalette.mixedSearchWithProjects" : "commandPalette.mixedSearch") : "settings.shortcuts.searchPlaceholder");
+  const enterProject = (project: PaletteProject) => {
+    if (!containsProject.current?.(project.key) || isStartupUpdateInteractionBlocked()) return;
+    setScope({ key: project.key, query });
+    setQuery("");
+    setSelected(undefined);
+    input.current?.focus();
+  };
+  const exitProject = () => {
+    if (!scope) return;
+    setScope(undefined);
+    setQuery(scope.query);
+    setSelected(scope.key);
+    input.current?.focus();
+  };
   const run = (id: string) => {
     const action = results.find(row => row.id === id)?.action;
     if (!action || committed.current || isStartupUpdateInteractionBlocked() || !input.current?.isConnected) return;
     if (action.kind === "command" && typeof action.run === "string") return;
+    if (action.kind === "project" && (projects?.inbox || projects?.searchOnly?.(action.project))) {
+      enterProject(action.project);
+      return;
+    }
     committed.current = true;
     if (action.kind === "task") {
-      if (!tasks?.open(action.task, () => containsTask.current?.(id) === true)) {
+      const stillVisible = () => containsTask.current?.(id) === true && (!scope || containsProject.current?.(scope.key) === true);
+      if (!stillVisible() || !tasks?.open(action.task, stillVisible)) {
         committed.current = false;
         setSelected(null);
         return;
@@ -192,6 +223,9 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
   return <Modal open title={title} showClose closeLabel={t("common.close")} className="shortcut-help command-palette"
     onClose={() => setOpen(false)} initialFocus={() => input.current} ownerDocument={document}>
     <div className="shortcut-settings__toolbar">
+      {scope && <button type="button" className="icon-button" aria-label={t("commandPalette.exitProject")} onClick={exitProject}>
+        <ArrowLeft aria-hidden="true" size={16} />
+      </button>}
       <label className="shortcut-settings__search">
         <Search aria-hidden="true" />
         <input ref={input} role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls={listId}
@@ -199,7 +233,16 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
           aria-label={placeholder} onChange={event => { setQuery(event.target.value); setSelected(undefined); }}
           onKeyDown={event => {
             if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
-              || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+              || event.ctrlKey || event.altKey || event.metaKey) return;
+            if (scope && (event.shiftKey && event.key === "Tab"
+              || !event.shiftKey && !query && (event.key === "Backspace" || event.key === "ArrowLeft"))) {
+              event.preventDefault(); event.stopPropagation(); exitProject(); return;
+            }
+            if (event.shiftKey) return;
+            if (active?.action.kind === "project" && (event.key === "Tab"
+              || event.key === "ArrowRight" && event.currentTarget.selectionStart === query.length && event.currentTarget.selectionEnd === query.length)) {
+              event.preventDefault(); event.stopPropagation(); enterProject(active.action.project); return;
+            }
             if (event.key !== "ArrowUp" && event.key !== "ArrowDown" && event.key !== "Enter") return;
             event.stopPropagation();
             event.preventDefault();
@@ -220,12 +263,14 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
           data-task-option={row.action.kind === "task" || undefined}
           data-project-option={row.action.kind === "project" || undefined}
           aria-selected={active?.id === row.id} aria-disabled={disabled} disabled={disabled}
-          className="command-palette__option" onMouseDown={event => event.preventDefault()} onClick={() => run(row.id)}>
+          className="command-palette__option" onMouseEnter={() => setSelected(row.id)}
+          onMouseDown={event => event.preventDefault()} onClick={() => run(row.id)}>
           <span><strong>{row.label}</strong><small>{disabledReason ?? row.description}</small></span>
           {row.combos.length > 0 && <ShortcutComboKeycaps combos={row.combos} platform={platform} />}
+          {row.action.kind === "project" && <small>{t("commandPalette.enterProject")}</small>}
         </button>;
       })}
     </div>
-    {!results.length && <p className="shortcut-settings__empty" role="status">{t(projectsOnly ? "commandPalette.projectsEmpty" : tasks && !commandsOnly ? "commandPalette.mixedEmpty" : "commandPalette.empty")}</p>}
+    {!results.length && <p className="shortcut-settings__empty" role="status">{t(scope ? "commandPalette.noProjectTasks" : projectsOnly ? "commandPalette.projectsEmpty" : tasks && !commandsOnly ? "commandPalette.mixedEmpty" : "commandPalette.empty")}</p>}
   </Modal>;
 }
