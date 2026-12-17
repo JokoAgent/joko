@@ -3595,6 +3595,19 @@ describe("Mobile Remote Desktop presentation transition authority", () => {
 });
 
 describe("mobile Extension catalog authority", () => {
+  it("distinguishes paired Extension computers with the same display name before opening a package", async () => {
+    const second = { ...otherCredential, origin: "http://192.168.1.73:4318", serverId: "extension-node", displayName: "Joko" };
+    const first = { ...credential, displayName: "Joko" };
+    const saved = memoryStorage([first, second], first.profileId);
+    const app = client(fakeNetwork(), saved.storage);
+    await app.start();
+    expect(app.extensionComputers()!.sources.map(item => item.name).sort()).toEqual([
+      "Joko · " + first.origin, "Joko · " + second.origin
+    ]);
+    expect(saved.automaticProfile()).toBe(first.profileId);
+    app.dispose();
+  });
+
   async function pairedExtensionComputers() {
     const remote = { ...otherCredential, origin: "http://192.168.1.73:4318", serverId: "extension-node" };
     const network = fakeNetwork(), saved = memoryStorage([credential, remote], credential.profileId);

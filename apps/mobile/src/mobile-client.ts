@@ -3120,9 +3120,15 @@ export class MobileClient {
     if (this.#disposed || !this.#foreground || this.#joinedTask) return undefined;
     const keyOf = (profile: MobileConnectionProfile) => JSON.stringify([mobilePartnerRosterSourceKey(profile),
       profile.entryId, profile.endpointPublicKey, profile.transportKind ?? "https"]);
-    const sources = this.partnerRosterSources().map(({ profile }) => ({
-      key: keyOf(profile), profileId: profile.profileId, name: profile.displayName || profile.origin
-    }));
+    const roster = this.partnerRosterSources();
+    const sources = roster.map(({ profile }) => {
+      const label = profile.displayName.trim() || profile.origin;
+      const others = roster.filter(({ profile: candidate }) => candidate.profileId !== profile.profileId
+        && (candidate.displayName.trim() || candidate.origin) === label);
+      const suffix = others.some(({ profile: candidate }) => candidate.origin === profile.origin)
+        ? profile.serverId : profile.origin;
+      return { key: keyOf(profile), profileId: profile.profileId, name: others.length ? label + " · " + suffix : label };
+    });
     const exactCatalog = async (source: MobileExtensionComputer, signal: AbortSignal) => {
       return this.#withSavedComputer(source.profileId, signal, async ({ profile, network, request, isCurrent, check, prove }) => {
         if (keyOf(profile) !== source.key) throw new CredentialIdentityError();
