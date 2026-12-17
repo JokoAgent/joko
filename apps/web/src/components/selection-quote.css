@@ -100,6 +100,15 @@
   overflow-wrap: anywhere;
 }
 
+.composer-rich-editor[data-vim-mode="normal"] .composer-rich-editor__content { caret-color: var(--accent); }
+.composer-vim-status {
+  display: block;
+  margin: 0 14px;
+  color: var(--text-soft);
+  font-size: var(--text-10);
+  line-height: 1.4;
+}
+
 .composer-rich-editor__content .composer-cjk-punctuation {
   font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "HarmonyOS Sans SC", sans-serif;
 }

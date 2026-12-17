@@ -85,6 +85,8 @@ import { useAppShortcut } from "./use-app-shortcut.js";
 import { shortcutAvailableInWindow } from "./components/AppShortcutsSettings.js";
 import { canOpenShortcutDialog, ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
+import { VimNavigation } from "./components/VimNavigation.js";
+import { vimOwnsShortcut } from "./vim-navigation.js";
 import { captureTaskCommandFocus, focusedCommandTask, paletteProjects, paletteTasks, type PaletteProjectNavigation, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
 import { dispatchAppInputComposerAction, dispatchAppInputOwnedCommand } from "./app-input-owners.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
@@ -319,11 +321,23 @@ function ConnectedAppControllerRoot(): JSX.Element {
 }
 
 /** Injectable application shell used by deterministic development harnesses. */
-export function AppWithController({ controller, initialInspectorSubagentFocusRequest }: {
+export function AppWithController(props: AppWithControllerProps): JSX.Element {
+  const { state } = props.controller;
+  return <>
+    <ApplicationWorkspace {...props} />
+    <VimNavigation active={state.ready && state.activeProfile !== undefined && state.connectionState !== "disconnected"}
+      routeKey={typeof window === "undefined" ? state.route.kind : window.location.hash}
+      t={(key, values) => translate(state.effectiveLocale, key, values)} />
+  </>;
+}
+
+interface AppWithControllerProps {
   readonly controller: AppController;
   /** Development/test bootstrap only; ordinary product navigation sets this from a timeline action. */
   readonly initialInspectorSubagentFocusRequest?: { readonly sessionId: string; readonly runId: string; readonly requestId: number };
-}): JSX.Element {
+}
+
+function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest }: AppWithControllerProps): JSX.Element {
   const { state } = controller;
   const [deviceInvitation, setDeviceInvitation] = useState<string>();
   const [deviceReview, setDeviceReview] = useState<Review>();
@@ -2418,7 +2432,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   useEffect(() => {
     if (auxiliaryApplicationWindow || typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || isStartupUpdateInteractionBlocked()
+      if (event.defaultPrevented || event.repeat || event.isComposing || isStartupUpdateInteractionBlocked() || vimOwnsShortcut(event)
         || document.body.dataset.appShortcutRecording === "1" || !canOpenShortcutDialog(event)) return;
       for (const [id, override] of Object.entries(shortcutOverrides)) {
         if (!isPartnerShortcutId(id) || override === undefined || override === null) continue;

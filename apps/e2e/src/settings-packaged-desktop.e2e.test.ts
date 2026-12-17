@@ -79,6 +79,40 @@ packagedIt("imports original histories from the packaged Home and the current pr
   });
 });
 
+packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeout: 150_000 }, async () => {
+  fixture = await OrchestratorE2eFixture.start();
+  const owner = await fixture.pair("Packaged Vim observer");
+  const original = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+    backendId: fixture.adapter().id, targetId: fixture.targetId(), displayName: "Packaged Vim original task"
+  })));
+  const { application } = await launchSettingsDesktop();
+  const page = await application.firstWindow();
+  expect(await application.evaluate(({ app }) => app.isPackaged)).toBe(true);
+  await pairSettingsDesktop(page, fixture);
+  await page.evaluate(() => { location.hash = "/settings/shortcuts"; });
+  const enabled = page.getByRole("switch", { name: /^(?:Vim keyboard mode|Vim 键盘模式)$/u });
+  expect(await enabled.getAttribute("aria-checked")).toBe("false");
+  await enabled.click();
+  await expect.poll(() => enabled.getAttribute("aria-checked")).toBe("true");
+  await page.evaluate(id => { location.hash = "/tasks/" + encodeURIComponent(id); }, original);
+  await page.locator(`.timeline[data-timeline-session-id="${original}"]`).waitFor();
+  const editor = page.locator('[data-vim-mode="insert"] .ProseMirror[contenteditable="true"]');
+  await editor.fill("keep remove");
+  await editor.press("Escape");
+  const normal = page.locator('[data-vim-mode="normal"] .ProseMirror[contenteditable="true"]');
+  await normal.press("0");
+  await page.keyboard.type("dw");
+  await expect.poll(() => normal.textContent()).toBe("remove");
+  await normal.press("u");
+  await expect.poll(() => normal.textContent()).toBe("keep remove");
+  const renderedAt = await page.evaluate(() => performance.timeOrigin);
+  await normal.press("Control+r");
+  await expect.poll(() => normal.textContent()).toBe("remove");
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(renderedAt);
+  expect(new URL(page.url()).hash).toBe(`#/tasks/${encodeURIComponent(original)}`);
+  expect(fixture.application.store.listRuns({})).toHaveLength(0);
+});
+
 nativeSystemPackagedIt("opens an original paired room image in the default system application from the packaged preview", { timeout: 150_000 }, async () => {
   const receiver = await RealPiSystemFixture.start({ taskSharing: true, enableInternalServer: true });
   let foreign: RealPiSystemFixture | undefined;

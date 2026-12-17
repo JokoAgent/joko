@@ -597,6 +597,22 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
 :root[data-desktop-platform="darwin"] .action-progress { max-width: min(360px, calc(100vw - 110px)); }
 .skip-link { position: fixed; z-index: 1000; top: 8px; left: 8px; transform: translateY(-150%); border-radius: var(--radius-sm); padding: 8px 12px; background: var(--accent); color: var(--accent-ink); }
 .skip-link:focus { transform: none; }
+.vim-hint-overlay { position: fixed; inset: 0; z-index: 1200; pointer-events: none; }
+.vim-hint-overlay kbd {
+  position: absolute;
+  padding: 1px 4px;
+  border: 1px solid var(--accent-edge);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: var(--text-11);
+  font-weight: 700;
+}
+.vim-help { display: grid; gap: 12px; margin: 0; }
+.vim-help dt { font-weight: 650; }
+.vim-help dd { margin: 4px 0 0; color: var(--text-soft); }
+.shortcut-settings__vim { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
+.shortcut-settings__vim p { margin: 4px 0 0; color: var(--text-soft); }
 :root[data-desktop-platform="darwin"] .skip-link:focus { top: 50px; left: 50%; transform: translateX(-50%); }
 .panel-scrim { display: none; }
 

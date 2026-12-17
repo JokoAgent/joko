@@ -10,7 +10,7 @@ import { isHistoryTransaction } from "@tiptap/pm/history";
 import { Selection, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { insertPoint } from "@tiptap/pm/transform";
 import type { EditorView } from "@tiptap/pm/view";
-import { forwardRef, useEffect, useImperativeHandle, useRef, type JSX } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type JSX } from "react";
 import { composerDocumentIsEmpty, normalizeComposerDocument } from "../composer-quote-document.js";
 import { composerDocumentContainsList } from "../composer-list-document.js";
 import { serializeComposerMentionPath } from "../composer-mention-path.js";
@@ -67,6 +67,8 @@ import {
   composerListNormalizationIsSkipped,
   skipComposerListNormalization
 } from "./composer-list-normalization.js";
+import { useVimMode } from "../vim-preferences.js";
+import { ComposerVim, type ComposerVimMode } from "./composer-vim.js";
 
 interface ComposerListNormalizationFence {
   compositionRepairGeneration: number;
@@ -108,8 +110,16 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
   readonly knownWorkspacePaths?: readonly string[];
   readonly directoryPaste?: ComposerDirectoryPaste;
   readonly resolveRouteReference?: ComposerRouteReferenceResolver;
-}>(function ComposerRichTextEditor({ document, editable, disabled, placeholder, onDocumentChange, onKeyDown, onClipboardFiles, pastedTextLabel, onPastedTextOpen, workingDirectory, knownWorkspacePaths = [], directoryPaste, resolveRouteReference }, forwardedRef): JSX.Element {
+  readonly vim?: { readonly scope: string; readonly suspended: boolean; readonly label: (mode: ComposerVimMode) => string };
+}>(function ComposerRichTextEditor({ document, editable, disabled, placeholder, onDocumentChange, onKeyDown, onClipboardFiles, pastedTextLabel, onPastedTextOpen, workingDirectory, knownWorkspacePaths = [], directoryPaste, resolveRouteReference, vim }, forwardedRef): JSX.Element {
   const pasteRuntimeRef = useRef({ editable, disabled, onClipboardFiles, pastedTextLabel, workingDirectory, knownWorkspacePaths, directoryPaste, resolveRouteReference });
+  const vimPreference = useVimMode();
+  const vimEnabled = vim !== undefined && vimPreference && editable && !disabled;
+  const vimInput = useMemo(() => new ComposerVim(), []);
+  const [vimMode, setVimMode] = useState<ComposerVimMode>("insert");
+  const [vimPending, setVimPending] = useState("");
+  const vimReady = useRef(false);
+  vimReady.current = vimEnabled && vim?.suspended !== true;
   const pendingMentionTransactionsRef = useRef<readonly Transaction[]>([]);
   const listNormalizationFenceRef = useRef<ComposerListNormalizationFence>({
     compositionRepairGeneration: 0,
@@ -130,6 +140,12 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
         "aria-label": placeholder
       },
       handleKeyDown: (view, event) => {
+        if (vimReady.current) {
+          const handled = vimInput.handle(view, event);
+          setVimMode(vimInput.mode);
+          setVimPending(vimInput.pending);
+          if (handled) { event.preventDefault(); return true; }
+        }
         if (onKeyDown(event, view.state.doc.toJSON())) return true;
         if (event.isComposing) return false;
         if (event.key === "Enter" && handleStructuredListBreak(view)) {
@@ -347,7 +363,31 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
     pendingMentionTransactionsRef.current = [];
     editor.commands.setContent(normalized, { emitUpdate: false });
     setEditorEmptyAttribute(editor.view.dom, normalized);
-  }, [document, editor]);
+    vimInput.reset();
+    setVimMode("insert");
+    setVimPending("");
+  }, [document, editor, vimInput]);
+
+  const vimScope = vim?.scope;
+  useEffect(() => {
+    vimInput.reset(true);
+    setVimMode("insert");
+    setVimPending("");
+  }, [vimEnabled, vimInput, vimScope]);
+
+  useEffect(() => {
+    if (!vimEnabled || editor === null || editor.isDestroyed) return;
+    const element = editor.view.dom;
+    const cancel = () => { vimInput.cancel(); setVimPending(""); };
+    element.addEventListener("joko:vim-page-command", cancel);
+    element.addEventListener("pointerdown", cancel);
+    element.addEventListener("blur", cancel);
+    return () => {
+      element.removeEventListener("joko:vim-page-command", cancel);
+      element.removeEventListener("pointerdown", cancel);
+      element.removeEventListener("blur", cancel);
+    };
+  }, [editor, vimEnabled, vimInput]);
 
   useEffect(() => {
     if (editor === null || editor.isDestroyed) return;
@@ -355,14 +395,18 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
     if (!editable || disabled) clearComposerInternalDropCaret(editor.view);
   }, [disabled, editable, editor]);
 
-  return (
+  return <>
     <EditorContent
       editor={editor}
       className="composer-rich-editor"
       data-composer-editor="true"
       data-disabled={disabled ? "true" : undefined}
+      data-vim-mode={vimReady.current ? vimMode : undefined}
     />
-  );
+    {vimEnabled && !vim?.suspended && <span className="composer-vim-status" role="status" aria-live="polite">
+      {vim?.label(vimMode)}{vimPending && <> <kbd aria-hidden="true">{vimPending}</kbd></>}
+    </span>}
+  </>;
 });
 
 function moveComposerCaretVertically(view: EditorView, direction: -1 | 1): boolean {

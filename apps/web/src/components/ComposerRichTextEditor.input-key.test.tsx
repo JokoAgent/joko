@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import type { Editor } from "@tiptap/core";
+import type { Editor, JSONContent } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerRichTextEditor, type ComposerRichTextEditorHandle } from "./ComposerRichTextEditor.js";
+import { writeVimMode } from "../vim-preferences.js";
 
 const roots: Root[] = [];
 
@@ -16,22 +17,24 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => { for (const root of roots.splice(0)) root.unmount(); });
+  writeVimMode(false);
   document.body.replaceChildren();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-async function mount(onKeyDown: (event: KeyboardEvent) => boolean) {
+async function mount(onKeyDown: (event: KeyboardEvent) => boolean, documentOverride?: JSONContent) {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host); roots.push(root);
   const handle = createRef<ComposerRichTextEditorHandle>();
   await act(async () => root.render(<ComposerRichTextEditor
     ref={handle}
-    document={{ type: "doc", content: [
+    document={documentOverride ?? { type: "doc", content: [
       { type: "paragraph", content: [{ type: "text", text: "first" }] },
       { type: "paragraph", content: [{ type: "text", text: "second" }] }
     ] }}
     editable disabled={false} placeholder="Prompt"
+    vim={{ scope: "original-task", suspended: false, label: mode => mode }}
     onDocumentChange={() => undefined} onKeyDown={onKeyDown}
     onClipboardFiles={() => undefined} pastedTextLabel={() => "Paste"} onPastedTextOpen={() => undefined}
   />));
@@ -86,5 +89,44 @@ describe("rich composer fixed input keys", () => {
     editor.setEditable(false);
     expect(handle.current?.inputKey("ArrowDown")).toBe(false);
     expect(onKeyDown).not.toHaveBeenCalled();
+  });
+
+  it("edits the original draft with Vim counts, rich units, and real undo history while preserving IME and Send", async () => {
+    writeVimMode(true);
+    const onKeyDown = vi.fn((event: KeyboardEvent) => event.key === "Enter");
+    const mention = { type: "composerRouteReference", attrs: { kind: "path", display: "guide.md", serialized: "guide.md", reference: "guide.md" } };
+    const { editor, element } = await mount(onKeyDown, { type: "doc", content: [{ type: "paragraph", content: [
+      { type: "text", text: "one two 👩🏽‍💻" }, mention, { type: "text", text: " tail" }
+    ] }] });
+    const press = async (key: string, extra?: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra });
+      await act(async () => { element.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    expect(element.parentElement?.dataset.vimMode).toBe("insert");
+    expect(await press("Escape", { isComposing: true })).toBe(false);
+    expect(element.parentElement?.dataset.vimMode).toBe("insert");
+    await press("Escape");
+    expect(element.parentElement?.dataset.vimMode).toBe("normal");
+    const original = editor.getJSON();
+    for (const key of ["2", "d", "w", "x"]) expect(await press(key)).toBe(true);
+    expect(editor.state.doc.firstChild?.firstChild?.type.name).toBe(mention.type);
+    expect(editor.state.doc.firstChild?.firstChild?.attrs["reference"]).toBe("guide.md");
+    expect(editor.state.doc.textContent).toBe(" tail");
+    await press("u");
+    await press("u");
+    expect(editor.getJSON()).toEqual(original);
+    await press("r", { ctrlKey: true });
+    expect(editor.state.doc.textContent).toBe("👩🏽‍💻 tail");
+    await press("0");
+    await press("d");
+    await press("d");
+    expect(editor.state.doc.textContent).toBe("");
+    await press("P");
+    expect(editor.state.doc.firstChild?.child(1).attrs["reference"]).toBe("guide.md");
+    await press("i");
+    expect(element.parentElement?.dataset.vimMode).toBe("insert");
+    await press("Enter");
+    expect(onKeyDown.mock.calls.at(-1)?.[0].key).toBe("Enter");
   });
 });

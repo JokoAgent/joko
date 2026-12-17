@@ -9,6 +9,7 @@ import {
   type AppShortcutPlatform
 } from "./app-shortcuts.js";
 import { isStartupUpdateInteractionBlocked } from "./startup-update-interaction.js";
+import { vimOwnsShortcut } from "./vim-navigation.js";
 
 type AppShortcutHandler = (event: KeyboardEvent) => boolean;
 
@@ -23,7 +24,7 @@ interface AppShortcutListenerOptions {
 export function createAppShortcutKeydownListener(options: AppShortcutListenerOptions): (event: KeyboardEvent) => void {
   return (event) => {
     if (isStartupUpdateInteractionBlocked()) return;
-    if (event.defaultPrevented || event.repeat || event.isComposing || options.isRecording?.() === true) return;
+    if (event.defaultPrevented || event.repeat || event.isComposing || options.isRecording?.() === true || vimOwnsShortcut(event)) return;
     if (!options.getCombos().some((combo) => matchesAppShortcutEvent(event, combo))) return;
     if (!options.getHandler()(event)) return;
     event.preventDefault();

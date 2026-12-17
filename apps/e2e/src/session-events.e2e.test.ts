@@ -1188,6 +1188,75 @@ describe("session host, durable events, and reconnect semantics", () => {
     expect(fixture.application.store.listRuns({})).toHaveLength(0);
   });
 
+  mountedTimelineIt("edits a draft and activates the original task using the persisted Vim preference", { timeout: 90_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+    const owner = await fixture.pair("Vim workspace owner");
+    const task = async (displayName: string) => sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId: fixture!.adapter().id, targetId: fixture!.targetId(), displayName })));
+    const original = await task("Vim original review");
+    const other = await task("Vim draft task");
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "Vim Web");
+    const sidebarTask = (id: string) => page.locator(`button[data-session-id="${id}"]`).first();
+    await sidebarTask(other).click();
+    const editor = page.locator('[data-composer-editor] .ProseMirror[contenteditable="true"]');
+    await page.locator(`.timeline[data-timeline-session-id="${other}"]`).waitFor();
+    await editor.waitFor();
+    const draftTaskHash = new URL(page.url()).hash;
+    await editor.press("Escape");
+    expect(await page.locator("[data-vim-mode]").count()).toBe(0);
+
+    await page.evaluate(() => { location.hash = "/settings/shortcuts"; });
+    const enabled = page.getByRole("switch", { name: "Vim keyboard mode" });
+    expect(await enabled.getAttribute("aria-checked")).toBe("false");
+    await enabled.click();
+    await expect.poll(() => enabled.getAttribute("aria-checked")).toBe("true");
+    const search = page.getByRole("searchbox", { name: "Search commands or keys…" });
+    await search.press("f");
+    expect(await search.inputValue()).toBe("f");
+    const hints = page.locator("[data-vim-hints-overlay]");
+    expect(await hints.count()).toBe(0);
+
+    await page.evaluate(hash => { location.hash = hash; }, draftTaskHash);
+    await page.locator(`.timeline[data-timeline-session-id="${other}"]`).waitFor();
+    await page.locator('[data-vim-mode="insert"]').waitFor();
+    await editor.fill("one two three");
+    await editor.press("Escape");
+    await page.locator('[data-vim-mode="normal"]').waitFor();
+    await editor.press("0");
+    await page.keyboard.type("2dw");
+    await expect.poll(() => editor.textContent()).toBe("three");
+    await editor.press("u");
+    await expect.poll(() => editor.textContent()).toBe("one two three");
+    await editor.press("Control+r");
+    await expect.poll(() => editor.textContent()).toBe("three");
+
+    await editor.press("Shift+Slash");
+    const help = page.getByRole("dialog", { name: "Vim keyboard controls" });
+    await help.getByText("Show keys for visible page controls. Type a label to activate its control.").waitFor();
+    await page.keyboard.press("Escape");
+    await help.waitFor({ state: "hidden" });
+    await editor.focus();
+    const box = await sidebarTask(original).boundingBox();
+    expect(box).not.toBeNull();
+    await editor.press("f");
+    await hints.waitFor();
+    const key = await hints.locator("kbd").evaluateAll((keys, position) => keys.find(key => {
+      const rect = key.getBoundingClientRect();
+      return Math.abs(rect.left - position.x) < 1 && Math.abs(rect.top - position.y) < 1;
+    })?.textContent, { x: Math.max(0, box!.x), y: Math.max(0, box!.y) });
+    expect(key).toMatch(/^[a-z]+$/u);
+    await page.keyboard.type(key!);
+    await page.locator(`.timeline[data-timeline-session-id="${original}"]`).waitFor();
+    await hints.waitFor({ state: "hidden" });
+    await page.reload();
+    await page.locator(`.timeline[data-timeline-session-id="${original}"]`).waitFor();
+    await page.locator('[data-vim-mode="insert"]').waitFor();
+    expect(fixture.application.store.listRuns({})).toHaveLength(0);
+  });
+
   mountedTimelineIt("announces the original project and device of identical pinned task titles in Chromium", { timeout: 100_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start({ serverId: "pinned-task-home", webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
     const home = fixture;

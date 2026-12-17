@@ -3561,6 +3561,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               document={editorDocument}
               editable={hydrated && hydratedProfileScope === profileScope && !submitting && !voice.active}
               disabled={false}
+              vim={{ scope: profileScope, suspended: palette !== undefined, label: mode => t(`vim.${mode}`) }}
               placeholder={t("composer.placeholder")}
               onDocumentChange={updateDocument}
               onKeyDown={handleEditorKeyDown}

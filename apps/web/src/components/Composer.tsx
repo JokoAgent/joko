@@ -3174,6 +3174,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             document={editorDocument}
             editable={!composerEditorLocked}
             disabled={!effectiveBashMode && supportedModes.length === 0}
+            vim={{ scope: voiceDictionaryOwnerKey, suspended: effectiveBashMode || palette !== undefined, label: mode => t(`vim.${mode}`) }}
             placeholder={partnerConversation?.partner?.lifecycle === "paused" ? partnerResumeMessages(controller.state.effectiveLocale).paused : effectiveBashMode ? t("composer.shellPlaceholder") : supportedModes.length === 0 ? t("composer.inputUnavailable") : partnerConversation?.partner === undefined ? t("composer.placeholder") : t("partners.messagePlaceholder", { name: partnerConversation.partner.displayName })}
             onDocumentChange={updateDocument}
             onKeyDown={(event, activeDocument) => {

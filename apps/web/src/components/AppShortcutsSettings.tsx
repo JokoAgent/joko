@@ -34,7 +34,8 @@ import { isSessionApplicationWindow } from "../session-window-navigation.js";
 import { useAwayGuardShortcut } from "../use-away-guard-shortcut.js";
 import { readVoiceInputPreferences, type VoiceInputShortcutPreference } from "../voice-input-preferences.js";
 import type { Translator } from "./types.js";
-import { Button, IconButton, SegmentedControl } from "./ui.js";
+import { Button, IconButton, SegmentedControl, SwitchControl } from "./ui.js";
+import { useVimMode, writeVimMode } from "../vim-preferences.js";
 
 interface RecordingError {
   readonly id: AppShortcutId;
@@ -107,6 +108,8 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   /** Explicit only for deterministic platform-surface tests. */
   readonly platform?: AppShortcutPlatform;
 }): JSX.Element {
+  const vimEnabled = useVimMode();
+  const [vimSaveFailed, setVimSaveFailed] = useState(false);
   const capture = window.jokoDesktop?.regionCapture;
   const awayGuard = window.jokoDesktop?.awayGuard;
   const definitions = visibleAppShortcutDefinitions(platform).filter(item => shortcutAvailableInWindow(item.id));
@@ -429,6 +432,14 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
           </button>
         )}
       </header>
+      <div className="shortcut-settings__vim">
+        <div>
+          <strong>{t("vim.setting")}</strong><p id="shortcuts-vim-description">{t("vim.settingBody")}</p>
+          {vimSaveFailed && <p role="alert">{t("vim.settingUnavailable")}</p>}
+        </div>
+        <SwitchControl checked={vimEnabled} aria-label={t("vim.setting")} aria-describedby="shortcuts-vim-description"
+          onChange={event => setVimSaveFailed(!writeVimMode(event.target.checked))} />
+      </div>
       {hasAnyOverride && confirmingResetAll && (
         <div
           className="shortcut-settings__reset-confirm"
