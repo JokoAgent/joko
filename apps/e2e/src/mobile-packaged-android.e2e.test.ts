@@ -1164,9 +1164,11 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
     .some(text => text?.replace(/\s+/gu, " ").trim().startsWith(expectedPreview.slice(0, 100)));
   await interaction("tap", () => tapNode(view));
   try {
-    await waitFor(nodes, items => items.some(item => handoffToggle(item, copy.hide)) && !items.some(item => shows(item, copy.loading)),
+    // Expanding the card can anchor its text in view and move the toggle above the native viewport.
+    await waitFor(nodes, items => (items.some(item => handoffToggle(item, copy.hide)) || items.some(preview))
+      && !items.some(item => shows(item, copy.loading)),
       "the expanded original handoff read to settle");
-    await seek(item => shows(item, copy.consumed), "the consumed handoff status", "later");
+    await seek(item => shows(item, copy.consumed), "the consumed handoff status", "earlier");
     await seek(preview, "the preview from the original handoff event", "later");
     await waitFor(() => nativeHandoffPreviewIsVisible(expectedPreview), visible => visible, "the full original preview in the native TextView");
   } catch (error) {
@@ -1177,9 +1179,11 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
     throw error;
   }
   await screenshot("original-runtime-handoff");
-  const hide = await seek(item => handoffToggle(item, copy.hide), "the handoff collapse action", "earlier");
+  const hide = await seek(item => handoffToggle(item, copy.hide), "the handoff collapse action", "earlier",
+    items => !items.some(item => shows(item, copy.loading)));
   await interaction("tap", () => tapNode(hide));
-  await waitFor(nodes, items => items.some(item => shows(item, copy.show)) && !items.some(preview), "the collapsed original handoff");
+  await waitFor(nodes, items => items.some(item => handoffToggle(item, copy.show)) && !items.some(preview), "the collapsed original handoff");
+  expect(await nativeHandoffPreviewIsVisible(expectedPreview)).toBe(false);
   await completeStep();
 }
 
