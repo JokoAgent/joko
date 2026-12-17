@@ -17,6 +17,7 @@ import { chromium, type Browser, type Page, type Request, type Route } from "pla
 import { afterEach, describe, expect, it } from "vitest";
 
 import { waitFor } from "./fixture.js";
+import { contextInspectorTrigger, requestContextCompaction } from "./real-pi-context-inspector.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -170,8 +171,7 @@ describe("mounted Pi compaction product chain", () => {
     await page.getByLabel("Device name").fill("Mounted Pi compact Web");
     await page.locator("form.pair-form button[type=submit]").click();
 
-    const compactTrigger = (sessionId: string) => page.locator(`.session-pane[data-input-session-id='${sessionId}']`)
-      .getByRole("button", { name: "Click to compact context" });
+    const compactTrigger = (sessionId: string) => contextInspectorTrigger(page.locator(`.session-pane[data-input-session-id='${sessionId}']`));
     const trigger = compactTrigger(compactSessionId);
     try {
       await trigger.waitFor({ state: "visible", timeout: 30_000 });
@@ -187,7 +187,7 @@ describe("mounted Pi compaction product chain", () => {
     errors.splice(0);
     usagePhase = "active";
     await resumeUsageCapture();
-    await trigger.click();
+    await requestContextCompaction(trigger, "One turn for a manual Pi compaction.");
     const confirmation = page.getByRole("dialog", { name: "Compact context?" });
     await confirmation.waitFor({ state: "visible" });
     const cancel = confirmation.getByRole("button", { name: "Cancel" });
@@ -199,7 +199,7 @@ describe("mounted Pi compaction product chain", () => {
     expect(await timelineStates(compactSessionId)).toEqual([]);
     expect((await manager.clients.session.getSession({ sessionId: compactSessionId })).session?.context?.usedTokens).toBeGreaterThan(0n);
 
-    await trigger.click();
+    await requestContextCompaction(trigger);
     await confirmation.getByRole("button", { name: "Compact", exact: true }).click();
     const feedback = page.locator(".compact-action-feedback");
     await page.locator(".compact-action-feedback--compacted").waitFor({ state: "visible", timeout: 30_000 });
@@ -216,7 +216,7 @@ describe("mounted Pi compaction product chain", () => {
     await waitFor(() => trigger.innerText(), text => text.trim() === "—", "the mounted ring to display unknown context", 30_000);
     await feedback.getByRole("button", { name: "Dismiss" }).click();
 
-    await trigger.click();
+    await requestContextCompaction(trigger);
     expect(await confirmation.innerText()).toContain("Current context capacity is unavailable.");
     await confirmation.getByRole("button", { name: "Compact", exact: true }).click();
     await page.locator(".compact-action-feedback--noop").waitFor({ state: "visible", timeout: 30_000 });
@@ -230,7 +230,7 @@ describe("mounted Pi compaction product chain", () => {
     const requestsBeforeSummary = fixture.providerRequests.length;
     const completedBeforeSummary = (await timelineStates(compactSessionId)).filter(state => state === CompactionState.COMPLETED).length;
     holdNextSummary = true;
-    await trigger.click();
+    await requestContextCompaction(trigger);
     await confirmation.getByRole("button", { name: "Compact", exact: true }).click();
     await waitFor(() => Promise.resolve(fixture!.providerRequests.length), (count) => count > requestsBeforeSummary,
       "the installed Pi summary request", 30_000);
@@ -275,7 +275,7 @@ describe("mounted Pi compaction product chain", () => {
     });
     const requestsBeforeFailure = fixture.providerRequests.length;
     failSummary = true;
-    await failingTrigger.click();
+    await requestContextCompaction(failingTrigger, "Second turn for a genuine Provider failure.");
     await confirmation.getByRole("button", { name: "Compact", exact: true }).click().catch(async (cause: unknown) => {
       throw new Error(`Could not confirm manual compaction: ${JSON.stringify({
         compactControlBeforeClick,
@@ -365,7 +365,7 @@ describe("mounted Pi compaction product chain", () => {
       usagePhase = "restarted-continuation";
       await resumeUsageCapture();
       await waitFor(async () => activationReads.size, count => count > 0, "the mounted task's first Pi runtime read", 30_000);
-      await trigger.click();
+      await requestContextCompaction(trigger);
       await confirmation.waitFor({ state: "visible" });
       expect(fixture.application.store.getSession(compactSessionId).descriptor.binding).toEqual(bindingBeforePage);
       attentionBeforeResume = fixture.application.store.getSessionAttention(compactSessionId).attentionCursor;

@@ -27,6 +27,7 @@ import { _electron, type ElectronApplication, type Page, type Request, type Resp
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { waitFor } from "./fixture.js";
+import { contextInspectorTrigger, requestContextCompaction } from "./real-pi-context-inspector.js";
 import { createE2eClients, type E2eClients } from "./connect-clients.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
@@ -541,8 +542,8 @@ describe("packaged Desktop Pi compaction", () => {
     };
     await route(compactSessionId);
     errors.splice(0);
-    const trigger = page.getByRole("button", { name: "Click to compact context" });
-    await trigger.click();
+    const trigger = contextInspectorTrigger(page.locator(`.session-pane[data-input-session-id='${compactSessionId}']`));
+    await requestContextCompaction(trigger, "One turn for Desktop manual compaction.");
     const confirmation = page.getByRole("dialog", { name: "Compact context?" });
     const cancel = confirmation.getByRole("button", { name: "Cancel" });
     expect(await cancel.evaluate((element) => element === document.activeElement)).toBe(true);
@@ -554,7 +555,7 @@ describe("packaged Desktop Pi compaction", () => {
 
     const confirmCompact = async (sessionId = compactSessionId) => {
       const pane = page.locator(`.session-pane[data-input-session-id='${sessionId}']`);
-      const control = pane.getByRole("button", { name: "Click to compact context" });
+      const control = contextInspectorTrigger(pane);
       const witness = await control.evaluateHandle((button) => {
         const bounds = (element: Element | null): number[] | undefined => {
           if (!element?.isConnected) return undefined;
@@ -593,14 +594,15 @@ describe("packaged Desktop Pi compaction", () => {
         throw new Error(`The packaged task did not expose its compaction control: ${JSON.stringify({ sessionId, view, owner, conflicts, errors: errors.slice(-6) })}`, { cause });
       });
       try {
-        await control.click();
+        await requestContextCompaction(control);
         await confirmation.getByRole("button", { name: "Compact", exact: true }).click();
       } catch (error) {
         const [pointer, view, owner] = await Promise.all([
           witness.evaluate(value => value.events).catch(() => []),
           page.evaluate(() => ({ route: window.location.hash, panes: Array.from(document.querySelectorAll<HTMLElement>(".session-pane")).map(item => ({
             sessionId: item.dataset.inputSessionId, generation: item.dataset.inputSessionGeneration,
-            canCompact: item.querySelector("button.context-capacity-ring--button") !== null
+            canInspect: item.querySelector("button.context-capacity-ring--button[aria-controls]") !== null,
+            canCompact: item.querySelector(".context-inspector-popover__footer button:enabled") !== null
           })), dialogs: Array.from(document.querySelectorAll('[role="dialog"]')).map(item => item.getAttribute("aria-label")) })).catch(() => undefined),
           manager.clients.session.getSession({ sessionId }).then(result => ({ state: result.session?.state,
             generation: result.session?.nativeBinding?.runtimeGeneration.toString() })).catch(() => undefined)
@@ -874,8 +876,8 @@ describe("packaged Desktop Pi compaction", () => {
       return (snapshot.snapshot?.timeline ?? []).flatMap((item) => item.payload?.kind.case === "compactionChanged"
         ? [item.payload.kind.value.state] : []);
     };
-    const trigger = page.getByRole("button", { name: "Click to compact context" });
-    await trigger.click();
+    const trigger = contextInspectorTrigger(page);
+    await requestContextCompaction(trigger);
     const confirmation = page.getByRole("dialog", { name: "Compact context?" });
     const cancel = confirmation.getByRole("button", { name: "Cancel" });
     expect(await cancel.evaluate((element) => element === document.activeElement)).toBe(true);
@@ -885,7 +887,7 @@ describe("packaged Desktop Pi compaction", () => {
       (focused) => focused, "managed Desktop compact focus restoration");
     expect(await timelineStates()).toEqual([]);
     const confirmCompact = async () => {
-      await trigger.click();
+      await requestContextCompaction(trigger);
       await confirmation.getByRole("button", { name: "Compact", exact: true }).click();
     };
     await confirmCompact();
@@ -1214,8 +1216,8 @@ describe("packaged Desktop Pi compaction", () => {
       .operations.map(operation => operation.operationId));
     const requestsBeforeFailure = requests.length;
     failSummary = true;
-    const resumedTrigger = resumedPage.getByRole("button", { name: "Click to compact context" });
-    await resumedTrigger.click();
+    const resumedTrigger = contextInspectorTrigger(resumedPage);
+    await requestContextCompaction(resumedTrigger);
     await resumedPage.getByRole("dialog", { name: "Compact context?" })
       .getByRole("button", { name: "Compact", exact: true }).click();
     const failure = resumedPage.locator(".compact-action-feedback--failure");
@@ -1269,8 +1271,8 @@ describe("packaged Desktop Pi compaction", () => {
     const sessionId = await page.locator(".session-pane [data-timeline-session-id]")
       .getAttribute("data-timeline-session-id");
     if (sessionId === null) throw new Error("Managed Pi normal exit created no task.");
-    const trigger = page.getByRole("button", { name: "Click to compact context" });
-    await trigger.click();
+    const trigger = contextInspectorTrigger(page);
+    await requestContextCompaction(trigger);
     await page.getByRole("dialog", { name: "Compact context?" })
       .getByRole("button", { name: "Compact", exact: true }).click();
     await page.locator(".compact-action-feedback--compacted")
