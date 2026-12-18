@@ -16,6 +16,21 @@ export function packagedSmokeSystemClipboardText(value: string, platform: string
   return platform === "win32" ? normalized.replaceAll("\n", "\r\n") : normalized;
 }
 
+const MAC_CHROMIUM_HTML_PREFIX = "<meta charset='utf-8'>";
+
+export function packagedSmokeClipboardHtmlForWrite(value: string, platform: string, hasNativeHtml: boolean): string | undefined {
+  if (platform !== "darwin") return value || undefined;
+  // Chromium on macOS reads plain text or HTML generated from RTF when there
+  // is no HTML flavor. Restoring those original flavors recreates that view.
+  if (!hasNativeHtml) return undefined;
+  // Chromium prepends this to every HTML write. Remove exactly one prefix
+  // from the write input so the original native HTML can be verified unchanged.
+  if (!value.startsWith(MAC_CHROMIUM_HTML_PREFIX)) {
+    throw new Error("Packaged smoke cannot restore the native HTML clipboard flavor in one transaction.");
+  }
+  return value.slice(MAC_CHROMIUM_HTML_PREFIX.length);
+}
+
 export function isPackagedSmokeRestorableClipboardFormat(format: string): boolean {
   const normalized = format.trim().toLowerCase();
   return normalized === "text" || normalized === "string" || normalized === "unicode text"

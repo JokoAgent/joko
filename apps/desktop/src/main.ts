@@ -365,6 +365,7 @@ import {
   hasOnlyEmptyPackagedSmokeClipboardFormats,
   isPackagedSmokeRestorableClipboardFormat,
   isPackagedSmokeClipboardObservationOwned,
+  packagedSmokeClipboardHtmlForWrite,
   packagedSmokeSystemClipboardText,
   type PackagedSmokeClipboardObservation
 } from "./packaged-smoke-clipboard-cleanup.js";
@@ -3173,6 +3174,7 @@ async function verifyPackagedSmokeSessionWindow(owner: BrowserWindow): Promise<v
   assertPackagedSmokeTaskWindowOwner(taskWindow, taskOwner);
   recordPackagedSmokeProgress("task_window_reloaded_exact_owner");
   recordPackagedFullSmokeStage("task_window_original_reload_verified");
+  if (process.platform === "darwin") await verifyPackagedSmokeMacHtmlClipboardRestore();
   if (process.platform === "win32") {
     await runPackagedSmokeTimelineTurn(taskOptions, task);
     recordPackagedSmokeProgress("timeline_generation_completed");
@@ -3417,14 +3419,45 @@ async function verifyPackagedSmokeSessionWindow(owner: BrowserWindow): Promise<v
 }
 
 const PACKAGED_SMOKE_PNG_SIGNATURE = "89504e470d0a1a0a";
+const PACKAGED_SMOKE_MAC_HTML_FORMAT = "public.html";
 
 interface PackagedSmokeClipboardSnapshot {
   readonly formats: readonly string[];
   readonly text: string;
   readonly html: string;
+  readonly macHtml?: Buffer;
   readonly rtf: string;
   readonly bookmark: Readonly<{ title: string; url: string }>;
   readonly image?: NativeImage;
+}
+
+async function verifyPackagedSmokeMacHtmlClipboardRestore(): Promise<void> {
+  const original = capturePackagedSmokeClipboard();
+  const plain = `joko-smoke-plain-${randomUUID()}`;
+  const rich = `joko-smoke-rich-${randomUUID()}`;
+  const replacement = `joko-smoke-replacement-${randomUUID()}`;
+  try {
+    clipboard.writeText(plain, "clipboard");
+    const plainSnapshot = capturePackagedSmokeClipboard();
+    if (plainSnapshot.text !== plain || plainSnapshot.macHtml !== undefined) {
+      throw new Error("Packaged smoke did not establish its plain clipboard fixture.");
+    }
+    clipboard.writeText(replacement, "clipboard");
+    await restorePackagedSmokeClipboard(plainSnapshot, () => clipboard.readText("clipboard") === replacement);
+    assertPackagedSmokeTextClipboard(plain);
+
+    clipboard.write({ text: rich, html: `<meta charset='utf-8'><strong>${rich} 测试</strong>` }, "clipboard");
+    const richSnapshot = capturePackagedSmokeClipboard();
+    if (richSnapshot.text !== rich || !richSnapshot.macHtml?.byteLength) {
+      throw new Error("Packaged smoke did not establish its native HTML clipboard fixture.");
+    }
+    clipboard.writeText(replacement, "clipboard");
+    await restorePackagedSmokeClipboard(richSnapshot, () => clipboard.readText("clipboard") === replacement);
+    assertPackagedSmokeTextClipboard(rich);
+    recordPackagedFullSmokeStage("macos_plain_and_native_html_clipboard_round_trips_verified");
+  } finally {
+    await restorePackagedSmokeClipboard(original, () => [plain, rich, replacement].includes(clipboard.readText("clipboard")));
+  }
 }
 
 interface PackagedSmokeClipboardFingerprint {
@@ -3850,15 +3883,19 @@ function capturePackagedSmokeClipboard(): PackagedSmokeClipboardSnapshot {
       `Packaged smoke will not replace clipboard formats that cannot be restored atomically: ${unsupportedFormats.join(", ")}`
     );
   }
+  const macHtml = process.platform === "darwin" && clipboard.has(PACKAGED_SMOKE_MAC_HTML_FORMAT, "clipboard")
+    ? clipboard.readBuffer(PACKAGED_SMOKE_MAC_HTML_FORMAT) : undefined;
   const snapshot = Object.freeze({
     formats,
     text: clipboard.readText("clipboard"),
     html: clipboard.readHTML("clipboard"),
+    ...(macHtml === undefined ? {} : { macHtml }),
     rtf: clipboard.readRTF("clipboard"),
     bookmark: Object.freeze(clipboard.readBookmark()),
     ...(image.isEmpty() ? {} : { image })
   });
-  if (formats.length > 0 && packagedSmokeClipboardWriteData(snapshot) === undefined) {
+  const data = packagedSmokeClipboardWriteData(snapshot);
+  if (formats.length > 0 && data === undefined) {
     if (hasOnlyEmptyPackagedSmokeClipboardFormats(
       formats,
       (format) => clipboard.readBuffer(format).byteLength
@@ -3891,6 +3928,11 @@ async function restorePackagedSmokeClipboard(
 function packagedSmokeClipboardSnapshotMismatch(snapshot: PackagedSmokeClipboardSnapshot): string | undefined {
   if (clipboard.readText("clipboard") !== snapshot.text) return "text";
   if (clipboard.readHTML("clipboard") !== snapshot.html) return "HTML";
+  if (process.platform === "darwin") {
+    const hasNativeHtml = clipboard.has(PACKAGED_SMOKE_MAC_HTML_FORMAT, "clipboard");
+    if (hasNativeHtml !== (snapshot.macHtml !== undefined)
+      || (snapshot.macHtml && !clipboard.readBuffer(PACKAGED_SMOKE_MAC_HTML_FORMAT).equals(snapshot.macHtml))) return "native HTML";
+  }
   if (clipboard.readRTF("clipboard") !== snapshot.rtf) return "RTF";
   if (!isDeepStrictEqual(clipboard.readBookmark(), snapshot.bookmark)) return "bookmark";
   const image = clipboard.readImage("clipboard");
@@ -3907,9 +3949,10 @@ function packagedSmokeClipboardWriteData(snapshot: PackagedSmokeClipboardSnapsho
   bookmark?: string;
   image?: NativeImage;
 }> | undefined {
+  const html = packagedSmokeClipboardHtmlForWrite(snapshot.html, process.platform, snapshot.macHtml !== undefined);
   const data = Object.freeze({
     ...(snapshot.text !== "" ? { text: snapshot.text } : snapshot.bookmark.url === "" ? {} : { text: snapshot.bookmark.url }),
-    ...(snapshot.html === "" ? {} : { html: snapshot.html }),
+    ...(html === undefined ? {} : { html }),
     ...(snapshot.rtf === "" ? {} : { rtf: snapshot.rtf }),
     ...(snapshot.bookmark.url === "" ? {} : { bookmark: snapshot.bookmark.title || snapshot.bookmark.url }),
     ...(snapshot.image === undefined ? {} : { image: snapshot.image })

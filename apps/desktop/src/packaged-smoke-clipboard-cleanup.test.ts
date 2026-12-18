@@ -5,6 +5,7 @@ import {
   hasOnlyEmptyPackagedSmokeClipboardFormats,
   isPackagedSmokeRestorableClipboardFormat,
   isPackagedSmokeClipboardObservationOwned,
+  packagedSmokeClipboardHtmlForWrite,
   packagedSmokeSystemClipboardText
 } from "./packaged-smoke-clipboard-cleanup.js";
 
@@ -19,6 +20,16 @@ describe("packaged smoke clipboard cleanup", () => {
     expect(packagedSmokeSystemClipboardText("one\ntwo\nthree", "win32")).toBe("one\r\ntwo\r\nthree");
     expect(packagedSmokeSystemClipboardText("one\r\ntwo\rthree", "win32")).toBe("one\r\ntwo\r\nthree");
     expect(packagedSmokeSystemClipboardText("one\r\ntwo", "darwin")).toBe("one\ntwo");
+  });
+
+  it("recreates macOS clipboard HTML without adding a flavor to plain text or duplicating a native prefix", () => {
+    const prefix = "<meta charset='utf-8'>";
+    const markup = `${prefix}<strong>测试 &amp; text</strong>`;
+    expect(packagedSmokeClipboardHtmlForWrite("plain clipboard", "darwin", false)).toBeUndefined();
+    expect(packagedSmokeClipboardHtmlForWrite("<p>RTF representation</p>", "darwin", false)).toBeUndefined();
+    expect(packagedSmokeClipboardHtmlForWrite(prefix + markup, "darwin", true)).toBe(markup);
+    expect(packagedSmokeClipboardHtmlForWrite(markup, "win32", false)).toBe(markup);
+    expect(() => packagedSmokeClipboardHtmlForWrite("<p>Non-Chromium payload</p>", "darwin", true)).toThrow("native HTML");
   });
 
   it("treats Chromium markhtml as the HTML snapshot companion but rejects unknown custom data", () => {
