@@ -26,12 +26,18 @@ const recognizer = new OfflineRecognizer({
 });
 port.on("message", (samples: Float32Array) => {
   if (!(samples instanceof Float32Array) || samples.length > 16_000 * 28) throw new Error("Invalid speech segment.");
+  // Decoding starts and ends at hard capture / quiet-cut boundaries. Give
+  // the feature extractor eight 20 ms frames of silence on each side.
+  // These frames are private to the decoder and never affect audio timing.
+  const padding = 16_000 * 160 / 1000;
+  const segment = new Float32Array(samples.length + padding * 2);
   try {
+    segment.set(samples, padding);
     const stream = recognizer.createStream();
-    stream.acceptWaveform({ samples, sampleRate: 16_000 });
+    stream.acceptWaveform({ samples: segment, sampleRate: 16_000 });
     recognizer.decode(stream);
     const text = recognizer.getResult(stream).text ?? "";
     port.postMessage(text.replace(/<\|[^|>]+\|>/gu, "").replace(/\s+/gu, " ").trim());
-  } finally { samples.fill(0); }
+  } finally { segment.fill(0); samples.fill(0); }
 });
 port.postMessage(null);
