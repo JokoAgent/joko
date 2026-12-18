@@ -1,3 +1,4 @@
+import { extensionListing, storedExtensionListing } from "./extension-listing.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, existsSync, lstatSync, readFileSync } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -51,6 +52,8 @@ export interface ExtensionSourceEntryDescriptor {
   readonly library?: ExtensionLibraryDescriptor;
   readonly runtime?: ExtensionRuntimeDescriptor;
   readonly form?: true;
+  readonly marketCategory?: string;
+  readonly iconPngBase64?: string;
   readonly recommendations?: readonly ExtensionRecommendationDescriptor[];
   readonly name: string;
   readonly packageName: string;
@@ -795,6 +798,7 @@ async function discoverMarketplace(
           settings: extension.settings ?? null,
           library: extension.library ?? null,
           runtime: extension.runtime ?? null,
+          ...extensionListing(extension),
           recommendations: extension.recommendations ?? null,
           packageContentRevision
         });
@@ -814,6 +818,7 @@ async function discoverMarketplace(
           ...(extension.library === undefined ? {} : { library: { ...extension.library } }),
           ...(extension.runtime === undefined ? {} : { runtime: structuredClone(extension.runtime) }),
           ...(extension.form && { form: true as const }),
+          ...extensionListing(extension),
           ...(extension.recommendations === undefined ? {} : { recommendations: copyRecommendations(extension.recommendations) }),
           name: inspection.extensions.length === 1 ? packageLabel : `${packageLabel} · ${basename(extension.relativePath)}`,
           packageName: inspection.name,
@@ -1152,7 +1157,8 @@ function validateStoredSource(value: unknown): StoredExtensionSource {
 function validateStoredEntry(value: unknown): StoredExtensionSourceEntry {
   if (!plainObject(value) || !exactKeys(value, [
     "id", "revision", "contentRevision", "packageContentRevision", "resourceId", "packageRelativePath", "extensionRelativePath", "bindingName", "bindingOrdinal",
-    "mainView", "taskView", "settings", "library", "runtime", "form", "recommendations", "name", "packageName", "packageNameDeclared", "version", "author", "description"
+    "mainView", "taskView", "settings", "library", "runtime", "form", "recommendations", "marketCategory", "iconPngBase64",
+    "name", "packageName", "packageNameDeclared", "version", "author", "description"
   ]) || typeof value.id !== "string" || !ENTRY_ID.test(value.id) || typeof value.revision !== "string" || !CONTENT_REVISION.test(value.revision)
     || typeof value.contentRevision !== "string" || value.contentRevision !== value.revision
     || typeof value.packageContentRevision !== "string" || !CONTENT_REVISION.test(value.packageContentRevision)
@@ -1175,6 +1181,7 @@ function validateStoredEntry(value: unknown): StoredExtensionSourceEntry {
   if (value.form !== undefined && value.form !== true) throw new Error("Stored Extension form permission is invalid.");
   return {
     ...value,
+    ...storedExtensionListing(value),
     ...(value.runtime === undefined ? {} : { runtime: parseExtensionRuntime(value.runtime, value.taskView !== undefined) }),
     ...(value.form === true && { form: true }),
     ...(recommendations === undefined ? {} : { recommendations: recommendations.items })

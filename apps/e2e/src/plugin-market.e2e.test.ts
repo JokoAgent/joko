@@ -26,19 +26,33 @@ it("requires the original controller and exact package release for plugin change
     const pkg = join(root, "review");
     await mkdir(join(root, ".agents", "plugins"), { recursive: true });
     await mkdir(join(pkg, "extensions"), { recursive: true });
+    await writeFile(join(pkg, "review.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVQYlWNQCu34jw8zjAwFAGmXf4FXBlnTAAAAAElFTkSuQmCC", "base64"));
     await writeFile(join(root, ".agents", "plugins", "marketplace.json"), JSON.stringify({
       name: "Original directory", plugins: [{ name: "Review", source: "review" }]
     }));
     const write = async (version: string) => {
       await writeFile(join(pkg, "package.json"), JSON.stringify({
         name: "@sample/review", version, description: "Local package", scripts: { postinstall: "exit 1" },
-        pi: { extensions: ["extensions/index.ts"] }
+        pi: { extensions: ["extensions/index.ts"] },
+        joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{
+          entry: "extensions/index.ts", marketCategory: "Developer tools", icon: "review.png",
+          recommendations: [{ id: "changes", label: "Review changes", prompt: "Review local changes" }]
+        }] } }
       }));
       await writeFile(join(pkg, "extensions", "index.ts"), "export default function activate() {} // " + version + "\n");
     };
     await write("1.0.0");
     let source = await extensionSources!.add({ kind: "local", path: root }, extensionSources!.snapshot().revision);
     const resourceId = source.entries[0]!.resourceId;
+    const listing = async (installed: boolean) => {
+      const { extensions } = await clients.extension.listExtensions({ query: "developer tools", installed, page: { pageSize: 100 } });
+      expect(extensions).toHaveLength(1);
+      expect(extensions[0]).toMatchObject({ marketCategory: "Developer tools", installed, recommendations: [{ id: "changes" }] });
+      expect(extensions[0]?.iconPng?.length).toBeGreaterThan(57);
+      expect(Buffer.from(extensions[0]!.iconPng!).toString("base64")).toBe(source.entries[0]!.iconPngBase64);
+      return extensions[0]!.extensionId;
+    };
+    const listedId = await listing(false);
     const resource = () => piResources!.list().find(row => row.id === resourceId);
     const createTask = async () => {
       const created = await submit(clients.operation, connectionId, createSessionMutation({
@@ -91,6 +105,7 @@ it("requires the original controller and exact package release for plugin change
     };
     const approve = async () => PermissionDecisionKind.ALLOW_ONCE;
     const first = await search("install");
+    expect(first.pluginId).toBe(listedId);
     expect(await invoke("install_plugin", first, async () => {
       expect(await invoke("install_plugin", first, undefined, competing)).toMatchObject({ ok: false, errorCode: "CHANGE_IN_PROGRESS" });
       expect(store.listInteractions({ sessionId: competing })).toHaveLength(0);
@@ -106,7 +121,8 @@ it("requires the original controller and exact package release for plugin change
     const selected = await search("install");
     expect(selected.releaseId).not.toBe(first.releaseId);
     const installed = await invoke("install_plugin", selected, approve);
-    expect(installed).toMatchObject({ ok: true, status: "installed" });
+    expect(installed, JSON.stringify(installed)).toMatchObject({ ok: true, status: "installed" });
+    expect(await listing(true)).toBe(listedId);
     expect(store.findOperation(installed.operationId)).toMatchObject({ kind: "adoptExtensionPackage", connectionId, status: "completed" });
     expect(resource()).toMatchObject({ version: "1.0.1", enabled: false, approvedByConnectionId: connectionId,
       extensionSource: { sourceId: source.id }, disabledLifecycleScripts: ["postinstall"] });

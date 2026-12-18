@@ -35,6 +35,20 @@ import {
 } from "./mobile-extensions";
 
 describe("mobile Extension catalog projection", () => {
+  it("searches the original category and omits oversized or foreign artwork without losing the plugin", () => {
+    const icon = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVQYlWNQCu34jw8zjAwFAGmXf4FXBlnTAAAAAElFTkSuQmCC";
+    const input = fixture(1);
+    input.marketCategory = "Developer tools";
+    input.iconPng = Uint8Array.from(Buffer.from(icon, "base64"));
+    const item = projectMobileExtension(input);
+    expect(item.iconUrl).toBe("data:image/png;base64," + icon);
+    expect(filterMobileExtensions([item], "DEVELOPER")).toEqual([item]);
+    input.iconPng = new Uint8Array(13_000);
+    expect(projectMobileExtension(input).iconUrl).toBeUndefined();
+    input.iconPng = new TextEncoder().encode("<svg onload='alert(1)'/>");
+    expect(projectMobileExtension(input).iconUrl).toBeUndefined();
+  });
+
   it("projects the current installed descriptor and searchable detail without executable material", () => {
     const extension = projectMobileExtension(fixture(1));
 

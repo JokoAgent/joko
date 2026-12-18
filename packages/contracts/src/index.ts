@@ -76,6 +76,7 @@ export * from "./desktop-appearance.js";
 export * from "./desktop-renderer-preferences.js";
 export * from "./desktop-speaker.js";
 export * from "./desktop-local-asr.js";
+export * from "./extension-listing.js";
 export * from "./extra-directory-access.js";
 export * from "./gen/joko/v1/managed_model_runtime_pb.js";
 export * from "./gen/joko/v1/messaging_pb.js";

@@ -5,10 +5,12 @@ import { createRequire } from "node:module";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { parse } from "@babel/parser";
+import { compactExtensionIcon, extensionListing, MAX_EXTENSION_ICON_INPUT_BYTES } from "./extension-listing.js";
 import { minimatch } from "minimatch";
 
 import {
   parseExtensionSurfaceManifest,
+  type ExtensionSurfaceBinding,
   type ExtensionLibraryDescriptor,
   type ExtensionRoutineEventsDescriptor,
   type ExtensionRuntimeDescriptor,
@@ -80,6 +82,8 @@ export interface PiExtensionCompatibilityAnalysis {
 }
 
 export interface PiPackageResourceDetail {
+  readonly marketCategory?: string;
+  readonly iconPngBase64?: string;
   readonly form?: true;
   readonly kind: PiPackageResourceDetailKind;
   readonly name: string;
@@ -147,6 +151,8 @@ export interface PiPackageCatalogInspection {
     readonly routineEvents?: ExtensionRoutineEventsDescriptor;
   readonly runtime?: ExtensionRuntimeDescriptor;
       readonly taskEngines?: readonly ExtensionTaskEngineDescriptor[];
+    readonly marketCategory?: string;
+    readonly iconPngBase64?: string;
     readonly recommendations?: readonly ExtensionRecommendationDescriptor[];
   }[];
 }
@@ -397,7 +403,7 @@ export async function inspectPiPackageCompatibility(
       extensionRelativePaths,
       tree.entries.filter((entry) => !entry.directory).map((entry) => entry.relativePath)
     );
-    const surfaceByEntry = new Map(surfaces.map((surface) => [surface.entry, surface] as const));
+    const surfaceByEntry = await inspectSurfaceListings(source, surfaces);
     const extensionResources: PiPackageResourceDetail[] = [];
     for (const entry of extensionPaths) {
       const entryPath = toPosix(relative(source, entry));
@@ -457,7 +463,7 @@ export async function inspectPiPackageCatalog(packagePath: string): Promise<PiPa
     extensionRelativePaths,
     tree.entries.filter((entry) => !entry.directory).map((entry) => entry.relativePath)
   );
-  const surfaceByEntry = new Map(surfaces.map((surface) => [surface.entry, surface] as const));
+  const surfaceByEntry = await inspectSurfaceListings(source, surfaces);
   const extensions = extensionPaths.map((entry) => {
     const relativePath = toPosix(relative(source, entry));
     const surface = surfaceByEntry.get(relativePath);
@@ -472,6 +478,7 @@ export async function inspectPiPackageCatalog(packagePath: string): Promise<PiPa
       ...(surface?.routineEvents === undefined ? {} : { routineEvents: surface.routineEvents }),
       ...(surface?.runtime === undefined ? {} : { runtime: structuredClone(surface.runtime) }),
       ...(surface?.taskEngines === undefined ? {} : { taskEngines: structuredClone(surface.taskEngines) }),
+      ...extensionListing(surface),
       ...(surface?.recommendations === undefined ? {} : { recommendations: copyRecommendations(surface.recommendations) })
     };
   });
@@ -601,6 +608,8 @@ async function extensionDetail(
     readonly runtime?: ExtensionRuntimeDescriptor;
     readonly form?: true;
     readonly taskEngines?: readonly ExtensionTaskEngineDescriptor[];
+    readonly marketCategory?: string;
+    readonly iconPngBase64?: string;
     readonly recommendations?: readonly ExtensionRecommendationDescriptor[];
   }
 ): Promise<PiPackageResourceDetail> {
@@ -618,6 +627,7 @@ async function extensionDetail(
       ...(surface?.routineEvents === undefined ? {} : { routineEvents: surface.routineEvents }),
       ...(surface?.runtime === undefined ? {} : { runtime: structuredClone(surface.runtime) }),
       ...(surface?.taskEngines === undefined ? {} : { taskEngines: structuredClone(surface.taskEngines) }),
+      ...extensionListing(surface),
       ...(surface?.recommendations === undefined ? {} : { recommendations: copyRecommendations(surface.recommendations) }),
       compatibility: analysis.compatibility,
       compatibilityIssues: analysis.compatibilityIssues,
@@ -637,6 +647,7 @@ async function extensionDetail(
       ...(surface?.routineEvents === undefined ? {} : { routineEvents: surface.routineEvents }),
       ...(surface?.runtime === undefined ? {} : { runtime: structuredClone(surface.runtime) }),
       ...(surface?.taskEngines === undefined ? {} : { taskEngines: structuredClone(surface.taskEngines) }),
+      ...extensionListing(surface),
       ...(surface?.recommendations === undefined ? {} : { recommendations: copyRecommendations(surface.recommendations) })
     };
   }
@@ -1074,7 +1085,29 @@ async function canonicalRegularPath(path: string, directory: boolean | undefined
   return canonical;
 }
 
+async function inspectSurfaceListings(root: string, surfaces: readonly ExtensionSurfaceBinding[]) {
+  const inspected = new Map<string, ExtensionSurfaceBinding & { readonly iconPngBase64?: string }>();
+  const icons = new Map<string, string | undefined>();
+  for (const surface of surfaces) {
+    const path = surface.icon;
+    if (path !== undefined && !icons.has(path)) {
+      const file = await canonicalRegularPath(join(root, path), false, "Extension icon");
+      const data = await readStableBytes(file, root, MAX_EXTENSION_ICON_INPUT_BYTES);
+      if (!samePath(await realpath(file), file)) throw new Error("Extension icon changed during inspection.");
+      icons.set(path, await compactExtensionIcon(path, data));
+    }
+    const iconPngBase64 = path === undefined ? undefined : icons.get(path);
+    inspected.set(surface.entry, iconPngBase64 === undefined ? surface : { ...surface, iconPngBase64 });
+  }
+  return inspected;
+}
+
 async function readStableFile(path: string, root: string, maximumBytes: number): Promise<{ readonly text: string; readonly byteLength: number }> {
+  const buffer = await readStableBytes(path, root, maximumBytes);
+  return { text: buffer.toString("utf8"), byteLength: buffer.length };
+}
+
+async function readStableBytes(path: string, root: string, maximumBytes: number): Promise<Buffer> {
   assertWithin(root, path, "Package file");
   const before = await lstat(path);
   if (!before.isFile() || before.isSymbolicLink() || before.size > maximumBytes) throw new Error("Package file is missing, unsafe, or too large.");
@@ -1091,7 +1124,7 @@ async function readStableFile(path: string, root: string, maximumBytes: number):
     }
     const after = await handle.stat();
     if (offset !== buffer.length || after.size !== opened.size || !sameIdentity(opened, after)) throw new Error("Package file changed during inspection.");
-    return { text: buffer.toString("utf8"), byteLength: buffer.length };
+    return buffer;
   } finally {
     await handle.close();
   }

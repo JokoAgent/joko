@@ -1,3 +1,4 @@
+import { extensionIconUrl, validExtensionCategory } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
@@ -21634,6 +21635,7 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
       ? { schemaVersion: 1 as const }
       : (() => { throw new GatewayError("Orchestrator returned an invalid Extension Library capability."); })();
   const recommendations = mapExtensionRecommendations(extension.recommendations);
+  const iconUrl = extensionIconUrl(extension.iconPng);
   const settings = extension.settings === undefined ? undefined : { ...(extension.settings.title === undefined ? {} : { title: extension.settings.title }),
     height: extension.settings.height, mobileCustom: extension.settings.mobileCustom };
   if (settings && (!Number.isInteger(settings.height) || settings.height < 160 || settings.height > 800 || settings.title !== undefined && (!settings.title.trim() || settings.title.length > 80))) throw new GatewayError("Plugin settings declaration is invalid.");
@@ -21678,6 +21680,8 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
       description: command.description,
       sessionId: command.sessionId
     })),
+    ...(validExtensionCategory(extension.marketCategory) ? { marketCategory: extension.marketCategory } : {}),
+    ...(iconUrl ? { iconUrl } : {}),
     ...(recommendations === undefined ? {} : { recommendations }),
     setup: {
       state: extensionSetupState(setup.state),

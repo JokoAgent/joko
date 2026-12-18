@@ -25,6 +25,12 @@ an empty native entry is sufficient: `export default function () {}`. It does no
 register a model tool. A declared resident `runtime` has its own exact HTML entry
 and tools array; do not confuse it with a native process or grant Node access.
 
+For catalog artwork, put `icon` and `marketCategory` on the extension entry.
+Use an exact package-relative PNG, JPEG, GIF or WebP path. Keep the file at
+or below 512 KiB and 16,777,216 pixels. The host generates a static PNG and
+discards metadata. Choose a short category of up to 64 characters. The
+separate `mainView.icon` field still takes a built-in symbol name.
+
 Optional current fields include mainView, library (`schemaVersion: 1`),
 routineEvents, runtime and recommendations. A recommendation is authored text,
 never authority to invoke an undeclared command. Runtime supports declared tools,

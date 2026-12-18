@@ -1,3 +1,4 @@
+import { extensionIconUrl, validExtensionCategory } from "@joko/contracts";
 import {
   ExtensionCatalogSource,
   ExtensionInstallState,
@@ -65,6 +66,8 @@ export type MobileExtensionOwner =
     };
 
 export interface MobileExtension {
+  readonly marketCategory?: string;
+  readonly iconUrl?: string;
   readonly extensionId: string;
   readonly revision: bigint;
   readonly owner: MobileExtensionOwner;
@@ -555,6 +558,7 @@ export function projectMobileExtension(value: ExtensionCatalogEntry): MobileExte
   }
 
   validateRecommendations(value);
+  const iconUrl = extensionIconUrl(value.iconPng);
   if (value.update !== undefined) {
     projectSourceOwner(value.update.source);
     optionalText(value.update.availableVersion, 160, "Extension update version");
@@ -564,6 +568,8 @@ export function projectMobileExtension(value: ExtensionCatalogEntry): MobileExte
 
   return {
     extensionId: value.extensionId,
+    ...(validExtensionCategory(value.marketCategory) ? { marketCategory: value.marketCategory } : {}),
+    ...(iconUrl ? { iconUrl } : {}),
     revision,
     owner,
     source,
@@ -601,7 +607,7 @@ export function filterMobileExtensions(
 ): readonly MobileExtension[] {
   const needle = query.trim().normalize("NFKC").toLocaleLowerCase();
   if (!needle) return extensions;
-  return extensions.filter((extension) => [extension.name, extension.description, extension.author ?? ""]
+  return extensions.filter((extension) => [extension.name, extension.description, extension.author ?? "", extension.marketCategory ?? ""]
     .some((candidate) => candidate.normalize("NFKC").toLocaleLowerCase().includes(needle)));
 }
 

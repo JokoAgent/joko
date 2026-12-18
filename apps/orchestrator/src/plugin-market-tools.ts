@@ -27,6 +27,7 @@ interface Selection {
     readonly source: string;
     readonly name: string;
     readonly description: string;
+    readonly marketCategory?: string;
     readonly installed: boolean;
     readonly enabled: boolean;
     readonly installedVersion?: string;
@@ -136,6 +137,7 @@ export class PluginMarketTools implements BridgeToolProvider {
       details: resource?.resourceDetails ?? [],
       item: { pluginId: entry.id, releaseId, sourceId, source: display(source?.displayName ?? source?.name ?? sourceId),
         name: display(entry.name), description: display(candidate?.description ?? (resource ? packageName : entry.description), 500),
+        ...(entry.marketCategory ? { marketCategory: entry.marketCategory } : {}),
         installed: entry.installed, enabled: entry.enabled, actions: allowed,
         ...(resource?.version ? { installedVersion: display(resource.version) } : {}),
         ...(candidate?.version ? { availableVersion: display(candidate.version) } : {}) }
@@ -173,7 +175,7 @@ export class PluginMarketTools implements BridgeToolProvider {
           const selected = this.#select(entry, backendId, sources);
           if (!selected) continue;
           const item = selected.item;
-          if ([item.name, item.description, item.source, item.pluginId, selected.packageName].some(value => value.toLowerCase().includes(query))) {
+          if ([item.name, item.description, item.marketCategory ?? "", item.source, item.pluginId, selected.packageName].some(value => value.toLowerCase().includes(query))) {
             items.push(item);
             if (items.length > 20) break;
           }

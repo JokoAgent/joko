@@ -1040,6 +1040,12 @@ function resourceCanUpdate(resource: ResourceView): boolean {
 
 type ExtensionFacet = "installed" | "catalog" | "local" | "market";
 
+function ExtensionArtwork({ extension }: { readonly extension: ExtensionCatalogEntryView }): JSX.Element {
+  const [failed, setFailed] = useState<string>();
+  const url = extension.iconUrl;
+  return url && failed !== url ? <img src={url} alt="" onError={() => setFailed(url)} /> : <Boxes aria-hidden="true" />;
+}
+
 function ExtensionTools({ controller, snapshot, runtimeSessionId, selectedId, recommendationNonce, locale, t, runAction, onSelect }: {
   readonly controller: AppController;
   readonly snapshot: AppSnapshot;
@@ -1054,6 +1060,8 @@ function ExtensionTools({ controller, snapshot, runtimeSessionId, selectedId, re
   const projectScope = useExtensionProjectScope(controller);
   const catalogSessionId = projectScope.project === undefined ? runtimeSessionId : undefined;
   const [facet, setFacet] = useState<ExtensionFacet>("installed");
+  const [category, setCategory] = useState("");
+  const [suggestionPage, setSuggestionPage] = useState(0);
   const [query, setQuery] = useState("");
   const [entries, setEntries] = useState<readonly ExtensionCatalogEntryView[]>([]);
   const [catalogRevision, setCatalogRevision] = useState(snapshot.extensionCatalogRevision);
@@ -1301,6 +1309,14 @@ function ExtensionTools({ controller, snapshot, runtimeSessionId, selectedId, re
       ...(suggestionBackendId === undefined ? {} : { fixedBackendId: suggestionBackendId })
     });
   };
+  const categories = [...new Set(entries.flatMap(item => item.marketCategory ? [item.marketCategory] : []))].sort();
+  const activeCategory = categories.includes(category) ? category : "";
+  const visibleEntries = activeCategory ? entries.filter(item => item.marketCategory === activeCategory) : entries;
+  const suggestions = (facet === "catalog" || facet === "market") && !query.trim() && !listLoading
+    ? visibleEntries.filter(item => item.owner.kind === "source" && !item.installed && item.installState === "available"
+      && item.recommendations?.length) : [];
+  const recommended = Array.from({ length: Math.min(3, suggestions.length) },
+    (_, index) => suggestions[(3 * suggestionPage + index) % suggestions.length]!);
   const hasPackageUpdates = [...snapshot.extensions, ...entries].some((extension) => extension.owner.kind === "resource" && extension.update !== undefined);
 
   const selectedDetail = detail?.id === selectedId ? detail : undefined;
@@ -1335,8 +1351,13 @@ function ExtensionTools({ controller, snapshot, runtimeSessionId, selectedId, re
       <div className="extension-browser__controls">
         <ExtensionProjectScopePicker scope={projectScope} controller={controller} disabled={mutationKey !== undefined} t={t} />
         <label className="extension-search"><Search aria-hidden="true" /><span className="sr-only">{t("extensions.search")}</span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("extensions.searchPlaceholder")} /></label>
+        {categories.length > 0 && <SelectControl aria-label={t("extensions.category")} value={activeCategory}
+          onChange={event => { setCategory(event.target.value); setSuggestionPage(0); }}>
+          <option value="">{t("extensions.categories.all")}</option>
+          {categories.map(value => <option key={value} value={value}>{value}</option>)}
+        </SelectControl>}
         <div className="extension-catalog-actions"><Button tone="ghost" disabled={controller.state.connectionState !== "connected"} onClick={event => launchCreator(event.currentTarget)}><Sparkles aria-hidden="true" />{t("extensions.createPlugin")}</Button><div className="extension-facets" role="tablist" aria-label={t("extensions.filter") }>
-          {(["installed", "catalog", "local", "market"] as const).map((value) => <button type="button" role="tab" aria-selected={facet === value} tabIndex={facet === value ? 0 : -1} className={facet === value ? "is-active" : ""} key={value} onKeyDown={(event) => moveTablistSelection(event, "horizontal")} onClick={() => setFacet(value)}>{t(`extensions.facet.${value}`)}</button>)}
+          {(["installed", "catalog", "local", "market"] as const).map((value) => <button type="button" role="tab" aria-selected={facet === value} tabIndex={facet === value ? 0 : -1} className={facet === value ? "is-active" : ""} key={value} onKeyDown={(event) => moveTablistSelection(event, "horizontal")} onClick={() => { setFacet(value); setCategory(""); setSuggestionPage(0); }}>{t(`extensions.facet.${value}`)}</button>)}
         </div>{hasPackageUpdates && <Button tone="ghost" onClick={() => setPackageBatchOpen(true)}><PackageCheck aria-hidden="true" />{t("extensions.package.updateAll")}</Button>}<Button tone="ghost" onClick={() => setSourcesOpen(true)}><FolderPlus aria-hidden="true" />{t("extensions.sources.manage")}</Button>
         </div>
       </div>
@@ -1344,13 +1365,22 @@ function ExtensionTools({ controller, snapshot, runtimeSessionId, selectedId, re
       {listLoading && <p className="extension-browser__status" role="status">{t("extensions.loading")}</p>}
       {listError !== undefined && <div className="extension-browser__status extension-browser__status--error" role="alert"><span>{listError}</span><Button onClick={() => setRefreshRevision((value) => value + 1)}><RefreshCcw aria-hidden="true" />{t("common.retry")}</Button></div>}
       {!listLoading && listError === undefined && entries.length === 0 && <EmptyState icon={<Boxes />} title={t("extensions.empty")} body={extensionEmptyBody(facet, t)} />}
-      {listError === undefined && entries.length > 0 && <div className="extension-card-list" aria-busy={listLoading}>{entries.map((extension) => <button
+      {listError === undefined && recommended.length > 0 && <section className="extension-recommendations" aria-label={t("extensions.suggested")}>
+        <strong>{t("extensions.suggested")}</strong>
+        {recommended.map(extension => <Button key={extension.id} tone="ghost" onClick={() => onSelect(extension.id)}>
+          {extension.name}
+        </Button>)}
+        {suggestions.length > 3 && <Button tone="ghost" onClick={() => setSuggestionPage(page => page + 1)}>
+          {t("extensions.suggested.next")}
+        </Button>}
+      </section>}
+      {listError === undefined && visibleEntries.length > 0 && <div className="extension-card-list" aria-busy={listLoading}>{visibleEntries.map((extension) => <button
         type="button"
         className={cx("extension-card", selectedId === extension.id && "is-active")}
         key={extension.id}
         aria-pressed={selectedId === extension.id}
         onClick={() => onSelect(extension.id)}
-      ><span className="extension-card__icon"><Boxes aria-hidden="true" /></span><span className="extension-card__copy"><strong>{extension.name}</strong><small>{extension.description || t("extensions.noDescription")}</small><span><Pill tone={extensionInstallTone(extension.installState)}>{extensionInstallLabel(extension.installState, t)}</Pill><em>{extension.source === "local" ? t("extensions.local") : t("extensions.market")}</em>{extension.version !== undefined && <em>v{extension.version}</em>}</span></span>{extension.setup.state !== "notRequired" && <Pill tone={extension.setup.state === "ready" ? "success" : extension.setup.state === "failed" ? "danger" : "warning"}>{extensionSetupLabel(extension.setup.state, t)}</Pill>}</button>)}</div>}
+      ><span className="extension-card__icon"><ExtensionArtwork extension={extension} /></span><span className="extension-card__copy"><strong>{extension.name}</strong><small>{extension.description || t("extensions.noDescription")}</small><span><Pill tone={extensionInstallTone(extension.installState)}>{extensionInstallLabel(extension.installState, t)}</Pill><em>{extension.source === "local" ? t("extensions.local") : t("extensions.market")}</em>{extension.marketCategory && <em>{extension.marketCategory}</em>}{extension.version !== undefined && <em>v{extension.version}</em>}</span></span>{extension.setup.state !== "notRequired" && <Pill tone={extension.setup.state === "ready" ? "success" : extension.setup.state === "failed" ? "danger" : "warning"}>{extensionSetupLabel(extension.setup.state, t)}</Pill>}</button>)}</div>}
       <p className="extension-browser__revision">{t("extensions.catalogRevision", { revision: catalogRevision.toString(10) })}</p>
     </section>
     <section className="extension-browser__detail" aria-label={t("extensions.detail") }>
@@ -1601,7 +1631,7 @@ function ExtensionDetail({ controller, extension, oauthRevision, projectSelected
   const sourceOwned = extension.owner.kind === "source";
   const effectiveEnabled = projectSelected ? projectReady ? projectEnabled : undefined : extension.enabled;
   return <article className="extension-detail">
-    <header className="extension-detail__header"><span className="extension-detail__icon"><Boxes aria-hidden="true" /></span><div><p className="eyebrow">{extension.source === "local" ? t("extensions.local") : t("extensions.market")}</p><h2>{extension.name}</h2><p>{extension.description || t("extensions.noDescription")}</p></div><Pill tone={sourceOwned ? extensionInstallTone(extension.installState) : effectiveEnabled ? "success" : "neutral"}>{sourceOwned ? extensionInstallLabel(extension.installState, t) : effectiveEnabled === undefined ? t("common.loading") : effectiveEnabled ? t("common.enabled") : t("common.disabled")}</Pill></header>
+    <header className="extension-detail__header"><span className="extension-detail__icon"><ExtensionArtwork extension={extension} /></span><div><p className="eyebrow">{extension.source === "local" ? t("extensions.local") : t("extensions.market")}{extension.marketCategory && " · " + extension.marketCategory}</p><h2>{extension.name}</h2><p>{extension.description || t("extensions.noDescription")}</p></div><Pill tone={sourceOwned ? extensionInstallTone(extension.installState) : effectiveEnabled ? "success" : "neutral"}>{sourceOwned ? extensionInstallLabel(extension.installState, t) : effectiveEnabled === undefined ? t("common.loading") : effectiveEnabled ? t("common.enabled") : t("common.disabled")}</Pill></header>
     {extension.error !== undefined && <p className="extension-detail__error" role="alert"><AlertTriangle aria-hidden="true" />{extension.error}</p>}
     <dl className="extension-detail__metadata"><div><dt>{t("extensions.version")}</dt><dd>{extension.version ?? t("common.unknown")}</dd></div><div><dt>{t("extensions.author")}</dt><dd>{extension.author ?? t("common.unknown")}</dd></div><div><dt>{t("common.state")}</dt><dd>{extensionInstallLabel(extension.installState, t)}</dd></div><div><dt>{t("extensions.owner")}</dt><dd>{extension.owner.kind === "resource" ? t("extensions.resourceOwner") : extension.owner.kind === "mcp" ? t("extensions.mcpOwner") : t("extensions.sourceOwner")}</dd></div></dl>
     {extension.usage && <ExtensionUsageSection key={`${extension.id}:${extension.revision}:${extension.usage.historyGeneration}`}

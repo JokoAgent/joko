@@ -1,3 +1,4 @@
+import { extensionListing, storedExtensionListing } from "./extension-listing.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
@@ -5536,6 +5537,7 @@ function copyResourceDetail(detail: PiPackageResourceDetail): PiPackageResourceD
     ...(detail.routineEvents === undefined ? {} : { routineEvents: parseExtensionRoutineEvents(detail.routineEvents) }),
     ...(detail.form === true && { form: true }),
     ...(detail.runtime === undefined ? {} : { runtime: parseExtensionRuntime(detail.runtime, detail.taskView !== undefined) }),
+    ...extensionListing(detail),
     ...(detail.recommendations === undefined ? {} : { recommendations: copyRecommendations(detail.recommendations) }),
     compatibility: detail.compatibility,
     compatibilityIssues: [...detail.compatibilityIssues],
@@ -5629,7 +5631,8 @@ function validateStoredResourceDetails(value: readonly PiPackageResourceDetail[]
       !detail || typeof detail !== "object" || !kinds.has(detail.kind) || !compatibility.has(detail.compatibility)
       || typeof detail.name !== "string" || detail.name.trim() === "" || detail.name.length > 256
       || Object.keys(detail).some((key) => ![
-        "kind", "name", "entryPath", "mainView", "taskView", "settings", "library", "routineEvents", "runtime", "form", "recommendations", "taskEngines", "compatibility", "compatibilityIssues", "detectedApis", "adaptedApis", "unsupportedApis"
+        "kind", "name", "entryPath", "mainView", "taskView", "settings", "library", "routineEvents", "runtime", "form", "recommendations",
+        "marketCategory", "iconPngBase64", "taskEngines", "compatibility", "compatibilityIssues", "detectedApis", "adaptedApis", "unsupportedApis"
       ].includes(key))
       || detail.kind === "extension" !== (typeof detail.entryPath === "string")
       || detail.entryPath !== undefined && !isStoredPackageRelativePath(detail.entryPath)
@@ -5641,6 +5644,7 @@ function validateStoredResourceDetails(value: readonly PiPackageResourceDetail[]
       || detail.form !== undefined && (detail.form !== true || detail.kind !== "extension")
       || detail.runtime !== undefined && detail.kind !== "extension"
       || detail.taskEngines !== undefined && detail.kind !== "extension"
+      || (detail.marketCategory !== undefined || detail.iconPngBase64 !== undefined) && detail.kind !== "extension"
     ) throw new Error("Stored resource compatibility detail is malformed.");
     const compatibilityIssues = validateStringEnumList(detail.compatibilityIssues, issues, "compatibility issue");
     const detectedApis = validateStringEnumList(detail.detectedApis, apis, "detected API");
@@ -5655,6 +5659,7 @@ function validateStoredResourceDetails(value: readonly PiPackageResourceDetail[]
     return {
       kind: detail.kind,
       name: detail.name,
+      ...storedExtensionListing(detail),
       ...(detail.taskEngines === undefined ? {} : { taskEngines: parseExtensionTaskEngines(detail.taskEngines) }),
       ...(detail.entryPath === undefined ? {} : { entryPath: detail.entryPath }),
       ...(detail.mainView === undefined ? {} : { mainView: { ...detail.mainView } }),

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { OperationalStore } from "@joko/store";
+import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -146,6 +147,38 @@ async function commit(
 }
 
 describe("Extension Source package Resource lifecycle", () => {
+  it("preserves normalized source and installed artwork and category across a cold store restart", async () => {
+    const { root, store, sources, resources } = await fixture("listing");
+    let active = store;
+    try {
+      const directory = join(root, "catalog");
+      const pkg = await writeCatalog(directory, "artwork", "1.0.0", "original");
+      const json = join(pkg, "package.json");
+      const base = JSON.parse(await readFile(json, "utf8"));
+      await writeFile(json, JSON.stringify({ ...base, joko: { extensionSurfaces: { schemaVersion: 1,
+        extensions: [{ entry: "extensions/index.ts", marketCategory: "Review", icon: "icon.webp" }] } } }));
+      await sharp({ create: { width: 900, height: 300, channels: 4, background: "#657177ff" } })
+        .withMetadata().webp().toFile(join(pkg, "icon.webp"));
+      const source = await sources.add({ kind: "local", path: directory }, 0n);
+      const listing = { marketCategory: "Review", iconPngBase64: source.entries[0]!.iconPngBase64 };
+      const png = Buffer.from(listing.iconPngBase64!, "base64");
+      expect(png.length).toBeLessThanOrEqual(12_270);
+      const metadata = await sharp(png).metadata();
+      expect(metadata).toMatchObject({ format: "png", width: 512, height: 171 });
+      expect(metadata.exif).toBeUndefined();
+      const installed = await commit(store, resources, await prepare(sources, resources, source, { expectedAction: "install" }));
+      expect(installed.resourceDetails[0]).toMatchObject(listing);
+      store.close();
+      active = new OperationalStore(join(root, "orchestrator.db"));
+      const catalog = new ExtensionSourceManager({ store: active, cacheRoot: join(root, "source-cache"), homeDirectory: root });
+      const packages = new PiResourceManager({ store: active, managedRoot: join(root, "managed") });
+      await catalog.initialize();
+      await packages.initialize();
+      expect(catalog.get(source.id).entries[0]).toMatchObject(listing);
+      expect(packages.get(installed.id).resourceDetails[0]).toMatchObject(listing);
+    } finally { active.close(); }
+  });
+
   it("previews exact dependency facts, installs disabled, preserves enablement on update, and rolls a failed commit back", { timeout: 30_000 }, async () => {
     const { root, store, sources, resources } = await fixture("update");
     let activeStore: OperationalStore | undefined = store;

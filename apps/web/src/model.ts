@@ -4633,6 +4633,8 @@ export interface ExtensionProjectStateView {
 }
 
 export interface ExtensionCatalogEntryView {
+  readonly marketCategory?: string;
+  readonly iconUrl?: string;
   readonly id: string;
   readonly revision: bigint;
   readonly usage?: {

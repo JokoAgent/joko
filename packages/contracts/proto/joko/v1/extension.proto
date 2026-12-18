@@ -801,6 +801,10 @@ message ExtensionCatalogEntry {
   repeated ExtensionRecommendationDescriptor recommendations = 23;
   optional ExtensionSettingsDescriptor settings = 24;
   optional ExtensionTaskViewDescriptor task_view = 25;
+  // Display only. Neither field grants executable capabilities or affects task routing.
+  optional string market_category = 26;
+  // Static PNG thumbnail normalized by the package owner. Never an arbitrary URL.
+  optional bytes icon_png = 27;
 }
 
 message ExtensionTaskViewDescriptor {

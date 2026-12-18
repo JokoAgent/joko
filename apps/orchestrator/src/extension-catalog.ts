@@ -1,3 +1,4 @@
+import { extensionListing } from "./extension-listing.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 
@@ -97,6 +98,8 @@ export interface ExtensionCatalogDescriptor {
   readonly tools: readonly ExtensionToolDescriptor[];
   readonly permissions: readonly ExtensionPermissionDescriptor[];
   readonly commands: readonly ExtensionCommandDescriptor[];
+  readonly marketCategory?: string;
+  readonly iconPngBase64?: string;
   readonly recommendations?: readonly ExtensionRecommendationDescriptor[];
   readonly setup: ExtensionSetupDescriptor;
   readonly useSupported: boolean;
@@ -184,6 +187,8 @@ interface ExtensionDefinition {
   readonly sidebarSupported: boolean;
   readonly tools: readonly ExtensionToolDescriptor[];
   readonly permissions: readonly Omit<ExtensionPermissionDescriptor, "granted">[];
+  readonly marketCategory?: string;
+  readonly iconPngBase64?: string;
   readonly recommendations: readonly ExtensionRecommendationDescriptor[];
   readonly setupRequirements: readonly SetupRequirement[];
   readonly authorityIdentity: string;
@@ -822,6 +827,7 @@ export class ExtensionCatalogManager {
           : setup.state === "ready" || setup.state === "not_required"
       })),
       commands,
+      ...extensionListing(definition),
       recommendations: copyRecommendations(definition.recommendations),
       setup,
       useSupported: definition.enabled && definition.installed
@@ -1054,6 +1060,7 @@ function projectDefinitions(
         sidebarSupported: entry.mainView !== undefined,
         tools: (entry.runtime?.tools ?? []).map(tool => ({ name: tool.name, description: tool.description, requiresPermission: !tool.readOnly || entry.runtime?.network !== undefined })),
         permissions: runtimePermissions(entry.runtime, entry.form),
+        ...extensionListing(entry),
         recommendations: copyRecommendations(entry.recommendations ?? []),
         setupRequirements: runtimeSetup(extensionId(bindingKey), entry.runtime),
         authorityIdentity,
@@ -1064,6 +1071,7 @@ function projectDefinitions(
           library: entry.library ?? null,
           settings: entry.settings ?? null,
           runtime: entry.runtime ?? null,
+          ...extensionListing(entry),
           recommendations: entry.recommendations ?? [],
           error: source.error
         }),
@@ -1175,6 +1183,7 @@ function projectDefinitions(
         sidebarSupported: detail.mainView !== undefined,
         tools: (detail.runtime?.tools ?? []).map(tool => ({ name: tool.name, description: tool.description, requiresPermission: !tool.readOnly || detail.runtime?.network !== undefined })),
         permissions,
+        ...extensionListing(detail),
         recommendations: copyRecommendations(detail.recommendations ?? []),
         setupRequirements: [...runtimeSetup(id, detail.runtime), ...engineSetup],
         authorityIdentity,
@@ -1187,6 +1196,7 @@ function projectDefinitions(
           settings: detail.settings ?? null,
           routineEvents: detail.routineEvents ?? null,
           runtime: detail.runtime ?? null,
+          ...extensionListing(detail),
           recommendations: detail.recommendations ?? [],
           update: updateIdentity,
           error: resource.error

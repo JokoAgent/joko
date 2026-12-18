@@ -231,6 +231,38 @@ describe("Extension catalog interactions", () => {
     }
   });
 
+  it("filters by category, rotates available recommendations and falls back when an icon fails", async () => {
+    const iconUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVQYlWNQCu34jw8zjAwFAGmXf4FXBlnTAAAAAElFTkSuQmCC";
+    const entries = Array.from({ length: 4 }, (_, index) => ({
+      ...sourceExtension(), id: "listing-" + index, name: "Listing " + index, iconUrl,
+      marketCategory: index === 3 ? "Mail" : "Tools",
+      recommendations: [{ id: "review", label: "Review", prompt: "Review my recent work." }]
+    }));
+    const installed = { ...readyExtension(), name: "Already installed", recommendations: entries[0]!.recommendations };
+    const extension = entries[0]!;
+    const { container } = await renderExtensions({ extension, controller: {
+      listExtensions: vi.fn(async () => ({ ...catalog(extension), extensions: [...entries, installed] })),
+      getExtension: vi.fn(async () => catalog(extension))
+    } });
+    await act(async () => buttonWithText(container, "Catalog").click());
+    await settle();
+    const slots = () => container.querySelector('[aria-label="Recommended plugins"]')!;
+    expect(slots().textContent).toContain("Listing 0");
+    expect(slots().textContent).not.toContain("Already installed");
+    expect(slots().textContent).not.toContain("Listing 3");
+    await act(async () => buttonWithText(slots(), "Show other recommendations").click());
+    expect(slots().textContent).toContain("Listing 3");
+    await act(async () => container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Plugin category"]')!.click());
+    const mail = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.trim() === "Mail");
+    await act(async () => mail!.click());
+    expect(container.querySelectorAll(".extension-card")).toHaveLength(1);
+    expect(container.querySelector(".extension-card")?.textContent).toContain("Listing 3");
+    const image = container.querySelector<HTMLImageElement>(".extension-card__icon img")!;
+    expect(image.getAttribute("src")).toBe(iconUrl);
+    await act(async () => { image.dispatchEvent(new Event("error")); });
+    expect(container.querySelector(".extension-card__icon svg")).not.toBeNull();
+  });
+
   it("shows a Source main-view declaration without allowing it to open before installation", async () => {
     const extension = { ...sourceExtension(), mainView: { title: "Catalog preview", icon: "globe" as const } };
     const view = catalog(extension);

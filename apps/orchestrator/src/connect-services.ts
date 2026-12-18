@@ -13569,6 +13569,7 @@ function extensionSearchText(entry: NativeExtensionCatalogDescriptor): string {
   return [
     entry.name,
     entry.description,
+    entry.marketCategory ?? "",
     entry.author ?? "",
     ...entry.tools.flatMap((tool) => [tool.name, tool.description]),
     ...entry.permissions.flatMap((permission) => [permission.label, permission.description]),
@@ -13637,6 +13638,8 @@ function mapExtensionCatalogEntry(item: NativeExtensionCatalogDescriptor): contr
       description: command.description,
       sessionId: command.sessionId
     })),
+    ...(item.marketCategory === undefined ? {} : { marketCategory: item.marketCategory }),
+    ...(item.iconPngBase64 === undefined ? {} : { iconPng: Uint8Array.from(Buffer.from(item.iconPngBase64, "base64")) }),
     recommendations: (item.recommendations ?? []).map((recommendation) => create(
       contract.ExtensionRecommendationDescriptorSchema,
       {

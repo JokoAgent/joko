@@ -1,5 +1,6 @@
 import { extname, posix } from "node:path";
-import { parseMailReader, type MailReaderDeclaration } from "@joko/contracts";
+import { parseMailReader, validExtensionCategory, type MailReaderDeclaration } from "@joko/contracts";
+import { extensionIconFormat } from "./extension-listing.js";
 import { extensionNetworkHostMatches, parseExtensionNetwork, type ExtensionNetworkDeclaration } from "./extension-cards/network-manifest.js";
 import { uiToolUri, validateCspDomains } from "./mcp-apps/protocol.js";
 
@@ -123,6 +124,8 @@ export interface ExtensionRecommendationDescriptor {
 }
 
 export interface ExtensionSurfaceBinding {
+  readonly icon?: string;
+  readonly marketCategory?: string;
   /** Exact package-relative runtime Extension entry. */
   readonly entry: string;
   readonly form?: true;
@@ -184,7 +187,14 @@ export function parseExtensionSurfaceManifest(
   const result: ExtensionSurfaceBinding[] = [];
   for (const rawBinding of surfaces.extensions) {
     const binding = requirePlainObject(rawBinding, "Extension surface declaration");
-    requireExactKeys(binding, ["entry", "mainView", "taskView", "settings", "library", "routineEvents", "runtime", "recommendations", "taskEngines", "form"], ["entry"], "Extension surface declaration");
+    requireExactKeys(binding, ["entry", "mainView", "taskView", "settings", "library", "routineEvents", "runtime", "recommendations", "taskEngines", "form", "icon", "marketCategory"], ["entry"], "Extension surface declaration");
+    const icon = binding.icon === undefined ? undefined : requirePortablePath(binding.icon, "Extension icon");
+    if (icon !== undefined && (!extensionIconFormat(icon) || !discoveredFiles.has(icon))) {
+      throw new Error("Extension icon must name an inspected PNG, JPEG, GIF or WebP file.");
+    }
+    if (binding.marketCategory !== undefined && !validExtensionCategory(binding.marketCategory)) {
+      throw new Error("Extension market category is invalid.");
+    }
     if (binding.form !== undefined && binding.form !== true) throw new Error("Extension form permission must be true when declared.");
     const entry = requirePortablePath(binding.entry, "Extension surface entry");
     if (!EXTENSION_SUFFIXES.has(extname(entry).toLowerCase())) throw new Error("Extension surface entry has an unsupported file type.");
@@ -192,7 +202,7 @@ export function parseExtensionSurfaceManifest(
     if (seenEntries.has(entry)) throw new Error("Extension surface entry is declared more than once.");
     seenEntries.add(entry);
 
-    if (binding.mainView === undefined && binding.taskView === undefined && binding.settings === undefined && binding.library === undefined && binding.routineEvents === undefined && binding.runtime === undefined && binding.recommendations === undefined && binding.taskEngines === undefined) {
+    if (icon === undefined && binding.marketCategory === undefined && binding.mainView === undefined && binding.taskView === undefined && binding.settings === undefined && binding.library === undefined && binding.routineEvents === undefined && binding.runtime === undefined && binding.recommendations === undefined && binding.taskEngines === undefined) {
       throw new Error("Extension surface declaration must advertise at least one current capability.");
     }
     let mainView: ExtensionMainViewDescriptor | undefined;
@@ -263,6 +273,8 @@ export function parseExtensionSurfaceManifest(
     if (routineEvents && !discoveredFiles.has(routineEvents.html)) throw new Error("Routine publisher HTML is not an inspected regular package file.");
     result.push({
       entry,
+      ...(icon === undefined ? {} : { icon }),
+      ...(binding.marketCategory === undefined ? {} : { marketCategory: binding.marketCategory }),
       ...(binding.form === true ? { form: true } : {}),
       ...(mainView === undefined ? {} : { mainView }),
       ...(taskView === undefined ? {} : { taskView }),

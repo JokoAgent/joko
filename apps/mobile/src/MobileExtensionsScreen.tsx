@@ -4,6 +4,7 @@ import {
   Alert,
   BackHandler,
   FlatList,
+  Image,
   Modal,
   Pressable,
   ScrollView,
@@ -289,9 +290,10 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
         disabled={opening} onPress={() => void open(computer, extension)}
         testID={`extensions.computer.${computer.profileId}.${extension.extensionId}`}
         style={[styles.row, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        {extension.iconUrl && <Image accessible={false} source={{ uri: extension.iconUrl }} style={styles.monogram} resizeMode="contain" />}
         <View style={styles.grow}>
           <Text style={[styles.label, { color: colors.ink }]}>{extension.name}</Text>
-          <Text style={[styles.caption, { color: colors.muted }]}>{[computer.name, source(extension, locale), extension.version].filter(Boolean).join(" · ")}</Text>
+          <Text style={[styles.caption, { color: colors.muted }]}>{[computer.name, source(extension, locale), extension.marketCategory, extension.version].filter(Boolean).join(" · ")}</Text>
         </View>
         <Text style={[styles.chevron, { color: colors.muted }]}>›</Text>
       </Pressable>} />
@@ -695,12 +697,13 @@ function MobileExtensionsOnComputer({
                 style={[styles.row, { borderColor: extension.extensionId === visibleDetail.extensionId ? colors.accent : colors.border,
                   backgroundColor: extension.extensionId === visibleDetail.extensionId ? colors.brandBackground : colors.surface }]}>
                 <View style={[styles.monogram, { backgroundColor: colors.brandBackground }]}>
-                  <Text style={[styles.monogramText, { color: colors.ink }]}>{Array.from(extension.name).slice(0, 2).join("").toLocaleUpperCase()}</Text>
+                  {extension.iconUrl ? <Image accessible={false} source={{ uri: extension.iconUrl }} style={styles.monogram} resizeMode="contain" />
+                    : <Text style={[styles.monogramText, { color: colors.ink }]}>{Array.from(extension.name).slice(0, 2).join("").toLocaleUpperCase()}</Text>}
                 </View>
                 <View style={styles.grow}>
                   <Text style={[styles.label, { color: colors.ink }]} numberOfLines={2}>{extension.name}</Text>
                   <Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>
-                    {[source(extension, locale), extension.version, mobileMessage(locale,
+                    {[source(extension, locale), extension.marketCategory, extension.version, mobileMessage(locale,
                       extension.enabled ? "extension.enabled" : "extension.disabled")].filter(Boolean).join(" · ")}
                   </Text>
                   <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "extension.setup")}: {setupState(extension, locale)}</Text>
