@@ -23,6 +23,7 @@ import {
   SnapshotSchema
 } from "@joko/contracts";
 import { GetServerAccessSettingsResponseSchema, ServerAccessEntrySchema } from '@joko/contracts';
+import { CheckPiReleasesResponseSchema, PiReleaseStateSchema } from "@joko/contracts";
 import { MobileServerAccessSettings } from './MobileServerAccessSettings';
 import { emptyMobileAutomationsState } from "./mobile-automation";
 import { mobileComputerUsage } from "./mobile-computer-usage";
@@ -470,6 +471,33 @@ function mount(options: {
     }
   };
 }
+
+it("stages Pi on the selected paired computer and retires its receipt with the saved entry", async () => {
+  const office = { ...profile, profileId: "office-pi", displayName: "Office Pi", serverId: "office-server", origin: "https://office.example" };
+  let state = create(PiReleaseStateSchema, { bundledVersion: "1.5.2", currentVersion: "1.5.2", selectedVersion: "1.5.2", selectionRevision: 7n });
+  const select = vi.fn(async (version: string) => {
+    state = create(PiReleaseStateSchema, { ...state, selectedVersion: version, restartRequired: true, selectionRevision: 8n });
+    return state;
+  });
+  const read = vi.fn<NonNullable<MobileSettingsClient["readPiReleaseSettings"]>>(async (_profileId, signal) => ({
+    state, isCurrent: () => !signal.aborted, refresh: async () => state, select,
+    check: async () => create(CheckPiReleasesResponseSchema, { latestVersion: "1.5.3", publishedVersions: ["1.5.3"] })
+  }));
+  const mounted = mount({ state: mobileState({ saved: [profile, office] }), client: mobileClient({ readPiReleaseSettings: read }) });
+  act(() => button(mounted.container, "Pi versions").click());
+  await act(async () => button(mounted.container, "Office Pi").click());
+  expect(read).toHaveBeenCalledExactlyOnceWith(office.profileId, expect.any(AbortSignal));
+  await act(async () => button(mounted.container, "Check published versions").click());
+  expect(input(mounted.container, "Pi version").value).toBe("1.5.3");
+  act(() => button(mounted.container, "Select version").click());
+  expect(select).not.toHaveBeenCalled();
+  await act(async () => button(mounted.container, "Install or switch").click());
+  expect(select).toHaveBeenCalledExactlyOnceWith("1.5.3", 7n, expect.any(AbortSignal));
+  expect(mounted.container.textContent).toContain("Restart the Joko service to use 1.5.3.");
+  mounted.rerender({ state: mobileState({ saved: [profile, { ...office, entryId: "replacement-entry" }] }) });
+  expect(mounted.container.textContent).not.toContain("Restart the Joko service to use 1.5.3.");
+  expect(read.mock.calls[0]![1].aborted).toBe(true);
+});
 
 function button(container: HTMLElement, label: string): HTMLButtonElement {
   const match = container.querySelector(`button[aria-label="${label}"]`);

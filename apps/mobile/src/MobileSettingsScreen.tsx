@@ -19,7 +19,7 @@ import { Code } from "@connectrpc/connect";
 import { mobileComputerUsage, mobileUsageTokenCard } from "./mobile-computer-usage";
 import { MobileProviderSharingSettings } from "./MobileProviderSharingSettings";
 import { mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
-import { ConnectionState, DeviceKind, type Device } from "@joko/contracts";
+import { ConnectionState, DeviceKind, PiReleasePhase, type Device, type PiReleaseState } from "@joko/contracts";
 import type { MobileClient, MobileState, SavedMobileConnection } from "./mobile-client";
 import type { MobileThemePreference, MobileThemePreferenceState } from "./mobile-theme-preference";
 import type { MobileDiagnosticsState } from "./mobile-diagnostics";
@@ -71,7 +71,7 @@ export interface MobileSettingsColors {
 }
 
 export type MobileSettingsClient = Pick<MobileClient,
-  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "readComputerUsage" | "readProviderShares" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi" | "externalSessionImportApi" | "refresh">>;
+  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "readComputerUsage" | "readProviderShares" | "readPiReleaseSettings" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess' | "savedMemoryApi" | "externalSessionImportApi" | "refresh">>;
 
 export interface MobileSettingsScreenProps {
   readonly wallpaper?: MobileWallpaperStore;
@@ -191,6 +191,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const [readOnlyOpen, setReadOnlyOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
+  const [piReleasesOpen, setPiReleasesOpen] = useState(false);
   const [memoryOwner, setMemoryOwner] = useState<string>();
   const memoryApi = foreground && current && state.taskSource?.kind !== "joined" && state.status === "connected"
     ? client.savedMemoryApi?.() : undefined;
@@ -413,6 +414,14 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     return <ComputerUsageSettings key={scope} client={client} state={state} foreground={foreground} colors={colors}
       language={locale.effectiveLocale} onBack={() => setUsageOpen(false)} />;
   }
+  if (piReleasesOpen && client.readPiReleaseSettings && state.taskSource?.kind !== "joined") {
+    const profiles = foreground ? state.saved.filter(row => row.profileId && !["missing", "unreadable", "unavailable", "identity-conflict"].includes(row.credentialState)
+      && !(row.profileId === state.activeProfileId && state.status === "revoked")
+      && state.saved.filter(other => other.profileId === row.profileId).length === 1) : [];
+    const scope = JSON.stringify([foreground, state.activeProfileId, state.owner?.generation.toString(), current?.ownerKey, profiles.map(usageRoute)]);
+    return <PiReleasesScreen key={scope} profiles={profiles} client={client} colors={colors}
+      language={locale.effectiveLocale} onBack={() => setPiReleasesOpen(false)} />;
+  }
 
   if (speakerOpen && current !== undefined) return <MobileSpeakerFilterScreen key={current.ownerKey} owner={current.profile.profileId}
     colors={colors} locale={locale.effectiveLocale} foreground={foreground} onBack={() => setSpeakerOpen(false)} />;
@@ -592,6 +601,10 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       label={locale.effectiveLocale === "zh-CN" ? "账号共享" : "Account sharing"}
       description={locale.effectiveLocale === "zh-CN" ? "选择配对电脑，邀请、审批和管理成员" : "Choose a paired computer, invite people and review access"}
       onPress={() => setAccountsOpen(true)} />}
+    {client.readPiReleaseSettings && state.taskSource?.kind !== "joined" && <NavigationRow colors={colors}
+      label={locale.effectiveLocale === "zh-CN" ? "Pi 版本" : "Pi versions"}
+      description={locale.effectiveLocale === "zh-CN" ? "在所选电脑上检查、安装或切换 Pi" : "Check, install, or switch Pi on a paired computer"}
+      onPress={() => setPiReleasesOpen(true)} />}
 
     <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.thisPhone")}</Text>
     {current ? <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -1036,6 +1049,135 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
       </View>;
     })}
   </ScrollView>;
+}
+
+function PiReleasesScreen({ client, profiles, colors, language, onBack }: {
+  readonly client: MobileSettingsClient;
+  readonly profiles: readonly SavedMobileConnection[];
+  readonly colors: MobileSettingsColors;
+  readonly language: MobileSupportedLocale;
+  readonly onBack: () => void;
+}) {
+  const [route, setRoute] = useState<string>();
+  const selected = profiles.find(row => usageRoute(row) === route);
+  const back = () => { if (selected) setRoute(undefined); else onBack(); };
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => { back(); return true; });
+    return () => subscription.remove();
+  });
+  const zh = language === "zh-CN";
+  return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}>
+    <BackButton label={selected ? (zh ? "Pi 版本" : "Pi versions") : mobileMessage(language, "settings.title")} language={language} onPress={back} colors={colors} />
+    <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{zh ? "Pi 版本" : "Pi versions"}</Text>
+    {selected ? <PiReleaseForComputer key={usageRoute(selected)} profile={selected} client={client} colors={colors} zh={zh} />
+      : profiles.map(profile => <NavigationRow key={profile.profileId} colors={colors} label={profile.displayName} description={profile.origin}
+        onPress={() => setRoute(usageRoute(profile))} />)}
+    {profiles.length === 0 && <Notice colors={colors} text={zh ? "当前没有可访问的配对电脑。" : "No paired computer is available."} />}
+  </ScrollView>;
+}
+
+export function PiReleaseForComputer({ profile, client, colors, zh, targetDeviceId }: {
+  readonly profile: SavedMobileConnection;
+  readonly client: MobileSettingsClient;
+  readonly colors: MobileSettingsColors;
+  readonly zh: boolean;
+  readonly targetDeviceId?: string;
+}) {
+  const [api, setApi] = useState<Awaited<ReturnType<MobileClient["readPiReleaseSettings"]>>>();
+  const [state, setState] = useState<PiReleaseState>();
+  const [version, setVersion] = useState("");
+  const [confirm, setConfirm] = useState<{ version: string; revision: bigint }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [loadKey, reload] = useState(0);
+  const owner = useRef<AbortController | undefined>(undefined);
+  const pending = useRef(false);
+  const text = (en: string, cn: string) => zh ? cn : en;
+
+  useEffect(() => {
+    const lifetime = new AbortController();
+    owner.current = lifetime;
+    setApi(undefined); setState(undefined); setConfirm(undefined); setError("");
+    const request = targetDeviceId === undefined ? client.readPiReleaseSettings?.(profile.profileId, lifetime.signal)
+      : client.readPiReleaseSettings?.(profile.profileId, lifetime.signal, targetDeviceId);
+    void request?.then(result => {
+      if (lifetime.signal.aborted || !result.isCurrent()) return;
+      setApi(result);
+      setState(result.state);
+      setVersion(result.state.selectedVersion);
+    }).catch(() => {
+      if (!lifetime.signal.aborted) setError(zh ? "此电脑的 Pi 版本不可用。" : "Pi versions are unavailable on this computer.");
+    });
+    return () => lifetime.abort();
+  }, [client, profile.profileId, targetDeviceId, loadKey, zh]);
+
+  const run = async (label: string, effect: (signal: AbortSignal) => Promise<void>) => {
+    const signal = owner.current?.signal;
+    if (!signal || signal.aborted || !api?.isCurrent() || pending.current) return;
+    pending.current = true;
+    setBusy(true); setError("");
+    try { await effect(signal); }
+    catch { if (!signal.aborted) setError(label); }
+    finally { pending.current = false; if (!signal.aborted) setBusy(false); }
+  };
+  const refresh = () => {
+    if (!api?.isCurrent()) { reload(key => key + 1); return; }
+    void run(text("Could not read the node’s Pi version.", "无法读取此节点的 Pi 版本。"), async signal => {
+      const live = await api.refresh(signal);
+      if (!signal.aborted) setState(live);
+    });
+  };
+  const current = api?.isCurrent() ? state : undefined;
+  const installing = current?.phase === PiReleasePhase.DOWNLOADING || current?.phase === PiReleasePhase.VERIFYING;
+  const valid = /^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/u.test(version);
+
+  return <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+    <InformationRow label={text("Computer", "电脑")} value={profile.displayName} colors={colors} />
+    {current?.currentVersion && <InformationRow label={text("Running", "当前运行")} value={current.currentVersion} colors={colors} />}
+    {current?.restartRequired && <Notice colors={colors} text={text(`Restart the Joko service to use ${current.selectedVersion}.`, `重启 Joko 服务后使用 ${current.selectedVersion}。`)} />}
+    {current?.selectionInvalid && <Notice colors={colors} text={text("The selected version is unavailable.", "所选版本已不可用。")} />}
+    {current?.managedExternally && <Notice colors={colors} text={text("Pi is managed by this computer’s service configuration.", "Pi 由此电脑的服务配置管理。")} />}
+    {error && <ErrorNotice text={error} colors={colors} />}
+    {!current && !error && <Notice colors={colors} text={text("Reading the Pi version…", "正在读取 Pi 版本…")} />}
+    {current && api && <>
+      {installing && <Notice colors={colors} text={text(`Installing Pi ${current.installingVersion}…`, `正在安装 Pi ${current.installingVersion}…`)} />}
+      {confirm ? <>
+        <Notice colors={colors} text={text(`Select Pi ${confirm.version} for the next service restart?`, `下次服务重启时使用 Pi ${confirm.version}？`)} />
+        <Button label={text("Cancel", "取消")} colors={colors} disabled={busy} onPress={() => setConfirm(undefined)} />
+        <Button label={text("Install or switch", "安装或切换")} colors={colors} disabled={busy} onPress={() => {
+          void run(text("The Pi version could not be confirmed.", "无法确认 Pi 版本。"), async signal => {
+            try {
+              const next = await api.select(confirm.version, confirm.revision, signal);
+              if (!signal.aborted) { setState(next); setConfirm(undefined); }
+            } catch (reason) {
+              if (signal.aborted) return;
+              const live = await api.refresh(signal).catch(() => undefined);
+              if (signal.aborted) return;
+              if (live) setState(live);
+              setConfirm(undefined);
+              if (live?.selectedVersion !== confirm.version || live.selectionInvalid) throw reason;
+            }
+          });
+        }} />
+      </> : <>
+        <Button label={text("Check published versions", "检查发布版本")} colors={colors} disabled={busy} onPress={() => {
+          void run(text("Could not check published Pi versions.", "无法检查已发布的 Pi 版本。"), async signal => {
+            const releases = await api.check(signal);
+            if (!signal.aborted && releases.latestVersion) setVersion(releases.latestVersion);
+          });
+        }} />
+        {!current.managedExternally && <>
+          <TextInput accessibilityLabel={text("Pi version", "Pi 版本")} autoCapitalize="none" autoCorrect={false} value={version}
+            onChangeText={setVersion} editable={!busy && !installing} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
+          <Button label={text("Select version", "选择版本")} disabled={!valid || busy || installing} colors={colors}
+            onPress={() => setConfirm({ version, revision: current.selectionRevision })} />
+          <Button label={text("Restore bundled version", "恢复内置版本")} disabled={busy || installing || current.bundledVersion === current.selectedVersion}
+            colors={colors} onPress={() => setConfirm({ version: current.bundledVersion, revision: current.selectionRevision })} />
+        </>}
+      </>}
+    </>}
+    <Button label={text("Refresh status", "刷新状态")} disabled={busy} colors={colors} onPress={refresh} />
+  </View>;
 }
 
 function NavigationRow({ label, description, colors, onPress }: {

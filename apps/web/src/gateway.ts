@@ -4,6 +4,7 @@ import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectA
 import { isDesktopSetupGroupId } from "./setup-migration.js";
 import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
+import { PiReleaseService, type CheckPiReleasesResponse, type PiReleaseState } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected,
   acknowledgeViewedPartnerPrivateThread, acknowledgeViewedPartnerRoom, replayScheduleRunViews, replayViewedPartnerConversations,
@@ -1176,10 +1177,17 @@ export interface PairingOutcome {
   readonly authKey: string;
 }
 
+export interface PiReleaseApi {
+  state(signal: AbortSignal): Promise<PiReleaseState>;
+  check(signal: AbortSignal): Promise<CheckPiReleasesResponse>;
+  select(version: string, revision: bigint, signal: AbortSignal): Promise<PiReleaseState>;
+}
+
 export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage" | "recoverBrowserPage" | "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
   "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">,
   Required<Pick<OperationApi, "readProviderAccountBalance" | "getSessionContextBudget" | "setSessionContextBudget" |
     "getProjectArchivePreview" | "archiveProjectKeepingFiles" | "recordViewedPartnerReply">>, Required<AppDefaultModelUiPort> {
+  piReleaseApi?(): PiReleaseApi;
   applyRemoteInboxChoice(source: import("./model.js").InboxTaskSource, choice: import("./task-inbox-sources.js").RemoteInboxChoice): Promise<void>;
   submitMessageFork(record: import("./model.js").PendingMessageFork, assertCurrent: () => void): Promise<import("./model.js").SideChatOperationView>;
   readMessageFork(record: import("./model.js").PendingMessageFork): Promise<import("./model.js").SideChatOperationView>;
@@ -10001,6 +10009,22 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   async setDeviceRemoteControlEnabled(enabled: boolean): Promise<void> {
     await this.submit({ case: "setDeviceRemoteControlEnabled", value: { enabled } }, true);
+  }
+
+  piReleaseApi(): PiReleaseApi {
+    const request = async <T>(signal: AbortSignal, call: (client: Client<typeof PiReleaseService>, active: AbortSignal) => Promise<T>): Promise<T> => {
+      if (this.#taskSharing) throw new GatewayError("Shared task access cannot manage this node's Pi version.", { code: "ACCESS_DENIED" });
+      const scope = this.captureActionScope(signal);
+      const result = await call(createClient(PiReleaseService, scope.transport), scope.signal);
+      scope.signal.throwIfAborted();
+      return result;
+    };
+    return {
+      state: (signal: AbortSignal) => request(signal, (client, active) => client.getPiReleaseState({}, { signal: active })),
+      check: (signal: AbortSignal) => request(signal, (client, active) => client.checkPiReleases({}, { signal: active })),
+      select: (version: string, expectedSelectionRevision: bigint, signal: AbortSignal) => request(signal,
+        (client, active) => client.selectPiRelease({ version, expectedSelectionRevision }, { signal: active, timeoutMs: 155_000 }))
+    };
   }
 
   async getHostedAgentSettings(signal?: AbortSignal): Promise<HostedAgentSettingsView> {

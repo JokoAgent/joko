@@ -22,6 +22,7 @@ import { readTaskBackgroundOutput } from "./background-task-output.js";
 import { createAppDefaultModelConnectService } from "./app-default-model-connect-service.js";
 import { TaskActivityRequestError } from "./task-activity.js";
 import { createHelpConnectService } from "./help-connect-service.js";
+import { createPiReleaseConnectService } from "./pi-release-connect-service.js";
 import { createHostedAgentConnectService } from "./hosted-agent-connect-service.js";
 import { isSensitiveCredentialPath } from "./hosted-agent-credential-paths.js";
 import { createInputHandoffConnectService } from "./input-handoff-connect-service.js";
@@ -1395,6 +1396,7 @@ export function registerConnectServices(router: ConnectRouter, application: Orch
   router.service(contract.ConnectionService, withConnectErrors(services.connection));
   router.service(contract.AppDefaultModelService, withConnectErrors(services.appDefaultModel));
   router.service(contract.HelpService, withConnectErrors(services.help));
+  router.service(contract.PiReleaseService, withConnectErrors(createPiReleaseConnectService(application)), { readMaxBytes: 4_096 });
   router.service(contract.McpAppService, withConnectErrors(services.mcpApps));
   router.service(contract.ExtensionCardService, withConnectErrors(services.extensionCards));
   router.service(contract.ExtensionNetworkService, withConnectErrors(services.extensionNetwork));

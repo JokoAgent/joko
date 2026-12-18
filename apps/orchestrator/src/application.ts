@@ -255,6 +255,7 @@ import { HelpAssistant } from "./help-assistant.js";
 import { HelpFeedbackStore } from "./help-feedback-store.js";
 import { ProductFeedbackGithub } from "./product-feedback-github.js";
 import { ProductFeedbackManager } from "./product-feedback.js";
+import { PiReleaseManager } from "./pi-release-manager.js";
 import { SubagentModelSettings } from "./subagent-model-settings.js";
 import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { modelSourceCatalogModels, modelSourceFavoriteUnavailableReason } from "./model-source-catalog.js";
@@ -514,6 +515,7 @@ export interface OrchestratorApplication {
   readonly store: OperationalStore;
   readonly connections: ConnectionManager;
   readonly phoneDiagnostics?: PhoneDiagnosticRequests;
+  readonly piReleases?: PiReleaseManager;
   /** Stable, public node identity used by ServerInfo and LAN discovery deduplication. */
   readonly serverId: string;
   readonly linkspanIdentity?: LinkspanIdentity;
@@ -1134,6 +1136,9 @@ export async function createOrchestratorApplication(
     resolveRemoteRuntime: (scope, signal) => remoteTerminals.resolve(scope, signal)
   });
   const piBackendId = "pi";
+  const piReleases = await PiReleaseManager.open({ home: join(config.dataDirectory, "pi-releases"), store,
+    externallyConfigured: config.piExecutable !== undefined, fetch: createOutboundFetch(dependencies.resolveOutboundProxy, 8 * 1024 * 1024) });
+  const managedPiRelease = piReleases.currentPackageRoot === undefined ? {} : { publishedPiRoot: piReleases.currentPackageRoot };
   const dialVoice = realtimeDial(async (url, signal) => {
     const environment = environmentProxyForTarget(new URL(url), process.env);
     return environment === undefined ? await dependencies.resolveOutboundProxy?.(url, { signal }) : environment;
@@ -1761,6 +1766,7 @@ export async function createOrchestratorApplication(
     sessionRoot: config.piAgentHome,
     managedGenerationsRoot: generationsRoot,
     recoverManagedGenerationsOnInitialize: backendInstances.adapter(piBackendId) === undefined,
+    ...managedPiRelease,
     ...(config.piExecutable === undefined ? {} : { command: config.piExecutable }),
     processFactory: dependencies.standaloneMcpChildEnvironment === undefined ? remotePiProcesses.create
       : spec => remotePiProcesses.create({ ...spec, env: { ...spec.env, ...dependencies.standaloneMcpChildEnvironment } }),
@@ -2252,6 +2258,7 @@ export async function createOrchestratorApplication(
             && (creation.trust === "owner" || creation.modelIds.includes(modelId)) });
         creation.signal.throwIfAborted();
         return createPiAdapter({ agentHome: snapshot.agentHome, sessionRoot: creation.home, externalSessionRoots: [],
+          ...managedPiRelease,
           readBlob: async blob => ({ data: await creation.readBlob(blob), mimeType: blob.mimeType }),
           ...(config.piExecutable === undefined ? {} : { command: config.piExecutable }),
           providers: snapshot.providers, settings: hostedSettings, environment: snapshot.environment, secretEnvironmentNames: snapshot.secretEnvironmentNames,
@@ -4707,6 +4714,7 @@ export async function createOrchestratorApplication(
     ...(codeHostCredentials === undefined ? {} : { codeHostCredentials }),
     prMergedAutoSync,
     githubReadService,
+    piReleases,
     refreshPiGeneration,
     resolveSessionContextDefaults,
     piSettingsDefaults: {

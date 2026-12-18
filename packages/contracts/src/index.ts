@@ -109,6 +109,7 @@ export * from "./partner-network-failure-projection.js";
 export * from "./partner-home.js";
 export * from "./gen/joko/v1/partner_workbench_pb.js";
 export * from "./gen/joko/v1/pi_pb.js";
+export * from "./gen/joko/v1/pi_release_pb.js";
 export * from "./gen/joko/v1/portable_session_pb.js";
 export const PORTABLE_SESSION_MEDIA_BYTES_HEADER = "x-joko-portable-media-bytes";
 export const PORTABLE_SESSION_LIMIT_BYTES_HEADER = "x-joko-portable-limit-bytes";

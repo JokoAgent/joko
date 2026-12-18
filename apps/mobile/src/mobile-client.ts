@@ -4538,7 +4538,7 @@ export class MobileClient {
     prove: (original?: PairedCredential) => Promise<{
       credential: PairedCredential; node: NodeIdentity; owner: Awaited<ReturnType<MobileNetwork["readOwner"]>>; key: string;
     }>;
-  }) => Promise<T>): Promise<T> {
+  }) => Promise<T>, timeoutMs = 20_000): Promise<T> {
     const matches = this.#profiles.filter(item => item.profileId === profileId);
     const profile = matches.length === 1 ? matches[0] : undefined;
     if (!profile || !profileId) throw new CredentialIdentityError();
@@ -4559,7 +4559,7 @@ export class MobileClient {
           && (!pin || trustedEndpointTransportKind(profile.origin, pin) === (profile.transportKind ?? "https")));
     };
     const stop = new AbortController();
-    const request = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(20_000)]);
+    const request = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(timeoutMs)]);
     const unsubscribe = this.subscribe(() => { if (!isCurrent()) stop.abort(); });
     const check = () => { request.throwIfAborted(); if (!isCurrent()) throw new CredentialIdentityError(); };
     const proveOwner = async (original?: PairedCredential) => {
@@ -4626,6 +4626,33 @@ export class MobileClient {
       return { ...directory, ownerKey: original.key, isCurrent: () => isCurrent() && this.#state.taskSource?.kind !== "joined",
         execute: (operationId, action, active) => verified(active, { operationId, action }),
         verifyInvitation: async (invitation, active) => { await verified(active, { invitation }); } };
+    });
+  }
+
+  async readPiReleaseSettings(profileId: string, signal: AbortSignal, targetDeviceId?: string) {
+    return this.#withSavedComputer(profileId, signal, async ({ network, request, prove, isCurrent }) => {
+      const original = await prove();
+      if (!network.piReleases) throw new CredentialIdentityError();
+      const state = await network.piReleases(original.credential, targetDeviceId).state(request);
+      if ((await prove(original.credential)).key !== original.key) throw new CredentialIdentityError();
+      const withRelease = <T>(active: AbortSignal, read: (api: NonNullable<ReturnType<NonNullable<MobileNetwork["piReleases"]>>>, signal: AbortSignal) => Promise<T>, timeoutMs?: number) =>
+        this.#withSavedComputer(profileId, AbortSignal.any([signal, active]), async scope => {
+          if (!isCurrent() || !scope.network.piReleases) throw new CredentialIdentityError();
+          const confirm = async () => {
+            if ((await scope.prove(original.credential)).key !== original.key || !isCurrent()) throw new CredentialIdentityError();
+          };
+          await confirm();
+          const result = await read(scope.network.piReleases(original.credential, targetDeviceId), scope.request);
+          await confirm();
+          return result;
+        }, timeoutMs);
+      return {
+        state,
+        isCurrent,
+        refresh: (active: AbortSignal) => withRelease(active, (api, request) => api.state(request)),
+        check: (active: AbortSignal) => withRelease(active, (api, request) => api.check(request)),
+        select: (version: string, revision: bigint, active: AbortSignal) => withRelease(active, (api, request) => api.select(version, revision, request), 160_000)
+      };
     });
   }
 

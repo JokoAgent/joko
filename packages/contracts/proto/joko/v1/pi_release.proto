@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package joko.v1;
+
+// Operates on the authenticated node's managed Pi runtime.
+service PiReleaseService {
+  rpc GetPiReleaseState(GetPiReleaseStateRequest) returns (PiReleaseState);
+  rpc CheckPiReleases(CheckPiReleasesRequest) returns (CheckPiReleasesResponse);
+  rpc SelectPiRelease(SelectPiReleaseRequest) returns (PiReleaseState);
+}
+
+message GetPiReleaseStateRequest { string target_device_id = 1; }
+message CheckPiReleasesRequest { string target_device_id = 1; }
+
+enum PiReleasePhase {
+  PI_RELEASE_PHASE_UNSPECIFIED = 0;
+  PI_RELEASE_PHASE_DOWNLOADING = 1;
+  PI_RELEASE_PHASE_VERIFYING = 2;
+}
+
+message PiReleaseState {
+  string bundled_version = 1;
+  string current_version = 2;
+  string selected_version = 3;
+  repeated string installed_versions = 4;
+  bool restart_required = 5;
+  bool managed_externally = 6;
+  bool selection_invalid = 7;
+  uint64 selection_revision = 8;
+  PiReleasePhase phase = 9;
+  string installing_version = 10;
+}
+
+message CheckPiReleasesResponse {
+  string latest_version = 1;
+  repeated string published_versions = 2;
+}
+
+message SelectPiReleaseRequest {
+  string version = 1;
+  uint64 expected_selection_revision = 2;
+  string target_device_id = 3;
+}

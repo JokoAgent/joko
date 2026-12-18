@@ -19,6 +19,7 @@ export interface PiPackageAcquisitionRequest {
   readonly source: PiPackageSource;
   readonly destinationRoot: string;
   readonly action: "install" | "update";
+  readonly signal?: AbortSignal;
 }
 
 export interface PiPackageAcquisitionResult {
@@ -37,11 +38,12 @@ export interface PiPackageAcquisition {
 /** Public-package acquisition with lifecycle scripts and ambient credentials disabled. */
 export class DefaultPiPackageAcquisition implements PiPackageAcquisition {
   async acquire(request: PiPackageAcquisitionRequest): Promise<PiPackageAcquisitionResult> {
+    request.signal?.throwIfAborted();
     const source = normalizePiPackageSource(request.source);
     if (source.kind === "local") return { rootPath: source.path };
     const destinationRoot = normalizedAbsolute(request.destinationRoot, "Package acquisition destination");
     await mkdir(destinationRoot, { recursive: true, mode: 0o700 });
-    if (source.kind === "npm") return acquireNpm(source, destinationRoot);
+    if (source.kind === "npm") return acquireNpm(source, destinationRoot, request.signal);
     return acquireGit(source, destinationRoot);
   }
 }
@@ -134,7 +136,8 @@ export function piPackageSourceWithVersion(source: PiPackageSource, requestedVer
 
 async function acquireNpm(
   source: Extract<PiPackageSource, { readonly kind: "npm" }>,
-  destinationRoot: string
+  destinationRoot: string,
+  signal?: AbortSignal
 ): Promise<PiPackageAcquisitionResult> {
   const npmRoot = join(destinationRoot, "npm");
   await mkdir(npmRoot, { recursive: false, mode: 0o700 });
@@ -145,8 +148,10 @@ async function acquireNpm(
     ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev", "--package-lock=false", "--install-strategy=nested", "--prefix", npmRoot, spec],
     npmRoot,
     npmRoot,
-    "Npm package acquisition failed."
+    "Npm package acquisition failed.",
+    signal
   );
+  signal?.throwIfAborted();
   const installedRoot = join(npmRoot, "node_modules", ...source.packageName.split("/"));
   const info = await lstat(installedRoot).catch(() => undefined);
   if (info === undefined || !info.isDirectory() || info.isSymbolicLink()) throw new Error("Npm package acquisition produced no safe package directory.");
@@ -428,8 +433,10 @@ function runWithoutAmbientCredentials(
   isolatedHome: string,
   publicFailure: string,
   environment?: NodeJS.ProcessEnv,
-  timeoutMs = ACQUISITION_PROCESS_TIMEOUT_MS
+  timeoutMs = ACQUISITION_PROCESS_TIMEOUT_MS,
+  signal?: AbortSignal
 ): Promise<void> {
+  signal?.throwIfAborted();
   return new Promise((resolvePromise, reject) => {
     let settled = false;
     const child = spawn(command, args, {
@@ -443,18 +450,22 @@ function runWithoutAmbientCredentials(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
       if (error !== undefined) reject(error);
       else resolvePromise();
     };
+    const cancel = (): void => { try { child.kill(); } catch { /* Wait for the process receipt. */ } };
     const timer = setTimeout(() => {
       try { child.kill(); } catch { /* ignore */ }
       finish(new Error(`${publicFailure} Process timed out.`));
     }, timeoutMs);
     timer.unref?.();
+    signal?.addEventListener("abort", cancel, { once: true });
     child.once("error", () => finish(new Error(publicFailure)));
-    child.once("exit", (code, signal) => {
-      if (code === 0) finish();
-      else finish(new Error(`${publicFailure} Process exited with ${code === null ? `signal ${signal ?? "unknown"}` : "a non-zero status"}.`));
+    child.once("exit", (code, exitSignal) => {
+      if (signal?.aborted) finish(new Error(`${publicFailure} Process was cancelled.`));
+      else if (code === 0) finish();
+      else finish(new Error(`${publicFailure} Process exited with ${code === null ? `signal ${exitSignal ?? "unknown"}` : "a non-zero status"}.`));
     });
   });
 }
@@ -463,7 +474,8 @@ async function runNpmWithoutAmbientCredentials(
   args: readonly string[],
   cwd: string,
   isolatedHome: string,
-  publicFailure: string
+  publicFailure: string,
+  signal?: AbortSignal
 ): Promise<void> {
   const npmRuntime = await resolveBundledNpmRuntime();
   return runWithoutAmbientCredentials(
@@ -472,7 +484,9 @@ async function runNpmWithoutAmbientCredentials(
     cwd,
     isolatedHome,
     publicFailure,
-    nodeExecutableEnvironment(isolatedProcessEnvironment(isolatedHome))
+    nodeExecutableEnvironment(isolatedProcessEnvironment(isolatedHome)),
+    undefined,
+    signal
   );
 }
 

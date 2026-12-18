@@ -394,6 +394,7 @@ export interface PiAdapterOptions {
   readonly externalSessionRoots?: readonly string[];
   readonly command?: string;
   readonly commandArgs?: readonly string[];
+  readonly publishedPiRoot?: string;
   readonly providers?: readonly PiManagedProvider[];
   /** Checks for already admitted work before an idle process can adopt a saved endpoint. */
   readonly canRefreshIdleModelEndpoint?: (sessionId: string) => boolean;
@@ -918,8 +919,11 @@ export class PiBackendAdapter implements
       released: false
     };
     this.#command = options.command ?? process.execPath;
+    if (options.publishedPiRoot !== undefined && (options.command !== undefined || !isAbsolute(options.publishedPiRoot))) {
+      throw piError("PI_INVALID_PUBLISHED_RUNTIME", "The managed Pi release must use a service-owned absolute package root", "provision");
+    }
     this.#commandArgs = options.command === undefined
-      ? [PUBLISHED_PI_LOCAL_CLI, ...(options.commandArgs ?? [])]
+      ? [options.publishedPiRoot === undefined ? PUBLISHED_PI_LOCAL_CLI : join(options.publishedPiRoot, "dist", "cli.js"), ...(options.commandArgs ?? [])]
       : options.commandArgs ?? [];
     this.#processFactory = options.processFactory ?? spawnPiProcess;
     this.#usesDefaultProcessFactory = options.processFactory === undefined;
@@ -5618,9 +5622,12 @@ export class PiBackendAdapter implements
       });
     }
 
+    // Remote workspace brokers admit their published launch graph by digest.
+    const launchArguments = options.publishedPiRoot !== undefined && context.target.remoteWorkspace !== undefined
+      ? [PUBLISHED_PI_LOCAL_CLI, ...(options.commandArgs ?? [])] : this.#commandArgs;
     const args = [
       ...(configuredBundle === undefined ? [] : [join(configuredBundle, "dist", "bundle", "cli.js")]),
-      ...this.#commandArgs,
+      ...launchArguments,
       "--mode",
       "rpc",
       "--session-dir",

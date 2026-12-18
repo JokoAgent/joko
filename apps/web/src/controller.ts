@@ -371,6 +371,7 @@ function offlineOrdinaryInputKey(snapshot: AppSnapshot, id: string, generation: 
 }
 
 export interface AppController extends OperationApi {
+  readonly piReleases?: ReturnType<NonNullable<OrchestratorGateway["piReleaseApi"]>>;
   nativeTaskStatusCompletionSource?(route: NativeTaskStatusRoute): NativeTaskStatusCompletionSource | undefined;
   readonly deviceAuthorization?: DeviceAuthorizationPort;
   deviceAuthorizationOwner?(): DeviceAuthorizationOwner;
@@ -4826,6 +4827,7 @@ export function useAppController(): AppController {
       updateHostedAgentSettings: (...args: Parameters<OperationApi["updateHostedAgentSettings"]>) => original().updateHostedAgentSettings(...args)
     };
   }, [artifactGateway, linkGatewayGeneration]);
+  const piReleases = useMemo(() => artifactGateway?.piReleaseApi?.(), [artifactGateway]);
   const remoteHostApi = useMemo(() => {
     const original = (): OrchestratorGateway => {
       if (artifactGateway === undefined) throw new Error("Connect to Joko before managing remote workspaces.");
@@ -6067,6 +6069,7 @@ export function useAppController(): AppController {
     updateBackendSettings: (backendId, patch) => gateway().updateBackendSettings(backendId, patch),
     ...deviceNameApi,
     ...hostedAgentApi,
+    piReleases,
     setDeviceRemoteControlEnabled: (enabled) => gateway().setDeviceRemoteControlEnabled(enabled),
     setDeviceControlTargetEnabled: (targetDeviceId, enabled) => gateway().setDeviceControlTargetEnabled(targetDeviceId, enabled),
     setDeviceControllerAllowed: (controllerDeviceId, allowed) => gateway().setDeviceControllerAllowed(controllerDeviceId, allowed),

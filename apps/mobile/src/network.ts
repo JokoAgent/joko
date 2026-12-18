@@ -26,7 +26,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { OperationMutationSchema } from "@joko/contracts";
 import { PhoneDiagnosticsService, type PhoneDiagnosticRequest, type ResolvePhoneDiagnosticRequestRequest,
   type ResolvePhoneDiagnosticRequestResponse } from "@joko/contracts";
-import { DevicePeerService, DevicePeerWakeStatus, RemoteHostService, type DevicePeerWakeTarget, type RemoteHost,
+import { DevicePeerService, DevicePeerWakeStatus, PiReleaseService, RemoteHostService, type CheckPiReleasesResponse, type PiReleaseState, type DevicePeerWakeTarget, type RemoteHost,
   type WakeDevicePeerResponse } from "@joko/contracts";
 import { RemoteDesktopSystemActionKind, type RemoteDesktopSystemAction } from "@joko/contracts";
 import { CollaborationService } from "@joko/contracts";
@@ -271,6 +271,11 @@ export interface MobileNetwork {
   completePairing(origin: string, challengeId: string, code: string, deviceName: string, platform: string, deviceNameSource: DeviceNameSource, signal?: AbortSignal): Promise<{ credential: PairedCredential; identity: NodeIdentity }>;
   readOwner(credential: PairedCredential, deviceNameSource: DeviceNameSource | undefined, signal?: AbortSignal): Promise<{ connection: Connection; device: Device; snapshot: Snapshot }>;
   listDevicePeerWakeTargets?(credential: PairedCredential, signal: AbortSignal): Promise<readonly DevicePeerWakeTarget[] | undefined>;
+  piReleases?(credential: PairedCredential, targetDeviceId?: string): {
+    state(signal: AbortSignal): Promise<PiReleaseState>;
+    check(signal: AbortSignal): Promise<CheckPiReleasesResponse>;
+    select(version: string, revision: bigint, signal: AbortSignal): Promise<PiReleaseState>;
+  };
   wakeDevicePeer?(credential: PairedCredential, deviceId: string, requestId: string, signal: AbortSignal): Promise<WakeDevicePeerResponse>;
   listRemoteDesktopHosts?(credential: PairedCredential, signal?: AbortSignal): Promise<readonly DevicePeerDescriptor[]>;
   getRemoteDesktopCapabilities?(credential: PairedCredential, peer: DevicePeerRouteIdentity,
@@ -1912,6 +1917,14 @@ export const mobileNetwork: MobileNetwork = {
       throw new Error("The node returned an invalid wake receipt.");
     }
     return result;
+  },
+  piReleases(credential, targetDeviceId) {
+    const client = createClient(PiReleaseService, credentialTransport(credential));
+    return {
+      state: signal => client.getPiReleaseState({ targetDeviceId }, { signal }),
+      check: signal => client.checkPiReleases({ targetDeviceId }, { signal }),
+      select: (version, expectedSelectionRevision, signal) => client.selectPiRelease({ version, expectedSelectionRevision, targetDeviceId }, { signal, timeoutMs: 155_000 })
+    };
   },
   async getTaskProviderGroupRebalance(credential, sessionId, generation, signal) {
     const result = await createClient(ProviderGroupService, credentialTransport(credential)).getTaskProviderGroupRebalance({ sessionId, generation }, options(signal));

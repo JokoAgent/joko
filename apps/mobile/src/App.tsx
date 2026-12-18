@@ -402,7 +402,7 @@ import { MobileFilesBrowser } from "./MobileFilesBrowser";
 import { mobileFilesThumbnailCache } from "./mobile-files-thumbnail-cache";
 import { MobileFilesClipboard, type MobileFilesClipboardLease, type MobileFilesClipboardResult } from "./mobile-files-clipboard";
 import type { MobileFilesPreferences } from "./mobile-files-presentation";
-import { MobileSettingsScreen } from "./MobileSettingsScreen";
+import { MobileSettingsScreen, PiReleaseForComputer } from "./MobileSettingsScreen";
 import { MobileAndroidUpdateSheet } from "./MobileAndroidUpdateSheet";
 import { MobileTaskSharingScreen, mobileTaskSharingCopy, MobileSharedTaskEntries } from "./MobileTaskSharingScreen";
 import { MobileTaskPullRequestStrip } from "./MobileTaskPullRequestStrip";
@@ -2592,8 +2592,22 @@ function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop
 }) {
   const [localError, setLocalError] = useState("");
   const device = state.owner?.devices.find((candidate) => candidate.deviceId === deviceId);
-  const activeDeviceId = state.saved.find((profile) => profile.profileId === state.activeProfileId)?.deviceId;
+  const activeProfile = state.saved.find((profile) => profile.profileId === state.activeProfileId);
+  const activeDeviceId = activeProfile?.deviceId;
   const wake = useMobileDeviceWake(client.deviceWakeTransport(), randomUUID);
+  const [piOwner, setPiOwner] = useState<string>();
+  const [piOpen, setPiOpen] = useState<string>();
+  const piRoute = state.status === "connected" && activeProfile && device?.kind === DeviceKind.DESKTOP && !device.revoked
+    ? JSON.stringify([activeProfile.profileId, activeProfile.connectionId, activeProfile.origin, activeProfile.entryId, activeProfile.endpointPublicKey,
+      state.owner?.generation.toString(), deviceId, device.version?.revision?.value.toString()]) : undefined;
+  useEffect(() => {
+    if (!piRoute || !activeProfile?.profileId) return;
+    const lifetime = new AbortController();
+    void client.readPiReleaseSettings(activeProfile.profileId, lifetime.signal, deviceId).then(receipt => {
+      if (!lifetime.signal.aborted && receipt.isCurrent()) setPiOwner(piRoute);
+    }).catch(() => { if (!lifetime.signal.aborted) setPiOwner(undefined); });
+    return () => lifetime.abort();
+  }, [activeProfile?.profileId, deviceId, piRoute]);
   if (!device) return <View style={styles.screen}><Back label={mobileMessage(locale, "common.devices")} onPress={onBack} colors={colors}
     accessibilityLabel={mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.devices") })} />
     <Text style={[styles.description, { color: colors.muted }]}>{mobileMessage(locale, "devices.missing")}</Text></View>;
@@ -2620,6 +2634,11 @@ function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop
     </View>
     {device.kind === DeviceKind.DESKTOP && !device.revoked && <Action label={mobileRemoteDesktopCopy(locale).title}
       colors={colors} disabled={state.status !== "connected"} onPress={onRemoteDesktop} />}
+    {piRoute && piOwner === piRoute && activeProfile && <>
+      <Action label={locale === "zh-CN" ? "Pi 版本" : "Pi versions"} colors={colors} onPress={() => setPiOpen(piOpen === piRoute ? undefined : piRoute)} />
+      {piOpen === piRoute && <PiReleaseForComputer key={piRoute} profile={activeProfile} client={client} colors={colors} zh={locale === "zh-CN"}
+        targetDeviceId={deviceId} />}
+    </>}
     {!device.revoked && (device.kind === DeviceKind.DESKTOP || device.kind === DeviceKind.SERVICE) &&
       <DeviceWakeAction action={wake} deviceId={deviceId} colors={colors} locale={locale} />}
     {device.deviceId === activeDeviceId

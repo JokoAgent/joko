@@ -573,6 +573,15 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Composer.voice-dictionary.test.tsx src/paired-composer-draft.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-voice-draft.test.ts src/paired-composer-draft.test.ts
           node --test apps/mobile/scripts/partner-carplay-config.test.cjs
+      - name: Verify the original and selected published Pi runtimes across a managed restart
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 5
+        env:
+          JOKO_TEST_PUBLISHED_PI_RELEASE: "1"
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/pi-release-manager.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PiReleaseSettings.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileSettingsScreen.test.tsx -t 'stages Pi on the selected paired computer'
       - name: Verify dedicated task creation and the first run in the published Pi worktree
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
