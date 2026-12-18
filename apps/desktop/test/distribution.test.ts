@@ -89,6 +89,7 @@ describe("Desktop distribution", () => {
       "@joko/contracts": "workspace:*",
       "@joko/device-peer": "workspace:*",
       "@joko/remote-desktop-sync": "workspace:*",
+      "@joko/voice-input": "workspace:*",
       "@joko/voice-speaker": "workspace:*",
       "electron-updater": "6.8.9",
       "electron-window-state": "5.0.3",
