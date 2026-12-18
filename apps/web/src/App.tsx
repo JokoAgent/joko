@@ -56,6 +56,7 @@ import { TaskCopyDialog } from "./components/TaskCopyDialog.js";
 import { taskCopySourceSupported } from "./task-copy-ui.js";
 import { authenticatedConnectionKey } from "./connection-owner.js";
 import { DesktopVoiceConversationHost } from "./components/DesktopVoiceConversation.js";
+import { ProductFeedbackPage } from "./components/ProductFeedbackPage.js";
 import { MergedTaskArchive } from "./components/MergedTaskArchive.js";
 import { useOfflineTaskInbox, usePairedTaskInbox } from "./offline-task-inbox.js";
 import type { RemoteInboxChoice } from "./task-inbox-sources.js";
@@ -1972,6 +1973,13 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const navigateFromShortcut = (route: Parameters<AppController["navigate"]>[0]): void => {
     void navigateFromApplicationMenu(route);
   };
+  const productFeedbackBridge = !auxiliaryApplicationWindow && state.connectionState === "connected" && state.activeProfile?.managedLocal === true
+    && state.managedOrchestratorStatus?.state === "ready" && state.managedOrchestratorStatus.connection.serverId === state.activeProfile.serverId
+    ? window.jokoDesktop?.productFeedback : undefined;
+  const openProductFeedback = (): void => {
+    if (productFeedbackBridge) navigateFromShortcut({ kind: "productFeedback" });
+    else runAction("product-feedback", () => controller.openHttpLink(JOKO_PRODUCT_FEEDBACK_URL, { forceExternal: true }));
+  };
   const desktopTaskHistory = window.jokoDesktop !== undefined && !auxiliaryApplicationWindow;
   const historyOwner = desktopTaskHistory ? connectionOwner : undefined;
   const historySessionId = state.route.kind === "session" && state.route.backgroundExtensionId === undefined
@@ -2161,7 +2169,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       return;
     }
     if (action === "feedback") {
-      runAction("gamepad-feedback", () => controller.openHttpLink(JOKO_PRODUCT_FEEDBACK_URL, { forceExternal: true }));
+      openProductFeedback();
       return;
     }
     if (action === "toggle-sidebar") { setWindowNavigationOpen(!effectiveNavigationOpen); return; }
@@ -2243,8 +2251,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       return true;
     },
     fixedLink: (linkId) => {
-      const url = linkId === "product-feedback" ? JOKO_PRODUCT_FEEDBACK_URL : JOKO_DOCUMENTATION_URL;
-      runAction(`dedicated-hardware-link:${linkId}`, () => controller.openHttpLink(url, { forceExternal: true }));
+      if (linkId === "product-feedback") openProductFeedback();
+      else runAction(`dedicated-hardware-link:${linkId}`, () => controller.openHttpLink(JOKO_DOCUMENTATION_URL, { forceExternal: true }));
       return true;
     }
   });
@@ -2952,6 +2960,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         addSessionToSplit(activeSession.id, anchor, side);
       }}
       onOpenSessionWindow={directedBackgroundTask ? undefined : () => openTaskWindow(activeSession)}
+      onProductFeedback={!productFeedbackBridge || activeSession.remoteWorkspace || activeSession.archived || directedBackgroundTask
+        ? undefined : () => navigateFromShortcut({ kind: "productFeedback", sessionId: activeSession.id })}
       onSideChatOpened={(sourceSessionId, childId) => addSessionToSplit(childId, sourceSessionId, "right")}
     />
   );
@@ -3832,6 +3842,10 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
           {state.route.kind === "schedules" && <SchedulesRoute controller={controller} route={state.route} t={t}
             runAction={runAction} onOpenNavigation={() => setWindowNavigationOpen(true)} prepareSessionRemoval={prepareWorktreeRemoval} />}
           {state.route.kind === "projects" && <ProjectsPage controller={controller} snapshot={state.snapshot} focusProjectId={state.route.projectId} t={t} runAction={runAction} onOpenNavigation={() => setWindowNavigationOpen(true)} prepareSessionRemoval={prepareWorktreeRemoval} />}
+          {state.route.kind === "productFeedback" && <ProductFeedbackPage key={JSON.stringify([connectionOwner, state.route.sessionId])}
+            bridge={productFeedbackBridge} serverId={state.activeProfile?.serverId} sourceSessionId={state.route.sessionId}
+            locale={state.effectiveLocale} onClose={() => controller.navigate({ kind: "session", sessionId: state.route.kind === "productFeedback" ? state.route.sessionId : undefined })}
+            onOpenIssue={url => runAction("feedback-issue", () => controller.openHttpLink(url, { forceExternal: true }))} />}
           {state.route.kind === "taskInbox" && <TaskInboxPage key={state.activeProfile?.id}
             snapshot={offlineInbox.offline ? { ...state.snapshot, sessions: state.snapshot.sessions.map(offlineInbox.project) } : state.snapshot}
             offline={offlineInbox.offline} pendingEntries={offlineInbox.entries} onCancel={id => runAction("inbox-cancel:" + id, () => offlineInbox.cancel(id))}

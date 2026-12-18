@@ -86,6 +86,8 @@ service AppDefaultModelService {
 service HelpService {
   rpc AskHelp(AskHelpRequest) returns (AskHelpResponse);
   rpc CreateHelpFeedbackDraft(CreateHelpFeedbackDraftRequest) returns (CreateHelpFeedbackDraftResponse);
+  // Requires the managed Desktop host proof in addition to the Connection.
+  rpc ManageProductFeedback(ManageProductFeedbackRequest) returns (ManageProductFeedbackResponse);
 }
 
 service EventService {

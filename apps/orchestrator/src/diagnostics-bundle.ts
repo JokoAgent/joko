@@ -50,6 +50,21 @@ export class DiagnosticsBundleService {
     }
   }
 
+  feedbackExcerpt(sourceSessionId?: string): string {
+    const records = this.#store.listDiagnostics({ limit: sourceSessionId ? 192 : 12 })
+      .filter(record => !sourceSessionId || (record.details && typeof record.details === "object"
+        && "sessionId" in record.details && record.details.sessionId === sourceSessionId))
+      .slice(0, 12).map(record => ({
+      severity: record.severity,
+      component: record.component,
+      code: record.code,
+      message: boundedDiagnosticText(record.message, 480)
+    }));
+    const summary = sanitizeDiagnostic({ version: this.#serviceVersion, platform: process.platform, architecture: process.arch, records },
+      value => this.#credentials.redactText(value), 0, new Set());
+    return JSON.stringify(summary, null, 2);
+  }
+
   async create(input: CreateDiagnosticsBundleInput): Promise<ArtifactRecord> {
     validateLevel(input.level);
     const now = this.#now();
@@ -189,11 +204,11 @@ function sanitizeDiagnostic(
   if (value === null || value === undefined || typeof value === "boolean") return value ?? null;
   if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
   if (typeof value === "bigint") return value.toString(10);
-  if (typeof value === "string") return boundedDiagnosticText(redactText(redactCredential(value)), 32_768);
+  if (typeof value === "string") return boundedDiagnosticText(redactDiagnosticText(redactCredential(value)), 32_768);
   if (value instanceof Uint8Array) return `[binary:${value.byteLength}]`;
   if (value instanceof Date) return value.toISOString();
-  if (value instanceof Error) return { name: value.name, message: redactText(redactCredential(value.message)) };
-  if (typeof value !== "object") return redactText(redactCredential(String(value)));
+  if (value instanceof Error) return { name: value.name, message: redactDiagnosticText(redactCredential(value.message)) };
+  if (typeof value !== "object") return redactDiagnosticText(redactCredential(String(value)));
   if (seen.has(value)) return "[truncated:cycle]";
   seen.add(value);
   try {
@@ -219,7 +234,7 @@ function sanitizeDiagnostic(
   }
 }
 
-function redactText(value: string): string {
+export function redactDiagnosticText(value: string): string {
   return value
     .replace(BEARER, "[REDACTED]")
     .replace(SECRET_ASSIGNMENT, "[REDACTED]")

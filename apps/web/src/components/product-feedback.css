@@ -1,0 +1,14 @@
+.product-feedback-page { box-sizing: border-box; max-width: 1220px; width: 100%; margin-inline: auto; padding: 24px; overflow: auto; }
+.product-feedback-page__header, .product-feedback-page__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.product-feedback-page__header { justify-content: space-between; margin-block-end: 16px; }
+.product-feedback-page__header h1, .product-feedback-page__card h2, .product-feedback-page__card p { margin: 0; }
+.product-feedback-page__columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(240px, 2fr); gap: 16px; align-items: start; }
+.product-feedback-page__card { min-width: 0; display: grid; gap: 12px; padding: 16px; }
+.product-feedback-page__card label { display: grid; gap: 6px; }
+.product-feedback-page__card :is(input:not([type="checkbox"]), textarea) { box-sizing: border-box; width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: inherit; }
+.product-feedback-page__card textarea { resize: vertical; }
+.product-feedback-page__card .product-feedback-page__diagnostics { display: flex; align-items: center; }
+.product-feedback-page__card ul { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.product-feedback-page__card li { display: grid; justify-items: start; gap: 4px; padding-block-end: 8px; border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
+.product-feedback-page__card li button { text-align: start; white-space: normal; }
+@media (max-width: 720px) { .product-feedback-page { padding: 12px; } .product-feedback-page__columns { grid-template-columns: 1fr; } }

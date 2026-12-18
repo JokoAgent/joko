@@ -215,6 +215,7 @@ export type AppRoute =
   | { readonly kind: "newSession"; readonly targetId?: string; readonly dialogueBackendId?: string; readonly recommendationNonce?: string; readonly initialModel?: NewSessionModelRequest; readonly contactsDraft?: ContactsDraftOwner }
   | { readonly kind: "projects"; readonly projectId?: string }
   | { readonly kind: "taskInbox" }
+  | { readonly kind: "productFeedback"; readonly sessionId?: string }
   | { readonly kind: "partners"; readonly partnerId?: string; readonly profileId?: string; readonly preparation?: boolean; readonly groupId?: string }
   | { readonly kind: "schedules"; readonly scheduleId?: string; readonly profileId?: string; readonly serverId?: string }
   | { readonly kind: "tools"; readonly profileId?: string; readonly tab?: ToolsTab; readonly extensionId?: string; readonly recommendationNonce?: string }
@@ -7189,6 +7190,7 @@ export function routeFromHash(hash: string): AppRoute {
   }
   if (parts[0] === "settings") return { kind: "settings" };
   if (parts[0] === "task-inbox") return { kind: "taskInbox" };
+  if (parts[0] === "issues") return { kind: "productFeedback", sessionId: query.get("task") || undefined };
   if (parts[0] === "tasks" && parts[1] === "new") {
     if (query.has("contacts")) {
       const profileId = query.get("contacts"), serverId = query.get("server");
@@ -7276,6 +7278,7 @@ export function appRouteHash(route: AppRoute): string {
   }
   if (route.kind === "projects") return route.projectId === undefined ? "#/projects" : `#/projects/${encodeURIComponent(route.projectId)}`;
   if (route.kind === "taskInbox") return "#/task-inbox";
+  if (route.kind === "productFeedback") return route.sessionId ? `#/issues?task=${encodeURIComponent(route.sessionId)}` : "#/issues";
   if (route.kind === "partners") {
     if (route.groupId) return `#/partners/groups/${encodeURIComponent(route.groupId)}`;
     const query = new URLSearchParams();

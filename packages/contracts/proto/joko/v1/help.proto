@@ -46,3 +46,47 @@ message CreateHelpFeedbackDraftRequest {
 message CreateHelpFeedbackDraftResponse {
   string draft_id = 1;
 }
+
+enum ProductFeedbackAction {
+  PRODUCT_FEEDBACK_ACTION_UNSPECIFIED = 0;
+  PRODUCT_FEEDBACK_ACTION_REVIEW = 1;
+  PRODUCT_FEEDBACK_ACTION_SUBMIT = 2;
+  PRODUCT_FEEDBACK_ACTION_LIST = 3;
+}
+
+enum ProductFeedbackState {
+  PRODUCT_FEEDBACK_STATE_UNSPECIFIED = 0;
+  PRODUCT_FEEDBACK_STATE_DRAFT = 1;
+  PRODUCT_FEEDBACK_STATE_SUBMITTED = 2;
+  PRODUCT_FEEDBACK_STATE_OUTCOME_UNKNOWN = 3;
+  PRODUCT_FEEDBACK_STATE_REJECTED = 4;
+}
+
+message ProductFeedbackDraft {
+  string draft_id = 1;
+  string title = 2;
+  string body = 3;
+  string review_digest = 4;
+  ProductFeedbackState state = 5;
+  string github_login = 6;
+  string issue_url = 7;
+}
+
+message ManageProductFeedbackRequest {
+  ProductFeedbackAction action = 1;
+  // Stamped by the trusted Desktop host from the origin WebContents.
+  string window_id = 2;
+  string draft_id = 3;
+  string title = 4;
+  string body = 5;
+  bool include_diagnostics = 6;
+  // Submission requires the digest of the saved review shown in this window.
+  string review_digest = 7;
+  // An optional local task scopes any diagnostics included in the review.
+  string source_session_id = 8;
+}
+
+message ManageProductFeedbackResponse {
+  ProductFeedbackDraft draft = 1;
+  repeated ProductFeedbackDraft drafts = 2;
+}

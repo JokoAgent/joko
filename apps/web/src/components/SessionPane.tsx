@@ -226,7 +226,7 @@ export function SessionPane(props: Parameters<typeof SessionPaneContent>[0]): JS
   </PartnerConversationProvider>;
 }
 
-function SessionPaneContent({ controller, session, target, backend, reviewReadOnly = false, presentation = "standard", composerAutoFocus = true, allowSplitMessageDelete = false, onSplitMessageForkOpened, models, timeline, timelineUnloadedGapBefore, timelineHasEarlier, timelineHistoryLoading, timelineHistoryError, onLoadEarlierTimeline, timelineFocusRequest, latestNavigation, extensionWidgets, extensionStatuses, queue, queueControl, workspace, extraDirectories, resources, commandRefreshSignal, interaction, remainingInteractions, navigationOpen, inspectorOpen, inspectorAvailable = true, selectionQuoteInsertion, onSelectionQuoteInsertionApplied, attachmentInsertion, objectiveDialogHandoff, onObjectiveDialogHandoffHandled, t, runAction, onOpenNavigation, onOpenInspector, onOpenSubagent, onOpenTurnReview, onRename, onManageTaskTags = () => undefined, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, movingSessionProject = false, onCopyTaskLink, onExportPortableSession, onSplitSession, onSideChatOpened, onOpenSessionWindow }: {
+function SessionPaneContent({ controller, session, target, backend, reviewReadOnly = false, presentation = "standard", composerAutoFocus = true, allowSplitMessageDelete = false, onSplitMessageForkOpened, models, timeline, timelineUnloadedGapBefore, timelineHasEarlier, timelineHistoryLoading, timelineHistoryError, onLoadEarlierTimeline, timelineFocusRequest, latestNavigation, extensionWidgets, extensionStatuses, queue, queueControl, workspace, extraDirectories, resources, commandRefreshSignal, interaction, remainingInteractions, navigationOpen, inspectorOpen, inspectorAvailable = true, selectionQuoteInsertion, onSelectionQuoteInsertionApplied, attachmentInsertion, objectiveDialogHandoff, onObjectiveDialogHandoffHandled, t, runAction, onOpenNavigation, onOpenInspector, onOpenSubagent, onOpenTurnReview, onRename, onManageTaskTags = () => undefined, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, movingSessionProject = false, onCopyTaskLink, onExportPortableSession, onSplitSession, onSideChatOpened, onOpenSessionWindow, onProductFeedback }: {
   readonly controller: AppController;
   readonly session: SessionView;
   readonly target?: TargetView;
@@ -284,6 +284,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   readonly onSplitSession?: (side: "right" | "bottom") => void;
   readonly onSideChatOpened?: (sourceSessionId: string, sessionId: string) => void;
   readonly onOpenSessionWindow?: () => void;
+  readonly onProductFeedback?: () => void;
 }): JSX.Element {
   const guest = controller.state.sessionAccess?.role === "guest";
   const localTimelineFocusIdRef = useRef(0);
@@ -3034,6 +3035,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
             onSelectSideChat={(childId) => onSideChatOpened === undefined
               ? controller.navigate({ kind: "session", sessionId: childId }) : onSideChatOpened(session.id, childId)}
             onOpenSessionWindow={onOpenSessionWindow}
+            reportFeedback={!onProductFeedback || guest || reviewReadOnly ? undefined : {
+              label: controller.state.effectiveLocale === "zh-CN" ? "反馈此任务" : "Send feedback about this task", open: onProductFeedback
+            }}
             codeHostLoginOwner={canSignInToCodeHost ? {
               profileId: codeHostProfile.id, serverId: codeHostProfile.serverId, connectionGeneration: controller.state.connectionGeneration,
               sessionId: session.id, targetId: session.targetId, generation: session.generation

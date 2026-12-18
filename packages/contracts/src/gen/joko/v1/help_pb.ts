@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/help.proto.
  */
 export const file_joko_v1_help: GenFile = /*@__PURE__*/
-  fileDesc("ChJqb2tvL3YxL2hlbHAucHJvdG8SB2pva28udjEiPwoLSGVscE1lc3NhZ2USHwoEcm9sZRgBIAEoDjIRLmpva28udjEuSGVscFJvbGUSDwoHY29udGVudBgCIAEoCSJICg5Bc2tIZWxwUmVxdWVzdBImCghtZXNzYWdlcxgBIAMoCzIULmpva28udjEuSGVscE1lc3NhZ2USDgoGbG9jYWxlGAIgASgJIjQKCkhlbHBBbnN3ZXISDAoEdGV4dBgBIAEoCRIYChBzZXR0aW5nc19zZWN0aW9uGAIgASgJIg4KDEhlbHBOb0Fuc3dlciJuCg9Bc2tIZWxwUmVzcG9uc2USJQoGYW5zd2VyGAEgASgLMhMuam9rby52MS5IZWxwQW5zd2VySAASKgoJbm9fYW5zd2VyGAIgASgLMhUuam9rby52MS5IZWxwTm9BbnN3ZXJIAEIICgZyZXN1bHQigwEKHkNyZWF0ZUhlbHBGZWVkYmFja0RyYWZ0UmVxdWVzdBISCgpyZXF1ZXN0X2lkGAEgASgJEhAKCHF1ZXN0aW9uGAIgASgJEg4KBmFuc3dlchgDIAEoCRINCgV0aXRsZRgEIAEoCRIMCgRib2R5GAUgASgJEg4KBmxvY2FsZRgGIAEoCSIzCh9DcmVhdGVIZWxwRmVlZGJhY2tEcmFmdFJlc3BvbnNlEhAKCGRyYWZ0X2lkGAEgASgJKlIKCEhlbHBSb2xlEhkKFUhFTFBfUk9MRV9VTlNQRUNJRklFRBAAEhIKDkhFTFBfUk9MRV9VU0VSEAESFwoTSEVMUF9ST0xFX0FTU0lTVEFOVBACYgZwcm90bzM");
+  fileDesc("ChJqb2tvL3YxL2hlbHAucHJvdG8SB2pva28udjEiPwoLSGVscE1lc3NhZ2USHwoEcm9sZRgBIAEoDjIRLmpva28udjEuSGVscFJvbGUSDwoHY29udGVudBgCIAEoCSJICg5Bc2tIZWxwUmVxdWVzdBImCghtZXNzYWdlcxgBIAMoCzIULmpva28udjEuSGVscE1lc3NhZ2USDgoGbG9jYWxlGAIgASgJIjQKCkhlbHBBbnN3ZXISDAoEdGV4dBgBIAEoCRIYChBzZXR0aW5nc19zZWN0aW9uGAIgASgJIg4KDEhlbHBOb0Fuc3dlciJuCg9Bc2tIZWxwUmVzcG9uc2USJQoGYW5zd2VyGAEgASgLMhMuam9rby52MS5IZWxwQW5zd2VySAASKgoJbm9fYW5zd2VyGAIgASgLMhUuam9rby52MS5IZWxwTm9BbnN3ZXJIAEIICgZyZXN1bHQigwEKHkNyZWF0ZUhlbHBGZWVkYmFja0RyYWZ0UmVxdWVzdBISCgpyZXF1ZXN0X2lkGAEgASgJEhAKCHF1ZXN0aW9uGAIgASgJEg4KBmFuc3dlchgDIAEoCRINCgV0aXRsZRgEIAEoCRIMCgRib2R5GAUgASgJEg4KBmxvY2FsZRgGIAEoCSIzCh9DcmVhdGVIZWxwRmVlZGJhY2tEcmFmdFJlc3BvbnNlEhAKCGRyYWZ0X2lkGAEgASgJIrMBChRQcm9kdWN0RmVlZGJhY2tEcmFmdBIQCghkcmFmdF9pZBgBIAEoCRINCgV0aXRsZRgCIAEoCRIMCgRib2R5GAMgASgJEhUKDXJldmlld19kaWdlc3QYBCABKAkSLAoFc3RhdGUYBSABKA4yHS5qb2tvLnYxLlByb2R1Y3RGZWVkYmFja1N0YXRlEhQKDGdpdGh1Yl9sb2dpbhgGIAEoCRIRCglpc3N1ZV91cmwYByABKAki3wEKHE1hbmFnZVByb2R1Y3RGZWVkYmFja1JlcXVlc3QSLgoGYWN0aW9uGAEgASgOMh4uam9rby52MS5Qcm9kdWN0RmVlZGJhY2tBY3Rpb24SEQoJd2luZG93X2lkGAIgASgJEhAKCGRyYWZ0X2lkGAMgASgJEg0KBXRpdGxlGAQgASgJEgwKBGJvZHkYBSABKAkSGwoTaW5jbHVkZV9kaWFnbm9zdGljcxgGIAEoCBIVCg1yZXZpZXdfZGlnZXN0GAcgASgJEhkKEXNvdXJjZV9zZXNzaW9uX2lkGAggASgJInwKHU1hbmFnZVByb2R1Y3RGZWVkYmFja1Jlc3BvbnNlEiwKBWRyYWZ0GAEgASgLMh0uam9rby52MS5Qcm9kdWN0RmVlZGJhY2tEcmFmdBItCgZkcmFmdHMYAiADKAsyHS5qb2tvLnYxLlByb2R1Y3RGZWVkYmFja0RyYWZ0KlIKCEhlbHBSb2xlEhkKFUhFTFBfUk9MRV9VTlNQRUNJRklFRBAAEhIKDkhFTFBfUk9MRV9VU0VSEAESFwoTSEVMUF9ST0xFX0FTU0lTVEFOVBACKqoBChVQcm9kdWN0RmVlZGJhY2tBY3Rpb24SJwojUFJPRFVDVF9GRUVEQkFDS19BQ1RJT05fVU5TUEVDSUZJRUQQABIiCh5QUk9EVUNUX0ZFRURCQUNLX0FDVElPTl9SRVZJRVcQARIiCh5QUk9EVUNUX0ZFRURCQUNLX0FDVElPTl9TVUJNSVQQAhIgChxQUk9EVUNUX0ZFRURCQUNLX0FDVElPTl9MSVNUEAMq1wEKFFByb2R1Y3RGZWVkYmFja1N0YXRlEiYKIlBST0RVQ1RfRkVFREJBQ0tfU1RBVEVfVU5TUEVDSUZJRUQQABIgChxQUk9EVUNUX0ZFRURCQUNLX1NUQVRFX0RSQUZUEAESJAogUFJPRFVDVF9GRUVEQkFDS19TVEFURV9TVUJNSVRURUQQAhIqCiZQUk9EVUNUX0ZFRURCQUNLX1NUQVRFX09VVENPTUVfVU5LTk9XThADEiMKH1BST0RVQ1RfRkVFREJBQ0tfU1RBVEVfUkVKRUNURUQQBGIGcHJvdG8z");
 
 /**
  * @generated from message joko.v1.HelpMessage
@@ -184,6 +184,133 @@ export const CreateHelpFeedbackDraftResponseSchema: GenMessage<CreateHelpFeedbac
   messageDesc(file_joko_v1_help, 6);
 
 /**
+ * @generated from message joko.v1.ProductFeedbackDraft
+ */
+export type ProductFeedbackDraft = Message<"joko.v1.ProductFeedbackDraft"> & {
+  /**
+   * @generated from field: string draft_id = 1;
+   */
+  draftId: string;
+
+  /**
+   * @generated from field: string title = 2;
+   */
+  title: string;
+
+  /**
+   * @generated from field: string body = 3;
+   */
+  body: string;
+
+  /**
+   * @generated from field: string review_digest = 4;
+   */
+  reviewDigest: string;
+
+  /**
+   * @generated from field: joko.v1.ProductFeedbackState state = 5;
+   */
+  state: ProductFeedbackState;
+
+  /**
+   * @generated from field: string github_login = 6;
+   */
+  githubLogin: string;
+
+  /**
+   * @generated from field: string issue_url = 7;
+   */
+  issueUrl: string;
+};
+
+/**
+ * Describes the message joko.v1.ProductFeedbackDraft.
+ * Use `create(ProductFeedbackDraftSchema)` to create a new message.
+ */
+export const ProductFeedbackDraftSchema: GenMessage<ProductFeedbackDraft> = /*@__PURE__*/
+  messageDesc(file_joko_v1_help, 7);
+
+/**
+ * @generated from message joko.v1.ManageProductFeedbackRequest
+ */
+export type ManageProductFeedbackRequest = Message<"joko.v1.ManageProductFeedbackRequest"> & {
+  /**
+   * @generated from field: joko.v1.ProductFeedbackAction action = 1;
+   */
+  action: ProductFeedbackAction;
+
+  /**
+   * Stamped by the trusted Desktop host from the origin WebContents.
+   *
+   * @generated from field: string window_id = 2;
+   */
+  windowId: string;
+
+  /**
+   * @generated from field: string draft_id = 3;
+   */
+  draftId: string;
+
+  /**
+   * @generated from field: string title = 4;
+   */
+  title: string;
+
+  /**
+   * @generated from field: string body = 5;
+   */
+  body: string;
+
+  /**
+   * @generated from field: bool include_diagnostics = 6;
+   */
+  includeDiagnostics: boolean;
+
+  /**
+   * Submission requires the digest of the saved review shown in this window.
+   *
+   * @generated from field: string review_digest = 7;
+   */
+  reviewDigest: string;
+
+  /**
+   * An optional local task scopes any diagnostics included in the review.
+   *
+   * @generated from field: string source_session_id = 8;
+   */
+  sourceSessionId: string;
+};
+
+/**
+ * Describes the message joko.v1.ManageProductFeedbackRequest.
+ * Use `create(ManageProductFeedbackRequestSchema)` to create a new message.
+ */
+export const ManageProductFeedbackRequestSchema: GenMessage<ManageProductFeedbackRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_help, 8);
+
+/**
+ * @generated from message joko.v1.ManageProductFeedbackResponse
+ */
+export type ManageProductFeedbackResponse = Message<"joko.v1.ManageProductFeedbackResponse"> & {
+  /**
+   * @generated from field: joko.v1.ProductFeedbackDraft draft = 1;
+   */
+  draft?: ProductFeedbackDraft | undefined;
+
+  /**
+   * @generated from field: repeated joko.v1.ProductFeedbackDraft drafts = 2;
+   */
+  drafts: ProductFeedbackDraft[];
+};
+
+/**
+ * Describes the message joko.v1.ManageProductFeedbackResponse.
+ * Use `create(ManageProductFeedbackResponseSchema)` to create a new message.
+ */
+export const ManageProductFeedbackResponseSchema: GenMessage<ManageProductFeedbackResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_help, 9);
+
+/**
  * @generated from enum joko.v1.HelpRole
  */
 export enum HelpRole {
@@ -208,4 +335,71 @@ export enum HelpRole {
  */
 export const HelpRoleSchema: GenEnum<HelpRole> = /*@__PURE__*/
   enumDesc(file_joko_v1_help, 0);
+
+/**
+ * @generated from enum joko.v1.ProductFeedbackAction
+ */
+export enum ProductFeedbackAction {
+  /**
+   * @generated from enum value: PRODUCT_FEEDBACK_ACTION_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: PRODUCT_FEEDBACK_ACTION_REVIEW = 1;
+   */
+  REVIEW = 1,
+
+  /**
+   * @generated from enum value: PRODUCT_FEEDBACK_ACTION_SUBMIT = 2;
+   */
+  SUBMIT = 2,
+
+  /**
+   * @generated from enum value: PRODUCT_FEEDBACK_ACTION_LIST = 3;
+   */
+  LIST = 3,
+}
+
+/**
+ * Describes the enum joko.v1.ProductFeedbackAction.
+ */
+export const ProductFeedbackActionSchema: GenEnum<ProductFeedbackAction> = /*@__PURE__*/
+  enumDesc(file_joko_v1_help, 1);
+
+/**
+ * @generated from enum joko.v1.ProductFeedbackState
+ */
+export enum ProductFeedbackState {
+  /**
+   * @generated from enum value: PRODUCT_FEEDBACK_STATE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: PRODUCT_FEEDBACK_STATE_DRAFT = 1;
+   */
+  DRAFT = 1,
+
+  /**
+   * @generated from enum value: PRODUCT_FEEDBACK_STATE_SUBMITTED = 2;
+   */
+  SUBMITTED = 2,
+
+  /**
+   * @generated from enum value: PRODUCT_FEEDBACK_STATE_OUTCOME_UNKNOWN = 3;
+   */
+  OUTCOME_UNKNOWN = 3,
+
+  /**
+   * @generated from enum value: PRODUCT_FEEDBACK_STATE_REJECTED = 4;
+   */
+  REJECTED = 4,
+}
+
+/**
+ * Describes the enum joko.v1.ProductFeedbackState.
+ */
+export const ProductFeedbackStateSchema: GenEnum<ProductFeedbackState> = /*@__PURE__*/
+  enumDesc(file_joko_v1_help, 2);
 

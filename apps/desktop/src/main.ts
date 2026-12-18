@@ -273,8 +273,10 @@ import { DesktopRegionCapture, type RegionCaptureNode } from "./region-capture.j
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "./menu-bar.js";
 import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
 import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
-import { DesktopLocalAgentService, isMenubarSupportedPlatform } from "@joko/contracts";
-import { createClient, type Client } from "@connectrpc/connect";
+import { DesktopLocalAgentService, HelpService, ManageProductFeedbackRequestSchema, ManageProductFeedbackResponseSchema,
+  ProductFeedbackAction, isMenubarSupportedPlatform } from "@joko/contracts";
+import { createClient, type Client, type Transport } from "@connectrpc/connect";
+import { fromBinary, toBinary } from "@bufbuild/protobuf";
 import { withManagedDesktopHostAuthority } from "./managed-desktop-host-authority.js";
 import { DesktopSetupCredentialNotices, watchDesktopSetupCredentialNotices } from "./setup-credential-notices.js";
 import { registerDesktopExtensionForms } from "./extension-form-host.js";
@@ -9439,6 +9441,18 @@ function registerIpc(): void {
     documents.add(windowId);
     return desktopVoiceConversationHost.request(serverId, windowId, bytes, assertDocument);
   });
+  ipcMain.handle("joko:product-feedback:manage", async (event, occurrence: unknown, serverId: unknown, bytes: unknown) => {
+    const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
+    if (typeof serverId !== "string" || managedOrchestratorStatus.state !== "ready" || managedOrchestratorStatus.connection.serverId !== serverId
+      || !(bytes instanceof Uint8Array) || bytes.byteLength > 256 * 1024) throw new Error("Local product feedback is unavailable.");
+    const request = fromBinary(ManageProductFeedbackRequestSchema, bytes);
+    request.windowId = `desktop-${event.sender.id}-${document}`;
+    if (request.action === ProductFeedbackAction.SUBMIT) assertFocusedTrustedIpcSender(event);
+    return withLocalDesktopHostTransport(event, document, async (transport, signal) => {
+      const response = await createClient(HelpService, transport).manageProductFeedback(request, { signal });
+      return toBinary(ManageProductFeedbackResponseSchema, response);
+    });
+  });
   desktopRemoteDesktopViewers.register();
   ipcMain.on(DESKTOP_CHANNELS.preferredSystemLocaleGet, (event, ...parameters: unknown[]) => {
     let locale: DesktopSystemLocale | undefined;
@@ -12440,6 +12454,12 @@ function managedDesktopHostAuthority(profileId: string, serverId: string, signal
 
 async function withLocalDesktopAgentManagement<T>(event: IpcMainInvokeEvent, occurrence: unknown,
   action: (rpc: Client<typeof DesktopLocalAgentService>, signal: AbortSignal, origin: string, assertCurrent: () => void) => Promise<T>): Promise<T> {
+  return withLocalDesktopHostTransport(event, occurrence, (transport, signal, origin, assertCurrent) =>
+    action(createClient(DesktopLocalAgentService, transport), signal, origin, assertCurrent));
+}
+
+async function withLocalDesktopHostTransport<T>(event: IpcMainInvokeEvent, occurrence: unknown,
+  action: (transport: Transport, signal: AbortSignal, origin: string, assertCurrent: () => void) => Promise<T>): Promise<T> {
   const assertDocument = () => { assertCurrentMainApplicationDocumentSender(event, occurrence); };
   assertDocument();
   const status = managedOrchestratorStatus;
@@ -12463,7 +12483,7 @@ async function withLocalDesktopAgentManagement<T>(event: IpcMainInvokeEvent, occ
   try {
     return await withManagedDesktopHostAuthority(authority, async transport => {
       assertCurrent();
-      const result = await action(createClient(DesktopLocalAgentService, transport), lifetime.signal, captured.origin, assertCurrent);
+      const result = await action(transport, lifetime.signal, captured.origin, assertCurrent);
       assertCurrent();
       return result;
     });

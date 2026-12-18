@@ -1755,6 +1755,13 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx src/local-state-credentials.test.ts src/controller.native-task-status-source.test.tsx
 
+      - name: Check product feedback review and the original GitHub publication receipt
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/product-feedback.test.ts src/help-connect-service.test.ts src/diagnostics-bundle.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProductFeedbackPage.test.tsx src/components/SessionHeaderActionsMenu.test.tsx
+
       - name: Verify the original model grant and paired task owner
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash

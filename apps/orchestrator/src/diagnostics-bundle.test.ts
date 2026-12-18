@@ -35,11 +35,14 @@ describe("DiagnosticsBundleService", () => {
       code: "PROVIDER_FAILED",
       message: `provider echoed ${secret}`,
       details: {
+        sessionId: "feedback-task",
         arbitraryEcho: secret,
         authorization: "Bearer should-never-survive",
         path: "C:\\Users\\Joseph\\.ssh\\id_ed25519"
       }
     });
+    store.appendDiagnostic({ severity: "warning", component: "provider", code: "ANOTHER_TASK", message: "Another task message",
+      details: { sessionId: "another-task" } });
     store.setSetting("service", "orchestrator", "public_test_setting", { credentialReferenceId: "cred_diagnostic_test", publicValue: "okay" });
     const artifacts = new ArtifactStore({
       rootDirectory: join(root, "artifacts"),
@@ -64,6 +67,10 @@ describe("DiagnosticsBundleService", () => {
     expect(body).not.toContain("Joseph");
     expect(body).not.toContain("cred_diagnostic_test");
     expect(body).toContain("[REDACTED]");
+    const feedback = service.feedbackExcerpt("feedback-task");
+    expect(feedback).toContain("PROVIDER_FAILED");
+    expect(feedback).toContain("[REDACTED]");
+    for (const excluded of [secret, "ANOTHER_TASK", "feedback-task", "arbitraryEcho"]) expect(feedback).not.toContain(excluded);
     expect(artifact.mimeType).toBe("application/json");
     expect(store.listDiagnostics({ component: "diagnostics" })).toHaveLength(1);
     store.close();

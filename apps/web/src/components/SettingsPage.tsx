@@ -2716,6 +2716,11 @@ function AboutSettings({ controller, snapshot, t }: { readonly controller?: AppC
       {desktopInfo !== undefined && <div className="setting-row"><div><strong>{t("settings.aboutDesktopRuntime")}</strong><span>{desktopInfo.platform}</span></div><Pill tone="neutral">Electron {desktopInfo.electronVersion}</Pill></div>}
       <div className="setting-row"><div><strong>{snapshot.server.name}</strong><span>{t("settings.aboutOrchestratorVersion")}</span></div><Pill tone="neutral">{snapshot.server.version || t("common.unavailable")}</Pill></div>
       {snapshot.backends.map((backend) => <div className="setting-row" key={backend.id}><div><strong>{backend.name}</strong><span>{t("settings.aboutBackendVersion")}</span></div><Pill tone={backend.health === "healthy" ? "success" : "warning"}>{backend.version || t("common.unavailable")}</Pill></div>)}
+      {controller?.state.activeProfile?.managedLocal === true && window.jokoDesktop?.productFeedback && <div className="setting-row">
+        <div><strong>{controller.state.effectiveLocale === "zh-CN" ? "产品反馈" : "Product feedback"}</strong>
+          <span>{controller.state.effectiveLocale === "zh-CN" ? "预览反馈并查看我的问题。" : "Review feedback and see your GitHub issues."}</span></div>
+        <Button onClick={() => controller.navigate({ kind: "productFeedback" })}>{controller.state.effectiveLocale === "zh-CN" ? "打开反馈" : "Open feedback"}</Button>
+      </div>}
     </section>
     {controller !== undefined && <TaskHistoryMaintenanceCard controller={controller} t={t} />}
     {controller !== undefined && <ArtifactStorageSettingsCard controller={controller} snapshot={snapshot} t={t} />}

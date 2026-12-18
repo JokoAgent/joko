@@ -60,6 +60,7 @@ export interface SessionHeaderActionsMenuProps {
   readonly sideChats?: readonly SessionView[];
   readonly onSelectSideChat?: (sessionId: string) => void;
   readonly onLearnFromSession?: () => void;
+  readonly reportFeedback?: { readonly label: string; readonly open: () => void };
   readonly onSplitSession?: (side: "right" | "bottom") => void;
   readonly onOpenSessionWindow?: () => void;
   readonly onOpenCodeHostPullRequest?: (url: string) => void;
@@ -95,6 +96,7 @@ export function SessionHeaderActionsMenu({
   sideChats,
   onSelectSideChat,
   onLearnFromSession,
+  reportFeedback,
   onSplitSession,
   onOpenSessionWindow,
   onOpenCodeHostPullRequest,
@@ -329,6 +331,9 @@ export function SessionHeaderActionsMenu({
         {onLearnFromSession !== undefined && <button type="button" role="menuitem" onClick={() => run(onLearnFromSession)}>
           <Sparkles aria-hidden="true" />
           {t("skills.learning.fromSession")}
+        </button>}
+        {reportFeedback && <button type="button" role="menuitem" onClick={() => run(reportFeedback.open)}>
+          <MessageSquare aria-hidden="true" />{reportFeedback.label}
         </button>}
         {!session.archived && onSplitSession !== undefined && <>
           <button type="button" role="menuitem" onClick={() => run(() => onSplitSession("right"))}>

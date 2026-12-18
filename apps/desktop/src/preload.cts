@@ -552,6 +552,15 @@ const desktopApi = Object.freeze({
       });
     }
   }) }),
+  ...(mainDocumentOccurrence === undefined ? {} : { productFeedback: Object.freeze({
+    manage: (serverId: string, bytes: Uint8Array): Promise<Uint8Array> => {
+      if (typeof serverId !== "string" || !(bytes instanceof Uint8Array) || bytes.byteLength > 256 * 1024) return Promise.reject(new Error("Invalid feedback request."));
+      return ipcRenderer.invoke("joko:product-feedback:manage", mainDocumentOccurrence, serverId, new Uint8Array(bytes)).then((result: unknown) => {
+        if (!(result instanceof Uint8Array) || result.byteLength > 256 * 1024) throw new Error("Invalid feedback reply.");
+        return new Uint8Array(result);
+      });
+    }
+  }) }),
   ...(linkspanDocument === undefined ? {} : { linkspan: Object.freeze({
     backends: linkspanBackends,
     request: (kind: "iroh" | "tailcat" | "http-connect", message: StreamBridgeRequest): Promise<unknown> => {

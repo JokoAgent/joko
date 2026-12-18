@@ -253,6 +253,8 @@ import { PersonalDevelopmentDoctor } from "./personal-development-doctor.js";
 import { createPersonalDevelopmentDoctorPrerequisites } from "./personal-development-doctor-environment.js";
 import { HelpAssistant } from "./help-assistant.js";
 import { HelpFeedbackStore } from "./help-feedback-store.js";
+import { ProductFeedbackGithub } from "./product-feedback-github.js";
+import { ProductFeedbackManager } from "./product-feedback.js";
 import { SubagentModelSettings } from "./subagent-model-settings.js";
 import { ModelFavoriteSettings } from "./model-favorite-settings.js";
 import { modelSourceCatalogModels, modelSourceFavoriteUnavailableReason } from "./model-source-catalog.js";
@@ -678,6 +680,7 @@ export interface OrchestratorApplication {
   readonly auxiliaryText?: AuxiliaryTextRouting;
   readonly helpAssistant?: HelpAssistant;
   readonly helpFeedback?: HelpFeedbackStore;
+  readonly productFeedback?: ProductFeedbackManager;
   readonly personalDevelopment?: PersonalDevelopmentOwner;
   readonly personalDevelopmentCoordinator?: PersonalDevelopmentCoordinator;
   readonly personalDevelopmentNativeBroker?: PersonalDevelopmentNativeBroker;
@@ -3477,6 +3480,9 @@ export async function createOrchestratorApplication(
   const helpAssistant = new HelpAssistant({ store, auxiliary: auxiliaryText,
     adapters: () => backendInstances.snapshots().flatMap(instance => { const adapter = backendInstances.adapter(instance.instanceId); return adapter === undefined ? [] : [adapter]; }) });
   const helpFeedback = new HelpFeedbackStore(join(config.dataDirectory, "help-feedback"), value => credentials.redactText(value));
+  const productFeedback = new ProductFeedbackManager({ store, redact: value => credentials.redactText(value),
+    diagnostics: (sessionId) => diagnosticsBundles.feedbackExcerpt(sessionId),
+    github: codeHostCredentials && new ProductFeedbackGithub(codeHostCredentials, createOutboundFetch(dependencies.resolveOutboundProxy, 768 * 1024)) });
   const agentImportSources = dependencies.agentImportSources ?? { home: userInfo().homedir, environment: { ...process.env } };
   partnerImports = new PartnerImportManager({ storage: partnerImportStorage, ...agentImportSources,
     getPartner: partnerId => partners.getPartner(partnerId),
@@ -4639,6 +4645,7 @@ export async function createOrchestratorApplication(
     auxiliaryText,
     helpAssistant,
     helpFeedback,
+    productFeedback,
     personalDevelopment,
     personalDevelopmentCoordinator,
     personalDevelopmentNativeBroker,
