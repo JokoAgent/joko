@@ -3872,35 +3872,32 @@ async function restorePackagedSmokeClipboard(
   snapshot: PackagedSmokeClipboardSnapshot,
   ownsCurrentClipboard: () => boolean
 ): Promise<void> {
-  let lastFailure: unknown;
+  if (!ownsCurrentClipboard()) return;
+  const data = packagedSmokeClipboardWriteData(snapshot);
+  if (data === undefined) clipboard.clear("clipboard");
+  else clipboard.write(data, "clipboard");
+
+  // The restore itself replaces the smoke sentinel. Verify the resulting
+  // pasteboard without treating that intentional ownership change as a race.
+  let mismatch: string | undefined;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (!ownsCurrentClipboard()) {
-      if (attempt === 0) return;
-      throw new Error(`Packaged smoke lost clipboard ownership while restoring: ${safeSmokeError(lastFailure)}`);
-    }
-    try {
-      const data = packagedSmokeClipboardWriteData(snapshot);
-      if (data === undefined) clipboard.clear("clipboard");
-      else clipboard.write(data, "clipboard");
-      if (packagedSmokeClipboardMatchesSnapshot(snapshot)) return;
-      lastFailure = new Error("restored clipboard did not match the captured snapshot");
-    } catch (error) {
-      lastFailure = error;
-    }
+    mismatch = packagedSmokeClipboardSnapshotMismatch(snapshot);
+    if (mismatch === undefined) return;
     if (attempt < 2) await waitForPackagedSmokePoll();
   }
-  throw new Error(`Packaged smoke could not restore the system clipboard: ${safeSmokeError(lastFailure)}`);
+  throw new Error(`Packaged smoke restored clipboard did not match the captured snapshot (${mismatch}).`);
 }
 
-function packagedSmokeClipboardMatchesSnapshot(snapshot: PackagedSmokeClipboardSnapshot): boolean {
-  if (clipboard.readText("clipboard") !== snapshot.text
-    || clipboard.readHTML("clipboard") !== snapshot.html
-    || clipboard.readRTF("clipboard") !== snapshot.rtf
-    || !isDeepStrictEqual(clipboard.readBookmark(), snapshot.bookmark)) return false;
+function packagedSmokeClipboardSnapshotMismatch(snapshot: PackagedSmokeClipboardSnapshot): string | undefined {
+  if (clipboard.readText("clipboard") !== snapshot.text) return "text";
+  if (clipboard.readHTML("clipboard") !== snapshot.html) return "HTML";
+  if (clipboard.readRTF("clipboard") !== snapshot.rtf) return "RTF";
+  if (!isDeepStrictEqual(clipboard.readBookmark(), snapshot.bookmark)) return "bookmark";
   const image = clipboard.readImage("clipboard");
-  if (snapshot.image === undefined) return image.isEmpty();
-  return !image.isEmpty() && createHash("sha256").update(image.toPNG()).digest("hex")
-    === createHash("sha256").update(snapshot.image.toPNG()).digest("hex");
+  if (snapshot.image === undefined) return image.isEmpty() ? undefined : "unexpected image";
+  if (image.isEmpty()) return "missing image";
+  return createHash("sha256").update(image.toPNG()).digest("hex")
+    === createHash("sha256").update(snapshot.image.toPNG()).digest("hex") ? undefined : "image";
 }
 
 function packagedSmokeClipboardWriteData(snapshot: PackagedSmokeClipboardSnapshot): Readonly<{
