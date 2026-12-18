@@ -769,6 +769,7 @@ export class RealtimeVoiceSession {
   #speaking?: string;
   // Undefined means no request. Null means a continuation or multiple unassigned inputs.
   #queuedInput?: string | null;
+  #pendingText?: { id: string; wireId: string; text: string };
   #requestedInput?: string | null;
   #nativeRequest?: { response: string; trigger?: string };
   readonly #retiredNativeResponses = new Map<string, number>();
@@ -778,7 +779,7 @@ export class RealtimeVoiceSession {
   constructor(readonly binding: RealtimeConnection, readonly selectedVoice: string, readonly instructions: string,
     readonly assertCurrent: () => void, readonly transcript: Transcript, readonly dial: RealtimeDial,
     handoff?: (inputId: string) => Promise<boolean>, readonly recovery?: {
-      readonly context: (options?: { readonly excludeTurnId?: string }) => string | ResumeContext;
+      readonly context: (options?: { readonly excludeTurnId?: string; readonly excludeTextTurnId?: string }) => string | ResumeContext;
       readonly delays?: readonly number[];
       readonly dialDelays?: readonly number[];
       readonly qwenDialDelayRangeMs?: readonly [number, number];
@@ -787,7 +788,7 @@ export class RealtimeVoiceSession {
     }) {
     if (handoff) this.#handoffs = new RealtimeTaskHandoffs(binding.protocol === "glm-realtime",
       id => { const input = this.#inputs.get(id); return input?.committed ? input.state : undefined; },
-      id => { this.check(); return handoff(id); },
+      id => { this.check(); return handoff(this.#canonicalInputId(id)); },
       (wireId, accepted) => {
         this.#send({ type: "conversation.item.create", item: { type: "function_call_output", ...(wireId ? { call_id: wireId } : {}),
           output: JSON.stringify({ status: accepted ? "accepted" : "not_accepted" }) } });
@@ -946,7 +947,8 @@ export class RealtimeVoiceSession {
           this.#canBufferAudio()
             ? this.#reconnectAudio.inputId
             : undefined;
-        const context = resume ? this.recovery?.context(excludeTurnId ? { excludeTurnId } : undefined) : undefined;
+        const excludeTextTurnId = this.#pendingText?.id;
+        const context = resume ? this.recovery?.context(excludeTurnId || excludeTextTurnId ? { excludeTurnId, excludeTextTurnId } : undefined) : undefined;
         const instructions = context === undefined ? this.instructions
           : this.instructions + "\n" + (typeof context === "string" ? context : context.instructions);
         const configure = () => {
@@ -1257,7 +1259,7 @@ export class RealtimeVoiceSession {
     this.#drafts.set(role, { id, role, text, createdAt: same?.createdAt ?? Date.now() });
   }
   #canPark(): boolean {
-    return (this.#captureState === CaptureState.DICTATION || this.#captureState === CaptureState.MUTED) && !this.#pendingResults.size;
+    return (this.#captureState === CaptureState.DICTATION || this.#captureState === CaptureState.MUTED) && !this.#pendingResults.size && !this.#pendingText;
   }
   #wakeStandby(): void {
     if (!this.#standby || this.#captureState === CaptureState.DICTATION || this.#canPark()) return;
@@ -1735,6 +1737,26 @@ export class RealtimeVoiceSession {
     }
     this.#inputSequence = sequence; this.#lastInput = digest; this.#lastInputAccepted = true; return true;
   }
+
+  canSubmitText(): boolean {
+    this.check();
+    return !this.#preview && !this.#pendingText && !this.#speaking && this.#queuedInput === undefined
+      && this.#captureState !== CaptureState.DICTATION && this.#inputs.size < 2000;
+  }
+
+  submitText(id: string, text: string, playback?: PlaybackPosition): void {
+    if (!this.canSubmitText() || !text.trim() || text.length > 32_000) throw new Error("realtime_text_unavailable");
+    const wireId = "text_" + createHash("sha256").update(id).digest("hex").slice(0, 32);
+    this.transcript(id, "user", text);
+    this.#pendingText = { id, wireId, text };
+    if (this.#ready) {
+      if (this.#requestedInput !== undefined) this.#discardRequested = true;
+      this.interrupt(playback);
+    }
+    this.#wakeStandby();
+    this.#requestReply();
+  }
+
   async read(sequence: bigint, captureState = CaptureState.UNSPECIFIED, playback?: PlaybackPosition): Promise<AudioRead> {
     this.check();
     if (this.#lastRead?.audioSequence === sequence) return this.#lastRead;
@@ -1898,6 +1920,20 @@ export class RealtimeVoiceSession {
   #requestReply(): void {
     if (!this.#ready || this.#socket?.readyState !== REALTIME_WS_OPEN || this.#captureState === CaptureState.DICTATION
       || this.#speaking || this.#wireResponse || this.#requestedInput !== undefined || this.#handoffs?.waiting) return;
+    if (this.#pendingText && this.#queuedInput === undefined) {
+      const { id, wireId, text } = this.#pendingText;
+      this.#pendingText = undefined;
+      const input = this.#input(wireId);
+      input.committed = true; input.state = "ready";
+      this.#canonicalInputIds.set(wireId, id);
+      this.#latestCommittedInput = wireId;
+      if (this.binding.protocol === "qwen-audio-realtime") this.#narrateInChinese = prefersChineseNarration(text);
+      this.#requestedInput = wireId;
+      this.#continuation = false;
+      this.#send(textItem("user", text, wireId));
+      this.#createResponse(false);
+      return;
+    }
     let needsNarrationInput = false;
     if (this.#queuedInput === undefined && this.#pendingResults.size) {
       const resultsToFlush = [...this.#pendingResults.entries()].map(([taskId, text]) => ({ taskId, text }));
@@ -1973,6 +2009,7 @@ export class RealtimeVoiceSession {
       this.#pendingGreetingCapture = null;
     }
     this.#pendingResults.clear();
+    this.#pendingText = undefined;
     this.#wake?.(); this.#chunks = []; this.#bytes = 0; this.#lastRead = undefined;
     this.#handoffs?.clear(); this.#outputs.clear(); this.#deletedItems.clear(); this.#inputs.clear(); this.#responses.clear();
     this.#nativeAssistantTurns.clear(); this.#played = undefined;

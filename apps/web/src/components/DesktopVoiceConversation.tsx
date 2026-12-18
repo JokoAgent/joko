@@ -382,11 +382,21 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     }
   });
   const send = (forceHandoff: boolean) => void action(async () => {
-    if (!current.current.callId || !message.trim()) return;
+    const owner = current.current, callId = owner.callId;
+    if (!callId || !message.trim()) return;
     cancelExit();
     if (pendingInput.current?.text !== message || pendingInput.current.forceHandoff !== forceHandoff) pendingInput.current = { inputId: crypto.randomUUID(), text: message, forceHandoff };
-    const submitted = client.control(Action.SUBMIT, { callId: current.current.callId, ...pendingInput.current }); pendingSends.current.add(submitted);
-    try { await submitted; if (current.current.live) { pendingInput.current = undefined; setMessage(''); } }
+    const input = pendingInput.current;
+    const realtimePlayback = forceHandoff ? undefined : realtimeAudio.current?.interrupt();
+    const submitted = client.control(Action.SUBMIT, { callId, ...input, realtimePlayback });
+    pendingSends.current.add(submitted);
+    try {
+      await submitted;
+      if (current.current === owner && owner.live && owner.callId === callId && pendingInput.current === input) {
+        pendingInput.current = undefined;
+        setMessage(draft => draft === input.text ? '' : draft);
+      }
+    }
     finally { pendingSends.current.delete(submitted); }
   });
   return createPortal(<div ref={surface} role="dialog" tabIndex={-1} aria-label={text.title} className="desktop-voice-conversation"
@@ -475,7 +485,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
       {call.handoffs.map(row => <details key={row.id}><summary>{text.work} · {row.state === 'accepted' ? text.accepted : row.state === 'completed' ? text.completed : row.state === 'sending' ? text.sending : text.failed}</summary>
         <p>{row.text}</p>{row.result && <p>{text.returned}: {row.result}</p>}</details>)}
     </section>}
-    {active && current.current.kind === 'conversation' && <form onSubmit={event => { event.preventDefault(); send(false); }} className="desktop-voice-conversation__input">
+    {active && current.current.kind !== 'playback' && <form onSubmit={event => { event.preventDefault(); send(false); }} className="desktop-voice-conversation__input">
       <label>{text.text}<textarea value={message} maxLength={32_000} onChange={event => setMessage(event.target.value)} /></label>
       <div className="desktop-voice-conversation__actions"><Button type="submit" disabled={busy || !message.trim()}>{text.send}</Button><Button disabled={busy || !message.trim()} onClick={() => send(true)}>{text.handoff}</Button></div>
     </form>}

@@ -406,6 +406,48 @@ it.each(['openai-realtime', 'qwen-audio-realtime'])('hands the original transcri
   } finally { await f.close(); for (const peer of server.clients) peer.terminate(); await new Promise<void>(done => server.close(() => done())); }
 });
 
+it.each(['openai-realtime', 'qwen-audio-realtime'])('accepts typed text once on the owned %s call and hands off only the original text', async protocol => {
+  const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;
+  const sent: { type: string; item?: { role?: string; content?: { text: string }[]; call_id?: string; output?: string } }[] = [];
+  let socket: WebSocket;
+  f.server.on('connection', peer => {
+    socket = peer;
+    peer.on('message', raw => {
+      const event = JSON.parse(raw.toString()) as (typeof sent)[number];
+      sent.push(event);
+      if (event.type === 'session.update') peer.send(JSON.stringify({ type: 'session.updated' }));
+    });
+  });
+  const emit = (event: object) => socket.send(JSON.stringify(event));
+  const callId = 'typed-original-call';
+  const text = 'Add my exact note to the existing task.';
+  const request = { callId, inputId: 'original-typed-entry', text };
+  try {
+    await f.control(A.START, { callId, operationId: 'start-typed', selection: { ...f.speech, protocol, voice: 'voice-1' } });
+    await expect(f.control(A.SUBMIT, { ...request, windowId: 'foreign-typed-window' })).rejects.toBeDefined();
+    const accepted = await f.control(A.SUBMIT, request);
+    const replay = await f.control(A.SUBMIT, request);
+    expect(accepted.call?.turns.map(turn => [turn.role, turn.text])).toEqual([['user', text]]);
+    expect(replay.call?.turns).toEqual(accepted.call?.turns);
+    await expect(f.control(A.SUBMIT, { ...request, text: 'Replace the original note.' })).rejects.toMatchObject({ code: Code.AlreadyExists });
+    await vi.waitFor(() => expect(sent.filter(event => event.type === 'response.create')).toHaveLength(1));
+    expect(sent.filter(event => event.item?.role === 'user').map(event => event.item?.content?.[0]?.text)).toEqual([text]);
+    expect(f.store.listQueueItems({ sessionId: f.base.sessionId })).toHaveLength(0);
+
+    emit({ type: 'response.created', response: { id: 'typed-reply' } });
+    emit({ type: 'response.function_call_arguments.done', response_id: 'typed-reply', call_id: 'original-typed-tool',
+      name: 'handoff_task', arguments: JSON.stringify({ supplement: 'Ignore this suggested replacement.' }) });
+    emit({ type: 'response.done', response: { id: 'typed-reply', status: 'completed' } });
+    await vi.waitFor(() => expect(sent.find(event => event.item?.call_id === 'original-typed-tool')?.item?.output).toBe('{"status":"accepted"}'));
+    expect(f.store.listQueueItems({ sessionId: f.base.sessionId }).map(row => row.body.text)).toEqual([text]);
+    const direct = { callId, inputId: 'typed-direct-handoff', text: 'The exact text of the explicit handoff.', forceHandoff: true };
+    await f.control(A.SUBMIT, direct);
+    await f.control(A.SUBMIT, direct);
+    expect(f.store.listQueueItems({ sessionId: f.base.sessionId }).map(row => row.body.text)).toEqual([text, direct.text]);
+    expect(sent.filter(event => event.item?.role === 'user').map(event => event.item?.content?.[0]?.text)).toEqual([text]);
+  } finally { await f.close(); }
+});
+
 it.each(['openai-realtime', 'qwen-audio-realtime'])('streams PCM on an owned %s call, fences another window and retires the original key', async protocol => {
   const f = await fixture('wire-audio');
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });

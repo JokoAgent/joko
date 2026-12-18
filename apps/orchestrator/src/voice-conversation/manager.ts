@@ -212,7 +212,9 @@ export class DesktopVoiceConversationManager {
               },
               context: options => {
                 const excluded = options?.excludeTurnId ? realtimeTurnId(callId, 'user', options.excludeTurnId) : undefined;
-                const turns = context.record.turns.filter(turn => turn.complete && !turn.failed && !omittedTurns.has(turn.id) && turn.id !== excluded).slice(-12)
+                const excludedText = options?.excludeTextTurnId ? realtimeTurnId(callId, 'user', options.excludeTextTurnId) : undefined;
+                const turns = context.record.turns.filter(turn => turn.complete && !turn.failed && !omittedTurns.has(turn.id)
+                  && turn.id !== excluded && turn.id !== excludedText).slice(-12)
                   .map(turn => ({ role: turn.role, text: turn.text.slice(0, 1200) }));
                 const tasks = context.record.handoffs.slice(-12).map(task => ({ id: task.id, state: task.state, result: task.result?.slice(0, 600) }));
                 const nativeHistory = realtimeBinding.connection.protocol === 'qwen-audio-realtime';
@@ -273,18 +275,35 @@ export class DesktopVoiceConversationManager {
         const decision = await result; call.assertCurrent();
         return create(contract.ControlDesktopVoiceConversationResponseSchema, { exitDecision: decision });
       }
-      case contract.DesktopVoiceConversationAction.SUBMIT:
-        if (call.kind !== 'conversation') throw invalid();
+      case contract.DesktopVoiceConversationAction.SUBMIT: {
+        if (call.kind === 'playback') throw invalid();
         bounded(request.text, 32_000); identity(request.inputId, 128);
         if (call.exitJudgments.has(request.inputId) && call.exitJudgments.get(request.inputId)!.text !== request.text) throw invalid();
-        if (call.inputs.has(request.inputId) && call.inputs.get(request.inputId) !== request.text) throw new ConnectError('The original call input changed.', Code.AlreadyExists);
-        if (call.context.record.turns.reduce((total, turn) => total + turn.text.length, 0) + request.text.length > 1_000_000) throw new ConnectError('This call reached its transcript limit. End it and start another call.', Code.ResourceExhausted);
+        const prior = call.inputs.get(request.inputId);
+        if (prior !== undefined && prior !== request.text) throw new ConnectError('The original call input changed.', Code.AlreadyExists);
+        if (prior === undefined) {
+          if (call.realtime && !request.forceHandoff && !call.realtime.canSubmitText()) throw unavailable();
+          if (call.context.record.turns.length >= 2000
+            || call.context.record.turns.reduce((total, turn) => total + turn.text.length, 0) + request.text.length > 1_000_000) {
+            throw new ConnectError('This call reached its transcript limit. End it and start another call.', Code.ResourceExhausted);
+          }
+        }
         this.options.store.runAuthorizedOperation(authority.connection.id, authority.connection.authKeyDigest,
           { id: request.inputId, kind: 'desktop_voice_turn', body: { callId: call.id, sessionId: session.id, generation, text: request.text, forceHandoff: request.forceHandoff } }, () => true);
+        if (prior !== undefined && call.realtime && !request.forceHandoff) return this.#snapshot(session.id, generation, call);
         call.inputs.set(request.inputId, request.text);
-        retireSpeech(call); call.context.interrupt();
-        void call.context.submit(request.inputId, request.text, request.forceHandoff).catch(() => undefined);
+        if (call.realtime) {
+          if (request.forceHandoff) {
+            const id = realtimeTurnId(call.id, 'user', request.inputId);
+            if (prior === undefined) call.context.recordRealtimeTurn(id, 'user', request.text);
+            await call.context.promote(id); call.assertCurrent();
+          } else call.realtime.submitText(request.inputId, request.text, request.realtimePlayback);
+        } else {
+          retireSpeech(call); call.context.interrupt();
+          void call.context.submit(request.inputId, request.text, request.forceHandoff).catch(() => undefined);
+        }
         return this.#snapshot(session.id, generation, call);
+      }
       case contract.DesktopVoiceConversationAction.PROMOTE:
         await call.context.promote(identity(request.inputId, 128)); call.assertCurrent(); return this.#snapshot(session.id, generation, call);
       case contract.DesktopVoiceConversationAction.INTERRUPT:
