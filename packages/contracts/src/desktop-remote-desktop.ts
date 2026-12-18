@@ -28,6 +28,11 @@ export interface DesktopRemoteDesktopSnapshot {
 }
 
 export interface DesktopRemoteDesktopApi {
+  readonly consent?: {
+    read(): Promise<DesktopRemoteDesktopConsentPrompt | undefined>;
+    subscribe(callback: (prompt: DesktopRemoteDesktopConsentPrompt | undefined) => void): () => void;
+    answer(requestId: string, approve: boolean): Promise<boolean>;
+  };
   setAppearance?(dark: boolean): Promise<void>;
   getState(refreshWindowsSupport?: boolean): Promise<DesktopRemoteDesktopSnapshot>;
   setEnabled(enabled: boolean): Promise<DesktopRemoteDesktopSnapshot>;
@@ -36,4 +41,10 @@ export interface DesktopRemoteDesktopApi {
   getPermissions(): Promise<DesktopRemoteDesktopPermissions>;
   showPermissionGuide(): Promise<DesktopRemoteDesktopPermissions>;
   onStateChanged(listener: (state: DesktopRemoteDesktopSnapshot) => void): () => void;
+}
+
+export interface DesktopRemoteDesktopConsentPrompt {
+  readonly requestId: string;
+  readonly controllerName: string;
+  readonly purpose: string;
 }

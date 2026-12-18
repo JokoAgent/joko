@@ -16,6 +16,7 @@ import type { RemoteDesktopDisplay, RemoteDesktopPermissions } from "@joko/devic
 
 import {
   DesktopRemoteDesktopHost,
+  type DesktopRemoteDesktopHostDependencies,
   type DesktopRemoteDesktopState
 } from "./remote-desktop-host.js";
 import { DesktopRemoteDesktopClipboard } from "./remote-desktop-clipboard.js";
@@ -86,6 +87,7 @@ export interface DesktopRemoteDesktopMainOptions {
   readonly inputHandoff?: Pick<DesktopInputHandoffHost, "resolveLiveWindow" | "isLiveWindowCurrent" | "liveViewEnded" | "liveInputOwnership">;
   readonly settings: DesktopRemoteDesktopSettingsStore;
   readonly connectionsAllowed?: () => boolean;
+  readonly requestConsent?: DesktopRemoteDesktopHostDependencies["requestConsent"];
   readonly credentialsOwner?: DesktopRemoteCredentialsNativeOwner;
   readonly systemAudioMute: SystemAudioMuteGuard<number | object>;
   readonly getMainWindow: () => BrowserWindow | undefined;
@@ -321,6 +323,7 @@ export function createDesktopRemoteDesktopMainHost(
     } } : {}),
     systemAudio: readDesktopSystemAudioSupport(),
     enabled: () => options.settings.get().enabled && (options.connectionsAllowed?.() ?? true),
+    requestConsent: options.requestConsent,
     sessionState: desktopSessionState,
     displays: process.platform === "linux" ? readLinuxDisplays : desktopDisplays,
     ...(process.platform === "win32" ? { windowsCapabilities: async (signal: AbortSignal) => {

@@ -409,7 +409,8 @@ import { MobileTaskPullRequestStrip } from "./MobileTaskPullRequestStrip";
 import { parseTaskShareInvitation } from "@joko/contracts";
 import { parseDeviceLink, type DeviceAuthorizationReview } from '@joko/connection-transport/device-authorization';
 import { MobileDeviceAuthorizationReview } from './MobileDeviceAuthorizationReview';
-import { QueueDeliveryMode } from "@joko/contracts";
+import { DevicePeerWakeStatus, QueueDeliveryMode } from "@joko/contracts";
+import { useMobileDeviceWake } from "./mobile-device-wake";
 import { MobileRemoteDesktopScreen, type MobileRemoteDesktopLifecycleHandler } from "./MobileRemoteDesktopScreen";
 import { mobileRemoteDesktopCopy, mobileRemoteDesktopSessionDeviceId } from "./remote-desktop-presentation";
 import { MobileVoiceDictionaryReadOnlyController } from "./mobile-voice-dictionary-readonly-controller";
@@ -2555,6 +2556,7 @@ function DevicesScreen({ colors, state, locale, onBack, onDevice }: ScreenProps 
 }) {
   const devices = state.owner?.devices ?? [];
   const currentDeviceId = state.saved.find((profile) => profile.profileId === state.activeProfileId)?.deviceId;
+  const wake = useMobileDeviceWake(client.deviceWakeTransport(), randomUUID);
   return <View style={styles.fill}>
     <View style={styles.stackHeader}>
       <Back label="Joko" accessibilityLabel={mobileMessage(locale, "common.backTo", { label: "Joko" })}
@@ -2568,7 +2570,7 @@ function DevicesScreen({ colors, state, locale, onBack, onDevice }: ScreenProps 
     <FlatList data={devices} keyExtractor={(device) => device.deviceId} contentContainerStyle={styles.list}
       ListEmptyComponent={<Centered label={mobileMessage(locale, "devices.empty")} colors={colors} />}
       renderItem={({ item: device }) => {
-        return <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "devices.open", { name: device.displayName })}
+        return <View><Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "devices.open", { name: device.displayName })}
           onPress={() => onDevice(device.deviceId)} style={[styles.row, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <View style={styles.fill}>
             <View style={styles.statusTitle}>
@@ -2579,7 +2581,8 @@ function DevicesScreen({ colors, state, locale, onBack, onDevice }: ScreenProps 
               || mobileMessage(locale, "common.unknownPlatform")}</Text>
           </View>
           <Text style={[styles.chevron, { color: colors.muted }]}>›</Text>
-        </Pressable>;
+        </Pressable>
+        {!device.revoked && <DeviceWakeAction action={wake} deviceId={device.deviceId} colors={colors} locale={locale} compact />}</View>;
       }} />
   </View>;
 }
@@ -2590,6 +2593,7 @@ function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop
   const [localError, setLocalError] = useState("");
   const device = state.owner?.devices.find((candidate) => candidate.deviceId === deviceId);
   const activeDeviceId = state.saved.find((profile) => profile.profileId === state.activeProfileId)?.deviceId;
+  const wake = useMobileDeviceWake(client.deviceWakeTransport(), randomUUID);
   if (!device) return <View style={styles.screen}><Back label={mobileMessage(locale, "common.devices")} onPress={onBack} colors={colors}
     accessibilityLabel={mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.devices") })} />
     <Text style={[styles.description, { color: colors.muted }]}>{mobileMessage(locale, "devices.missing")}</Text></View>;
@@ -2616,6 +2620,8 @@ function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop
     </View>
     {device.kind === DeviceKind.DESKTOP && !device.revoked && <Action label={mobileRemoteDesktopCopy(locale).title}
       colors={colors} disabled={state.status !== "connected"} onPress={onRemoteDesktop} />}
+    {!device.revoked && (device.kind === DeviceKind.DESKTOP || device.kind === DeviceKind.SERVICE) &&
+      <DeviceWakeAction action={wake} deviceId={deviceId} colors={colors} locale={locale} />}
     {device.deviceId === activeDeviceId
       ? <Text style={[styles.description, { color: colors.muted }]}>{mobileMessage(locale, "devices.currentConnection")}</Text>
       : !device.revoked && <Action label={mobileMessage(locale, "common.revokeDevice")} colors={colors} danger
@@ -2624,6 +2630,29 @@ function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop
       colors={colors} locale={locale} disabled={state.status !== "connected"} onError={setLocalError} />
     {(localError || state.error) && <Banner text={localError || state.error || ""} colors={colors} />}
   </ScrollView>;
+}
+
+function DeviceWakeAction({ action, deviceId, colors, locale, compact = false }: {
+  action: ReturnType<typeof useMobileDeviceWake>; deviceId: string; colors: Colors; locale: MobileSupportedLocale; compact?: boolean;
+}) {
+  const availability = action.status(deviceId);
+  if ((!availability && (compact || !action.unsupported)) || availability?.status === DevicePeerWakeStatus.ONLINE) return null;
+  const chinese = locale === "zh-CN";
+  const status = availability?.status;
+  const description = status === DevicePeerWakeStatus.SENT ? (chinese ? "已发出唤醒请求，等待电脑上线。" : "Wake packet sent. Waiting for the computer to come online.")
+    : status === DevicePeerWakeStatus.PROFILE_UNAVAILABLE ? (chinese ? "电脑上线后才能取得唤醒资料。" : "The computer must connect before its wake profile is available.")
+    : status === DevicePeerWakeStatus.NO_SAME_NETWORK_RELAY ? (chinese ? "没有同一局域网的在线代理。" : "There is no online relay on the same local network.")
+    : status === DevicePeerWakeStatus.RATE_LIMITED ? (chinese ? "请求过于频繁，请稍后再试。" : "Wake requests are temporarily limited.")
+    : status === DevicePeerWakeStatus.OUTCOME_UNKNOWN ? (chinese ? "唤醒结果未确认。" : "The wake outcome is unconfirmed.")
+    : status === DevicePeerWakeStatus.FAILED ? (chinese ? "唤醒请求未能发送。" : "The wake packet could not be sent.")
+    : action.unsupported ? (chinese ? "请更新在线节点后使用唤醒。" : "Update the online node to use Wake-on-LAN.") : undefined;
+  return <View style={styles.actionRow}>
+    {description && <Text accessibilityLiveRegion="polite" style={[styles.caption, styles.fill, { color: colors.muted }]}>{description}</Text>}
+    {(availability?.canWake || availability?.busy) && <Action compact={compact} colors={colors} disabled={availability.busy}
+      label={availability.busy ? (chinese ? "正在唤醒" : "Waking") : status === DevicePeerWakeStatus.OUTCOME_UNKNOWN
+        ? (chinese ? "查询原唤醒请求" : "Check wake request") : (chinese ? "唤醒电脑" : "Wake computer")}
+      onPress={() => void action.wake(deviceId)} />}
+  </View>;
 }
 
 function PendingReceipts({ items, colors, locale, disabled = false, onError }: {

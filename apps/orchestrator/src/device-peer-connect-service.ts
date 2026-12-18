@@ -31,6 +31,7 @@ import {
   type DevicePeerSelectionView
 } from "./device-peer-owner.js";
 import { toProtoRevision } from "./proto-mapper.js";
+import type { DevicePeerWake } from "./device-peer-wake.js";
 
 const DEFAULT_PAGE_SIZE = 50;
 const MAXIMUM_PAGE_SIZE = 100;
@@ -56,6 +57,7 @@ export interface DevicePeerConnectServiceDependencies {
   readonly owner: DevicePeerOwner;
   readonly connections: PeerConnections;
   readonly store: PeerStore;
+  readonly wake?: DevicePeerWake;
   /** Test seams retain the same production bounds with shorter deterministic deadlines. */
   readonly splitRouteAttachmentTimeoutMs?: number;
   readonly maximumUnattachedSplitRoutes?: number;
@@ -94,6 +96,29 @@ export function createDevicePeerConnectService(
         peers: page.values.map(toProtoPeer),
         page: page.page
       });
+    }),
+
+    listDevicePeerWakeTargets: async (request, context) => peerRpc(async () => {
+      const connection = authenticate(dependencies.connections, context);
+      if (!dependencies.wake) throw new ConnectError("Wake-on-LAN is unavailable on this node.", Code.Unimplemented);
+      const page = paginate(dependencies.wake.list(connection), request.page, `device-wake:${connection.deviceId}`);
+      dependencies.connections.fence(connection);
+      return create(contract.ListDevicePeerWakeTargetsResponseSchema, { targets: [...page.values], page: page.page });
+    }),
+
+    wakeDevicePeer: async (request, context) => peerRpc(async () => {
+      const connection = authenticate(dependencies.connections, context);
+      if (!dependencies.wake) throw new ConnectError("Wake-on-LAN is unavailable on this node.", Code.Unimplemented);
+      validatePublicIdentifier(request.targetDeviceId, "target_device_id");
+      validatePublicIdentifier(request.requestId, "request_id");
+      const revoked = new AbortController();
+      const stop = dependencies.connections.onRevoked(connection.id, () => revoked.abort());
+      try {
+        const reply = await dependencies.wake.wake(connection, request.targetDeviceId, request.requestId,
+          AbortSignal.any([context.signal, revoked.signal]));
+        dependencies.connections.fence(connection);
+        return create(contract.WakeDevicePeerResponseSchema, reply);
+      } finally { stop(); }
     }),
 
     listDevicePeerRecentDirectories: async (request, context) => peerRpc(async () => {
@@ -252,6 +277,7 @@ async function* openDevicePeerAgentRoute(
 
   try {
     lease = dependencies.owner.registerRoute(connection, transport);
+    if (hello.wakeNetwork) dependencies.wake?.report(connection, hello.wakeNetwork.interfaces);
     const exactLease = lease;
     stopRevocation = dependencies.connections.onRevoked(connection.id, () => {
       dependencies.owner.retireRoute(exactLease, "authority_changed");
@@ -393,6 +419,7 @@ async function publishDevicePeerAgentRoute(
   entry.attachment.resolve(true);
 
   try {
+    if (entry.transport.wakeNetwork) dependencies.wake?.report(connection, entry.transport.wakeNetwork.interfaces);
     await consumeAgentInput(dependencies, connection, iterator, entry.transport);
     return create(contract.PublishDevicePeerAgentRouteResponseSchema);
   } finally {
@@ -451,6 +478,7 @@ async function consumeAgentInput(
         transport.receiveHeartbeat(request.requestId);
         dependencies.connections.fence(connection);
         dependencies.store.touchConnection(connection.id);
+        if (request.payload.value.wakeNetwork) dependencies.wake?.report(connection, request.payload.value.wakeNetwork.interfaces);
         dependencies.connections.fence(connection);
         break;
       default:
@@ -461,6 +489,7 @@ async function consumeAgentInput(
 
 class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
   readonly hello: DevicePeerHelloFrame;
+  readonly wakeNetwork?: contract.DevicePeerWakeNetwork;
   readonly #helloRequestId: string;
   readonly #responses = new AsyncResponseQueue();
   readonly #listeners = new Set<(frame: DevicePeerStreamEventFrame) => void>();
@@ -470,8 +499,9 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
   #lease: DevicePeerRouteAcceptedFrame | undefined;
   #closed = false;
 
-  constructor(input: { readonly hello: DevicePeerHelloFrame; readonly requestId: string }) {
+  constructor(input: { readonly hello: DevicePeerHelloFrame; readonly requestId: string; readonly wakeNetwork?: contract.DevicePeerWakeNetwork }) {
     this.hello = input.hello;
+    this.wakeNetwork = input.wakeNetwork;
     this.#helloRequestId = input.requestId;
     this.#requestIds.add(input.requestId);
   }
@@ -1116,7 +1146,9 @@ function completedPayloadCase(
     case "setRemoteDesktopPrivacyScreen": return "remoteDesktopPrivacyScreen";
     case "getRemoteDesktopLockState": return "remoteDesktopLockState";
     case "requestRemoteDesktopCredentials": return "remoteDesktopCredentials";
+    case "requestRemoteDesktopConsent": return "remoteDesktopConsent";
     case "performRemoteDesktopSystemAction": return "remoteDesktopSystemAction";
+    case "wakePeerNetwork": return "wakePeerNetwork";
     case "listRemoteDesktopDisplayModes": return "remoteDesktopDisplayModes";
     case "setRemoteDesktopViewerDisplay":
     case "restoreRemoteDesktopViewerDisplay": return "remoteDesktopViewerDisplay";
@@ -1187,7 +1219,7 @@ function responseFrame(
 function parseHello(
   request: contract.OpenDevicePeerAgentRouteRequest | contract.OpenDevicePeerAgentCommandRouteRequest,
   connection: ConnectionRecord, connections: PeerConnections
-): { readonly hello: DevicePeerHelloFrame; readonly requestId: string; readonly defaultDisplayName: string } {
+): { readonly hello: DevicePeerHelloFrame; readonly requestId: string; readonly defaultDisplayName: string; readonly wakeNetwork?: contract.DevicePeerWakeNetwork } {
   validatePublicIdentifier(request.requestId, "request_id");
   if (request.targetDeviceId !== connection.deviceId || request.routeGeneration !== 0n
     || request.payload.case !== "hello") {
@@ -1209,6 +1241,7 @@ function parseHello(
   return {
     requestId: request.requestId,
     defaultDisplayName,
+    wakeNetwork: request.payload.value.wakeNetwork,
     hello: Object.freeze({
       protocolVersion: DEVICE_PEER_PROTOCOL_VERSION,
       kind: "hello",

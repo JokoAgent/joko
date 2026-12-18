@@ -411,6 +411,8 @@ import {
   showDesktopRemoteDesktopPermissionGuide
 } from "./remote-desktop-main.js";
 import { createDesktopRemoteDesktopControllerDirectory } from "./remote-desktop-controller-directory.js";
+import { RemoteDesktopConsentStatus } from "@joko/contracts";
+import { RemoteDesktopConsentPromptOwner } from "./remote-desktop-consent-prompt.js";
 import { desktopRemoteDesktopWindowsHost, verifyPackagedWindowsUpdatePublisher, type DesktopRemoteDesktopWindowsSupport } from "./remote-desktop-windows-host.js";
 import type { DesktopRemoteDesktopHost } from "./remote-desktop-host.js";
 import { createDesktopRemoteDesktopUdpRetirement } from "./remote-desktop-udp-retirement.js";
@@ -8637,6 +8639,46 @@ function requireDesktopRemoteDesktopSettings(): DesktopRemoteDesktopSettingsStor
   return settings;
 }
 
+const remoteDesktopConsentPrompt = new RemoteDesktopConsentPromptOwner();
+
+async function askDesktopRemoteDesktopConsent(request: { readonly purpose: string; readonly signal: AbortSignal },
+  lookupController: () => Promise<string | undefined>, hostCurrent: () => boolean): Promise<RemoteDesktopConsentStatus> {
+  const Status = RemoteDesktopConsentStatus;
+  const window = mainWindow;
+  const contents = getLiveWebContents(window);
+  const document = currentMainWindowDocumentOccurrence();
+  if (!window || !contents || !document) return Status.UNAVAILABLE;
+  const current = () => !request.signal.aborted && hostCurrent() && mainWindow === window && !window.isDestroyed()
+    && mainWindowDocuments.isCurrent(contents, document) && powerMonitor.getSystemIdleState(1) !== "locked"
+    && desktopKeepAwakeController?.isPrivacyScreenActive() !== true && desktopRemoteDesktopHost?.state === undefined;
+  if (!current()) return Status.UNAVAILABLE;
+  const name = await lookupController().catch(() => undefined);
+  if (!name || !current()) return Status.UNAVAILABLE;
+  const lifetime = new AbortController();
+  const abort = () => lifetime.abort();
+  const navigate = (_event: unknown, _url: string, inPlace: boolean, mainFrame: boolean) => { if (mainFrame && !inPlace) abort(); };
+  contents.once("destroyed", abort);
+  contents.once("render-process-gone", abort);
+  contents.on("did-start-navigation", navigate);
+  try {
+    if (window.isMinimized()) window.restore();
+    window.show();
+    const outcome = await remoteDesktopConsentPrompt.ask(document, name, request.purpose,
+      AbortSignal.any([request.signal, lifetime.signal]), prompt => {
+        if (!mainWindowDocuments.isCurrent(contents, document)) throw new Error("The confirmation document retired.");
+        contents.send("joko:remote-desktop-consent:changed", prompt);
+      });
+    if (outcome !== Status.ENABLED) return outcome;
+    if (!current() || !window.isFocused() || !await lookupController().catch(() => undefined) || !current()) return Status.UNAVAILABLE;
+    const settings = await setDesktopRemoteDesktopEnabled(true);
+    return settings.enabled && current() ? Status.ENABLED : Status.OUTCOME_UNKNOWN;
+  } finally {
+    contents.removeListener("destroyed", abort);
+    contents.removeListener("render-process-gone", abort);
+    contents.removeListener("did-start-navigation", navigate);
+  }
+}
+
 async function desktopRemoteDesktopSnapshot(refreshWindowsSupport = false): Promise<DesktopRemoteDesktopSnapshot> {
   if (refreshWindowsSupport) {
     const generation = ++desktopRemoteDesktopWindowsSupportGeneration;
@@ -8732,6 +8774,10 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
       const beforeCaptureClose = await createDesktopRemoteDesktopUdpRetirement({ connection,
         readAuthKey: () => readCredential(connection.profileId), readHostKey: () => readDesktopDevicePeerAgentRouteAuthorization(connection.profileId),
         current: () => isDesktopDevicePeerAgentAuthorityCurrent(connection) });
+      const directory = createDesktopRemoteDesktopControllerDirectory({
+        profileId: connection.profileId, serverId: connection.serverId, deviceId: connection.deviceId, origin: connection.origin, endpointPublicKey: connection.endpointPublicKey,
+        current: () => isDesktopDevicePeerAgentAuthorityCurrent(connection), readAuthKey: () => readCredential(connection.profileId)
+      });
       remoteDesktop = createDesktopRemoteDesktopMainHost({
         hidePrivateNotices: () => setupNoticeWatch?.notices.hide(),
         ...(beforeCaptureClose === undefined ? {} : { beforeCaptureClose }),
@@ -8742,11 +8788,9 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
         credentialsOwner: { profileId: connection.profileId, serverId: connection.serverId, deviceId: connection.deviceId },
         systemAudioMute: globalVoiceSystemAudio,
         appearance: () => ({ dark: desktopRemoteDesktopDark ?? nativeTheme.shouldUseDarkColors, locale: applicationMenuLocale }),
-        controllerDirectory: createDesktopRemoteDesktopControllerDirectory({
-          profileId: connection.profileId, serverId: connection.serverId, deviceId: connection.deviceId, origin: connection.origin, endpointPublicKey: connection.endpointPublicKey,
-          current: () => isDesktopDevicePeerAgentAuthorityCurrent(connection),
-          readAuthKey: () => readCredential(connection.profileId)
-        }),
+        controllerDirectory: directory,
+        requestConsent: request => askDesktopRemoteDesktopConsent(request, () => directory.name(request.controllerDeviceId),
+          () => desktopRemoteDesktopHost === remoteDesktop && !desktopRemoteDesktopWindowsSetupBusy && isDesktopDevicePeerAgentAuthorityCurrent(connection)),
         getMainWindow: () => mainWindow,
         changed: () => {
           if (desktopRemoteDesktopHost === remoteDesktop) {
@@ -9454,6 +9498,14 @@ function registerIpc(): void {
     });
   });
   desktopRemoteDesktopViewers.register();
+  ipcMain.handle("joko:remote-desktop-consent:read", (event, occurrence: unknown) =>
+    remoteDesktopConsentPrompt.read(assertCurrentMainApplicationDocumentSender(event, occurrence)));
+  ipcMain.handle("joko:remote-desktop-consent:answer", (event, occurrence: unknown, requestId: unknown, approve: unknown) => {
+    const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
+    if (typeof requestId !== "string" || typeof approve !== "boolean") throw new TypeError("Invalid Remote Desktop confirmation.");
+    if (!mainWindow?.isFocused() || desktopRemoteDesktopHost?.state !== undefined || powerMonitor.getSystemIdleState(1) === "locked") return false;
+    return remoteDesktopConsentPrompt.answer(document, requestId, approve);
+  });
   ipcMain.on(DESKTOP_CHANNELS.preferredSystemLocaleGet, (event, ...parameters: unknown[]) => {
     let locale: DesktopSystemLocale | undefined;
     try {

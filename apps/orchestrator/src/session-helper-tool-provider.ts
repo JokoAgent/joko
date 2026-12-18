@@ -326,6 +326,11 @@ const TERMINAL_HELPER_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
 ]);
 
 export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
+  nestedTool("list_machines", "product", "List this computer, the paired computers authorized for this turn, and the workspace's configured SSH hosts. Use the exact paired device ID for Wake-on-LAN.", objectSchema({}), true),
+  nestedTool("wake_machine", "control", "Wake a paired offline computer through an online same-network relay. Use the exact device_id from list_machines when its wake status is ready. Check list_machines again after sending.",
+    objectSchema({ device_id: { type: "string", minLength: 1, maxLength: 256 } }, ["device_id"]), false),
+  nestedTool("request_remote_control", "control", "Ask the person at an authorized online paired desktop to enable Remote Desktop. Use its exact device_id from list_machines and explain the purpose. Continue only after it reports enabled.",
+    objectSchema({ device_id: { type: "string", minLength: 1, maxLength: 256 }, purpose: { type: "string", minLength: 1, maxLength: 500 } }, ["device_id", "purpose"]), false),
   ...EXTERNAL_SESSION_IMPORT_TOOLS,
   ...GITHUB_READ_TOOLS,
   ...TERMINAL_HELPER_TOOLS,
@@ -740,6 +745,7 @@ export interface SessionHelperToolProviderOptions {
   readonly githubRead?: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly terminals?: () => TerminalProvider | undefined;
   readonly requestPhoneDiagnostics?: (context: BridgeToolCallContext, purpose: string) => string;
+  readonly machineAction?: (context: BridgeToolCallContext, targetDeviceId: string | undefined, signal: AbortSignal, purpose?: string) => Promise<unknown>;
   readonly approveTerminalAction?: (
     request: {
       readonly session: SessionDescriptor;
@@ -812,6 +818,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #githubRead: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly #terminals: () => TerminalProvider | undefined;
   readonly #requestPhoneDiagnostics: SessionHelperToolProviderOptions["requestPhoneDiagnostics"];
+  readonly #machineAction: SessionHelperToolProviderOptions["machineAction"];
   readonly #approveTerminalAction: SessionHelperToolProviderOptions["approveTerminalAction"];
   readonly #now: () => number;
   readonly #taskSenderPartner: NonNullable<SessionHelperToolProviderOptions["taskSenderPartner"]>;
@@ -828,13 +835,14 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#githubRead = options.githubRead ?? (() => undefined);
     this.#terminals = options.terminals ?? (() => undefined);
     this.#requestPhoneDiagnostics = options.requestPhoneDiagnostics;
+    this.#machineAction = options.machineAction;
     this.#approveTerminalAction = options.approveTerminalAction;
     this.#now = options.now ?? Date.now;
     this.#taskSenderPartner = options.taskSenderPartner ?? (() => undefined);
     this.#canSendTaskMessage = options.canSendTaskMessage ?? (() => true);
     this.#isPartnerCanonicalTask = options.isPartnerCanonicalTask ?? (() => false);
-    if (SESSION_HELPER_NESTED_TOOLS.length !== 42) {
-      throw new Error("The task helper catalog must expose exactly forty-two applicable nested tools.");
+    if (new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size !== SESSION_HELPER_NESTED_TOOLS.length) {
+      throw new Error("The task helper catalog contains a duplicate tool name.");
     }
   }
 
@@ -1286,6 +1294,18 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   ): Promise<unknown> {
     switch (name) {
       case "get_capabilities": return this.#getCapabilities(input, caller);
+      case "list_machines":
+      case "wake_machine":
+      case "request_remote_control": {
+        assertKeys(input, name === "request_remote_control" ? ["device_id", "purpose"] : name === "wake_machine" ? ["device_id"] : []);
+        if (!this.#machineAction) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "Paired computer controls are unavailable on this node.");
+        if (!context.localProductScope || caller.hidden || caller.remoteWorkspace || this.#isPartnerCanonicalTask(caller.id)
+          || isActiveIncomingPairedWorker(this.#store, caller.id)) {
+          throw new SessionHelperError("PERMISSION_DENIED", "Only ordinary local owner tasks can use paired computer controls.");
+        }
+        return this.#machineAction(context, name === "list_machines" ? undefined : requiredText(input, "device_id", 256),
+          signal ?? new AbortController().signal, name === "request_remote_control" ? requiredText(input, "purpose", 500) : undefined);
+      }
       case "get_current_session_id": return this.#getCurrentSessionId(input, caller);
       case "set_current_session_title": return this.#setCurrentSessionTitle(input, caller);
       case "rename_sessions": return this.#renameSessions(input);

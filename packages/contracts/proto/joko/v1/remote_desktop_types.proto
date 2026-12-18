@@ -4,6 +4,19 @@ package joko.v1;
 
 import "google/protobuf/timestamp.proto";
 
+enum RemoteDesktopConsentStatus {
+  REMOTE_DESKTOP_CONSENT_STATUS_UNSPECIFIED = 0;
+  REMOTE_DESKTOP_CONSENT_STATUS_ENABLED = 1;
+  REMOTE_DESKTOP_CONSENT_STATUS_DECLINED = 2;
+  REMOTE_DESKTOP_CONSENT_STATUS_BUSY = 3;
+  REMOTE_DESKTOP_CONSENT_STATUS_EXPIRED = 4;
+  REMOTE_DESKTOP_CONSENT_STATUS_UNAVAILABLE = 5;
+  REMOTE_DESKTOP_CONSENT_STATUS_OUTCOME_UNKNOWN = 6;
+}
+
+message RemoteDesktopConsentRequest { string purpose = 1; }
+message RemoteDesktopConsentResult { RemoteDesktopConsentStatus status = 1; }
+
 // Portable Remote Desktop values shared by the authenticated controller
 // service and the target-side DevicePeer command route. Screen, signaling,
 // input, and lease payloads are ephemeral and must never be persisted.
@@ -71,6 +84,7 @@ message RemoteDesktopCapabilities {
   // Grant input within the same lease/geometry request when explicitly requested.
   bool auto_control = 31;
   bool handoff_window = 32;
+  bool consent_available = 33;
 }
 
 enum RemoteDesktopSystemActionKind {

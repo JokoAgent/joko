@@ -3,9 +3,9 @@ import { publicConnectionCapabilities } from './connection-entries.js';
 import { assertManagedProviderOwner, ManagedProviderProxy } from "./managed-provider-proxy.js";
 import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
 import { createHostedAgentAutoReviewer } from "./hosted-agent-auto-review.js";
-import { richAnswerText, supportsModelSpeed } from "@joko/contracts";
+import { DevicePeerWakeStatus, RemoteDesktopConsentStatus, richAnswerText, supportsModelSpeed } from "@joko/contracts";
 import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
-import { hostname, userInfo } from "node:os";
+import { availableParallelism, freemem, hostname, loadavg, totalmem, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import {
@@ -345,6 +345,7 @@ import { PartnerWorkbenchToolProvider } from "./partner-workbench-tool-provider.
 import { CodeHostProjectProvider } from "@joko/code-host";
 import { PartnerToolBridgeProvider } from "./partner-tool-provider.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
+import { DevicePeerWake } from "./device-peer-wake.js";
 import {
   RemoteDesktopCoordinator,
   type RemoteDesktopIceConfigurationProvider
@@ -547,6 +548,7 @@ export interface OrchestratorApplication {
   readonly reviewCoordinator?: ReviewCoordinator;
   /** Authenticated reverse routes for exact controller-to-Device execution. */
   readonly devicePeers?: DevicePeerOwner;
+  readonly devicePeerWake?: DevicePeerWake;
   readonly hostedAgentSources?: HostedAgentSources;
   /** Ephemeral, peer-fenced Remote Desktop lease and signaling authority. */
   readonly remoteDesktop?: RemoteDesktopCoordinator;
@@ -1100,6 +1102,8 @@ export async function createOrchestratorApplication(
   });
   const devicePeers = new DevicePeerOwner({ store, localDesktopHostConnection: connection => connections.isLocalDesktopHostConnection(connection),
     onDeviceRevoked: (deviceId, listener) => connections.onDeviceRevoked(deviceId, listener) });
+  const devicePeerWake = new DevicePeerWake({ store, owner: devicePeers, vault: credentialVault,
+    onDeviceRevoked: (deviceId, listener) => connections.onDeviceRevoked(deviceId, listener) });
   const serverAccessMedia = new ServerAccessMedia({ config, store, serverId, credentials,
     isLocalDesktopRoute: identity => devicePeers.isLocalDesktopRoute(identity),
     fetch: createOutboundFetch(dependencies.resolveOutboundProxy, REMOTE_DESKTOP_ICE_RESPONSE_BYTES),
@@ -1466,6 +1470,45 @@ export async function createOrchestratorApplication(
     githubRead: () => githubReadService,
     terminals: () => terminals,
     requestPhoneDiagnostics: (context, purpose) => phoneDiagnostics.request(context, credentials.redactText(purpose)).requestId,
+    machineAction: async (context, targetDeviceId, signal, purpose) => {
+      const input = context.inputQueueItem && store.getQueueItem(context.inputQueueItem.id);
+      const operation = input && store.findOperation(input.operationId);
+      if (!input || input.sessionId !== context.sessionId || !operation?.connectionId) {
+        throw new Error("An original paired device is required for this task's machine controls.");
+      }
+      const controller = store.getConnection(operation.connectionId);
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        context.assertCurrent?.();
+        connections.fence(controller);
+      };
+      assertCurrent();
+      if (targetDeviceId !== undefined && purpose !== undefined) {
+        const peer = devicePeers.listForCapabilities(controller, ["remote_desktop"], { kind: "desktop" })
+          .find(device => device.targetDeviceId === targetDeviceId);
+        if (!peer) throw new Error("This paired desktop is unavailable for Remote Desktop confirmation.");
+        const status = await remoteDesktop.requestConsent(controller, peer, credentials.redactText(purpose).slice(0, 500), signal);
+        assertCurrent();
+        return { deviceId: targetDeviceId, status: RemoteDesktopConsentStatus[status].toLowerCase() };
+      }
+      if (targetDeviceId !== undefined) {
+        const requestId = context.effectIdentity ?? context.requestIdentity;
+        if (!requestId) throw new Error("The original native tool call has no wake request identity.");
+        const revoke = new AbortController();
+        const unlisten = connections.onRevoked(controller.id, () => revoke.abort());
+        try {
+          const result = await devicePeerWake.wake(controller, targetDeviceId, requestId, AbortSignal.any([signal, revoke.signal]), assertCurrent);
+          return { ...result, status: DevicePeerWakeStatus[result.status].toLowerCase() };
+        } finally { unlisten(); }
+      }
+      const paired = devicePeerWake.list(controller).map(({ status, ...device }) => ({ ...device, kind: "paired",
+        online: status === DevicePeerWakeStatus.ONLINE, wakeStatus: DevicePeerWakeStatus[status].toLowerCase() }));
+      const ssh = remoteHosts.list(context.targetId).map(host => ({ id: host.id, displayName: host.displayName ?? host.hostname,
+        kind: "ssh", status: host.status.state }));
+      assertCurrent();
+      return { machines: [{ deviceId: "local", displayName: contactSyncDisplayName(), kind: "local", platform: process.platform, online: true,
+        cpuCount: availableParallelism(), load: loadavg(), availableMemoryBytes: freemem(), totalMemoryBytes: totalmem() }, ...paired, ...ssh] };
+    },
     approveTerminalAction: async (request, signal) => {
       const host = sessionHostForHelperTools;
       const queueScope = request.context.inputQueueItem;
@@ -4533,6 +4576,7 @@ export async function createOrchestratorApplication(
     reviewCoordinator,
     devicePeers,
     remoteDesktop,
+    devicePeerWake,
     remoteExecution,
     remoteHosts,
     remoteBackendRuntimeSetup,

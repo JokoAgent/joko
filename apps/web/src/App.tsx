@@ -57,6 +57,7 @@ import { taskCopySourceSupported } from "./task-copy-ui.js";
 import { authenticatedConnectionKey } from "./connection-owner.js";
 import { DesktopVoiceConversationHost } from "./components/DesktopVoiceConversation.js";
 import { ProductFeedbackPage } from "./components/ProductFeedbackPage.js";
+import { RemoteDesktopConsentDialog } from "./components/RemoteDesktopConsentDialog.js";
 import { MergedTaskArchive } from "./components/MergedTaskArchive.js";
 import { useOfflineTaskInbox, usePairedTaskInbox } from "./offline-task-inbox.js";
 import type { RemoteInboxChoice } from "./task-inbox-sources.js";
@@ -319,7 +320,8 @@ function ConnectedAppControllerRoot(): JSX.Element {
     && !isExtensionApplicationWindow(window.location);
   const profile = controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
   return <><RuntimeProcessMonitorBroker controller={controller} />{applicationWindowOwner && <DesktopRemoteDesktopViewerBridge controller={controller} />}<StartupUpdateOverlay t={t} />{applicationWindowOwner && <DesktopGlobalVoiceBridge controller={controller} />}<DesktopExtensionFormHost controller={controller} t={t} /><AppWithController controller={controller} /><DesktopWindowControls t={t}
-    performanceOwner={profile && { id: profile.id, key: JSON.stringify([profile.id, profile.serverId, profile.deviceId, profile.origin]) }} /></>;
+    performanceOwner={profile && { id: profile.id, key: JSON.stringify([profile.id, profile.serverId, profile.deviceId, profile.origin]) }} />
+    {applicationWindowOwner && <RemoteDesktopConsentDialog locale={controller.state.effectiveLocale} />}</>;
 }
 
 /** Injectable application shell used by deterministic development harnesses. */

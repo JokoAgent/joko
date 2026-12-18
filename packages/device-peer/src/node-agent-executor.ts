@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+import { readWakeNetworkInterfaces, selectWakeNetworkRoutes, sendWakeNetworkPacket } from "./wake-on-lan.js";
 import {
   constants,
   type Dirent,
@@ -72,6 +73,9 @@ import {
   DevicePeerTerminalExitedResultSchema,
   DevicePeerTerminalOpenedResultSchema,
   DevicePeerTerminalOutputResultSchema,
+  DevicePeerWakeNetworkResultSchema,
+  RemoteDesktopConsentResultSchema,
+  RemoteDesktopConsentStatus,
   type RemoteDesktopClipboardContent,
   RemoteDesktopClipboardContentResultSchema,
   RemoteDesktopClipboardSyncResultSchema,
@@ -648,6 +652,23 @@ export class NodeDevicePeerAgentExecutor {
         }
         return { case: "remoteDesktopLockState", value: clone(RemoteDesktopLockStateResultSchema, value) };
       }
+      case "wakePeerNetwork": {
+        const targets = command.action.value.interfaces;
+        const routes = selectWakeNetworkRoutes(readWakeNetworkInterfaces(), targets);
+        if (routes.length === 0) throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);
+        let packetsSent = 0;
+        for (const route of routes) {
+          await sendWakeNetworkPacket(route, () => {
+            signal.throwIfAborted();
+            if (!selectWakeNetworkRoutes(readWakeNetworkInterfaces(), targets).some(candidate =>
+              candidate.localAddress === route.localAddress && candidate.broadcastAddress === route.broadcastAddress && candidate.targetMac === route.targetMac)) {
+              throw agentError(DevicePeerFailureCode.CAPABILITY_UNAVAILABLE, false);
+            }
+          }, signal);
+          packetsSent++;
+        }
+        return { case: "wakePeerNetwork", value: create(DevicePeerWakeNetworkResultSchema, { packetsSent }) };
+      }
       case "requestRemoteDesktopCredentials": {
         const request = command.action.value;
         const value = await this.#requireRemoteDesktop().requestCredentials({ controllerDeviceId: command.controllerDeviceId, request, signal });
@@ -676,6 +697,13 @@ export class NodeDevicePeerAgentExecutor {
           signal
         });
         return acknowledgement();
+      case "requestRemoteDesktopConsent": {
+        const host = this.#requireRemoteDesktop();
+        const result = await host.requestConsent?.({ controllerDeviceId: command.controllerDeviceId,
+          purpose: command.action.value.purpose, signal });
+        return { case: "remoteDesktopConsent", value: clone(RemoteDesktopConsentResultSchema,
+          result ?? create(RemoteDesktopConsentResultSchema, { status: RemoteDesktopConsentStatus.UNAVAILABLE })) };
+      }
       case "startRemoteDesktop": {
         this.#resetRemoteDesktopClipboardTransfer();
         const value = await this.#requireRemoteDesktop().start({
@@ -2021,12 +2049,14 @@ export function devicePeerCommandSpecification(action: DevicePeerCommand["action
     writeReverseForward: effect(DevicePeerCapabilityKind.FORWARDING),
     closeReverseForwardConnection: effect(DevicePeerCapabilityKind.FORWARDING),
     closeLoopbackListener: effect(DevicePeerCapabilityKind.FORWARDING),
+    wakePeerNetwork: effect(DevicePeerCapabilityKind.PROCESS),
     getRemoteDesktopCapabilities: readOnly(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     getRemoteDesktopLockState: readOnly(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     requestRemoteDesktopCredentials: effect(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     closeRemoteDesktopCredentials: effect(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     getRemoteDesktopPermissions: readOnly(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     showRemoteDesktopPermissionGuide: effect(DevicePeerCapabilityKind.REMOTE_DESKTOP),
+    requestRemoteDesktopConsent: effect(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     startRemoteDesktop: effect(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     heartbeatRemoteDesktop: effect(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     stopRemoteDesktop: effect(DevicePeerCapabilityKind.REMOTE_DESKTOP),
@@ -2212,9 +2242,19 @@ function validateCommandInput(command: DevicePeerCommand): void {
     case "showRemoteDesktopPermissionGuide":
       remoteDesktopControllerId(command.controllerDeviceId);
       return;
+    case "wakePeerNetwork":
+      remoteDesktopControllerId(command.controllerDeviceId);
+      if (command.action.value.interfaces.length === 0 || command.action.value.interfaces.length > 16) {
+        throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+      }
+      return;
     case "requestRemoteDesktopCredentials":
       remoteDesktopControllerId(command.controllerDeviceId);
       if (!isRemoteDesktopCredentialRequest(command.action.value)) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
+      return;
+    case "requestRemoteDesktopConsent":
+      remoteDesktopControllerId(command.controllerDeviceId);
+      if (!command.action.value.purpose.trim() || command.action.value.purpose.length > 500) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
       return;
     case "closeRemoteDesktopCredentials":
       remoteDesktopControllerId(command.controllerDeviceId);

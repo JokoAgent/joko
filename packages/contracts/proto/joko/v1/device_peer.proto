@@ -17,6 +17,8 @@ service DevicePeerService {
   rpc ListDevicePeerRecentDirectories(ListDevicePeerRecentDirectoriesRequest) returns (ListDevicePeerRecentDirectoriesResponse);
   rpc ListDevicePeerDirectories(ListDevicePeerDirectoriesRequest) returns (ListDevicePeerDirectoriesResponse);
   rpc InspectDevicePeerDirectory(InspectDevicePeerDirectoryRequest) returns (InspectDevicePeerDirectoryResponse);
+  rpc ListDevicePeerWakeTargets(ListDevicePeerWakeTargetsRequest) returns (ListDevicePeerWakeTargetsResponse);
+  rpc WakeDevicePeer(WakeDevicePeerRequest) returns (WakeDevicePeerResponse);
   rpc OpenDevicePeerAgentRoute(stream OpenDevicePeerAgentRouteRequest) returns (stream OpenDevicePeerAgentRouteResponse);
   // HTTP/1.1 production path: these two continuous streams form one
   // full-duplex route without polling. The bidi RPC remains available to
@@ -65,6 +67,44 @@ message ListDevicePeersRequest {
 message ListDevicePeersResponse {
   repeated DevicePeerDescriptor peers = 1;
   PageInfo page = 2;
+}
+
+enum DevicePeerWakeStatus {
+  DEVICE_PEER_WAKE_STATUS_UNSPECIFIED = 0;
+  DEVICE_PEER_WAKE_STATUS_ONLINE = 1;
+  DEVICE_PEER_WAKE_STATUS_READY = 2;
+  DEVICE_PEER_WAKE_STATUS_PROFILE_UNAVAILABLE = 3;
+  DEVICE_PEER_WAKE_STATUS_NO_SAME_NETWORK_RELAY = 4;
+  DEVICE_PEER_WAKE_STATUS_RATE_LIMITED = 5;
+  DEVICE_PEER_WAKE_STATUS_SENT = 6;
+  DEVICE_PEER_WAKE_STATUS_FAILED = 7;
+  DEVICE_PEER_WAKE_STATUS_OUTCOME_UNKNOWN = 8;
+}
+
+message DevicePeerWakeTarget {
+  string device_id = 1;
+  string display_name = 2;
+  string platform = 3;
+  DevicePeerWakeStatus status = 4;
+}
+
+message ListDevicePeerWakeTargetsRequest { PageRequest page = 1; }
+
+message ListDevicePeerWakeTargetsResponse {
+  repeated DevicePeerWakeTarget targets = 1;
+  PageInfo page = 2;
+}
+
+message WakeDevicePeerRequest {
+  string target_device_id = 1;
+  string request_id = 2;
+}
+
+message WakeDevicePeerResponse {
+  string target_device_id = 1;
+  DevicePeerWakeStatus status = 2;
+  uint32 packets_sent = 3;
+  uint32 retry_after_ms = 4;
 }
 
 enum DevicePeerDirectoryAvailability {
@@ -177,14 +217,28 @@ message DevicePeerAgentHello {
   DeviceNameSource device_name_source = 2;
   // An older service can ignore this offer and retain the original route.
   bool supports_desktop_setup_settings = 3;
+  // Host-provided private metadata. The controller RPC never projects it.
+  DevicePeerWakeNetwork wake_network = 4;
+}
+
+message DevicePeerWakeNetworkInterface {
+  string address = 1;
+  uint32 prefix_length = 2;
+  string mac = 3;
+}
+
+message DevicePeerWakeNetwork {
+  repeated DevicePeerWakeNetworkInterface interfaces = 1;
 }
 
 // After Hello, an otherwise-idle agent sends this marker at a bounded
 // interval with the exact accepted target_device_id, route_generation, and a
 // fresh request_id in the enclosing frame. The service re-fences the same
-// authenticated Connection and refreshes its liveness only; a heartbeat must
-// never advance Device, relation, route, or other content revisions.
-message DevicePeerAgentHeartbeat {}
+// authenticated Connection and refreshes its liveness. Changed private
+// network metadata does not advance Device, relation, or route revisions.
+message DevicePeerAgentHeartbeat {
+  DevicePeerWakeNetwork wake_network = 1;
+}
 
 message DevicePeerAgentRouteAccepted {
   repeated DevicePeerCapabilityKind capabilities = 1;
@@ -579,6 +633,8 @@ message DevicePeerCommand {
     DevicePeerInvokeHostedAgentAction invoke_hosted_agent = 77;
     DevicePeerReadDesktopSetupSettingsAction read_desktop_setup_settings = 78;
     DevicePeerApplyDesktopSetupSettingAction apply_desktop_setup_setting = 79;
+    DevicePeerWakeNetwork wake_peer_network = 80;
+    RemoteDesktopConsentRequest request_remote_desktop_consent = 81;
   }
 }
 
@@ -777,9 +833,13 @@ message DevicePeerAgentResult {
     DevicePeerHostedAgentResult hosted_agent = 60;
     DevicePeerDesktopSetupSettingsResult desktop_setup_settings = 61;
     DevicePeerDesktopSetupSettingResult desktop_setup_setting = 62;
+    DevicePeerWakeNetworkResult wake_peer_network = 63;
+    RemoteDesktopConsentResult remote_desktop_consent = 64;
     DevicePeerFailure failure = 30;
   }
 }
+
+message DevicePeerWakeNetworkResult { uint32 packets_sent = 1; }
 
 // The enclosing request_id is the command to abort.
 message DevicePeerAbortCommand {}

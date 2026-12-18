@@ -36,6 +36,21 @@ afterEach(async () => {
 });
 
 describe("RemoteDesktopCoordinator", () => {
+  it("routes an explicit consent request to the original desktop and returns its decision without starting a lease", async () => {
+    const fake = new FakeDevicePeerOwner();
+    const coordinator = fakeCoordinator(fake).coordinator;
+    fake.dispatchHandler = async (_authority, input) => {
+      if (input.action === "getRemoteDesktopCapabilities") return completed(result("remoteDesktopCapabilities",
+        create(contract.RemoteDesktopCapabilitiesSchema, { protocolVersion: 1, platform: "win32", consentAvailable: true,
+          permissions: { screenRecording: contract.RemoteDesktopPermissionStatus.GRANTED, accessibility: contract.RemoteDesktopPermissionStatus.GRANTED } })));
+      const request = input.payload as contract.DevicePeerCommand;
+      expect(request.action).toMatchObject({ case: "requestRemoteDesktopConsent", value: { purpose: "Check the original window" } });
+      return completed(result("remoteDesktopConsent", create(contract.RemoteDesktopConsentResultSchema,
+        { status: contract.RemoteDesktopConsentStatus.DECLINED })));
+    };
+    await expect(coordinator.requestConsent(connection, identity, "Check the original window", signal)).resolves.toBe(contract.RemoteDesktopConsentStatus.DECLINED);
+    expect(fake.calls.map(call => call.input.action)).toEqual(["getRemoteDesktopCapabilities", "requestRemoteDesktopConsent"]);
+  });
   it("binds optional UDP offer/trickle to the exact attempt, translates native cursors and retires it on revocation", async () => {
     const fake = new FakeDevicePeerOwner(), revocations = new RevocationHarness();
     let context!: Parameters<NonNullable<RemoteDesktopCoordinatorOptions["udpMapping"]>["mapAnswer"]>[0];

@@ -3,6 +3,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { create } from "@bufbuild/protobuf";
 import {
   RemoteDesktopCapabilitiesSchema,
+  RemoteDesktopConsentStatus,
+  RemoteDesktopConsentResultSchema,
   RemoteDesktopClipboardContentSchema,
   RemoteDesktopClipboardSyncResultSchema,
   RemoteDesktopClipboardVersionResultSchema,
@@ -162,6 +164,7 @@ export interface DesktopRemoteDesktopHostDependencies {
   };
   readonly systemAudio: boolean;
   enabled(): boolean;
+  readonly requestConsent?: (request: DevicePeerRemoteDesktopHostRequest & { readonly purpose: string }) => Promise<RemoteDesktopConsentStatus>;
   sessionState(signal: AbortSignal): Promise<DesktopRemoteDesktopSessionState>;
   lockSessionState?(signal: AbortSignal): Promise<DesktopRemoteDesktopSessionState>;
   displays(signal: AbortSignal): readonly RemoteDesktopDisplay[] | Promise<readonly RemoteDesktopDisplay[]>;
@@ -692,6 +695,7 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
     return create(RemoteDesktopCapabilitiesSchema, {
       protocolVersion: value.version,
       enabled: value.enabled,
+      consentAvailable: this.#dependencies.requestConsent !== undefined,
       canControl: value.canControl,
       autoControl: value.autoControl === true,
       handoffWindow: value.handoffWindow === true,
@@ -737,6 +741,16 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
 
   async showPermissionGuide(request: DevicePeerRemoteDesktopHostRequest): Promise<void> {
     await this.#request(request, { op: "permissions", action: "guide" });
+  }
+
+  async requestConsent(request: DevicePeerRemoteDesktopHostRequest & { readonly purpose: string }) {
+    throwIfAborted(request.signal);
+    if (this.#retired || !validControllerId(request.controllerDeviceId)) throw failure(RemoteDesktopFailureReason.AUTHORITY_CHANGED, false);
+    if (this.#dependencies.enabled()) return create(RemoteDesktopConsentResultSchema, { status: RemoteDesktopConsentStatus.ENABLED });
+    const status = await this.#dependencies.requestConsent?.(request) ?? RemoteDesktopConsentStatus.UNAVAILABLE;
+    throwIfAborted(request.signal);
+    if (this.#retired) throw failure(RemoteDesktopFailureReason.AUTHORITY_CHANGED, false);
+    return create(RemoteDesktopConsentResultSchema, { status });
   }
 
   async start(request: DevicePeerRemoteDesktopHostRequest & {

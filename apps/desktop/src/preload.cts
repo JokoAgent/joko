@@ -1476,6 +1476,17 @@ const desktopApi = Object.freeze({
       ipcRenderer.invoke(DESKTOP_CHANNELS.managedOrchestratorCompleteLogout)
   }),
   remoteDesktop: Object.freeze({
+    ...(mainDocumentOccurrence === undefined ? {} : { consent: Object.freeze({
+      read: (): Promise<import("@joko/contracts").DesktopRemoteDesktopConsentPrompt | undefined> =>
+        ipcRenderer.invoke("joko:remote-desktop-consent:read", mainDocumentOccurrence),
+      answer: (requestId: string, approve: boolean): Promise<boolean> =>
+        ipcRenderer.invoke("joko:remote-desktop-consent:answer", mainDocumentOccurrence, requestId, approve),
+      subscribe: (callback: (prompt: import("@joko/contracts").DesktopRemoteDesktopConsentPrompt | undefined) => void): (() => void) => {
+        const observed = (_event: IpcRendererEvent, prompt: import("@joko/contracts").DesktopRemoteDesktopConsentPrompt | undefined) => callback(prompt);
+        ipcRenderer.on("joko:remote-desktop-consent:changed", observed);
+        return () => { ipcRenderer.removeListener("joko:remote-desktop-consent:changed", observed); };
+      }
+    }) }),
     setAppearance: (dark: boolean): Promise<void> => mainDocumentOccurrence === undefined || typeof dark !== "boolean"
       ? Promise.reject(new TypeError("Remote Desktop appearance requires the current main Document and a boolean."))
       : ipcRenderer.invoke(DESKTOP_CHANNELS.remoteDesktopSetAppearance, mainDocumentOccurrence, dark),

@@ -26,7 +26,8 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { OperationMutationSchema } from "@joko/contracts";
 import { PhoneDiagnosticsService, type PhoneDiagnosticRequest, type ResolvePhoneDiagnosticRequestRequest,
   type ResolvePhoneDiagnosticRequestResponse } from "@joko/contracts";
-import { DevicePeerService, RemoteHostService, type RemoteHost } from "@joko/contracts";
+import { DevicePeerService, DevicePeerWakeStatus, RemoteHostService, type DevicePeerWakeTarget, type RemoteHost,
+  type WakeDevicePeerResponse } from "@joko/contracts";
 import { RemoteDesktopSystemActionKind, type RemoteDesktopSystemAction } from "@joko/contracts";
 import { CollaborationService } from "@joko/contracts";
 import { ObjectiveService } from "@joko/contracts";
@@ -269,6 +270,8 @@ export interface MobileNetwork {
   authorizeNewDevice?(credential: PairedCredential, signal?: AbortSignal, options?: NewDeviceAuthorizationOptions): Promise<NodePairingInvitation>;
   completePairing(origin: string, challengeId: string, code: string, deviceName: string, platform: string, deviceNameSource: DeviceNameSource, signal?: AbortSignal): Promise<{ credential: PairedCredential; identity: NodeIdentity }>;
   readOwner(credential: PairedCredential, deviceNameSource: DeviceNameSource | undefined, signal?: AbortSignal): Promise<{ connection: Connection; device: Device; snapshot: Snapshot }>;
+  listDevicePeerWakeTargets?(credential: PairedCredential, signal: AbortSignal): Promise<readonly DevicePeerWakeTarget[] | undefined>;
+  wakeDevicePeer?(credential: PairedCredential, deviceId: string, requestId: string, signal: AbortSignal): Promise<WakeDevicePeerResponse>;
   listRemoteDesktopHosts?(credential: PairedCredential, signal?: AbortSignal): Promise<readonly DevicePeerDescriptor[]>;
   getRemoteDesktopCapabilities?(credential: PairedCredential, peer: DevicePeerRouteIdentity,
     signal?: AbortSignal): Promise<RemoteDesktopCapabilities>;
@@ -1874,6 +1877,41 @@ export const mobileNetwork: MobileNetwork = {
       tokens.add(next); pageToken = next;
     }
     throw new Error("The model source task computer catalog exceeded its page limit.");
+  },
+  async listDevicePeerWakeTargets(credential, signal) {
+    const client = createClient(DevicePeerService, credentialTransport(credential));
+    const targets = new Map<string, DevicePeerWakeTarget>();
+    const tokens = new Set<string>();
+    let pageToken = "";
+    try {
+      for (let index = 0; index < 20; index++) {
+        const page = await client.listDevicePeerWakeTargets({ page: { pageSize: 100, pageToken } }, options(signal));
+        signal.throwIfAborted();
+        for (const target of page.targets) {
+          if (!target.deviceId || targets.has(target.deviceId)) throw new Error("The wake target directory returned an invalid device identity.");
+          targets.set(target.deviceId, target);
+        }
+        const next = page.page?.nextPageToken ?? "";
+        if (!next) return [...targets.values()];
+        if (next.length > 2_048 || tokens.has(next)) throw new Error("The wake target directory cursor is invalid.");
+        tokens.add(next);
+        pageToken = next;
+      }
+      throw new Error("The wake target directory exceeded its page limit.");
+    } catch (error) {
+      if (error instanceof ConnectError && error.code === Code.Unimplemented) return undefined;
+      throw error;
+    }
+  },
+  async wakeDevicePeer(credential, targetDeviceId, requestId, signal) {
+    const result = await createClient(DevicePeerService, credentialTransport(credential))
+      .wakeDevicePeer({ targetDeviceId, requestId }, options(signal));
+    signal.throwIfAborted();
+    if (result.targetDeviceId !== targetDeviceId || result.status === DevicePeerWakeStatus.UNSPECIFIED
+      || (result.status === DevicePeerWakeStatus.SENT) !== (result.packetsSent > 0)) {
+      throw new Error("The node returned an invalid wake receipt.");
+    }
+    return result;
   },
   async getTaskProviderGroupRebalance(credential, sessionId, generation, signal) {
     const result = await createClient(ProviderGroupService, credentialTransport(credential)).getTaskProviderGroupRebalance({ sessionId, generation }, options(signal));

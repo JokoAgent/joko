@@ -7,6 +7,7 @@ import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
 import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedPartnerConversation, type ViewedPartnerReply, type ViewedTaskAttention } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
+import type { MobileDeviceWakeTransport } from "./mobile-device-wake";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, PAIRED_WORKER_SELECTION_CHANGED_CODE, ErrorInfoSchema, type ManagePairedWorkerRequest } from "@joko/contracts";
 import { findTrustedPairedProfile, verifyWorkerDispatch, type WorkerDispatchApi } from "@joko/contracts";
 import { assertExecutionSelection, mobileExecutionDevices, mobileExecutionTargets, mobilePairedOperation, mobilePairedOutcome, ownsMobilePairedOperation, pairedOwnerDigest, pairedWorkerOpen, pairedWorkerUpdate,
@@ -4309,6 +4310,27 @@ export class MobileClient {
       || expectedResourceId !== undefined && payload.value.resourceId !== expectedResourceId) {
       throw new Error("The Joko node completed the package change without its original Resource result.");
     }
+  }
+
+  deviceWakeTransport(): MobileDeviceWakeTransport | undefined {
+    const credential = this.#credential;
+    const ownerKey = this.#remoteDesktopOwnerKey(true);
+    const list = this.network.listDevicePeerWakeTargets;
+    const wake = this.network.wakeDevicePeer;
+    if (!credential || !ownerKey || !list || !wake || this.#state.status !== "connected") return;
+    const isCurrent = () => !this.#disposed && this.#credential === credential && this.#state.status === "connected"
+      && this.#remoteDesktopOwnerKey(true) === ownerKey;
+    const checked = async <T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+      signal.throwIfAborted();
+      if (!isCurrent()) throw new Error("The paired node for this wake request changed.");
+      const result = await operation();
+      signal.throwIfAborted();
+      if (!isCurrent()) throw new Error("The paired node for this wake request changed.");
+      return result;
+    };
+    return { ownerKey, isCurrent,
+      list: (signal: AbortSignal) => checked(() => list.call(this.network, credential, signal), signal),
+      wake: (deviceId: string, requestId: string, signal: AbortSignal) => checked(() => wake.call(this.network, credential, deviceId, requestId, signal), signal) };
   }
 
   remoteDesktopTransport(): MobileRemoteDesktopTransport | undefined {

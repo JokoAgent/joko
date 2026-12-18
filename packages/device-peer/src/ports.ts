@@ -185,6 +185,7 @@ export interface DevicePeerRemoteDesktopHostPort {
   getCapabilities(request: DevicePeerRemoteDesktopHostRequest): Promise<RemoteDesktopCapabilities>;
   getPermissions(request: DevicePeerRemoteDesktopHostRequest): Promise<RemoteDesktopPermissions>;
   showPermissionGuide(request: DevicePeerRemoteDesktopHostRequest): Promise<void>;
+  requestConsent?(request: DevicePeerRemoteDesktopHostRequest & { readonly purpose: string }): Promise<import("@joko/contracts").RemoteDesktopConsentResult>;
   start(request: DevicePeerRemoteDesktopHostRequest & {
     readonly displayId: string;
     readonly mode: RemoteDesktopStartMode;

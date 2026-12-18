@@ -30,6 +30,7 @@ import {
 
 import type { NodeDevicePeerAgentExecutor } from "./node-agent-executor.js";
 import { DEVICE_PEER_AGENT_AUTHORIZATION_HEADER } from "./protocol.js";
+import { readWakeNetworkInterfaces } from "./wake-on-lan.js";
 
 const MAXIMUM_ROUTE_REQUEST_IDS = 8_192;
 const MAXIMUM_ACTIVE_COMMANDS = 256;
@@ -203,6 +204,7 @@ export async function runNodeDevicePeerAgentRoute(
           capabilities: options.executor.capabilities.filter(value => value !== DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS),
           supportsDesktopSetupSettings: options.connection.expectedDeviceKind === DeviceKind.DESKTOP
             && options.executor.capabilities.includes(DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS),
+          wakeNetwork: { interfaces: readWakeNetworkInterfaces() },
           deviceNameSource: create(DeviceNameSourceSchema, { defaultDisplayName })
         })
       }
@@ -376,7 +378,7 @@ async function pumpHeartbeats(input: HeartbeatOptions): Promise<void> {
         requestId,
         payload: {
           case: "heartbeat",
-          value: create(DevicePeerAgentHeartbeatSchema)
+          value: create(DevicePeerAgentHeartbeatSchema, { wakeNetwork: { interfaces: readWakeNetworkInterfaces() } })
         }
       }));
     }

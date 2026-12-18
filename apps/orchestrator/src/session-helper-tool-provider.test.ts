@@ -31,10 +31,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(42);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(42);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(2);
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(20);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(45);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(45);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(22);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(9);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
@@ -46,8 +46,8 @@ describe("SessionHelperToolBridgeProvider", () => {
     const overview = resultData(await provider.callTool("list_tools", {}, undefined, context()));
     expect(overview).toEqual({
       categories: [
-        { name: "product", tool_count: 2 },
-        { name: "control", tool_count: 20 },
+        { name: "product", tool_count: 3 },
+        { name: "control", tool_count: 22 },
         { name: "history", tool_count: 9 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
@@ -62,6 +62,8 @@ describe("SessionHelperToolBridgeProvider", () => {
       context()
     )) as { tools: readonly Record<string, unknown>[] };
     expect(control.tools.map((tool) => tool["name"])).toEqual([
+      "wake_machine",
+      "request_remote_control",
       "scan_importable_sessions",
       "import_sessions",
       "get_session_import_status",

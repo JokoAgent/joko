@@ -177,6 +177,7 @@ export class RemoteDesktopCoordinator {
   readonly #expiredResumes = new Map<string, RemoteDesktopExpiredResume>();
   readonly #revocationSubscriptions = new Map<string, () => void>();
   readonly #exitAborts = new Set<AbortController>();
+  readonly #consents = new Map<AbortController, DevicePeerAuthority>();
   readonly #credentialHandles = new Map<string, RemoteDesktopCredentialOccurrence>();
   #closed = false;
   #closePromise: Promise<void> | undefined;
@@ -191,6 +192,10 @@ export class RemoteDesktopCoordinator {
 
   get localUdpRetirementRequired(): boolean { return this.#udpMapping !== undefined; }
   reconcileLeaseAuthorities(): void {
+    for (const [abort, authority] of this.#consents) {
+      try { authority.assertCurrent(["remote_desktop"]); }
+      catch { abort.abort(); }
+    }
     for (const state of [...this.#leases.values()]) {
       try { state.cleanupAuthority.assertCurrent(["remote_desktop"]); }
       catch {
@@ -236,6 +241,36 @@ export class RemoteDesktopCoordinator {
     ), signal, "remoteDesktopPermissions", "joko.v1.RemoteDesktopPermissions");
     validatePermissions(value);
     return value;
+  }
+
+  async requestConsent(connection: ConnectionRecord, identity: DevicePeerSelectionIdentity, purpose: string,
+    signal: AbortSignal): Promise<contract.RemoteDesktopConsentStatus> {
+    const Status = contract.RemoteDesktopConsentStatus;
+    if (!purpose.trim() || purpose.length > 500) throw invalidArgument("A purpose for Remote Desktop is required.");
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(47_000)]);
+    const capabilities = await this.getCapabilities(connection, identity, deadline);
+    if (capabilities.enabled) return Status.ENABLED;
+    if (!capabilities.consentAvailable) return Status.UNAVAILABLE;
+    const authority = this.#capture(connection, identity);
+    const abort = new AbortController();
+    this.#consents.set(abort, authority);
+    this.#exitAborts.add(abort);
+    try {
+      const result = await this.#dispatch<contract.RemoteDesktopConsentResult>(authority, remoteDesktopCommand(
+        "requestRemoteDesktopConsent", create(contract.RemoteDesktopConsentRequestSchema, { purpose }), "side_effect"),
+      AbortSignal.any([deadline, abort.signal]), "remoteDesktopConsent", "joko.v1.RemoteDesktopConsentResult");
+      if (![Status.ENABLED, Status.DECLINED, Status.BUSY, Status.EXPIRED, Status.UNAVAILABLE, Status.OUTCOME_UNKNOWN].includes(result.status)) {
+        throw invalidTargetResponse();
+      }
+      authority.assertCurrent(["remote_desktop"]);
+      return result.status;
+    } catch (error) {
+      if (error instanceof RemoteDesktopOutcomeUnknownError) return Status.OUTCOME_UNKNOWN;
+      throw error;
+    } finally {
+      this.#consents.delete(abort);
+      this.#exitAborts.delete(abort);
+    }
   }
 
   async getLockState(
@@ -1696,7 +1731,7 @@ type RemoteDesktopActionCase = Extract<
     | `transferRemoteDesktopClipboardText` | `transferRemoteDesktopClipboardContent`
     | `listRemoteDesktopDisplayModes` | `setRemoteDesktopDisplayMode` | `setRemoteDesktopHostMute`
     | `setRemoteDesktopViewerDisplay` | `restoreRemoteDesktopViewerDisplay`
-    | `setRemoteDesktopClipboardSync` | `setRemoteDesktopPrivacyScreen` | `requestRemoteDesktopCredentials`
+    | `setRemoteDesktopClipboardSync` | `setRemoteDesktopPrivacyScreen` | `requestRemoteDesktopCredentials` | `requestRemoteDesktopConsent`
     | `performRemoteDesktopSystemAction` }
 >["case"];
 
