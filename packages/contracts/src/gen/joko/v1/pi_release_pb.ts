@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/pi_release.proto.
  */
 export const file_joko_v1_pi_release: GenFile = /*@__PURE__*/
-  fileDesc("Chhqb2tvL3YxL3BpX3JlbGVhc2UucHJvdG8SB2pva28udjEiNAoYR2V0UGlSZWxlYXNlU3RhdGVSZXF1ZXN0EhgKEHRhcmdldF9kZXZpY2VfaWQYASABKAkiMgoWQ2hlY2tQaVJlbGVhc2VzUmVxdWVzdBIYChB0YXJnZXRfZGV2aWNlX2lkGAEgASgJIqkCCg5QaVJlbGVhc2VTdGF0ZRIXCg9idW5kbGVkX3ZlcnNpb24YASABKAkSFwoPY3VycmVudF92ZXJzaW9uGAIgASgJEhgKEHNlbGVjdGVkX3ZlcnNpb24YAyABKAkSGgoSaW5zdGFsbGVkX3ZlcnNpb25zGAQgAygJEhgKEHJlc3RhcnRfcmVxdWlyZWQYBSABKAgSGgoSbWFuYWdlZF9leHRlcm5hbGx5GAYgASgIEhkKEXNlbGVjdGlvbl9pbnZhbGlkGAcgASgIEhoKEnNlbGVjdGlvbl9yZXZpc2lvbhgIIAEoBBImCgVwaGFzZRgJIAEoDjIXLmpva28udjEuUGlSZWxlYXNlUGhhc2USGgoSaW5zdGFsbGluZ192ZXJzaW9uGAogASgJIk0KF0NoZWNrUGlSZWxlYXNlc1Jlc3BvbnNlEhYKDmxhdGVzdF92ZXJzaW9uGAEgASgJEhoKEnB1Ymxpc2hlZF92ZXJzaW9ucxgCIAMoCSJoChZTZWxlY3RQaVJlbGVhc2VSZXF1ZXN0Eg8KB3ZlcnNpb24YASABKAkSIwobZXhwZWN0ZWRfc2VsZWN0aW9uX3JldmlzaW9uGAIgASgEEhgKEHRhcmdldF9kZXZpY2VfaWQYAyABKAkqdAoOUGlSZWxlYXNlUGhhc2USIAocUElfUkVMRUFTRV9QSEFTRV9VTlNQRUNJRklFRBAAEiAKHFBJX1JFTEVBU0VfUEhBU0VfRE9XTkxPQURJTkcQARIeChpQSV9SRUxFQVNFX1BIQVNFX1ZFUklGWUlORxACMoYCChBQaVJlbGVhc2VTZXJ2aWNlEk8KEUdldFBpUmVsZWFzZVN0YXRlEiEuam9rby52MS5HZXRQaVJlbGVhc2VTdGF0ZVJlcXVlc3QaFy5qb2tvLnYxLlBpUmVsZWFzZVN0YXRlElQKD0NoZWNrUGlSZWxlYXNlcxIfLmpva28udjEuQ2hlY2tQaVJlbGVhc2VzUmVxdWVzdBogLmpva28udjEuQ2hlY2tQaVJlbGVhc2VzUmVzcG9uc2USSwoPU2VsZWN0UGlSZWxlYXNlEh8uam9rby52MS5TZWxlY3RQaVJlbGVhc2VSZXF1ZXN0Ghcuam9rby52MS5QaVJlbGVhc2VTdGF0ZWIGcHJvdG8z");
+  fileDesc("Chhqb2tvL3YxL3BpX3JlbGVhc2UucHJvdG8SB2pva28udjEiNAoYR2V0UGlSZWxlYXNlU3RhdGVSZXF1ZXN0EhgKEHRhcmdldF9kZXZpY2VfaWQYASABKAkiMgoWQ2hlY2tQaVJlbGVhc2VzUmVxdWVzdBIYChB0YXJnZXRfZGV2aWNlX2lkGAEgASgJIqkCCg5QaVJlbGVhc2VTdGF0ZRIXCg9idW5kbGVkX3ZlcnNpb24YASABKAkSFwoPY3VycmVudF92ZXJzaW9uGAIgASgJEhgKEHNlbGVjdGVkX3ZlcnNpb24YAyABKAkSGgoSaW5zdGFsbGVkX3ZlcnNpb25zGAQgAygJEhgKEHJlc3RhcnRfcmVxdWlyZWQYBSABKAgSGgoSbWFuYWdlZF9leHRlcm5hbGx5GAYgASgIEhkKEXNlbGVjdGlvbl9pbnZhbGlkGAcgASgIEhoKEnNlbGVjdGlvbl9yZXZpc2lvbhgIIAEoBBImCgVwaGFzZRgJIAEoDjIXLmpva28udjEuUGlSZWxlYXNlUGhhc2USGgoSaW5zdGFsbGluZ192ZXJzaW9uGAogASgJIrQCChlHZXRQaVJlbGVhc2VTdGF0ZVJlc3BvbnNlEhcKD2J1bmRsZWRfdmVyc2lvbhgBIAEoCRIXCg9jdXJyZW50X3ZlcnNpb24YAiABKAkSGAoQc2VsZWN0ZWRfdmVyc2lvbhgDIAEoCRIaChJpbnN0YWxsZWRfdmVyc2lvbnMYBCADKAkSGAoQcmVzdGFydF9yZXF1aXJlZBgFIAEoCBIaChJtYW5hZ2VkX2V4dGVybmFsbHkYBiABKAgSGQoRc2VsZWN0aW9uX2ludmFsaWQYByABKAgSGgoSc2VsZWN0aW9uX3JldmlzaW9uGAggASgEEiYKBXBoYXNlGAkgASgOMhcuam9rby52MS5QaVJlbGVhc2VQaGFzZRIaChJpbnN0YWxsaW5nX3ZlcnNpb24YCiABKAkisgIKF1NlbGVjdFBpUmVsZWFzZVJlc3BvbnNlEhcKD2J1bmRsZWRfdmVyc2lvbhgBIAEoCRIXCg9jdXJyZW50X3ZlcnNpb24YAiABKAkSGAoQc2VsZWN0ZWRfdmVyc2lvbhgDIAEoCRIaChJpbnN0YWxsZWRfdmVyc2lvbnMYBCADKAkSGAoQcmVzdGFydF9yZXF1aXJlZBgFIAEoCBIaChJtYW5hZ2VkX2V4dGVybmFsbHkYBiABKAgSGQoRc2VsZWN0aW9uX2ludmFsaWQYByABKAgSGgoSc2VsZWN0aW9uX3JldmlzaW9uGAggASgEEiYKBXBoYXNlGAkgASgOMhcuam9rby52MS5QaVJlbGVhc2VQaGFzZRIaChJpbnN0YWxsaW5nX3ZlcnNpb24YCiABKAkiTQoXQ2hlY2tQaVJlbGVhc2VzUmVzcG9uc2USFgoObGF0ZXN0X3ZlcnNpb24YASABKAkSGgoScHVibGlzaGVkX3ZlcnNpb25zGAIgAygJImgKFlNlbGVjdFBpUmVsZWFzZVJlcXVlc3QSDwoHdmVyc2lvbhgBIAEoCRIjChtleHBlY3RlZF9zZWxlY3Rpb25fcmV2aXNpb24YAiABKAQSGAoQdGFyZ2V0X2RldmljZV9pZBgDIAEoCSp0Cg5QaVJlbGVhc2VQaGFzZRIgChxQSV9SRUxFQVNFX1BIQVNFX1VOU1BFQ0lGSUVEEAASIAocUElfUkVMRUFTRV9QSEFTRV9ET1dOTE9BRElORxABEh4KGlBJX1JFTEVBU0VfUEhBU0VfVkVSSUZZSU5HEAIymgIKEFBpUmVsZWFzZVNlcnZpY2USWgoRR2V0UGlSZWxlYXNlU3RhdGUSIS5qb2tvLnYxLkdldFBpUmVsZWFzZVN0YXRlUmVxdWVzdBoiLmpva28udjEuR2V0UGlSZWxlYXNlU3RhdGVSZXNwb25zZRJUCg9DaGVja1BpUmVsZWFzZXMSHy5qb2tvLnYxLkNoZWNrUGlSZWxlYXNlc1JlcXVlc3QaIC5qb2tvLnYxLkNoZWNrUGlSZWxlYXNlc1Jlc3BvbnNlElQKD1NlbGVjdFBpUmVsZWFzZRIfLmpva28udjEuU2VsZWN0UGlSZWxlYXNlUmVxdWVzdBogLmpva28udjEuU2VsZWN0UGlSZWxlYXNlUmVzcG9uc2ViBnByb3RvMw");
 
 /**
  * @generated from message joko.v1.GetPiReleaseStateRequest
@@ -109,6 +109,133 @@ export const PiReleaseStateSchema: GenMessage<PiReleaseState> = /*@__PURE__*/
   messageDesc(file_joko_v1_pi_release, 2);
 
 /**
+ * Keep the original PiReleaseState field numbers and wire types for clients
+ * already using these two RPCs.
+ *
+ * @generated from message joko.v1.GetPiReleaseStateResponse
+ */
+export type GetPiReleaseStateResponse = Message<"joko.v1.GetPiReleaseStateResponse"> & {
+  /**
+   * @generated from field: string bundled_version = 1;
+   */
+  bundledVersion: string;
+
+  /**
+   * @generated from field: string current_version = 2;
+   */
+  currentVersion: string;
+
+  /**
+   * @generated from field: string selected_version = 3;
+   */
+  selectedVersion: string;
+
+  /**
+   * @generated from field: repeated string installed_versions = 4;
+   */
+  installedVersions: string[];
+
+  /**
+   * @generated from field: bool restart_required = 5;
+   */
+  restartRequired: boolean;
+
+  /**
+   * @generated from field: bool managed_externally = 6;
+   */
+  managedExternally: boolean;
+
+  /**
+   * @generated from field: bool selection_invalid = 7;
+   */
+  selectionInvalid: boolean;
+
+  /**
+   * @generated from field: uint64 selection_revision = 8;
+   */
+  selectionRevision: bigint;
+
+  /**
+   * @generated from field: joko.v1.PiReleasePhase phase = 9;
+   */
+  phase: PiReleasePhase;
+
+  /**
+   * @generated from field: string installing_version = 10;
+   */
+  installingVersion: string;
+};
+
+/**
+ * Describes the message joko.v1.GetPiReleaseStateResponse.
+ * Use `create(GetPiReleaseStateResponseSchema)` to create a new message.
+ */
+export const GetPiReleaseStateResponseSchema: GenMessage<GetPiReleaseStateResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_pi_release, 3);
+
+/**
+ * @generated from message joko.v1.SelectPiReleaseResponse
+ */
+export type SelectPiReleaseResponse = Message<"joko.v1.SelectPiReleaseResponse"> & {
+  /**
+   * @generated from field: string bundled_version = 1;
+   */
+  bundledVersion: string;
+
+  /**
+   * @generated from field: string current_version = 2;
+   */
+  currentVersion: string;
+
+  /**
+   * @generated from field: string selected_version = 3;
+   */
+  selectedVersion: string;
+
+  /**
+   * @generated from field: repeated string installed_versions = 4;
+   */
+  installedVersions: string[];
+
+  /**
+   * @generated from field: bool restart_required = 5;
+   */
+  restartRequired: boolean;
+
+  /**
+   * @generated from field: bool managed_externally = 6;
+   */
+  managedExternally: boolean;
+
+  /**
+   * @generated from field: bool selection_invalid = 7;
+   */
+  selectionInvalid: boolean;
+
+  /**
+   * @generated from field: uint64 selection_revision = 8;
+   */
+  selectionRevision: bigint;
+
+  /**
+   * @generated from field: joko.v1.PiReleasePhase phase = 9;
+   */
+  phase: PiReleasePhase;
+
+  /**
+   * @generated from field: string installing_version = 10;
+   */
+  installingVersion: string;
+};
+
+/**
+ * Describes the message joko.v1.SelectPiReleaseResponse.
+ * Use `create(SelectPiReleaseResponseSchema)` to create a new message.
+ */
+export const SelectPiReleaseResponseSchema: GenMessage<SelectPiReleaseResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_pi_release, 4);
+
+/**
  * @generated from message joko.v1.CheckPiReleasesResponse
  */
 export type CheckPiReleasesResponse = Message<"joko.v1.CheckPiReleasesResponse"> & {
@@ -128,7 +255,7 @@ export type CheckPiReleasesResponse = Message<"joko.v1.CheckPiReleasesResponse">
  * Use `create(CheckPiReleasesResponseSchema)` to create a new message.
  */
 export const CheckPiReleasesResponseSchema: GenMessage<CheckPiReleasesResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_pi_release, 3);
+  messageDesc(file_joko_v1_pi_release, 5);
 
 /**
  * @generated from message joko.v1.SelectPiReleaseRequest
@@ -155,7 +282,7 @@ export type SelectPiReleaseRequest = Message<"joko.v1.SelectPiReleaseRequest"> &
  * Use `create(SelectPiReleaseRequestSchema)` to create a new message.
  */
 export const SelectPiReleaseRequestSchema: GenMessage<SelectPiReleaseRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_pi_release, 4);
+  messageDesc(file_joko_v1_pi_release, 6);
 
 /**
  * @generated from enum joko.v1.PiReleasePhase
@@ -195,7 +322,7 @@ export const PiReleaseService: GenService<{
   getPiReleaseState: {
     methodKind: "unary";
     input: typeof GetPiReleaseStateRequestSchema;
-    output: typeof PiReleaseStateSchema;
+    output: typeof GetPiReleaseStateResponseSchema;
   },
   /**
    * @generated from rpc joko.v1.PiReleaseService.CheckPiReleases
@@ -211,7 +338,7 @@ export const PiReleaseService: GenService<{
   selectPiRelease: {
     methodKind: "unary";
     input: typeof SelectPiReleaseRequestSchema;
-    output: typeof PiReleaseStateSchema;
+    output: typeof SelectPiReleaseResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_joko_v1_pi_release, 0);

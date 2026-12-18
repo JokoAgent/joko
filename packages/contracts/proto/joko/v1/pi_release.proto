@@ -4,9 +4,9 @@ package joko.v1;
 
 // Operates on the authenticated node's managed Pi runtime.
 service PiReleaseService {
-  rpc GetPiReleaseState(GetPiReleaseStateRequest) returns (PiReleaseState);
+  rpc GetPiReleaseState(GetPiReleaseStateRequest) returns (GetPiReleaseStateResponse);
   rpc CheckPiReleases(CheckPiReleasesRequest) returns (CheckPiReleasesResponse);
-  rpc SelectPiRelease(SelectPiReleaseRequest) returns (PiReleaseState);
+  rpc SelectPiRelease(SelectPiReleaseRequest) returns (SelectPiReleaseResponse);
 }
 
 message GetPiReleaseStateRequest { string target_device_id = 1; }
@@ -19,6 +19,34 @@ enum PiReleasePhase {
 }
 
 message PiReleaseState {
+  string bundled_version = 1;
+  string current_version = 2;
+  string selected_version = 3;
+  repeated string installed_versions = 4;
+  bool restart_required = 5;
+  bool managed_externally = 6;
+  bool selection_invalid = 7;
+  uint64 selection_revision = 8;
+  PiReleasePhase phase = 9;
+  string installing_version = 10;
+}
+
+// Keep the original PiReleaseState field numbers and wire types for clients
+// already using these two RPCs.
+message GetPiReleaseStateResponse {
+  string bundled_version = 1;
+  string current_version = 2;
+  string selected_version = 3;
+  repeated string installed_versions = 4;
+  bool restart_required = 5;
+  bool managed_externally = 6;
+  bool selection_invalid = 7;
+  uint64 selection_revision = 8;
+  PiReleasePhase phase = 9;
+  string installing_version = 10;
+}
+
+message SelectPiReleaseResponse {
   string bundled_version = 1;
   string current_version = 2;
   string selected_version = 3;

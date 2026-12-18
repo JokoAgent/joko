@@ -2,9 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPiAdapter, PUBLISHED_PI_PACKAGE_NAME } from "@joko/adapter-pi";
-import { create } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext } from "@connectrpc/connect";
-import { CheckPiReleasesRequestSchema, GetPiReleaseStateRequestSchema, PiReleasePhase, SelectPiReleaseRequestSchema } from "@joko/contracts";
+import { CheckPiReleasesRequestSchema, GetPiReleaseStateRequestSchema, GetPiReleaseStateResponseSchema, PiReleasePhase,
+  PiReleaseStateSchema, SelectPiReleaseRequestSchema, SelectPiReleaseResponseSchema } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ConnectionManager } from "./connection-manager.js";
@@ -14,6 +15,20 @@ import type { PiPackageAcquisitionRequest } from "./resource-acquisition.js";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+
+it("keeps the first Pi release clients wire-compatible with both dedicated response types", () => {
+  const original = create(PiReleaseStateSchema, {
+    bundledVersion: "1.5.2", currentVersion: "1.5.2", selectedVersion: "1.5.1", installedVersions: ["1.5.1"],
+    restartRequired: true, managedExternally: true, selectionInvalid: true, selectionRevision: 42n,
+    phase: PiReleasePhase.VERIFYING, installingVersion: "1.5.0"
+  });
+  const originalBytes = toBinary(PiReleaseStateSchema, original);
+  for (const schema of [GetPiReleaseStateResponseSchema, SelectPiReleaseResponseSchema]) {
+    const bytes = toBinary(schema, create(schema, { ...original, $typeName: undefined }));
+    expect(bytes).toEqual(originalBytes);
+    expect(fromBinary(PiReleaseStateSchema, bytes)).toEqual(original);
+  }
+});
 
 async function home() {
   const root = await mkdtemp(join(tmpdir(), "joko-pi-version-"));

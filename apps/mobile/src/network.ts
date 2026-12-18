@@ -26,7 +26,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { OperationMutationSchema } from "@joko/contracts";
 import { PhoneDiagnosticsService, type PhoneDiagnosticRequest, type ResolvePhoneDiagnosticRequestRequest,
   type ResolvePhoneDiagnosticRequestResponse } from "@joko/contracts";
-import { DevicePeerService, DevicePeerWakeStatus, PiReleaseService, RemoteHostService, type CheckPiReleasesResponse, type PiReleaseState, type DevicePeerWakeTarget, type RemoteHost,
+import { DevicePeerService, DevicePeerWakeStatus, PiReleaseService, PiReleaseStateSchema, RemoteHostService, type CheckPiReleasesResponse, type PiReleaseState, type DevicePeerWakeTarget, type RemoteHost,
   type WakeDevicePeerResponse } from "@joko/contracts";
 import { RemoteDesktopSystemActionKind, type RemoteDesktopSystemAction } from "@joko/contracts";
 import { CollaborationService } from "@joko/contracts";
@@ -1921,9 +1921,11 @@ export const mobileNetwork: MobileNetwork = {
   piReleases(credential, targetDeviceId) {
     const client = createClient(PiReleaseService, credentialTransport(credential));
     return {
-      state: signal => client.getPiReleaseState({ targetDeviceId }, { signal }),
+      state: async signal => create(PiReleaseStateSchema, { ...await client.getPiReleaseState({ targetDeviceId }, { signal }), $typeName: undefined }),
       check: signal => client.checkPiReleases({ targetDeviceId }, { signal }),
-      select: (version, expectedSelectionRevision, signal) => client.selectPiRelease({ version, expectedSelectionRevision, targetDeviceId }, { signal, timeoutMs: 155_000 })
+      select: async (version, expectedSelectionRevision, signal) => create(PiReleaseStateSchema, {
+        ...await client.selectPiRelease({ version, expectedSelectionRevision, targetDeviceId }, { signal, timeoutMs: 155_000 }), $typeName: undefined
+      })
     };
   },
   async getTaskProviderGroupRebalance(credential, sessionId, generation, signal) {

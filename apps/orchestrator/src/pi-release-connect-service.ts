@@ -1,5 +1,6 @@
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
-import { PiReleaseService } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { GetPiReleaseStateResponseSchema, PiReleaseService, SelectPiReleaseResponseSchema } from "@joko/contracts";
 import type { OrchestratorApplication } from "./application.js";
 import type { PiReleaseAuthority, PiReleaseManager } from "./pi-release-manager.js";
 
@@ -40,9 +41,10 @@ export function createPiReleaseConnectService(application: Pick<OrchestratorAppl
     } finally { stop(); }
   }
   return {
-    getPiReleaseState: (request, context) => withAuthority(context, request.targetDeviceId, manager => manager.state()),
+    getPiReleaseState: (request, context) => withAuthority(context, request.targetDeviceId, async manager =>
+      create(GetPiReleaseStateResponseSchema, { ...await manager.state(), $typeName: undefined })),
     checkPiReleases: (request, context) => withAuthority(context, request.targetDeviceId, (manager, authority) => manager.check(authority)),
-    selectPiRelease: (request, context) => withAuthority(context, request.targetDeviceId, (manager, authority) =>
-      manager.select(request.version, request.expectedSelectionRevision, authority))
+    selectPiRelease: (request, context) => withAuthority(context, request.targetDeviceId, async (manager, authority) =>
+      create(SelectPiReleaseResponseSchema, { ...await manager.select(request.version, request.expectedSelectionRevision, authority), $typeName: undefined }))
   };
 }

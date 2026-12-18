@@ -4,7 +4,7 @@ import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectA
 import { isDesktopSetupGroupId } from "./setup-migration.js";
 import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
-import { PiReleaseService, type CheckPiReleasesResponse, type PiReleaseState } from "@joko/contracts";
+import { PiReleaseService, PiReleaseStateSchema, type CheckPiReleasesResponse, type PiReleaseState } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected,
   acknowledgeViewedPartnerPrivateThread, acknowledgeViewedPartnerRoom, replayScheduleRunViews, replayViewedPartnerConversations,
@@ -10020,10 +10020,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       return result;
     };
     return {
-      state: (signal: AbortSignal) => request(signal, (client, active) => client.getPiReleaseState({}, { signal: active })),
+      state: (signal: AbortSignal) => request(signal, async (client, active) =>
+        create(PiReleaseStateSchema, { ...await client.getPiReleaseState({}, { signal: active }), $typeName: undefined })),
       check: (signal: AbortSignal) => request(signal, (client, active) => client.checkPiReleases({}, { signal: active })),
       select: (version: string, expectedSelectionRevision: bigint, signal: AbortSignal) => request(signal,
-        (client, active) => client.selectPiRelease({ version, expectedSelectionRevision }, { signal: active, timeoutMs: 155_000 }))
+        async (client, active) => create(PiReleaseStateSchema, {
+          ...await client.selectPiRelease({ version, expectedSelectionRevision }, { signal: active, timeoutMs: 155_000 }), $typeName: undefined
+        }))
     };
   }
 
