@@ -1556,12 +1556,13 @@ async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager
     expect(await group.summary()).toMatchObject({ name: group.name, supportsGroupAvatar: true });
     if (kind === "local") {
       await returnToAndroidTasks();
-      // Wait for the refreshed Home Partners roster to settle before tapping the newly created group.
+      // The offline creation exercise can leave a cached, disabled roster
+      // visible during reconnection. Its nested Text is still enabled on Android.
       let previousBounds: string | undefined;
       const row = await waitFor(async () => {
         const items = await nodes();
-        const found = items.find((entry) => entry.enabled && entry.contentDescription === group.name)
-          ?? items.find((entry) => entry.enabled && entry.text === group.name);
+        const matches = items.filter(entry => entry.enabled && entry.clickable && entry.contentDescription === group.name);
+        const found = matches.length === 1 ? matches[0] : undefined;
         if (!found || found.bounds.x1 >= found.bounds.x2 || found.bounds.y1 >= found.bounds.y2) {
           previousBounds = undefined;
           return undefined;
@@ -1572,6 +1573,8 @@ async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager
         return stable ? found : undefined;
       }, (found) => found !== undefined, `stable Home group row ${group.name}`, 35_000);
       await interaction("tap", () => tapNode(row!));
+      await waitFor(nodes, items => items.some(item => item.enabled && item.clickable && shows(item, m.settings))
+        && items.some(item => shows(item, group.name)), "the original local group and its settings action", 25_000);
     } else {
       // The ordinary group settings return through their original group to the Partner directory.
       await tap(m.back);
