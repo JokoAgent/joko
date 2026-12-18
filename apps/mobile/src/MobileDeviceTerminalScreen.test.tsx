@@ -16,7 +16,7 @@ import type { MobileSettingsColors } from "./MobileSettingsScreen";
 
 const native = vi.hoisted(() => ({
   commands: vi.fn(), clipboard: vi.fn(async () => "pasted"),
-  web: undefined as { source: { html: string }; onMessage: (event: { nativeEvent: { data: string } }) => void } | undefined,
+  web: undefined as { source: { html: string }; dataDetectorTypes?: unknown; onMessage: (event: { nativeEvent: { data: string } }) => void } | undefined,
   input: undefined as { onChangeText: (value: string) => void; secureTextEntry: boolean } | undefined
 }));
 vi.mock("expo-crypto", async () => ({ randomUUID: (await import("node:crypto")).randomUUID }));
@@ -77,6 +77,7 @@ describe("mobile device terminal", () => {
     first.frame(11n, terminal, "view settled", 4n);
     await render(f);
     expect(native.web!.source.html).toContain("connect-src 'none'");
+    expect(native.web!.dataDetectorTypes).toEqual(["none"]);
     expect(native.web!.source.html).toContain("jokoDeviceTerminalRuntime");
     expect(native.web!.source.html).toContain(".xterm");
     const token = browserToken();

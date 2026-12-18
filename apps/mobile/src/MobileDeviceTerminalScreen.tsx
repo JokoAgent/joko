@@ -329,7 +329,7 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
     <WebView key={nonce} ref={view} source={source} originWhitelist={["*"]} onShouldStartLoadWithRequest={request => request.url === "about:blank"}
       javaScriptEnabled javaScriptCanOpenWindowsAutomatically={false} domStorageEnabled={false} allowFileAccess={false}
       allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false} mediaCapturePermissionGrantType="deny"
-      mixedContentMode="never" setSupportMultipleWindows={false} dataDetectorTypes="none" textInteractionEnabled onMessage={onMessage}
+      mixedContentMode="never" setSupportMultipleWindows={false} dataDetectorTypes={["none"]} textInteractionEnabled onMessage={onMessage}
       onContentProcessDidTerminate={() => reloadBrowser(value => value + 1)} onRenderProcessGone={() => reloadBrowser(value => value + 1)} style={styles.page} />
     {phase !== "ready" && <View style={styles.toolbar}>
       <Text accessibilityRole="text" style={[styles.status, { color: colors.muted }]}>{error || (phase === "connecting" ? text("Opening terminal…", "正在打开终端…")
