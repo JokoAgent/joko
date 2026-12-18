@@ -28,11 +28,17 @@ export function registerLocalAsr(ipc: Pick<IpcMain, "handle">, options: {
   directory: string;
   assertSource(event: IpcMainInvokeEvent): void;
   hasProfile(profile: string): Promise<boolean>;
+  watchProfileChanges(listener: (profile: string) => void): () => void;
   models?: Pick<LocalAsrModels, "status" | "paths" | "download" | "cancel">;
   decoder?: (paths: LocalAsrPaths, locale?: string) => LocalDecoder;
 }): () => Promise<void> {
   const models = options.models ?? new LocalAsrModels(join(options.directory, "sensevoice-small"), platformSupported());
   const documents = new Map<WebContents, DocumentOwner>();
+  const pending = new Set<{ profile: string; current: boolean }>();
+  const unwatch = options.watchProfileChanges(profile => {
+    for (const request of pending) if (request.profile === profile) request.current = false;
+    for (const doc of documents.values()) if (doc.profile === profile) doc.retire();
+  });
   const decoder = options.decoder ?? ((paths, locale) => new LocalSpeechWorker(paths, locale));
   const unavailable = () => new Error("Offline speech recognition unavailable.");
   let closed = false;
@@ -98,9 +104,17 @@ export function registerLocalAsr(ipc: Pick<IpcMain, "handle">, options: {
     const [profile, id, third, fourth, duration, voiced] = args;
     if (typeof profile !== "string" || !/^[A-Za-z0-9_.:-]{1,256}$/u.test(profile)) throw unavailable();
     if (action === "capabilities" || action === "start") {
-      if (!await options.hasProfile(profile)) throw unavailable();
-      const ready = !!await models.paths();
-      check();
+      // Subscribe before reading credentials. A replacement can retain the
+      // same profile ID while either the vault or the model files are open.
+      const request = { profile, current: true };
+      pending.add(request);
+      let ready: boolean;
+      try {
+        if (!await options.hasProfile(profile) || !request.current) throw unavailable();
+        ready = !!await models.paths();
+        check();
+        if (!request.current) throw unavailable();
+      } finally { pending.delete(request); }
       if (action === "capabilities" && args.length === 1) {
         const capability = coordinator.capabilities();
         return toProtoVoiceCapability(ready ? capability : { ...capability, support: "temporarily_unavailable" });
@@ -119,7 +133,11 @@ export function registerLocalAsr(ipc: Pick<IpcMain, "handle">, options: {
     if (profile !== doc.profile || typeof id !== "string") throw unavailable();
     const scope = { ownerConnectionId: doc.id, voiceInputId: id };
     if (action === "read" && args.length === 2) return toProtoVoiceSession(coordinator.get(scope));
-    if (action === "cancel" && args.length === 2) return toProtoVoiceSession(await coordinator.cancel(scope));
+    if (action === "cancel" && args.length === 2) {
+      const session = await coordinator.cancel(scope);
+      check();
+      return toProtoVoiceSession(session);
+    }
     if (action === "stop" && args.length === 3 && typeof third === "bigint") {
       const session = await coordinator.stop({ ...scope, expectedNextChunkSequence: third });
       check();
@@ -132,6 +150,7 @@ export function registerLocalAsr(ipc: Pick<IpcMain, "handle">, options: {
   });
   return async () => {
     closed = true;
+    unwatch();
     for (const doc of documents.values()) doc.retire();
     await coordinator.close();
   };

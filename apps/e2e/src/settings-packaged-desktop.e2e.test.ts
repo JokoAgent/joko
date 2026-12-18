@@ -100,6 +100,7 @@ packagedIt("imports original histories from the packaged Home and the current pr
 
 type SpeechWindow = Window & { jokoDesktop: {
   localAsr: DesktopLocalAsrApi;
+  credentials: { delete(profileId: string): Promise<void> };
   managedOrchestrator: {
     getConnection(): Promise<{ profileId: string } | undefined>;
     getStatus(): Promise<{ state: string; reason?: string }>;
@@ -217,6 +218,17 @@ packagedIt("installs the offline model from Settings and transcribes the origina
     await expect(page.evaluate(id => (window as unknown as SpeechWindow).jokoDesktop.localAsr.read("other", id), id)).rejects.toThrow();
     await enabled.click();
     await expect.poll(() => enabled.getAttribute("aria-checked")).toBe("false");
+    // Delete only the fresh profile created by this packaged instance. The
+    // same trusted document must lose access even to a completed transcript.
+    const retired = await page.evaluate(async ({ profile, id }) => {
+      const { credentials, localAsr } = (window as unknown as SpeechWindow).jokoDesktop;
+      const before = await localAsr.read(profile, id);
+      if (before.voiceInputId !== id || !before.result?.text) throw new Error("Missing the original transcript.");
+      await credentials.delete(profile);
+      const rejected = await localAsr.read(profile, id).then(() => false, () => true);
+      return { rejected, model: (await localAsr.status()).state };
+    }, { profile, id });
+    expect(retired).toEqual({ rejected: true, model: "ready" });
   });
 
 packagedIt("starts the packaged gamepad helper for preview, keeps its process across USB changes and retires it on leave",

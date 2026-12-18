@@ -1104,6 +1104,10 @@ let desktopUpdateStartupPhase: DesktopUpdateStartupPhase | undefined;
 let desktopUpdateStartupCheck: Promise<void> | undefined;
 const desktopQuitBlockedListeners = new Set<() => void>();
 const volatileCredentials = new Map<string, string>();
+const credentialChangeListeners = new Set<(profile: string) => void>();
+function notifyCredentialChange(profile: string) {
+  for (const listener of credentialChangeListeners) listener(profile);
+}
 const credentialDecryptCache = new CredentialDecryptCache();
 const MAXIMUM_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 const MAXIMUM_ATTACHMENT_BATCH_BYTES = 256 * 1024 * 1024;
@@ -9438,7 +9442,11 @@ function registerIpc(): void {
       if (quitting) throw new Error("The speech service is shutting down.");
       assertTrustedIpcSender(event);
     },
-    hasProfile: async id => await readCredential(id) !== undefined
+    hasProfile: async id => await readCredential(id) !== undefined,
+    watchProfileChanges(listener) {
+      credentialChangeListeners.add(listener);
+      return () => { credentialChangeListeners.delete(listener); };
+    }
   });
   app.once("will-quit", () => { void closeLocalAsr(); });
   registerDesktopSpeakerIpc(ipcMain, {
@@ -11066,16 +11074,7 @@ function registerIpc(): void {
   });
   ipcMain.handle(DESKTOP_CHANNELS.credentialSet, async (event, profileId: string, secret: string) => {
     assertTrustedIpcSender(event);
-    validateProfileId(profileId);
-    validateCredentialSecret(secret);
-    if (!secureStorageAvailable()) {
-      if (profileId === 'device-authorization-request-v1' || profileId === 'device-transport-request-v1' || profileId.startsWith('entries_')) throw new Error('Device approval and backup entrances require persistent protected credential storage.');
-      volatileCredentials.set(profileId, secret);
-      credentialDecryptCache.evictRecord(profileId);
-      return;
-    }
-    volatileCredentials.delete(profileId);
-    await storeEncryptedCredential(profileId, secret);
+    await storeCredential(profileId, secret);
   });
   ipcMain.handle(DESKTOP_CHANNELS.credentialDelete, async (event, profileId: string) => {
     assertTrustedIpcSender(event);
@@ -11686,6 +11685,7 @@ async function storeEncryptedCredential(profileId: string, secret: string): Prom
       readPrivateFile,
       atomicWritePrivateFile
     );
+    notifyCredentialChange(profileId);
   } finally {
     encrypted.fill(0);
   }
@@ -11695,23 +11695,26 @@ async function storeCredential(profileId: string, secret: string): Promise<void>
   validateProfileId(profileId);
   validateCredentialSecret(secret);
   if (!secureStorageAvailable()) {
+    if (profileId === 'device-authorization-request-v1' || profileId === 'device-transport-request-v1' || profileId.startsWith('entries_')) throw new Error('Device approval and backup entrances require persistent protected credential storage.');
     volatileCredentials.set(profileId, secret);
     credentialDecryptCache.evictRecord(profileId);
+    notifyCredentialChange(profileId);
     return;
   }
-  volatileCredentials.delete(profileId);
+  if (volatileCredentials.delete(profileId)) notifyCredentialChange(profileId);
   await storeEncryptedCredential(profileId, secret);
 }
 
 async function deleteCredential(profileId: string): Promise<void> {
   validateProfileId(profileId);
-  volatileCredentials.delete(profileId);
+  if (volatileCredentials.delete(profileId)) notifyCredentialChange(profileId);
   await credentialDecryptCache.deleteRecord(
     profileId,
     credentialPath(profileId),
     readPrivateFile,
     deletePrivateFile
   );
+  notifyCredentialChange(profileId);
 }
 
 async function readManagedOrchestratorConnection(path: string): Promise<DesktopManagedOrchestratorConnection | undefined> {

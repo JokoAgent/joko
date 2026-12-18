@@ -125,6 +125,7 @@ it("keeps local IPC on the trusted main frame, paired profile and original docum
     directory: await home(),
     assertSource(event) { if (event.sender !== source().sender) throw new Error("Untrusted sender."); },
     hasProfile: async id => id === "original",
+    watchProfileChanges: () => () => {},
     models: { paths: async () => ({ model: "model", tokens: "tokens" }), status: vi.fn(), download: vi.fn(), cancel: vi.fn() },
     decoder: () => ({ ready: async () => {}, decode, close: stop })
   });
@@ -148,4 +149,47 @@ it("keeps local IPC on the trusted main frame, paired profile and original docum
     await expect(call("read", "original", id)).rejects.toThrow();
     await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2));
   } finally { await close(); }
+});
+
+it("retires the original local decoder, pending opens and results when that pairing changes in the same window", async () => {
+  let handle!: Parameters<IpcMain["handle"]>[1];
+  const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isFocused: () => true });
+  const source = { sender, senderFrame: sender.mainFrame } as unknown as IpcMainInvokeEvent;
+  const call = (action: string, ...args: unknown[]) => handle(source, action, "original", ...args);
+  const changes = new EventEmitter(), stop = vi.fn(async () => {});
+  const gate = delayedTranscript();
+  const hasProfile = vi.fn(async () => true);
+  const close = registerLocalAsr({ handle: (_channel, listener) => { handle = listener; } }, {
+    directory: await home(), assertSource: () => {}, hasProfile,
+    watchProfileChanges(listener: (profile: string) => void) {
+      changes.on("changed", listener);
+      return () => { changes.off("changed", listener); };
+    },
+    models: { paths: async () => ({ model: "model", tokens: "tokens" }), status: vi.fn(), download: vi.fn(), cancel: vi.fn() },
+    decoder: () => ({ ready: async () => {}, decode: async () => "original private text", close: stop })
+  });
+  try {
+    const first = await call("start", "first", "en", undefined);
+    changes.emit("changed", "different");
+    await call("append", first.voiceInputId, 1n, new Uint8Array(6400).fill(1), 200, true);
+    await call("stop", first.voiceInputId, 2n);
+    await vi.waitFor(async () => expect(await call("read", first.voiceInputId)).toMatchObject({
+      outcome: VoiceInputTerminalOutcome.SUCCESS, result: { text: "original private text" }
+    }));
+    const active = await call("start", "second", "en", undefined);
+    changes.emit("changed", "original");
+    await expect(call("read", first.voiceInputId)).rejects.toThrow();
+    await expect(call("append", active.voiceInputId, 1n, new Uint8Array(6400).fill(2), 200, true)).rejects.toThrow();
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2));
+    hasProfile.mockImplementationOnce(async () => (await gate.promise) === "allowed");
+    const late = call("start", "late", "en", undefined);
+    changes.emit("changed", "original");
+    gate.resolve("allowed");
+    await expect(late).rejects.toThrow();
+    const next = await call("start", "first", "en", undefined);
+    expect(next.voiceInputId).not.toBe(first.voiceInputId);
+    await expect(call("read", first.voiceInputId)).rejects.toThrow();
+    await call("cancel", next.voiceInputId);
+  } finally { gate.resolve("retired"); await close(); }
+  expect(changes.listenerCount("changed")).toBe(0);
 });
