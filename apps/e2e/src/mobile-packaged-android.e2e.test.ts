@@ -91,7 +91,8 @@ type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "galle
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "extensions-all" | "extension-source"
-  | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | WallpaperFrame;
+  | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn"
+  | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -931,6 +932,8 @@ async function runNativeScenario(): Promise<void> {
       if (failedStep === "settle-restored-input") await screenshot("settled-input-error").catch(() => undefined);
       if (failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo")
         await screenshot("group-settings-error").catch(() => undefined);
+      if (failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation")
+        await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
       failures.push(new Error(`Native ${label} failed`, { cause: error }));
@@ -941,6 +944,8 @@ async function runNativeScenario(): Promise<void> {
 }
 
 const shows = (item: AndroidUiNode, value: string): boolean => item.text === value || item.contentDescription === value;
+const androidKeyboardVisible = async (): Promise<boolean> =>
+  /\bmInputShown=true\b/u.test(await adb("shell", "dumpsys", "input_method"));
 
 async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<void> {
   await beginStep("pair-another-computer");
@@ -1012,8 +1017,22 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<vo
     await tap("Back to Extensions");
     await tap("Back");
     await openFixtureTask(title);
+    const editable = (item: AndroidUiNode) => item.enabled && item.className === "android.widget.EditText";
+    const editor = await waitFor(async () => {
+      const items = await nodes();
+      if (!items.some(item => item.resourceId?.endsWith("task.header.title") && shows(item, title))) return;
+      const controls = items.find(item => item.resourceId?.endsWith("task.controls-viewport"));
+      if (!controls) return;
+      const candidates = items.filter(item => editable(item) && item.bounds.y1 >= controls.bounds.y1
+        && item.bounds.y2 <= controls.bounds.y2 && item.bounds.y2 - item.bounds.y1 >= 64);
+      return candidates.length === 1 ? candidates[0] : undefined;
+    }, item => item !== undefined, "the native editor in the original diagnostic task", 25_000);
     await second.arm();
-    await fill("Task message", diagnosticsPrompt);
+    await interaction("tap", () => tapNode(editor!));
+    await waitFor(androidKeyboardVisible, Boolean, "the keyboard in the original diagnostic task");
+    await interaction("text-entry", () => adb("shell", "input", "text", "'" + diagnosticsPrompt.replaceAll(" ", "%s") + "'"));
+    await waitNode(item => editable(item) && shows(item, diagnosticsPrompt), "the exact diagnostic prompt in the native editor");
+    if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
     await tap("Send");
     await waitNode(item => shows(item, diagnosticsPurpose), "the original Pi diagnostic request", 45_000);
     await tap("Enable recording");
@@ -1147,6 +1166,14 @@ async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manag
   expect(recoveryStore.getOperation(admitted.operationId).connectionId).toBe(connectionId);
   const timelineInput = (item: AndroidUiNode) => item.resourceId?.endsWith("message.userBody") === true && shows(item, recoveryInput);
   const persistedReceipt = (item: AndroidUiNode) => item.resourceId?.endsWith("task.pending-send.accepted-receipt") === true && shows(item, "Accepted by Joko");
+  const nudgeTimeline = async (items: readonly AndroidUiNode[], earlier: boolean): Promise<void> => {
+    const timeline = items.find(item => item.resourceId?.endsWith("task.timeline") && item.enabled && item.scrollable);
+    if (!timeline) return;
+    const { x1, x2, y1, y2 } = timeline.bounds;
+    const x = Math.round(x1 + (x2 - x1) * 0.028), mid = Math.round((y1 + y2) / 2);
+    const distance = Math.round((y2 - y1) * (earlier ? 0.16 : -0.16));
+    await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(mid), String(x), String(mid + distance), "460"));
+  };
   const acceptedPosition = async (frame: "persisted-accepted-input" | "recovered-accepted-input"): Promise<void> => {
     const previousReply = (item: AndroidUiNode) => shows(item, recoveryPreviousReply);
     try {
@@ -1159,7 +1186,14 @@ async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manag
       // later activity cards can fill the viewport below that anchor.
       await scrollToNode(persistedReceipt, "the persistent receipt below the previous turn",
         frame === "recovered-accepted-input" ? "earlier" : "later", "task.timeline", true, true);
-      const items = await waitFor(nodes, visible => visible.some(timelineInput) && visible.some(persistedReceipt)
+      const items = await waitFor(async () => {
+        const visible = await nodes();
+        const input = visible.some(timelineInput);
+        const receipt = visible.some(persistedReceipt);
+        // The clipped receipt can be visible while the input above it is offscreen.
+        if (input !== receipt) await nudgeTimeline(visible, receipt);
+        return visible;
+      }, visible => visible.some(timelineInput) && visible.some(persistedReceipt)
         && visible.some(item => item.resourceId?.endsWith("task.pending-send") === true),
       "the original accepted input in the native timeline", 25_000);
       const input = items.find(timelineInput)!;
@@ -1209,13 +1243,7 @@ async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manag
   await waitFor(async () => {
     const items = await nodes();
     const inputs = items.filter(timelineInput), replies = items.filter(item => shows(item, recoveryReply));
-    const timeline = items.find(item => item.resourceId?.endsWith("task.timeline") && item.enabled && item.scrollable);
-    if (timeline && inputs.length + replies.length === 1) {
-      const { x1, x2, y1, y2 } = timeline.bounds;
-      const x = Math.round(x1 + (x2 - x1) * 0.028), mid = Math.round((y1 + y2) / 2);
-      const distance = Math.round((y2 - y1) * (inputs.length ? -0.16 : 0.16));
-      await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(mid), String(x), String(mid + distance), "460"));
-    }
+    if (inputs.length + replies.length === 1) await nudgeTimeline(items, replies.length === 1);
     return items;
   }, items => {
     const inputs = items.filter(timelineInput), replies = items.filter(item => shows(item, recoveryReply));
@@ -1369,7 +1397,6 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
     await tap(projectLabel, true);
     await waitNode(item => shows(item, projectLabel) && (item.selected === true || item.checked === true), "the selected original offline project");
     await fill("Task name", title, true);
-    const keyboardVisible = async () => /\bmInputShown=true\b/u.test(await adb("shell", "dumpsys", "input_method"));
     const editable = (item: AndroidUiNode) => item.enabled && item.className === "android.widget.EditText";
     const editorLabel = "First message";
     const placeholder = "What should Joko do?";
@@ -1378,7 +1405,7 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
       const editor = await scrollToNode(item => editable(item) && (shows(item, editorLabel) || shows(item, placeholder))
         && item.bounds.y2 - item.bounds.y1 >= 64, "the editable first message", "later", "newTask.form");
       await interaction("tap", () => tapNode(editor));
-      await waitFor(keyboardVisible, Boolean, "the Android keyboard for the first message");
+      await waitFor(androidKeyboardVisible, Boolean, "the Android keyboard for the first message");
       await interaction("text-entry", () => adb("shell", "input", "text", "'" + text.replaceAll(" ", "%s") + "'"));
       await waitNode(item => editable(item) && shows(item, text), "the exact offline first message in the native editor");
     } catch (error) {
@@ -1391,8 +1418,8 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
         })) }));
       throw error;
     }
-    if (await keyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
-    await waitFor(keyboardVisible, visible => !visible, "the Android keyboard to close before revealing submit");
+    if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+    await waitFor(androidKeyboardVisible, visible => !visible, "the Android keyboard to close before revealing submit");
     const submitTarget = (item: AndroidUiNode) => item.resourceId?.endsWith("newTask.submit") === true;
     const submitButton = await scrollToNode(item => submitTarget(item) && item.enabled && shows(item, "Queue new task"), "the enabled offline submit action", "later", "newTask.form", true)
       .catch(async error => {
