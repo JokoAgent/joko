@@ -59,9 +59,12 @@ export interface VoiceMediaPreferences {
   readonly playInteractionSound?: boolean;
 }
 
+export type DictationApi = Pick<OperationApi, "getVoiceInputCapabilities" | "startVoiceInput" | "appendVoiceAudio"
+  | "stopVoiceInput" | "cancelVoiceInput" | "getVoiceInputSession">;
+
 export interface VoiceMediaSessionOptions {
   readonly dictation?: boolean;
-  readonly api: OperationApi;
+  readonly api: DictationApi;
   readonly ownerWindow: Window & typeof globalThis;
   readonly subscribeMicrophoneRelease?: (listener: () => void) => () => void;
   readonly preferences?: VoiceMediaPreferences;
@@ -98,7 +101,7 @@ export class VoiceInputMediaSession {
   private releaseDictation?: () => void;
   private readonly ownerWindow: Window & typeof globalThis;
   private readonly subscribeMicrophoneRelease: VoiceMediaSessionOptions["subscribeMicrophoneRelease"];
-  private readonly api: OperationApi;
+  private readonly api: DictationApi;
   private readonly preferences: VoiceMediaPreferences;
   private recognitionContext?: VoiceInputRecognitionContextView;
   private readonly onUpdate: (update: VoiceMediaSessionUpdate) => void;

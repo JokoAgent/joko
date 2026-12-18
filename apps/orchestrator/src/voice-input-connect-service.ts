@@ -1,11 +1,10 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import type { VoiceInputFailureCode as NativeFailureCode } from "@joko/voice-input";
+import { toProtoVoiceCapability, toProtoVoiceSession } from "@joko/voice-input/coordinator";
 import { VoiceDictionaryPeerStoreError } from "@joko/store";
-import { toProtoDuration, toProtoTimestamp } from "./proto-mapper.js";
+import { toProtoTimestamp } from "./proto-mapper.js";
 import {
-  VOICE_INPUT_LIMITS,
   VoiceInputControlError,
   type VoiceInputCapabilitySnapshot,
   type VoiceInputCoordinator,
@@ -40,7 +39,7 @@ export function createVoiceInputConnectService(
     getVoiceInputCapabilities: async (_request, context) => voiceRpc(async () => {
       authenticate(context);
       return create(contract.GetVoiceInputCapabilitiesResponseSchema, {
-        profile: toProtoCapability(coordinator?.capabilities() ?? unsupportedCapability())
+        profile: toProtoVoiceCapability(coordinator?.capabilities() ?? unsupportedCapability())
       });
     }),
     testVoiceInputConnection: async (_request, context) => voiceRpc(async () => {
@@ -291,7 +290,7 @@ export function createVoiceInputConnectService(
         await runtime.cancel({ ownerConnectionId: owner.connectionId, voiceInputId: session.id }).catch(() => undefined);
         throw error;
       }
-      return create(contract.StartVoiceInputResponseSchema, { session: toProtoSession(session) });
+      return create(contract.StartVoiceInputResponseSchema, { session: toProtoVoiceSession(session) });
     }),
     appendVoiceAudio: async (request, context) => voiceRpc(async () => {
       const owner = authenticate(context);
@@ -303,7 +302,7 @@ export function createVoiceInputConnectService(
         durationMs: request.durationMs,
         voiced: request.voiced
       });
-      return create(contract.AppendVoiceAudioResponseSchema, { session: toProtoSession(session) });
+      return create(contract.AppendVoiceAudioResponseSchema, { session: toProtoVoiceSession(session) });
     }),
     stopVoiceInput: async (request, context) => voiceRpc(async () => {
       const owner = authenticate(context);
@@ -312,7 +311,7 @@ export function createVoiceInputConnectService(
         voiceInputId: request.voiceInputId,
         expectedNextChunkSequence: request.expectedNextChunkSequence
       });
-      return create(contract.StopVoiceInputResponseSchema, { session: toProtoSession(session) });
+      return create(contract.StopVoiceInputResponseSchema, { session: toProtoVoiceSession(session) });
     }),
     cancelVoiceInput: async (request, context) => voiceRpc(async () => {
       const owner = authenticate(context);
@@ -320,7 +319,7 @@ export function createVoiceInputConnectService(
         ownerConnectionId: owner.connectionId,
         voiceInputId: request.voiceInputId
       });
-      return create(contract.CancelVoiceInputResponseSchema, { session: toProtoSession(session) });
+      return create(contract.CancelVoiceInputResponseSchema, { session: toProtoVoiceSession(session) });
     }),
     getVoiceInputSession: async (request, context) => voiceRpc(async () => {
       const owner = authenticate(context);
@@ -328,7 +327,7 @@ export function createVoiceInputConnectService(
         ownerConnectionId: owner.connectionId,
         voiceInputId: request.voiceInputId
       });
-      return create(contract.GetVoiceInputSessionResponseSchema, { session: toProtoSession(session) });
+      return create(contract.GetVoiceInputSessionResponseSchema, { session: toProtoVoiceSession(session) });
     })
   } satisfies ServiceImpl<typeof contract.VoiceInputService>;
 }
@@ -376,132 +375,6 @@ function toProtoDictionarySnapshot(value: VoiceDictionarySyncSnapshot): contract
     suppressedAutomaticTerms: [...value.dictionary.suppressedAutomaticTexts],
     refinementTerms: [...value.refinementTerms]
   });
-}
-
-function toProtoCapability(value: VoiceInputCapabilitySnapshot): contract.VoiceInputCapabilityProfile {
-  return create(contract.VoiceInputCapabilityProfileSchema, {
-    capability: create(contract.CapabilitySchema, {
-      name: contract.capabilityNames.voiceInput,
-      support: toProtoSupport(value.support),
-      reason: value.support === "supported" ? "" : value.support,
-      options: create(contract.CapabilityOptionsSchema, {
-        kind: {
-          case: "input",
-          value: create(contract.InputCapabilityOptionsSchema, {
-            mediaTypes: [...value.mimeTypes],
-            maximumBytes: BigInt(VOICE_INPUT_LIMITS.maximumAudioBytes),
-            maximumItems: 0
-          })
-        }
-      })
-    }),
-    limits: create(contract.VoiceInputLimitsSchema, {
-      supportedMimeTypes: [...value.mimeTypes],
-      maximumAudioChunkBytes: BigInt(VOICE_INPUT_LIMITS.maximumAudioChunkBytes),
-      maximumAudioBytes: BigInt(VOICE_INPUT_LIMITS.maximumAudioBytes),
-      maximumAudioChunkDuration: toProtoDuration(VOICE_INPUT_LIMITS.maximumAudioChunkDurationMs),
-      maximumAudioDuration: toProtoDuration(VOICE_INPUT_LIMITS.maximumAudioDurationMs),
-      maximumLocaleCharacters: VOICE_INPUT_LIMITS.maximumLocaleCharacters,
-      stableWait: toProtoDuration(VOICE_INPUT_LIMITS.stableWaitMs),
-      maximumConcurrentSessions: value.maximumConcurrentSessions
-    }),
-    supportsLocale: value.supportsLocale,
-    supportedLocales: [...value.supportedLocales],
-    supportsRecognitionContext: value.supportsRecognitionContext,
-    recognitionContextMaximumItems: value.supportsRecognitionContext ? VOICE_INPUT_LIMITS.recognitionContextMaximumItems : 0,
-    recognitionContextMaximumItemBytes: value.supportsRecognitionContext ? VOICE_INPUT_LIMITS.recognitionContextMaximumItemBytes : 0,
-    recognitionContextMaximumBytes: value.supportsRecognitionContext ? VOICE_INPUT_LIMITS.recognitionContextMaximumBytes : 0,
-    supportsLiveDrafts: value.supportsLiveDrafts,
-    supportsRefinement: value.supportsRefinement
-  });
-}
-
-function toProtoSession(value: VoiceInputSessionSnapshot): contract.VoiceInputSession {
-  return create(contract.VoiceInputSessionSchema, {
-    failedAudioRetryAvailable: value.failedAudioRetryAvailable === true,
-    ...(value.retryOfVoiceInputId === undefined ? {} : { retryOfVoiceInputId: value.retryOfVoiceInputId }),
-    voiceInputId: value.id,
-    state: toProtoState(value.state),
-    outcome: toProtoOutcome(value.outcome),
-    draft: value.draft === undefined
-      ? undefined
-      : create(contract.VoiceInputDraftSchema, {
-          text: value.draft.text,
-          source: toProtoSource(value.draft.source)
-        }),
-    result: value.result === undefined
-      ? undefined
-      : create(contract.VoiceInputResultSchema, {
-          text: value.result.text,
-          source: toProtoSource(value.result.source),
-          salvaged: value.result.salvaged,
-          ...(value.result.rawTranscriptText === undefined ? {} : { rawTranscriptText: value.result.rawTranscriptText })
-        }),
-    failure: value.failure === undefined
-      ? undefined
-      : create(contract.VoiceInputFailureSchema, {
-          code: toProtoFailureCode(value.failure.code),
-          transcriptKept: value.failure.transcriptKept
-        }),
-    nextChunkSequence: value.nextChunkSequence,
-    acceptedAudioBytes: BigInt(value.acceptedAudioBytes),
-    acceptedAudioDuration: toProtoDuration(value.acceptedAudioDurationMs),
-    createdAt: toProtoTimestamp(value.createdAt),
-    updatedAt: toProtoTimestamp(value.updatedAt),
-    recoveryAttempts: value.recoveryAttempts,
-    stallWarning: value.stallWarning
-  });
-}
-
-function toProtoSupport(value: VoiceInputCapabilitySnapshot["support"]): contract.CapabilitySupport {
-  switch (value) {
-    case "supported": return contract.CapabilitySupport.SUPPORTED;
-    case "upstream_missing": return contract.CapabilitySupport.UPSTREAM_MISSING;
-    case "not_implemented": return contract.CapabilitySupport.NOT_IMPLEMENTED;
-    case "platform_limited": return contract.CapabilitySupport.PLATFORM_LIMITED;
-    case "disabled_by_policy": return contract.CapabilitySupport.DISABLED_BY_POLICY;
-    case "temporarily_unavailable": return contract.CapabilitySupport.TEMPORARILY_UNAVAILABLE;
-  }
-}
-
-function toProtoState(value: VoiceInputSessionSnapshot["state"]): contract.VoiceInputState {
-  switch (value) {
-    case "idle": return contract.VoiceInputState.IDLE;
-    case "listening": return contract.VoiceInputState.LISTENING;
-    case "submitting": return contract.VoiceInputState.SUBMITTING;
-    case "refining": return contract.VoiceInputState.REFINING;
-    case "done": return contract.VoiceInputState.DONE;
-    case "error": return contract.VoiceInputState.ERROR;
-  }
-}
-
-function toProtoOutcome(value: VoiceInputSessionSnapshot["outcome"]): contract.VoiceInputTerminalOutcome {
-  switch (value) {
-    case undefined: return contract.VoiceInputTerminalOutcome.UNSPECIFIED;
-    case "success": return contract.VoiceInputTerminalOutcome.SUCCESS;
-    case "no_speech": return contract.VoiceInputTerminalOutcome.NO_SPEECH;
-    case "failed": return contract.VoiceInputTerminalOutcome.FAILED;
-    case "cancelled": return contract.VoiceInputTerminalOutcome.CANCELLED;
-  }
-}
-
-function toProtoSource(value: "partial" | "stable"): contract.VoiceInputTextSource {
-  return value === "stable" ? contract.VoiceInputTextSource.STABLE : contract.VoiceInputTextSource.PARTIAL;
-}
-
-function toProtoFailureCode(value: NativeFailureCode): contract.VoiceInputFailureCode {
-  switch (value) {
-    case "connection_interrupted": return contract.VoiceInputFailureCode.CONNECTION_INTERRUPTED;
-    case "empty_transcript": return contract.VoiceInputFailureCode.EMPTY_TRANSCRIPT;
-    case "host_submission_failed": return contract.VoiceInputFailureCode.HOST_SUBMISSION_FAILED;
-    case "provider_authentication": return contract.VoiceInputFailureCode.PROVIDER_AUTHENTICATION;
-    case "provider_close_failed": return contract.VoiceInputFailureCode.PROVIDER_CLOSE_FAILED;
-    case "provider_error": return contract.VoiceInputFailureCode.PROVIDER_ERROR;
-    case "provider_flush_failed": return contract.VoiceInputFailureCode.PROVIDER_FLUSH_FAILED;
-    case "provider_protocol": return contract.VoiceInputFailureCode.PROVIDER_PROTOCOL;
-    case "provider_quota": return contract.VoiceInputFailureCode.PROVIDER_QUOTA;
-    case "provider_start_failed": return contract.VoiceInputFailureCode.PROVIDER_START_FAILED;
-  }
 }
 
 function unsupportedCapability(): VoiceInputCapabilitySnapshot {

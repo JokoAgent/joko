@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import type { VoiceInputTarget } from "@joko/contracts";
 
 import type { AppController } from "../controller.js";
+import { dictationApi } from "../desktop-local-asr.js";
 import { setDesktopGlobalVoiceShortcut } from "../desktop-global-voice-shortcut.js";
 import { recordVoiceInputSession } from "../voice-input-history.js";
 import { VoiceInputMediaSession, type VoiceMediaErrorCode, type VoiceMediaSessionUpdate } from "../voice-input-media.js";
@@ -45,7 +46,10 @@ export function DesktopGlobalVoiceBridge({ controller }: { readonly controller: 
     });
     runtimeRef.current = runtime;
 
+    let offline = readVoiceInputPreferences().offlineDictation;
     const syncShortcut = (preferences: VoiceInputPreferences): void => {
+      if (offline !== preferences.offlineDictation) runtime.retireOwner();
+      offline = preferences.offlineDictation;
       const generation = ++shortcutSyncGeneration;
       void desktop.globalVoice.setMuteSystemAudio(preferences.muteOtherSounds).catch(() => undefined);
       void setDesktopGlobalVoiceShortcut(desktop.globalVoice, preferences.shortcut).then((result) => {
@@ -315,7 +319,7 @@ export function createDesktopGlobalVoiceSession(
   const locale = voiceInputLocale(preferences);
   return new VoiceInputMediaSession({
     dictation: true,
-    api: controller,
+    api: dictationApi(controller, preferences.offlineDictation),
     ownerWindow: window,
     subscribeMicrophoneRelease: window.jokoDesktop?.microphone?.onRelease,
     preferences: {

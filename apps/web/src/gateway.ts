@@ -16910,7 +16910,7 @@ function remoteHostRpcOptions(
   return signal === undefined ? undefined : { signal };
 }
 
-function mapVoiceInputCapability(profile: ProtoVoiceInputCapabilityProfile): VoiceInputCapabilityView {
+export function mapVoiceInputCapability(profile: ProtoVoiceInputCapabilityProfile): VoiceInputCapabilityView {
   const limits = profile.limits;
   if (limits === undefined) throw new GatewayError("Orchestrator returned no voice input limits.");
   const supportedMimeTypes = [...new Set(limits.supportedMimeTypes.map((value) => {
@@ -17193,7 +17193,7 @@ function voiceInputProtocolView(value: VoiceInputTranscriptionProtocol): VoiceIn
   }
 }
 
-function requireVoiceInputSession(value: ProtoVoiceInputSession | undefined): VoiceInputSessionView {
+export function requireVoiceInputSession(value: ProtoVoiceInputSession | undefined): VoiceInputSessionView {
   if (value === undefined) throw new GatewayError("Orchestrator returned no voice input session.");
   const id = value.voiceInputId.trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(id)) {

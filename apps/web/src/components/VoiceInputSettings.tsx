@@ -63,6 +63,8 @@ import {
   voiceDictionaryTermKey
 } from "../voice-input-dictionary.js";
 import type { Translator } from "./types.js";
+import { DesktopLocalAsrSettings } from "./DesktopLocalAsrSettings.js";
+import { dictationApi, useLocalAsrRevision } from "../desktop-local-asr.js";
 import { Button, ErrorBanner, Pill, CheckboxControl, SelectControl, SwitchControl } from "./ui.js";
 import { VoiceDictionaryPeers } from "./VoiceDictionaryPeers.js";
 
@@ -97,6 +99,7 @@ export function VoiceInputSettings({ controller, t }: {
   const latest = useRef({ controller, t });
   latest.current = { controller, t };
   const [preferences, setPreferences] = useState(readVoiceInputPreferences);
+  const modelRevision = useLocalAsrRevision();
   const [capability, setCapability] = useState<CapabilityState>({ kind: "loading" });
   const [devices, setDevices] = useState<readonly MediaDeviceInfo[]>([]);
   const [permission, setPermission] = useState<MicrophonePermissionState>("unknown");
@@ -449,13 +452,13 @@ export function VoiceInputSettings({ controller, t }: {
   useEffect(() => {
     const request = new AbortController();
     setCapability({ kind: "loading" });
-    void latest.current.controller.getVoiceInputCapabilities(request.signal).then((value) => {
+    void dictationApi(latest.current.controller, preferences.offlineDictation).getVoiceInputCapabilities(request.signal).then((value) => {
       if (!request.signal.aborted) setCapability({ kind: "ready", value });
     }).catch(() => {
       if (!request.signal.aborted) setCapability({ kind: "error" });
     });
     return () => request.abort();
-  }, [connection, service.revision]);
+  }, [connection, service.revision, preferences.offlineDictation, modelRevision]);
 
   useLayoutEffect(() => {
     setServiceEnabled(service.enabled);
@@ -1015,6 +1018,8 @@ export function VoiceInputSettings({ controller, t }: {
         <div><strong>{t("settings.voiceInputPermission")}</strong><span>{permissionLabel(permission, t)}</span></div>
         {desktopMicrophone !== undefined && permission !== "granted" && <Button tone="ghost" onClick={() => void desktopMicrophone.openSettings()}>{t("settings.voiceInputOpenPermissionSettings")}</Button>}
       </div>
+      {window.jokoDesktop?.localAsr && controller.state.activeProfile && <DesktopLocalAsrSettings
+        api={window.jokoDesktop.localAsr} enabled={preferences.offlineDictation === true} disabled={invalidPreferences} t={t} />}
       {window.jokoDesktop?.voiceSpeaker && controller.state.activeProfile && <DesktopSpeakerSettings
         key={controller.state.activeProfile.id} api={window.jokoDesktop.voiceSpeaker} profileId={controller.state.activeProfile.id}
         deviceId={preferences.deviceId} t={t} />}

@@ -49,6 +49,7 @@ export interface VoiceInputPreferences {
   readonly autoDictionaryEnabled: boolean;
   readonly playInteractionSound: boolean;
   readonly fastActivationEnabled: boolean;
+  readonly offlineDictation?: boolean;
   readonly muteOtherSounds: boolean;
 }
 
@@ -224,13 +225,14 @@ export function voiceInputShortcutsEqual(left: VoiceInputShortcutPreference, rig
 export function parseVoiceInputPreferences(value: unknown): VoiceInputPreferences {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return DEFAULT_VOICE_INPUT_PREFERENCES;
   const candidate = value as Record<string, unknown>;
-  const keys = Object.keys(candidate).sort().join(",");
+  const keys = Object.keys(candidate).filter(key => key !== "offlineDictation").sort().join(",");
   if (
     (keys !== "autoDictionaryEnabled,contextData,fastActivationEnabled,locale,muteOtherSounds,playInteractionSound,recognitionContextEnabled,refinementInstructions,shortcut"
       && keys !== "autoDictionaryEnabled,contextData,deviceId,fastActivationEnabled,locale,muteOtherSounds,playInteractionSound,recognitionContextEnabled,refinementInstructions,shortcut")
     || typeof candidate["autoDictionaryEnabled"] !== "boolean"
     || typeof candidate["playInteractionSound"] !== "boolean"
     || typeof candidate["fastActivationEnabled"] !== "boolean"
+    || ("offlineDictation" in candidate && typeof candidate["offlineDictation"] !== "boolean")
     || typeof candidate["muteOtherSounds"] !== "boolean"
     || typeof candidate["locale"] !== "string"
     || typeof candidate["recognitionContextEnabled"] !== "boolean"
@@ -260,6 +262,7 @@ export function parseVoiceInputPreferences(value: unknown): VoiceInputPreference
     autoDictionaryEnabled: candidate["autoDictionaryEnabled"],
     playInteractionSound: candidate["playInteractionSound"],
     fastActivationEnabled: candidate["fastActivationEnabled"],
+    ...(candidate["offlineDictation"] === true ? { offlineDictation: true } : {}),
     muteOtherSounds: candidate["muteOtherSounds"]
   });
 }
@@ -283,6 +286,7 @@ function normalizeWritableVoiceInputPreferences(value: Partial<VoiceInputPrefere
     autoDictionaryEnabled: value.autoDictionaryEnabled !== false,
     playInteractionSound,
     fastActivationEnabled,
+    ...(value.offlineDictation === true ? { offlineDictation: true } : {}),
     muteOtherSounds
   });
 }

@@ -94,6 +94,9 @@ importers:
       '@joko/remote-desktop-sync':
         specifier: workspace:*
         version: link:../../packages/remote-desktop-sync
+      '@joko/voice-input':
+        specifier: workspace:*
+        version: link:../../packages/voice-input
       '@joko/voice-speaker':
         specifier: workspace:*
         version: link:../../packages/voice-speaker
@@ -1646,6 +1649,12 @@ importers:
 
   packages/voice-input:
     dependencies:
+      '@bufbuild/protobuf':
+        specifier: 2.14.0
+        version: 2.14.0
+      '@joko/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@noble/hashes':
         specifier: 2.3.0
         version: 2.3.0

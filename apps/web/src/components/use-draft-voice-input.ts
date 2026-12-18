@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AppController } from "../controller.js";
+import { dictationApi, useLocalAsrRevision } from "../desktop-local-asr.js";
 import type { DesktopSpeakerNotice } from "@joko/contracts";
 import { recordVoiceInputSession } from "../voice-input-history.js";
 import { supportsVoiceMediaCapture, VoiceInputMediaSession, type VoiceMediaSessionUpdate } from "../voice-input-media.js";
@@ -38,6 +39,7 @@ export function useDraftVoiceInput<T>(options: DraftVoiceInputOptions<T>) {
   const latest = useRef(options);
   latest.current = options;
   const [supported, setSupported] = useState(false);
+  const modelRevision = useLocalAsrRevision();
   const [preferences, setPreferences] = useState(readVoiceInputPreferences);
   const [update, setUpdate] = useState<VoiceMediaSessionUpdate>();
   const [draftError, setDraftError] = useState<string>();
@@ -49,7 +51,8 @@ export function useDraftVoiceInput<T>(options: DraftVoiceInputOptions<T>) {
   const ownerDocument = options.root?.ownerDocument;
   const ownerWindow = ownerDocument?.defaultView;
   const connected = options.controller.state.connectionState === "connected";
-  const scope = useMemo(() => ({}), [options.ownerKey, options.root, ownerDocument, options.controller.getArtifactUrl, connected, options.controller.state.snapshot.generation]);
+  const scope = useMemo(() => ({}), [options.ownerKey, options.root, ownerDocument, options.controller.getArtifactUrl, connected,
+    options.controller.state.snapshot.generation, options.controller.state.activeProfile?.id, preferences.offlineDictation]);
   const scopeRef = useRef<object | undefined>(undefined);
   useEffect(() => {
     if (!speakerNotice) return;
@@ -107,11 +110,11 @@ export function useDraftVoiceInput<T>(options: DraftVoiceInputOptions<T>) {
     setSupported(false);
     if (!connected || ownerWindow?.navigator.mediaDevices?.getUserMedia === undefined) return;
     const request = new AbortController();
-    void latest.current.controller.getVoiceInputCapabilities(request.signal).then((capability) => {
+    void dictationApi(latest.current.controller, preferences.offlineDictation).getVoiceInputCapabilities(request.signal).then((capability) => {
       if (!request.signal.aborted) setSupported(supportsVoiceMediaCapture(capability, ownerWindow.MediaRecorder, typeof ownerWindow.AudioContext === "function"));
     }).catch(() => undefined);
     return () => request.abort();
-  }, [scope, connected, ownerWindow]);
+  }, [scope, connected, ownerWindow, preferences.offlineDictation, modelRevision]);
   useEffect(() => {
     if (!supported || !options.enabled || !preferences.fastActivationEnabled || ownerWindow == null) return;
     const prewarmer = new VoiceInputMicrophonePrewarmer(ownerWindow.navigator.mediaDevices);
@@ -148,7 +151,8 @@ export function useDraftVoiceInput<T>(options: DraftVoiceInputOptions<T>) {
       const profileId = latest.current.controller.state.activeProfile?.id;
       const media = new VoiceInputMediaSession({
         dictation: true,
-        api: latest.current.controller, ownerWindow, subscribeMicrophoneRelease: window.jokoDesktop?.microphone?.onRelease,
+        api: dictationApi(latest.current.controller, preferences.offlineDictation), ownerWindow,
+        subscribeMicrophoneRelease: window.jokoDesktop?.microphone?.onRelease,
         ...(speakerApi && profileId ? { speaker: { api: speakerApi, profileId } } : {}),
         onSpeakerNotice: notice => {
           const capture = captureRef.current;

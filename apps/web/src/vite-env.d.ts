@@ -770,6 +770,7 @@ interface JokoDesktopApi {
     ) => void): () => void;
   };
   readonly voiceSpeaker?: import("@joko/contracts").DesktopSpeakerApi;
+  readonly localAsr?: import("@joko/contracts").DesktopLocalAsrApi;
   readonly performanceRecording?: {
     run(command: "state" | "start" | "stop" | "reveal" | "retire", profileId: string): Promise<"idle" | "recording" | "busy" | "ready">;
     onOpen(listener: () => void): () => void;

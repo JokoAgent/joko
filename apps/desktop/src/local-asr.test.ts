@@ -1,0 +1,151 @@
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { IpcMain, IpcMainInvokeEvent } from "electron";
+import { VoiceInputTerminalOutcome } from "@joko/contracts";
+import type { AsrEvent } from "@joko/voice-input";
+import { afterEach, expect, it, vi } from "vitest";
+import { LocalAsrModels } from "./local-asr-models.js";
+import { LocalAsrProvider, joinSpeech, quietSpeechCut } from "./local-asr-provider.js";
+import { registerLocalAsr } from "./local-asr.js";
+
+const temporary: string[] = [];
+function delayedTranscript() {
+  let resolve!: (value: string) => void;
+  const promise = new Promise<string>(done => { resolve = done; });
+  return { promise, resolve };
+}
+async function home() {
+  const path = await mkdtemp(join(tmpdir(), "joko-asr-"));
+  temporary.push(path);
+  return path;
+}
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const path of temporary.splice(0)) await rm(path, { force: true, recursive: true });
+});
+const assets = (["tokens", "model"] as const).map(role => ({ role, file: role, size: role.length,
+  sha: createHash("sha256").update(role).digest("hex") }));
+
+it("publishes only matching model assets, rechecks modified files and reuses an intact dictionary", async () => {
+  const root = await home();
+  let corrupt = true;
+  const receive = vi.fn(async (url: string | Request | URL) =>
+    new Response(String(url).endsWith("tokens") ? "tokens" : corrupt ? "wrong" : "model"));
+  const models = new LocalAsrModels(root, true, receive, assets);
+  const owner = new AbortController();
+  const first = models.download(owner.signal);
+  expect(models.download(owner.signal)).toBe(first);
+  await first;
+  expect(await models.status()).toMatchObject({ state: "failed", error: "checksum" });
+  expect(await readdir(root)).toEqual(["tokens"]);
+  corrupt = false;
+  await models.download(owner.signal);
+  expect(await models.status()).toMatchObject({ state: "ready", received: 11, total: 11 });
+  expect(receive).toHaveBeenCalledTimes(3);
+  expect(await readFile((await models.paths())!.model, "utf8")).toBe("model");
+  await writeFile(join(root, "model"), "wrong");
+  expect(await models.paths()).toBeUndefined();
+  expect((await models.status()).state).toBe("missing");
+});
+
+it("fences a different window's cancellation and removes a partial download when the owner leaves", async () => {
+  const root = await home();
+  const owner = new AbortController();
+  const receive = vi.fn(async (_url: string | Request | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("cancelled")))));
+  const models = new LocalAsrModels(root, true, receive, assets);
+  const task = models.download(owner.signal);
+  await vi.waitFor(() => expect(receive).toHaveBeenCalledOnce());
+  await models.cancel(new AbortController().signal);
+  expect((await models.status()).state).toBe("downloading");
+  owner.abort();
+  await task;
+  expect(await readdir(root)).toEqual([]);
+  expect((await models.status()).state).toBe("missing");
+});
+
+it("cuts on the quiet interval and preserves the exact tail while a partial decode is pending", async () => {
+  vi.useFakeTimers();
+  const samples = new Float32Array(12 * 16_000).fill(0.5);
+  samples.fill(0, 7 * 16_000, 7.2 * 16_000);
+  expect(quietSpeechCut(samples, 6 * 16_000, samples.length)).toBe(7.1 * 16_000);
+  const pending = delayedTranscript();
+  const decode = vi.fn(async (_audio: Float32Array) => "后半段").mockReturnValueOnce(pending.promise);
+  const decoder = { ready: async () => {}, decode, close: vi.fn(async () => {}) };
+  const provider = new LocalAsrProvider(() => decoder);
+  const events: AsrEvent[] = [];
+  provider.onEvent(event => events.push(event));
+  await provider.start({ runId: "test", mimeType: "audio/pcm" });
+  provider.appendAudio({ data: Int16Array.from(samples, sample => sample * 32768).buffer, durationMs: 12000, voiced: true });
+  await vi.advanceTimersByTimeAsync(700);
+  provider.appendAudio({ data: new Int16Array(3200).fill(-16384).buffer, durationMs: 200, voiced: true });
+  const flush = provider.flushAudio();
+  pending.resolve("前半段");
+  await flush;
+  expect(decode.mock.calls.map(([pcm]) => pcm.length)).toEqual([113600, 81600]);
+  expect(decode.mock.calls[1]![0].at(-1)).toBe(-0.5);
+  expect(events).toEqual([{ type: "connected" }, { type: "stable", text: "前半段后半段" }]);
+  expect(joinSpeech("word", "next")).toBe("word next");
+  expect(joinSpeech("word", ", next")).toBe("word, next");
+  await provider.stop();
+  expect(decoder.close).toHaveBeenCalledOnce();
+});
+
+it("previews only fresh speech and retires a late result on cancellation", async () => {
+  vi.useFakeTimers();
+  const pending = delayedTranscript();
+  const decode = vi.fn(async () => "preview").mockResolvedValueOnce("preview").mockReturnValueOnce(pending.promise);
+  const provider = new LocalAsrProvider(() => ({ ready: async () => {}, close: async () => {}, decode }));
+  const events: AsrEvent[] = [];
+  provider.onEvent(event => events.push(event));
+  await provider.start({ runId: "original", mimeType: "audio/pcm" });
+  const chunk = { data: new Int16Array(6400).fill(1000).buffer, durationMs: 400, voiced: true };
+  provider.appendAudio(chunk);
+  await vi.advanceTimersByTimeAsync(1400);
+  expect(decode).toHaveBeenCalledOnce();
+  provider.appendAudio(chunk);
+  await vi.advanceTimersByTimeAsync(700);
+  await provider.stop();
+  pending.resolve("late");
+  await vi.advanceTimersByTimeAsync(700);
+  expect(events).toEqual([{ type: "connected" }, { type: "partial", text: "preview" }]);
+});
+
+it("keeps local IPC on the trusted main frame, paired profile and original document generation", async () => {
+  let handle!: Parameters<IpcMain["handle"]>[1];
+  const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isFocused: () => true });
+  const source = () => ({ sender, senderFrame: sender.mainFrame }) as unknown as IpcMainInvokeEvent;
+  const call = (action: string, ...args: unknown[]) => handle(source(), action, ...args);
+  const decode = vi.fn(async () => "offline words");
+  const stop = vi.fn(async () => {});
+  const close = registerLocalAsr({ handle: (_channel, listener) => { handle = listener; } }, {
+    directory: await home(),
+    assertSource(event) { if (event.sender !== source().sender) throw new Error("Untrusted sender."); },
+    hasProfile: async id => id === "original",
+    models: { paths: async () => ({ model: "model", tokens: "tokens" }), status: vi.fn(), download: vi.fn(), cancel: vi.fn() },
+    decoder: () => ({ ready: async () => {}, decode, close: stop })
+  });
+  try {
+    await expect(handle({ ...source(), senderFrame: {} } as IpcMainInvokeEvent, "status")).rejects.toThrow();
+    await expect(call("start", "other", "x", undefined, undefined)).rejects.toThrow();
+    await expect(call("start", "original", "x", undefined, undefined, "path")).rejects.toThrow();
+    const first = await call("start", "original", "first", "zh-CN", undefined);
+    const id = first.voiceInputId;
+    await expect(call("append", "original", id, 1n, new Uint8Array(31), 10, true)).rejects.toThrow();
+    await expect(call("append", "original", id, 1n, new Uint8Array(6400).fill(1), 200, true))
+      .resolves.toMatchObject({ acceptedAudioBytes: 6400n, nextChunkSequence: 2n });
+    await expect(call("read", "other", id)).rejects.toThrow();
+    await call("stop", "original", id, 2n);
+    await vi.waitFor(async () => expect(await call("read", "original", id)).toMatchObject({
+      outcome: VoiceInputTerminalOutcome.SUCCESS, result: { text: "offline words" }
+    }));
+    await call("start", "original", "second", undefined, undefined);
+    sender.emit("did-start-navigation", {}, "", false, true);
+    sender.mainFrame = {};
+    await expect(call("read", "original", id)).rejects.toThrow();
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2));
+  } finally { await close(); }
+});

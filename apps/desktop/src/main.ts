@@ -318,6 +318,7 @@ import {
   microphoneMediaTypesFromPermissionDetails
 } from "./microphone-permission.js";
 import { registerDesktopSpeakerIpc } from "./voice-speaker.js";
+import { registerLocalAsr } from "./local-asr.js";
 import { DesktopPerformanceRecording } from "./performance-recording.js";
 import { planProjectConfigurationConversion } from "./project-configuration-conversion.js";
 import { createProviderModelRefreshHostLifecycle } from "./provider-model-refresh-lifecycle.js";
@@ -9429,6 +9430,15 @@ function registerIpc(): void {
     }
     return desktopPerformanceRecording.state(source);
   });
+  const closeLocalAsr = registerLocalAsr(ipcMain, {
+    directory: app.getPath("userData"),
+    assertSource(event) {
+      if (quitting) throw new Error("The speech service is shutting down.");
+      assertTrustedIpcSender(event);
+    },
+    hasProfile: async id => await readCredential(id) !== undefined
+  });
+  app.once("will-quit", () => { void closeLocalAsr(); });
   registerDesktopSpeakerIpc(ipcMain, {
     directory: () => app.getPath("userData"),
     assertSource: event => {

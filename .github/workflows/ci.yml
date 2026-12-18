@@ -1127,8 +1127,13 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-voice-input.test.ts src/use-mobile-voice-input.test.tsx
           pnpm --filter @joko/adapter-dictation-refinement exec vitest run --reporter=verbose src/refiner.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/voice-input-settings.test.ts src/voice-input-coordinator.test.ts src/voice-input-connect-service.test.ts
-          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/native-system-frontmost-input.test.ts src/global-voice-paste-target.test.ts src/dedicated-hardware-action/system-frontmost-voice.test.ts test/preload-deep-link.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopGlobalVoiceBridge.test.ts src/components/GlobalVoiceOverlay.test.tsx src/gateway.voice-input.test.ts src/voice-input-media.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/local-asr.test.ts src/native-system-frontmost-input.test.ts src/global-voice-paste-target.test.ts src/dedicated-hardware-action/system-frontmost-voice.test.ts test/preload-deep-link.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopLocalAsrSettings.test.tsx src/components/DesktopGlobalVoiceBridge.test.ts src/components/GlobalVoiceOverlay.test.tsx src/gateway.voice-input.test.ts src/voice-input-media.test.ts src/voice-input-preferences.test.ts
+      - name: Transcribe a pinned English sample with the offline Desktop worker
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: |
+          pnpm --filter @joko/desktop exec tsc -p tsconfig.json
+          node apps/desktop/scripts/smoke-local-asr.mjs
       - name: Verify idle event heartbeat and original cursor replay
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |
@@ -1288,6 +1293,7 @@ jobs:
           pnpm --filter @joko/device-peer build
           pnpm --filter @joko/remote-desktop-sync build
           pnpm --filter @joko/voice-speaker build
+          pnpm --filter @joko/voice-input build
           pnpm --filter '@joko/adapter-codex...' -r build
       - name: Check authorization storage and client recovery
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}

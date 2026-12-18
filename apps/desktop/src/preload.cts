@@ -1,5 +1,5 @@
 import type { DesktopRemoteDesktopViewerOwner, MenubarState, MenubarSettings, DesktopMenubarSnapshot, DesktopMenubarAction, ListDesktopLocalAgentsResponse } from "@joko/contracts";
-import type { DesktopSpeakerApi } from "@joko/contracts";
+import type { DesktopLocalAsrApi, DesktopSpeakerApi } from "@joko/contracts";
 import type { DesktopAppearanceBridge, DesktopAppearanceRequest } from "@joko/contracts";
 import type { PerformanceRecordingCommand, PerformanceRecordingPhase } from "./performance-recording.js";
 import type {
@@ -1094,6 +1094,17 @@ const desktopApi = Object.freeze({
       ipcRenderer.on(DESKTOP_CHANNELS.providerModelRefreshLifecycle, wrapped);
       return () => ipcRenderer.removeListener(DESKTOP_CHANNELS.providerModelRefreshLifecycle, wrapped);
     }
+  }),
+  localAsr: Object.freeze<DesktopLocalAsrApi>({
+    status: () => ipcRenderer.invoke("joko:local-asr", "status"),
+    download: () => ipcRenderer.invoke("joko:local-asr", "download"),
+    cancelDownload: () => ipcRenderer.invoke("joko:local-asr", "cancelDownload"),
+    capabilities: profile => ipcRenderer.invoke("joko:local-asr", "capabilities", profile),
+    start: (profile, id, locale, retry) => ipcRenderer.invoke("joko:local-asr", "start", profile, id, locale, retry),
+    append: (profile, id, seq, audio, ms, voiced) => ipcRenderer.invoke("joko:local-asr", "append", profile, id, seq, audio, ms, voiced),
+    stop: (profile, id, seq) => ipcRenderer.invoke("joko:local-asr", "stop", profile, id, seq),
+    cancel: (profile, id) => ipcRenderer.invoke("joko:local-asr", "cancel", profile, id),
+    read: (profile, id) => ipcRenderer.invoke("joko:local-asr", "read", profile, id)
   }),
   voiceSpeaker: Object.freeze<DesktopSpeakerApi>({
     status: (id) => ipcRenderer.invoke("joko:voice-speaker", "status", id),
