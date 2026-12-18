@@ -88,7 +88,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
-  | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error"
+  | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
@@ -660,9 +660,7 @@ async function runNativeScenario(): Promise<void> {
   const offlineDraft = "Draft updated while Android was stopped";
   pairedDraftRevision = await pairedDraft.write(pairedDraftRevision, offlineDraft);
   await pairedDraft.assertTextAtRevision(pairedDraftRevision, offlineDraft);
-  await launch();
-  await tap("Saved nodes");
-  await tap("Connect", true);
+  await connectSavedAndroidNode();
   await openFixtureTask();
   await waitNode((node) => node.text === taskName, "restored native task title");
   await waitNode((node) => node.enabled && node.clickable && (node.contentDescription === "Files" || node.text === "Files"),
@@ -1130,9 +1128,40 @@ async function stopAndroidApplication(): Promise<void> {
 }
 
 async function connectSavedAndroidNode(): Promise<void> {
+  const origin = fixture!.baseUrl;
   await launch();
-  await tap("Saved nodes");
-  await tap("Connect", true);
+  try {
+    // The WebView also renders a non-interactive "Saved nodes" heading.
+    // Only switch tabs again if two fresh trees still show Nearby.
+    const savedTab = (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, "Saved nodes");
+    const tab = await waitNode(savedTab, "the active Saved nodes switch");
+    await interaction("tap", () => tapNode(tab));
+    let nearbyBounds: string | undefined;
+    let retapped = false;
+    await waitFor(async () => {
+      const tree = await nodes();
+      if (tree.some(item => shows(item, "Recheck"))) return true;
+      const saved = tree.find(savedTab);
+      const bounds = saved && tree.some(item => shows(item, "Nearby Joko nodes")) ? JSON.stringify(saved.bounds) : undefined;
+      if (saved && bounds && nearbyBounds === bounds && !retapped) {
+        retapped = true;
+        await interaction("tap", () => tapNode(saved));
+      }
+      nearbyBounds = bounds;
+      return false;
+    }, Boolean, "the saved connection panel after restart", 25_000);
+    // Before the second pairing there is only one saved profile. Verify it
+    // before ever sending a connect action. Never retry that action.
+    await scrollToNode(item => shows(item, origin), "the original saved node address");
+    const connect = (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, "Connect");
+    await scrollToNode(connect, "the saved profile's enabled Connect button", "later", undefined, true);
+    const buttons = (await nodes()).filter(connect);
+    expect(buttons).toHaveLength(1);
+    await interaction("tap", () => tapNode(buttons[0]!));
+  } catch (error) {
+    await screenshot("saved-node-error").catch(() => undefined);
+    throw error;
+  }
 }
 
 async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessionId: string): Promise<void> {
