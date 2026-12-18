@@ -26,7 +26,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { OperationMutationSchema } from "@joko/contracts";
 import { PhoneDiagnosticsService, type PhoneDiagnosticRequest, type ResolvePhoneDiagnosticRequestRequest,
   type ResolvePhoneDiagnosticRequestResponse } from "@joko/contracts";
-import { DevicePeerService, DevicePeerWakeStatus, PiReleaseService, PiReleaseStateSchema, RemoteHostService, type CheckPiReleasesResponse, type PiReleaseState, type DevicePeerWakeTarget, type RemoteHost,
+import { DevicePeerService, DevicePeerWakeStatus, DeviceTerminalService, PiReleaseService, PiReleaseStateSchema, RemoteHostService, type CheckPiReleasesResponse, type PiReleaseState, type DevicePeerWakeTarget, type RemoteHost,
   type WakeDevicePeerResponse } from "@joko/contracts";
 import { RemoteDesktopSystemActionKind, type RemoteDesktopSystemAction } from "@joko/contracts";
 import { CollaborationService } from "@joko/contracts";
@@ -276,6 +276,7 @@ export interface MobileNetwork {
     check(signal: AbortSignal): Promise<CheckPiReleasesResponse>;
     select(version: string, revision: bigint, signal: AbortSignal): Promise<PiReleaseState>;
   };
+  deviceTerminal?(credential: PairedCredential): import("@connectrpc/connect").Client<typeof DeviceTerminalService>;
   wakeDevicePeer?(credential: PairedCredential, deviceId: string, requestId: string, signal: AbortSignal): Promise<WakeDevicePeerResponse>;
   listRemoteDesktopHosts?(credential: PairedCredential, signal?: AbortSignal): Promise<readonly DevicePeerDescriptor[]>;
   getRemoteDesktopCapabilities?(credential: PairedCredential, peer: DevicePeerRouteIdentity,
@@ -1927,6 +1928,9 @@ export const mobileNetwork: MobileNetwork = {
         ...await client.selectPiRelease({ version, expectedSelectionRevision, targetDeviceId }, { signal, timeoutMs: 155_000 }), $typeName: undefined
       })
     };
+  },
+  deviceTerminal(credential) {
+    return createClient(DeviceTerminalService, credentialTransport(credential));
   },
   async getTaskProviderGroupRebalance(credential, sessionId, generation, signal) {
     const result = await createClient(ProviderGroupService, credentialTransport(credential)).getTaskProviderGroupRebalance({ sessionId, generation }, options(signal));

@@ -531,6 +531,7 @@ interface JokoDesktopApi {
   };
   readonly voiceConversation?: { control(serverId: string, bytes: Uint8Array): Promise<Uint8Array> };
   readonly productFeedback?: { manage(serverId: string, bytes: Uint8Array): Promise<Uint8Array> };
+  readonly deviceTerminalSettings?: (bytes?: Uint8Array) => Promise<Uint8Array>;
   readonly linkspan?: {
     readonly backends: readonly ('iroh' | 'tailcat')[];
     request(kind: 'iroh' | 'tailcat' | 'http-connect', message: import('@jokoagent/linkspan-core/stream').StreamBridgeRequest): Promise<{ readonly success: true; readonly value?: unknown } | { readonly success: false; readonly code: import('@jokoagent/linkspan-core').LinkspanErrorCode }>;

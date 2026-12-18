@@ -5,7 +5,7 @@ import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
 import { createHostedAgentAutoReviewer } from "./hosted-agent-auto-review.js";
 import { DevicePeerWakeStatus, RemoteDesktopConsentStatus, richAnswerText, supportsModelSpeed } from "@joko/contracts";
 import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
-import { hostname, userInfo } from "node:os";
+import { homedir, hostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import {
@@ -347,6 +347,7 @@ import { CodeHostProjectProvider } from "@joko/code-host";
 import { PartnerToolBridgeProvider } from "./partner-tool-provider.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { DevicePeerWake } from "./device-peer-wake.js";
+import { DEVICE_TERMINAL_LIMITS, DeviceTerminalOwner } from "./device-terminal-connect-service.js";
 import { listMachineStatus } from "./machine-directory.js";
 import {
   RemoteDesktopCoordinator,
@@ -552,6 +553,7 @@ export interface OrchestratorApplication {
   /** Authenticated reverse routes for exact controller-to-Device execution. */
   readonly devicePeers?: DevicePeerOwner;
   readonly devicePeerWake?: DevicePeerWake;
+  readonly deviceTerminals?: DeviceTerminalOwner;
   readonly hostedAgentSources?: HostedAgentSources;
   /** Ephemeral, peer-fenced Remote Desktop lease and signaling authority. */
   readonly remoteDesktop?: RemoteDesktopCoordinator;
@@ -3731,6 +3733,12 @@ export async function createOrchestratorApplication(
   let maintenanceTail: Promise<void> = Promise.resolve();
   let closePromise: Promise<void> | undefined;
   const serviceCleanups = new Set<() => void>();
+  const deviceTerminals = new DeviceTerminalOwner({ store, connections, peers: devicePeers,
+    terminals: new TerminalProvider({ maximumTerminals: DEVICE_TERMINAL_LIMITS.maximumTerminals,
+      maximumTerminalsPerSession: DEVICE_TERMINAL_LIMITS.maximumTerminalsPerSession, maximumSettledTerminals: DEVICE_TERMINAL_LIMITS.maximumTerminals,
+      scrollbackLines: 1_000, onActivity: () => runtimeActivity.markBlockingActivity() }),
+    home: await realpath(homedir()).catch(() => undefined), registerCleanup: cleanup => { serviceCleanups.add(cleanup); } });
+  serviceCleanups.add(() => deviceTerminals.dispose());
   let refreshTail: Promise<void> = Promise.resolve();
   const refreshPiAdapterGeneration = async (
     pi: PiBackendAdapter,
@@ -4587,6 +4595,7 @@ export async function createOrchestratorApplication(
     devicePeers,
     remoteDesktop,
     devicePeerWake,
+    deviceTerminals,
     remoteExecution,
     remoteHosts,
     remoteBackendRuntimeSetup,

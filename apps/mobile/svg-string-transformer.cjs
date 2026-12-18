@@ -237,6 +237,30 @@ function buildDrawioRuntimeModule(_src, filename) {
   })};`;
 }
 
+const webManifestPath = path.resolve(__dirname, "../web/package.json");
+const webRequire = createRequire(webManifestPath);
+
+function buildDeviceTerminalRuntimeModule(src, filename) {
+  if (!sameSourcePath(filename, path.resolve(__dirname, "src/device-terminal-runtime.terminaljs"))) {
+    throw new Error("The mobile device terminal runtime entry is invalid.");
+  }
+  const dependencies = JSON.parse(fs.readFileSync(webManifestPath, "utf8")).dependencies;
+  for (const name of ["@xterm/xterm", "@xterm/addon-fit"]) {
+    const installed = nearestPackageManifest(webRequire.resolve(name));
+    if (installed.name !== name || installed.version !== dependencies[name]) throw new Error("The Mobile terminal must use the Web client's pinned xterm packages.");
+  }
+  const result = esbuild.buildSync({
+    stdin: { contents: src, loader: "js", resolveDir: path.dirname(webManifestPath), sourcefile: filename },
+    bundle: true, format: "iife", platform: "browser", target: ["chrome90", "safari15"], legalComments: "inline", minify: true, write: false
+  });
+  const script = result.outputFiles?.[0]?.text;
+  const css = fs.readFileSync(webRequire.resolve("@xterm/xterm/css/xterm.css"), "utf8");
+  if (!script || !script.includes("jokoDeviceTerminalRuntime") || /<\/script/iu.test(script) || /<\/style|url\(|@import/iu.test(css)) {
+    throw new Error("The offline device terminal runtime is invalid.");
+  }
+  return `module.exports = ${JSON.stringify({ script, css })};`;
+}
+
 module.exports.transform = ({ src, filename, options }) => {
   if (filename.endsWith(".connjs")) {
     return buildConnectionRuntimeModule(src, filename)
@@ -248,16 +272,18 @@ module.exports.transform = ({ src, filename, options }) => {
     : filename.endsWith(".pdfjs") ? buildPdfJsRuntimeModule(src, filename)
       : filename.endsWith(".modeljs") ? buildModelViewerRuntimeModule(src, filename)
         : filename.endsWith(".richjs") ? buildRichMarkdownRuntimeModule(src, filename)
-          : filename.endsWith(".drawiojs") ? buildDrawioRuntimeModule(src, filename) : src;
+          : filename.endsWith(".drawiojs") ? buildDrawioRuntimeModule(src, filename)
+            : filename.endsWith(".terminaljs") ? buildDeviceTerminalRuntimeModule(src, filename) : src;
   return upstreamTransformer.transform({ src: transformed, filename, options });
 };
 
-module.exports.testing = { buildModelViewerRuntimeModule, buildPdfJsRuntimeModule, buildRichMarkdownRuntimeModule, buildDrawioRuntimeModule, buildLinkspanAssetModule, buildHttpConnectClientModule, expectedStandardFonts };
+module.exports.testing = { buildModelViewerRuntimeModule, buildPdfJsRuntimeModule, buildRichMarkdownRuntimeModule, buildDrawioRuntimeModule, buildDeviceTerminalRuntimeModule, buildLinkspanAssetModule, buildHttpConnectClientModule, expectedStandardFonts };
 
 module.exports.getCacheKey = (options) => crypto.createHash("sha256")
   .update(fs.readFileSync(__filename))
   .update(upstreamTransformer.getCacheKey?.(options) ?? "")
   .update(getConnectionRuntimeCacheKey())
+  .update(fs.readFileSync(webManifestPath))
   .update(fs.existsSync(drawioViewerAssetPath) ? fs.readFileSync(drawioViewerAssetPath) : "no-drawio-viewer-asset")
   .update(fs.existsSync(linkspanSelectionPath) ? fs.readFileSync(linkspanSelectionPath) : 'no-selected-Linkspan-assets')
   .digest("hex");

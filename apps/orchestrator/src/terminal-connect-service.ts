@@ -13,6 +13,8 @@ interface TerminalServiceDependencies {
   readonly effectiveTarget?: (session: StoredSession) => { readonly workspaceRoot: string };
   readonly authenticate: (context: HandlerContext) => { readonly id: string };
   readonly authorizeSession?: (context: HandlerContext, sessionId: string, mutate: boolean) => void;
+  /** Private authority provider for the authenticated device terminal service. */
+  readonly deviceAuthority?: (context: HandlerContext, targetDeviceId: string) => { readonly scope: TerminalScope; readonly lifetime: AbortSignal };
   readonly onRevoked: (connectionId: string, callback: () => void) => () => void;
   readonly isSessionMutationBlocked?: (sessionId: string) => boolean;
   readonly registerCleanup?: (callback: () => void) => unknown;
@@ -89,6 +91,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     return dependencies.terminals;
   };
   const scope = (context: HandlerContext, sessionId: string, mutate = false): TerminalScope => {
+    if (dependencies.deviceAuthority) return dependencies.deviceAuthority(context, sessionId).scope;
     identity(sessionId, "session_id");
     dependencies.authorizeSession?.(context, sessionId, mutate);
     const session = dependencies.store.getSession(sessionId);
@@ -136,12 +139,13 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
   const fence = (context: HandlerContext, initial: TerminalScope, mutate = false): void => {
     dependencies.authenticate(context);
     if (context.signal.aborted) throw new ConnectError("Terminal request cancelled.", Code.Canceled);
-    const current = scope(context, initial.sessionId, mutate);
-    if (current.targetId !== initial.targetId || current.workspaceRoot !== initial.workspaceRoot
+    const current = scope(context, dependencies.deviceAuthority ? initial.targetId : initial.sessionId, mutate);
+    if (current.sessionId !== initial.sessionId || current.targetId !== initial.targetId || current.workspaceRoot !== initial.workspaceRoot
       || !sameRemoteWorkspace(current.remoteWorkspace, initial.remoteWorkspace)) {
       throw new ConnectError("The task workspace changed during the terminal request.", Code.Aborted);
     }
   };
+  const projectTerminal = (terminal: TerminalDescriptor) => toTerminal(terminal, dependencies.deviceAuthority === undefined);
   const mutation = (key: string, parameters: unknown, action: () => Promise<TerminalDescriptor>): Promise<TerminalMutationResult> => {
     const requestKey = createHash("sha256").update(key).digest("hex");
     const encoded = createHash("sha256").update(JSON.stringify(parameters)).digest("hex");
@@ -221,7 +225,8 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
       const limits = { maximumTerminals: TERMINAL_LIMITS.maximumTerminals, maximumInputBytes: TERMINAL_LIMITS.maximumInputBytes,
         maximumColumns: TERMINAL_LIMITS.maximumColumns, maximumRows: TERMINAL_LIMITS.maximumRows };
       let initial: TerminalScope | undefined;
-      if (request.sessionId !== "") {
+      if (dependencies.deviceAuthority) initial = scope(context, request.sessionId);
+      else if (request.sessionId !== "") {
         const sessionId = identity(request.sessionId, "session_id");
         dependencies.authorizeSession?.(context, sessionId, false);
         const session = dependencies.store.getSession(sessionId);
@@ -256,26 +261,26 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
     }),
     listTerminals: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
-      return create(contract.ListTerminalsResponseSchema, { terminals: provider().list(scope(context, request.sessionId)).map(toTerminal) });
+      return create(contract.ListTerminalsResponseSchema, { terminals: provider().list(scope(context, request.sessionId)).map(projectTerminal) });
     }),
     createTerminal: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
       identity(request.requestId, "request_id");
       const initial = scope(context, request.sessionId, true);
       const initialPalette = copyTerminalPalette(request.initialPalette!);
-      const terminal = await mutation(JSON.stringify([request.sessionId, "create", request.requestId]), [initial, request.shellId, request.columns, request.rows, initialPalette],
+      const terminal = await mutation(JSON.stringify([initial.sessionId, "create", request.requestId]), [initial, request.shellId, request.columns, request.rows, initialPalette],
         () => start(context, initial, (signal, beforeSpawn) => provider().create({ ...initial, initialPalette, id: randomUUID(), fallbackToDefaultShell: true,
           ...(request.shellId === "" ? {} : { shellId: request.shellId }),
           ...(request.columns === 0 ? {} : { cols: request.columns }), ...(request.rows === 0 ? {} : { rows: request.rows }) }, signal, beforeSpawn)));
       fence(context, initial, true);
-      return create(contract.CreateTerminalResponseSchema, { terminal: toTerminal(currentResult(initial, terminal)) });
+      return create(contract.CreateTerminalResponseSchema, { terminal: projectTerminal(currentResult(initial, terminal)) });
     }),
     getTerminal: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
       const initial = reference(context, request, false, true);
       const snapshot = await provider().snapshot(initial);
       fence(context, initial);
-      return create(contract.GetTerminalResponseSchema, { terminal: toTerminal(snapshot.terminal), sequence: BigInt(snapshot.sequence), serialized: snapshot.serialized, activeColorOverrides: snapshot.activeColorOverrides, appearanceRevision: BigInt(snapshot.appearanceRevision) });
+      return create(contract.GetTerminalResponseSchema, { terminal: projectTerminal(snapshot.terminal), sequence: BigInt(snapshot.sequence), serialized: snapshot.serialized, activeColorOverrides: snapshot.activeColorOverrides, appearanceRevision: BigInt(snapshot.appearanceRevision) });
     }),
     watchTerminal: async function* (request, context) {
       let unsubscribe: (() => void) | undefined;
@@ -294,10 +299,12 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
         };
         views.set(key, view);
         release = () => { view.abort.abort(); if (views.get(key) === view) views.delete(key); };
-        const signal = AbortSignal.any([context.signal, view.abort.signal]);
-        context.signal.addEventListener("abort", release, { once: true });
+        const authority = dependencies.deviceAuthority?.(context, initial.targetId);
+        const lifetime = authority ? AbortSignal.any([context.signal, authority.lifetime]) : context.signal;
+        const signal = AbortSignal.any([lifetime, view.abort.signal]);
+        lifetime.addEventListener("abort", release, { once: true });
         const remove = release;
-        release = () => { context.signal.removeEventListener("abort", remove); remove(); };
+        release = () => { lifetime.removeEventListener("abort", remove); remove(); };
         unsubscribe = dependencies.onRevoked(connection.id, remove);
         const current = (): void => {
           fence(context, initial);
@@ -311,9 +318,10 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
             ...(frame.activeColorOverrides === undefined ? {} : { activeColorOverrides: frame.activeColorOverrides }),
             ...(frame.kind === "output" ? { kind: contract.TerminalUpdateKind.OUTPUT, data: frame.data }
               : { kind: frame.kind === "reset" ? contract.TerminalUpdateKind.RESET : contract.TerminalUpdateKind.STATE,
-                terminal: toTerminal(frame.terminal), data: frame.kind === "reset" ? frame.serialized : "" }) });
+                terminal: projectTerminal(frame.terminal), data: frame.kind === "reset" ? frame.serialized : "" }) });
         }
         dependencies.authenticate(context);
+        if (authority?.lifetime.aborted) throw new ConnectError("The original device terminal grant retired.", Code.PermissionDenied);
       } catch (error) { throw publicError(error); }
       finally { release?.(); unsubscribe?.(); }
     },
@@ -409,17 +417,17 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
         current();
         const terminal = await provider().resize({ ...initial, viewId: view.token, cols: request.columns, rows: request.rows }, signal, current);
         current();
-        return create(contract.ResizeTerminalResponseSchema, { terminal: toTerminal(terminal) });
+        return create(contract.ResizeTerminalResponseSchema, { terminal: projectTerminal(terminal) });
       } finally { unsubscribe(); }
     }),
     restartTerminal: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
       identity(request.requestId, "request_id");
       const initial = reference(context, request, true);
-      const terminal = await mutation(JSON.stringify([request.sessionId, "restart", request.requestId]), initial,
+      const terminal = await mutation(JSON.stringify([initial.sessionId, "restart", request.requestId]), initial,
         () => start(context, initial, (signal, beforeSpawn) => provider().restart(initial, signal, beforeSpawn)));
       fence(context, initial, true);
-      return create(contract.RestartTerminalResponseSchema, { terminal: toTerminal(currentResult(initial, terminal)) });
+      return create(contract.RestartTerminalResponseSchema, { terminal: projectTerminal(currentResult(initial, terminal)) });
     }),
     closeTerminal: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
@@ -444,10 +452,10 @@ function sameRemoteWorkspace(
       && left.targetDeviceId === right.targetDeviceId;
 }
 
-function toTerminal(terminal: TerminalDescriptor): contract.Terminal {
+function toTerminal(terminal: TerminalDescriptor, includeSessionId: boolean): contract.Terminal {
   const status = { running: contract.TerminalStatus.RUNNING, exited: contract.TerminalStatus.EXITED,
     failed: contract.TerminalStatus.FAILED, closed: contract.TerminalStatus.CLOSED }[terminal.status];
-  return create(contract.TerminalSchema, { id: terminal.id, sessionId: terminal.sessionId, targetId: terminal.targetId,
+  return create(contract.TerminalSchema, { id: terminal.id, sessionId: includeSessionId ? terminal.sessionId : "", targetId: terminal.targetId,
     generation: BigInt(terminal.generation), status, shellId: terminal.shellId, shellLabel: terminal.shellLabel,
     cwd: terminal.cwd, columns: terminal.cols, rows: terminal.rows, exitConfirmed: terminal.exitConfirmed,
     failureCode: terminal.failureCode ?? "",

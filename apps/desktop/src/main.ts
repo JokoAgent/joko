@@ -273,8 +273,9 @@ import { DesktopRegionCapture, type RegionCaptureNode } from "./region-capture.j
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "./menu-bar.js";
 import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
 import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
-import { DesktopLocalAgentService, DevicePeerService, HelpService, ManageProductFeedbackRequestSchema, ManageProductFeedbackResponseSchema,
-  ProductFeedbackAction, isMenubarSupportedPlatform } from "@joko/contracts";
+import { DesktopLocalAgentService, DevicePeerService, DeviceTerminalService, DeviceTerminalSettingsSchema, HelpService,
+  ManageProductFeedbackRequestSchema, ManageProductFeedbackResponseSchema, ProductFeedbackAction, SetDeviceTerminalSettingsRequestSchema,
+  isMenubarSupportedPlatform } from "@joko/contracts";
 import { createClient, type Client, type Transport } from "@connectrpc/connect";
 import { fromBinary, toBinary } from "@bufbuild/protobuf";
 import { withManagedDesktopHostAuthority } from "./managed-desktop-host-authority.js";
@@ -9508,6 +9509,18 @@ function registerIpc(): void {
     return withLocalDesktopHostTransport(event, document, async (transport, signal) => {
       const response = await createClient(HelpService, transport).manageProductFeedback(request, { signal });
       return toBinary(ManageProductFeedbackResponseSchema, response);
+    });
+  });
+  ipcMain.handle("joko:device-terminal:settings", async (event, occurrence: unknown, bytes: unknown) => {
+    const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
+    if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.byteLength > 1_024)) throw new Error("Invalid device terminal settings.");
+    if (bytes !== undefined) assertFocusedTrustedIpcSender(event);
+    return withLocalDesktopHostTransport(event, document, async (transport, signal) => {
+      const client = createClient(DeviceTerminalService, transport);
+      const state = bytes === undefined ? await client.getDeviceTerminalSettings({}, { signal })
+        : await client.setDeviceTerminalSettings(fromBinary(SetDeviceTerminalSettingsRequestSchema, bytes), { signal });
+      if (!state.settings) throw new Error("Missing device terminal settings.");
+      return toBinary(DeviceTerminalSettingsSchema, state.settings);
     });
   });
   desktopRemoteDesktopViewers.register();

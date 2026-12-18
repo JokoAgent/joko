@@ -521,7 +521,11 @@ function startWorkspacePdfFixture() {
       && typeof message.publicKey === "string" && /^[0-9a-f]{64}$/u.test(message.pdfSha256)
       && /^[0-9a-f]{64}$/u.test(message.protectedPdfSha256)) {
       inputs = { origin: message.origin, publicKey: message.publicKey, pdfSha256: message.pdfSha256,
-        protectedPdfSha256: message.protectedPdfSha256 };
+        protectedPdfSha256: message.protectedPdfSha256,
+        ...(/^cat \/[A-Za-z0-9._/-]+$/u.test(message.terminalCommand) && /^Original PTY reply [a-f0-9]{10}$/u.test(message.terminalOutput)
+          && message.terminalComputer === "Terminal fixture computer" ? {
+            terminalComputer: message.terminalComputer, terminalCommand: message.terminalCommand, terminalOutput: message.terminalOutput
+          } : {}) };
     } else if (message.kind === "simulatorPairingWindow" && pairingWindowRequested && pairingWindow === undefined
       && typeof message.previouslyOpen === "boolean" && message.open === true) {
       pairingWindow = { previouslyOpen: message.previouslyOpen, open: true, elapsedMs: Date.now() - started };

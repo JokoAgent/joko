@@ -1,4 +1,6 @@
-import type { JSX } from "react";
+import { useEffect, useRef, useState, type JSX } from "react";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { DeviceTerminalSettingsSchema, SetDeviceTerminalSettingsRequestSchema, type DeviceTerminalSettings } from "@joko/contracts";
 
 import { useDesktopRemoteDesktop, type DesktopRemoteDesktopError } from "../desktop-remote-desktop.js";
 import type { Translator } from "./types.js";
@@ -24,6 +26,7 @@ export function DesktopRemoteDesktopSettings({ t }: { readonly t: Translator }):
             onChange={(event) => { void setEnabled(event.currentTarget.checked); }}
           />}
     </div>
+    <DeviceTerminalSetting remoteControlEnabled={state.enabled} t={t} />
     {state.enabled && state.windowsSupport !== undefined && <div className="setting-row">
       <div>
         <strong>{t("settings.remoteDesktop.windowsTitle")}</strong>
@@ -76,6 +79,54 @@ export function DesktopRemoteDesktopSettings({ t }: { readonly t: Translator }):
       {state.error === "load" && <Button tone="ghost" onClick={() => { void reload(); }}>{t("common.retry")}</Button>}
     </div>}
   </section>;
+}
+
+function DeviceTerminalSetting({ remoteControlEnabled, t }: { readonly remoteControlEnabled: boolean; readonly t: Translator }): JSX.Element | null {
+  const bridge = window.jokoDesktop?.deviceTerminalSettings;
+  const [settings, setSettings] = useState<DeviceTerminalSettings>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(false);
+  const owner = useRef<object | undefined>(undefined);
+  useEffect(() => {
+    const lifetime = {};
+    owner.current = lifetime;
+    setSaving(false);
+    void bridge?.().then(bytes => {
+      if (owner.current === lifetime) setSettings(fromBinary(DeviceTerminalSettingsSchema, bytes));
+    }).catch(() => { if (owner.current === lifetime) setSettings(undefined); });
+    return () => { if (owner.current === lifetime) owner.current = undefined; };
+  }, [bridge, remoteControlEnabled]);
+  useEffect(() => {
+    if (!bridge || !settings?.closingTerminals) return;
+    const lifetime = owner.current;
+    const check = setTimeout(() => {
+      void bridge().then(bytes => {
+        if (owner.current === lifetime) setSettings(fromBinary(DeviceTerminalSettingsSchema, bytes));
+      }).catch(() => { if (owner.current === lifetime) setError(true); });
+    }, 1_500);
+    return () => clearTimeout(check);
+  }, [bridge, settings]);
+  if (!bridge || !settings) return null;
+  return <div className="setting-row">
+    <div><strong>{t("settings.remoteDesktop.terminal")}</strong><span>{t("settings.remoteDesktop.terminalBody")}</span>
+      {settings.closingTerminals && <span role="status">{t("settings.remoteDesktop.terminalClosing")}</span>}
+      {error && <span role="alert">{t("settings.remoteDesktop.terminalError")}</span>}
+    </div>
+    <SwitchControl checked={settings.enabled} disabled={saving || !settings.enabled && (!remoteControlEnabled || !settings.remoteControlEnabled || settings.closingTerminals)}
+      aria-label={t("settings.remoteDesktop.terminal")} onChange={event => {
+        const lifetime = owner.current;
+        setSaving(true); setError(false);
+        const request = create(SetDeviceTerminalSettingsRequestSchema, { enabled: event.currentTarget.checked, expectedRevision: settings.revision });
+        void bridge(toBinary(SetDeviceTerminalSettingsRequestSchema, request)).then(bytes => {
+          if (owner.current === lifetime) setSettings(fromBinary(DeviceTerminalSettingsSchema, bytes));
+        }).catch(async () => {
+          if (owner.current !== lifetime) return;
+          setError(true);
+          const current = await bridge().catch(() => undefined);
+          if (current && owner.current === lifetime) setSettings(fromBinary(DeviceTerminalSettingsSchema, current));
+        }).finally(() => { if (owner.current === lifetime) setSaving(false); });
+      }} />
+  </div>;
 }
 
 function PermissionPill({ label, status, t }: {

@@ -472,6 +472,33 @@ final class JokoConnectionUITests: XCTestCase {
         return nil
     }
 
+    private func verifyOriginalDeviceTerminal(_ inputs: [String: String]) throws {
+        let computer = try XCTUnwrap(inputs["terminalComputer"])
+        let command = try XCTUnwrap(inputs["terminalCommand"])
+        let output = try XCTUnwrap(inputs["terminalOutput"])
+        tapModelControl(app.buttons["Open menu"].firstMatch, "the owner Home menu")
+        tapModelControl(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Devices")).firstMatch, "paired devices")
+        tapModelControl(app.buttons["Open device \(computer)"].firstMatch, "the original Desktop device")
+        tapModelControl(app.buttons["Open terminal"].firstMatch, "the original Desktop terminal")
+        let input = app.textFields["deviceTerminal.input"].firstMatch
+        wait(input, "exists == true AND enabled == true", timeout: 30)
+        replace(input, with: command)
+        XCTAssertEqual(input.value as? String, command, "The native terminal must contain the original command exactly.")
+        tapModelControl(app.buttons["deviceTerminal.send"].firstMatch, "the native terminal Send action")
+        let observed = app.webViews.firstMatch.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", output, output)).firstMatch
+        XCTAssertTrue(observed.waitForExistence(timeout: 25), "The original PTY bytes must reach the native terminal WebView.")
+        reportCheckpoint("11-device-terminal-original-output")
+        screenshot("11-device-terminal-original-output")
+        tapModelControl(app.buttons["Close terminal"].firstMatch, "close the original terminal")
+        XCTAssertTrue(app.staticTexts["Terminal ended."].firstMatch.waitForExistence(timeout: 15))
+        tapModelControl(app.buttons["deviceTerminal.back"].firstMatch, "back to the original Desktop details")
+        XCTAssertTrue(app.buttons["Open terminal"].firstMatch.waitForExistence(timeout: 10))
+        tapModelControl(app.buttons["Back to Devices"].firstMatch, "back to paired devices")
+        tapModelControl(app.buttons["Back to Joko"].firstMatch, "back to the paired Home")
+        reportCheckpoint("11-device-terminal-closed")
+    }
+
     private func copyOriginalWorkspacePdf(_ inputs: [String: String]) throws {
         let origin = try XCTUnwrap(inputs["origin"])
         let key = try XCTUnwrap(inputs["publicKey"])
@@ -511,6 +538,7 @@ final class JokoConnectionUITests: XCTestCase {
         let task = app.buttons["Open task Original workspace PDF task"].firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 35), "The paired home must show the original PDF task.")
         reportCheckpoint("11-pdf-paired-task-visible")
+        try verifyOriginalDeviceTerminal(inputs)
         if inputs["narrowPartnerDirectory"] == "1" {
             checkNarrowPartnerDirectory(returningTo: task)
         }

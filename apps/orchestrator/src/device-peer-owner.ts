@@ -89,6 +89,7 @@ export class DevicePeerOwner {
   readonly #store: OperationalStore;
   readonly #routes: DevicePeerRouteRegistry;
   readonly #available = new Set<(deviceId: string) => void>();
+  readonly #localDesktopChanged = new Set<() => void>();
   readonly #localDesktopHostConnection: ((connection: ConnectionRecord) => boolean) | undefined;
   readonly #onDeviceRevoked: ((deviceId: string, listener: () => void) => () => void) | undefined;
   readonly #localDesktopRoutes = new Map<string, { readonly connection: ConnectionRecord; readonly generation: number }>();
@@ -117,8 +118,9 @@ export class DevicePeerOwner {
     if (options.deferredActivation) {
       if (proof !== undefined) this.#pendingLocalDesktopRoutes.set(device.id, proof);
     } else {
-      this.#localDesktopRoutes.delete(device.id);
+      const hadLocalDesktop = this.#localDesktopRoutes.delete(device.id);
       if (proof !== undefined) this.#localDesktopRoutes.set(device.id, proof);
+      if (hadLocalDesktop || proof) for (const listener of this.#localDesktopChanged) listener();
     }
     if (!options.deferredActivation) for (const listener of this.#available) listener(device.id);
     return lease;
@@ -127,6 +129,11 @@ export class DevicePeerOwner {
   onRouteAvailable(listener: (deviceId: string) => void): () => void {
     this.#available.add(listener);
     return () => { this.#available.delete(listener); };
+  }
+
+  onLocalDesktopRouteChanged(listener: () => void): () => void {
+    this.#localDesktopChanged.add(listener);
+    return () => { this.#localDesktopChanged.delete(listener); };
   }
 
   /** Registered only from an independently authenticated managed Desktop agent;
@@ -198,8 +205,9 @@ export class DevicePeerOwner {
     const lease = this.#routes.activateRoute(identity);
     const proof = this.#pendingLocalDesktopRoutes.get(identity.targetDeviceId);
     this.#pendingLocalDesktopRoutes.delete(identity.targetDeviceId);
-    this.#localDesktopRoutes.delete(identity.targetDeviceId);
+    const hadLocalDesktop = this.#localDesktopRoutes.delete(identity.targetDeviceId);
     if (proof?.generation === lease.routeGeneration) this.#localDesktopRoutes.set(identity.targetDeviceId, proof);
+    if (hadLocalDesktop || proof?.generation === lease.routeGeneration) for (const listener of this.#localDesktopChanged) listener();
     for (const listener of this.#available) listener(identity.targetDeviceId);
     return lease;
   }
@@ -209,7 +217,10 @@ export class DevicePeerOwner {
     reason: "replaced" | "connection_closed" | "authority_changed" | "shutdown"
   ): boolean {
     const retired = this.#routes.retireRoute(identity, reason);
-    if (retired && this.#localDesktopRoutes.get(identity.targetDeviceId)?.generation === identity.routeGeneration) this.#localDesktopRoutes.delete(identity.targetDeviceId);
+    if (retired && this.#localDesktopRoutes.get(identity.targetDeviceId)?.generation === identity.routeGeneration) {
+      this.#localDesktopRoutes.delete(identity.targetDeviceId);
+      for (const listener of this.#localDesktopChanged) listener();
+    }
     if (retired && this.#pendingLocalDesktopRoutes.get(identity.targetDeviceId)?.generation === identity.routeGeneration) this.#pendingLocalDesktopRoutes.delete(identity.targetDeviceId);
     return retired;
   }

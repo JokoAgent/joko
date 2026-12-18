@@ -2,6 +2,8 @@
 import { act, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { DeviceTerminalSettingsSchema, SetDeviceTerminalSettingsRequestSchema } from "@joko/contracts";
 
 import { translate } from "../i18n.js";
 import { DesktopRemoteDesktopSettings } from "./DesktopRemoteDesktopSettings.js";
@@ -63,6 +65,35 @@ describe("DesktopRemoteDesktopSettings", () => {
     const disconnect = requireElement<HTMLButtonElement>(host, 'button[aria-label="Disconnect Remote Desktop"]');
     await act(async () => disconnect.click());
     expect(fixture.api.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("uses the independent native opt-in revision and only enables terminals after Remote Desktop is enabled", async () => {
+    const fixture = remoteDesktopFixture(snapshot());
+    const remoteDesktopEnabled = vi.mocked(fixture.api.getState);
+    let revision = 41n, enabled = false;
+    const bridge = vi.fn(async (value?: Uint8Array) => {
+      if (value) {
+        const request = fromBinary(SetDeviceTerminalSettingsRequestSchema, value);
+        expect(request.expectedRevision).toBe(revision);
+        enabled = request.enabled;
+        revision += 1n;
+      }
+      return toBinary(DeviceTerminalSettingsSchema, create(DeviceTerminalSettingsSchema,
+        { revision, enabled, remoteControlEnabled: (await remoteDesktopEnabled()).enabled }));
+    });
+    installDesktop(fixture.api, ["remote.desktopHost"], bridge);
+    const { host } = await render(<DesktopRemoteDesktopSettings t={t} />);
+    const terminal = requireElement<HTMLButtonElement>(host, 'button[aria-label="Allow device terminals"]');
+    expect(terminal.disabled).toBe(true);
+    expect(terminal.getAttribute("aria-checked")).toBe("false");
+    await act(async () => switchControl(host).click());
+    expect(terminal.disabled).toBe(false);
+    await act(async () => terminal.click());
+    expect(terminal.getAttribute("aria-checked")).toBe("true");
+    expect(revision).toBe(42n);
+    await act(async () => terminal.click());
+    expect(terminal.getAttribute("aria-checked")).toBe("false");
+    expect(revision).toBe(43n);
   });
 
   it("disables actions during hydration, persists opt-in, and exposes local retry copy", async () => {
@@ -173,11 +204,12 @@ async function render(element: JSX.Element, settle = true): Promise<{ readonly h
 
 function installDesktop(
   remoteDesktop: JokoDesktopApi["remoteDesktop"],
-  capabilities: readonly JokoDesktopCapability[] = ["remote.desktopHost"]
+  capabilities: readonly JokoDesktopCapability[] = ["remote.desktopHost"],
+  deviceTerminalSettings?: JokoDesktopApi["deviceTerminalSettings"]
 ): void {
   Object.defineProperty(window, "jokoDesktop", {
     configurable: true,
-    value: { capabilities, remoteDesktop } as unknown as JokoDesktopApi
+    value: { capabilities, remoteDesktop, deviceTerminalSettings } as unknown as JokoDesktopApi
   });
 }
 

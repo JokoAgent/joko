@@ -4333,6 +4333,25 @@ export class MobileClient {
       wake: (deviceId: string, requestId: string, signal: AbortSignal) => checked(() => wake.call(this.network, credential, deviceId, requestId, signal), signal) };
   }
 
+  deviceTerminalTransport() {
+    const credential = this.#credential, key = this.#remoteDesktopOwnerKey(true), epoch = this.#epoch;
+    const lifetime = this.#abort?.signal;
+    if (!credential || !key || !lifetime || !this.network.deviceTerminal || this.#joinedTask || this.#state.status !== "connected") return;
+    const service = this.network.deviceTerminal(credential);
+    const current = () => !this.#disposed && this.#epoch === epoch && !lifetime.aborted && this.#credential === credential
+      && this.#state.status === "connected" && this.#remoteDesktopOwnerKey(true) === key;
+    const request = async <T>(signal: AbortSignal, action: (api: typeof service, currentSignal: AbortSignal) => Promise<T>): Promise<T> => {
+      const active = AbortSignal.any([signal, lifetime]);
+      active.throwIfAborted();
+      if (!current()) throw new CredentialIdentityError();
+      const result = await action(service, active);
+      active.throwIfAborted();
+      if (!current()) throw new CredentialIdentityError();
+      return result;
+    };
+    return { current, request };
+  }
+
   remoteDesktopTransport(): MobileRemoteDesktopTransport | undefined {
     const credential = this.#credential;
     const ownerKey = this.#remoteDesktopOwnerKey(false);

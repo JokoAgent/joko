@@ -403,6 +403,7 @@ import { mobileFilesThumbnailCache } from "./mobile-files-thumbnail-cache";
 import { MobileFilesClipboard, type MobileFilesClipboardLease, type MobileFilesClipboardResult } from "./mobile-files-clipboard";
 import type { MobileFilesPreferences } from "./mobile-files-presentation";
 import { MobileSettingsScreen, PiReleaseForComputer } from "./MobileSettingsScreen";
+import { MobileDeviceTerminalScreen } from "./MobileDeviceTerminalScreen";
 import { MobileAndroidUpdateSheet } from "./MobileAndroidUpdateSheet";
 import { MobileTaskSharingScreen, mobileTaskSharingCopy, MobileSharedTaskEntries } from "./MobileTaskSharingScreen";
 import { MobileTaskPullRequestStrip } from "./MobileTaskPullRequestStrip";
@@ -513,7 +514,7 @@ const mobileUpdateActions: MobileUpdateActions = {
   onOpenUpdate: (target) => mobileUpdates.openUpdate(target),
   onRecheckForced: () => mobileUpdates.recheckForced()
 };
-type Page = "home" | "connection" | "new" | "task" | "task-sharing" | "files" | "automations" | "extensions" | "partner-directory" | "partner-network" | "partner-identities" | "partner-resources" | "partners" | "settings" | "connections" | "devices" | "device" | "remote-desktop";
+type Page = "home" | "connection" | "new" | "task" | "task-sharing" | "files" | "automations" | "extensions" | "partner-directory" | "partner-network" | "partner-identities" | "partner-resources" | "partners" | "settings" | "connections" | "devices" | "device" | "device-terminal" | "remote-desktop";
 
 interface MobileRemoteDesktopEntry {
   readonly ownerKey: string;
@@ -739,6 +740,15 @@ export function App() {
     setShortcutNewTaskLaunch(current => current?.nonce === nonce ? undefined : current);
   }, []);
   const [deviceId, setDeviceId] = useState<string>();
+  const [deviceTerminal, setDeviceTerminal] = useState<{ deviceId: string; title: string; profile: string }>();
+  const terminalProfile = state.saved.find(profile => profile.profileId === state.activeProfileId);
+  const terminalProfileKey = terminalProfile && JSON.stringify([terminalProfile.profileId, terminalProfile.connectionId,
+    terminalProfile.serverId, terminalProfile.origin, terminalProfile.entryId, terminalProfile.endpointPublicKey]);
+  const terminalTarget = deviceTerminal && state.owner?.devices.find(device => device.deviceId === deviceTerminal.deviceId);
+  const currentDeviceTerminal = deviceTerminal?.profile === terminalProfileKey
+    && (state.status !== "connected" || state.owner === undefined || terminalTarget?.kind === DeviceKind.DESKTOP && !terminalTarget.revoked)
+    ? deviceTerminal : undefined;
+  const backFromDeviceTerminal = () => { setDeviceTerminal(undefined); setPage("device"); };
   const [remoteDesktopEntry, setRemoteDesktopEntry] = useState<MobileRemoteDesktopEntry>();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   useEffect(() => {
@@ -1077,8 +1087,10 @@ export function App() {
       client.closeFiles();
       setPage(state.selectedId ? "task" : "home");
     }
-    if (page === "device" && !state.owner?.devices.some((device) => device.deviceId === deviceId)) setPage("devices");
-  }, [state.status, state.activeProfileId, state.selectedId, state.owner?.devices, deviceId, page]);
+    if (page === "device" && state.status === "connected" && state.owner
+      && !state.owner.devices.some((device) => device.deviceId === deviceId)) setPage("devices");
+    if (page === "device-terminal" && !currentDeviceTerminal) { setDeviceTerminal(undefined); setPage("devices"); }
+  }, [state.status, state.activeProfileId, state.selectedId, state.owner, deviceId, currentDeviceTerminal, page]);
 
   useEffect(() => {
     if (page !== "partners" && state.partnerPrivate.open) client.closePartnerPrivate();
@@ -1151,6 +1163,7 @@ export function App() {
           setSharingSessionId(undefined); void client.select().then(() => setPage("settings")); return true;
         }
         if (page === "partner-identities" || page === "partner-network") { setPage("partner-directory"); return true; }
+        if (page === "device-terminal") { backFromDeviceTerminal(); return true; }
         if (page === "device") { setPage("devices"); return true; }
         if (page === "files") { returnFromFiles(); return true; }
         if (["settings", "connections", "devices", "automations", "extensions", "partner-resources"].includes(page)) {
@@ -1393,7 +1406,14 @@ export function App() {
                 page === "devices" ? <DevicesScreen {...common} onBack={() => setPage("home")}
                   onDevice={(id) => { setDeviceId(id); setPage("device"); }} /> :
                 page === "device" && deviceId ? <DeviceScreen {...common} deviceId={deviceId} onBack={() => setPage("devices")}
-                  onRemoteDesktop={() => openRemoteDesktop("device", deviceId)} /> :
+                  onRemoteDesktop={() => openRemoteDesktop("device", deviceId)} onOpenTerminal={title => {
+                    if (!terminalProfileKey || state.status !== "connected") return;
+                    setDeviceTerminal({ deviceId, title, profile: terminalProfileKey }); setPage("device-terminal");
+                  }} /> :
+                page === "device-terminal" && currentDeviceTerminal ? <MobileDeviceTerminalScreen
+                  key={JSON.stringify([currentDeviceTerminal.profile, currentDeviceTerminal.deviceId])}
+                  client={client} state={state} targetDeviceId={currentDeviceTerminal.deviceId} title={currentDeviceTerminal.title}
+                  colors={colors} chinese={locale.effectiveLocale === "zh-CN"} onBack={backFromDeviceTerminal} /> :
                 <SessionsScreen {...common} onNew={() => setPage("new")} onSelect={match => { focusHomeSearchMatch(match, true); setPage("task"); }}
                   onPartners={entry => { setHomePartnerEntry(entry); setPage("partner-directory"); }}
                   viewState={homeViewState} onViewStateChange={setHomeViewState} scrollOffsets={homeScrollOffsets.current} foreground={foreground}
@@ -2587,8 +2607,8 @@ function DevicesScreen({ colors, state, locale, onBack, onDevice }: ScreenProps 
   </View>;
 }
 
-function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop }: ScreenProps & {
-  deviceId: string; onBack: () => void; onRemoteDesktop: () => void;
+function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop, onOpenTerminal }: ScreenProps & {
+  deviceId: string; onBack: () => void; onRemoteDesktop: () => void; onOpenTerminal: (title: string) => void;
 }) {
   const [localError, setLocalError] = useState("");
   const device = state.owner?.devices.find((candidate) => candidate.deviceId === deviceId);
@@ -2634,6 +2654,8 @@ function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop
     </View>
     {device.kind === DeviceKind.DESKTOP && !device.revoked && <Action label={mobileRemoteDesktopCopy(locale).title}
       colors={colors} disabled={state.status !== "connected"} onPress={onRemoteDesktop} />}
+    {activeProfile && device.kind === DeviceKind.DESKTOP && !device.revoked && <Action label={locale === "zh-CN" ? "打开终端" : "Open terminal"} colors={colors}
+      disabled={state.status !== "connected"} onPress={() => onOpenTerminal(device.displayName)} />}
     {piRoute && piOwner === piRoute && activeProfile && <>
       <Action label={locale === "zh-CN" ? "Pi 版本" : "Pi versions"} colors={colors} onPress={() => setPiOpen(piOpen === piRoute ? undefined : piRoute)} />
       {piOpen === piRoute && <PiReleaseForComputer key={piRoute} profile={activeProfile} client={client} colors={colors} zh={locale === "zh-CN"}

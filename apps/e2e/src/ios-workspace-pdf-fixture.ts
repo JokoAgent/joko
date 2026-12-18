@@ -13,6 +13,7 @@ import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff 
 import { nativeLocalGroupName, nativeNetworkGroupName, observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { provisionMobileComputer } from "./native-mobile-computer-fixture.js";
+import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -87,6 +88,7 @@ async function observePdfTask(): Promise<void> {
     if (!process.connected) return;
     setupStep("node-started");
     const { application } = fixture;
+    const nativeTerminal = await provisionNativeMobileDeviceTerminal(fixture);
     const publicKey = application.linkspanIdentity?.publicKey;
     if (!publicKey) throw new Error("The owned PDF node did not publish a Linkspan public key.");
     const targetId = fixture.targetId(profile.id);
@@ -306,7 +308,8 @@ async function observePdfTask(): Promise<void> {
     process.on("message", observeProtectedPdf);
     process.on("message", observeComputer);
     process.send({ kind: "ready", origin: fixture.baseUrl, publicKey, pdfSha256: createHash("sha256").update(bytes).digest("hex"),
-      protectedPdfSha256: createHash("sha256").update(encryptedPdf).digest("hex") });
+      protectedPdfSha256: createHash("sha256").update(encryptedPdf).digest("hex"),
+      terminalComputer: nativeTerminal.name, terminalCommand: nativeTerminal.command, terminalOutput: nativeTerminal.output });
     await disconnected;
   } finally {
     clearInterval(observePairing);

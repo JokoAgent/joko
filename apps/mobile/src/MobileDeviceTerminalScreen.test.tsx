@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { Code, ConnectError, type Client } from "@connectrpc/connect";
+import { create } from "@bufbuild/protobuf";
+import {
+  CapabilitySupport, DeviceTerminalService, TerminalSchema, TerminalStatus, TerminalUpdateKind, WatchTerminalResponseSchema,
+  type WatchTerminalResponse
+} from "@joko/contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MobileDeviceTerminalScreen } from "./MobileDeviceTerminalScreen";
+import type { MobileClient, MobileState } from "./mobile-client";
+import type { MobileSettingsColors } from "./MobileSettingsScreen";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const native = vi.hoisted(() => ({
+  commands: vi.fn(), clipboard: vi.fn(async () => "pasted"),
+  web: undefined as { source: { html: string }; onMessage: (event: { nativeEvent: { data: string } }) => void } | undefined,
+  input: undefined as { onChangeText: (value: string) => void; secureTextEntry: boolean } | undefined
+}));
+vi.mock("expo-crypto", async () => ({ randomUUID: (await import("node:crypto")).randomUUID }));
+vi.mock("expo-clipboard", () => ({ getStringAsync: native.clipboard }));
+vi.mock("react-native", async () => {
+  const { createElement, forwardRef } = await import("react");
+  return {
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+    BackHandler: { addEventListener: () => ({ remove() {} }) },
+    StyleSheet: { create: <T,>(style: T) => style },
+    View: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),
+    ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),
+    Text: ({ children }: { children?: ReactNode }) => createElement("span", {}, children),
+    Pressable: ({ onPress, children, accessibilityLabel, disabled }: { onPress: () => void; children?: ReactNode; accessibilityLabel: string; disabled?: boolean }) =>
+      createElement("button", { onClick: onPress, "aria-label": accessibilityLabel, disabled }, children),
+    TextInput: forwardRef((_props: NonNullable<typeof native.input> & { editable: boolean; value: string }, ref) => {
+      native.input = _props;
+      return createElement("input", { ref, readOnly: !_props.editable, value: _props.value, "aria-label": "Terminal input" });
+    })
+  };
+});
+vi.mock("react-native-webview", async () => {
+  const { forwardRef, useImperativeHandle } = await import("react");
+  return { WebView: forwardRef((props: NonNullable<typeof native.web>, ref) => {
+    native.web = props;
+    useImperativeHandle(ref, () => ({ injectJavaScript(source: string) {
+      const message = JSON.parse(source.slice("window.jokoDeviceTerminal?.(".length, -"); true;".length));
+      native.commands(message);
+      if (message.kind === "frame") queueMicrotask(() => deliver(message.token, { kind: "rendered", id: message.id }));
+    } }));
+    return null;
+  }) };
+});
+
+const target = { targetDeviceId: "desktop-0586" };
+const terminal = create(TerminalSchema, {
+  id: "original-native-pty", targetId: target.targetDeviceId, sessionId: "", generation: 18n,
+  columns: 80, rows: 24, shellLabel: "Original shell", status: TerminalStatus.RUNNING
+});
+const reference = { ...target, terminalId: terminal.id, generation: terminal.generation };
+const colors = { background: "#ffffff", ink: "#17120a", muted: "#59595d", border: "#a9a9ae", accent: "#ff9800" } as MobileSettingsColors;
+let mount: Root | undefined;
+let container: HTMLDivElement;
+afterEach(async () => {
+  await act(async () => mount?.unmount());
+  mount = undefined;
+  container?.remove();
+  native.commands.mockClear();
+});
+
+describe("mobile device terminal", () => {
+  it("uses the bundled isolated display, sends native input in order and reconnects using the last applied original cursor", async () => {
+    const f = fixture();
+    const first = new TerminalFrames();
+    f.streams.push(first);
+    f.api.claimDeviceTerminalView.mockResolvedValueOnce({ accepted: false, appearanceRevision: 4n });
+    first.frame(10n, terminal, "initial", 3n);
+    first.frame(11n, terminal, "view settled", 4n);
+    await render(f);
+    expect(native.web!.source.html).toContain("connect-src 'none'");
+    expect(native.web!.source.html).toContain("jokoDeviceTerminalRuntime");
+    expect(native.web!.source.html).toContain(".xterm");
+    const token = browserToken();
+    await act(async () => deliver("another-page", { kind: "ready" }));
+    expect(f.api.watchDeviceTerminal).not.toHaveBeenCalled();
+    await act(async () => deliver(token, { kind: "ready" }));
+    await vi.waitFor(() => expect(button("Send").disabled).toBe(false));
+    const viewId = f.api.watchDeviceTerminal.mock.calls[0]![0].appearance.viewId;
+    expect(f.api.keepDeviceTerminalAlive).toHaveBeenCalledWith({ terminal: reference }, expect.anything());
+    expect(f.api.claimDeviceTerminalView.mock.calls.map(([request]) => request.expectedAppearanceRevision)).toEqual([3n, 4n]);
+
+    await act(async () => deliver(token, { kind: "size", columns: 117, rows: 29 }));
+    expect(f.api.resizeDeviceTerminal).toHaveBeenCalledWith({ terminal: reference, viewId, columns: 117, rows: 29 }, expect.anything());
+    await press("Secure input");
+    expect(native.input!.secureTextEntry).toBe(true);
+    await act(async () => native.input!.onChangeText("native-only"));
+    await press("Send");
+    await press("Up");
+    expect(f.api.writeDeviceTerminal.mock.calls.map(([request]) => [request.terminal, request.writerId, request.inputSequence, request.data]))
+      .toEqual([[reference, viewId, 1n, "native-only\r"], [reference, viewId, 2n, "\x1b[A"]]);
+    expect(native.input!.secureTextEntry).toBe(false);
+    expect(native.commands.mock.calls.some(([message]) => JSON.stringify(message).includes("native-only"))).toBe(false);
+    await act(async () => first.frame(12n, undefined, "original output"));
+    expect(native.commands).toHaveBeenCalledWith(expect.objectContaining({ kind: "frame", data: "original output" }));
+
+    f.active = false;
+    await render(f, "offline");
+    expect(button("Send").disabled).toBe(true);
+    const next = new TerminalFrames();
+    next.frame(13n, terminal, "retained original output", 5n);
+    f.streams.push(next);
+    f.api.listDeviceTerminals.mockResolvedValue({ terminals: [terminal] });
+    f.active = true;
+    await render(f);
+    await vi.waitFor(() => expect(button("Send").disabled).toBe(false));
+    expect(f.api.watchDeviceTerminal.mock.calls[1]![0]).toMatchObject({ terminal: reference, afterSequence: 12n });
+    expect(f.api.createDeviceTerminal).toHaveBeenCalledOnce();
+    await act(async () => next.end(new ConnectError("grant retired", Code.PermissionDenied)));
+    await vi.waitFor(() => expect(button("Send").disabled).toBe(true));
+    expect(native.commands).toHaveBeenCalledWith(expect.objectContaining({ kind: "discard" }));
+  });
+
+  it("retries a lost creation receipt with its original size and request ID", async () => {
+    const f = fixture();
+    f.api.createDeviceTerminal.mockRejectedValueOnce(new ConnectError("interrupted", Code.Unavailable));
+    const original = new TerminalFrames();
+    original.frame(1n, terminal, "", 3n);
+    f.streams.push(original);
+    await render(f);
+    const token = browserToken();
+    await act(async () => deliver(token, { kind: "ready" }));
+    await vi.waitFor(() => expect(button("Reconnect")).toBeTruthy());
+    await act(async () => deliver(token, { kind: "size", columns: 91, rows: 30 }));
+    await press("Reconnect");
+    await vi.waitFor(() => expect(button("Send").disabled).toBe(false));
+    expect(f.api.createDeviceTerminal.mock.calls[1]![0]).toEqual(f.api.createDeviceTerminal.mock.calls[0]![0]);
+    expect(f.api.resizeDeviceTerminal.mock.calls[0]![0]).toMatchObject({ terminal: reference, columns: 91, rows: 30 });
+    await act(async () => mount!.unmount());
+    mount = undefined;
+    expect(f.api.closeDeviceTerminal).toHaveBeenCalledOnce();
+    expect(f.api.closeDeviceTerminal).toHaveBeenCalledWith({ terminal: reference }, expect.anything());
+  });
+});
+
+class TerminalFrames {
+  readonly #pending: (WatchTerminalResponse | ConnectError)[] = [];
+  #wake?: () => void;
+
+  frame(sequence: bigint, descriptor: typeof terminal | undefined, data: string, appearanceRevision = 4n): void {
+    this.#pending.push(create(WatchTerminalResponseSchema, { sequence, terminal: descriptor, appearanceRevision, data,
+      kind: descriptor ? TerminalUpdateKind.STATE : TerminalUpdateKind.OUTPUT }));
+    this.#wake?.();
+  }
+
+  end(error: ConnectError): void { this.#pending.push(error); this.#wake?.(); }
+
+  async *read(signal: AbortSignal): AsyncGenerator<{ update: WatchTerminalResponse }> {
+    while (!signal.aborted) {
+      if (!this.#pending.length) await new Promise<void>(resolve => {
+        const wake = () => { signal.removeEventListener("abort", wake); this.#wake = undefined; resolve(); };
+        this.#wake = wake;
+        signal.addEventListener("abort", wake, { once: true });
+      });
+      const next = this.#pending.shift();
+      if (next instanceof ConnectError) throw next;
+      if (next) yield { update: next };
+    }
+  }
+}
+
+function fixture() {
+  const streams: TerminalFrames[] = [];
+  type Api = Client<typeof DeviceTerminalService>;
+  const api = {
+    getDeviceTerminalCapabilities: vi.fn(async () => ({ support: CapabilitySupport.SUPPORTED, maximumColumns: 400, maximumRows: 200, maximumInputBytes: 16_384 })),
+    listDeviceTerminals: vi.fn(async () => ({ terminals: [] as (typeof terminal)[] })),
+    createDeviceTerminal: vi.fn(async (_request: Parameters<Api["createDeviceTerminal"]>[0]) => ({ terminal })),
+    watchDeviceTerminal: vi.fn((request: { appearance: { viewId: string } }, options: { signal: AbortSignal }) => {
+      const next = streams.shift();
+      if (!next || !request.appearance.viewId) throw new Error("Missing mounted terminal view.");
+      return next.read(options.signal);
+    }),
+    claimDeviceTerminalView: vi.fn(async (_request: { expectedAppearanceRevision: bigint }) => ({ accepted: true, appearanceRevision: 4n })),
+    keepDeviceTerminalAlive: vi.fn(async () => ({})),
+    resizeDeviceTerminal: vi.fn(async (_request: Parameters<Api["resizeDeviceTerminal"]>[0]) => ({ terminal })),
+    writeDeviceTerminal: vi.fn(async (request: { terminal: unknown; writerId: string; inputSequence: bigint; data: string }) => ({ nextInputSequence: request.inputSequence + 1n })),
+    closeDeviceTerminal: vi.fn(async () => ({}))
+  };
+  const f = { api, streams, active: true, client: {} as MobileClient };
+  f.client = { deviceTerminalTransport: () => f.active ? { current: () => f.active,
+    request: (signal: AbortSignal, action: (rpc: typeof api, signal: AbortSignal) => Promise<unknown>) => action(api, signal) } : undefined } as MobileClient;
+  return f;
+}
+
+async function render(f: ReturnType<typeof fixture>, status: MobileState["status"] = "connected") {
+  if (!mount) {
+    container = document.createElement("div");
+    document.body.append(container);
+    mount = createRoot(container);
+  }
+  await act(async () => mount!.render(<MobileDeviceTerminalScreen client={f.client} state={{ status } as MobileState}
+    targetDeviceId={target.targetDeviceId} title="Paired Desktop" colors={colors} chinese={false} onBack={() => undefined} />));
+}
+
+function browserToken(): string {
+  return /script-src 'nonce-([^']+)'/u.exec(native.web!.source.html)![1]!;
+}
+
+function deliver(token: string, message: Record<string, unknown>): void {
+  native.web?.onMessage({ nativeEvent: { data: JSON.stringify({ token, ...message }) } });
+}
+
+function button(name: string): HTMLButtonElement {
+  return container.querySelector(`button[aria-label="${name}"]`)!;
+}
+
+async function press(name: string): Promise<void> {
+  await act(async () => button(name).click());
+}

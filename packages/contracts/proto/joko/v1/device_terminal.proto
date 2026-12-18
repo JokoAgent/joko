@@ -1,0 +1,128 @@
+syntax = "proto3";
+
+package joko.v1;
+
+import "joko/v1/capability.proto";
+import "joko/v1/terminal.proto";
+
+// Interactive shells admitted by an explicitly enabled paired Desktop.
+service DeviceTerminalService {
+  rpc GetDeviceTerminalSettings(GetDeviceTerminalSettingsRequest) returns (GetDeviceTerminalSettingsResponse);
+  rpc SetDeviceTerminalSettings(SetDeviceTerminalSettingsRequest) returns (SetDeviceTerminalSettingsResponse);
+  rpc GetDeviceTerminalCapabilities(GetDeviceTerminalCapabilitiesRequest) returns (GetDeviceTerminalCapabilitiesResponse);
+  rpc ListDeviceTerminals(ListDeviceTerminalsRequest) returns (ListDeviceTerminalsResponse);
+  rpc CreateDeviceTerminal(CreateDeviceTerminalRequest) returns (CreateDeviceTerminalResponse);
+  rpc WatchDeviceTerminal(WatchDeviceTerminalRequest) returns (stream WatchDeviceTerminalResponse);
+  rpc KeepDeviceTerminalAlive(KeepDeviceTerminalAliveRequest) returns (KeepDeviceTerminalAliveResponse);
+  rpc ClaimDeviceTerminalView(ClaimDeviceTerminalViewRequest) returns (ClaimDeviceTerminalViewResponse);
+  rpc WriteDeviceTerminal(WriteDeviceTerminalRequest) returns (WriteDeviceTerminalResponse);
+  rpc ResizeDeviceTerminal(ResizeDeviceTerminalRequest) returns (ResizeDeviceTerminalResponse);
+  rpc RestartDeviceTerminal(RestartDeviceTerminalRequest) returns (RestartDeviceTerminalResponse);
+  rpc CloseDeviceTerminal(CloseDeviceTerminalRequest) returns (CloseDeviceTerminalResponse);
+}
+
+message GetDeviceTerminalSettingsRequest {}
+
+message GetDeviceTerminalSettingsResponse { DeviceTerminalSettings settings = 1; }
+
+message SetDeviceTerminalSettingsRequest {
+  bool enabled = 1;
+  uint64 expected_revision = 2;
+}
+
+message SetDeviceTerminalSettingsResponse { DeviceTerminalSettings settings = 1; }
+
+message DeviceTerminalSettings {
+  bool enabled = 1;
+  bool remote_control_enabled = 2;
+  uint64 revision = 3;
+  bool closing_terminals = 4;
+}
+
+message GetDeviceTerminalCapabilitiesRequest { string target_device_id = 1; }
+
+message GetDeviceTerminalCapabilitiesResponse {
+  CapabilitySupport support = 1;
+  string reason = 2;
+  repeated TerminalShell shells = 3;
+  string default_shell_id = 4;
+  uint32 maximum_terminals = 5;
+  uint32 maximum_input_bytes = 6;
+  uint32 maximum_columns = 7;
+  uint32 maximum_rows = 8;
+}
+
+message ListDeviceTerminalsRequest { string target_device_id = 1; }
+
+message ListDeviceTerminalsResponse { repeated Terminal terminals = 1; }
+
+message DeviceTerminalReference {
+  string target_device_id = 1;
+  string terminal_id = 2;
+  uint64 generation = 3;
+}
+
+message CreateDeviceTerminalRequest {
+  string target_device_id = 1;
+  string request_id = 2;
+  string shell_id = 3;
+  uint32 columns = 4;
+  uint32 rows = 5;
+  TerminalPalette initial_palette = 6;
+}
+
+message CreateDeviceTerminalResponse { Terminal terminal = 1; }
+
+message WatchDeviceTerminalRequest {
+  DeviceTerminalReference terminal = 1;
+  optional uint64 after_sequence = 2;
+  TerminalViewAppearance appearance = 3;
+}
+
+message WatchDeviceTerminalResponse { WatchTerminalResponse update = 1; }
+
+message KeepDeviceTerminalAliveRequest { DeviceTerminalReference terminal = 1; }
+
+message KeepDeviceTerminalAliveResponse {}
+
+message ClaimDeviceTerminalViewRequest {
+  DeviceTerminalReference terminal = 1;
+  uint64 expected_appearance_revision = 2;
+  TerminalViewAppearance appearance = 3;
+}
+
+message ClaimDeviceTerminalViewResponse {
+  uint64 accepted_view_revision = 1;
+  uint64 appearance_revision = 2;
+  bool owns_defaults = 3;
+  bool accepted = 4;
+}
+
+message WriteDeviceTerminalRequest {
+  DeviceTerminalReference terminal = 1;
+  string data = 2;
+  string writer_id = 3;
+  uint64 input_sequence = 4;
+}
+
+message WriteDeviceTerminalResponse { uint64 next_input_sequence = 1; }
+
+message ResizeDeviceTerminalRequest {
+  DeviceTerminalReference terminal = 1;
+  uint32 columns = 2;
+  uint32 rows = 3;
+  string view_id = 4;
+}
+
+message ResizeDeviceTerminalResponse { Terminal terminal = 1; }
+
+message RestartDeviceTerminalRequest {
+  DeviceTerminalReference terminal = 1;
+  string request_id = 2;
+}
+
+message RestartDeviceTerminalResponse { Terminal terminal = 1; }
+
+message CloseDeviceTerminalRequest { DeviceTerminalReference terminal = 1; }
+
+message CloseDeviceTerminalResponse {}

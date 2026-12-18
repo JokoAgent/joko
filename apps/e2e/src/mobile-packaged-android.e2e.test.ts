@@ -21,6 +21,7 @@ import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, 
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
 import { diagnosticsPrompt, diagnosticsPurpose, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
+import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 const evidenceSteps = {
@@ -29,6 +30,7 @@ const evidenceSteps = {
   "install-apk": { action: "installation", assertions: ["fresh-application-data", "installed-apk-sha256"] },
   "prepare-fixture": { action: "fixture-setup", assertions: ["local-orchestrator-ready", "fixture-task-created", "port-reverse-ready"] },
   "pair-application": { action: "pairing", assertions: ["application-started", "trusted-endpoint-public-key-entered", "pairing-request-issued"] },
+  "open-device-terminal": { action: "device-terminal", assertions: ["original-desktop-device", "native-input", "exact-native-pty-output", "close-returns-to-original-device"] },
   "open-task-header": { action: "navigation", assertions: ["task-title-visible", "title-between-header-controls", "header-actions-within-viewport", "file-attachment-control-enabled", "adb-window-and-activity-focus"] },
   "task-actions-menu": { action: "menu", assertions: ["complete-task-actions", "actions-within-viewport"] },
   "send-native-input": { action: "text-entry", assertions: ["one-completed-run", "exact-fixture-dispatch", "one-active-mobile-connection", "persisted-timeline", "owner-generation-consistent"] },
@@ -74,7 +76,7 @@ type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" |
 type WallpaperVisibility = 0 | 12 | 90;
 type WallpaperTheme = "light" | "dark";
 type WallpaperFrame = `wallpaper-${WallpaperTheme}-${WallpaperVisibility | "restored"}`;
-type EvidenceScreenshot = "header" | "actions" | "timeline" | "gallery" | "gallery-zoomed" | "gallery-drag-reset" | "gallery-chrome-hidden"
+type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" | "gallery" | "gallery-zoomed" | "gallery-drag-reset" | "gallery-chrome-hidden"
   | "gallery-chrome-after-drag-hidden" | "gallery-chrome-error" | "gallery-chrome-after-drag-error"
   | "gallery-dismissed" | "gallery-system-back" | "resource-links" | "file-opened" | "file" | "restored"
   | "gallery-error" | "restored-error" | "file-error" | "resource-candidate" | "resource-error"
@@ -321,6 +323,7 @@ async function runNativeScenario(): Promise<void> {
     createAdapter: entry => entry.id === nativeHandoffReceiverId ? new NativeMobileHandoffReceiver(entry) : new AndroidResourceAdapter(entry), collaborationGoals: true,
     webRtc: connectionTransport === 'webrtc', httpConnect: connectionTransport === 'http-connect' });
   const current = fixture;
+  const nativeTerminal = await provisionNativeMobileDeviceTerminal(current);
   await mkdir(join(current.workspaceDirectory, "images"));
   await writeFile(join(current.workspaceDirectory, "images", "pixel.png"), Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
@@ -420,6 +423,26 @@ async function runNativeScenario(): Promise<void> {
     expect(current.httpConnectRequests).toBeGreaterThan(evidence!.httpConnect.beforePairing);
     await persistEvidence();
   }
+
+  await beginStep("open-device-terminal");
+  await tap("Open menu");
+  await tap("Devices", true);
+  await tap("Open device " + nativeTerminal.name);
+  await tap("Open terminal");
+  await waitNode(item => item.className === "android.widget.EditText" && item.enabled && shows(item, "Terminal input"), "the native device terminal input");
+  await fill("Terminal input", nativeTerminal.command);
+  await waitNode(item => item.className === "android.widget.EditText" && shows(item, nativeTerminal.command), "the exact native terminal command");
+  if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+  await tap("Send");
+  await waitNode(item => shows(item, nativeTerminal.output), "the original device PTY output", 25_000);
+  await screenshot("device-terminal");
+  await tap("Close terminal");
+  await waitNode(item => shows(item, "Terminal ended."), "the confirmed device terminal close");
+  await tap("Back");
+  await waitNode(item => item.clickable && shows(item, "Open terminal"), "the original Desktop detail after closing the terminal");
+  await tap("Back to Devices");
+  await tap("Back to Joko");
+  await completeStep();
 
   await beginStep("open-task-header");
   await openFixtureTask();

@@ -561,6 +561,13 @@ const desktopApi = Object.freeze({
       });
     }
   }) }),
+  ...(mainDocumentOccurrence === undefined ? {} : { deviceTerminalSettings: (bytes?: Uint8Array): Promise<Uint8Array> => {
+    if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.byteLength > 1_024)) return Promise.reject(new Error("Invalid device terminal request."));
+    return ipcRenderer.invoke("joko:device-terminal:settings", mainDocumentOccurrence, bytes === undefined ? undefined : new Uint8Array(bytes)).then((result: unknown) => {
+      if (!(result instanceof Uint8Array) || result.byteLength > 1_024) throw new Error("Invalid device terminal response.");
+      return new Uint8Array(result);
+    });
+  } }),
   ...(linkspanDocument === undefined ? {} : { linkspan: Object.freeze({
     backends: linkspanBackends,
     request: (kind: "iroh" | "tailcat" | "http-connect", message: StreamBridgeRequest): Promise<unknown> => {

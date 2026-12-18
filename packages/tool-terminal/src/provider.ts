@@ -89,6 +89,7 @@ export interface TerminalProviderOptions {
   readonly now?: () => number;
   readonly onActivity?: () => void;
   readonly maximumTerminals?: number;
+  readonly maximumTerminalsPerSession?: number;
   readonly maximumSettledTerminals?: number;
   readonly maximumOutputBytes?: number;
   readonly maximumOutputFrames?: number;
@@ -158,6 +159,7 @@ export class TerminalProvider {
   readonly #now: () => number;
   readonly #onActivity: (() => void) | undefined;
   readonly #maximumTerminals: number;
+  readonly #maximumTerminalsPerSession: number | undefined;
   readonly #maximumSettledTerminals: number;
   readonly #maximumOutputBytes: number;
   readonly #maximumOutputFrames: number;
@@ -180,6 +182,8 @@ export class TerminalProvider {
     this.#now = options.now ?? Date.now;
     this.#onActivity = options.onActivity;
     this.#maximumTerminals = integer(options.maximumTerminals ?? TERMINAL_LIMITS.maximumTerminals, 1, 64, "Terminal capacity");
+    this.#maximumTerminalsPerSession = options.maximumTerminalsPerSession === undefined ? undefined
+      : integer(options.maximumTerminalsPerSession, 1, this.#maximumTerminals, "Terminal capacity per owner");
     this.#maximumSettledTerminals = integer(options.maximumSettledTerminals ?? TERMINAL_LIMITS.maximumSettledTerminals, 0, 1000, "Retained terminal history capacity");
     this.#maximumOutputBytes = integer(options.maximumOutputBytes ?? TERMINAL_LIMITS.maximumOutputBytes, 1024, 16 * 1024 * 1024, "Output capacity");
     this.#maximumOutputFrames = integer(options.maximumOutputFrames ?? TERMINAL_LIMITS.maximumOutputFrames, 2, 8192, "Output frame capacity");
@@ -274,6 +278,13 @@ export class TerminalProvider {
     }
     if (this.#activeTerminalCount() >= this.#maximumTerminals) {
       throw new TerminalError("TERMINAL_LIMIT", "Active terminal limit reached. Close or stop an active terminal before starting another.");
+    }
+    if (this.#maximumTerminalsPerSession !== undefined) {
+      const reservations = [...this.#records.values(), ...this.#creating.values()].map(item => item.scope).concat([...this.#uncertainScopes.values()]);
+      if (reservations.length >= this.#maximumTerminals
+        || reservations.filter(scope => scope.sessionId === input.sessionId).length >= this.#maximumTerminalsPerSession) {
+        throw new TerminalError("TERMINAL_LIMIT", "Terminal owner capacity reached. Close a terminal before starting another.");
+      }
     }
     const abort = new AbortController();
     const combined = signal === undefined ? abort.signal : AbortSignal.any([signal, abort.signal]);
