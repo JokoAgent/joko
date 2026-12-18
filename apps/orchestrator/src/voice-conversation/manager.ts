@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { create } from '@bufbuild/protobuf';
 import { Code, ConnectError } from '@connectrpc/connect';
 import * as contract from '@joko/contracts';
-import type { NativeTextInferenceInput } from '@joko/core';
+import type { NativeTextInferenceInput, PromptInput } from '@joko/core';
 import type { ConnectionRecord, OperationalStore } from '@joko/store';
 import { NotFoundError } from '@joko/store';
 import type { SessionHost } from '../session-host.js';
@@ -51,7 +51,7 @@ interface Call {
 export class DesktopVoiceConversationManager {
   #call?: Call;
   readonly #timer: ReturnType<typeof setInterval>;
-  constructor(readonly options: { readonly store: OperationalStore; readonly host: Pick<SessionHost, 'enqueueInput'>;
+  constructor(readonly options: { readonly store: OperationalStore; readonly host: Pick<SessionHost, 'enqueueInput'> & Partial<Pick<SessionHost, 'pinLocalCodexSteer'>>;
     readonly models: SpeechModelCatalog; readonly infer: (backendId: string, input: NativeTextInferenceInput) => Promise<string>;
     readonly companion: (sessionId: string) => { readonly identity: string; readonly token: string };
     readonly dictationActive?: (connectionId: string) => boolean;
@@ -164,12 +164,21 @@ export class DesktopVoiceConversationManager {
             assertModelAllowed: (provider, model) => { assertCurrent(); if (provider !== providerId || model !== modelId) throw unavailable(); } });
           assertCurrent(); return result;
         },
-        handoff: async ({ id, original }) => {
+        handoff: async ({ id, original, delivery }) => {
           assertCurrent();
           // Preserve the exact accepted user utterance. A model-authored
           // supplement is not a new user instruction or permission grant.
-          const receipt = this.options.host.enqueueInput({ operationId: id, sessionId: session.id, connection: authority.connection,
-            prompt: { text: original, images: [], files: [], mentions: [], disposition: 'prompt' } });
+          const { host, store } = this.options;
+          let prompt: PromptInput = { text: original, images: [], files: [], mentions: [], disposition: 'prompt' };
+          if (delivery === 'steer') {
+            const run = store.listRuns({ sessionId: session.id, source: 'user', states: ['running'], limit: 20 })
+              .find(item => item.descriptor.parentRunId === undefined);
+            const active = run && store.findQueueItemByRunId(session.id, run.descriptor.id);
+            if (!run || active?.state !== 'backend_accepted' || active.body.messagingOrigin || active.body.automaticContinuation
+              || active.body.objectiveContinuation || active.body.inputHandoffContinuation || !host.pinLocalCodexSteer) return false;
+            prompt = host.pinLocalCodexSteer(session.id, { ...prompt, disposition: 'steer' }, run.descriptor.id, false);
+          }
+          const receipt = host.enqueueInput({ operationId: id, sessionId: session.id, connection: authority.connection, prompt });
           const handoff = context.record.handoffs.find(handoff => handoff.id === id);
           if (handoff) { handoff.runId = receipt.value.runId; handoff.queueItemId = receipt.value.queueItemId; }
           call.dispatches.set(id, { runId: receipt.value.runId, queueItemId: receipt.value.queueItemId,
@@ -213,7 +222,7 @@ export class DesktopVoiceConversationManager {
           const omittedTurns = new Set<string>();
           call.realtime = new RealtimeVoiceSession(realtimeBinding.connection, chosen.voice, instructions, assertCurrent,
             (id, role, text) => context.recordRealtimeTurn(realtimeTurnId(callId, role, id), role, text), this.options.dial ?? realtimeDial(),
-            id => context.promote(realtimeTurnId(callId, 'user', id)), {
+            (id, delivery) => context.promote(realtimeTurnId(callId, 'user', id), delivery), {
               delays: this.options.reconnectDelays,
               ...(this.options.dialRetryDelays === undefined ? {} : { dialDelays: this.options.dialRetryDelays }),
               omitAssistantTurn: itemId => {

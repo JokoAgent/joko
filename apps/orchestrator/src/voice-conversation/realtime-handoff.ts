@@ -8,8 +8,9 @@ export interface RealtimeHandoffEvent {
 
 export const handoffTaskFunction = {
   name: "handoff_task",
-  description: "Ask the existing task to do work requiring tools or to continue in the background. The host attaches the original user utterance.",
-  parameters: { type: "object", properties: { supplement: { type: "string", description: "Optional background context." } },
+  description: "Ask the attached task to do new work. The host attaches the original user utterance. Use steer only when the user asks to add the new instruction to the active turn.",
+  parameters: { type: "object", properties: { supplement: { type: "string", description: "Optional background context." },
+    delivery: { type: "string", enum: ["queue", "steer"], description: "Queue by default. Steer targets the active turn." } },
     required: ["supplement"], additionalProperties: false }
 };
 
@@ -47,20 +48,23 @@ export type RealtimeTaskControl =
   | { name: "manage_queue"; id: string; revision: string; action: "update"; text: string }
   | { name: "manage_queue"; id: string; revision: string; action: "move"; position: number };
 type ToolResult = { status: "accepted" | "not_accepted"; state?: unknown };
+export type RealtimeHandoffDelivery = "queue" | "steer";
 export type RealtimeTaskControlHandler = (request: RealtimeTaskControl, inputId: string) => Promise<ToolResult>;
 
 type Request = { key: string; wireId?: string; arguments: unknown; name: unknown; handled: boolean };
 type Turn = { responseId: string; inputId?: string; ended: boolean; otherOutput: boolean; outputItemId?: string; request?: Request };
 
-function parseRequest(request: Request, compact: boolean): RealtimeTaskControl | { name: "handoff_task" } | undefined {
+function parseRequest(request: Request, compact: boolean): RealtimeTaskControl | { name: "handoff_task"; delivery: RealtimeHandoffDelivery } | undefined {
   if (typeof request.arguments !== "string" || request.arguments.length > 50_000) return;
   const identity = (value: unknown): value is string => typeof value === "string" && /^[a-z0-9._:-]{1,128}$/iu.test(value);
   try {
     const args = JSON.parse(request.arguments);
     if (!args || typeof args !== "object" || Array.isArray(args)) return;
     const count = Object.keys(args).length;
-    if (request.name === "handoff_task" && count === 1 && typeof args.supplement === "string" && args.supplement.length <= 8000) {
-      return { name: "handoff_task" };
+    if (request.name === "handoff_task" && Object.keys(args).every(key => key === "supplement" || key === "delivery")
+      && typeof args.supplement === "string" && args.supplement.length <= 8000
+      && (args.delivery === undefined || args.delivery === "queue" || args.delivery === "steer")) {
+      return { name: "handoff_task", delivery: args.delivery ?? "queue" };
     }
     if (request.name === "get_chat_state" && Object.keys(args).every(key => key === "session_id" || key === "limit")
       && (args.session_id === undefined || !compact && identity(args.session_id))
@@ -97,7 +101,7 @@ export class RealtimeTaskHandoffs {
   readonly #continued = new Set<string>();
   constructor(readonly untagged: boolean,
     readonly inputState: (id: string) => "pending" | "ready" | "failed" | undefined,
-    readonly dispatch: (id: string) => Promise<boolean>,
+    readonly dispatch: (id: string, delivery: RealtimeHandoffDelivery) => Promise<boolean>,
     readonly result: (wireId: string | undefined, outcome: ToolResult, continueInputId?: string) => void,
     readonly fail: () => void, readonly control?: RealtimeTaskControlHandler) {}
 
@@ -182,7 +186,7 @@ export class RealtimeTaskHandoffs {
     const deliver = async () => {
       let outcome: ToolResult = { status: "not_accepted" };
       if (state === "ready" && id && parsed) {
-        if (parsed.name === "handoff_task") outcome = { status: await this.dispatch(id) ? "accepted" : "not_accepted" };
+        if (parsed.name === "handoff_task") outcome = { status: await this.dispatch(id, parsed.delivery) ? "accepted" : "not_accepted" };
         else if (this.control) outcome = await this.control(parsed, id);
       }
       if (this.#turn !== turn) return;

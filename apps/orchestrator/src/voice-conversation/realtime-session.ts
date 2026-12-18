@@ -779,7 +779,7 @@ export class RealtimeVoiceSession {
   #continuationInput?: string;
   constructor(readonly binding: RealtimeConnection, readonly selectedVoice: string, readonly instructions: string,
     readonly assertCurrent: () => void, readonly transcript: Transcript, readonly dial: RealtimeDial,
-    handoff?: (inputId: string) => Promise<boolean>, readonly recovery?: {
+    handoff?: (inputId: string, delivery?: "steer") => Promise<boolean>, readonly recovery?: {
       readonly context: (options?: { readonly excludeTurnId?: string; readonly excludeTextTurnId?: string }) => string | ResumeContext;
       readonly delays?: readonly number[];
       readonly dialDelays?: readonly number[];
@@ -789,7 +789,11 @@ export class RealtimeVoiceSession {
     }, taskControl?: RealtimeTaskControlHandler) {
     if (handoff) this.#handoffs = new RealtimeTaskHandoffs(binding.protocol === "glm-realtime",
       id => { const input = this.#inputs.get(id); return input?.committed ? input.state : undefined; },
-      id => { this.check(); return handoff(this.#canonicalInputId(id)); },
+      (id, delivery) => {
+        this.check();
+        const canonical = this.#canonicalInputId(id);
+        return delivery === "steer" ? handoff(canonical, delivery) : handoff(canonical);
+      },
       (wireId, result, continueInputId) => {
         this.#send({ type: "conversation.item.create", item: { type: "function_call_output", ...(wireId ? { call_id: wireId } : {}),
           output: JSON.stringify(result) } });

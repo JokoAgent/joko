@@ -81,6 +81,7 @@ export class VoiceCallContext {
         inputId: string;
         original: string;
         supplement: string;
+        delivery?: "steer";
       }): Promise<boolean>;
       changed(record: VoiceCallRecord): void;
     },
@@ -160,20 +161,20 @@ export class VoiceCallContext {
     return work;
   }
 
-  promote(id: string): Promise<boolean> {
+  promote(id: string, delivery?: "steer"): Promise<boolean> {
     const turn = this.record.turns.find(
       (item) => item.id === id && item.role === "user",
     );
     if (!turn || this.stopped) return Promise.resolve(false);
     this.promoted.add(id);
     this.active?.abort();
-    return this.dispatch(turn, "");
+    return this.dispatch(turn, "", delivery);
   }
 
-  private dispatch(turn: VoiceCallTurn, supplement: string): Promise<boolean> {
+  private dispatch(turn: VoiceCallTurn, supplement: string, delivery?: "steer"): Promise<boolean> {
     const pending = this.dispatches.get(turn.id);
     if (pending) return pending;
-    const promise = this.dispatchOnce(turn, supplement);
+    const promise = this.dispatchOnce(turn, supplement, delivery);
     this.dispatches.set(turn.id, promise);
     void promise.then(
       (ok) => {
@@ -187,6 +188,7 @@ export class VoiceCallContext {
   private async dispatchOnce(
     turn: VoiceCallTurn,
     supplement: string,
+    delivery?: "steer",
   ): Promise<boolean> {
     if (this.stopped) return false;
     const id = `voice-task:${this.record.callId}:${turn.id}`;
@@ -204,7 +206,7 @@ export class VoiceCallContext {
     this.publish();
     // Closing the call does not abort a dispatch already accepted by the host.
     const accepted = await this.deps
-      .handoff({ id, inputId: turn.id, original: turn.text, supplement })
+      .handoff({ id, inputId: turn.id, original: turn.text, supplement, ...(delivery ? { delivery } : {}) })
       .catch(() => false);
     handoff.state = accepted ? "accepted" : "failed";
     if (!accepted) turn.failed = true;

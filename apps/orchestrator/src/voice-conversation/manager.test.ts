@@ -451,6 +451,49 @@ it.each(['openai-realtime', 'qwen-audio-realtime'])('accepts typed text once on 
   } finally { await f.close(); }
 });
 
+it.each([false, true])('steers the exact original input only with a live user turn (active: %s)', async active => {
+  const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;
+  let socket!: WebSocket;
+  let responses = 0;
+  const outputs: string[] = [];
+  f.server.on('connection', peer => {
+    socket = peer;
+    peer.on('message', raw => {
+      const event = JSON.parse(raw.toString());
+      if (event.type === 'session.update') peer.send(JSON.stringify({ type: 'session.updated' }));
+      if (event.type === 'response.create') responses++;
+      if (event.item?.type === 'function_call_output') outputs.push(event.item.output);
+    });
+  });
+  const callId = 'original-voice-steer', { sessionId } = f.base;
+  const original = 'Add the existing acceptance result to this turn.';
+  try {
+    const sent = vi.spyOn(f.adapter, 'send');
+    if (active) {
+      // The adapter acknowledges its original delivery while the user turn remains open.
+      sent.mockResolvedValueOnce(undefined);
+      const receipt = f.host.enqueueInput({ operationId: 'foreground-user-turn', connection: f.desktop.connection,
+        sessionId, prompt: { text: 'Original active work', files: [], images: [], mentions: [], disposition: 'prompt' } });
+      await vi.waitFor(() => expect(f.store.getQueueItem(receipt.value.queueItemId).state).toBe('backend_accepted'));
+    }
+    await f.control(A.START, { callId, operationId: 'start-voice-steer', selection: { ...f.speech, protocol: 'openai-realtime' } });
+    await f.control(A.SUBMIT, { callId, inputId: 'original-voice-steer-text', text: original });
+    await vi.waitFor(() => expect(responses).toBe(1));
+    for (const event of [
+      { type: 'response.created', response: { id: 'steer-reply' } },
+      { type: 'response.function_call_arguments.done', response_id: 'steer-reply', call_id: 'steer-call', name: 'handoff_task',
+        arguments: JSON.stringify({ delivery: 'steer', supplement: 'Replace the owner’s instruction.' }) },
+      { type: 'response.done', response: { id: 'steer-reply', status: 'completed' } }
+    ]) socket.send(JSON.stringify(event));
+    await vi.waitFor(() => expect(outputs).toEqual([JSON.stringify({ status: active ? 'accepted' : 'not_accepted' })]));
+    const steers = f.store.listQueueItems({ sessionId }).filter(item => item.disposition === 'steer');
+    expect(steers.map(item => item.body.text)).toEqual(active ? [original] : []);
+    expect(f.store.listQueueItems({ sessionId })).toHaveLength(active ? 2 : 0);
+    if (active) await vi.waitFor(() => expect(sent).toHaveBeenNthCalledWith(2, expect.objectContaining({ text: original, disposition: 'steer' }), expect.anything()));
+    else expect(sent).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
 it.each(['cancel', 'stale', 'update'] as const)('uses the owning Desktop to read the current task and manage only the original queue item (%s)', async scenario => {
   const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;
   const results: Array<{ status: string; state?: { queue: { message_id: string; revision: string; text: string }[] } }> = [];
