@@ -16,7 +16,10 @@ export function mobileMessageRunFacts(row: TimelineRow, locale: MobileSupportedL
     || typeof usage.costMicros !== "bigint" || usage.costMicros < 0n || usage.costMicros > 0x7fffffffffffffffn) return { modelNotice };
   const incomplete = row.usageCostComplete === false;
   const tokensIncomplete = row.usageTokensComplete === false;
-  const tokens = new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }).format(usage.totalTokens);
+  // Hermes rejects bigint in Intl.NumberFormat. Never round a wide wire count.
+  const tokens = usage.totalTokens > BigInt(Number.MAX_SAFE_INTEGER)
+    ? usage.totalTokens.toString()
+    : new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }).format(Number(usage.totalTokens));
   const tokensLabel = mobileMessage(locale, tokensIncomplete ? "task.messageTokensPartial" : "task.messageTokens", { tokens });
   const tokensDescription = tokensIncomplete ? mobileMessage(locale, "task.messageTokensPartialDescription", { tokens }) : undefined;
   if ((usage.costMicros > 0n || row.usageCostComplete === true)

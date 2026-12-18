@@ -4,6 +4,30 @@ import { expect, it } from "vitest";
 import { mobileMessageRunFacts } from "./mobile-message-run-facts";
 import { timelineRows } from "./timeline";
 
+it("renders original diagnostic task usage on Hermes without passing a bigint to Intl or rounding a uint64", () => {
+  const original = Object.getOwnPropertyDescriptor(Intl.NumberFormat.prototype, "format")!;
+  Object.defineProperty(Intl.NumberFormat.prototype, "format", {
+    configurable: true,
+    get() {
+      const render = original.get!.call(this);
+      return (value: number | bigint) => {
+        if (typeof value === "bigint") throw new TypeError("Cannot convert BigInt to number");
+        return render(value);
+      };
+    }
+  });
+  try {
+    for (const [totalTokens, expected] of [[37n, "37"], [12000n, "12K"], [0xffffffffffffffffn, "18446744073709551615"]] as const) {
+      const event = create(EventSchema, { eventId: "complete", identity: { sessionId: "task", runId: "run" },
+        cursor: { sequence: 1n, generation: 1n }, payload: { kind: { case: "messageCompleted", value: {
+          messageId: "answer", role: MessageRole.ASSISTANT, blocks: [{ content: { case: "text", value: "Done" } }],
+          turnUsage: { usage: { totalTokens }, tokensComplete: true, completionEventId: "complete", messageId: "answer" }
+        } } } });
+      expect(mobileMessageRunFacts(timelineRows([event])[0]!, "en").usageLabel).toBe(expected + " tokens");
+    }
+  } finally { Object.defineProperty(Intl.NumberFormat.prototype, "format", original); }
+});
+
 it("rebuilds model and usage facts from the exact assistant completion without inventing price or billed charges", () => {
   const event = create(EventSchema, { eventId: "complete", identity: { sessionId: "task", runId: "run" }, cursor: { sequence: 1n, generation: 1n },
     payload: { kind: { case: "messageCompleted", value: { messageId: "answer", role: MessageRole.ASSISTANT,
