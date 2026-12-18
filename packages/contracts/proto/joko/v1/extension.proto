@@ -222,6 +222,9 @@ message ExtensionSetupFieldDescriptor {
   bool required = 5;
   bool configured = 6;
   repeated string options = 7;
+  // Present only for an optional local engine model. Empty withholds access.
+  // Submit an exact option or empty text to clear it during the same setup.
+  optional string selected_model = 8;
 }
 
 message ExtensionSetupDescriptor {

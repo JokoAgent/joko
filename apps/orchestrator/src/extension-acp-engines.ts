@@ -35,6 +35,7 @@ interface EngineSlot {
 }
 
 interface ExtensionAcpEngineOptions {
+  readonly openModel?: (grant: import("./extension-model-relay.js").EngineModelGrant) => import("./extension-model-relay.js").EngineModelProcess;
   readonly store: OperationalStore;
   readonly catalog: ExtensionCatalogManager;
   readonly resources: PiResourceManager;
@@ -372,7 +373,7 @@ export class ExtensionAcpEngines {
     try {
       reservation?.assertCurrent();
       const owner = await this.openProcess(slot, generation, context.signal, context.sessionId, context, reservation?.directory);
-      return { transport: owner.transport, account: reservation, startVerification: owner.startVerification, assertCurrent: () => { owner.assertCurrent(); reservation?.assertCurrent(); },
+      return { transport: owner.transport, account: reservation, modelRelay: owner.modelRelay, startVerification: owner.startVerification, assertCurrent: () => { owner.assertCurrent(); reservation?.assertCurrent(); },
         release: async () => { try { await owner.release(); } finally { reservation?.release(); } } };
     } catch (error) {
       try { reservation?.clearRefusedStart(); } catch { /* Preserve the original launch failure. */ }
@@ -407,8 +408,10 @@ export class ExtensionAcpEngines {
       if (remaining === 0) this.launches.delete(resourceId); else this.launches.set(resourceId, remaining);
     };
     let directory: string | undefined;
+    let modelRelay: ExtensionAcpProcess["modelRelay"];
     let lease: Awaited<ReturnType<PiResourceManager["acquireInstalledPackage"]>> | undefined;
     const release = async () => {
+      modelRelay?.close();
       try {
         await lease?.release();
         lease = undefined;
@@ -445,13 +448,29 @@ export class ExtensionAcpEngines {
       const entry = context ? approval.engine.entry : approval.accountAuthority && approval.engine.accountWorker?.entry;
       if (!entry) throw new Error("The packaged account worker is unapproved.");
       const sessionOwner = createHash("sha256").update(ownerName).digest("hex");
+      if (approval.modelRoute && context && !context.hostedExecution && !context.target.remoteWorkspace
+        && !context.runtimePolicy && context.target.trusted && this.options.allowContextSnapshot?.(context)) {
+        if (!this.options.openModel) throw new Error("The approved local model is unavailable.");
+        modelRelay = this.options.openModel({
+          model: approval.modelRoute,
+          owner: { backendId: slot.id, backendInstanceGeneration: generation, targetId: context.target.id,
+            sessionId: context.sessionId, sessionGeneration: context.generation },
+          assertCurrent: () => {
+            authorize();
+            this.assertResourceTarget(this.options.resources.get(resourceId), context);
+            if (!this.options.allowContextSnapshot?.(context)) throw new Error("The local task changed.");
+          }
+        });
+      }
       const transport = new StdioJsonRpcTransport({
         command: process.execPath,
         args: [resolve(packageRoot, ...entry.split("/")), ...(context?.hostedExecution ? ["--joko-remote-workspace"] : []),
           ...(context?.hostedExecution?.trust === "guest" ? ["--joko-guest-workspace"] : []),
           ...(accountDirectory ? ["--joko-account-dir", accountDirectory] : [])],
         cwd: packageRoot,
-        env: createChildRuntimeEnvironment({ overrides: {
+        env: createChildRuntimeEnvironment({ sensitiveKeys: ["JOKO_ACP_MODEL_TOKEN"], overrides: {
+          JOKO_ACP_MODEL_URL: undefined, JOKO_ACP_MODEL_TOKEN: undefined, JOKO_ACP_MODEL_ID: undefined,
+          ...modelRelay?.environment,
           ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }),
           SSH_AUTH_SOCK: undefined, WSL_INTEROP: undefined, HTTP_PROXY: undefined, HTTPS_PROXY: undefined,
           ALL_PROXY: undefined, http_proxy: undefined, https_proxy: undefined, all_proxy: undefined
@@ -466,7 +485,7 @@ export class ExtensionAcpEngines {
         && !context.runtimePolicy && catalog.packageNameDeclared && catalog.name === "cindy-antigravity-acp"
         && approval.engine.id === "agy" && show
         ? (challenge, signal) => { authorize(); return show(context, challenge, signal); } : undefined;
-      return { transport, startVerification, assertCurrent: () => { authorize(); this.assertResourceTarget(this.options.resources.get(resourceId), context); }, release };
+      return { transport, modelRelay, startVerification, assertCurrent: () => { authorize(); this.assertResourceTarget(this.options.resources.get(resourceId), context); }, release };
     } catch (error) {
       try { await release(); }
       catch {

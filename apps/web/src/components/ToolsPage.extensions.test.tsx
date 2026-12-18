@@ -447,6 +447,38 @@ describe("Extension catalog interactions", () => {
     expect(container.textContent).toContain("Enable this Extension to continue your task.");
   });
 
+  it("shows the approved model from the original setup, clears access and prevents free-form providers", async () => {
+    const choice = "pi / messages / approved", id = "task-engine-model:example";
+    let extension: ExtensionCatalogEntryView = {
+      ...readyExtension(), revision: 7n, useSupported: false,
+      setup: { state: "inProgress", attemptId: "model-owner", revision: 1n, fields: [
+        { id, kind: "text", label: "Local model", description: "", required: false, configured: true, options: [choice], selectedModel: choice },
+        { id: "task-engine-model:blank", kind: "text", label: "Another model", description: "", required: false, configured: false, options: [], selectedModel: "" }
+      ] }
+    };
+    const submitExtensionSetupInteraction = vi.fn(async (_extensionId: string, _attempt: string, fieldId: string, value: string | boolean) => {
+      extension = { ...extension, revision: extension.revision + 1n, setup: { ...extension.setup,
+        fields: extension.setup.fields.map(field => field.id === fieldId ? { ...field, selectedModel: String(value), configured: value !== "" } : field) } };
+    });
+    const { container } = await renderExtensions({ extension, controller: {
+      listExtensions: async () => catalog(extension), getExtension: async () => catalog(extension), submitExtensionSetupInteraction
+    } });
+    await act(async () => buttonWithText(container, "Configure to use").click());
+    await settleMany();
+    const select = () => [...document.querySelectorAll<HTMLSelectElement>("select")].find(element =>
+      [...element.options].some(option => option.value === choice))!;
+    expect(select().value).toBe(choice);
+    expect(document.body.textContent).toContain("Your account may be charged");
+    expect(document.body.textContent).toContain("No compatible model is available");
+    expect(document.querySelector(".extension-setup__field input")).toBeNull();
+    for (const [value, revision] of [["", 7n], [choice, 8n]] as const) {
+      await act(async () => { const field = select(); field.value = value; field.dispatchEvent(new Event("change", { bubbles: true })); });
+      await settleMany();
+      expect(submitExtensionSetupInteraction).toHaveBeenLastCalledWith(extension.id, "model-owner", id, value, revision);
+      expect(select().value).toBe(value);
+    }
+  });
+
   it("gates Use on setup and sends secret fields only through the credential operation", async () => {
     let extension: ExtensionCatalogEntryView = {
       ...readyExtension(),

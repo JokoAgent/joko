@@ -1,4 +1,5 @@
 import { extensionListing } from "./extension-listing.js";
+import { approvedEngineModel, type EngineModelRoute } from "./extension-engine-model.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 
@@ -39,6 +40,7 @@ export interface ExtensionCommandDescriptor {
 }
 
 export interface ExtensionSetupFieldDescriptor {
+  readonly selectedModel?: string;
   readonly id: string;
   readonly label: string;
   readonly description: string;
@@ -119,6 +121,7 @@ export interface ExtensionRuntimeObservation {
 }
 
 export interface ExtensionCatalogManagerOptions {
+  readonly modelChoices?: () => readonly EngineModelRoute[];
   readonly store: OperationalStore;
   readonly credentials: CredentialManager;
   readonly scopeId?: string;
@@ -142,10 +145,12 @@ export interface ApprovedExtensionTaskEngine {
   readonly binding: Extract<ExtensionOwnerBinding, { kind: "resource" }>;
   readonly engine: ExtensionTaskEngineDescriptor;
   readonly accountAuthority?: string;
+  readonly modelRoute?: EngineModelRoute;
   readonly assertCurrent: () => void;
 }
 
 interface SetupRequirement {
+  readonly modelChoices?: readonly EngineModelRoute[];
   readonly id: string;
   readonly label: string;
   readonly description: string;
@@ -257,6 +262,7 @@ const FIELD_ID = /^[a-z][a-z0-9._:-]{0,127}$/u;
  * managed Resource and Credential owners respectively.
  */
 export class ExtensionCatalogManager {
+  readonly #modelChoices: () => readonly EngineModelRoute[];
   readonly #store: OperationalStore;
   readonly #credentials: CredentialManager;
   readonly #scopeId: string;
@@ -273,6 +279,7 @@ export class ExtensionCatalogManager {
   #recoveryPersistencePending = false;
 
   constructor(options: ExtensionCatalogManagerOptions) {
+    this.#modelChoices = options.modelChoices ?? (() => []);
     this.#store = options.store;
     this.#credentials = options.credentials;
     this.#scopeId = options.scopeId ?? "orchestrator";
@@ -320,7 +327,7 @@ export class ExtensionCatalogManager {
     sources: readonly ExtensionSourceDescriptor[] = []
   ): ExtensionCatalogSnapshot {
     this.#assertInitialized();
-    const definitions = projectDefinitions(resources, mcpServers, sources);
+    const definitions = projectDefinitions(resources, mcpServers, sources, this.#modelChoices);
     const nextDefinitions = new Map(definitions.map((definition) => [definition.id, definition] as const));
     const previousRecords = new Map(this.#records);
     const previousDefinitions = new Map(this.#definitions);
@@ -419,11 +426,17 @@ export class ExtensionCatalogManager {
       for (const engine of definition.taskEngines ?? []) {
         const permission = taskEnginePermissionId(engine.id);
         if (engine.protocol !== "acp" || authorization.values[permission] !== true) continue;
+        const field = "task-engine-model:" + engine.id;
+        const selected = engine.byokModel ? authorization.values[field] : undefined;
+        const resolveModel = () => approvedEngineModel(this.#modelChoices(), selected, authorization.credentialGenerations[field]);
+        const modelRoute = selected === undefined ? undefined : resolveModel();
+        if (selected !== undefined && !modelRoute) continue;
         result.push({
           extensionId: definition.id,
           extensionEntry: definition.runtimeEntryPath,
           binding: definition.binding,
           engine: { ...engine },
+          ...(modelRoute ? { modelRoute } : {}),
           ...(engine.accountWorker && authorization.values[`task-engine-accounts:${engine.id}`] === true ? {
             accountAuthority: operationBodyHash([definition.authorityIdentity, authorization])
           } : {}),
@@ -431,7 +444,8 @@ export class ExtensionCatalogManager {
             const current = this.#requireDefinition(definition.id);
             const approved = this.#requireRecord(definition.id).authorization;
             if (!current.enabled || !current.installed || current.authorityIdentity !== definition.authorityIdentity ||
-              approved !== authorization || !validAuthorization(current, approved, this.#credentials)) {
+              approved !== authorization || !validAuthorization(current, approved, this.#credentials)
+              || (modelRoute && !resolveModel())) {
               throw new Error("The task engine approval changed.");
             }
           }
@@ -507,14 +521,21 @@ export class ExtensionCatalogManager {
     if (requirement.kind === "secret" || requirement.kind === "oauth") {
       throw new Error("Secret setup fields must use the credential channel.");
     }
-    const value = normalizeInteractionValue(requirement, input.value);
+    const clearModel = requirement.modelChoices !== undefined && input.value === "";
+    const value = clearModel ? "" : normalizeInteractionValue(requirement, input.value);
+    const model = requirement.modelChoices?.find(item => item.choice === value);
+    if (requirement.modelChoices && !clearModel && !model) throw new Error("Choose an available local model.");
+    const values = { ...attempt.values, [requirement.id]: value };
+    const credentialGenerations = { ...attempt.credentialGenerations };
+    if (model) credentialGenerations[requirement.id] = "sha256:" + model.generationId;
+    if (clearModel) { delete values[requirement.id]; delete credentialGenerations[requirement.id]; }
     this.#replaceRecord({
       ...current,
       revision: increment(current.revision),
       updatedAt: this.#now(),
       attempt: {
         ...attempt,
-        values: { ...attempt.values, [requirement.id]: value },
+        values, credentialGenerations,
         revision: increment(attempt.revision),
         updatedAt: this.#now()
       }
@@ -821,7 +842,11 @@ export class ExtensionCatalogManager {
       tools,
       permissions: definition.permissions.map((permission) => ({
         ...permission,
-        granted: permission.id.startsWith("task-engine:") || permission.id.startsWith("task-engine-accounts:") || permission.id === EXTENSION_NODE_PERMISSION_ID || permission.id === BROWSER_PAGE_CONTROL_PERMISSION_ID
+        granted: permission.id.startsWith("task-engine-model:")
+          ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
+            && typeof record.authorization?.values[permission.id] === "string"
+            && record.authorization.values[taskEnginePermissionId(permission.id.slice("task-engine-model:".length))] === true
+          : permission.id.startsWith("task-engine:") || permission.id.startsWith("task-engine-accounts:") || permission.id === EXTENSION_NODE_PERMISSION_ID || permission.id === BROWSER_PAGE_CONTROL_PERMISSION_ID
           ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
             && record.authorization?.values[permission.id] === true
           : setup.state === "ready" || setup.state === "not_required"
@@ -950,14 +975,19 @@ function taskEnginePermissionId(engineId: string): string {
   return `task-engine:${engineId}`;
 }
 
-function taskEngineSetup(engines: readonly ExtensionTaskEngineDescriptor[]): readonly SetupRequirement[] {
+function taskEngineSetup(engines: readonly ExtensionTaskEngineDescriptor[], models: readonly EngineModelRoute[]): readonly SetupRequirement[] {
   return engines.filter(engine => engine.protocol === "acp").flatMap((engine): SetupRequirement[] => [{
     id: taskEnginePermissionId(engine.id),
     label: `Run ${engine.name}`,
     description: "Runs this plugin's packaged ACP engine on the service computer under its operating-system account.",
     kind: "confirmation",
     required: false
-  }, ...(engine.accountWorker ? [{
+  }, ...(engine.byokModel ? [{
+    id: "task-engine-model:" + engine.id,
+    label: "Local model for " + engine.name,
+    description: "Optional. Allow this engine to send task content to the selected Messages provider during local turns. Your account may be charged. Leave unset to withhold access.",
+    kind: "text" as const, required: false, options: models.map(item => item.choice), modelChoices: models
+  }] : []), ...(engine.accountWorker ? [{
     id: `task-engine-accounts:${engine.id}`, label: `Manage accounts for ${engine.name}`,
     description: "Runs the plugin's account worker on this computer to read declared identity and quota information and use the sign-in methods you select.",
     kind: "confirmation" as const, required: false
@@ -1012,8 +1042,10 @@ export function resourceExtensionIds(resource: PiResourceDescriptor): ReadonlySe
 function projectDefinitions(
   resources: readonly PiResourceDescriptor[],
   mcpServers: readonly McpServerDescriptor[],
-  sources: readonly ExtensionSourceDescriptor[]
+  sources: readonly ExtensionSourceDescriptor[],
+  modelChoices: () => readonly EngineModelRoute[] = () => []
 ): readonly ExtensionDefinition[] {
+  let localModels: readonly EngineModelRoute[] | undefined;
   const definitions: ExtensionDefinition[] = [];
   const sourceCandidates = new Map<string, {
     readonly source: ExtensionSourceDescriptor;
@@ -1136,7 +1168,8 @@ function projectDefinitions(
             ? "error"
             : installed ? "installed" : "available";
       const taskEngines = resource.kind === "package" ? detail.taskEngines ?? [] : [];
-      const engineSetup = taskEngineSetup(taskEngines);
+      const byok = taskEngines.some(engine => !!engine.byokModel);
+      const engineSetup = taskEngineSetup(taskEngines, byok ? localModels ??= modelChoices() : []);
       const permissions = [...detail.detectedApis.map((api) => ({
         id: `runtime-api:${api}`,
         label: api,
@@ -1190,6 +1223,7 @@ function projectDefinitions(
         projectionIdentity: digest({
           authorityIdentity,
           resourceVersion: resource.versionNumber.toString(10),
+          ...(byok ? { localModels } : {}),
           state: resource.state,
           enabled: resource.enabled,
           library: detail.library ?? null,
@@ -1347,13 +1381,20 @@ function setupDescriptor(
           || record.authorization?.credentialGenerations[requirement.id] === credential.generation);
       const value = attempt?.values[requirement.id] ?? record.authorization?.values[requirement.id];
       const valueConfigured = requirement.kind === "confirmation" ? value === true : value !== undefined;
+      const owner = attempt?.state === "in_progress" ? attempt : authorizationValid ? record.authorization : undefined;
+      const selectedModel = requirement.modelChoices === undefined ? undefined : approvedEngineModel(requirement.modelChoices,
+        owner?.values[requirement.id], owner?.credentialGenerations[requirement.id])?.choice ?? "";
+      const needsEngine = requirement.id.startsWith("task-engine:") && typeof owner?.values[
+        "task-engine-model:" + requirement.id.slice("task-engine:".length)
+      ] === "string";
       return {
         id: requirement.id,
         label: requirement.label,
         description: requirement.description,
         kind: credential?.kind === "oauth" ? "oauth" : requirement.kind,
-        required: requirement.required,
-        configured: requirement.credentialReferenceId === undefined ? valueConfigured : configured,
+        required: requirement.required || needsEngine,
+        configured: selectedModel !== undefined ? selectedModel !== "" : requirement.credentialReferenceId === undefined ? valueConfigured : configured,
+        ...(selectedModel === undefined ? {} : { selectedModel }),
         options: [...(requirement.options ?? [])]
       };
     }),
@@ -1368,6 +1409,8 @@ function validAuthorization(
 ): boolean {
   if (authorization?.authorityIdentity !== definition.authorityIdentity) return false;
   for (const requirement of definition.setupRequirements) {
+    if (requirement.modelChoices && authorization.values[requirement.id] !== undefined
+      && !approvedEngineModel(requirement.modelChoices, authorization.values[requirement.id], authorization.credentialGenerations[requirement.id])) return false;
     if (!requirement.required) continue;
     if (requirement.credentialReferenceId !== undefined) {
       const current = credentials.find(requirement.credentialReferenceId);
@@ -1387,6 +1430,11 @@ function assertSetupComplete(
   credentials: CredentialManager
 ): void {
   for (const requirement of definition.setupRequirements) {
+    if (requirement.modelChoices && attempt.values[requirement.id] !== undefined
+      && (!approvedEngineModel(requirement.modelChoices, attempt.values[requirement.id], attempt.credentialGenerations[requirement.id])
+        || attempt.values[taskEnginePermissionId(requirement.id.slice("task-engine-model:".length))] !== true)) {
+      throw new Error("The selected model requires a current engine approval and an unchanged account.");
+    }
     if (!requirement.required) continue;
     if (requirement.credentialReferenceId !== undefined) {
       const credential = credentials.find(requirement.credentialReferenceId);

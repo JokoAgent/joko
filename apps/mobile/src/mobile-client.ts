@@ -3394,6 +3394,12 @@ export class MobileClient {
         if (typeof value !== "boolean") throw new Error("This Extension setup confirmation requires a yes or no value.");
         wireValue = { case: "confirmed", value };
         expectedConfigured = value;
+      } else if (field.selectedModel !== undefined) {
+        if (typeof value !== "string" || value !== "" && !field.options.includes(value)) {
+          throw new Error("Select one of the current local models.");
+        }
+        wireValue = { case: "text", value };
+        expectedConfigured = value !== "";
       } else {
         if (field.kind !== "text" || typeof value !== "string") {
           throw new Error("This Extension setup field must use its protected credential channel.");
@@ -3418,6 +3424,7 @@ export class MobileClient {
         } } }),
         verify: (current) => current.setup.state === "inProgress"
           && current.setup.attemptId === attemptId
+          && (field.selectedModel === undefined || current.setup.fields.find(candidate => candidate.fieldId === field.fieldId)?.selectedModel === value)
           && current.setup.fields.find((candidate) => candidate.fieldId === field.fieldId)?.configured === expectedConfigured
       };
     }, signal);

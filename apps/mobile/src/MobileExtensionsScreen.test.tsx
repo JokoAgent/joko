@@ -518,6 +518,10 @@ describe("MobileExtensionsScreen", () => {
 
   it("configures fields, clears protected input before upload, completes, revokes, and cancels setup", async () => {
     const setupFields: MobileExtension["setup"]["fields"] = [
+      { fieldId: "task-engine-model:example", label: "Local model", description: "", kind: "text", required: false,
+        configured: false, options: ["pi / messages / approved"], selectedModel: "" },
+      { fieldId: "task-engine-model:empty", label: "Unavailable model", description: "", kind: "text", required: false,
+        configured: false, options: [], selectedModel: "" },
       { fieldId: "region", label: "Region", description: "Choose a region", kind: "text", required: true,
         configured: false, options: ["east", "west"] },
       { fieldId: "terms", label: "Terms", description: "Accept the terms", kind: "confirmation", required: true,
@@ -542,7 +546,8 @@ describe("MobileExtensionsScreen", () => {
       revision: expected.revision + 1n,
       setup: { ...expected.setup, revision: expected.setup.revision + 1n,
         fields: expected.setup.fields.map((field) => field.fieldId === fieldId
-          ? { ...field, configured: field.kind === "confirmation" ? value === true : true }
+          ? { ...field, configured: field.kind === "confirmation" ? value === true : value !== "",
+            ...(field.selectedModel === undefined ? {} : { selectedModel: String(value) }) }
           : field) }
     }));
     let finishCredential!: () => void;
@@ -583,6 +588,13 @@ describe("MobileExtensionsScreen", () => {
     expect(active.beginSetup).toHaveBeenCalledWith(expect.objectContaining({ setup: expect.objectContaining({ state: "required" }) }),
       expect.any(AbortSignal));
     expect(container.textContent).toContain("Choose a region");
+    expect(container.textContent).toContain("Your account may be charged");
+    expect(container.textContent).toContain("No compatible model is available");
+    expect(container.querySelector('[testid="extensions.setup.input.task-engine-model:empty"]')).toBeNull();
+    await press("pi / messages / approved");
+    expect(active.submitSetupInteraction).toHaveBeenLastCalledWith(expect.anything(), "task-engine-model:example", "pi / messages / approved", expect.any(AbortSignal));
+    await pressTestId("extensions.setup.model.task-engine-model:example.0");
+    expect(active.submitSetupInteraction).toHaveBeenLastCalledWith(expect.anything(), "task-engine-model:example", "", expect.any(AbortSignal));
     expect((container.querySelector('[testid="extensions.setup.complete"]') as HTMLButtonElement).disabled).toBe(true);
 
     await press("west");

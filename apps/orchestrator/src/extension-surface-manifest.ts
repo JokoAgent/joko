@@ -66,6 +66,8 @@ export interface ExtensionTaskEngineDescriptor {
   readonly guestWorkspace?: true;
   /** The engine disables built-in file/shell tools and uses only host-provided application MCP tools. */
   readonly hostToolsOnly?: true;
+  /** Optional user-selected local chat account. No endpoint or secret in a package. */
+  readonly byokModel?: "anthropic-messages";
   readonly accountWorker?: ExtensionEngineAccountWorker;
 }
 
@@ -295,7 +297,10 @@ export function parseExtensionTaskEngines(value: unknown): readonly ExtensionTas
   }
   const engines = value.map(item => {
     const engine = requirePlainObject(item, "Extension task engine");
-    requireExactKeys(engine, ["id", "name", "description", "protocol", "entry", "accountWorker", "remoteWorkspace", "guestWorkspace", "hostToolsOnly"], ["id", "name", "protocol", "entry"], "Extension task engine");
+    requireExactKeys(engine, ["id", "name", "description", "protocol", "entry", "accountWorker", "remoteWorkspace", "guestWorkspace", "hostToolsOnly", "byokModel"], ["id", "name", "protocol", "entry"], "Extension task engine");
+    if (engine.byokModel !== undefined && (engine.protocol !== "acp" || engine.byokModel !== "anthropic-messages")) {
+      throw new Error("Unsupported task engine model relay protocol.");
+    }
     const { id, name, description, protocol } = engine;
     if (typeof id !== "string" || !/^[a-z][a-z0-9-]{0,31}$/u.test(id) ||
       typeof name !== "string" || name.trim() !== name || name.length === 0 || name.length > 64 || FORBIDDEN_TEXT.test(name) ||
@@ -313,6 +318,7 @@ export function parseExtensionTaskEngines(value: unknown): readonly ExtensionTas
     }
     const accountWorker = engine.accountWorker === undefined ? undefined : parseAccountWorker(engine.accountWorker);
     return { id, name, protocol, entry, ...(description === undefined ? {} : { description }), ...(accountWorker ? { accountWorker } : {}),
+      ...(engine.byokModel === "anthropic-messages" ? { byokModel: "anthropic-messages" as const } : {}),
       ...(engine.remoteWorkspace === true ? { remoteWorkspace: true as const } : {}),
       ...(engine.guestWorkspace === true ? { guestWorkspace: true as const } : {}),
       ...(engine.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}) };

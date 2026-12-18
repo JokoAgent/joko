@@ -63,6 +63,7 @@ class RefusedAccountStart extends Error {
 
 export interface ExtensionAcpProcess {
   readonly transport: RpcTransport;
+  readonly modelRelay?: import("./extension-model-relay.js").EngineModelProcess;
   readonly account?: EngineAccountLease;
   readonly startVerification?: StartVerification;
   readonly assertCurrent: () => void;
@@ -503,6 +504,28 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     session.turn = turn;
     clearTimeout(session.openToolTimer);
     let dispatchedModel: { modelId: string; requestedAt: number } | undefined;
+    let finishModel: (() => UsageSnapshot | undefined) | undefined;
+    const beginModel = () => {
+      if (!session.owner.modelRelay || context.hostedExecution || context.runtimePolicy || context.target.remoteWorkspace
+        || !context.target.trusted || !context.inputQueueItemId || !context.inputAttemptId) return;
+      finishModel = session.owner.modelRelay.begin(AbortSignal.any([turn.controller.signal, context.signal]), () => {
+        if (session.turn !== turn || session.closing || !turn.dispatched || turn.cancelled || turn.responseReceived
+          || !session.owner.transport.running) throw new Error("The original task engine prompt ended.");
+        assertSending();
+        session.owner.assertCurrent();
+        session.owner.account?.assertDispatchable(model);
+      });
+    };
+    const takeModelUsage = () => {
+      const observed = finishModel?.();
+      finishModel = undefined;
+      if (!observed) return undefined;
+      return {
+        ...observed,
+        ...(session.usage?.contextTokens === undefined ? {} : { contextTokens: session.usage.contextTokens }),
+        ...(session.usage?.contextWindow === undefined ? {} : { contextWindow: session.usage.contextWindow })
+      };
+    };
     await new Promise<void>((resolve, reject) => {
       const request = Promise.resolve().then(() => session.owner.transport.request("session/prompt", {
         sessionId: session.binding.nativeSessionId!, prompt
@@ -510,6 +533,9 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         signal: context.signal, mutation: true, timeoutMs: null,
         beforeDispatch: assertPromptDispatch,
         onDispatch: () => {
+          // Transport may recheck admission more than once. Open one model
+          // lease at the final write boundary, before marking native dispatch.
+          beginModel();
           const modelId = config(session, "model")?.value;
           if (modelId !== undefined && modelId !== DEFAULT_MODEL && !/[\u0000-\u0020\u007f]/u.test(modelId)) {
             dispatchedModel = { modelId, requestedAt: Date.now() };
@@ -533,7 +559,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         const verification = !this.options.hosted && reason === "end_turn" && verificationWarning(turn)
           ? session.owner.startVerification : undefined;
         const accountingId = turn.context.inputAttemptId ?? turn.blockId;
-        const usage = promptUsage(response?.["usage"], verification && !continued ? accountingId + ":before-verification" : accountingId,
+        const usage = takeModelUsage() ?? promptUsage(response?.["usage"], verification && !continued ? accountingId + ":before-verification" : accountingId,
           session.usage, dispatchedModel);
         if (reason === "cancelled" || turn.cancelled) return this.finishTurn(session, turn, "aborted", undefined, "cancelled", usage);
         if (response === undefined) return this.finishTurn(session, turn, "failed", "The task engine stopped before completing the prompt.");
@@ -579,7 +605,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
             sessionId: session.binding.nativeSessionId!,
             prompt: [{ type: "text", text: "Account verification succeeded. Continue the interrupted task from the existing conversation. Inspect prior tool results before acting. Never repeat completed actions." }]
           }, { mutation: true, signal, timeoutMs: null, beforeDispatch: assertOriginal,
-            onDispatch: () => { turn.responseReceived = false; }, onResponseObserved: () => { turn.responseReceived = true; } });
+            onDispatch: () => { beginModel(); turn.responseReceived = false; }, onResponseObserved: () => { turn.responseReceived = true; } });
           return settle(continuation, true);
         }
         const stopReason = typeof reason === "string" && COMPLETED_STOP_REASONS.has(reason) ? reason : "end_turn";
@@ -587,6 +613,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       };
       void request.then(result => settle(result, false)).catch(async failure => {
         turn.responseReceived = true;
+        const usage = takeModelUsage();
         if (!turn.dispatched) {
           if (this.clearTurn(session, turn)) this.armOpenToolTimer(session);
           reject(acpError("ACP_PROMPT_REJECTED", "The task engine could not accept the prompt."));
@@ -597,7 +624,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           await session.drainNotifications();
           if (failure.acpPromptRefused && !turn.cancelled) {
             return this.finishTurn(session, turn, "failed", "The model provider blocked this response under its safety policy.",
-              "refusal", undefined, "CONTENT_POLICY");
+              "refusal", usage, "CONTENT_POLICY");
           }
           if (failure.acpTransientFault !== undefined && !turn.cancelled
             && (isAntigravityProviderId(this.options.id) || isAntigravityProviderId(this.options.name))) {
@@ -608,16 +635,16 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
               ? "NOT_FOUND (code 404): Requested entity was not found."
               : "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
             try {
-              await this.finishTurn(session, turn, "failed", errorMessage, undefined, undefined, errorCode, true);
+              await this.finishTurn(session, turn, "failed", errorMessage, undefined, usage, errorCode, true);
             } finally {
               // Actively tear down the faulted ACP runtime so bounded continuation starts fresh.
               await this.stop(context.sessionId, session, true);
             }
             return;
           }
-          return this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine rejected the prompt.");
+          return this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine rejected the prompt.", undefined, usage);
         }
-        try { await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine lost the prompt connection."); }
+        try { await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine lost the prompt connection.", undefined, usage); }
         finally { await this.stop(context.sessionId, session, true); }
       }).catch(() => undefined);
     });

@@ -112,6 +112,7 @@ export interface MobileExtension {
       readonly required: boolean;
       readonly configured: boolean;
       readonly options: readonly string[];
+      readonly selectedModel?: string;
     }[];
     readonly error?: string;
   };
@@ -321,7 +322,8 @@ export function mobileExtensionKey(extension: MobileExtension): string {
         kind: field.kind,
         required: field.required,
         configured: field.configured,
-        options: field.options
+        options: field.options,
+        ...(field.selectedModel === undefined ? {} : { selectedModel: field.selectedModel })
       })),
       error: extension.setup.error ?? ""
     })
@@ -528,6 +530,10 @@ export function projectMobileExtension(value: ExtensionCatalogEntry): MobileExte
   const setupFields = uniqueMap(setup.fields, (field) => field.fieldId, "Extension setup field", (field) => {
     if (field.options.length > 128) invalid("Extension setup options");
     const options = uniqueStrings(field.options, 512, "Extension setup option");
+    if (field.selectedModel !== undefined && (field.kind !== ExtensionSetupFieldKind.TEXT || field.required
+      || field.configured !== (field.selectedModel !== "") || field.selectedModel !== "" && !options.includes(field.selectedModel))) {
+      invalid("Extension setup model");
+    }
     return {
       fieldId: identity(field.fieldId, 256, "Extension setup field identity"),
       label: requiredText(field.label, 160, "Extension setup field label"),
@@ -535,6 +541,7 @@ export function projectMobileExtension(value: ExtensionCatalogEntry): MobileExte
       kind: projectSetupFieldKind(field.kind),
       required: field.required,
       configured: field.configured,
+      ...(field.selectedModel === undefined ? {} : { selectedModel: field.selectedModel }),
       options
     };
   });

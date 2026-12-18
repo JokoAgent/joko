@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { publicConnectionCapabilities } from './connection-entries.js';
 import { assertManagedProviderOwner, ManagedProviderProxy } from "./managed-provider-proxy.js";
+import { engineModelChoices } from "./extension-engine-model.js";
 import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
 import { createHostedAgentAutoReviewer } from "./hosted-agent-auto-review.js";
 import { DevicePeerWakeStatus, RemoteDesktopConsentStatus, richAnswerText, supportsModelSpeed } from "@joko/contracts";
@@ -1345,7 +1346,7 @@ export async function createOrchestratorApplication(
     cacheRoot: join(config.dataDirectory, "extension-sources")
   });
   await extensionSources.initialize();
-  const extensionCatalog = new ExtensionCatalogManager({ store, credentials });
+  const extensionCatalog = new ExtensionCatalogManager({ store, credentials, modelChoices: () => engineModelChoices(providers) });
   extensionCatalog.initialize();
   extensionCatalog.reconcile(piResources.list(), mcpRouter.list(), extensionSources.snapshot().sources);
   const setupPluginCredentials = new SetupPluginCredentialTransferOwner({ serverId, store, vault: credentialVault, credentials,
@@ -4034,6 +4035,7 @@ export async function createOrchestratorApplication(
     });
     await partnerWorkbenches.initialize();
     const extensionAcpEngines = new ExtensionAcpEngines({
+      openModel: grant => managedProviderProxy.openExtensionModel(grant, streamManagedProvider),
       store, catalog: extensionCatalog, resources: piResources, registry: backendInstances, host: sessionHost, credentials, hosted: hostedAgents, remoteModels: nativeRemoteModels,
       directories: join(config.dataDirectory, "extension-acp"), supervisor: createDefaultManagedProcessSupervisor(),
       workspace: config.workspace, globalSkillDirs: defaultAcpGlobalSkillDirs([join(config.piAgentHome, "skills")]),

@@ -4065,6 +4065,45 @@ describe("mobile Extension catalog authority", () => {
     expect(network.uploadExtensionSetupCredential).toHaveBeenCalledOnce();
   });
 
+  it("submits and clears only an original local engine model choice with no choice retained in the outbox", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential);
+    const fieldId = "task-engine-model:example", choice = "pi / messages / approved";
+    let extension: MobileExtension = { ...mobileExtensionFixture(), setup: {
+      state: "inProgress", attemptId: "original", revision: 1n, fields: [
+        { fieldId, label: "Local model", description: "", kind: "text", required: false, configured: false,
+          options: [choice], selectedModel: "" }
+      ]
+    } };
+    network.getExtension = vi.fn(async () => extension);
+    network.listExtensions = vi.fn(async () => ({ revision: extension.revision, recoveredFromCorruption: false, extensions: [extension] }));
+    const observed: string[] = [];
+    network.submit = vi.fn(async (_authority, operationId, mutation) => {
+      toBinary(OperationMutationSchema, mutation);
+      expect(JSON.stringify(saved.pending())).not.toContain(choice);
+      if (mutation.payload.case !== "submitExtensionSetupInteraction") throw new Error("Missing original setup interaction");
+      const request = mutation.payload.value;
+      expect(request).toMatchObject({ attemptId: "original", fieldId, expectedRevision: { value: extension.revision } });
+      if (request.value.case !== "text") throw new Error("Missing model choice");
+      const selectedModel = request.value.value;
+      observed.push(selectedModel);
+      extension = { ...extension, revision: extension.revision + 1n, setup: { ...extension.setup,
+        revision: extension.setup.revision + 1n, fields: [{ ...extension.setup.fields[0]!, selectedModel, configured: !!selectedModel }] } };
+      return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+        result: { payload: { case: "acknowledgement", value: create(AcknowledgementSchema, { accepted: true }) } } });
+    });
+    let sequence = 0;
+    const app = client(network, saved.storage, undefined, undefined, () => "choose-" + ++sequence);
+    await app.start();
+    const submit = (value: string) => app.extensionCatalogTransport()!.submitSetupInteraction(extension, fieldId, value, new AbortController().signal);
+    await expect(submit("pi / messages / other")).rejects.toThrow();
+    expect(network.submit).not.toHaveBeenCalled();
+    for (const value of [choice, ""]) expect((await submit(value)).extension.setup.fields[0]).toMatchObject({
+      selectedModel: value, configured: !!value
+    });
+    expect(observed).toEqual([choice, ""]);
+    expect(saved.pending()).toEqual([]);
+  });
+
   it("retains an unknown setup credential commit without retaining or replaying its secret or ticket", async () => {
     const network = fakeNetwork();
     const saved = memoryStorage(credential);

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
@@ -20,7 +20,7 @@ import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixtu
 import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
-const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota"] as const;
+const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -31,11 +31,31 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
   const engineKey = verification ? "agy" : "fixture";
   const shared = scenario === "shared account quota", pairedWorker = scenario === "paired worker restart";
   const remote = scenario === "paired workspace" || pairedWorker || shared;
+  const byok = scenario === "approved local model";
   const fixture = await RealPiSystemFixture.start({ enableInternalServer: scenario === "paired workspace" || pairedWorker, taskSharing: shared,
+    ...(byok ? { providerApi: "anthropic-messages" as const, providerUsage: { promptTokens: 29, completionTokens: 8 },
+      providerResponder: async () => ({ kind: "text" as const, text: "Original model response" }) } : {}),
     webDirectory: scenario === "account windows" ? process.env.JOKO_MOUNTED_WEB_DIR : undefined });
   try {
     const owner = await fixture.pair("Approve plugin execution"), { clients, connectionId, authKey } = owner;
     const { store, sessionHost } = fixture.application;
+    const secret = "local-model-test-" + randomUUID();
+    const setKey = async (value: string) => {
+      const credentials = fixture.application.credentials!;
+      const ticket = credentials.createUploadTicket({ kind: "api_key" });
+      credentials.upload(ticket.credentialUploadTicketId, value);
+      await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId,
+        credentialReferenceId: "acp-model", displayName: "Local model", kind: "api_key" });
+    };
+    if (byok) {
+      await setKey(secret);
+      const baseUrl = "http://127.0.0.1:" + fixture.providerPort;
+      await fixture.application.providers!.upsert({ backendId: "pi", credentialOrigin: baseUrl, kind: "api_key",
+        provider: { id: "approved-messages", baseUrl, api: "anthropic-messages", apiKeyEnv: "TEST_KEY",
+          models: [{ id: "local-model", maxTokens: 100 }] },
+        displayName: "Local model", credentialBindings: { TEST_KEY: "acp-model" }, enabled: true,
+        supportsLogin: false, supportsLogout: true, supportsRefresh: false });
+    }
     const sourceRoot = join(fixture.rootDirectory, "task-engines");
     const packageRoot = join(sourceRoot, "engine");
     const hasAccounts = scenario === "engine accounts" || scenario === "account windows" || scenario === "original login quota" || remote;
@@ -51,7 +71,8 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{
         entry: "extensions/index.js",
         taskEngines: [
-          { id: engineKey, name: "ACP fixture", protocol: "acp", entry: "acp/approved.mjs", ...(remote ? { remoteWorkspace: true } : {}), ...(shared ? { guestWorkspace: true } : {}), ...(hasAccounts ? {
+          { id: engineKey, name: "ACP fixture", protocol: "acp", entry: "acp/approved.mjs", ...(byok ? { byokModel: "anthropic-messages" } : {}),
+            ...(remote ? { remoteWorkspace: true } : {}), ...(shared ? { guestWorkspace: true } : {}), ...(hasAccounts ? {
             accountWorker: { entry: "acp/accounts.mjs", reportsUsage: true,
               methods: scenario === "original login quota" ? [] : [{ id: "token", label: "Engine key", kind: "secret", secretLabel: "Key" }, { id: "web", label: "Browser", kind: "browser" }] }
           } : {}) },
@@ -97,10 +118,36 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const begin = await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: (await extension()).revision } });
     expect(begin.state, begin.error?.message).toBe(OperationState.SUCCEEDED);
     const setup = await extension();
-    expect(setup.setup?.fields.map(field => field.fieldId)).toEqual(["task-engine:" + engineKey, ...(hasAccounts ? ["task-engine-accounts:fixture"] : []), "task-engine:other"]);
+    expect(setup.setup?.fields.map(field => field.fieldId)).toEqual(["task-engine:" + engineKey, ...(byok ? ["task-engine-model:fixture"] : []),
+      ...(hasAccounts ? ["task-engine-accounts:fixture"] : []), "task-engine:other"]);
     const attemptId = setup.setup!.attemptId;
+    if (byok) {
+      const field = setup.setup!.fields[1]!;
+      const choice = "pi / approved-messages / local-model";
+      expect(field.options).toEqual([choice]);
+      const choose = async (value: string) => mutate({ case: "submitExtensionSetupInteraction", value: {
+        extensionId, attemptId, fieldId: field.fieldId, expectedRevision: (await extension()).revision,
+        value: { case: "text", value }
+      } });
+      await expect(choose("pi / unapproved / another-model")).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      const chosen = await choose(choice);
+      expect(chosen.state, chosen.error?.message).toBe(OperationState.SUCCEEDED);
+      expect((await extension()).setup?.fields[1]).toMatchObject({ selectedModel: choice, configured: true });
+      expect((await extension()).setup?.fields[0]).toMatchObject({ required: true, configured: false });
+      expect((await choose("")).state).toBe(OperationState.SUCCEEDED);
+      expect((await extension()).setup?.fields[1]).toMatchObject({ selectedModel: "", configured: false });
+      expect((await extension()).setup?.fields[0]).toMatchObject({ required: false, configured: false });
+      expect((await choose(choice)).state).toBe(OperationState.SUCCEEDED);
+      const denied = await mutate({ case: "completeExtensionSetup", value: { extensionId, attemptId,
+        expectedRevision: (await extension()).revision } });
+      expect(denied).toMatchObject({ state: OperationState.FAILED, error: {
+        code: "EFFECT_FAILED", message: expect.stringContaining("requires a current engine approval")
+      } });
+      expect((await extension()).setup).toMatchObject({ attemptId, state: setup.setup!.state });
+      expect(await engines()).toHaveLength(0);
+    }
     const confirmed = await mutate({ case: "submitExtensionSetupInteraction", value: {
-      extensionId, attemptId, fieldId: "task-engine:" + engineKey, expectedRevision: setup.revision,
+      extensionId, attemptId, fieldId: "task-engine:" + engineKey, expectedRevision: byok ? (await extension()).revision : setup.revision,
       value: { case: "confirmed", value: true }
     } });
     expect(confirmed.state, confirmed.error?.message).toBe(OperationState.SUCCEEDED);
@@ -197,6 +244,26 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     const timeline = async () => (await clients.session.listSessionTimeline({ sessionId, limit: 200 })).events;
     const terminalRun = (runId: string) => waitFor(() => clients.run.getRun({ runId }),
       result => result.run?.state === RunState.SUCCEEDED || result.run?.state === RunState.FAILED, "the engine's prompt receipt");
+    if (byok) {
+      for (const prompt of ["use local model once", "use local model again"]) {
+        const { run } = await terminalRun(await send(prompt));
+        expect(run?.state, run?.error?.message + " (provider requests " + fixture.providerRequests.length + ")").toBe(RunState.SUCCEEDED);
+        expect(run?.usage?.usage).toMatchObject({ inputTokens: 29n, outputTokens: 8n, totalTokens: 37n });
+        const request = fixture.providerRequests.at(-1)!;
+        expect(request.body).toMatchObject({ model: "local-model", max_tokens: 100, messages: [{ role: "user", content: prompt }] });
+        expect(request.headers["x-api-key"] === secret).toBe(true);
+        const receipts = JSON.stringify([await timeline(), await extension()], (_, v) => typeof v === "bigint" ? String(v) : v);
+        expect(receipts).toContain("Original model response");
+        expect(receipts.includes(secret)).toBe(false);
+      }
+      expect(fixture.providerRequests).toHaveLength(2);
+      await setKey("replacement-" + randomUUID());
+      expect((await extension()).permissions.find(row => row.permissionId === "task-engine-model:fixture")?.granted).toBe(false);
+      expect((await extension()).setup?.fields[1]).toMatchObject({ configured: false, selectedModel: "" });
+      expect(fixture.providerRequests).toHaveLength(2);
+      await fixture.close();
+      return;
+    }
     if (verification) {
       const current = async () => (await clients.inputHandoff.listInputHandoffs({ sessionId })).states.find(row => !row.terminal);
       const challenge = () => waitFor(current, row => row?.accountVerification === true, "the owner-only Google verification step");
@@ -706,6 +773,18 @@ input.on("line", line => {
   } else if (method === "session/prompt") {
     if (negotiateSnapshot && JSON.stringify(params.prompt).includes("fixture-approved-context")) throw new Error("Duplicate context");
     const prompt = params.prompt.findLast(part => part.type === "text")?.text ?? "";
+    if (prompt.startsWith("use local model ")) {
+      const { JOKO_ACP_MODEL_URL: url, JOKO_ACP_MODEL_TOKEN: token, JOKO_ACP_MODEL_ID: selected } = process.env;
+      if (!token || !url || selected !== "local-model" || process.env.TEST_KEY) throw new Error("Missing model relay");
+      void fetch(url + "/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": token },
+        body: JSON.stringify({ model: "engine-alias", max_tokens: 999, stream: true, messages: [{ role: "user", content: prompt }] })
+      }).then(async response => {
+        const text = await response.text();
+        if (!response.ok || !text.includes("Original model response") || text.includes(token)) return respond(id, null);
+        complete(id, "Original model response", "end_turn", { inputTokens: 99, outputTokens: 2 });
+      });
+      return;
+    }
     if (["verify the original engine", "repeat verification warning", "cancel verification", "reject redirected verification"].includes(prompt)) {
       probeCount = 0;
       challengeCase = prompt;

@@ -875,6 +875,9 @@ function MobileExtensionsOnComputer({
               </Text>}
               {extension.setup.state === "ready" && <>
                 <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "extension.setupReadyBody")}</Text>
+                {extension.setup.fields.map(field => field.selectedModel !== undefined && <Text key={field.fieldId} style={[styles.body, { color: colors.ink }]}>
+                  {mobileMessage(locale, "extension.localEngineModel", { engine: field.fieldId.slice("task-engine-model:".length) })} · {field.selectedModel || mobileMessage(locale, "extension.noModelAccess")}
+                </Text>)}
                 <View style={styles.actionRow}>
                   <Action label={mobileMessage(locale, "extension.revokeSetup")} colors={colors}
                     disabled={selectedBusy || pending.length > 0} testID="extensions.setup.revoke"
@@ -892,6 +895,20 @@ function MobileExtensionsOnComputer({
               </>}
               {extension.setup.state === "inProgress" && <>
                 <View style={styles.setupFields}>{extension.setup.fields.map((field) => {
+                  if (field.selectedModel !== undefined) return <View key={field.fieldId}
+                    style={[styles.setupField, { borderColor: colors.border }]} testID={`extensions.setup.field.${field.fieldId}`}>
+                    <Text style={[styles.label, { color: colors.ink }]}>{mobileMessage(locale, "extension.localEngineModel", {
+                      engine: field.fieldId.slice("task-engine-model:".length)
+                    })}</Text>
+                    <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale,
+                      field.options.length ? "extension.localModelNotice" : "extension.noLocalModels")}</Text>
+                    <View style={styles.actionRow}>{["", ...field.options].map((option, index) => <Action
+                      key={option} label={option || mobileMessage(locale, "extension.noModelAccess")} colors={colors}
+                      selected={field.selectedModel === option} disabled={selectedBusy || pending.length > 0 || field.selectedModel === option}
+                      testID={`extensions.setup.model.${field.fieldId}.${index}`}
+                      onPress={() => runExtensionMutation(extension, "setup", (current, signal) =>
+                        current.submitSetupInteraction(extension, field.fieldId, option, signal))} />)}</View>
+                  </View>;
                   const value = setupValues[field.fieldId] ?? "";
                   const secret = field.kind === "secret" || field.kind === "oauth";
                   const credentialKind: MobileExtensionCredentialKind = field.kind === "oauth"

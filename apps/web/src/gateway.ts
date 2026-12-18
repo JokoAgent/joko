@@ -21694,7 +21694,8 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
         kind: extensionSetupFieldKind(field.kind),
         required: field.required,
         configured: field.configured,
-        options: [...field.options]
+        options: [...field.options],
+        ...(field.selectedModel === undefined ? {} : { selectedModel: field.selectedModel })
       })),
       ...(setup.error === undefined ? {} : { error: setup.error })
     },

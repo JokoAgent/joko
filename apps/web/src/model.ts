@@ -4694,6 +4694,7 @@ export interface ExtensionCatalogEntryView {
       readonly required: boolean;
       readonly configured: boolean;
       readonly options: readonly string[];
+      readonly selectedModel?: string;
     }[];
     readonly error?: string;
   };

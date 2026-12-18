@@ -9,6 +9,7 @@ import type {
 } from "@joko/core";
 import type { BackendInstanceSnapshot } from "./backend-instance-registry.js";
 import type { ProviderCatalogManager, ProviderInferenceRoute } from "./credential-manager.js";
+import { createEngineModelRelay, type EngineModelGrant, type EngineModelProcess } from "./extension-model-relay.js";
 import { ManagedAnthropicToolIds, supportsManagedAnthropicToolIdRepair } from "./managed-anthropic-tool-ids.js";
 import { estimateClaudeInputTokens, prepareClaudeResponsesRequest, writeClaudeResponse } from "./managed-claude-responses.js";
 import { managedProviderFailure, readManagedProviderResponse } from "./managed-provider-response.js";
@@ -133,6 +134,7 @@ export class ManagedProviderProxy {
   readonly #fetchForRoute: ((route: ProviderInferenceRoute) => typeof fetch | undefined) | undefined;
   readonly #assertOwner: (owner: ManagedProviderRouteOwner) => void;
   readonly #bindings = new Map<string, BindingState>();
+  readonly #engineModels = new Map<string, ReturnType<typeof createEngineModelRelay>>();
   readonly #smartBindings = new Map<string, SmartBindingState>();
   readonly #anthropicToolIds = new Map<string, ManagedAnthropicToolIds>();
   #origin = "";
@@ -166,6 +168,18 @@ export class ManagedProviderProxy {
     const address = this.#server.address();
     if (address === null || typeof address === "string") throw new Error("Managed Provider proxy has no loopback address.");
     this.#origin = `http://127.0.0.1:${address.port}`;
+  }
+
+  openExtensionModel(grant: EngineModelGrant, stream: typeof fetch = this.#fetch): EngineModelProcess {
+    if (this.#origin === "" || this.#closed || this.#engineModels.size >= MAXIMUM_BINDINGS) throw unavailable();
+    const id = randomUUID();
+    const relay = createEngineModelRelay({
+      ...grant, url: new URL("/engine/" + id + "/v1", this.#origin),
+      providers: this.#providers, assertOwner: this.#assertOwner, fetch: stream,
+      remove: () => { this.#engineModels.delete(id); }
+    });
+    this.#engineModels.set(id, relay);
+    return relay;
   }
 
   createRuntime(input: {
@@ -499,6 +513,7 @@ export class ManagedProviderProxy {
     if (this.#closed) return;
     this.#closed = true;
     this.#anthropicToolIds.clear();
+    for (const relay of this.#engineModels.values()) relay.close();
     for (const binding of this.#bindings.values()) binding.active?.release();
     this.#bindings.clear();
     for (const binding of this.#smartBindings.values()) binding.active?.release();
@@ -766,6 +781,12 @@ export class ManagedProviderProxy {
   }
 
   async #handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const engine = /^\/engine\/([a-f0-9-]{36})\/v1\/messages(?:\?beta=true)?$/u.exec(request.url ?? "");
+    if (engine) {
+      const relay = this.#engineModels.get(engine[1]!);
+      if (!relay) return fail(response, 403);
+      return relay.handle(request, response);
+    }
     const smartMatch = /^\/smart\/([a-f0-9-]{36})(\/[^?#]*)$/u.exec(request.url ?? "");
     const smartState = smartMatch === null ? undefined : this.#smartBindings.get(smartMatch[1]!);
     if (smartState !== undefined) {

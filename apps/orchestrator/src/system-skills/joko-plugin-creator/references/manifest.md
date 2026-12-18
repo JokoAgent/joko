@@ -47,5 +47,22 @@ including an empty list when the owners pause or remove the last matching rule.
 The returned function removes the listener. The host checks the full rule again
 when a publisher sends an event.
 
+### Optional model access for local task engines
+
+An ACP entry in `taskEngines` may declare `"byokModel": "anthropic-messages"`.
+In plugin setup the owner must allow that engine and separately select a configured
+Messages model. Leave the choice empty to run without model access. The selected
+provider may charge the owner's account for requests.
+
+Only the approved local engine process receives `JOKO_ACP_MODEL_URL` (ending in
+`/v1`), `JOKO_ACP_MODEL_TOKEN` and `JOKO_ACP_MODEL_ID`. During `session/prompt`,
+POST JSON to `$JOKO_ACP_MODEL_URL/messages` with the temporary token in
+`x-api-key`. Use the supplied model ID, a `messages` array and a positive
+`max_tokens`. The host fixes the model and enforces its output limit. JSON
+and streaming responses are supported. Limit concurrency to eight requests.
+Never persist, log or forward the token. Account workers and hosted sessions
+receive no model access. Finish requests before returning the prompt result.
+Cancellation, revocation and credential changes invalidate active requests.
+
 No migration, alternate manifest, compatibility reader or dual write is required
 for the current first-release shape. Rebuild incompatible development fixtures.

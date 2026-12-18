@@ -13667,7 +13667,8 @@ function mapExtensionCatalogEntry(item: NativeExtensionCatalogDescriptor): contr
         kind: protoExtensionSetupFieldKind(field.kind),
         required: field.required,
         configured: field.configured,
-        options: [...field.options]
+        options: [...field.options],
+        ...(field.selectedModel === undefined ? {} : { selectedModel: field.selectedModel })
       })),
       ...(item.setup.error === undefined ? {} : { error: item.setup.error })
     }),

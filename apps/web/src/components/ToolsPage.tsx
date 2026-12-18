@@ -1727,6 +1727,18 @@ function ExtensionSetupDialog({ extension, open, busy, t, onClose, onBegin, onSu
       {startable && <div className="extension-setup__intro"><p>{t(setup.state === "failed" ? "extensions.setupFailedBody" : setup.state === "cancelled" ? "extensions.setupCancelledBody" : "extensions.setupRequiredBody")}</p><Button tone="primary" disabled={busy} onClick={onBegin}>{setup.state === "required" ? t("extensions.beginSetup") : t("common.retry")}</Button></div>}
       {setup.state === "inProgress" && <div className="extension-setup__fields">{setup.fields.map((field) => {
         const value = values[field.id] ?? "";
+        if (field.selectedModel !== undefined) {
+          const label = t("extensions.localEngineModel", { engine: field.id.slice("task-engine-model:".length) });
+          return <div key={field.id} className="extension-setup__field"><label>
+            <strong>{label}</strong>
+            <small>{t(field.options.length ? "extensions.localModelNotice" : "extensions.noLocalModels")}</small>
+            <SelectControl aria-label={label} value={field.selectedModel} disabled={busy || !field.options.length}
+              onChange={event => onSubmit(field.id, event.target.value)}>
+              <option value="">{t("extensions.noModelAccess")}</option>
+              {field.options.map(option => <option value={option} key={option}>{option}</option>)}
+            </SelectControl>
+          </label></div>;
+        }
         if (field.kind === "confirmation") return <label className="extension-setup__confirmation" key={field.id}><CheckboxControl checked={field.configured} disabled={busy} onChange={(event) => onSubmit(field.id, event.target.checked)} /><span><strong>{field.label}</strong><small>{field.description}</small></span></label>;
         const secret = field.kind === "secret" || field.kind === "oauth";
         const kind = field.kind === "oauth" ? "oauth" : credentialKinds[field.id] ?? "apiKey";
@@ -1741,7 +1753,13 @@ function ExtensionSetupDialog({ extension, open, busy, t, onClose, onBegin, onSu
             onCredential(field.id, kind, value);
           }}>{t("common.save")}</Button></div>;
       })}</div>}
-      {setup.state === "ready" && <div className="extension-setup__intro"><CheckCircle2 aria-hidden="true" /><p>{t("extensions.setupReadyBody")}</p></div>}
+      {setup.state === "ready" && <div className="extension-setup__intro"><CheckCircle2 aria-hidden="true" /><div>
+        <p>{t("extensions.setupReadyBody")}</p>
+        {setup.fields.map(field => field.selectedModel !== undefined && <p key={field.id}>
+          <strong>{t("extensions.localEngineModel", { engine: field.id.slice("task-engine-model:".length) })}</strong>{" "}
+          {field.selectedModel || t("extensions.noModelAccess")}
+        </p>)}
+      </div></div>}
       <div className="modal__actions">
         <Button disabled={busy} onClick={onClose}>{t("common.close")}</Button>
         {setup.state === "inProgress" && <Button disabled={busy} onClick={onCancel}>{t("common.cancel")}</Button>}
