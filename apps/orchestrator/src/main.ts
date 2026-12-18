@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { DesktopBootstrapGrant, DESKTOP_OPERATIONAL_DATABASE_CORRUPTED_EXIT } from "@joko/contracts/desktop-bootstrap";
 import { OperationalStoreCorruptionError } from "@joko/store";
@@ -30,6 +31,7 @@ import { withOfflineLinkspanContext } from "./linkspan-offline-context.js";
 import { issuePrivateIrohRelayInvitation } from "./linkspan-iroh-lease.js";
 import { recoverOfflineEndpointIdentity } from "./linkspan-recovery.js";
 import { LocalAgentApplications } from "./local-agent-service.js";
+import { LocalAgentDiscovery } from "./local-agent-discovery.js";
 import { OrchestratorServiceLifecycle, OrchestratorStartupInterruptedError } from "./service-lifecycle.js";
 import { startServiceDevicePeerAgent } from "./service-device-peer-agent.js";
 
@@ -191,8 +193,12 @@ async function main(): Promise<void> {
 
   let startupError: unknown;
   try {
-    const localAgentApplications = desktopHostedPersistent && application.hostedAgents
+    // Managed Desktop puts the service data under <profile>/orchestrator.
+    const discovery = desktopHostedPersistent && application.hostedAgents
+      ? new LocalAgentDiscovery(join(dirname(config.dataDirectory), "local-agent")) : undefined;
+    const localAgentApplications = discovery && application.hostedAgents
       ? new LocalAgentApplications({
+          discovery,
           store: application.store,
           connections: application.connections,
           runtime: application.hostedAgents,
@@ -251,6 +257,8 @@ async function main(): Promise<void> {
       // process the workload owner.
       bootstrapComplete = true;
       await sendDesktopBootstrapCommitted(bootstrap.responsePipe, committed);
+      lifecycle.assertStartupActive();
+      discovery?.start(server.server.address());
       if (!desktopHostedEphemeral) {
         disposeDesktopBootstrap(bootstrap);
         desktopBootstrap = undefined;

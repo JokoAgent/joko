@@ -1,18 +1,18 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { ConnectionService, DesktopHostedAgentService, EntityKind, EventService, GetHostedAgentCatalogRequestSchema,
   GetHostedAgentCatalogResponseSchema, GetHostedAgentSettingsRequestSchema, GetHostedAgentSettingsResponseSchema, HostedAgentPeerMethod,
-  OperationService, OperationState, type Device } from "@joko/contracts";
+  LocalAgentService, OperationService, OperationState, type Device } from "@joko/contracts";
 import { createDesktopHostedAgentDelegate } from "../src/hosted-agent-delegate.js";
 
 import {
@@ -90,9 +90,24 @@ describe("real managed Orchestrator child", () => {
     });
     checkpoint("first_start");
     const runtime = await startRealManagedOrchestrator(fixture);
+    const file = resolve(fixture.root, "local-agent", "discovery.json");
+    const discover = (host: ManagedOrchestratorRuntime, previous?: string) => vi.waitFor(() => {
+      const record = JSON.parse(readFileSync(file, "utf8"));
+      expect(record).toEqual({ protocol: 1, port: Number(new URL(host.connection.origin).port), instance: expect.any(String) });
+      expect(record.instance).not.toEqual(previous);
+      return record as { port: number; instance: string };
+    });
+    expect(existsSync(file)).toBe(false);
     checkpoint("first_commit");
     const authKey = runtime.takeAuthKey();
     await runtime.commit();
+    const first = await discover(runtime);
+    const local = createClient(LocalAgentService, createConnectTransport({
+      baseUrl: "http://127.0.0.1:" + first.port, httpVersion: "1.1", useBinaryFormat: true
+    }));
+    await expect(local.listLocalAgentModels({})).rejects.toMatchObject({ code: Code.Unauthenticated });
+    const request = await local.requestLocalAgentAccess({ application: { clientId: "test.reports", displayName: "Reports" } });
+    await local.cancelLocalAgentAccess({ requestId: request.requestId, claim: request.claim });
     checkpoint("initial_device");
     const clients = authenticatedClients(runtime, authKey);
     const initial = (await clients.connections.getDevice({ deviceId: fixture.deviceId })).device!;
@@ -117,6 +132,7 @@ describe("real managed Orchestrator child", () => {
     runtime.release();
 
     checkpoint("released_probe");
+    expect(await discover(runtime)).toEqual(first);
     const probe = await probeManagedOrchestratorConnection({
       connection: runtime.connection,
       readAuthKey: async () => authKey
@@ -143,6 +159,7 @@ describe("real managed Orchestrator child", () => {
     checkpoint("restart_commit");
     const restartedClients = authenticatedClients(restarted, restarted.takeAuthKey());
     await restarted.commit();
+    await discover(restarted, first.instance);
     checkpoint("retained_device");
     const retained = (await restartedClients.connections.getDevice({ deviceId: fixture.deviceId })).device!;
     expect(retained).toMatchObject({ displayName: "Changed OS hostname", manualDisplayName: "Changed OS hostname", defaultDisplayName: "Second OS hostname" });
@@ -157,6 +174,8 @@ describe("real managed Orchestrator child", () => {
   it("recovers persisted metadata when the commit ACK was lost and fences an ephemeral smoke child", async () => {
     const fixture = createFixture();
     const interrupted = await startRealManagedOrchestrator(fixture);
+    const file = resolve(fixture.root, "local-agent", "discovery.json");
+    expect(existsSync(file)).toBe(false);
     const interruptedAuthKey = interrupted.takeAuthKey();
     await interrupted.stop();
     await expectEventuallyAbsent(interrupted);
@@ -170,6 +189,7 @@ describe("real managed Orchestrator child", () => {
     });
     const recoveredAuthKey = recovered.takeAuthKey();
     await recovered.commit();
+    expect(existsSync(file)).toBe(false);
     recovered.release();
 
     // Ephemeral packaged-smoke ownership intentionally keeps the liveness

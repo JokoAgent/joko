@@ -37,6 +37,7 @@ export interface CrossProcessFileLockOptions {
 }
 
 export interface SyncCrossProcessLockOptions {
+  readonly label?: string;
   readonly staleMs?: number;
   readonly heartbeatMs?: number;
   readonly now?: () => number;
@@ -377,7 +378,7 @@ export function acquireCrossProcessFileLocksSync(
         pid: process.pid,
         nonce,
         startedAt: now(),
-        label: "skill-mutation"
+          label: options.label ?? "skill-mutation"
       } satisfies LockFileRecord);
       try {
         const fd = openSync(lockPath, "wx", 0o600);
@@ -396,7 +397,7 @@ export function acquireCrossProcessFileLocksSync(
         }
         if (attempt < MAX_TAKEOVERS) {
           const snapshot = readLockSnapshotSync(lockPath);
-          // A suspended live Skill writer can resume with an open workspace transaction.
+          // A suspended live owner can resume with an open transaction.
           // Age only reclaims incomplete lock records. Valid records require a dead owner.
           const abandoned = snapshot !== undefined && (snapshot.record === undefined
             ? now() - snapshot.mtimeMs >= staleMs : !isPidAlive(snapshot.record.pid));

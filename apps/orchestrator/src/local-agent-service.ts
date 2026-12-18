@@ -14,6 +14,7 @@ import type { HostedAgentRuntime } from "./hosted-agent-runtime.js";
 import { decodeHostedAgentCall, decodeHostedAgentOpen, encodeHostedAgentValue, HOSTED_AGENT_WIRE_ENVELOPE_BYTES,
   HOSTED_AGENT_WIRE_FORMAT, HostedAgentWireError } from "./hosted-agent-wire.js";
 import type { LocalAppToolPolicy } from "./session-host.js";
+import type { LocalAgentDiscovery } from "./local-agent-discovery.js";
 
 const scope = "local-agent-applications";
 const requestLifetimeMs = 120_000;
@@ -67,6 +68,7 @@ interface AccessRequest {
   decision?: { readonly kind: "denied" } | { readonly kind: "approved"; readonly grantId: string; readonly token: string };
 }
 interface Options {
+  readonly discovery?: LocalAgentDiscovery;
   readonly store: OperationalStore;
   readonly connections: ConnectionManager;
   readonly runtime: Pick<HostedAgentRuntime, "localApplicationOptions" | "retireLocalApplication">;
@@ -82,6 +84,7 @@ export class LocalAgentApplications {
   readonly #visibleRuns = new Map<string, VisibleRunBinding>();
   readonly #maintenance: ReturnType<typeof setInterval>;
   #closed = false;
+  #instance: string | undefined;
 
   constructor(private readonly options: Options) {
     this.#maintenance = setInterval(() => { this.#sweep(); }, 5_000);
@@ -258,6 +261,7 @@ export class LocalAgentApplications {
 
   async close(): Promise<void> {
     this.#closed = true;
+    this.options.discovery?.close();
     clearInterval(this.#maintenance);
     this.#requests.clear();
     for (const key of [...this.#visibleRuns.keys()]) this.#releaseVisibleRun(key);
@@ -290,6 +294,7 @@ export class LocalAgentApplications {
   }
 
   #assertGrant(id: string): Grant {
+    this.#assertHost();
     const grant = this.#getGrant(id);
     if (this.#closed || grant === undefined || grant.retired || !this.options.connections.isLocalDesktopHostConnection(grant.owner)) {
       throw new ConnectError("The local application grant is unavailable.", Code.Unauthenticated);
@@ -362,14 +367,24 @@ export class LocalAgentApplications {
 
   #sweep(): void {
     if (this.#closed) return;
+    if (this.options.discovery && !this.options.discovery.instance) { this.#requests.clear(); return; }
     this.#pruneRequests();
     for (const grant of this.#grants()) {
       if (grant.retired || !this.options.connections.isLocalDesktopHostConnection(grant.owner)) void this.#revoke(grant).catch(() => {});
     }
   }
 
+  #assertHost(): void {
+    const instance = this.options.discovery?.instance;
+    if (instance !== this.#instance) {
+      this.#requests.clear();
+      this.#instance = instance;
+    }
+    if (this.#closed || this.options.discovery && !instance) throw new ConnectError("Local application access is unavailable.", Code.Unavailable);
+  }
+
   #assertOpen(context: HandlerContext): void {
-    if (this.#closed) throw new ConnectError("Local application access is unavailable.", Code.Unavailable);
+    this.#assertHost();
     context.signal.throwIfAborted();
   }
   #now(): number { return this.options.now?.() ?? Date.now(); }

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -16,10 +18,69 @@ import { createHostedAgentConnectService } from "./hosted-agent-connect-service.
 import { HostedAgentRuntime, type HostedAgentBackendCreation } from "./hosted-agent-runtime.js";
 import { encodeHostedAgentValue } from "./hosted-agent-wire.js";
 import { LocalAgentApplications, registerLocalAgentServices } from "./local-agent-service.js";
+import { LocalAgentDiscovery } from "./local-agent-discovery.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { SessionHost } from "./session-host.js";
 import { mapSession, type ConnectServiceDependencies } from "./connect-services.js";
+
+it("recovers a dead host and a partial lock but preserves a suspended owner and the next publisher's record", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "joko-agent-discovery-"));
+  const lock = join(directory, "host.lock"), file = join(directory, "discovery.json");
+  const address = { address: "127.0.0.1", family: "IPv4", port: 43210 };
+  const first = new LocalAgentDiscovery(directory), next = new LocalAgentDiscovery(directory);
+  vi.useFakeTimers();
+  try {
+    const exited = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    expect(exited.status).toBe(0);
+    writeFileSync(lock, JSON.stringify({ pid: exited.pid, nonce: "previous", startedAt: Date.now() }));
+    writeFileSync(file, JSON.stringify({ instance: "previous", port: 9999, protocol: 1 }));
+    first.start(address);
+    expect(first.instance).toBeTruthy();
+    const original = readFileSync(file, "utf8");
+    expect(JSON.parse(original)).toEqual({ instance: first.instance, protocol: 1, port: address.port });
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    utimesSync(lock, 1, 1);
+    next.start({ ...address, port: 43211 });
+    expect(next.instance).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toEqual(original);
+    unlinkSync(lock);
+    writeFileSync(lock, "{");
+    vi.advanceTimersByTime(1_000);
+    expect(next.instance).toBeUndefined();
+    utimesSync(lock, 1, 1);
+    vi.advanceTimersByTime(2_000);
+    expect(next.instance).toBeTruthy();
+    expect(first.instance).toBeUndefined();
+    first.close();
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ instance: next.instance, protocol: 1, port: 43211 });
+    writeFileSync(file, JSON.stringify({ instance: "replacement" }));
+    next.close();
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ instance: "replacement" });
+    expect(existsSync(lock)).toBe(false);
+  } finally { first.close(); next.close(); vi.useRealTimers(); await rm(directory, { recursive: true, force: true }); }
+});
+
+it("never publishes a public endpoint or follows a redirected discovery directory and cancels pending retries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-agent-path-"));
+  const directory = join(root, "local-agent"), other = join(root, "other");
+  const unsafe = new LocalAgentDiscovery(directory), redirected = new LocalAgentDiscovery(directory);
+  vi.useFakeTimers();
+  try {
+    unsafe.start({ address: "0.0.0.0", family: "IPv4", port: 4777 });
+    expect(existsSync(directory)).toBe(false);
+    mkdirSync(other, { mode: 0o700 });
+    symlinkSync(other, directory, process.platform === "win32" ? "junction" : "dir");
+    redirected.start({ address: "127.0.0.1", family: "IPv4", port: 4777 });
+    expect(redirected.instance).toBeUndefined();
+    expect(existsSync(join(other, "host.lock"))).toBe(false);
+    expect(existsSync(join(other, "discovery.json"))).toBe(false);
+    redirected.close();
+    await rm(directory, { recursive: true });
+    vi.advanceTimersByTime(60_000);
+    expect(existsSync(directory)).toBe(false);
+  } finally { unsafe.close(); redirected.close(); vi.useRealTimers(); await rm(root, { recursive: true, force: true }); }
+});
 
 it("keeps independently approved same-name applications isolated through a native host restart and revocation", async () => {
   const parent = await realpath(tmpdir());
@@ -61,15 +122,25 @@ it("keeps independently approved same-name applications isolated through a nativ
       }
     }] });
     const server = Fastify();
-    await registerLocalAgentServices(server, new LocalAgentApplications({ store, connections, runtime, now: () => now }), false);
+    const discovery = new LocalAgentDiscovery(join(root, "local-agent"));
+    await registerLocalAgentServices(server, new LocalAgentApplications({ store, connections, runtime, discovery, now: () => now }), false);
     await server.register(fastifyConnectPlugin, { routes: router => {
       router.service(contract.HostedAgentService, createHostedAgentConnectService(runtime.connectOptions()));
     } });
     const origin = await server.listen({ host: "127.0.0.1", port: 0 });
     const transport = createConnectTransport({ baseUrl: origin, httpVersion: "1.1", useBinaryFormat: true });
+    const local = createClient(contract.LocalAgentService, transport);
+    await expect(local.requestLocalAgentAccess({ application: { clientId: "test.client", displayName: "Not committed" } }))
+      .rejects.toMatchObject({ code: Code.Unavailable });
+    discovery.start(server.server.address());
+    expect(discovery.instance).toBeTruthy();
     return { connections, runtime, application: createClient(contract.LocalAgentService, transport),
       desktop: createClient(contract.DesktopLocalAgentService, transport), hosted: createClient(contract.HostedAgentService, transport),
-      close: async () => { await server.close(); await runtime.close(); store.close(); } };
+      close: async () => {
+        await server.close(); await runtime.close(); store.close();
+        expect(existsSync(join(root, "local-agent", "discovery.json"))).toBe(false);
+        expect(existsSync(join(root, "local-agent", "host.lock"))).toBe(false);
+      } };
   };
   let host: Awaited<ReturnType<typeof start>> | undefined;
   try {
