@@ -126,7 +126,8 @@ export class DesktopRealtimeAudio {
     while (!this.#closed) {
       const epoch = this.#playbackEpoch, sequence = ++this.#output;
       const captureState = this.#dictation ? CaptureState.DICTATION : this.#muted ? CaptureState.MUTED : CaptureState.LISTENING;
-      const result = await this.client.control(Action.REALTIME_READ, { callId: this.callId, audioSequence: sequence, realtimeCaptureState: captureState });
+      const result = await this.client.control(Action.REALTIME_READ, { callId: this.callId, audioSequence: sequence,
+        realtimeCaptureState: captureState, realtimePlayback: this.#playbackPosition() });
       if (this.#closed) return;
       if (result.audioSequence !== sequence || result.sampleRate !== 24_000 || result.pcm.length % 2 || result.pcm.length > 48_000) throw new Error("Realtime audio changed.");
       if (result.audioInterrupted && epoch === this.#playbackEpoch) {
@@ -153,18 +154,23 @@ export class DesktopRealtimeAudio {
       while (!this.#closed && this.#playAt > context.currentTime + 0.35) await new Promise<void>(done => setTimeout(done, 30));
     }
   }
-  interrupt(): PlaybackPosition | undefined {
+  #playbackPosition(includePending = false): PlaybackPosition | undefined {
     const now = this.#context?.currentTime ?? 0;
     let played: PlaybackPosition | undefined;
-    this.#playbackEpoch++; this.#playAt = 0;
-    for (const [source, chunk] of this.#sources) {
-      if (chunk.position && (now >= chunk.start || !played)) {
+    for (const chunk of this.#sources.values()) {
+      if (chunk.position && (now >= chunk.start || includePending && !played)) {
         const samples = Math.max(0, Math.min(chunk.samples, Math.floor((now - chunk.start) * 24_000)));
         played = { ...chunk.position, sampleOffset: chunk.position.sampleOffset + samples };
       }
+    }
+    return played ?? this.#lastPlayed;
+  }
+  interrupt(): PlaybackPosition | undefined {
+    const played = this.#playbackPosition(true);
+    this.#playbackEpoch++; this.#playAt = 0;
+    for (const source of this.#sources.keys()) {
       source.onended = null; source.stop(); source.disconnect();
     }
-    played ??= this.#lastPlayed;
     this.#sources.clear(); this.#lastPlayed = undefined;
     return played;
   }

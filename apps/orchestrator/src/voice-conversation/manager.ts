@@ -254,7 +254,7 @@ export class DesktopVoiceConversationManager {
       case contract.DesktopVoiceConversationAction.REALTIME_READ:
         if (!call.realtime) throw invalid();
         return create(contract.ControlDesktopVoiceConversationResponseSchema, {
-          ...await call.realtime.read(request.audioSequence, request.realtimeCaptureState),
+          ...await call.realtime.read(request.audioSequence, request.realtimeCaptureState, request.realtimePlayback),
           realtimeReconnecting: call.realtime.reconnecting,
           ...(call.realtime.reconnecting ? { realtimeReconnectAttempt: call.realtime.reconnectAttempt } : {}),
           ...(call.realtime.reconnectAudioLost ? { realtimeReconnectAudioLost: true } : {})

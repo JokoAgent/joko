@@ -107,7 +107,7 @@ it("triggers background narration without treating a synthetic echo as an author
   } finally { session.close(); }
 });
 
-it("advances queued narration on a rejected trigger and ignores a late rejection for the retired request", async () => {
+it.each([true, false])("ignores a late response rejection from a retired synthesis trigger (event ID: %s)", async tagged => {
   const peer = new Peer();
   const session = new RealtimeVoiceSession(binding, voice, "", () => {}, () => {}, peer.dial);
   try {
@@ -119,7 +119,7 @@ it("advances queued narration on a rejected trigger and ignores a late rejection
     reject(peer.sent[2]!.event_id);
     expect(peer.sent).toHaveLength(7);
     session.deliverResult("c", "Three");
-    reject(peer.sent[3]!.event_id);
+    reject(tagged ? peer.sent[3]!.event_id : undefined);
     expect(peer.sent).toHaveLength(7);
     reject(peer.sent[6]!.event_id);
     expect(peer.sent).toHaveLength(10);
@@ -151,5 +151,60 @@ it("replays history once after the new socket acknowledges, without requesting a
     next.close(1000, "response_idle_timeout");
     expect(() => session.check()).toThrow("realtime_unavailable");
     expect(dial).toHaveBeenCalledTimes(2);
+  } finally { session.close(); }
+});
+
+it("replays a fully played answer and omits the rest of an interrupted answer on reconnect", async () => {
+  const first = new Peer(), next = new Peer();
+  const dial = vi.fn<RealtimeDial>().mockImplementationOnce(first.dial).mockImplementationOnce(next.dial);
+  const transcript = new Map<string, { role: "user" | "assistant"; text: string }>();
+  const omitted = new Set<string>();
+  const session = new RealtimeVoiceSession(binding, voice, "", () => {}, (id, role, text) => { transcript.set(id, { role, text }); },
+    dial, undefined, {
+      delays: [0],
+      context: () => ({ instructions: "", turns: [...transcript].filter(([id]) => !omitted.has(id)).map(([, turn]) => turn) }),
+      omitAssistantTurn: id => { omitted.add(id); }
+    });
+  const produceReply = (id: string, text: string) => {
+    const item_id = id + "-item";
+    first.receive({ type: "response.created", response: { id } });
+    first.receive({ type: "response.audio.delta", response_id: id, item_id, delta: Buffer.alloc(96).toString("base64") });
+    first.receive({ type: "response.audio_transcript.done", response_id: id, item_id, transcript: text });
+    first.receive({ type: "response.done", response: { id, status: "completed" } });
+  };
+  try {
+    await session.open();
+    produceReply("heard", "This was fully played.");
+    const heard = await session.read(1n);
+    produceReply("clipped", "The end of this sentence was never played.");
+    const clipped = await session.read(2n, undefined, { ...heard.realtimePlayback!, sampleOffset: 48 });
+    await session.read(3n, undefined, { ...clipped.realtimePlayback!, sampleOffset: 24 });
+    first.close(1011);
+    await vi.waitFor(() => expect(next.sent).toHaveLength(2));
+    expect(omitted).toEqual(new Set(["clipped-item"]));
+    expect(next.sent[1]!.item?.content).toEqual([{ type: "output_text", text: "This was fully played." }]);
+  } finally { session.close(); }
+});
+
+it("uses the last real utterance to choose the language of the narration trigger", async () => {
+  const peer = new Peer();
+  const session = new RealtimeVoiceSession(binding, voice, "", () => {}, () => {}, peer.dial);
+  const finishTurn = (id: string, transcript: string) => {
+    peer.receive({ type: "input_audio_buffer.committed", item_id: id });
+    peer.receive({ type: "conversation.item.input_audio_transcription.completed", item_id: id, transcript });
+    peer.receive({ type: "response.created", response: { id: id + "-response" } });
+    peer.receive({ type: "response.done", response: { id: id + "-response", status: "completed" } });
+  };
+  try {
+    await session.open();
+    finishTurn("english", "How is the task going?");
+    finishTurn("chinese", "任务现在做到哪一步了？");
+    session.deliverResult("task", "Fixture result");
+    expect(peer.sent.at(-2)?.item?.content?.[0]?.text).toContain("用中文");
+    peer.receive({ type: "response.created", response: { id: "narration" } });
+    peer.receive({ type: "response.done", response: { id: "narration", status: "completed" } });
+    finishTurn("different-language", "What did the next task find?");
+    session.deliverResult("other", "Other result");
+    expect(peer.sent.at(-2)?.item?.content?.[0]?.text).toContain("language of the latest real conversation");
   } finally { session.close(); }
 });

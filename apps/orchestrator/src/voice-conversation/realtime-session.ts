@@ -502,6 +502,7 @@ interface AudioRead {
 }
 interface OutputItem {
   response: string; generation: number; itemId: string; contentIndex: number;
+  order: number;
   samples: number; delivered: number; done: boolean; reconciled: boolean;
   interruptedAfterMs?: number;
 }
@@ -516,6 +517,12 @@ function textItem(role: "user" | "assistant" | "system", text: string, id?: stri
 }
 
 function nativeEventId(): string { return "event_" + randomBytes(16).toString("hex"); }
+
+function prefersChineseNarration(text: string): boolean {
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)) return false;
+  const letters = text.match(/\p{Letter}/gu)?.length ?? 0;
+  return letters > 0 && (text.match(/\p{Script=Han}/gu)?.length ?? 0) * 3 >= letters;
+}
 
 const LONG_TASK_RESULT_CHARS = 600;
 const MAX_COALESCED_RESULT_CHARS = 24_000;
@@ -746,11 +753,15 @@ export class RealtimeVoiceSession {
   #lastReadGeneration = 0;
   #interruptThrough?: number;
   readonly #outputs = new Map<string, OutputItem>();
+  readonly #nativeAssistantTurns = new Set<string>();
+  #played?: { item: OutputItem; samples: number };
   readonly #deletedItems = new Set<string>();
   readonly #cancelEvents = new Map<string, { eventId: string; expiresAt: number }>();
   #lastSample?: number;
   readonly #drafts = new Map<RealtimeDraft["role"], RealtimeDraft>();
   #captionInput?: string;
+  #latestCommittedInput?: string;
+  #narrateInChinese = false;
   #resamplePosition = 0;
   readonly #inputs = new Map<string, { started: boolean; committed: boolean; state: "pending" | "ready" | "failed" }>();
   readonly #responses = new Set<string>();
@@ -760,6 +771,7 @@ export class RealtimeVoiceSession {
   #queuedInput?: string | null;
   #requestedInput?: string | null;
   #nativeRequest?: { response: string; trigger?: string };
+  readonly #retiredNativeResponses = new Map<string, number>();
   #wireResponse?: string;
   #discardRequested = false;
   #continuation = false;
@@ -1064,7 +1076,7 @@ export class RealtimeVoiceSession {
               const quotaExceeded = isRealtimeQuotaErrorPayload(error?.message, error?.code, error?.type);
               if (native && error?.code === "response_idle_timeout") {
                 disconnected(false, "native_idle_timeout", { errorCode, errorType });
-              } else if (!this.#isCancellationReply(error) && !(native && this.#rejectedNativeRequest(error))) {
+              } else if (!this.#isCancellationReply(error) && !(!quotaExceeded && native && this.#rejectedNativeRequest(error))) {
                 disconnected(!quotaExceeded && recoverableProviderError(error), quotaExceeded ? "quota_exceeded" : "provider_error", {
                   errorCode,
                   errorType,
@@ -1253,7 +1265,25 @@ export class RealtimeVoiceSession {
   }
   #recover(): void {
     this.#nativeRequest = undefined;
+    this.#retiredNativeResponses.clear();
+    if (this.binding.protocol === "qwen-audio-realtime") {
+      const completed = new Map<string, boolean>();
+      let beforeCursor = this.#played !== undefined;
+      for (const item of this.#outputs.values()) {
+        const cursor = item === this.#played?.item;
+        if (cursor) beforeCursor = false;
+        const heard = item.done && !item.reconciled && item.samples === item.delivered
+          && (beforeCursor || cursor && this.#played!.samples === item.samples);
+        completed.set(item.itemId, heard && completed.get(item.itemId) !== false);
+      }
+      for (const itemId of this.#nativeAssistantTurns) {
+        if (completed.get(itemId) !== true) this.recovery?.omitAssistantTurn?.(itemId);
+      }
+      this.#nativeAssistantTurns.clear();
+      this.#played = undefined;
+    }
     this.#drafts.clear(); this.#captionInput = undefined;
+    this.#latestCommittedInput = undefined;
     this.#handoffs?.clear();
     for (const input of this.#inputs.values()) if (input.state === "pending") input.state = "failed";
     this.#wireResponse = this.#requestedInput = this.#queuedInput = this.#speaking = this.#response = undefined;
@@ -1429,9 +1459,25 @@ export class RealtimeVoiceSession {
   #rejectedNativeRequest(error?: { type?: string; code?: string; param?: string; event_id?: string }): boolean {
     if (!this.#ready || this.#preview || error?.type !== "invalid_request_error" || !recoverableProviderError({ code: error.code })) return false;
     if (error.param === "response.cancel" || error.code === "response_cancel_not_active") return false;
+    const now = performance.now();
+    const responseError = !error.param || error.param === "response" || error.param === "response.create";
+    for (const [event, expires] of this.#retiredNativeResponses) {
+      if (expires <= now) { this.#retiredNativeResponses.delete(event); continue; }
+      if (event === error.event_id || (!error.event_id && responseError)) {
+        this.#retiredNativeResponses.delete(event);
+        return true;
+      }
+    }
     const pending = this.#nativeRequest;
-    if (pending && (error.event_id ? error.event_id === pending.response || error.event_id === pending.trigger
-      : !error.param || error.param === "response" || error.param === "response.create")) {
+    const triggerRejected = pending?.trigger !== undefined
+      && (error.event_id === pending.trigger || (!error.event_id && error.param === "conversation.item.create"));
+    if (pending && (triggerRejected || (error.event_id ? error.event_id === pending.response : responseError))) {
+      if (triggerRejected) {
+        // The rejected synthetic item already has a response.create in flight.
+        // Some DashScope replies to that command omit their event ID.
+        if (this.#retiredNativeResponses.size >= 16) this.#retiredNativeResponses.delete(this.#retiredNativeResponses.keys().next().value!);
+        this.#retiredNativeResponses.set(pending.response, now + 10_000);
+      }
       this.#nativeRequest = undefined;
       this.#requestedInput = undefined;
       this.#discardRequested = false;
@@ -1476,7 +1522,7 @@ export class RealtimeVoiceSession {
         if ((event.delta !== canonical && event.delta !== canonical.replace(/=+$/u, ""))
           || pcm.length % 2 || this.#previewBytes > 24_000 * 2 * 60) throw new Error("realtime_preview_audio");
         const item: OutputItem = { response: this.#previewResponse, generation: 1, itemId: "", contentIndex: 0,
-          samples: pcm.length / 2, delivered: 0, done: true, reconciled: true };
+          order: 0, samples: pcm.length / 2, delivered: 0, done: true, reconciled: true };
         this.#chunks.push({ item, pcm }); this.#bytes += pcm.length; this.#wake?.();
       } else if (type === "response.done") {
         if (event.response?.status !== "completed") throw new Error("realtime_preview_failed");
@@ -1570,6 +1616,7 @@ export class RealtimeVoiceSession {
       const input = this.#input(id);
       if (input.committed) return;
       input.committed = true;
+      this.#latestCommittedInput = id;
       if (!this.#captionInput || !input.started && !this.#speaking) { this.#captionInput = id; this.#drafts.delete("user"); }
       if (this.#requestedInput !== undefined) this.#discardRequested = true;
       this.#handoffs?.clear();
@@ -1591,6 +1638,9 @@ export class RealtimeVoiceSession {
       const text = event.transcript;
       if (type.endsWith(".completed") && typeof text === "string" && text.length <= 32_000 && text.trim()) {
         this.transcript(canonicalId, "user", text);
+        if (this.binding.protocol === "qwen-audio-realtime" && id === this.#latestCommittedInput) {
+          this.#narrateInChinese = prefersChineseNarration(text);
+        }
         input.state = "ready";
       } else input.state = "failed";
       this.#handoffs?.flush();
@@ -1618,7 +1668,7 @@ export class RealtimeVoiceSession {
           if (!item) {
             if (this.#outputs.size >= 2000) throw new Error("realtime_limit");
             item = { response: responseId, generation: this.#responseGeneration, itemId: id ?? "", contentIndex,
-              samples: 0, delivered: 0, done: false, reconciled: false };
+              order: this.#outputs.size, samples: 0, delivered: 0, done: false, reconciled: false };
             this.#outputs.set(key, item);
           }
           if (item.response !== responseId || item.samples + bytes.length / 2 > 0xffffffff) throw new Error("realtime_audio");
@@ -1631,7 +1681,10 @@ export class RealtimeVoiceSession {
         const draft = this.#drafts.get("assistant");
         const final = event.transcript ?? (draft?.id === id ? draft.text : undefined);
         if (draft?.id === id) this.#drafts.delete("assistant");
-        if (typeof final === "string" && final.trim()) this.transcript(id, "assistant", final);
+        if (typeof final === "string" && final.trim()) {
+          this.transcript(id, "assistant", final);
+          if (this.binding.protocol === "qwen-audio-realtime") this.#nativeAssistantTurns.add(id);
+        }
       }
     }
   }
@@ -1682,10 +1735,18 @@ export class RealtimeVoiceSession {
     }
     this.#inputSequence = sequence; this.#lastInput = digest; this.#lastInputAccepted = true; return true;
   }
-  async read(sequence: bigint, captureState = CaptureState.UNSPECIFIED): Promise<AudioRead> {
+  async read(sequence: bigint, captureState = CaptureState.UNSPECIFIED, playback?: PlaybackPosition): Promise<AudioRead> {
     this.check();
     if (this.#lastRead?.audioSequence === sequence) return this.#lastRead;
     if (this.#reading || sequence !== this.#outputSequence + 1n) throw new Error("realtime_sequence");
+    if (playback && this.binding.protocol === "qwen-audio-realtime") {
+      const item = this.#outputs.get(JSON.stringify([playback.itemId, playback.contentIndex, null]));
+      if (item && playback.sampleOffset <= item.delivered
+        && (!this.#played || this.#played.item.order < item.order
+          || this.#played.item === item && this.#played.samples <= playback.sampleOffset)) {
+        this.#played = { item, samples: playback.sampleOffset };
+      }
+    }
     if (captureState !== CaptureState.UNSPECIFIED && this.#captureState !== captureState) {
       if (![CaptureState.LISTENING, CaptureState.MUTED, CaptureState.DICTATION].includes(captureState)) throw new Error("realtime_capture");
       this.#captureState = captureState;
@@ -1795,6 +1856,7 @@ export class RealtimeVoiceSession {
         generation: this.#responseGeneration,
         itemId: "",
         contentIndex: 0,
+        order: 0,
         samples: cachedPcm.byteLength / 2,
         delivered: 0,
         done: true,
@@ -1858,7 +1920,9 @@ export class RealtimeVoiceSession {
     const trigger = needsNarrationInput ? nativeEventId() : undefined;
     this.#nativeRequest = { response, trigger };
     if (trigger) {
-      const hint = "Report only the latest system taskResult. Follow its narrationRequirement in the user's language. Do not call tools.";
+      const hint = this.#narrateInChinese
+        ? "请按最新系统 taskResult 的 narrationRequirement 用中文简短播报结果。不要重复之前的结果，也不要调用工具。"
+        : "Report only the latest system taskResult. Follow its narrationRequirement in the language of the latest real conversation. Do not call tools.";
       this.#send({ ...textItem("user", hint, "qt_" + randomBytes(12).toString("hex")), event_id: trigger });
     }
     this.#send({ type: "response.create", event_id: response });
@@ -1911,7 +1975,9 @@ export class RealtimeVoiceSession {
     this.#pendingResults.clear();
     this.#wake?.(); this.#chunks = []; this.#bytes = 0; this.#lastRead = undefined;
     this.#handoffs?.clear(); this.#outputs.clear(); this.#deletedItems.clear(); this.#inputs.clear(); this.#responses.clear();
+    this.#nativeAssistantTurns.clear(); this.#played = undefined;
     this.#cancelEvents.clear();
+    this.#retiredNativeResponses.clear();
     const abortTransports = () => {
       this.#lifetime.abort();
       wire?.abort();
