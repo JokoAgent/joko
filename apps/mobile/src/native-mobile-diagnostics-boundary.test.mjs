@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
+import { verifyMobileDiagnosticJournal } from "@joko/contracts";
 import { describe, expect, it } from "vitest";
+import { MobileDiagnosticsStore } from "./mobile-diagnostics";
 
 const project = new URL("../", import.meta.url);
 const diagnostics = readFileSync(new URL("src/mobile-diagnostics.ts", project), "utf8");
@@ -15,10 +17,43 @@ describe("mobile local diagnostics native boundary", () => {
     expect(app).toContain('mobileDiagnostics.record("js.stall"');
     expect(app).toContain("mobileDiagnostics.flush()");
     expect(app).toContain('AppState.addEventListener("change"');
-    expect(diagnostics).toContain('case "connection.state"');
-    expect(diagnostics).toContain('case "js.stall"');
-    expect(diagnostics).toContain("exactKeys(fields");
     expect(diagnostics).not.toMatch(/fetch\(|WebSocket|XMLHttpRequest|upload/iu);
+  });
+
+  it.each(["android", "ios"])("keeps the same strict event fields on disk and in a verified %s attachment", async platform => {
+    let saved = null;
+    const at = 1_800_000_000_000;
+    const storage = {
+      getItem: async () => saved,
+      setItem: async (_key, value) => { saved = value; }
+    };
+    const store = new MobileDiagnosticsStore(storage, undefined, () => at);
+    await store.setEnabled(true);
+    const expected = [
+      { at, name: "app.started", fields: { state: "active" } },
+      { at, name: "app.lifecycle", fields: { state: "background" } },
+      { at, name: "connection.state", fields: { foreground: false, state: "offline" } },
+      { at, name: "js.stall", fields: { elapsedMs: 86_400_000 } }
+    ];
+    for (const { name, fields } of expected) {
+      store.record(name, fields);
+      store.record(name, { ...fields, text: "private" });
+      store.record(name, {});
+    }
+    store.record("connection.state", { foreground: "false", state: "offline" });
+    store.record("connection.state", { foreground: true, state: "private" });
+    store.record("js.stall", { elapsedMs: -1 });
+    store.record("js.stall", { elapsedMs: 86_400_001 });
+    store.record("js.stall", { elapsedMs: Infinity });
+    store.record("message", { text: "private" });
+    await store.flush();
+    expect(JSON.parse(saved).events).toEqual(expected);
+
+    const restored = new MobileDiagnosticsStore(storage, undefined, () => at);
+    const bytes = await restored.taskAttachment({ platform, appVersion: "0.1.0" });
+    expect(verifyMobileDiagnosticJournal(bytes, platform)).toEqual(bytes);
+    expect(JSON.parse(new TextDecoder().decode(bytes)).events).toEqual(expected);
+    expect(() => verifyMobileDiagnosticJournal(bytes, platform === "ios" ? "android" : "ios")).toThrow();
   });
 
   it("stages one verified JSON file in the Joko app cache and delegates only to the native share sheet", () => {
