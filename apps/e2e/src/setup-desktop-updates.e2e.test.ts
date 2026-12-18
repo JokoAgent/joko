@@ -13,6 +13,7 @@ import { pairMountedNode, routeFixtureDiscovery, waitFor, waitForMountedConnecti
 import { REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import { appearanceRow, mountAppearanceRenderer, type AppearancePort } from "./setup-appearance-renderer.js";
 import { testTimeoutMs } from "./test-deadlines.js";
+import { preparePairedCredential } from "./setup-paired-credential.js";
 
 type Payload = NonNullable<MessageInitShape<typeof contract.OperationMutationSchema>["payload"]>;
 type Choice = { isCustomized: boolean; enableBeta?: boolean; autoRelaunchOnIdle?: boolean };
@@ -367,6 +368,22 @@ it("copies only a reviewed Provider's Backend-bound Vault credentials and settle
     expect((await to.prepareSetupProviderCredentialTransfer(begin)).applied).toBe(true);
     expect(await to.applySetupProviderCredentialTransfer({ transferId, sealed })).toEqual(receipt);
   } finally { await Promise.allSettled([source.close({ removeRoot: true }), destination.close({ removeRoot: true })]); }
+});
+
+it("transfers the original uploaded credential only after a paired desktop reviews its code", { timeout: 120_000 }, async () => {
+  const source = await RealPiSystemFixture.start();
+  let destination: RealPiSystemFixture | undefined;
+  try {
+    destination = await RealPiSystemFixture.start();
+    const { owner } = managed(source);
+    const transfer = await preparePairedCredential({ origin: source.baseUrl, authKey: owner.authKey, connectionId: owner.connectionId }, destination);
+    await transfer.checkPending();
+    expect((await owner.clients.settings.listSetupMcpCredentialTransfers({})).reviews).toMatchObject([
+      { transferId: transfer.transferId, confirmationCode: transfer.code, requesterDeviceName: transfer.deviceName }
+    ]);
+    await owner.clients.settings.resolveSetupMcpCredentialTransfer({ transferId: transfer.transferId, approve: true });
+    await transfer.verifyReceipt();
+  } finally { try { await destination?.close({ removeRoot: true }); } finally { await source.close({ removeRoot: true }); } }
 });
 
 it("copies only an approved sealed HTTPS MCP header and restores the original receipt across both service restarts", { timeout: 150_000 }, async () => {

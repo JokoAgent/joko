@@ -1404,7 +1404,7 @@ jobs:
           fi
           desktop_packages=()
           if [[ "${{ matrix.workload }}" == product ]]; then
-            desktop_packages=(dbus-daemon gnome-keyring libsecret-tools)
+            desktop_packages=(dbus-daemon dbus-bin gnome-keyring libsecret-tools dunst libnotify4)
           elif [[ "${{ matrix.workload }}" == browser-regressions ]]; then
             desktop_packages=(dbus-daemon at-spi2-core orca speech-dispatcher speech-dispatcher-espeak-ng espeak-ng pulseaudio pulseaudio-utils gsettings-desktop-schemas)
           fi

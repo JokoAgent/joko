@@ -48,9 +48,11 @@ export class DesktopSetupCredentialNotices {
     for (const item of pending) {
       const key = item.kind + "/" + item.transferId, target = section(item.kind);
       const expires = item.expiresAt && timestampMs(item.expiresAt);
+      // The authenticated host derives the code from the complete offer. The
+      // public request UUID only identifies the review and cannot reproduce it.
       if (!target || !expires || expires <= now || expires > now + 630_000 || this.#seen.has(key)
         || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(item.transferId)
-        || item.confirmationCode !== item.transferId.slice(0, 8).toUpperCase()) continue;
+        || !/^[0-9A-F]{8}$/u.test(item.confirmationCode)) continue;
       const abort = new AbortController();
       this.#seen.set(key, { abort, expires });
       const timer = setTimeout(() => { this.#seen.delete(key); abort.abort(); }, expires - now);

@@ -19,4 +19,23 @@ printf 'available' | timeout 15 secret-tool store --label='Desktop test readines
 [[ "$(timeout 15 secret-tool lookup application joko-ci)" == available ]]
 timeout 15 secret-tool clear application joko-ci
 echo 'JOKO_LINUX_GUI_KEYRING_READY'
-exec "$@"
+
+# Own the only notification service in this private session. Keep the popup
+# visible until the original application's default action can be exercised.
+printf '[urgency_normal]\ntimeout = 90\n' >"$XDG_RUNTIME_DIR/dunstrc"
+dunst -conf "$XDG_RUNTIME_DIR/dunstrc" &
+notifications=$!
+trap 'kill "$notifications" 2>/dev/null || true; wait "$notifications" 2>/dev/null || true' EXIT
+for ((attempt = 0; attempt < 100; attempt += 1)); do
+  kill -0 "$notifications"
+  if dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+      org.freedesktop.DBus.NameHasOwner string:org.freedesktop.Notifications | grep -q 'boolean true'; then
+    break
+  fi
+  sleep 0.1
+done
+[[ "$(dunstctl count displayed)" == 0 ]]
+kill -0 "$notifications"
+export JOKO_TEST_NOTIFICATION_DAEMON="$notifications"
+echo 'JOKO_LINUX_GUI_NOTIFICATIONS_READY'
+"$@"

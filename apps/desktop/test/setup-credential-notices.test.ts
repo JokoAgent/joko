@@ -14,7 +14,7 @@ function fixture() {
   });
   const row = (kind = Kind.MCP) => {
     const transferId = randomUUID();
-    return create(DesktopSetupCredentialNoticeSchema, { transferId, kind, confirmationCode: transferId.slice(0, 8).toUpperCase(),
+    return create(DesktopSetupCredentialNoticeSchema, { transferId, kind, confirmationCode: "E0C29B18",
       requesterDeviceName: "Second\ncomputer", expiresAt: timestampFromMs(Date.now() + 10_000) });
   };
   return { row, notify, navigate, prompt, notices, status };
@@ -63,7 +63,8 @@ it("keeps a focused review in the original window and retires it at expiry or au
   const { row, notify, navigate, prompt, notices, status } = fixture();
   status.focused = true;
   const first = row(Kind.BUILTIN);
-  notices.update([first, { ...row(), confirmationCode: "incorrect" }, row(Kind.UNSPECIFIED)]);
+  notices.update([first, ...["incorrect", "00123aBc", "ABCDEFGH", "01234", "AABBCCDD0", "0123\nABC"].map(confirmationCode =>
+    ({ ...row(), confirmationCode })), row(Kind.UNSPECIFIED)]);
   expect(notify).not.toHaveBeenCalled();
   expect(prompt).toHaveBeenCalledTimes(1);
   const original = prompt.mock.calls[0]![0];

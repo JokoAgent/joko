@@ -25,6 +25,7 @@ import { RealPiSystemFixture, REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, startLocalP
 import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
 import { observeNativeWorkspacePreview } from "./packaged-workspace-preview-native.js";
+import { verifyPackagedCredentialNotification } from "./packaged-credential-notification.js";
 
 const packagedIt = process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim() ? it : it.skip;
 const windowsPackagedIt = process.platform === "win32" ? packagedIt : it.skip;
@@ -115,6 +116,38 @@ async function connectManagedDesktop(page: Page, expectedProfileId: string): Pro
   if (await connect.isVisible()) await connect.click();
   await shell.waitFor({ state: "visible", timeout: 30_000 });
   expect(await profile()).toBe(expectedProfileId);
+}
+
+async function managedOwner(page: Page) {
+  const authority = await waitFor(() => page.evaluate(async () => {
+    const api = (window as unknown as { jokoDesktop?: {
+      managedOrchestrator: { getConnection(): Promise<{ origin: string; deviceId: string; profileId: string } | undefined> };
+      credentials: { get(profileId: string): Promise<string | undefined> };
+    } }).jokoDesktop;
+    const connection = await api?.managedOrchestrator.getConnection();
+    if (!connection) return undefined;
+    const authKey = await api?.credentials.get(connection.profileId);
+    return authKey ? { connection, authKey } : undefined;
+  }), value => value !== undefined, "original local Desktop connection", 45_000);
+  if (!authority) throw new Error("The packaged Desktop has no local connection.");
+  const { connection, authKey } = authority;
+  const transport = createConnectTransport({ baseUrl: connection.origin, httpVersion: "1.1",
+    interceptors: [next => request => { request.header.set("authorization", `Bearer ${authKey}`); return next(request); }] });
+  const connectionId = (await createClient(ConnectionService, transport).listConnections({}))
+    .connections.find(row => row.deviceId === connection.deviceId && row.connectionProfileId === connection.profileId)?.connectionId;
+  if (!connectionId) throw new Error("The managed connection has no original owner.");
+  return { connection, authKey, transport, connectionId };
+}
+
+if (process.platform === "linux" && process.env.GITHUB_ACTIONS === "true" && process.env.JOKO_TEST_NOTIFICATION_DAEMON) {
+  packagedIt("opens the paired credential review from the original system notification without granting it",
+    { timeout: 170_000 }, async () => {
+      const { application } = await launchSettingsDesktop(undefined, undefined, true);
+      const page = await application.firstWindow();
+      const { connection, authKey, connectionId } = await managedOwner(page);
+      await connectManagedDesktop(page, connection.profileId);
+      await verifyPackagedCredentialNotification(application, page, { origin: connection.origin, authKey, connectionId });
+    });
 }
 
 packagedIt("installs the offline model from Settings and transcribes the original recording through the packaged worker",
@@ -469,23 +502,7 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
     await writeFile(join(projectPath, internetFile), "Windows attachment without external resources.\n");
     await writeFile(join(projectPath, internetFile + ":Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3\r\n");
   }
-  const authority = await waitFor(() => page.evaluate(async () => {
-    const api = (window as unknown as { jokoDesktop?: {
-      managedOrchestrator: { getConnection(): Promise<{ origin: string; deviceId: string; profileId: string } | undefined> };
-      credentials: { get(profileId: string): Promise<string | undefined> };
-    } }).jokoDesktop;
-    const connection = await api?.managedOrchestrator.getConnection();
-    if (!connection) return undefined;
-    const authKey = await api?.credentials.get(connection.profileId);
-    return authKey ? { connection, authKey } : undefined;
-  }), value => value !== undefined, "original local Desktop connection", 45_000);
-  if (!authority) throw new Error("The packaged Desktop has no local connection.");
-  const { connection, authKey } = authority;
-  const transport = createConnectTransport({ baseUrl: connection.origin, httpVersion: "1.1",
-    interceptors: [next => request => { request.header.set("authorization", `Bearer ${authKey}`); return next(request); }] });
-  const connectionId = (await createClient(ConnectionService, transport).listConnections({}))
-    .connections.find(row => row.deviceId === connection.deviceId && row.connectionProfileId === connection.profileId)?.connectionId;
-  if (!connectionId) throw new Error("The preview project has no original owner.");
+  const { connection, transport, connectionId } = await managedOwner(page);
   const operations = createClient(OperationService, transport);
   const providerRequests: CapturedProviderRequest[] = [];
   const providerServer = await startLocalProvider(providerRequests);
