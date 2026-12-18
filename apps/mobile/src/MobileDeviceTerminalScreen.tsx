@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import { randomUUID } from "expo-crypto";
 import * as Clipboard from "expo-clipboard";
 import type { MessageInitShape } from "@bufbuild/protobuf";
@@ -46,6 +48,8 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
   readonly onBack: () => void;
 }) {
   const [browserRevision, reloadBrowser] = useState(0);
+  const keyboard = useMobileKeyboardState();
+  const { bottom } = useSafeAreaInsets();
   const nonce = useMemo(() => randomUUID(), [colors.dark, browserRevision]);
   const [bridgeToken, setBridgeToken] = useState<string>();
   const [bridgeEpoch, setBridgeEpoch] = useState(0);
@@ -321,7 +325,8 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
     accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, selected }} testID={testID}
     disabled={disabled} onPress={action} style={[styles.button, { borderColor: selected ? colors.accent : colors.border }, disabled && styles.disabled]}>
     <Text style={{ color: colors.ink }}>{caption}</Text></Pressable>;
-  return <View style={[styles.page, { backgroundColor: colors.canvas ?? colors.background }]} testID="deviceTerminal.screen">
+  return <MobileKeyboardAvoidingView style={[styles.page, { backgroundColor: colors.canvas ?? colors.background }]}
+    testID="deviceTerminal.screen" keyboard={keyboard} consumedBottomInset={bottom}>
     <View style={styles.toolbar}>{button(text("Back", "返回"), onBack, { testID: "deviceTerminal.back" })}
       <View style={styles.titleArea}><Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{title}</Text>
         {terminal && <Text style={{ color: colors.muted }}>{terminal.shellLabel}</Text>}</View>
@@ -372,7 +377,7 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
         {button(text("Send", "发送"), () => shortcut("\r"), { disabled: !ready, testID: "deviceTerminal.send" })}
       </View>
     </View>
-  </View>;
+  </MobileKeyboardAvoidingView>;
 }
 
 const styles = StyleSheet.create({

@@ -481,10 +481,29 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(app.buttons["Open device \(computer)"].firstMatch, "the original Desktop device")
         tapModelControl(app.buttons["Open terminal"].firstMatch, "the original Desktop terminal")
         let input = app.textFields["deviceTerminal.input"].firstMatch
-        wait(input, "exists == true AND enabled == true", timeout: 30)
-        replace(input, with: command)
+        wait(input, "exists == true AND enabled == true AND hittable == true", timeout: 30)
+        tap(input, atCenter: true)
+        let send = app.buttons["deviceTerminal.send"].firstMatch
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(input.hasFocus || keyboard.waitForExistence(timeout: 10))
+        wait(send, "exists == true AND enabled == true AND hittable == true")
+        // Keep the terminal editor focused. Never submit a partial command or
+        // replay a write to recover a missing acknowledgement.
+        var typed = ""
+        while typed.count < command.count {
+            let part = String(command.dropFirst(typed.count).prefix(16))
+            input.typeText(part)
+            typed += part
+            let exact = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", typed), object: input)
+            XCTAssertEqual(XCTWaiter.wait(for: [exact], timeout: 10), .completed,
+                           "The terminal must preserve the first \(typed.count) characters.")
+        }
         XCTAssertEqual(input.value as? String, command, "The native terminal must contain the original command exactly.")
-        tapModelControl(app.buttons["deviceTerminal.send"].firstMatch, "the native terminal Send action")
+        if keyboard.exists {
+            XCTAssertLessThanOrEqual(input.frame.maxY, keyboard.frame.minY)
+            XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY)
+        }
+        tapModelControl(send, "the native terminal Send action")
         let observed = app.webViews.firstMatch.descendants(matching: .any).matching(NSPredicate(
             format: "label CONTAINS %@ OR value CONTAINS %@", output, output)).firstMatch
         XCTAssertTrue(observed.waitForExistence(timeout: 25), "The original PTY bytes must reach the native terminal WebView.")

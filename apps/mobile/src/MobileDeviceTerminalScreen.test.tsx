@@ -21,6 +21,16 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("expo-crypto", async () => ({ randomUUID: (await import("node:crypto")).randomUUID }));
 vi.mock("expo-clipboard", () => ({ getStringAsync: native.clipboard }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 34 }) }));
+vi.mock("./MobileKeyboardAvoidingView", async () => {
+  const { createElement } = await import("react");
+  return {
+    useMobileKeyboardState: () => ({ visible: true, height: 324 }),
+    MobileKeyboardAvoidingView: ({ keyboard, consumedBottomInset, children }: {
+      keyboard: { height: number }; consumedBottomInset: number; children: ReactNode
+    }) => createElement("div", { "data-avoidance": keyboard.height - consumedBottomInset }, children)
+  };
+});
 vi.mock("react-native", async () => {
   const { createElement, forwardRef } = await import("react");
   return {
@@ -85,6 +95,8 @@ describe("mobile device terminal", () => {
     expect(f.api.watchDeviceTerminal).not.toHaveBeenCalled();
     await act(async () => deliver(token, { kind: "ready" }));
     await vi.waitFor(() => expect(button("Send").disabled).toBe(false));
+    const composer = button("Send").closest('[data-avoidance="290"]');
+    expect(composer?.querySelector("input")).toBe(document.querySelector("input"));
     const viewId = f.api.watchDeviceTerminal.mock.calls[0]![0].appearance.viewId;
     expect(f.api.keepDeviceTerminalAlive).toHaveBeenCalledWith({ terminal: reference }, expect.anything());
     expect(f.api.claimDeviceTerminalView.mock.calls.map(([request]) => request.expectedAppearanceRevision)).toEqual([3n, 4n]);
