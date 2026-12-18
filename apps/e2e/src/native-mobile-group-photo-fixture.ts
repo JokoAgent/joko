@@ -8,6 +8,7 @@ export const nativeLocalGroupName = "Local photo group";
 export const nativeNetworkGroupName = "Network photo group";
 
 interface PhotoGroup {
+  readonly id: string;
   readonly name: string;
   summary(): Promise<{ name: string; supportsGroupAvatar: boolean; avatarSha256?: string } | undefined>;
   photo(sha256: string): Promise<Uint8Array>;
@@ -34,12 +35,12 @@ export async function provisionNativeGroupPhotos(manager: PairedClient, backendI
   if (!group || !room) throw new Error("The original photo groups could not be created.");
   return {
     local: {
-      name: nativeLocalGroupName,
+      id: group.id, name: nativeLocalGroupName,
       summary: async () => (await partnerGroup.getPartnerGroup({ groupId: group.id })).detail?.group,
       photo: async (sha256: string) => (await partnerGroup.readPartnerGroupAvatar({ groupId: group.id, sha256 })).jpeg
     },
     network: {
-      name: nativeNetworkGroupName,
+      id: room.id, name: nativeNetworkGroupName,
       summary: async () => (await partnerNetwork.getPartnerNetwork({ roomId: room.id })).snapshot?.room,
       photo: async (sha256: string) => (await partnerNetwork.readPartnerNetworkAvatar({ roomId: room.id, sha256 })).jpeg
     }

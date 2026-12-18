@@ -342,6 +342,15 @@ it("mixes all saved-source Partners and groups in home activity order, retains c
   await act(async () => { await vi.waitFor(() => expect(f.groupRoster.snapshot.every(item => item.status === "online")
     && f.roster.snapshot.every(item => item.status === "online")).toBe(true)); });
   const groupPhoto = (label: string) => container.querySelector(`button[aria-label="${label}"] img`)?.getAttribute("src");
+  const checkGroupButtons = () => {
+    for (const [source, label] of [["first", "First group"], ["second", "Second group"]]) {
+      const buttons = container.querySelectorAll<HTMLButtonElement>(`button[data-testid="home.partners.group.${source}.shared-group"]`);
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0]?.getAttribute("aria-label")).toBe(label);
+      expect(buttons[0]?.disabled).toBe(false);
+    }
+  };
+  checkGroupButtons();
   expect(groupPhoto("First group")).toBe(groupWire.partnerGroupAvatarUri(firstJpeg));
   expect(groupPhoto("Second group")).toBe(groupWire.partnerGroupAvatarUri(secondJpeg));
   expect(f.apis[0]!.readAvatar).toHaveBeenCalledWith("shared-group", f.first.group.avatarSha256, expect.any(AbortSignal));
@@ -353,6 +362,7 @@ it("mixes all saved-source Partners and groups in home activity order, retains c
   await press(mobileMessage("en", "home.partners.create")); await press(groupWire.partnerGroupMessages("en").create);
   expect(open).toHaveBeenLastCalledWith({ kind: "create-group" });
   await press("Collapse Partners"); expect(container.querySelector('[data-testid="home.partners.strip"]')).not.toBeNull();
+  checkGroupButtons();
   expect(groupPhoto("Second group")).toBe(groupWire.partnerGroupAvatarUri(secondJpeg));
   expect(storage.setItem).toHaveBeenLastCalledWith("joko.mobile.home-partners.v1", "collapsed");
   await show("Second group"); expect(container.querySelector('[data-testid="home.partners.strip"]')).toBeNull();

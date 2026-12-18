@@ -106,6 +106,8 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   const open = (entry: MobileHomePartnerEntry) => { if (live.current) onOpen(entry); };
   const disabled = (entry: HomeEntry) => !active || (entry.kind === "group" ? !entry.online
     : !entry.online && !entry.source.display.some(row => row.partnerId === entry.id && row.conversation));
+  const groupButtonId = (entry: HomeEntry) => entry.kind === "group"
+    ? `home.partners.group.${entry.source.source.profile.profileId}.${entry.id}` : undefined;
   useEffect(() => { if (!active || !visible) setCreating(false); }, [active, visible]);
   const saveCollapsed = (value: boolean) => {
     writes.current = writes.current.catch(() => undefined).then(() => storage.setItem(PREFERENCE_KEY, value ? "collapsed" : "expanded"))
@@ -229,6 +231,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     </View>
     {folded ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.partners.strip">
       {entries.map(entry => <Pressable key={entry.key} accessibilityRole="button" accessibilityLabel={entry.name + (duplicateNames.has(entry.name) ? ` · ${entry.source.source.profile.displayName}` : "")}
+        testID={groupButtonId(entry)}
         disabled={disabled(entry)} onPress={() => open({ kind: entry.kind, sourceKey: entry.source.source.key, id: entry.id })} style={styles.cell}>
         <View style={!entry.online && styles.offline}>{avatar(entry, 56)}{entry.unread && <View style={[styles.unread, styles.stripUnread, { backgroundColor: colors.accent }]} />}</View>
         <Text style={[styles.cellName, { color: colors.ink }]} numberOfLines={1}>{entry.name}</Text>
@@ -252,6 +255,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
         </View>
         {expandedEntry?.key === entry.key && tasks && taskList}
       </MobilePartnerAvatarProvider> : <Pressable key={entry.key} accessibilityRole="button" accessibilityLabel={entry.name + (duplicateNames.has(entry.name) ? ` · ${entry.source.source.profile.displayName}` : "")}
+        testID={groupButtonId(entry)}
         disabled={disabled(entry)} accessibilityState={{ disabled: disabled(entry) }}
         onPress={() => open({ kind: entry.kind, sourceKey: entry.source.source.key, id: entry.id })} style={styles.row}>
         <View style={!entry.online && styles.offline}>{avatar(entry, 44)}</View>

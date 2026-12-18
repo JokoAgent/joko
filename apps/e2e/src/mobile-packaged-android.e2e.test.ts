@@ -937,7 +937,7 @@ async function runNativeScenario(): Promise<void> {
     ["wallpaper appearance", () => verifyAndroidReadingAppearance(current, manager, profile.id)],
     ["runtime handoff", () => verifyAndroidRuntimeHandoff(current, manager, profile.id)],
     ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)],
-    ["original group photos", () => verifyAndroidGroupPhotos(current, manager, profile.id)],
+    ["original group photos", () => verifyAndroidGroupPhotos(current, manager, profile.id, connectionId)],
     // Keep CONNECT-only builds isolated from direct loopback listeners.
     ...(connectionTransport === "http-connect" ? [] : [
       ["paired computer actions", () => verifyAndroidComputers(current)] as const
@@ -1584,7 +1584,9 @@ async function selectAndroidFixturePhoto(): Promise<void> {
   await interaction("tap", () => tapNode(photo!));
 }
 
-async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string): Promise<void> {
+async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string, connectionId: string): Promise<void> {
+  const { connection } = await manager.clients.connection.getConnection({ connectionId });
+  if (!connection?.connectionProfileId || connection.connectionId !== connectionId) throw new Error("Missing the original phone pairing.");
   const groups = await provisionNativeGroupPhotos(manager, backendId);
   const m = partnerGroupMessages("en");
   const runs = () => current.application.store.listRuns({}).map(run => run.descriptor.id).sort();
@@ -1598,12 +1600,19 @@ async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager
       await returnToAndroidTasks();
       // The offline creation exercise can leave a cached, disabled roster
       // visible during reconnection. Its nested Text is still enabled on Android.
-      let previousBounds: string | undefined;
+      const original = `home.partners.group.${connection.connectionProfileId}.${group.id}`;
+      let previousBounds: string | undefined, previousState: string | undefined;
       const row = await waitFor(async () => {
         const items = await nodes();
-        const matches = items.filter(entry => entry.enabled && entry.clickable && entry.contentDescription === group.name);
+        const matches = items.filter(entry => entry.resourceId === original);
         const found = matches.length === 1 ? matches[0] : undefined;
-        if (!found || found.bounds.x1 >= found.bounds.x2 || found.bounds.y1 >= found.bounds.y2) {
+        const hasTitle = found && items.some(item => shows(item, group.name)
+          && item.bounds.x1 >= found.bounds.x1 && item.bounds.y1 >= found.bounds.y1
+          && item.bounds.x2 <= found.bounds.x2 && item.bounds.y2 <= found.bounds.y2);
+        const state = JSON.stringify({ phase: "android-home-group", rows: matches.length,
+          enabled: found?.enabled, clickable: found?.clickable, hasTitle, bounds: found?.bounds });
+        if (state !== previousState) { console.info(state); previousState = state; }
+        if (!found?.enabled || !found.clickable || !hasTitle || found.bounds.x1 >= found.bounds.x2 || found.bounds.y1 >= found.bounds.y2) {
           previousBounds = undefined;
           return undefined;
         }
