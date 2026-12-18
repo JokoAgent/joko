@@ -514,7 +514,7 @@ it.each(['cancel', 'stale', 'update'] as const)('uses the owning Desktop to read
     });
     f.submitTaskOperations(submit);
     await f.control(A.START, { callId, operationId: 'start-queue-voice', selection: { ...f.speech, protocol: 'qwen-audio-realtime' } });
-    expect(functions).toEqual(['handoff_task', 'get_chat_state', 'stop_chat', 'manage_queue']);
+    expect(functions).toEqual(['handoff_task', 'get_chat_state', 'stop_chat', 'manage_queue', 'list_tasks']);
     await f.control(A.SUBMIT, { callId, inputId: 'review-and-mutate',
       text: scenario === 'update' ? `Check the queue and replace the original item with: ${replacement}` : 'Check the queue and cancel the original item.' });
     await vi.waitFor(() => expect(responses).toBe(1));
@@ -543,6 +543,49 @@ it.each(['cancel', 'stale', 'update'] as const)('uses the owning Desktop to read
     expect(managed.state).toBe(scenario === 'cancel' ? 'cancelled' : 'accepted');
     expect(managed.editLocked).toBe(false);
     if (scenario === 'update') expect(managed.body.text).toBe(replacement);
+  } finally { await f.close(); }
+});
+
+it.each([false, true])('chains a title search and a read of only the listed visible task (hidden: %s)', async hidden => {
+  const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;
+  const results: Array<{ status: string; state?: unknown }> = [];
+  let socket: WebSocket, responses = 0;
+  f.server.on('connection', peer => {
+    socket = peer;
+    peer.on('message', raw => {
+      const event = JSON.parse(raw.toString());
+      if (event.type === 'session.update') peer.send(JSON.stringify({ type: 'session.updated' }));
+      if (event.type === 'response.create') responses++;
+      if (event.item?.type === 'function_call_output') results.push(JSON.parse(event.item.output));
+    });
+  });
+  const turn = (response: string, name: string, args: object) => {
+    for (const event of [
+      { type: 'response.created', response: { id: response } },
+      { type: 'response.function_call_arguments.done', response_id: response, call_id: response + '-call', name, arguments: JSON.stringify(args) },
+      { type: 'response.done', response: { id: response, status: 'completed' } }
+    ]) socket.send(JSON.stringify(event));
+  };
+  try {
+    const origin = f.store.getSession(f.base.sessionId).descriptor;
+    const task = (await f.host.createSession({ operationId: 'voice-inbox-task', connection: f.desktop.connection, targetId: origin.targetId,
+      title: 'Billing follow-up', providerId: origin.providerId, modelId: origin.modelId, permissionMode: 'ask', planMode: false, fastMode: false })).value.sessionId;
+    const hiddenId = 'distinct-private-task';
+    f.store.createSession({ ...origin, id: hiddenId, title: 'Billing private task', hidden: true, binding: { ...origin.binding, opaqueRef: 'voice-private-task' } });
+    const submit = vi.fn(async () => ({}));
+    f.submitTaskOperations(submit);
+    const callId = 'voice-directory-call';
+    await f.control(A.START, { callId, operationId: 'start-voice-directory', selection: { ...f.speech, protocol: 'openai-realtime' } });
+    await f.control(A.SUBMIT, { callId, inputId: 'voice-directory-query', text: 'Find my Billing follow-up and check its status.' });
+    await vi.waitFor(() => expect(responses).toBe(1));
+    turn('list-billing', 'list_tasks', { view: 'inbox', query: 'billing' });
+    await vi.waitFor(() => expect(responses).toBe(2));
+    expect(results).toEqual([{ status: 'accepted', state: { tasks: [{ task_id: task, title: 'Billing follow-up', state: 'idle', section: 'inbox', awaiting: false }] } }]);
+    turn('read-billing', 'get_chat_state', { session_id: hidden ? hiddenId : task, limit: 3 });
+    await vi.waitFor(() => expect(results).toHaveLength(2));
+    expect(results[1]).toEqual(hidden ? { status: 'not_accepted' } : { status: 'accepted', state: {
+      task_id: task, title: 'Billing follow-up', controls_available: false, messages: [], queue: [], paused: false } });
+    expect(submit).not.toHaveBeenCalled();
   } finally { await f.close(); }
 });
 

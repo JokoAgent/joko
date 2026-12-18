@@ -14,8 +14,10 @@ export const handoffTaskFunction = {
 };
 
 export const realtimeTaskControls = [
-  { name: "get_chat_state", description: "Read the current task's active turn and pending user messages.",
-    parameters: { type: "object", properties: {}, additionalProperties: false } },
+  { name: "get_chat_state", description: "Read recent messages, the active turn and pending user messages. Omit session_id for the attached task.",
+    parameters: { type: "object", properties: {
+      session_id: { type: "string", description: "A visible task ID from list_tasks." }, limit: { type: "integer", minimum: 1, maximum: 20 }
+    }, additionalProperties: false } },
   { name: "stop_chat", description: "Stop the exact active turn after the user asks. Use the Run ID and revision from get_chat_state.",
     parameters: { type: "object", properties: { run_id: { type: "string" }, revision: { type: "string" } },
       required: ["run_id", "revision"], additionalProperties: false } },
@@ -27,8 +29,16 @@ export const realtimeTaskControls = [
     }, required: ["action", "message_id", "revision"], additionalProperties: false } }
 ];
 
+const taskViews = ["all", "inbox", "working", "needs_attention", "snoozed"] as const;
+type TaskView = (typeof taskViews)[number];
+const listTasksFunction = { name: "list_tasks", description: "List visible tasks on the attached computer. Use the user's words for an optional title filter.",
+  parameters: { type: "object", properties: {
+    view: { type: "string", enum: taskViews }, query: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 20 }
+  }, additionalProperties: false } };
+
 export type RealtimeTaskControl =
-  | { name: "get_chat_state" }
+  | { name: "list_tasks"; view: TaskView; query: string; limit: number }
+  | { name: "get_chat_state"; sessionId?: string; limit: number }
   | { name: "stop_chat"; id: string; revision: string }
   | { name: "manage_queue"; id: string; revision: string; action: "cancel" | "promote" }
   | { name: "manage_queue"; id: string; revision: string; action: "update"; text: string }
@@ -39,7 +49,7 @@ export type RealtimeTaskControlHandler = (request: RealtimeTaskControl, inputId:
 type Request = { key: string; wireId?: string; arguments: unknown; name: unknown; handled: boolean };
 type Turn = { responseId: string; inputId?: string; ended: boolean; otherOutput: boolean; outputItemId?: string; request?: Request };
 
-function parseRequest(request: Request): RealtimeTaskControl | { name: "handoff_task" } | undefined {
+function parseRequest(request: Request, compact: boolean): RealtimeTaskControl | { name: "handoff_task" } | undefined {
   if (typeof request.arguments !== "string" || request.arguments.length > 50_000) return;
   const identity = (value: unknown): value is string => typeof value === "string" && /^[a-z0-9._:-]{1,128}$/iu.test(value);
   try {
@@ -49,7 +59,17 @@ function parseRequest(request: Request): RealtimeTaskControl | { name: "handoff_
     if (request.name === "handoff_task" && count === 1 && typeof args.supplement === "string" && args.supplement.length <= 8000) {
       return { name: "handoff_task" };
     }
-    if (request.name === "get_chat_state" && count === 0) return { name: "get_chat_state" };
+    if (request.name === "get_chat_state" && Object.keys(args).every(key => key === "session_id" || key === "limit")
+      && (args.session_id === undefined || !compact && identity(args.session_id))
+      && (args.limit === undefined || Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 20)) {
+      return { name: "get_chat_state", sessionId: args.session_id, limit: args.limit ?? 8 };
+    }
+    if (!compact && request.name === "list_tasks" && Object.keys(args).every(key => key === "view" || key === "query" || key === "limit")
+      && (args.view === undefined || taskViews.includes(args.view))
+      && (args.query === undefined || typeof args.query === "string" && args.query.length <= 256)
+      && (args.limit === undefined || Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 20)) {
+      return { name: "list_tasks", view: args.view ?? "all", query: args.query?.trim() ?? "", limit: args.limit ?? 10 };
+    }
     const revision = args.revision;
     if (typeof revision !== "string" || !/^\d{1,20}$/u.test(revision)) return;
     if (request.name === "stop_chat" && count === 2 && identity(args.run_id)) return { name: "stop_chat", id: args.run_id, revision };
@@ -77,7 +97,12 @@ export class RealtimeTaskHandoffs {
     readonly result: (wireId: string | undefined, outcome: ToolResult, continueInputId?: string) => void,
     readonly fail: () => void, readonly control?: RealtimeTaskControlHandler) {}
 
-  get functions() { return this.control ? [handoffTaskFunction, ...realtimeTaskControls] : [handoffTaskFunction]; }
+  get functions() {
+    if (!this.control) return [handoffTaskFunction];
+    return this.untagged
+      ? [handoffTaskFunction, ...realtimeTaskControls]
+      : [handoffTaskFunction, ...realtimeTaskControls, listTasksFunction];
+  }
 
   get waiting(): boolean { return this.#turn?.request !== undefined; }
 
@@ -142,7 +167,7 @@ export class RealtimeTaskHandoffs {
   flush(): void {
     const turn = this.#turn, request = turn?.request;
     if (!turn || !request || request.handled || this.untagged && !turn.ended) return;
-    const id = turn.inputId, parsed = parseRequest(request);
+    const id = turn.inputId, parsed = parseRequest(request, this.untagged);
     const state = id && parsed ? this.inputState(id) : undefined;
     if (state === "pending") {
       this.#timer ??= setTimeout(() => { turn.inputId = undefined; this.flush(); }, 15_000);
@@ -158,8 +183,9 @@ export class RealtimeTaskHandoffs {
       }
       if (this.#turn !== turn) return;
       turn.request = undefined;
-      const continueInput = id && parsed?.name === "get_chat_state" && outcome.status === "accepted" && !this.#continued.has(id) ? id : undefined;
-      if (continueInput) this.#continued.add(continueInput);
+      const readKey = id && (parsed?.name === "get_chat_state" || parsed?.name === "list_tasks") ? JSON.stringify([id, parsed.name]) : undefined;
+      const continueInput = readKey && outcome.status === "accepted" && !this.#continued.has(readKey) ? id : undefined;
+      if (continueInput) this.#continued.add(readKey!);
       this.result(request.wireId, outcome, continueInput);
     };
     void deliver().catch(() => { if (this.#turn === turn) this.fail(); });

@@ -1,11 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
-import { EntityKind, OperationMutationSchema, QueueDeliveryMode, QueueEdge, type OperationMutation } from "@joko/contracts";
+import { classifyTaskInbox, EntityKind, OperationMutationSchema, QueueDeliveryMode, QueueEdge, type OperationMutation } from "@joko/contracts";
+import { redactSecrets, type SessionDescriptor } from "@joko/core";
 import type { OperationalStore, QueueItemRecord } from "@joko/store";
+import { isCollaborationWorkerSession } from "../paired-worker-binding.js";
+import { readProvisionalSession } from "../session-prewarm.js";
+import { sessionReferenceMessage } from "../session-reference-text.js";
+import { sessionTaskActivity } from "../session-task-activity.js";
 import type { RealtimeTaskControlHandler } from "./realtime-handoff.js";
 
 type Mutation = MessageInitShape<typeof OperationMutationSchema>;
 export type SubmitVoiceTaskOperation = (operationId: string, mutation: OperationMutation) => Promise<boolean>;
+
+export function isVisibleVoiceTask(store: OperationalStore, task: SessionDescriptor): boolean {
+  return task.deletedAt === undefined && !task.archived && !task.hidden && !task.derivationOrigin?.sideChat
+    && !readProvisionalSession(store, task.id) && !isCollaborationWorkerSession(store, task.id);
+}
 
 /** Reuse the ordinary operation service with the exact task and revisions last read in this call. */
 export function createRealtimeTaskControls(options: {
@@ -13,16 +23,18 @@ export function createRealtimeTaskControls(options: {
   submit: SubmitVoiceTaskOperation;
 }): RealtimeTaskControlHandler {
   const { store, sessionId, generation } = options;
-  const pending = () => store.listQueueItems({ sessionId, states: ["accepted"], limit: 20 }).filter(item => {
+  const pending = (taskId = sessionId) => store.listQueueItems({ sessionId: taskId, states: ["accepted"], limit: 20 }).filter(item => {
     const run = store.getRun(item.runId).descriptor;
     return run.source === "user" && run.parentRunId === undefined && !item.body.messagingOrigin && !item.body.backgroundCommandContinuation
       && !item.body.automaticContinuation && !item.body.objectiveContinuation && !item.body.inputHandoffContinuation;
   });
-  const active = () => store.listRuns({ sessionId, activeOnly: true, source: "user", limit: 20 })
+  const active = (taskId = sessionId) => store.listRuns({ sessionId: taskId, activeOnly: true, source: "user", limit: 20 })
     .find(run => run.descriptor.parentRunId === undefined && run.descriptor.state !== "queued");
   let observedQueue: readonly QueueItemRecord[] = [];
   let observedRun: { id: string; revision: bigint } | undefined;
   let observedInputId: string | undefined;
+  let directoryInputId: string | undefined;
+  let listedTasks = new Map<string, number>();
   const denied = { status: "not_accepted" } as const;
   const applied = { status: "accepted" } as const;
   const session: NonNullable<Mutation["preconditions"]>[number] = {
@@ -40,17 +52,54 @@ export function createRealtimeTaskControls(options: {
       try { return await options.submit("voice-control:" + digest, mutation) ? applied : denied; }
       catch { return denied; }
     };
+    if (request.name === "list_tasks") {
+      const schedules = store.listSchedules({ enabledOnly: true });
+      const followed = new Set(schedules.map(schedule => schedule.sessionId));
+      const scheduleIds = new Set(schedules.map(schedule => schedule.id));
+      const query = request.query.toLocaleLowerCase();
+      const now = Date.now();
+      const tasks = [];
+      directoryInputId = inputId;
+      listedTasks = new Map();
+      for (const stored of store.listSessions({ excludeHidden: true })) {
+        const task = stored.descriptor;
+        if (!task.title.toLocaleLowerCase().includes(query) || !isVisibleVoiceTask(store, task)) continue;
+        const run = active(task.id);
+        const awaiting = run?.descriptor.state === "waiting" || task.attention?.unread === true && task.attention.kind === "error"
+          || store.listInteractions({ sessionId: task.id, status: "open", limit: 1 }).length > 0;
+        const running = run?.descriptor.state === "running" || run?.descriptor.state === "retrying";
+        const section = classifyTaskInbox({ ...task, awaiting, running,
+          unread: task.attention?.unread === true || store.unreadScheduleRunsForSession(task.id, now).length > 0,
+          subscribed: followed.has(task.id) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId),
+          teammate: sessionTaskActivity(store, stored)?.completionNotification === "teammate"
+        }, now);
+        if (request.view === "needs_attention" ? !awaiting : request.view !== "all" && request.view !== section) continue;
+        tasks.push({ task_id: task.id, title: redactSecrets(task.title).slice(0, 256), state: run?.descriptor.state ?? "idle", section, awaiting });
+        listedTasks.set(task.id, task.binding.generation);
+        if (tasks.length === request.limit) break;
+      }
+      return { ...applied, state: { tasks } };
+    }
     if (request.name === "get_chat_state") {
-      observedInputId = inputId;
-      observedQueue = pending();
-      const run = active();
-      observedRun = run && { id: run.descriptor.id, revision: run.revision };
+      const selectedId = request.sessionId ?? sessionId;
+      const own = selectedId === sessionId;
+      const task = store.findSession(selectedId)?.descriptor;
+      if (!task || !own && (directoryInputId !== inputId || listedTasks.get(selectedId) !== task.binding.generation || !isVisibleVoiceTask(store, task))) return denied;
+      const queue = pending(selectedId);
+      const run = active(selectedId);
+      if (own) {
+        observedInputId = inputId;
+        observedQueue = queue;
+        observedRun = run && { id: run.descriptor.id, revision: run.revision };
+      }
+      const messages = store.listVisibleSessionConversation(selectedId, { order: "desc", limit: Math.min(request.limit, own ? 20 : 15) })
+        .reverse().flatMap(event => sessionReferenceMessage(event, 1000) ?? []);
       return { ...applied, state: {
-        task_id: sessionId, title: store.getSession(sessionId).descriptor.title,
-        paused: store.getQueueControl(sessionId).paused,
+        task_id: selectedId, title: redactSecrets(task.title), messages, controls_available: own,
+        paused: store.getQueueControl(selectedId).paused,
         run: run && { run_id: run.descriptor.id, revision: run.revision.toString(), state: run.descriptor.state },
-        queue: observedQueue.map((item, position) => ({ message_id: item.id, revision: item.revision.toString(),
-          position, text: item.body.text.slice(0, 1000), locked: item.editLocked }))
+        queue: queue.map((item, position) => ({ message_id: item.id, revision: item.revision.toString(),
+          position, text: redactSecrets(item.body.text).slice(0, 1000), locked: item.editLocked }))
       } };
     }
     if (observedInputId !== inputId) return denied;
