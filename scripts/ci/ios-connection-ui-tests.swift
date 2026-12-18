@@ -1156,14 +1156,40 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(app.buttons["Share \(name)"].firstMatch, "Share for the original encrypted PDF")
         let close = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@ OR label == %@",
             "Close", "Cancel", "Close share sheet")).firstMatch
-        let sharedFile = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR label == %@",
-            name, "protected-reading")).firstMatch
-        wait(close, "exists == true AND hittable == true", timeout: 25)
-        XCTAssertTrue(sharedFile.exists, "The iOS activity sheet must name the original file.")
+        // The compact system sheet can group the filename and PDF size into
+        // one accessibility label and offer no Close button. Require both the
+        // original file and a visible system activity before checking its lease.
+        let sharedFile = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label MATCHES %@", #"protected-reading(?:\.pdf)?(?:[,\n ]+\s*PDF [\s\S]*)?"#)).firstMatch
+        let files = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR identifier == %@", "Save to Files", "com.apple.DocumentManagerUICore.SaveToFiles")).firstMatch
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            sharedFile.exists && !sharedFile.frame.isEmpty && ((files.exists && files.isHittable) || (close.exists && close.isHittable))
+        }, object: nil)
+        guard XCTWaiter.wait(for: [visible], timeout: 25) == .completed else {
+            XCTFail("The system activity sheet must expose the original encrypted PDF and a visible activity or close control.")
+            return
+        }
         let shared = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/share", method: "POST"))
         XCTAssertEqual(shared["verified"], "true", "The system share must lease the original encrypted bytes.")
         screenshot("protected-pdf-system-share")
-        tap(close, atCenter: true)
+        if close.exists && close.isHittable {
+            tap(close, atCenter: true)
+        } else {
+            // Pull the measured header down. Do not select any share destination.
+            let header = sharedFile.frame
+            let window = app.windows.firstMatch
+            let bounds = window.frame
+            guard bounds.contains(header), header.maxY < bounds.maxY - 40 else {
+                XCTFail("The original PDF must be in the system sheet header.")
+                return
+            }
+            let top = window.coordinate(withNormalizedOffset: .zero)
+            let start = top.withOffset(CGVector(dx: header.midX - bounds.minX, dy: header.midY - bounds.minY))
+            let end = top.withOffset(CGVector(dx: header.midX - bounds.minX, dy: bounds.height - 32))
+            start.press(forDuration: 0.1, thenDragTo: end)
+        }
+        wait(files, "exists == false", timeout: 15)
         tapModelControl(app.buttons["Back to Files"].firstMatch, "Back to Files after closing the system sheet")
         tapModelControl(app.buttons["Back to Task"].firstMatch, "Back to the original task after sharing")
         wait(title, "exists == true")
