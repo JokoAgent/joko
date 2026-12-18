@@ -42,7 +42,8 @@ import {
   type ModelRouteRef,
   type VoiceInputSaucSettings,
   type VoiceInputServiceSettings,
-  type VoiceInputServiceSettingsPatch
+  type VoiceInputServiceSettingsPatch,
+  type VoiceInputTarget
 } from "@joko/contracts";
 import type { OperationalStore, SettingRecord } from "@joko/store";
 import {
@@ -267,6 +268,7 @@ export class VoiceInputSettingsController implements VoiceInputProviderFactory {
   }
 
   createRefiner(input: {
+    readonly targetCategory?: VoiceInputTarget;
     readonly refinementInstructions?: string;
     readonly dictionaryTerms: readonly string[];
   }): VoiceRefiner | undefined {
@@ -289,6 +291,7 @@ export class VoiceInputSettingsController implements VoiceInputProviderFactory {
         return current;
       };
       return [new ManagedDictationRefiner({
+        ...(input.targetCategory === undefined ? {} : { targetCategory: input.targetCategory }),
         ...(input.refinementInstructions === undefined ? {} : { instructions: input.refinementInstructions }),
         dictionaryTerms: input.dictionaryTerms,
         request: async ({ system, user, maxTokens, signal }) => {

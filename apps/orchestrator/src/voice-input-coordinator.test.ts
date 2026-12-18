@@ -156,16 +156,21 @@ describe("VoiceInputCoordinator", () => {
         return { refine };
       }
     });
-    const started = await coordinator.start({
+    const input = {
       ownerConnectionId: "connection-1",
       requestId: "request-refinement",
       mimeType: "audio/webm",
       locale: "en-US",
+      targetCategory: "terminal" as const,
       refinementInstructions: "Keep commands verbatim.",
       dictionaryTerms: ["Joko", "Orchestrator", "joko"]
-    });
+    };
+    const started = await coordinator.start(input);
+    await expect(coordinator.start({ ...input, targetCategory: "email" })).rejects.toMatchObject({ code: "conflict" });
+    expect(provider.startRequests[0]).not.toHaveProperty("targetCategory");
     expect(refinementContext).toEqual({
       locale: "en-US",
+      targetCategory: "terminal",
       refinementInstructions: "Keep commands verbatim.",
       dictionaryTerms: ["Joko", "Orchestrator"]
     });

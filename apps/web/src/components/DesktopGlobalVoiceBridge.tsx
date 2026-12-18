@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { VoiceInputTarget } from "@joko/contracts";
 
 import type { AppController } from "../controller.js";
 import { setDesktopGlobalVoiceShortcut } from "../desktop-global-voice-shortcut.js";
@@ -28,10 +29,11 @@ export function DesktopGlobalVoiceBridge({ controller }: { readonly controller: 
       if (!disposed) void desktop.globalVoice.publishStatus(status).catch(() => undefined);
     };
     const runtime = createDesktopGlobalVoiceGenerationRuntime({
-      createSession: (onUpdate) => createDesktopGlobalVoiceSession(
+      createSession: (onUpdate, targetCategory) => createDesktopGlobalVoiceSession(
         controllerRef.current,
         readVoiceInputPreferences(),
-        onUpdate
+        onUpdate,
+        targetCategory
       ),
       publish,
       commit: (request) => desktop.globalVoice.commit(request),
@@ -96,7 +98,8 @@ export interface DesktopGlobalVoiceGenerationRuntime {
 
 export function createDesktopGlobalVoiceGenerationRuntime(options: {
   readonly createSession: (
-    onUpdate: (update: VoiceMediaSessionUpdate) => void
+    onUpdate: (update: VoiceMediaSessionUpdate) => void,
+    targetCategory?: VoiceInputTarget
   ) => DesktopGlobalVoiceMediaSessionPort;
   readonly publish: (status: JokoDesktopGlobalVoiceStatus) => void;
   readonly commit: (request: {
@@ -174,7 +177,7 @@ export function createDesktopGlobalVoiceGenerationRuntime(options: {
     }).catch(() => publishInsertionFailure(binding));
   };
 
-  const begin = (generation: JokoDesktopGlobalVoiceGeneration): boolean => {
+  const begin = (generation: JokoDesktopGlobalVoiceGeneration, targetCategory?: VoiceInputTarget): boolean => {
     if (disposed || !isDesktopGlobalVoiceCommandGeneration(generation)
       || compareDesktopGlobalVoiceGeneration(generation, latestGeneration) <= 0) return false;
     latestGeneration = generation;
@@ -189,7 +192,7 @@ export function createDesktopGlobalVoiceGenerationRuntime(options: {
     try {
       session = options.createSession((update) => {
         if (binding !== undefined) acceptUpdate(binding, update);
-      });
+      }, targetCategory);
     } catch {
       publish({ state: "error", generation, errorKind: "unsupported" });
       return true;
@@ -215,7 +218,7 @@ export function createDesktopGlobalVoiceGenerationRuntime(options: {
   return Object.freeze({
     handleCommand: (command: JokoDesktopGlobalVoiceCommand): boolean => {
       if (!isDesktopGlobalVoiceCommandGeneration(command.generation)) return false;
-      if (command.type === "start" || command.type === "retry") return begin(command.generation);
+      if (command.type === "start" || command.type === "retry") return begin(command.generation, command.targetCategory);
       if (command.type === "cancel") return cancel(command.generation);
       const binding = active;
       if (disposed || binding === undefined || binding.generation !== command.generation || binding.terminal) return false;
@@ -256,7 +259,8 @@ export { desktopGlobalVoiceShortcutPreference } from "../desktop-global-voice-sh
 export function createDesktopGlobalVoiceSession(
   controller: AppController,
   preferences: VoiceInputPreferences,
-  onUpdate: (update: VoiceMediaSessionUpdate) => void
+  onUpdate: (update: VoiceMediaSessionUpdate) => void,
+  targetCategory?: VoiceInputTarget
 ): VoiceInputMediaSession {
   const locale = voiceInputLocale(preferences);
   return new VoiceInputMediaSession({
@@ -265,6 +269,7 @@ export function createDesktopGlobalVoiceSession(
     ownerWindow: window,
     subscribeMicrophoneRelease: window.jokoDesktop?.microphone?.onRelease,
     preferences: {
+      ...(targetCategory === undefined ? {} : { targetCategory }),
       ...(locale === undefined ? {} : { locale }),
       ...(preferences.deviceId === undefined ? {} : { deviceId: preferences.deviceId }),
       ...(preferences.refinementInstructions === "" ? {} : { refinementInstructions: preferences.refinementInstructions }),

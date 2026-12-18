@@ -473,6 +473,7 @@ import {
   VoiceInputDictionaryLearningConfidence,
   VoiceInputDictionaryTermType,
   VoiceInputService,
+  VOICE_INPUT_TARGETS,
   VoiceInputState,
   VoiceInputTerminalOutcome,
   VoiceInputTextSource,
@@ -2576,6 +2577,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       mimeType,
       ...(locale === undefined ? {} : { locale }),
       ...(refinement?.instructions === undefined ? {} : { refinementInstructions: refinement.instructions }),
+      ...(refinement?.targetCategory === undefined ? {} : { targetCategory: VOICE_INPUT_TARGETS[refinement.targetCategory] }),
       ...(recognitionContext === undefined ? {} : { recognitionContext: { contextData: recognitionContext.contextData.map((value) => ({ text: value.text })) } })
     }, voiceRpcOptions(this.#abort?.signal, signal));
     return requireVoiceInputSession(response.session);

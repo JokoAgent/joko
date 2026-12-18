@@ -148,8 +148,15 @@ describe("VoiceInputService", () => {
       stage: "candidate"
     }]);
 
+    for (const targetCategory of [0, 999]) {
+      await expect(service.startVoiceInput(create(contract.StartVoiceInputRequestSchema, {
+        requestId: "request-rpc-1", mimeType: "audio/webm", targetCategory
+      }), context)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    }
+    expect(start).not.toHaveBeenCalled();
     const started = await service.startVoiceInput(create(contract.StartVoiceInputRequestSchema, {
       requestId: "request-rpc-1",
+      targetCategory: contract.VoiceInputTargetCategory.CODE_EDITOR,
       mimeType: "audio/webm",
       locale: "en-US"
     }), context);
@@ -158,7 +165,8 @@ describe("VoiceInputService", () => {
       state: contract.VoiceInputState.LISTENING,
       nextChunkSequence: 1n
     });
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ dictionaryTerms: ["Joko"] }));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ dictionaryTerms: ["Joko"], targetCategory: "code_editor" }));
+    expect(started.session).not.toHaveProperty("targetCategory");
 
     const appended = await service.appendVoiceAudio(create(contract.AppendVoiceAudioRequestSchema, {
       voiceInputId: "voice-rpc-1",

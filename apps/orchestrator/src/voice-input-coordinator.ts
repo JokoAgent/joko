@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { VOICE_INPUT_TARGETS, type VoiceInputTarget } from "@joko/contracts";
 import {
   DEFAULT_STABLE_WAIT_MS,
   MAXIMUM_AUDIO_BYTES,
@@ -53,6 +54,7 @@ export interface VoiceInputProviderFactory {
     readonly recognitionContext?: AsrRecognitionContext;
   }): Promise<AsrProvider> | AsrProvider;
   createRefiner?(input: {
+    readonly targetCategory?: VoiceInputTarget;
     readonly locale?: string;
     readonly refinementInstructions?: string;
     readonly dictionaryTerms: readonly string[];
@@ -251,6 +253,7 @@ export class VoiceInputCoordinator {
   }
 
   async start(input: {
+    readonly targetCategory?: VoiceInputTarget;
     readonly ownerConnectionId: string;
     readonly requestId: string;
     readonly mimeType: string;
@@ -279,7 +282,11 @@ export class VoiceInputCoordinator {
       throw boundsControlError(error);
     }
     if (input.signal?.aborted) throw new VoiceInputControlError("provider_unavailable");
-    const fingerprint = voiceRequestFingerprint({ mimeType, locale, refinementInstructions, dictionaryTerms, recognitionContext });
+    const { targetCategory } = input;
+    if (targetCategory !== undefined && (typeof targetCategory !== "string" || !Object.hasOwn(VOICE_INPUT_TARGETS, targetCategory))) {
+      throw new VoiceInputControlError("invalid_argument");
+    }
+    const fingerprint = voiceRequestFingerprint({ mimeType, locale, refinementInstructions, dictionaryTerms, recognitionContext, targetCategory });
     const requestKey = `${ownerConnectionId}\u0000${requestId}`;
     const pending = this.pendingByOwner.get(ownerConnectionId);
     // The provisional record exists while the provider is still opening its audio route.
@@ -309,6 +316,7 @@ export class VoiceInputCoordinator {
       mimeType,
       locale,
       refinementInstructions,
+      targetCategory,
       dictionaryTerms,
       recognitionContext,
       ...(input.signal === undefined ? {} : { signal: input.signal })
@@ -408,6 +416,7 @@ export class VoiceInputCoordinator {
   }
 
   private async beginStart(input: {
+    readonly targetCategory?: VoiceInputTarget;
     readonly ownerConnectionId: string;
     readonly requestKey: string;
     readonly fingerprint: string;
@@ -466,6 +475,7 @@ export class VoiceInputCoordinator {
     }
     try {
       refiner = await this.provider!.createRefiner?.({
+        ...(input.targetCategory === undefined ? {} : { targetCategory: input.targetCategory }),
         ...(input.locale === undefined ? {} : { locale: input.locale }),
         ...(input.refinementInstructions === undefined ? {} : { refinementInstructions: input.refinementInstructions }),
         dictionaryTerms: input.dictionaryTerms
@@ -728,6 +738,7 @@ function requireRequestId(value: string): string {
 }
 
 function voiceRequestFingerprint(input: {
+  readonly targetCategory?: VoiceInputTarget;
   readonly mimeType: SupportedAudioMimeType;
   readonly locale?: string;
   readonly refinementInstructions?: string;
@@ -740,6 +751,8 @@ function voiceRequestFingerprint(input: {
     .update(input.locale ?? "")
     .update("\0")
     .update(input.refinementInstructions ?? "")
+    .update("\0")
+    .update(input.targetCategory ?? "")
     .update("\0")
     .update(JSON.stringify(input.dictionaryTerms))
     .update("\0")

@@ -5436,7 +5436,18 @@ function startGlobalVoiceInputLease(
   globalVoiceCancellingGeneration = undefined;
   globalVoiceCommitFence = { generation, state: "open" };
   macShortcutVoicePasteTarget.retire();
-  if (process.platform === "darwin" && source === "shortcut") macShortcutVoicePasteTarget.capture(generation);
+  let targetCategory: import("@joko/contracts").VoiceInputTarget | undefined;
+  if (source === "hardware") {
+    targetCategory = dedicatedHardwareSystemVoiceController?.categoryForActiveRecording(generation);
+  } else if (process.platform === "darwin") {
+    macShortcutVoicePasteTarget.capture(generation);
+    targetCategory = macShortcutVoicePasteTarget.category(generation);
+  } else {
+    try {
+      const input = getDesktopSystemFrontmostInput();
+      if (input.status === "available") targetCategory = input.runner.captureVoiceTarget?.().category;
+    } catch { /* Missing foreground permission leaves ordinary shortcut dictation available. */ }
+  }
   beginGlobalVoiceSystemAudio();
   setGlobalVoiceStatus({ state: "starting", generation: generationValue });
   try {
@@ -5445,7 +5456,8 @@ function startGlobalVoiceInputLease(
     failGlobalVoiceGeneration(generation, "service");
     return false;
   }
-  if (sendGlobalVoiceCommand({ type: mode, generation: generationValue })) return true;
+  if (sendGlobalVoiceCommand({ type: mode, generation: generationValue,
+    ...(targetCategory === undefined ? {} : { targetCategory }) })) return true;
   failGlobalVoiceGeneration(generation, "service");
   return false;
 }

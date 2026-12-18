@@ -1,9 +1,8 @@
-import type {
-  SystemFrontmostInputRunner,
-  SystemFrontmostInputTarget
-} from "./dedicated-hardware-action/system-frontmost-input.js";
+import type { VoiceInputTarget } from "@joko/contracts";
+import type { SystemFrontmostInputRunner } from "./dedicated-hardware-action/system-frontmost-input.js";
 
 interface CapturedVoicePasteTarget {
+  readonly category?: VoiceInputTarget;
   readonly generation: number;
   readonly target: ShortcutVoiceDocumentTarget;
   consumed: boolean;
@@ -81,10 +80,11 @@ export class MacShortcutVoicePasteTarget {
       }
       const runner = this.#getRunner();
       if (runner === undefined) return false;
-      const target: SystemFrontmostInputTarget = runner.captureTarget();
+      const { target, category } = runner.captureVoiceTarget?.() ?? { target: runner.captureTarget() };
       if (target.platform !== "darwin") return false;
       this.#captured = {
         generation,
+        ...(category === undefined ? {} : { category }),
         target: { isCurrent: () => true, paste: async () => { await runner.postPaste(target); return true; }, dispose: () => undefined },
         consumed: false
       };
@@ -92,6 +92,10 @@ export class MacShortcutVoicePasteTarget {
     } catch {
       return false;
     }
+  }
+
+  category(generation: number): VoiceInputTarget | undefined {
+    return this.hasTarget(generation) ? this.#captured?.category : undefined;
   }
 
   hasTarget(generation: number): boolean {

@@ -1,3 +1,4 @@
+import type { VoiceInputTarget } from "@joko/contracts";
 import type {
   VoiceLeasePressResult,
   VoiceLeaseReleaseKind,
@@ -27,6 +28,7 @@ export interface SystemFrontmostVoiceControllerOptions {
 }
 
 interface CapturedRecordingTarget {
+  readonly category?: VoiceInputTarget;
   readonly generation: number;
   readonly ownerActivationId: string;
   readonly target: SystemFrontmostInputTarget;
@@ -99,6 +101,11 @@ export class SystemFrontmostVoiceController {
     return this.#activeTarget() !== undefined;
   }
 
+  categoryForActiveRecording(generation: number): VoiceInputTarget | undefined {
+    return this.#activeTarget() !== undefined && this.#recordingTarget?.generation === generation
+      ? this.#recordingTarget.category : undefined;
+  }
+
   async postPasteForActiveRecording(): Promise<boolean> {
     const target = this.#activeTarget();
     if (target === undefined) return false;
@@ -136,8 +143,11 @@ export class SystemFrontmostVoiceController {
     if (event.activationId !== event.ownerActivationId || snapshot.state !== "idle") return false;
     this.#recordingTarget = undefined;
     let target: SystemFrontmostInputTarget;
+    let category: VoiceInputTarget | undefined;
     try {
-      target = this.#runner.captureTarget();
+      const captured = this.#runner.captureVoiceTarget?.();
+      target = captured?.target ?? this.#runner.captureTarget();
+      category = captured?.category;
     } catch (error) {
       this.#reportFailure(error, "capture");
       return false;
@@ -152,6 +162,7 @@ export class SystemFrontmostVoiceController {
       activationKind: event.activationKind
     });
     this.#recordingTarget = Object.freeze({
+      ...(category === undefined ? {} : { category }),
       generation: pressed.lease.recordingGeneration,
       ownerActivationId: event.ownerActivationId,
       target

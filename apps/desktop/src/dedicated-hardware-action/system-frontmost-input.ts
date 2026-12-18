@@ -1,3 +1,4 @@
+import type { VoiceInputTarget } from "@joko/contracts";
 import type { DedicatedHardwareActionEvent } from "./actions.js";
 import {
   DEDICATED_HARDWARE_SCROLL_WATCHDOG_MS,
@@ -21,6 +22,7 @@ export interface SystemFrontmostInputTarget {
 }
 
 export interface SystemFrontmostInputRunner {
+  readonly captureVoiceTarget?: () => { readonly target: SystemFrontmostInputTarget; readonly category?: VoiceInputTarget };
   /** Posts Return only after revalidating the press-time target and owning process. */
   readonly postReturn: (target: SystemFrontmostInputTarget) => Promise<void>;
   /** Captures one external foreground target for the lifetime of a gesture. */
@@ -32,6 +34,7 @@ export interface SystemFrontmostInputRunner {
 }
 
 export interface NativeSystemFrontmostInputHelper {
+  readonly captureVoiceTarget?: () => { readonly target: NativeTargetIdentity; readonly category?: VoiceInputTarget };
   /** The helper must capture the native id and owning PID atomically. */
   readonly captureTarget: () => Readonly<{ nativeId: string; processId: number }>;
   /** Each helper effect must revalidate that nativeId still belongs to processId. */
@@ -87,6 +90,7 @@ export function createPlatformSystemFrontmostInput(
     status: "available",
     wheelNotch: options.platform === "win32" ? SYSTEM_FRONTMOST_WINDOWS_WHEEL_NOTCH : 0,
     runner: guardedRunner({
+      ...(helper.captureVoiceTarget ? { captureVoiceTarget: helper.captureVoiceTarget } : {}),
       captureTarget: helper.captureTarget,
       postReturn: (target) => helper.postReturn(target),
       postPaste: (target) => helper.postPaste(target),
@@ -370,6 +374,7 @@ export class SystemFrontmostInputController {
 
 function guardedRunner(
   runner: {
+    readonly captureVoiceTarget?: NativeSystemFrontmostInputHelper["captureVoiceTarget"];
     readonly postReturn: (target: NativeTargetIdentity) => Promise<void>;
     readonly captureTarget: () => unknown;
     readonly postPaste: (target: NativeTargetIdentity) => Promise<void>;
@@ -380,6 +385,10 @@ function guardedRunner(
 ): SystemFrontmostInputRunner {
   return Object.freeze({
     captureTarget: () => createTarget(runner.captureTarget(), platform, currentProcessId),
+    ...(runner.captureVoiceTarget ? { captureVoiceTarget: () => {
+      const { target, category } = runner.captureVoiceTarget!();
+      return { target: createTarget(target, platform, currentProcessId), ...(category === undefined ? {} : { category }) };
+    } } : {}),
     postReturn: (target: SystemFrontmostInputTarget) => {
       let parsed: SystemFrontmostInputTarget;
       try {

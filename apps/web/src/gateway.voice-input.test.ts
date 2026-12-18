@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import type { Transport } from "@connectrpc/connect";
 import {
   AppendVoiceAudioResponseSchema,
+  VoiceInputTargetCategory,
   AdviseVoiceInputDictionaryEditResponseSchema,
   BeginCredentialUploadResponseSchema,
   CapabilitySupport,
@@ -202,6 +203,7 @@ describe("voice input gateway", () => {
       confidence: "high"
     }]);
     await gateway.startVoiceInput("request-one", "audio/webm", "en-US", {
+      targetCategory: "terminal",
       instructions: "Keep commands verbatim."
     }, undefined, { contextData: [{ text: "Client authorized context" }, { text: "Next item" }] });
     await gateway.appendVoiceAudio("voice-one", 1n, new Uint8Array([1, 2, 3]), 250, true);
@@ -214,6 +216,7 @@ describe("voice input gateway", () => {
       mimeType: "audio/webm",
       locale: "en-US",
       refinementInstructions: "Keep commands verbatim.",
+      targetCategory: VoiceInputTargetCategory.TERMINAL,
       recognitionContext: { contextData: [{ text: "Client authorized context" }, { text: "Next item" }] }
     });
     expect("dictionaryTerms" in requests.find((request) => request.method === "startVoiceInput")!.input).toBe(false);

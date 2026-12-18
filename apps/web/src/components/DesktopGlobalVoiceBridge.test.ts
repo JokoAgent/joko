@@ -79,7 +79,7 @@ describe("desktop global voice bridge", () => {
 
   it("echoes the Main-issued generation on every status and commit", async () => {
     const fixture = generationRuntime();
-    expect(fixture.runtime.handleCommand({ type: "start", generation: "7" })).toBe(true);
+    expect(fixture.runtime.handleCommand({ type: "start", generation: "7", targetCategory: "terminal" })).toBe(true);
     await flushMicrotasks();
     const session = fixture.sessions[0]!;
     session.emit({ state: "starting" });
@@ -92,6 +92,7 @@ describe("desktop global voice bridge", () => {
     session.emit(updateWithSession("done", { outcome: "completed", result: { text: "Final text" } }));
     await flushMicrotasks();
     expect(fixture.runtime.handleCommand({ type: "start", generation: "8" })).toBe(true);
+    expect(fixture.categories).toEqual(["terminal", undefined]);
     await flushMicrotasks();
     fixture.sessions[1]!.emit(updateWithSession("error", {}, "deviceBusy"));
 
@@ -187,10 +188,12 @@ interface FakeMediaSession {
 
 function generationRuntime(commit = vi.fn(async () => true)) {
   const sessions: FakeMediaSession[] = [];
+  const categories: (string | undefined)[] = [];
   const publish = vi.fn<(status: JokoDesktopGlobalVoiceStatus) => void>();
   const recordSession = vi.fn();
   const runtime = createDesktopGlobalVoiceGenerationRuntime({
-    createSession: (emit) => {
+    createSession: (emit, category) => {
+      categories.push(category);
       const cancellation = deferred<void>();
       const session: FakeMediaSession = {
         emit,
@@ -207,7 +210,7 @@ function generationRuntime(commit = vi.fn(async () => true)) {
     commit,
     recordSession
   });
-  return { runtime, sessions, publish, commit, recordSession };
+  return { runtime, sessions, publish, commit, recordSession, categories };
 }
 
 function updateWithSession(

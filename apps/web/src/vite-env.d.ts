@@ -391,10 +391,10 @@ interface JokoDesktopGlobalVoiceShortcut {
 type JokoDesktopGlobalVoiceGeneration = string;
 
 type JokoDesktopGlobalVoiceCommand =
-  | { readonly type: "start"; readonly generation: JokoDesktopGlobalVoiceGeneration }
+  | { readonly type: "start"; readonly generation: JokoDesktopGlobalVoiceGeneration; readonly targetCategory?: import("@joko/contracts").VoiceInputTarget }
   | { readonly type: "submit"; readonly generation: JokoDesktopGlobalVoiceGeneration }
   | { readonly type: "cancel"; readonly generation: JokoDesktopGlobalVoiceGeneration }
-  | { readonly type: "retry"; readonly generation: JokoDesktopGlobalVoiceGeneration };
+  | { readonly type: "retry"; readonly generation: JokoDesktopGlobalVoiceGeneration; readonly targetCategory?: import("@joko/contracts").VoiceInputTarget };
 
 type JokoDesktopGlobalVoiceStatus =
   | { readonly state: "idle"; readonly generation: JokoDesktopGlobalVoiceGeneration }

@@ -298,6 +298,7 @@ napi_value PostPaste(napi_env environment, napi_callback_info information) {
   }
 }
 
+template <bool ForVoice>
 napi_value CaptureTarget(napi_env environment, napi_callback_info information) {
   @autoreleasepool {
     napi_value argument;
@@ -331,6 +332,23 @@ napi_value CaptureTarget(napi_env environment, napi_callback_info information) {
         napi_set_named_property(environment, target, "processId", process) != napi_ok) {
       return Fail(environment, 12, "The system frontmost application identity could not be published.");
     }
+    if constexpr (ForVoice) {
+      NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:first.process];
+      NSString* bundle = app.bundleIdentifier;
+      NSString* name = app.executableURL.lastPathComponent;
+      std::uint64_t birth = 0;
+      if (app != nil && ReadBirth(first.process, &birth) && birth == first.birth) {
+        napi_value label;
+        if (name.length > 0 && name.length <= 128 && name.UTF8String != nullptr &&
+            napi_create_string_utf8(environment, name.UTF8String, NAPI_AUTO_LENGTH, &label) == napi_ok) {
+          napi_set_named_property(environment, target, "processName", label);
+        }
+        if (bundle.length > 0 && bundle.length <= 128 && bundle.UTF8String != nullptr &&
+            napi_create_string_utf8(environment, bundle.UTF8String, NAPI_AUTO_LENGTH, &label) == napi_ok) {
+          napi_set_named_property(environment, target, "bundleId", label);
+        }
+      }
+    }
     return target;
   }
 }
@@ -340,17 +358,20 @@ napi_value CaptureTarget(napi_env environment, napi_callback_info information) {
 NAPI_MODULE_INIT() {
   napi_value version;
   napi_value capture;
+  napi_value capture_voice;
   napi_value post_return;
   napi_value post_scroll;
   napi_value post_paste;
   // Module loading only publishes the contract; it does not sample an app.
   if (napi_create_uint32(env, 1, &version) != napi_ok ||
-      napi_create_function(env, "captureTarget", NAPI_AUTO_LENGTH, CaptureTarget, nullptr, &capture) != napi_ok ||
+      napi_create_function(env, "captureTarget", NAPI_AUTO_LENGTH, CaptureTarget<false>, nullptr, &capture) != napi_ok ||
+      napi_create_function(env, "captureVoiceTarget", NAPI_AUTO_LENGTH, CaptureTarget<true>, nullptr, &capture_voice) != napi_ok ||
       napi_create_function(env, "postReturn", NAPI_AUTO_LENGTH, PostReturn, nullptr, &post_return) != napi_ok ||
       napi_create_function(env, "postScroll", NAPI_AUTO_LENGTH, PostScroll, nullptr, &post_scroll) != napi_ok ||
       napi_create_function(env, "postPaste", NAPI_AUTO_LENGTH, PostPaste, nullptr, &post_paste) != napi_ok ||
       napi_set_named_property(env, exports, "protocolVersion", version) != napi_ok ||
       napi_set_named_property(env, exports, "captureTarget", capture) != napi_ok ||
+      napi_set_named_property(env, exports, "captureVoiceTarget", capture_voice) != napi_ok ||
       napi_set_named_property(env, exports, "postReturn", post_return) != napi_ok ||
       napi_set_named_property(env, exports, "postScroll", post_scroll) != napi_ok ||
       napi_set_named_property(env, exports, "postPaste", post_paste) != napi_ok) {

@@ -1020,6 +1020,7 @@ napi_value PostScroll(napi_env environment, napi_callback_info information) {
   });
 }
 
+template <bool ForVoice>
 napi_value CaptureTarget(napi_env environment, napi_callback_info information) {
   return Safely(environment, [&]() -> napi_value {
     size_t count = 1;
@@ -1067,6 +1068,22 @@ napi_value CaptureTarget(napi_env environment, napi_callback_info information) {
       RetireTarget(owner, token);
       return Fail(environment, 12, "The system frontmost target could not be published.");
     }
+    if constexpr (ForVoice) {
+      const auto proc = "/proc/" + std::to_string(first.client.process) + "/exe";
+      char path[4096];
+      const ssize_t length = readlink(proc.c_str(), path, sizeof(path));
+      ProcessInstance current{};
+      if (length > 0 && length < static_cast<ssize_t>(sizeof(path)) &&
+          ReadProcessInstance(first.client.process, connection.deadline(), &current) && SameProcess(first.client, current)) {
+        const std::string_view full(path, static_cast<std::size_t>(length));
+        const auto name = full.substr(full.rfind('/') + 1);
+        napi_value label;
+        if (!name.empty() && name.size() <= 128 &&
+            napi_create_string_utf8(environment, name.data(), name.size(), &label) == napi_ok) {
+          napi_set_named_property(environment, target, "processName", label);
+        }
+      }
+    }
     return target;
   });
 }
@@ -1086,17 +1103,20 @@ NAPI_MODULE_INIT() {
     TargetOwner* owner = owned.release();
     napi_value version;
     napi_value capture;
+    napi_value capture_voice;
     napi_value post_return;
     napi_value post_scroll;
     napi_value post_paste;
     // Loading only defines the contract; the physical callback owns live reads.
     if (napi_create_uint32(env, 1, &version) != napi_ok ||
-        napi_create_function(env, "captureTarget", NAPI_AUTO_LENGTH, CaptureTarget, owner, &capture) != napi_ok ||
+        napi_create_function(env, "captureTarget", NAPI_AUTO_LENGTH, CaptureTarget<false>, owner, &capture) != napi_ok ||
+        napi_create_function(env, "captureVoiceTarget", NAPI_AUTO_LENGTH, CaptureTarget<true>, owner, &capture_voice) != napi_ok ||
         napi_create_function(env, "postReturn", NAPI_AUTO_LENGTH, PostReturn, owner, &post_return) != napi_ok ||
         napi_create_function(env, "postScroll", NAPI_AUTO_LENGTH, PostScroll, owner, &post_scroll) != napi_ok ||
         napi_create_function(env, "postPaste", NAPI_AUTO_LENGTH, PostPaste, owner, &post_paste) != napi_ok ||
         napi_set_named_property(env, exports, "protocolVersion", version) != napi_ok ||
         napi_set_named_property(env, exports, "captureTarget", capture) != napi_ok ||
+        napi_set_named_property(env, exports, "captureVoiceTarget", capture_voice) != napi_ok ||
         napi_set_named_property(env, exports, "postReturn", post_return) != napi_ok ||
         napi_set_named_property(env, exports, "postScroll", post_scroll) != napi_ok ||
         napi_set_named_property(env, exports, "postPaste", post_paste) != napi_ok) {

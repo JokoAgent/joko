@@ -1,4 +1,5 @@
 import type { NativeSystemFrontmostInputHelper } from "./dedicated-hardware-action/system-frontmost-input.js";
+import { voiceTargetCategory } from "./voice-target-category.js";
 import { loadHashedNativeHelper, nativeHelperRecord as record, type NativeHelperModuleOptions } from "./native-helper-module.js";
 
 const WINDOWS_HELPER = "joko-windows-frontmost-input.node";
@@ -17,7 +18,11 @@ export function loadNativeSystemFrontmostInput(
   if (helper === undefined) return undefined;
   try {
     const native = loadHashedNativeHelper(options, helper, MAX_HELPER_BYTES);
-    if (!record(native) || Object.keys(native).sort().join(",") !== "captureTarget,postPaste,postReturn,postScroll,protocolVersion"
+    if (!record(native)) return undefined;
+    const withVoice = Object.hasOwn(native, "captureVoiceTarget");
+    const keys = withVoice ? "captureTarget,captureVoiceTarget,postPaste,postReturn,postScroll,protocolVersion"
+      : "captureTarget,postPaste,postReturn,postScroll,protocolVersion";
+    if (Object.keys(native).sort().join(",") !== keys || (withVoice && typeof native.captureVoiceTarget !== "function")
       || native.protocolVersion !== 1 || typeof native.captureTarget !== "function"
       || typeof native.postReturn !== "function" || typeof native.postPaste !== "function"
       || typeof native.postScroll !== "function") return undefined;
@@ -25,8 +30,7 @@ export function loadNativeSystemFrontmostInput(
     const postReturn = native.postReturn as (nativeId: string, processId: number) => void;
     const postPaste = native.postPaste as (nativeId: string, processId: number) => void;
     const postScroll = native.postScroll as (nativeId: string, processId: number, deltaY: number) => void;
-    const captureTarget = () => {
-      const value = capture();
+    const parseTarget = (value: unknown) => {
       if (!record(value) || Object.keys(value).sort().join(",") !== "nativeId,processId"
         || typeof value.nativeId !== "string" || !/^[1-9][0-9]{0,18}$/u.test(value.nativeId)
         || BigInt(value.nativeId) > 9_223_372_036_854_775_807n
@@ -37,7 +41,14 @@ export function loadNativeSystemFrontmostInput(
       return Object.freeze({ nativeId: value.nativeId, processId: value.processId });
     };
     return Object.freeze({
-      captureTarget,
+      captureTarget: () => parseTarget(capture()),
+      ...(withVoice ? { captureVoiceTarget: () => {
+        const value = (native.captureVoiceTarget as () => unknown)();
+        if (!record(value)) throw new TypeError("Native voice target is invalid.");
+        const { processName, bundleId, ...identity } = value;
+        const category = voiceTargetCategory(processName, bundleId);
+        return { target: parseTarget(identity), ...(category === undefined ? {} : { category }) };
+      } } : {}),
       postReturn: async (target) => postReturn(target.nativeId, target.processId),
       postPaste: async (target) => postPaste(target.nativeId, target.processId),
       postScroll: async (target, deltaY) => postScroll(target.nativeId, target.processId, deltaY)

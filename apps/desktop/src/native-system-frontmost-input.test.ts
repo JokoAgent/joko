@@ -28,6 +28,43 @@ function artifact(overrides: Record<string, unknown> = {}, platform: "win32" | "
 }
 
 describe("native foreground sampler admission", () => {
+  it.each([
+    ["Code.exe", undefined, "code_editor"], ["Chrome", "com.apple.Terminal", "terminal"],
+    ["gnome-terminal-server", undefined, "terminal"], ["飞书", undefined, "chat"],
+    ["Mail.app", undefined, "email"], ["WINWORD.EXE", undefined, "document"], ["msedge.exe", undefined, "browser"],
+    ["/Users/private/Code", undefined, undefined], ["constructor", undefined, undefined], ["unknown", "private.id", undefined]
+  ] as const)("reduces a voice capture to its original target and at most one category (%s)", (processName, bundleId, category) => {
+    const identity = { nativeId: "123", processId: 456 };
+    const captureVoiceTarget = vi.fn(() => ({ ...identity, processName, bundleId }));
+    const exports = nativeExports(() => identity);
+    const helper = loadNativeSystemFrontmostInput({
+      directory: artifact(), platform: "win32", architecture: "x64", loadNative: () => ({ ...exports, captureVoiceTarget })
+    })!;
+    const input = createPlatformSystemFrontmostInput({ platform: "win32", windowsHelper: helper, currentProcessId: 1 });
+    if (input.status !== "available") throw new Error("Missing voice sampler");
+    input.runner.captureTarget();
+    expect(captureVoiceTarget).not.toHaveBeenCalled();
+    const captured = input.runner.captureVoiceTarget!();
+    expect(captureVoiceTarget).toHaveBeenCalledOnce();
+    expect(JSON.parse(JSON.stringify(captured))).toEqual({
+      target: { platform: "win32", ...identity }, ...(category ? { category } : {})
+    });
+  });
+
+  it("rejects extra fields and self-owned windows in the voice capture path", () => {
+    const value = { nativeId: "123", processId: 456, processName: "Code.exe" };
+    const captureVoiceTarget = vi.fn(() => value);
+    const helper = loadNativeSystemFrontmostInput({
+      directory: artifact(), platform: "win32", architecture: "x64",
+      loadNative: () => ({ ...nativeExports(() => value), captureVoiceTarget })
+    })!;
+    const input = createPlatformSystemFrontmostInput({ platform: "win32", windowsHelper: helper, currentProcessId: 456 });
+    if (input.status !== "available") throw new Error("Missing voice sampler");
+    expect(input.runner.captureVoiceTarget).toThrow(/belongs to this process/u);
+    captureVoiceTarget.mockImplementationOnce(() => ({ ...value, processId: 789, title: "private" }));
+    expect(input.runner.captureVoiceTarget).toThrow(/identity is invalid/u);
+  });
+
   it.each((["darwin", "linux"] as const).flatMap((platform) => ["x64", "arm64"].map((architecture) => ({
     platform, architecture,
     filename: platform === "darwin" ? "joko-macos-frontmost-input.node" : "joko-linux-frontmost-input.node",

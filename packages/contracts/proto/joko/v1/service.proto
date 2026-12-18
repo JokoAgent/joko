@@ -942,6 +942,18 @@ enum VoiceInputConnectionTestFailure {
   VOICE_INPUT_CONNECTION_TEST_FAILURE_SERVICE_ERROR = 6;
 }
 
+// A refinement hint only. The client never transmits an application name,
+// executable, bundle identifier, window title or system target handle.
+enum VoiceInputTargetCategory {
+  VOICE_INPUT_TARGET_CATEGORY_UNSPECIFIED = 0;
+  VOICE_INPUT_TARGET_CATEGORY_CODE_EDITOR = 1;
+  VOICE_INPUT_TARGET_CATEGORY_TERMINAL = 2;
+  VOICE_INPUT_TARGET_CATEGORY_CHAT = 3;
+  VOICE_INPUT_TARGET_CATEGORY_EMAIL = 4;
+  VOICE_INPUT_TARGET_CATEGORY_DOCUMENT = 5;
+  VOICE_INPUT_TARGET_CATEGORY_BROWSER = 6;
+}
+
 message StartVoiceInputRequest {
   // Caller-generated idempotency key scoped to the authenticated Connection.
   string request_id = 1;
@@ -953,6 +965,7 @@ message StartVoiceInputRequest {
   reserved 5;
   reserved "dictionary_terms";
   optional VoiceInputRecognitionContext recognition_context = 6;
+  optional VoiceInputTargetCategory target_category = 7;
 }
 
 message StartVoiceInputResponse {

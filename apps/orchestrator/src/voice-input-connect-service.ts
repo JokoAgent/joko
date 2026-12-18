@@ -262,6 +262,10 @@ export function createVoiceInputConnectService(
     }),
     startVoiceInput: async (request, context) => voiceRpc(async () => {
       const owner = authenticate(context);
+      const targetCategory = request.targetCategory === undefined ? undefined : contract.voiceInputTarget(request.targetCategory);
+      if (request.targetCategory !== undefined && targetCategory === undefined) {
+        throw new VoiceInputControlError("invalid_argument");
+      }
       const runtime = requireCoordinator(coordinator);
       const dictionaryTerms = requireDictionary(dictionary).snapshot().refinementTerms;
       let session: VoiceInputSessionSnapshot;
@@ -270,6 +274,7 @@ export function createVoiceInputConnectService(
           mimeType: request.mimeType,
           ...(request.locale === undefined ? {} : { locale: request.locale }),
           ...(request.refinementInstructions === undefined ? {} : { refinementInstructions: request.refinementInstructions }),
+          ...(targetCategory === undefined ? {} : { targetCategory }),
           ...(request.recognitionContext === undefined ? {} : { recognitionContext: {
             hotwords: [], contextData: request.recognitionContext.contextData.map((item) => ({ text: item.text })) } }),
           dictionaryTerms, signal: context.signal });

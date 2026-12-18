@@ -5523,6 +5523,7 @@ export type MessagingConnectionTestResultView =
 
 export interface VoiceInputRefinementContextView {
   readonly instructions?: string;
+  readonly targetCategory?: import("@joko/contracts").VoiceInputTarget;
 }
 
 export interface ModelFavoriteConfigurationView {

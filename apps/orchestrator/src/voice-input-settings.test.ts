@@ -427,7 +427,7 @@ describe("VoiceInputSettingsController", () => {
       refinerModel: { backendId: "backend-one", providerId: "provider-one", modelId: "model-one" }
     });
     expect(controller.describe()).toMatchObject({ support: "supported", supportsRefinement: true });
-    const refiner = controller.createRefiner({ dictionaryTerms: [] })!;
+    const refiner = controller.createRefiner({ dictionaryTerms: [], targetCategory: "code_editor" })!;
     const input = {
       runId: "voice-run",
       text: "please inspect src/app.ts",
@@ -436,6 +436,8 @@ describe("VoiceInputSettingsController", () => {
       onPreview: () => undefined
     };
     const result = await refiner.refine(input);
+    expect(String(fetch.mock.calls[0]?.[1]?.body)).toContain("code_editor");
+    expect(JSON.stringify(store.listSettings().map(record => record.value))).not.toContain("code_editor");
 
     expect(resolveInferenceRoute).toHaveBeenCalledWith("backend-one", "provider-one", "model-one");
     expect(result).toEqual({

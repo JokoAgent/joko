@@ -771,6 +771,24 @@ describe("application preload open-with Document occurrence fence", () => {
   });
 });
 
+it("only forwards known dictation categories on start and retry without process metadata", () => {
+  const loaded = loadPreload("main-document");
+  const voice = loaded.exposed["globalVoice"] as { onCommand(listener: (command: unknown) => void): () => void };
+  const received = vi.fn();
+  const detach = voice.onCommand(received);
+  const receive = loaded.listeners.get(DESKTOP_CHANNELS.globalVoiceCommand)!;
+  const start = { type: "start", generation: "7", targetCategory: "terminal" };
+  for (const invalid of [{ ...start, processName: "private" }, { ...start, targetCategory: "private" },
+    { ...start, type: "submit" }, { ...start, type: "cancel" }, { ...start, generation: "0" }]) receive({}, invalid);
+  expect(received).not.toHaveBeenCalled();
+  receive({}, start);
+  receive({}, { ...start, type: "retry", targetCategory: "browser" });
+  receive({}, { type: "start", generation: "8" });
+  expect(received.mock.calls).toEqual([[start], [{ ...start, type: "retry", targetCategory: "browser" }],
+    [{ type: "start", generation: "8" }]]);
+  detach();
+});
+
 describe("application preload native gamepad Document occurrence fence", () => {
   const platforms = ["darwin", "win32", "linux"] as const;
   it.each(platforms)("advertises the capability only after capture and privately binds every request on %s", async platform => {

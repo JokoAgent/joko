@@ -1124,6 +1124,8 @@ jobs:
           pnpm --filter @joko/voice-input exec vitest run --reporter=verbose src/controller.test.ts
           pnpm --filter @joko/adapter-dictation-refinement exec vitest run --reporter=verbose src/refiner.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/voice-input-settings.test.ts src/voice-input-coordinator.test.ts src/voice-input-connect-service.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/native-system-frontmost-input.test.ts src/global-voice-paste-target.test.ts src/dedicated-hardware-action/system-frontmost-voice.test.ts test/preload-deep-link.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopGlobalVoiceBridge.test.ts src/gateway.voice-input.test.ts src/voice-input-media.test.ts
       - name: Verify idle event heartbeat and original cursor replay
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |

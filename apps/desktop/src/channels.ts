@@ -1148,10 +1148,10 @@ export type DesktopGlobalVoiceShortcutResult =
 export type DesktopGlobalVoiceGeneration = string;
 
 export type DesktopGlobalVoiceCommand =
-  | { readonly type: "start"; readonly generation: DesktopGlobalVoiceGeneration }
+  | { readonly type: "start"; readonly generation: DesktopGlobalVoiceGeneration; readonly targetCategory?: import("@joko/contracts").VoiceInputTarget }
   | { readonly type: "submit"; readonly generation: DesktopGlobalVoiceGeneration }
   | { readonly type: "cancel"; readonly generation: DesktopGlobalVoiceGeneration }
-  | { readonly type: "retry"; readonly generation: DesktopGlobalVoiceGeneration };
+  | { readonly type: "retry"; readonly generation: DesktopGlobalVoiceGeneration; readonly targetCategory?: import("@joko/contracts").VoiceInputTarget };
 
 export type DesktopGlobalVoiceErrorKind =
   | "unsupported"

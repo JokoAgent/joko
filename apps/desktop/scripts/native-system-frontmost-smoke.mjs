@@ -262,6 +262,10 @@ async function runNativeFrontmostSmoke(configuration) {
       assert.equal(target.nativeId, ready.first.nativeId);
       assert.equal(target.processId, child.pid);
       assert.ok(Object.isFrozen(target));
+      const voiceCapture = input.runner.captureVoiceTarget();
+      assert.deepEqual(voiceCapture.target, target);
+      assert.equal(voiceCapture.category, undefined, "The fixture application has no known dictation category.");
+      assert.deepEqual(Object.keys(voiceCapture), ["target"]);
       await focus("focus-second", ready.second.nativeId);
       const secondTarget = input.runner.captureTarget();
       assert.equal(secondTarget.nativeId, ready.second.nativeId);

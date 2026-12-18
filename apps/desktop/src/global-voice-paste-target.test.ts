@@ -24,6 +24,20 @@ function nativeHarness() {
 }
 
 describe("macOS shortcut dictation target", () => {
+  it("keeps the original category for one generation without querying the newly focused application", async () => {
+    const { runner, changeFrontmost, postPaste } = nativeHarness();
+    const captureVoiceTarget = vi.fn(() => ({ target: runner.captureTarget(), category: "email" as const }));
+    const owner = new MacShortcutVoicePasteTarget(() => ({ ...runner, captureVoiceTarget }));
+    expect(owner.capture(1)).toBe(true);
+    changeFrontmost();
+    expect(owner.category(2)).toBeUndefined();
+    expect(owner.category(1)).toBe("email");
+    expect(captureVoiceTarget).toHaveBeenCalledOnce();
+    expect(await owner.paste(1)).toBe(true);
+    expect(postPaste).toHaveBeenCalledExactlyOnceWith({ nativeId: "1001", processId: 2001 });
+    expect(owner.category(1)).toBeUndefined();
+  });
+
   it("captures the original process instance and original runner before focus changes, then consumes paste once", async () => {
     const first = nativeHarness();
     const second = nativeHarness();

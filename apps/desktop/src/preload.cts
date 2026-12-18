@@ -3153,6 +3153,15 @@ function parseDesktopGlobalVoiceShortcutResult(value: unknown): DesktopGlobalVoi
 }
 
 function parseDesktopGlobalVoiceCommand(value: unknown): DesktopGlobalVoiceCommand | undefined {
+  if (isExactGlobalVoiceRecord(value, ["type", "generation", "targetCategory"])) {
+    const { type, generation, targetCategory } = value;
+    if ((type !== "start" && type !== "retry") || !isDesktopGlobalVoiceGeneration(generation)) return undefined;
+    switch (targetCategory) {
+      case "code_editor": case "terminal": case "chat": case "email": case "document": case "browser":
+        return Object.freeze({ type, generation, targetCategory });
+      default: return undefined;
+    }
+  }
   if (!isExactGlobalVoiceRecord(value, ["type", "generation"])) return undefined;
   const type = value["type"];
   const generation = value["generation"];

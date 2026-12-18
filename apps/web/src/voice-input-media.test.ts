@@ -34,10 +34,10 @@ describe("VoiceInputMediaSession", () => {
       const track = new FakeTrack();
       const media = new VoiceInputMediaSession({ ownerWindow: window, api,
         mediaDevices: { getUserMedia: vi.fn(async () => fakeStream(track)) }, mediaRecorder: FakeMediaRecorder as unknown as typeof MediaRecorder,
-        preferences: { locale: "en", recognitionContext: context, refinementInstructions: "Cleanup only", playInteractionSound: false } });
+        preferences: { locale: "en", recognitionContext: context, refinementInstructions: "Cleanup only", targetCategory: "chat", playInteractionSound: false } });
       context.contextData[0]!.text = "Later local edit";
       await media.start();
-      expect(api.startVoiceInput).toHaveBeenCalledWith(expect.any(String), "audio/webm", "en-US", { instructions: "Cleanup only" }, expect.any(AbortSignal),
+      expect(api.startVoiceInput).toHaveBeenCalledWith(expect.any(String), "audio/webm", "en-US", { instructions: "Cleanup only", targetCategory: "chat" }, expect.any(AbortSignal),
         supportsContext ? { contextData: [{ text: "First\nSecond" }] } : undefined);
       expect(media.currentSession).not.toHaveProperty("recognitionContext");
       await media.cancel();

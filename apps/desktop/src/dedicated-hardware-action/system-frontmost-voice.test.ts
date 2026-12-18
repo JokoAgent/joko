@@ -109,6 +109,19 @@ function harness(capture: () => SystemFrontmostInputTarget = target): {
 }
 
 describe("SystemFrontmostVoiceController", () => {
+  it("uses the voice capture only for the hardware generation that acquired it", () => {
+    const state = harness();
+    const captureVoiceTarget = vi.fn(() => ({ target: target(), category: "terminal" as const }));
+    Object.assign(state.runner, { captureVoiceTarget });
+    expect(state.controller.handle(voicePress())).toBe(true);
+    expect(state.runner.captureTarget).not.toHaveBeenCalled();
+    expect(state.controller.categoryForActiveRecording(1)).toBe("terminal");
+    expect(state.controller.categoryForActiveRecording(2)).toBeUndefined();
+    state.controller.retire();
+    expect(state.controller.categoryForActiveRecording(1)).toBeUndefined();
+    expect(captureVoiceTarget).toHaveBeenCalledOnce();
+  });
+
   it("captures at press and pastes only to that recording target", async () => {
     const state = harness();
     expect(state.controller.handle(voicePress())).toBe(true);

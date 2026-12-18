@@ -182,6 +182,7 @@ export * from "./partner-import-messages.js";
 export * from "./voice-dictionary-peer-status.js";
 export * from "./voice-dictionary-readonly.js";
 export * from "./voice-input-sauc-settings.js";
+export * from "./voice-input-target.js";
 export * from "./remote-desktop-channel.js";
 export * from "./rich-answer.js";
 export * from "./rich-answer-guide.js";

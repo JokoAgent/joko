@@ -53,6 +53,7 @@ export interface VoiceMediaPreferences {
   readonly locale?: string;
   readonly deviceId?: string;
   readonly refinementInstructions?: string;
+  readonly targetCategory?: import("@joko/contracts").VoiceInputTarget;
   readonly recognitionContext?: VoiceInputRecognitionContextView;
   readonly playInteractionSound?: boolean;
 }
@@ -210,9 +211,12 @@ export class VoiceInputMediaSession {
         randomUuid(),
         mimeType,
         voiceInputRecognitionLocale(this.preferences.locale, capability),
-        this.preferences.refinementInstructions === undefined
+        this.preferences.refinementInstructions === undefined && this.preferences.targetCategory === undefined
           ? undefined
-          : { instructions: this.preferences.refinementInstructions },
+          : {
+            ...(this.preferences.refinementInstructions === undefined ? {} : { instructions: this.preferences.refinementInstructions }),
+            ...(this.preferences.targetCategory === undefined ? {} : { targetCategory: this.preferences.targetCategory })
+          },
         startAbort.signal,
         capability.supportsRecognitionContext && this.recognitionContext !== undefined
           ? voiceInputRecognitionContextFromTexts(this.recognitionContext.contextData.map((value) => value.text), capability) : undefined
