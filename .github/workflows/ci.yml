@@ -1300,6 +1300,14 @@ jobs:
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @joko/orchestrator exec vitest run src/device-authorization-service.test.ts src/connection-entries.test.ts src/connect-services.test.ts src/connect-services.audit.test.ts src/connection-manager.test.ts 2>&1 | tee "$RUNNER_TEMP/device-authorization/service.log"
+      - name: Check original wake receipts and paired device controls
+        if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-peer-wake.test.ts src/device-peer-connect-service.test.ts src/machine-directory.test.ts src/device-terminal-connect-service.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-device-wake.test.tsx src/MobileDeviceTerminalScreen.test.tsx src/native-mobile-diagnostics-boundary.test.mjs
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopRemoteDesktopSettings.test.tsx src/gamepad-client.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/remote-desktop-consent-prompt.test.ts src/native-gamepad.test.ts
       - name: Check Web approval and protected storage
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash

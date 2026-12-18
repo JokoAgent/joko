@@ -19,6 +19,8 @@ service DevicePeerService {
   rpc InspectDevicePeerDirectory(InspectDevicePeerDirectoryRequest) returns (InspectDevicePeerDirectoryResponse);
   rpc ListDevicePeerWakeTargets(ListDevicePeerWakeTargetsRequest) returns (ListDevicePeerWakeTargetsResponse);
   rpc WakeDevicePeer(WakeDevicePeerRequest) returns (WakeDevicePeerResponse);
+  // A read never creates a wake operation, even if the request was lost.
+  rpc ReadDevicePeerWake(ReadDevicePeerWakeRequest) returns (ReadDevicePeerWakeResponse);
   // The paired Desktop's Main process uses its local host authorization.
   rpc ReadLocalMachineTaskCount(ReadLocalMachineTaskCountRequest) returns (ReadLocalMachineTaskCountResponse);
   rpc OpenDevicePeerAgentRoute(stream OpenDevicePeerAgentRouteRequest) returns (stream OpenDevicePeerAgentRouteResponse);
@@ -107,6 +109,16 @@ message WakeDevicePeerResponse {
   DevicePeerWakeStatus status = 2;
   uint32 packets_sent = 3;
   uint32 retry_after_ms = 4;
+}
+
+message ReadDevicePeerWakeRequest {
+  string target_device_id = 1;
+  string request_id = 2;
+}
+
+message ReadDevicePeerWakeResponse {
+  // Absent only when this operation has not been accepted by the node.
+  WakeDevicePeerResponse receipt = 1;
 }
 
 enum DevicePeerDirectoryAvailability {

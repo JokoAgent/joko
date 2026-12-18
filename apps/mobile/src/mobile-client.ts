@@ -4317,9 +4317,10 @@ export class MobileClient {
     const ownerKey = this.#remoteDesktopOwnerKey(true);
     const list = this.network.listDevicePeerWakeTargets;
     const wake = this.network.wakeDevicePeer;
-    if (!credential || !ownerKey || !list || !wake || this.#state.status !== "connected") return;
+    const read = this.network.readDevicePeerWake;
+    if (!credential || !ownerKey || !list || !wake || !read || this.#joinedTask || this.#state.status !== "connected") return;
     const isCurrent = () => !this.#disposed && this.#credential === credential && this.#state.status === "connected"
-      && this.#remoteDesktopOwnerKey(true) === ownerKey;
+      && !this.#joinedTask && this.#remoteDesktopOwnerKey(true) === ownerKey;
     const checked = async <T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> => {
       signal.throwIfAborted();
       if (!isCurrent()) throw new Error("The paired node for this wake request changed.");
@@ -4330,6 +4331,7 @@ export class MobileClient {
     };
     return { ownerKey, isCurrent,
       list: (signal: AbortSignal) => checked(() => list.call(this.network, credential, signal), signal),
+      read: (deviceId, requestId, signal) => checked(() => read.call(this.network, credential, deviceId, requestId, signal), signal),
       wake: (deviceId: string, requestId: string, signal: AbortSignal) => checked(() => wake.call(this.network, credential, deviceId, requestId, signal), signal) };
   }
 

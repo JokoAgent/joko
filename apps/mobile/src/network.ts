@@ -278,6 +278,7 @@ export interface MobileNetwork {
   };
   deviceTerminal?(credential: PairedCredential): import("@connectrpc/connect").Client<typeof DeviceTerminalService>;
   wakeDevicePeer?(credential: PairedCredential, deviceId: string, requestId: string, signal: AbortSignal): Promise<WakeDevicePeerResponse>;
+  readDevicePeerWake?(credential: PairedCredential, deviceId: string, requestId: string, signal: AbortSignal): Promise<WakeDevicePeerResponse | undefined>;
   listRemoteDesktopHosts?(credential: PairedCredential, signal?: AbortSignal): Promise<readonly DevicePeerDescriptor[]>;
   getRemoteDesktopCapabilities?(credential: PairedCredential, peer: DevicePeerRouteIdentity,
     signal?: AbortSignal): Promise<RemoteDesktopCapabilities>;
@@ -695,6 +696,14 @@ export interface MobileSessionMessageSearchResult {
   readonly poolCapped: boolean;
   readonly vectorUsed: boolean;
   readonly querySyntaxVersion: number;
+}
+
+function checkedWakeReceipt(targetDeviceId: string, result: WakeDevicePeerResponse): WakeDevicePeerResponse {
+  if (result.targetDeviceId !== targetDeviceId || result.status === DevicePeerWakeStatus.UNSPECIFIED
+    || (result.status === DevicePeerWakeStatus.SENT) !== (result.packetsSent > 0)) {
+    throw new Error("The node returned an invalid wake receipt.");
+  }
+  return result;
 }
 
 const MESSAGE_SEARCH_PAGE_SIZE = 100;
@@ -1913,11 +1922,13 @@ export const mobileNetwork: MobileNetwork = {
     const result = await createClient(DevicePeerService, credentialTransport(credential))
       .wakeDevicePeer({ targetDeviceId, requestId }, options(signal));
     signal.throwIfAborted();
-    if (result.targetDeviceId !== targetDeviceId || result.status === DevicePeerWakeStatus.UNSPECIFIED
-      || (result.status === DevicePeerWakeStatus.SENT) !== (result.packetsSent > 0)) {
-      throw new Error("The node returned an invalid wake receipt.");
-    }
-    return result;
+    return checkedWakeReceipt(targetDeviceId, result);
+  },
+  async readDevicePeerWake(credential, targetDeviceId, requestId, signal) {
+    const { receipt } = await createClient(DevicePeerService, credentialTransport(credential))
+      .readDevicePeerWake({ targetDeviceId, requestId }, options(signal));
+    signal.throwIfAborted();
+    return receipt && checkedWakeReceipt(targetDeviceId, receipt);
   },
   piReleases(credential, targetDeviceId) {
     const client = createClient(PiReleaseService, credentialTransport(credential));

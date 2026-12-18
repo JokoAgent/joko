@@ -79,6 +79,25 @@ export class DevicePeerWake {
     }).sort((left, right) => left.displayName.localeCompare(right.displayName) || left.deviceId.localeCompare(right.deviceId));
   }
 
+  read(connection: ConnectionRecord, targetDeviceId: string, requestId: string): Receipt | undefined {
+    const { store } = this.options;
+    const current = store.authorizeConnection(connection.id, connection.authKeyDigest);
+    originalDeviceControlRelation(store, current.deviceId, targetDeviceId);
+    const operation = store.findOperation<Receipt>(`wake-device-peer:${requestId}`);
+    if (!operation) return undefined;
+    if (operation.connectionId !== current.id || operation.kind !== "wake_device_peer"
+      || !isDeepStrictEqual(operation.body, { targetDeviceId })) {
+      throw new ConnectError("The wake request does not belong to this connection and target.", Code.PermissionDenied);
+    }
+    if (operation.status !== "completed") {
+      return { targetDeviceId, status: Status.OUTCOME_UNKNOWN, packetsSent: 0, retryAfterMs: 0 };
+    }
+    if (operation.response?.targetDeviceId !== targetDeviceId) {
+      throw new ConnectError("Invalid wake receipt.", Code.DataLoss);
+    }
+    return operation.response;
+  }
+
   async wake(connection: ConnectionRecord, targetDeviceId: string, requestId: string, signal: AbortSignal,
     assertCaller?: () => void): Promise<Receipt> {
     const { store, owner } = this.options;

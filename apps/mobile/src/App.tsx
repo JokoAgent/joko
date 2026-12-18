@@ -751,6 +751,8 @@ export function App() {
   const backFromDeviceTerminal = () => { setDeviceTerminal(undefined); setPage("device"); };
   const [remoteDesktopEntry, setRemoteDesktopEntry] = useState<MobileRemoteDesktopEntry>();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
+  const deviceWake = useMobileDeviceWake(foreground && (page === "devices" || page === "device")
+    ? client.deviceWakeTransport() : undefined, randomUUID);
   useEffect(() => {
     if (!foreground || state.status !== "connected" || updates.forced
       || (!client.replayPairedTaskDrafts && !client.replayPairedNewTaskDraft)) return;
@@ -1403,9 +1405,9 @@ export function App() {
                   onDevices={() => setPage("devices")} /> :
                 page === "connections" ? <ConnectionsScreen {...common} onBack={() => setPage("home")}
                   onSwitch={() => setPage("connection")} /> :
-                page === "devices" ? <DevicesScreen {...common} onBack={() => setPage("home")}
+                page === "devices" ? <DevicesScreen {...common} wake={deviceWake} onBack={() => setPage("home")}
                   onDevice={(id) => { setDeviceId(id); setPage("device"); }} /> :
-                page === "device" && deviceId ? <DeviceScreen {...common} deviceId={deviceId} onBack={() => setPage("devices")}
+                page === "device" && deviceId ? <DeviceScreen {...common} wake={deviceWake} deviceId={deviceId} onBack={() => setPage("devices")}
                   onRemoteDesktop={() => openRemoteDesktop("device", deviceId)} onOpenTerminal={title => {
                     if (!terminalProfileKey || state.status !== "connected") return;
                     setDeviceTerminal({ deviceId, title, profile: terminalProfileKey }); setPage("device-terminal");
@@ -2571,12 +2573,12 @@ function ConnectionsScreen({ colors, state, locale, onBack, onSwitch }: ScreenPr
   </ScrollView>;
 }
 
-function DevicesScreen({ colors, state, locale, onBack, onDevice }: ScreenProps & {
+function DevicesScreen({ colors, state, locale, onBack, onDevice, wake }: ScreenProps & {
+  wake: ReturnType<typeof useMobileDeviceWake>;
   onBack: () => void; onDevice: (deviceId: string) => void;
 }) {
   const devices = state.owner?.devices ?? [];
   const currentDeviceId = state.saved.find((profile) => profile.profileId === state.activeProfileId)?.deviceId;
-  const wake = useMobileDeviceWake(client.deviceWakeTransport(), randomUUID);
   return <View style={styles.fill}>
     <View style={styles.stackHeader}>
       <Back label="Joko" accessibilityLabel={mobileMessage(locale, "common.backTo", { label: "Joko" })}
@@ -2602,19 +2604,19 @@ function DevicesScreen({ colors, state, locale, onBack, onDevice }: ScreenProps 
           </View>
           <Text style={[styles.chevron, { color: colors.muted }]}>›</Text>
         </Pressable>
-        {!device.revoked && <DeviceWakeAction action={wake} deviceId={device.deviceId} colors={colors} locale={locale} compact />}</View>;
+        {!device.revoked && <DeviceWakeAction action={wake} deviceId={device.deviceId} deviceName={device.displayName} colors={colors} locale={locale} compact />}</View>;
       }} />
   </View>;
 }
 
-function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop, onOpenTerminal }: ScreenProps & {
+function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop, onOpenTerminal, wake }: ScreenProps & {
+  wake: ReturnType<typeof useMobileDeviceWake>;
   deviceId: string; onBack: () => void; onRemoteDesktop: () => void; onOpenTerminal: (title: string) => void;
 }) {
   const [localError, setLocalError] = useState("");
   const device = state.owner?.devices.find((candidate) => candidate.deviceId === deviceId);
   const activeProfile = state.saved.find((profile) => profile.profileId === state.activeProfileId);
   const activeDeviceId = activeProfile?.deviceId;
-  const wake = useMobileDeviceWake(client.deviceWakeTransport(), randomUUID);
   const [piOwner, setPiOwner] = useState<string>();
   const [piOpen, setPiOpen] = useState<string>();
   const piRoute = state.status === "connected" && activeProfile && device?.kind === DeviceKind.DESKTOP && !device.revoked
@@ -2673,25 +2675,30 @@ function DeviceScreen({ colors, state, locale, deviceId, onBack, onRemoteDesktop
   </ScrollView>;
 }
 
-function DeviceWakeAction({ action, deviceId, colors, locale, compact = false }: {
-  action: ReturnType<typeof useMobileDeviceWake>; deviceId: string; colors: Colors; locale: MobileSupportedLocale; compact?: boolean;
+function DeviceWakeAction({ action, deviceId, deviceName, colors, locale, compact = false }: {
+  action: ReturnType<typeof useMobileDeviceWake>; deviceId: string; deviceName?: string; colors: Colors; locale: MobileSupportedLocale; compact?: boolean;
 }) {
   const availability = action.status(deviceId);
   if ((!availability && (compact || !action.unsupported)) || availability?.status === DevicePeerWakeStatus.ONLINE) return null;
   const chinese = locale === "zh-CN";
   const status = availability?.status;
-  const description = status === DevicePeerWakeStatus.SENT ? (chinese ? "已发出唤醒请求，等待电脑上线。" : "Wake packet sent. Waiting for the computer to come online.")
+  const description = availability?.needsUpdate ? (chinese ? "请更新在线节点后查询原唤醒请求。" : "Update the online node to check the original wake request.")
+    : availability?.missing && availability.canWake ? (chinese ? "节点尚未收到原唤醒请求。" : "The node has no record of this wake request.")
+    : status === DevicePeerWakeStatus.SENT ? (chinese ? "已发出唤醒请求，等待电脑上线。" : "Wake packet sent. Waiting for the computer to come online.")
     : status === DevicePeerWakeStatus.PROFILE_UNAVAILABLE ? (chinese ? "电脑上线后才能取得唤醒资料。" : "The computer must connect before its wake profile is available.")
     : status === DevicePeerWakeStatus.NO_SAME_NETWORK_RELAY ? (chinese ? "没有同一局域网的在线代理。" : "There is no online relay on the same local network.")
     : status === DevicePeerWakeStatus.RATE_LIMITED ? (chinese ? "请求过于频繁，请稍后再试。" : "Wake requests are temporarily limited.")
     : status === DevicePeerWakeStatus.OUTCOME_UNKNOWN ? (chinese ? "唤醒结果未确认。" : "The wake outcome is unconfirmed.")
     : status === DevicePeerWakeStatus.FAILED ? (chinese ? "唤醒请求未能发送。" : "The wake packet could not be sent.")
     : action.unsupported ? (chinese ? "请更新在线节点后使用唤醒。" : "Update the online node to use Wake-on-LAN.") : undefined;
+  const label = availability?.checking ? (chinese ? "正在查询" : "Checking")
+    : availability?.busy ? (chinese ? "正在唤醒" : "Waking")
+    : status === DevicePeerWakeStatus.OUTCOME_UNKNOWN ? (chinese ? "查询原唤醒请求" : "Check wake request")
+    : availability?.missing ? (chinese ? "重试原唤醒请求" : "Retry wake request") : (chinese ? "唤醒电脑" : "Wake computer");
   return <View style={styles.actionRow}>
     {description && <Text accessibilityLiveRegion="polite" style={[styles.caption, styles.fill, { color: colors.muted }]}>{description}</Text>}
     {(availability?.canWake || availability?.busy) && <Action compact={compact} colors={colors} disabled={availability.busy}
-      label={availability.busy ? (chinese ? "正在唤醒" : "Waking") : status === DevicePeerWakeStatus.OUTCOME_UNKNOWN
-        ? (chinese ? "查询原唤醒请求" : "Check wake request") : (chinese ? "唤醒电脑" : "Wake computer")}
+      label={label} accessibilityLabel={deviceName ? `${label} · ${deviceName}` : label}
       onPress={() => void action.wake(deviceId)} />}
   </View>;
 }

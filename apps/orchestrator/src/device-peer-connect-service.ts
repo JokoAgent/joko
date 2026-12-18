@@ -107,6 +107,16 @@ export function createDevicePeerConnectService(
       return create(contract.ListDevicePeerWakeTargetsResponseSchema, { targets: [...page.values], page: page.page });
     }),
 
+    readDevicePeerWake: async (request, context) => peerRpc(async () => {
+      const connection = authenticate(dependencies.connections, context);
+      if (!dependencies.wake) throw new ConnectError("Wake-on-LAN is unavailable on this node.", Code.Unimplemented);
+      validatePublicIdentifier(request.targetDeviceId, "target_device_id");
+      validatePublicIdentifier(request.requestId, "request_id");
+      const receipt = dependencies.wake.read(connection, request.targetDeviceId, request.requestId);
+      dependencies.connections.fence(connection);
+      return create(contract.ReadDevicePeerWakeResponseSchema, { receipt });
+    }),
+
     wakeDevicePeer: async (request, context) => peerRpc(async () => {
       const connection = authenticate(dependencies.connections, context);
       if (!dependencies.wake) throw new ConnectError("Wake-on-LAN is unavailable on this node.", Code.Unimplemented);
