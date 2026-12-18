@@ -419,6 +419,7 @@ const mobileTaskMessageRows = [
   ["voice.stopLabel", "Stop voice input, recording {duration}", "停止语音输入，已录制 {duration}", "停止語音輸入，已錄製 {duration}", "音声入力を停止、録音時間 {duration}", "음성 입력 중지, 녹음 {duration}"],
   ["voice.hint", "Tap to start or stop. Touch and hold to record until release.", "轻点可开始或停止。按住可持续录音，松开即停止。", "輕點可開始或停止。按住可持續錄音，放開即停止。", "タップで開始または停止します。長押しすると指を離すまで録音します。", "탭하여 시작하거나 중지합니다. 길게 눌러 손을 뗄 때까지 녹음합니다."],
   ["voice.cancel", "Cancel voice input", "取消语音输入", "取消語音輸入", "音声入力をキャンセル", "음성 입력 취소"],
+  ["voice.retryAudio", "Retry this recording", "用原录音重试", "用原錄音重試", "同じ録音で再試行", "같은 녹음으로 재시도"],
   ["voice.permissionTitle", "Allow microphone access", "允许麦克风访问", "允許麥克風存取", "マイクへのアクセスを許可", "마이크 접근 허용"],
   ["voice.permissionBody", "Voice input needs microphone access. Open system settings and allow microphone access for Joko.", "语音输入需要麦克风权限。请打开系统设置并允许 Joko 访问麦克风。", "語音輸入需要麥克風權限。請開啟系統設定並允許 Joko 存取麥克風。", "音声入力にはマイクへのアクセスが必要です。システム設定を開き、Joko のマイクアクセスを許可してください。", "음성 입력에는 마이크 접근 권한이 필요합니다. 시스템 설정을 열고 Joko의 마이크 접근을 허용하세요."],
   ["voice.notNow", "Not now", "暂不", "暫時不要", "今はしない", "나중에"],

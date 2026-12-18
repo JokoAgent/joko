@@ -89,7 +89,7 @@ function parseStatus(value: unknown): DesktopGlobalVoiceStatus {
   if (state === "error"
     && hasExactStatusKeys(candidate, ["state", "generation", "errorKind"])
     && (errorKind === "unsupported" || errorKind === "permission" || errorKind === "microphone"
-      || errorKind === "service" || errorKind === "empty" || errorKind === "insertion")) {
+      || errorKind === "service" || errorKind === "empty" || errorKind === "insertion" || errorKind === "retryAudio")) {
     return Object.freeze({ state, generation, errorKind });
   }
   throw new TypeError("Global voice status is invalid.");

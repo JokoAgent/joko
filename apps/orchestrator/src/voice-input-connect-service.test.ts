@@ -201,6 +201,39 @@ describe("VoiceInputService", () => {
     }), context)).rejects.toSatisfy((error: unknown) => error instanceof ConnectError && error.code === Code.NotFound);
   });
 
+  it("binds a PCM retry to the original connection and dictionary even after the dictionary changes", async () => {
+    const original = new FakeAsrProvider();
+    const reopenForRetry = vi.fn(() => new FakeAsrProvider());
+    const snapshot = vi.fn(voiceDictionarySnapshot);
+    coordinator = new VoiceInputCoordinator({
+      provider: { describe: () => ({ support: "supported", mimeTypes: ["audio/pcm"], supportsLocale: false }),
+        create: () => Object.assign(original, { reopenForRetry }) }
+    });
+    const unused = () => { throw new Error("Unexpected dictionary access during retry."); };
+    const service = createVoiceInputConnectService(coordinator, undefined, {
+      snapshot, subscribe: unused, readOnlySnapshot: unused, setEnabled: unused, addManualTerms: unused,
+      editEntry: unused, deleteEntry: unused, applyLearning: unused
+    }, () => ({ connectionId: "owner" }));
+    const context = { signal: new AbortController().signal } as HandlerContext;
+    const start = await service.startVoiceInput(create(contract.StartVoiceInputRequestSchema, {
+      requestId: "original", mimeType: "audio/pcm"
+    }), context);
+    const voiceInputId = start.session!.voiceInputId;
+    await service.appendVoiceAudio(create(contract.AppendVoiceAudioRequestSchema, { voiceInputId,
+      chunkSequence: 1n, audio: new Uint8Array(6400).fill(1), durationMs: 200, voiced: true }), context);
+    original.emit({ type: "error", category: "transport", recoverable: false });
+    snapshot.mockImplementation(unused);
+    await vi.waitFor(async () => expect((await service.getVoiceInputSession(
+      create(contract.GetVoiceInputSessionRequestSchema, { voiceInputId }), context)).session?.failedAudioRetryAvailable).toBe(true));
+    const retry = await service.startVoiceInput(create(contract.StartVoiceInputRequestSchema, {
+      requestId: "retry", mimeType: "audio/pcm", retryOfVoiceInputId: voiceInputId
+    }), context);
+    expect(retry.session?.retryOfVoiceInputId).toBe(voiceInputId);
+    expect(retry.session?.voiceInputId).not.toBe(voiceInputId);
+    expect(snapshot).toHaveBeenCalledOnce();
+    expect(reopenForRetry).toHaveBeenCalledOnce();
+  });
+
   it("advertises unsupported capability and rejects mutation without a configured coordinator", async () => {
     const service = createVoiceInputConnectService(undefined, undefined, undefined, () => ({ connectionId: "connection-1" }));
     const context = {} as HandlerContext;

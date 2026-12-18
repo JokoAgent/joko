@@ -20,6 +20,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CredentialManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { VoiceInputSettingsController, VoiceInputSettingsError } from "./voice-input-settings.js";
+import { VoiceInputCoordinator } from "./voice-input-coordinator.js";
 
 async function fixture() {
   const now = 1_800_000_000_000;
@@ -664,6 +665,44 @@ describe("VoiceInputSettingsController", () => {
     expect(fetch).toHaveBeenCalledOnce();
     expect(JSON.stringify(store.listSettings().map((record) => record.value))).not.toMatch(/voice kit|VoiceKit/iu);
     store.close();
+  });
+
+  it("retries on the original batch endpoint and rejects a replaced route before any further upload", async () => {
+    const { credentials, store } = await fixture();
+    const endpoint = "https://speech.example/v1/audio/transcriptions";
+    const calls: string[] = [];
+    const controller = new VoiceInputSettingsController({ store, credentials,
+      fetch: async url => {
+        calls.push(String(url));
+        return calls.length === 2 ? Response.json({ text: "original speech" }) : new Response("", { status: 400 });
+      } });
+    const saved = await controller.apply(create(VoiceInputServiceSettingsPatchSchema, {
+      enabled: true, protocol: VoiceInputTranscriptionProtocol.OPENAI_COMPATIBLE_BATCH,
+      endpoint, model: "batch-model", keyless: true, expectedRevision: controller.snapshot().version?.revision
+    }), "connection-a");
+    const coordinator = new VoiceInputCoordinator({ provider: controller });
+    try {
+      const ownerConnectionId = "connection-a";
+      const run = async (requestId: string, retryOfVoiceInputId?: string) => {
+        const { id } = await coordinator.start({ ownerConnectionId, requestId, mimeType: "audio/pcm", retryOfVoiceInputId });
+        const target = { ownerConnectionId, voiceInputId: id };
+        coordinator.append({ ...target, chunkSequence: 1n, audio: new Uint8Array(6400).fill(1), voiced: true, durationMs: 200 });
+        await coordinator.stop({ ...target, expectedNextChunkSequence: 2n });
+        await vi.waitFor(() => expect(coordinator.get(target).outcome).toBeDefined());
+        return coordinator.get(target);
+      };
+      const failed = await run("first");
+      expect(failed.failedAudioRetryAvailable).toBe(true);
+      expect(await run("retry", failed.id)).toMatchObject({ outcome: "success",
+        retryOfVoiceInputId: failed.id, result: { text: "original speech" } });
+      const interrupted = await run("second");
+      expect(interrupted.failedAudioRetryAvailable).toBe(true);
+      await controller.apply(create(VoiceInputServiceSettingsPatchSchema, { enabled: true,
+        endpoint: "https://other.example/v1/audio/transcriptions", expectedRevision: saved.version?.revision
+      }), ownerConnectionId);
+      await expect(run("obsolete", interrupted.id)).rejects.toThrow();
+      expect(calls).toEqual([endpoint, endpoint, endpoint]);
+    } finally { await coordinator.close(); store.close(); }
   });
 
   it("falls back from a realtime handshake failure to batch PCM without exposing either route credential", async () => {

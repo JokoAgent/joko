@@ -248,23 +248,40 @@ export class VoiceInputSettingsController implements VoiceInputProviderFactory {
     const hotwords = routes.some((route) => route.sauc?.useDictionaryHotwords)
       ? [...(this.#dictionaryTerms?.() ?? [])] : [];
     const context = normalizeRecognitionContext({ hotwords, contextData: normalized?.contextData ?? [] })!;
-    const isCurrent = (): boolean => this.#isConfigurationCurrent(record.revision);
+    // Capture credential generations without retaining a second copy of any secret.
+    const checks = routes.map(route => {
+      const generation = route.keyless ? undefined : this.#credentials.find(route.credentialReferenceId)?.generation;
+      return () => this.#isConfigurationCurrent(record.revision) && (route.keyless ||
+        (this.#credentials.find(route.credentialReferenceId)?.configured === true &&
+          this.#credentials.find(route.credentialReferenceId)?.generation === generation));
+    });
+    let selected = 0;
+    const isCurrent = (): boolean => checks[selected]!();
     const providers: AsrProvider[] = [];
     try {
-      for (const route of routes) providers.push(this.#createRouteProvider(route, { ...input, recognitionContext: context }, isCurrent));
+      for (const [index, route] of routes.entries()) {
+        providers.push(this.#createRouteProvider(route, { ...input, recognitionContext: context }, checks[index]!));
+      }
     } catch (error) {
       for (const provider of providers) void provider.stop().catch(() => undefined);
       providers.length = 0;
       throw error;
     }
     const factories = providers.map((_provider, index) => () => {
+      selected = index;
       if (!isCurrent() || providers[index] === undefined) {
         throw new VoiceInputSettingsError("credential_unavailable", "Voice input transcription is unavailable.");
       }
       return providers[index]!;
     });
     const delegate = providers.length === 1 ? providers[0]! : new FallbackAsrProvider(factories);
-    return new CapturedTranscriptionProvider(delegate, providers, isCurrent);
+    const reopenForRetry = () => {
+      const check = checks[selected]!;
+      if (!check()) throw new VoiceInputSettingsError("credential_unavailable", "Voice input route changed.");
+      const exact = this.#createRouteProvider(routes[selected]!, { ...input, recognitionContext: context }, check);
+      return new CapturedTranscriptionProvider(exact, [], check);
+    };
+    return new CapturedTranscriptionProvider(delegate, providers, isCurrent, reopenForRetry);
   }
 
   createRefiner(input: {
@@ -756,7 +773,7 @@ class CapturedTranscriptionProvider implements AsrProvider {
   #stopped = false;
   #stopTask: Promise<void> | undefined;
   constructor(private readonly delegate: AsrProvider, private readonly providers: AsrProvider[],
-    private readonly isCurrent: () => boolean) {}
+    private readonly isCurrent: () => boolean, readonly reopenForRetry?: () => AsrProvider) {}
 
   async start(request: AsrStartRequest): Promise<void> {
     this.#assertCurrent();

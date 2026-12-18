@@ -25,8 +25,8 @@ interface Capture<T> {
   readonly scope: object;
   readonly media: VoiceInputMediaSession;
   readonly apply: (transcript: string, rawTranscriptText?: string) => T | undefined;
-  readonly completion: Promise<VoiceDraftCompletion<T>>;
-  readonly settle: (value: VoiceDraftCompletion<T>) => void;
+  completion: Promise<VoiceDraftCompletion<T>>;
+  settle: (value: VoiceDraftCompletion<T>) => void;
   readonly focus: () => void;
   applied: boolean;
   finishing: boolean;
@@ -204,6 +204,15 @@ export function useDraftVoiceInput<T>(options: DraftVoiceInputOptions<T>) {
     if (capture === undefined || result === undefined || !current(capture)) return;
     apply(capture, result.text, result.rawTranscriptText); setUpdate(undefined);
   }, [apply, current, update]);
+  const retryAudio = useCallback((): void => {
+    const capture = captureRef.current;
+    if (!capture || !current(capture) || !capture.media.canRetryAudio || capture.applied) return;
+    capture.recorded = false;
+    capture.finishing = true;
+    capture.completion = new Promise(resolve => { capture.settle = resolve; });
+    setStartedAt(undefined);
+    void capture.media.retryAudio();
+  }, [current]);
   const active = update?.state === "starting" || update?.state === "listening" || update?.state === "submitting";
   const isActive = useCallback((): boolean => {
     const capture = captureRef.current;
@@ -214,6 +223,7 @@ export function useDraftVoiceInput<T>(options: DraftVoiceInputOptions<T>) {
     return capture !== undefined && current(capture) ? capture : undefined;
   }, [current]);
   return { supported, active, isActive, getCaptureIdentity, update, draftError, start, finish, cancel, useTranscript, preferences, startedAt, ownerDocument, ownerWindow, scope,
+    retryAudio: captureRef.current?.media.canRetryAudio ? retryAudio : undefined,
     speakerNotice: speakerNotice === undefined ? undefined : options.t(`voice.speaker.${speakerNotice}`),
     phase: update?.session?.state === "refining" ? "refining" as const : update?.state,
     error: update === undefined ? undefined : draftVoiceError(update, options.t) };

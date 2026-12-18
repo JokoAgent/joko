@@ -59,6 +59,9 @@ export function MobileQuestionTextInput({ ownerKey, transport, speakerFilter, en
         onPress={() => { void voice.toggle(); }} style={{ padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.control }}>
         <Text style={{ color: colors.ink }}>{voice.state === "submitting" ? mobileMessage(locale, "voice.transcribing") : recording ? voice.elapsedLabel ?? "0:00" : mobileMessage(locale, "voice.label")}</Text>
       </Pressable>
+      {voice.retryAudio && <Pressable accessibilityRole="button" disabled={!enabled}
+        onPressIn={() => { pressing.current = true; }} onPressOut={() => { pressing.current = false; }}
+        onPress={() => { void voice.retryAudio?.(); }} style={{ padding: 10 }}><Text style={{ color: colors.ink }}>{mobileMessage(locale, "voice.retryAudio")}</Text></Pressable>}
       {voice.busy && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "voice.cancel")}
         onPressIn={() => { pressing.current = true; }} onPressOut={() => { pressing.current = false; }}
         onPress={() => { void voice.cancel(); }} style={{ padding: 10 }}><Text style={{ color: colors.negative }}>{mobileMessage(locale, "voice.cancel")}</Text></Pressable>}

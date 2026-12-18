@@ -10632,6 +10632,7 @@ function MobileVoiceAction({ voice, colors, locale, disabled }: {
         <Text style={[styles.voiceLabel, { color: recording ? colors.ink : controlDisabled ? colors.muted : mobileAccentInk }]}>{label}</Text>
       </>}
     </Pressable>
+    {voice.retryAudio && <Action label={mobileMessage(locale, "voice.retryAudio")} colors={colors} compact disabled={controlDisabled} onPress={() => void voice.retryAudio?.()} />}
     {voice.busy && <Action label={mobileMessage(locale, "voice.cancel")} colors={colors} compact danger onPress={() => void voice.cancel()} />}
     </View>
   </View>;

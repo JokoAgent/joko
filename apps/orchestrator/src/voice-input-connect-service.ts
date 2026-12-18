@@ -267,10 +267,12 @@ export function createVoiceInputConnectService(
         throw new VoiceInputControlError("invalid_argument");
       }
       const runtime = requireCoordinator(coordinator);
-      const dictionaryTerms = requireDictionary(dictionary).snapshot().refinementTerms;
+      const dictionaryTerms = request.retryOfVoiceInputId === undefined
+        ? requireDictionary(dictionary).snapshot().refinementTerms : [];
       let session: VoiceInputSessionSnapshot;
       try {
         session = await runtime.start({ ownerConnectionId: owner.connectionId, requestId: request.requestId,
+          ...(request.retryOfVoiceInputId === undefined ? {} : { retryOfVoiceInputId: request.retryOfVoiceInputId }),
           mimeType: request.mimeType,
           ...(request.locale === undefined ? {} : { locale: request.locale }),
           ...(request.refinementInstructions === undefined ? {} : { refinementInstructions: request.refinementInstructions }),
@@ -416,6 +418,8 @@ function toProtoCapability(value: VoiceInputCapabilitySnapshot): contract.VoiceI
 
 function toProtoSession(value: VoiceInputSessionSnapshot): contract.VoiceInputSession {
   return create(contract.VoiceInputSessionSchema, {
+    failedAudioRetryAvailable: value.failedAudioRetryAvailable === true,
+    ...(value.retryOfVoiceInputId === undefined ? {} : { retryOfVoiceInputId: value.retryOfVoiceInputId }),
     voiceInputId: value.id,
     state: toProtoState(value.state),
     outcome: toProtoOutcome(value.outcome),

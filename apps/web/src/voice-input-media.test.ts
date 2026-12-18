@@ -25,6 +25,42 @@ const capability: VoiceInputCapabilityView = {
 };
 
 describe("VoiceInputMediaSession", () => {
+  it("replays the original PCM once after confirmed failure without opening a second microphone", async () => {
+    const api = voiceApi();
+    api.getVoiceInputCapabilities = vi.fn(async () => ({
+      ...capability, limits: { ...capability.limits, supportedMimeTypes: ["audio/pcm"], maximumAudioChunkBytes: 6400 }
+    }));
+    const replay = { id: "voice-two", retryOfVoiceInputId: "voice-one", createdAt: 2000, updatedAt: 2000 };
+    const accepted = { nextChunkSequence: 2n, acceptedAudioBytes: 3840, acceptedAudioDurationMs: 120 };
+    api.startVoiceInput = vi.fn(async (_request, _mime, _locale, options) =>
+      voiceSession(options?.retryOfVoiceInputId ? replay : {}));
+    api.appendVoiceAudio = vi.fn(async id => voiceSession({ ...accepted, ...(id === replay.id ? replay : {}) }));
+    api.stopVoiceInput = vi.fn(async id => id === replay.id
+      ? voiceSession({ ...accepted, ...replay, state: "done", outcome: "success",
+        result: { text: "original words", source: "stable", salvaged: false } })
+      : voiceSession({ ...accepted, state: "error", outcome: "failed", failedAudioRetryAvailable: true,
+        failure: { code: "connectionInterrupted", transcriptKept: false } }));
+    const capture = new FakePcmCapture();
+    const getUserMedia = vi.fn(async () => fakeStream(new FakeTrack()));
+    const run = new VoiceInputMediaSession({ dictation: true, ownerWindow: window, api,
+      mediaDevices: { getUserMedia }, pcmCaptureFactory: () => capture });
+    await run.start();
+    const audio = new Uint8Array(3840).fill(1);
+    capture.emit({ audio, durationMs: 120, voiced: true });
+    await vi.waitFor(() => expect(api.appendVoiceAudio).toHaveBeenCalledOnce());
+    await run.stop();
+    expect(run.canRetryAudio).toBe(true);
+    await Promise.all([run.retryAudio(), run.retryAudio()]);
+    expect(api.startVoiceInput).toHaveBeenCalledTimes(2);
+    expect(api.startVoiceInput).toHaveBeenLastCalledWith(expect.any(String), "audio/pcm", undefined,
+      { retryOfVoiceInputId: "voice-one" }, expect.any(AbortSignal));
+    expect(api.appendVoiceAudio).toHaveBeenLastCalledWith("voice-two", 1n, audio, 120, true, expect.any(AbortSignal));
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(run.currentState).toBe("done");
+    expect(run.currentSession?.result?.text).toBe("original words");
+    expect(run.canRetryAudio).toBe(false);
+  });
+
   it("freezes authorized recognition text for each run and negotiates context and locale across configured routes", async () => {
     const context = { contextData: [{ text: "  First\r\nSecond  " }] };
     for (const supportsContext of [true, false]) {

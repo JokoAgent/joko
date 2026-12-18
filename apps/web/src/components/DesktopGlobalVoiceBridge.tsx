@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type { VoiceInputTarget } from "@joko/contracts";
 
 import type { AppController } from "../controller.js";
@@ -17,6 +17,10 @@ import { publishGlobalVoiceShortcutRegistration } from "../global-voice-shortcut
 export function DesktopGlobalVoiceBridge({ controller }: { readonly controller: AppController }): null {
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
+  const runtimeRef = useRef<DesktopGlobalVoiceGenerationRuntime | undefined>(undefined);
+  useLayoutEffect(() => {
+    runtimeRef.current?.retireOwner();
+  }, [controller.state.activeProfile?.id, controller.state.connectionState, controller.state.snapshot.generation, controller.getArtifactUrl]);
 
   useEffect(() => {
     const desktop = window.jokoDesktop;
@@ -39,6 +43,7 @@ export function DesktopGlobalVoiceBridge({ controller }: { readonly controller: 
       commit: (request) => desktop.globalVoice.commit(request),
       recordSession: recordVoiceInputSession
     });
+    runtimeRef.current = runtime;
 
     const syncShortcut = (preferences: VoiceInputPreferences): void => {
       const generation = ++shortcutSyncGeneration;
@@ -78,6 +83,7 @@ export function DesktopGlobalVoiceBridge({ controller }: { readonly controller: 
       unsubscribeShortcutRecovery();
       unsubscribeShortcutRecovered();
       runtime.dispose();
+      runtimeRef.current = undefined;
       void setDesktopGlobalVoiceShortcut(desktop.globalVoice, "disabled").catch(() => undefined);
     };
   }, []);
@@ -85,6 +91,8 @@ export function DesktopGlobalVoiceBridge({ controller }: { readonly controller: 
 }
 
 export interface DesktopGlobalVoiceMediaSessionPort {
+  readonly canRetryAudio?: boolean;
+  readonly retryAudio?: () => Promise<void>;
   readonly start: () => Promise<void>;
   readonly stop: () => Promise<unknown>;
   readonly cancel: () => Promise<void>;
@@ -93,6 +101,7 @@ export interface DesktopGlobalVoiceMediaSessionPort {
 
 export interface DesktopGlobalVoiceGenerationRuntime {
   readonly handleCommand: (command: JokoDesktopGlobalVoiceCommand) => boolean;
+  readonly retireOwner: () => void;
   readonly dispose: () => void;
 }
 
@@ -109,9 +118,10 @@ export function createDesktopGlobalVoiceGenerationRuntime(options: {
   readonly recordSession: (session: NonNullable<VoiceMediaSessionUpdate["session"]>) => void;
 }): DesktopGlobalVoiceGenerationRuntime {
   interface Binding {
-    readonly generation: JokoDesktopGlobalVoiceGeneration;
+    generation: JokoDesktopGlobalVoiceGeneration;
     readonly session: DesktopGlobalVoiceMediaSessionPort;
     terminal: boolean;
+    awaitingRetry?: boolean;
   }
 
   let disposed = false;
@@ -134,7 +144,13 @@ export function createDesktopGlobalVoiceGenerationRuntime(options: {
   };
 
   const acceptUpdate = (binding: Binding, update: VoiceMediaSessionUpdate): void => {
-    if (disposed || active !== binding || binding.terminal) return;
+    if (disposed || active !== binding) return;
+    if (binding.awaitingRetry && !binding.session.canRetryAudio) {
+      retire(binding);
+      publish({ state: "idle", generation: binding.generation });
+      return;
+    }
+    if (binding.terminal) return;
     const generation = binding.generation;
     if (update.state === "starting") {
       publish({ state: "starting", generation });
@@ -150,6 +166,12 @@ export function createDesktopGlobalVoiceGenerationRuntime(options: {
     }
     if (update.state === "error") {
       if (update.session?.outcome !== undefined) options.recordSession(update.session);
+      if (binding.session.canRetryAudio && binding.session.retryAudio) {
+        binding.terminal = true;
+        binding.awaitingRetry = true;
+        publish({ state: "error", generation, errorKind: "retryAudio" });
+        return;
+      }
       retire(binding);
       publish({ state: "error", generation, errorKind: desktopGlobalVoiceErrorKind(update.error?.code) });
       return;
@@ -168,7 +190,7 @@ export function createDesktopGlobalVoiceGenerationRuntime(options: {
       return;
     }
     binding.terminal = true;
-    void Promise.resolve().then(() => options.commit({ generation, text })).then((inserted) => {
+    void Promise.resolve().then(() => active === binding && !disposed && options.commit({ generation, text })).then((inserted) => {
       if (inserted) {
         if (active === binding && latestGeneration === generation) active = undefined;
         return;
@@ -199,12 +221,17 @@ export function createDesktopGlobalVoiceGenerationRuntime(options: {
     }
     binding = { generation, session, terminal: false };
     active = binding;
-    void Promise.resolve().then(() => session.start()).catch(() => undefined);
+    void Promise.resolve().then(() => { if (active === binding && !disposed) return session.start(); }).catch(() => undefined);
     return true;
   };
 
   const cancel = (generation: JokoDesktopGlobalVoiceGeneration): boolean => {
     const binding = active;
+    if (binding?.generation === generation && binding.awaitingRetry) {
+      retire(binding);
+      void binding.session.cancel().catch(() => undefined);
+      return true;
+    }
     if (disposed || binding === undefined || binding.generation !== generation || binding.terminal) return false;
     retire(binding);
     void Promise.resolve().then(() => binding.session.cancel()).catch(() => undefined).finally(() => {
@@ -216,11 +243,34 @@ export function createDesktopGlobalVoiceGenerationRuntime(options: {
   };
 
   return Object.freeze({
+    retireOwner: () => {
+      const binding = active;
+      if (disposed || !binding) return;
+      retire(binding);
+      void binding.session.dispose().catch(() => undefined);
+      publish({ state: "idle", generation: binding.generation });
+    },
     handleCommand: (command: JokoDesktopGlobalVoiceCommand): boolean => {
       if (!isDesktopGlobalVoiceCommandGeneration(command.generation)) return false;
       if (command.type === "start" || command.type === "retry") return begin(command.generation, command.targetCategory);
       if (command.type === "cancel") return cancel(command.generation);
       const binding = active;
+      if (command.type === "replay") {
+        if (disposed || compareDesktopGlobalVoiceGeneration(command.generation, latestGeneration) <= 0) return false;
+        if (!binding?.awaitingRetry || binding.generation !== command.original
+          || !binding.session.canRetryAudio || !binding.session.retryAudio) {
+          publish({ state: "error", generation: command.generation, errorKind: "service" });
+          return false;
+        }
+        latestGeneration = binding.generation = command.generation;
+        binding.terminal = binding.awaitingRetry = false;
+        void binding.session.retryAudio().catch(() => {
+          if (active !== binding || binding.terminal) return;
+          retire(binding);
+          publish({ state: "error", generation: command.generation, errorKind: "service" });
+        });
+        return true;
+      }
       if (disposed || binding === undefined || binding.generation !== command.generation || binding.terminal) return false;
       void Promise.resolve().then(() => binding.session.stop()).catch(() => undefined);
       return true;

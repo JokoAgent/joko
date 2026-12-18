@@ -106,6 +106,11 @@ export class SystemFrontmostVoiceController {
       ? this.#recordingTarget.category : undefined;
   }
 
+  captureForRetry(generation: number): { runner: SystemFrontmostInputRunner; target: SystemFrontmostInputTarget } | undefined {
+    const target = this.#activeTarget();
+    return target && this.#recordingTarget?.generation === generation ? { runner: this.#runner, target } : undefined;
+  }
+
   async postPasteForActiveRecording(): Promise<boolean> {
     const target = this.#activeTarget();
     if (target === undefined) return false;

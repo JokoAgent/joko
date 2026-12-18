@@ -3586,6 +3586,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               onStop={() => { void voice.finish(); }}
               onCancel={voice.cancel}
               onRetry={voice.start}
+              onRetryAudio={voice.retryAudio}
               onUseTranscript={voice.useTranscript}
               t={t}
             />}

@@ -391,6 +391,7 @@ interface JokoDesktopGlobalVoiceShortcut {
 type JokoDesktopGlobalVoiceGeneration = string;
 
 type JokoDesktopGlobalVoiceCommand =
+  | { readonly type: "replay"; readonly generation: JokoDesktopGlobalVoiceGeneration; readonly original: JokoDesktopGlobalVoiceGeneration }
   | { readonly type: "start"; readonly generation: JokoDesktopGlobalVoiceGeneration; readonly targetCategory?: import("@joko/contracts").VoiceInputTarget }
   | { readonly type: "submit"; readonly generation: JokoDesktopGlobalVoiceGeneration }
   | { readonly type: "cancel"; readonly generation: JokoDesktopGlobalVoiceGeneration }
@@ -401,7 +402,7 @@ type JokoDesktopGlobalVoiceStatus =
   | { readonly state: "starting"; readonly generation: JokoDesktopGlobalVoiceGeneration }
   | { readonly state: "listening"; readonly generation: JokoDesktopGlobalVoiceGeneration; readonly transcript: string }
   | { readonly state: "submitting"; readonly generation: JokoDesktopGlobalVoiceGeneration; readonly transcript: string }
-  | { readonly state: "error"; readonly generation: JokoDesktopGlobalVoiceGeneration; readonly errorKind: "unsupported" | "permission" | "microphone" | "service" | "empty" | "insertion" };
+  | { readonly state: "error"; readonly generation: JokoDesktopGlobalVoiceGeneration; readonly errorKind: "unsupported" | "permission" | "microphone" | "service" | "empty" | "insertion" | "retryAudio" };
 
 interface DesktopRuntimeProcessMonitorOwner {
   readonly version: 1;

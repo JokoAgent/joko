@@ -966,6 +966,9 @@ message StartVoiceInputRequest {
   reserved "dictionary_terms";
   optional VoiceInputRecognitionContext recognition_context = 6;
   optional VoiceInputTargetCategory target_category = 7;
+  // An explicit retry selects the exact failed PCM session's route and
+  // refinement context. Do not send replacement preferences with it.
+  optional string retry_of_voice_input_id = 8;
 }
 
 message StartVoiceInputResponse {

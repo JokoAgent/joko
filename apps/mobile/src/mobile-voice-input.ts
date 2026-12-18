@@ -15,6 +15,7 @@ import type {
 import type { MobileVoiceDictionaryApi } from "./mobile-voice-dictionary-service";
 import { normalizeMobileVoiceRecognitionContext, type MobileVoiceRecognitionContext } from "./mobile-voice-recognition-context";
 import type { AudioGate } from "@joko/voice-speaker";
+import { FailedVoiceAudio } from "@joko/connection-transport";
 import { PendingMobileAudioGate } from "./speaker-filter/pending-audio-gate";
 
 const TERMINAL_POLL_INTERVAL_MS = 180;
@@ -54,6 +55,8 @@ export interface MobileVoiceCapability {
 }
 
 export interface MobileVoiceSession {
+  readonly failedAudioRetryAvailable?: boolean;
+  readonly retryOfVoiceInputId?: string;
   readonly id: string;
   readonly state: MobileVoiceState;
   readonly outcome?: MobileVoiceOutcome;
@@ -75,6 +78,7 @@ export interface MobileVoiceSession {
 }
 
 export interface MobileVoiceRefinementContext {
+  readonly retryOfVoiceInputId?: string;
   readonly instructions?: string;
 }
 
@@ -181,12 +185,15 @@ export interface MobileVoiceRunOptions {
   readonly onCapability?: (capability: MobileVoiceCapability) => void;
   readonly onUpdate?: (update: MobileVoiceRunUpdate) => void;
   readonly onCaptureStopped?: () => void;
+  readonly onRetryExpired?: () => void;
   readonly setTimer?: (callback: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
   readonly clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
 }
 
 /** Owns one ephemeral native microphone → VoiceInputService session. */
 export class MobileVoiceInputRun {
+  #failedAudio = new FailedVoiceAudio();
+  readonly #onRetryExpired: () => void;
   readonly #transport: MobileVoiceTransport;
   readonly #capture: MobileVoiceCaptureRuntime;
   readonly #createAudioGate?: MobileVoiceRunOptions["createAudioGate"];
@@ -235,21 +242,65 @@ export class MobileVoiceInputRun {
     this.#onCapability = options.onCapability ?? (() => undefined);
     this.#onUpdate = options.onUpdate ?? (() => undefined);
     this.#onCaptureStopped = options.onCaptureStopped ?? (() => undefined);
+    this.#onRetryExpired = options.onRetryExpired ?? (() => undefined);
     this.#setTimer = options.setTimer ?? ((callback, delayMs) => setTimeout(callback, delayMs));
     this.#clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer));
   }
 
   get currentState(): MobileVoiceRunState { return this.#state; }
   get currentSession(): MobileVoiceSession | undefined { return this.#session; }
+  get canRetryAudio(): boolean {
+    return !this.#disposed && this.#state === "error" && this.#failedAudio.available && this.#transport.isCurrent();
+  }
+
+  async retryAudio(): Promise<void> {
+    if (!this.canRetryAudio || this.#cancellation) return;
+    const generation = ++this.#generation;
+    const abort = new AbortController();
+    this.#abort = abort;
+    this.#session = undefined;
+    this.#setState("submitting");
+    try {
+      const requestId = this.#requestId();
+      if (!IDENTIFIER_PATTERN.test(requestId)) throw new MobileVoiceRunError("serviceUnavailable");
+      const final = await this.#failedAudio.replay<MobileVoiceSession>({
+        signal: abort.signal,
+        open: retryOfVoiceInputId => this.#transport.start(requestId, "audio/pcm", undefined,
+          { retryOfVoiceInputId }, abort.signal),
+        append: (id, seq, audio, duration, voiced) => {
+          this.#assertOwner();
+          return this.#transport.append(id, seq, audio, duration, voiced, abort.signal);
+        },
+        stop: (id, seq) => {
+          this.#assertOwner();
+          return this.#transport.stop(id, seq, abort.signal);
+        },
+        cancel: id => this.#transport.cancel(id),
+        progress: session => {
+          this.#assertOwner();
+          if (this.#isCurrent(generation, abort)) this.#acceptSession(session);
+        }
+      });
+      if (!this.#isCurrent(generation, abort)) return;
+      this.#assertOwner();
+      const current = this.#acceptSession(final);
+      if (isMobileVoiceTerminal(current)) await this.#finishTerminal(current, generation);
+      else this.#schedulePoll(generation, true);
+    } catch (error) {
+      if (this.#isGeneration(generation)) await this.#fail(normalizeMobileVoiceRunError(error), generation);
+    }
+  }
   /** A system permission sheet may background Android before audio or a
    * service session exists. That prompt must survive; actual capture and
    * submitting sessions must not. */
   get shouldCancelForBackground(): boolean {
-    return this.#backgroundSensitiveResources || this.#state === "listening" || this.#state === "submitting";
+    return this.#backgroundSensitiveResources || this.#state === "listening" || this.#state === "submitting" || this.#failedAudio.available;
   }
 
   async start(): Promise<void> {
     if (this.#disposed || this.#cancellation || !["idle", "done", "error", "cancelled"].includes(this.#state)) return;
+    this.#failedAudio.clear();
+    this.#failedAudio = new FailedVoiceAudio();
     const generation = ++this.#generation;
     this.#closingCapture = undefined;
     this.#stopRequested = false;
@@ -398,11 +449,12 @@ export class MobileVoiceInputRun {
   }
 
   cancel(): Promise<void> {
+    this.#failedAudio.clear();
     if (this.#cancellation) return this.#cancellation;
     if (this.#state === "cancelled" || this.#state === "done") return Promise.resolve();
     ++this.#generation;
     this.#stopRequested = false;
-    const id = this.#session?.id;
+    const id = this.#state === "error" && !this.#session?.failedAudioRetryAvailable ? undefined : this.#session?.id;
     this.#session = undefined;
     const cancellation = Promise.resolve().then(async () => {
       await this.#finishCapture().catch(() => undefined);
@@ -458,6 +510,7 @@ export class MobileVoiceInputRun {
       const sequence = this.#chunkSequence;
       const priorBytes = this.#acceptedBytes;
       const priorDuration = this.#acceptedDurationMs;
+      this.#failedAudio.append(audio);
       const result = await this.#transport.append(
         this.#session.id,
         sequence,
@@ -556,6 +609,7 @@ export class MobileVoiceInputRun {
     await this.#finishCapture();
     if (this.#disposed || !this.#isGeneration(generation) || this.#state === "done" || this.#state === "error") return;
     this.#abort = undefined;
+    this.#failedAudio.retain(session, this.#onRetryExpired);
     if (session.state === "done" && session.outcome === "success") {
       this.#setState("done", session);
     } else if (session.outcome === "cancelled") {
@@ -571,6 +625,7 @@ export class MobileVoiceInputRun {
 
   async #fail(error: MobileVoiceRunError, generation: number): Promise<void> {
     if (!this.#isGeneration(generation) || ["cancelled", "done", "error"].includes(this.#state)) return;
+    this.#failedAudio.clear();
     const failureGeneration = ++this.#generation;
     this.#recognitionContext = undefined;
     const id = this.#session?.id;
@@ -764,7 +819,9 @@ export function projectMobileVoiceSession(value: ProtoVoiceInputSession | undefi
     createdAt,
     updatedAt,
     recoveryAttempts: safeNumber(value.recoveryAttempts, "recovery count"),
-    stallWarning: value.stallWarning
+    stallWarning: value.stallWarning,
+    ...(value.failedAudioRetryAvailable ? { failedAudioRetryAvailable: true } : {}),
+    ...(value.retryOfVoiceInputId === undefined ? {} : { retryOfVoiceInputId: value.retryOfVoiceInputId })
   };
 }
 

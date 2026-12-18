@@ -2578,6 +2578,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       ...(locale === undefined ? {} : { locale }),
       ...(refinement?.instructions === undefined ? {} : { refinementInstructions: refinement.instructions }),
       ...(refinement?.targetCategory === undefined ? {} : { targetCategory: VOICE_INPUT_TARGETS[refinement.targetCategory] }),
+      ...(refinement?.retryOfVoiceInputId === undefined ? {} : { retryOfVoiceInputId: refinement.retryOfVoiceInputId }),
       ...(recognitionContext === undefined ? {} : { recognitionContext: { contextData: recognitionContext.contextData.map((value) => ({ text: value.text })) } })
     }, voiceRpcOptions(this.#abort?.signal, signal));
     return requireVoiceInputSession(response.session);
@@ -17229,7 +17230,9 @@ function requireVoiceInputSession(value: ProtoVoiceInputSession | undefined): Vo
     createdAt,
     updatedAt,
     recoveryAttempts: voiceInputNumber(value.recoveryAttempts, "recovery count"),
-    stallWarning: value.stallWarning
+    stallWarning: value.stallWarning,
+    ...(value.failedAudioRetryAvailable ? { failedAudioRetryAvailable: true } : {}),
+    ...(value.retryOfVoiceInputId === undefined ? {} : { retryOfVoiceInputId: value.retryOfVoiceInputId })
   };
 }
 

@@ -63,6 +63,7 @@ export interface MobileVoiceInputBinding {
   readonly error?: MobileVoiceRunError;
   readonly speakerNotice?: MobileSpeakerNotice;
   start(): Promise<void>;
+  retryAudio?: () => Promise<void>;
   stop(): Promise<void>;
   cancel(): Promise<void>;
   toggle(): Promise<void>;
@@ -94,6 +95,7 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
   const [checking, setChecking] = useState(false);
   const [state, setState] = useState<MobileVoiceRunState>("idle");
   const [error, setError] = useState<MobileVoiceRunError | undefined>();
+  const [canRetryAudio, setCanRetryAudio] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [speakerNotice, setSpeakerNotice] = useState<MobileSpeakerNotice>();
   const speakerNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -199,6 +201,7 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
     if (transportRef.current?.surfaceOwnerKey !== expectedOwnerKey
       || draftOwnerKeyRef.current !== expectedDraftOwnerKey) return;
     setState(update.state);
+    setCanRetryAudio(runRef.current?.canRetryAudio === true);
     setError(update.error);
     const session = update.session;
     if (session !== undefined && usageSessionRef.current !== session.id) {
@@ -310,6 +313,7 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
     refinementSupportedRef.current = false;
     recognitionContextSupportedRef.current = false;
     setState("idle");
+    setCanRetryAudio(false);
     setError(undefined);
   }, [finishPermissionPrompt, learning, ownerKey, options.draftOwnerKey, options.enabled, options.permissionPromptConnection, rollbackInsertion]);
 
@@ -345,6 +349,9 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
     const transport = transportRef.current;
     const draftOwnerKey = draftOwnerKeyRef.current;
     if (!transport || !draftOwnerKey || !enabledRef.current || !available || activeVoiceRun(runRef.current)) return;
+    const previous = runRef.current;
+    runRef.current = undefined;
+    void previous?.dispose();
     rollbackInsertion(false);
     learning.clear();
     usageSessionRef.current = undefined;
@@ -417,6 +424,7 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
         } : {}),
       onCapability: (capability) => { refinementSupportedRef.current = capability.supportsRefinement; },
       onCaptureStopped: playMobileVoiceInputEndCue,
+      onRetryExpired: () => { if (runRef.current === run) setCanRetryAudio(false); },
       onUpdate: (update) => {
         if (runRef.current === run) handleUpdate(update, transport.surfaceOwnerKey, draftOwnerKey);
       }
@@ -429,6 +437,15 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
   const stop = useCallback(async (): Promise<void> => {
     await runRef.current?.stop().catch(() => undefined);
   }, []);
+
+  const retryAudio = useCallback(async () => {
+    const run = runRef.current;
+    if (!run?.canRetryAudio || !enabledRef.current || !draftOwnerKeyRef.current || AppState.currentState !== "active") return;
+    learning.clear();
+    baseDraftRef.current = cloneMobileComposerDraft(readDraftRef.current());
+    baseSelectionRef.current = { ...readSelectionRef.current() };
+    await run.retryAudio();
+  }, [learning]);
 
   const cancel = useCallback(async (): Promise<void> => {
     const run = runRef.current;
@@ -484,6 +501,7 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
     ...(error === undefined ? {} : { error }),
     ...(speakerNotice === undefined ? {} : { speakerNotice }),
     start: () => start(),
+    ...(canRetryAudio && state === "error" ? { retryAudio } : {}),
     stop,
     cancel,
     toggle,

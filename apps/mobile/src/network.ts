@@ -3851,6 +3851,7 @@ function mobileVoiceStartRequest(
     mimeType,
     ...(locale === undefined ? {} : { locale }),
     ...(refinement?.instructions === undefined ? {} : { refinementInstructions: refinement.instructions }),
+    ...(refinement?.retryOfVoiceInputId === undefined ? {} : { retryOfVoiceInputId: refinement.retryOfVoiceInputId }),
     ...(recognitionContext === undefined ? {} : { recognitionContext: {
       contextData: normalizeMobileVoiceRecognitionContext(recognitionContext).contextData.map((item) => ({ text: item.text }))
     } })

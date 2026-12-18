@@ -110,6 +110,40 @@ describe("mobile voice protocol projection", () => {
 });
 
 describe("MobileVoiceInputRun", () => {
+  it("replays the original PCM once after confirmed failure without opening a second microphone", async () => {
+    const transport = fakeTransport();
+    transport.getCapabilities = vi.fn(async () => ({
+      ...capability, limits: { ...capability.limits, supportedMimeTypes: ["audio/pcm"], maximumAudioChunkBytes: 6400 }
+    }));
+    const replay = { id: "voice-two", retryOfVoiceInputId: "voice-one", createdAt: 2000, updatedAt: 2000 };
+    const accepted = { nextChunkSequence: 2n, acceptedAudioBytes: 3840, acceptedAudioDurationMs: 120 };
+    transport.start = vi.fn(async (_request, _mime, _locale, options) =>
+      voiceSession(options?.retryOfVoiceInputId ? replay : {}));
+    transport.append = vi.fn(async id => voiceSession({ ...accepted, ...(id === replay.id ? replay : {}) }));
+    transport.stop = vi.fn(async id => id === replay.id
+      ? voiceSession({ ...accepted, ...replay, state: "done", outcome: "success",
+        result: { text: "original words", source: "stable", salvaged: false } })
+      : voiceSession({ ...accepted, state: "error", outcome: "failed", failedAudioRetryAvailable: true,
+        failure: { code: "connectionInterrupted", transcriptKept: false } }));
+    const capture = fakeCapture();
+    const run = new MobileVoiceInputRun({ transport, capture, requestId: () => crypto.randomUUID(), onUpdate: vi.fn() });
+    await run.start();
+    const audio = new Uint8Array(3840).fill(1);
+    capture.emit({ audio, durationMs: 120, voiced: true });
+    await vi.waitFor(() => expect(transport.append).toHaveBeenCalledOnce());
+    await run.stop();
+    expect(run.canRetryAudio).toBe(true);
+    await Promise.all([run.retryAudio(), run.retryAudio()]);
+    expect(transport.start).toHaveBeenCalledTimes(2);
+    expect(transport.start).toHaveBeenLastCalledWith(expect.any(String), "audio/pcm", undefined,
+      { retryOfVoiceInputId: "voice-one" }, expect.any(AbortSignal));
+    expect(transport.append).toHaveBeenLastCalledWith("voice-two", 1n, audio, 120, true, expect.any(AbortSignal));
+    expect(capture.start).toHaveBeenCalledOnce();
+    expect(run.currentState).toBe("done");
+    expect(run.currentSession?.result?.text).toBe("original words");
+    expect(run.canRetryAudio).toBe(false);
+  });
+
   it("starts capture while the filter prepares, holds early PCM and releases it in order", async () => {
     let prepared!: (gate: AudioGate | undefined) => void;
     const preparing = new Promise<AudioGate | undefined>(resolve => { prepared = resolve; });

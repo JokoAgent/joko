@@ -3153,6 +3153,11 @@ function parseDesktopGlobalVoiceShortcutResult(value: unknown): DesktopGlobalVoi
 }
 
 function parseDesktopGlobalVoiceCommand(value: unknown): DesktopGlobalVoiceCommand | undefined {
+  if (isExactGlobalVoiceRecord(value, ["type", "generation", "original"])) {
+    const { type, generation, original } = value;
+    return type === "replay" && isDesktopGlobalVoiceGeneration(generation) && isDesktopGlobalVoiceGeneration(original)
+      && BigInt(original) < BigInt(generation) ? Object.freeze({ type, generation, original }) : undefined;
+  }
   if (isExactGlobalVoiceRecord(value, ["type", "generation", "targetCategory"])) {
     const { type, generation, targetCategory } = value;
     if ((type !== "start" && type !== "retry") || !isDesktopGlobalVoiceGeneration(generation)) return undefined;
@@ -3199,7 +3204,7 @@ function parseDesktopGlobalVoiceStatus(value: unknown): DesktopGlobalVoiceStatus
   if (state === "error"
     && hasExactGlobalVoiceKeys(candidate, ["state", "generation", "errorKind"])
     && (errorKind === "unsupported" || errorKind === "permission" || errorKind === "microphone"
-      || errorKind === "service" || errorKind === "empty" || errorKind === "insertion")) {
+      || errorKind === "service" || errorKind === "empty" || errorKind === "insertion" || errorKind === "retryAudio")) {
     return Object.freeze({ state, generation, errorKind });
   }
   throw new TypeError("Global voice status is invalid.");

@@ -4,7 +4,7 @@ import type { VoiceMediaState } from "../voice-input-media.js";
 import type { Translator } from "./types.js";
 import { IconButton } from "./ui.js";
 
-export function VoiceInputOverlay({ state, transcript, error, speakerNotice, stallWarning, canUseTranscript = false, t, onStop, onCancel, onRetry, onUseTranscript }: {
+export function VoiceInputOverlay({ state, transcript, error, speakerNotice, stallWarning, canUseTranscript = false, t, onStop, onCancel, onRetry, onRetryAudio, onUseTranscript }: {
   readonly state: VoiceMediaState | "refining";
   readonly transcript: string;
   readonly error?: string;
@@ -15,6 +15,7 @@ export function VoiceInputOverlay({ state, transcript, error, speakerNotice, sta
   readonly onStop: () => void;
   readonly onCancel: () => void;
   readonly onRetry: () => void;
+  readonly onRetryAudio?: () => void;
   readonly onUseTranscript?: () => void;
 }): JSX.Element {
   const processing = state === "starting" || state === "submitting" || state === "refining";
@@ -28,7 +29,7 @@ export function VoiceInputOverlay({ state, transcript, error, speakerNotice, sta
       <span className="voice-input-overlay__actions">
         {(state === "starting" || state === "listening") && <IconButton label={t("voice.stop")} onClick={onStop}><Check aria-hidden="true" /></IconButton>}
         {failed && canUseTranscript && onUseTranscript !== undefined && <IconButton label={t("voice.stop")} onClick={onUseTranscript}><Check aria-hidden="true" /></IconButton>}
-        {failed && <IconButton label={t("common.retry")} onClick={onRetry}><RotateCcw aria-hidden="true" /></IconButton>}
+        {failed && <IconButton label={t(onRetryAudio ? "voice.retryAudio" : "common.retry")} onClick={onRetryAudio ?? onRetry}><RotateCcw aria-hidden="true" /></IconButton>}
         <IconButton label={t("voice.cancel")} onClick={onCancel}><X aria-hidden="true" /></IconButton>
       </span>
     </header>

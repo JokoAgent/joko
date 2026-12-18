@@ -784,8 +784,12 @@ it("only forwards known dictation categories on start and retry without process 
   receive({}, start);
   receive({}, { ...start, type: "retry", targetCategory: "browser" });
   receive({}, { type: "start", generation: "8" });
+  const replay = { type: "replay", generation: "9", original: "8" };
+  for (const invalid of [{ ...replay, original: "9" }, { ...replay, original: "10" },
+    { ...replay, targetCategory: "terminal" }, { ...replay, original: 8 }]) receive({}, invalid);
+  receive({}, replay);
   expect(received.mock.calls).toEqual([[start], [{ ...start, type: "retry", targetCategory: "browser" }],
-    [{ type: "start", generation: "8" }]]);
+    [{ type: "start", generation: "8" }], [replay]]);
   detach();
 });
 

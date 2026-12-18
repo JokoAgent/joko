@@ -11,6 +11,7 @@ const ERROR_KEYS: Readonly<Record<Extract<JokoDesktopGlobalVoiceStatus, { readon
   permission: "voice.global.errors.permission",
   microphone: "voice.global.errors.microphone",
   service: "voice.global.errors.service",
+  retryAudio: "voice.global.errors.service",
   empty: "voice.global.errors.empty",
   insertion: "voice.global.errors.insertion"
 });
@@ -56,6 +57,7 @@ export function GlobalVoiceOverlay({ initialStatus = { state: "idle", generation
     };
   }, [api]);
   const transcript = status.state === "listening" || status.state === "submitting" ? status.transcript : "";
+  const retryLabel = t(status.state === "error" && status.errorKind === "retryAudio" ? "voice.retryAudio" : "voice.global.retry");
   const label = status.state === "starting"
     ? t("voice.starting")
     : status.state === "listening"
@@ -73,11 +75,11 @@ export function GlobalVoiceOverlay({ initialStatus = { state: "idle", generation
       <div className="global-voice-overlay__copy">
         <strong>{label}</strong>
         {status.state === "error"
-          ? <span>{t("voice.global.retry")}</span>
+          ? <span>{retryLabel}</span>
           : <span className={transcript === "" ? "is-placeholder" : undefined}>{transcript || t("voice.global.toggleHint")}</span>}
       </div>
       <div className="global-voice-overlay__actions">
-        {status.state === "error" && <IconButton label={t("voice.global.retry")} onClick={() => { void api?.retry(); }}><RotateCcw aria-hidden="true" /></IconButton>}
+        {status.state === "error" && <IconButton label={retryLabel} onClick={() => { void api?.retry(); }}><RotateCcw aria-hidden="true" /></IconButton>}
         <IconButton label={t("voice.global.cancel")} onClick={() => { void api?.cancel(); }}><X aria-hidden="true" /></IconButton>
       </div>
       {status.state === "listening" && <div className="global-voice-overlay__meter" aria-hidden="true"><i /><i /><i /><i /><i /></div>}

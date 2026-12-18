@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
-import { Check, Mic, X } from "lucide-react";
+import { Check, Mic, RotateCcw, X } from "lucide-react";
 import type { AppController } from "../controller.js";
 import { useDraftVoiceInput } from "./use-draft-voice-input.js";
 import { IconButton } from "./ui.js";
@@ -68,6 +68,7 @@ export function QuestionTextInput({ controller, ownerKey, enabled, label, value,
         {voice.active ? <Check aria-hidden="true" /> : <Mic aria-hidden="true" />}
       </IconButton>}
       {voice.active && <IconButton label={t("voice.cancel")} onClick={voice.cancel}><X aria-hidden="true" /></IconButton>}
+      {voice.retryAudio && <IconButton label={t("voice.retryAudio")} onClick={voice.retryAudio}><RotateCcw aria-hidden="true" /></IconButton>}
       {children}
     </span>
     {voice.active && <small role="status">{voice.update?.session?.draft?.text || t(voice.phase === "starting" ? "voice.starting" : voice.phase === "listening" ? "voice.listening" : "voice.submitting")}</small>}

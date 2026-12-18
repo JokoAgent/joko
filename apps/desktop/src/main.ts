@@ -806,7 +806,7 @@ const desktopRuntimeProcessSampler = new DesktopRuntimeProcessSampler({
 let globalVoiceOverlayWindow: BrowserWindow | undefined;
 let globalVoiceShortcutRecoveryFailurePending = false;
 type GlobalVoiceInputSource = "shortcut" | "hardware";
-type GlobalVoiceStartMode = "start" | "retry";
+type GlobalVoiceStartMode = "start" | "retry" | "replay";
 let globalVoiceActiveGeneration: number | undefined;
 let globalVoiceStatus: DesktopGlobalVoiceStatus = Object.freeze({ state: "idle", generation: "0" });
 let globalVoiceRetry: {
@@ -814,6 +814,7 @@ let globalVoiceRetry: {
   readonly failedGeneration: number;
 } | undefined;
 let globalVoiceCommitFence: {
+  readonly replay: boolean;
   readonly generation: number;
   state: "open" | "pending" | "consumed";
 } | undefined;
@@ -837,7 +838,6 @@ const externalTextInsertionCoordinator = new ExternalTextInsertionCoordinator();
 let desktopSystemFrontmostInput: ReturnType<typeof createPlatformSystemFrontmostInput> | undefined;
 const macShortcutVoicePasteTarget = new MacShortcutVoicePasteTarget(
   () => {
-    if (process.platform !== "darwin") return undefined;
     const input = getDesktopSystemFrontmostInput();
     return input.status === "available" ? input.runner : undefined;
   },
@@ -5396,7 +5396,6 @@ function globalVoiceAdmissionUnavailable(): boolean {
 }
 
 function captureMacShortcutApplicationTarget(): ShortcutVoiceDocumentTarget | undefined {
-  if (process.platform !== "darwin") return undefined;
   const window = BrowserWindow.getFocusedWindow();
   if (window === null || window.isDestroyed() || !window.isFocused()) return undefined;
   const contents = window.webContents;
@@ -5442,21 +5441,28 @@ function startGlobalVoiceInputLease(
     || globalVoiceActiveGeneration !== undefined) return false;
   const generationValue = globalVoiceGenerationValue(generation);
   globalVoiceActiveGeneration = generation;
+  const original = globalVoiceRetry?.failedGeneration;
   globalVoiceRetry = undefined;
   globalVoiceCancellingGeneration = undefined;
-  globalVoiceCommitFence = { generation, state: "open" };
+  globalVoiceCommitFence = { generation, state: "open", replay: mode === "replay" };
+  if (mode === "replay") {
+    if (original === undefined || !macShortcutVoicePasteTarget.transferForRetry(original, generation)) {
+      if (original !== undefined) sendGlobalVoiceCommand({ type: "cancel", generation: globalVoiceGenerationValue(original) });
+      failGlobalVoiceGeneration(generation, "insertion");
+      return false;
+    }
+    setGlobalVoiceStatus({ state: "starting", generation: generationValue });
+    if (sendGlobalVoiceCommand({ type: "replay", generation: generationValue, original: globalVoiceGenerationValue(original) })) return true;
+    failGlobalVoiceGeneration(generation, "service");
+    return false;
+  }
   macShortcutVoicePasteTarget.retire();
   let targetCategory: import("@joko/contracts").VoiceInputTarget | undefined;
   if (source === "hardware") {
     targetCategory = dedicatedHardwareSystemVoiceController?.categoryForActiveRecording(generation);
-  } else if (process.platform === "darwin") {
-    macShortcutVoicePasteTarget.capture(generation);
-    targetCategory = macShortcutVoicePasteTarget.category(generation);
   } else {
-    try {
-      const input = getDesktopSystemFrontmostInput();
-      if (input.status === "available") targetCategory = input.runner.captureVoiceTarget?.().category;
-    } catch { /* Missing foreground permission leaves ordinary shortcut dictation available. */ }
+    macShortcutVoicePasteTarget.capture(generation, process.platform);
+    targetCategory = macShortcutVoicePasteTarget.category(generation);
   }
   beginGlobalVoiceSystemAudio();
   setGlobalVoiceStatus({ state: "starting", generation: generationValue });
@@ -5797,7 +5803,15 @@ function failGlobalVoiceGeneration(
     || (globalVoiceActiveGeneration !== undefined && globalVoiceActiveGeneration !== generation)) return false;
   const generationValue = globalVoiceGenerationValue(generation);
   globalVoiceActiveGeneration = undefined;
-  macShortcutVoicePasteTarget.retire(generation);
+  if (errorKind === "retryAudio" && recording.source === "hardware") {
+    const capture = dedicatedHardwareSystemVoiceController?.captureForRetry(generation);
+    if (capture) macShortcutVoicePasteTarget.retainHardware(generation, capture.runner, capture.target);
+  }
+  if (errorKind === "retryAudio" && !macShortcutVoicePasteTarget.hasTarget(generation)) {
+    sendGlobalVoiceCommand({ type: "cancel", generation: generationValue });
+    errorKind = "insertion";
+  }
+  if (errorKind !== "retryAudio") macShortcutVoicePasteTarget.retire(generation);
   if (globalVoiceCancellingGeneration === generation) globalVoiceCancellingGeneration = undefined;
   globalVoiceStartModes.delete(generation);
   if (globalVoiceCommitFence?.generation === generation) globalVoiceCommitFence.state = "consumed";
@@ -5835,6 +5849,9 @@ function resetGlobalVoicePresentation(expectedGeneration?: number): boolean {
     ?? (recording.state === "idle" ? currentGlobalVoiceGeneration() : recording.generation);
   if (generation !== undefined && !globalVoiceGenerationIsCurrent(generation)) return false;
   if (expectedGeneration !== undefined && generation === undefined) return false;
+  if (globalVoiceStatus.state === "error" && globalVoiceStatus.errorKind === "retryAudio") {
+    sendGlobalVoiceCommand({ type: "cancel", generation: globalVoiceStatus.generation });
+  }
 
   if (generation === undefined) {
     macShortcutVoicePasteTarget.retire();
@@ -10560,10 +10577,10 @@ function registerIpc(): void {
       || fence.state !== "open") return false;
     fence.state = "pending";
     const hardwareVoice = recording.source === "hardware";
-    const macShortcutVoice = process.platform === "darwin" && recording.source === "shortcut";
+    const capturedShortcut = (process.platform === "darwin" || fence.replay) && recording.source === "shortcut";
     const systemVoice = dedicatedHardwareSystemVoiceController;
     if ((hardwareVoice && (systemVoice === undefined || !systemVoice.hasTargetForActiveRecording()))
-      || (macShortcutVoice && !macShortcutVoicePasteTarget.hasTarget(generation))) {
+      || (capturedShortcut && !macShortcutVoicePasteTarget.hasTarget(generation))) {
       fence.state = "consumed";
       failGlobalVoiceGeneration(generation, "insertion");
       return false;
@@ -10579,7 +10596,7 @@ function registerIpc(): void {
           clipboard,
           paste: () => systemVoice!.postPasteForActiveRecording()
         })
-        : macShortcutVoice ? await externalTextInsertionCoordinator.insertCaptured(request.text, {
+        : capturedShortcut ? await externalTextInsertionCoordinator.insertCaptured(request.text, {
           clipboard,
           paste: () => macShortcutVoicePasteTarget.paste(generation)
         }) : await externalTextInsertionCoordinator.insertForeground(request.text, {
@@ -10659,13 +10676,13 @@ function registerIpc(): void {
       return;
     }
     const retry = globalVoiceRetry;
-    if (retry === undefined || retry.source !== "shortcut"
-      || globalVoiceStatus.state !== "error"
+    if (retry === undefined || globalVoiceStatus.state !== "error"
+      || (retry.source !== "shortcut" && globalVoiceStatus.errorKind !== "retryAudio")
       || globalVoiceStatus.generation !== globalVoiceGenerationValue(retry.failedGeneration)
       || globalVoiceInputLease.snapshot().state !== "idle") return;
     const pressed = pressGlobalVoiceInput("shortcut");
     if (!pressed.accepted || pressed.effect !== "start") return;
-    globalVoiceStartModes.set(pressed.lease.recordingGeneration, "retry");
+    globalVoiceStartModes.set(pressed.lease.recordingGeneration, globalVoiceStatus.errorKind === "retryAudio" ? "replay" : "retry");
     globalVoiceInputLease.release(pressed.lease, "tap");
   });
   ipcMain.handle(DESKTOP_CHANNELS.chooseFiles, async (event) => {

@@ -300,4 +300,8 @@ message VoiceInputSession {
   google.protobuf.Timestamp updated_at = 11;
   uint32 recovery_attempts = 12;
   bool stall_warning = 13;
+  // No audio is stored by this receipt. Only the original client can replay
+  // its in-memory PCM after checking the new session's retry_of_voice_input_id.
+  bool failed_audio_retry_available = 14;
+  optional string retry_of_voice_input_id = 15;
 }

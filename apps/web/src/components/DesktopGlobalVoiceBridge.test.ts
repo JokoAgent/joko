@@ -77,6 +77,46 @@ describe("desktop global voice bridge", () => {
     expect(readGlobalVoiceShortcutRegistration()).toEqual({ accepted: true, activation: "hold" });
   });
 
+  it("replays only the failed generation and inserts once on its fresh generation without reopening the microphone", async () => {
+    const { runtime, sessions, recordSession, publish, commit } = generationRuntime();
+    runtime.handleCommand({ type: "start", generation: "7" });
+    await flushMicrotasks();
+    const session = sessions[0]!;
+    session.canRetryAudio = true;
+    session.emit(updateWithSession("error", { outcome: "failed" }));
+    expect(publish).toHaveBeenLastCalledWith({ state: "error", generation: "7", errorKind: "retryAudio" });
+    expect(runtime.handleCommand({ type: "replay", original: "5", generation: "8" })).toBe(false);
+    expect(session.retryAudio).not.toHaveBeenCalled();
+    expect(runtime.handleCommand({ type: "replay", original: "7", generation: "9" })).toBe(true);
+    expect(runtime.handleCommand({ type: "replay", original: "7", generation: "9" })).toBe(false);
+    expect(runtime.handleCommand({ type: "cancel", generation: "7" })).toBe(false);
+    session.emit(updateWithSession("done", { outcome: "success", result: { text: "original" } }));
+    session.emit(updateWithSession("done", { outcome: "success", result: { text: "late" } }));
+    await flushMicrotasks();
+    expect(sessions).toHaveLength(1);
+    expect(session.start).toHaveBeenCalledOnce();
+    expect(session.retryAudio).toHaveBeenCalledOnce();
+    expect(commit).toHaveBeenCalledExactlyOnceWith({ generation: "9", text: "original" });
+    expect(recordSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("disposes retained audio when the original profile leaves and rejects a late replay", async () => {
+    const { runtime, sessions, publish, commit } = generationRuntime();
+    runtime.handleCommand({ type: "start", generation: "7" });
+    await flushMicrotasks();
+    const session = sessions[0]!;
+    session.canRetryAudio = true;
+    session.emit(updateWithSession("error", { outcome: "failed" }));
+    runtime.retireOwner();
+    expect(session.dispose).toHaveBeenCalledOnce();
+    expect(publish).toHaveBeenLastCalledWith({ state: "idle", generation: "7" });
+    expect(runtime.handleCommand({ type: "replay", original: "7", generation: "8" })).toBe(false);
+    session.emit(updateWithSession("done", { outcome: "success", result: { text: "late" } }));
+    await flushMicrotasks();
+    expect(session.retryAudio).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
   it("echoes the Main-issued generation on every status and commit", async () => {
     const fixture = generationRuntime();
     expect(fixture.runtime.handleCommand({ type: "start", generation: "7", targetCategory: "terminal" })).toBe(true);
@@ -178,6 +218,8 @@ describe("desktop global voice bridge", () => {
 });
 
 interface FakeMediaSession {
+  canRetryAudio: boolean;
+  readonly retryAudio: ReturnType<typeof vi.fn>;
   readonly emit: (update: VoiceMediaSessionUpdate) => void;
   readonly start: ReturnType<typeof vi.fn>;
   readonly stop: ReturnType<typeof vi.fn>;
@@ -196,6 +238,8 @@ function generationRuntime(commit = vi.fn(async () => true)) {
       categories.push(category);
       const cancellation = deferred<void>();
       const session: FakeMediaSession = {
+        canRetryAudio: false,
+        retryAudio: vi.fn(async () => undefined),
         emit,
         start: vi.fn(async () => undefined),
         stop: vi.fn(async () => undefined),

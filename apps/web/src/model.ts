@@ -5522,6 +5522,7 @@ export type MessagingConnectionTestResultView =
     };
 
 export interface VoiceInputRefinementContextView {
+  readonly retryOfVoiceInputId?: string;
   readonly instructions?: string;
   readonly targetCategory?: import("@joko/contracts").VoiceInputTarget;
 }
@@ -6400,6 +6401,8 @@ export type VoiceInputFailureCodeView =
   | "providerStartFailed";
 
 export interface VoiceInputSessionView {
+  readonly failedAudioRetryAvailable?: boolean;
+  readonly retryOfVoiceInputId?: string;
   readonly id: string;
   readonly state: VoiceInputStateView;
   readonly outcome?: VoiceInputOutcomeView;

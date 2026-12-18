@@ -139,7 +139,8 @@ describe("voice input gateway", () => {
           confidence: VoiceInputDictionaryLearningConfidence.HIGH
         }]
       });
-      if (method === "startVoiceInput") return create(StartVoiceInputResponseSchema, { session: sessionMessage() });
+      if (method === "startVoiceInput") return create(StartVoiceInputResponseSchema, { session: sessionMessage(
+        input.retryOfVoiceInputId ? { voiceInputId: "retry-two", retryOfVoiceInputId: input.retryOfVoiceInputId } : {}) });
       if (method === "appendVoiceAudio") return create(AppendVoiceAudioResponseSchema, {
         session: sessionMessage({ nextChunkSequence: 2n, acceptedAudioBytes: 3n, acceptedAudioDuration: { seconds: 0n, nanos: 250_000_000 } })
       });
@@ -220,6 +221,9 @@ describe("voice input gateway", () => {
       recognitionContext: { contextData: [{ text: "Client authorized context" }, { text: "Next item" }] }
     });
     expect("dictionaryTerms" in requests.find((request) => request.method === "startVoiceInput")!.input).toBe(false);
+    await expect(gateway.startVoiceInput("request-two", "audio/pcm", undefined, { retryOfVoiceInputId: "voice-one" }))
+      .resolves.toMatchObject({ id: "retry-two", retryOfVoiceInputId: "voice-one" });
+    expect(requests.at(-1)?.input).toMatchObject({ requestId: "request-two", mimeType: "audio/pcm", retryOfVoiceInputId: "voice-one" });
     expect(requests.find((request) => request.method === "setVoiceInputDictionarySyncEnabled")?.input)
       .toMatchObject({ expectedRevision: 4n, enabled: false });
     expect(requests.find((request) => request.method === "addVoiceInputDictionaryTerms")?.input)

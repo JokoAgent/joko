@@ -1148,12 +1148,14 @@ export type DesktopGlobalVoiceShortcutResult =
 export type DesktopGlobalVoiceGeneration = string;
 
 export type DesktopGlobalVoiceCommand =
+  | { readonly type: "replay"; readonly generation: DesktopGlobalVoiceGeneration; readonly original: DesktopGlobalVoiceGeneration }
   | { readonly type: "start"; readonly generation: DesktopGlobalVoiceGeneration; readonly targetCategory?: import("@joko/contracts").VoiceInputTarget }
   | { readonly type: "submit"; readonly generation: DesktopGlobalVoiceGeneration }
   | { readonly type: "cancel"; readonly generation: DesktopGlobalVoiceGeneration }
   | { readonly type: "retry"; readonly generation: DesktopGlobalVoiceGeneration; readonly targetCategory?: import("@joko/contracts").VoiceInputTarget };
 
 export type DesktopGlobalVoiceErrorKind =
+  | "retryAudio"
   | "unsupported"
   | "permission"
   | "microphone"
@@ -1204,7 +1206,7 @@ function isExactGlobalVoiceRecord(
 }
 
 function isDesktopGlobalVoiceErrorKind(value: unknown): value is DesktopGlobalVoiceErrorKind {
-  return value === "unsupported"
+  return value === "unsupported" || value === "retryAudio"
     || value === "permission"
     || value === "microphone"
     || value === "service"

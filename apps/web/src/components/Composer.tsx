@@ -3243,6 +3243,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             onStop={stopVoiceInput}
             onCancel={cancelVoiceInput}
             onRetry={retryVoiceInput}
+            onRetryAudio={voice.retryAudio}
             onUseTranscript={useRetainedVoiceTranscript}
           />
         )}

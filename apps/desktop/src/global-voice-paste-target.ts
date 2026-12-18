@@ -1,5 +1,5 @@
 import type { VoiceInputTarget } from "@joko/contracts";
-import type { SystemFrontmostInputRunner } from "./dedicated-hardware-action/system-frontmost-input.js";
+import type { SystemFrontmostInputRunner, SystemFrontmostInputTarget } from "./dedicated-hardware-action/system-frontmost-input.js";
 
 interface CapturedVoicePasteTarget {
   readonly category?: VoiceInputTarget;
@@ -54,7 +54,7 @@ export function captureShortcutVoiceDocumentTarget(options: {
   };
 }
 
-/** Owns the exact macOS application instance selected when shortcut dictation starts. */
+/** Owns a press-time paste target, including the original instance for an explicit audio replay. */
 export class MacShortcutVoicePasteTarget {
   readonly #getRunner: () => SystemFrontmostInputRunner | undefined;
   readonly #captureDocument: (() => ShortcutVoiceDocumentTarget | undefined) | undefined;
@@ -68,7 +68,7 @@ export class MacShortcutVoicePasteTarget {
     this.#captureDocument = captureDocument;
   }
 
-  capture(generation: number): boolean {
+  capture(generation: number, platform: NodeJS.Platform = "darwin"): boolean {
     this.retire();
     if (!Number.isSafeInteger(generation) || generation <= 0) return false;
     try {
@@ -81,7 +81,7 @@ export class MacShortcutVoicePasteTarget {
       const runner = this.#getRunner();
       if (runner === undefined) return false;
       const { target, category } = runner.captureVoiceTarget?.() ?? { target: runner.captureTarget() };
-      if (target.platform !== "darwin") return false;
+      if (target.platform !== platform) return false;
       this.#captured = {
         generation,
         ...(category === undefined ? {} : { category }),
@@ -96,6 +96,21 @@ export class MacShortcutVoicePasteTarget {
 
   category(generation: number): VoiceInputTarget | undefined {
     return this.hasTarget(generation) ? this.#captured?.category : undefined;
+  }
+
+  retainHardware(generation: number, runner: SystemFrontmostInputRunner, target: SystemFrontmostInputTarget): void {
+    this.retire();
+    this.#captured = { generation, consumed: false, target: {
+      isCurrent: () => true,
+      paste: async () => { await runner.postPaste(target); return true; },
+      dispose: () => undefined
+    } };
+  }
+
+  transferForRetry(previous: number, next: number): boolean {
+    if (!Number.isSafeInteger(next) || next <= previous || !this.hasTarget(previous)) return false;
+    this.#captured = { ...this.#captured!, generation: next };
+    return true;
   }
 
   hasTarget(generation: number): boolean {

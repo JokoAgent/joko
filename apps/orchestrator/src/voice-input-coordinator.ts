@@ -45,6 +45,14 @@ export interface VoiceInputProviderCapability {
   readonly supportsRefinement?: boolean;
 }
 
+type CapturedAsr = AsrProvider & { readonly reopenForRetry?: () => AsrProvider };
+interface AudioRetry {
+  readonly reopen: () => AsrProvider;
+  readonly locale?: string;
+  readonly refiner?: VoiceRefiner;
+  readonly expiresAt: number;
+}
+
 /** Provider credentials remain private to this factory and never cross this port. */
 export interface VoiceInputProviderFactory {
   describe(): VoiceInputProviderCapability;
@@ -52,7 +60,7 @@ export interface VoiceInputProviderFactory {
     readonly mimeType: SupportedAudioMimeType;
     readonly locale?: string;
     readonly recognitionContext?: AsrRecognitionContext;
-  }): Promise<AsrProvider> | AsrProvider;
+  }): Promise<CapturedAsr> | CapturedAsr;
   createRefiner?(input: {
     readonly targetCategory?: VoiceInputTarget;
     readonly locale?: string;
@@ -85,6 +93,8 @@ export interface VoiceInputResultSnapshot {
 }
 
 export interface VoiceInputSessionSnapshot {
+  readonly failedAudioRetryAvailable?: boolean;
+  readonly retryOfVoiceInputId?: string;
   readonly id: string;
   readonly state: VoiceInputState;
   readonly outcome?: VoiceInputTerminalOutcome;
@@ -119,6 +129,9 @@ export class VoiceInputControlError extends Error {
 }
 
 interface VoiceInputRecord {
+  readonly retryOfVoiceInputId?: string;
+  retry?: AudioRetry;
+  retryTimer?: ReturnType<typeof setTimeout>;
   readonly id: string;
   readonly ownerConnectionId: string;
   readonly requestKey: string;
@@ -170,6 +183,7 @@ const VOICE_CONTROL_ERROR_MESSAGES: Readonly<Record<VoiceInputControlErrorCode, 
 
 const DEFAULT_MAXIMUM_CONCURRENT_SESSIONS = 8;
 const DEFAULT_TERMINAL_RETENTION_MS = 2 * 60_000;
+const FAILED_AUDIO_RETENTION_MS = 10 * 60_000;
 const DEFAULT_MAXIMUM_SESSION_AGE_MS = 12 * 60_000;
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
@@ -253,6 +267,7 @@ export class VoiceInputCoordinator {
   }
 
   async start(input: {
+    readonly retryOfVoiceInputId?: string;
     readonly targetCategory?: VoiceInputTarget;
     readonly ownerConnectionId: string;
     readonly requestId: string;
@@ -286,7 +301,14 @@ export class VoiceInputCoordinator {
     if (targetCategory !== undefined && (typeof targetCategory !== "string" || !Object.hasOwn(VOICE_INPUT_TARGETS, targetCategory))) {
       throw new VoiceInputControlError("invalid_argument");
     }
-    const fingerprint = voiceRequestFingerprint({ mimeType, locale, refinementInstructions, dictionaryTerms, recognitionContext, targetCategory });
+    const retryId = input.retryOfVoiceInputId === undefined ? undefined : requireIdentifier(input.retryOfVoiceInputId);
+    if (retryId !== undefined && (mimeType !== "audio/pcm" || locale !== undefined || refinementInstructions !== undefined
+      || targetCategory !== undefined || recognitionContext !== undefined || dictionaryTerms.length > 0)) {
+      throw new VoiceInputControlError("invalid_argument");
+    }
+    const fingerprint = retryId === undefined
+      ? voiceRequestFingerprint({ mimeType, locale, refinementInstructions, dictionaryTerms, recognitionContext, targetCategory })
+      : "retry:" + retryId;
     const requestKey = `${ownerConnectionId}\u0000${requestId}`;
     const pending = this.pendingByOwner.get(ownerConnectionId);
     // The provisional record exists while the provider is still opening its audio route.
@@ -309,12 +331,21 @@ export class VoiceInputCoordinator {
       throw new VoiceInputControlError("conflict");
     }
 
+    const original = retryId === undefined ? undefined : this.ownedRecord(ownerConnectionId, retryId);
+    const retry = original?.retry;
+    if (original && (!retry || this.now() >= retry.expiresAt)) throw new VoiceInputControlError("conflict");
+    // Admission consumes the old receipt. A lost response must query the same
+    // request ID above, never open a second audio stream on another route.
+    for (const record of this.sessions.values()) {
+      if (record.ownerConnectionId === ownerConnectionId && record.retry) this.releaseRetry(record);
+    }
     const promise = this.beginStart({
+      ...(retry === undefined ? {} : { retry, retryOfVoiceInputId: retryId }),
       ownerConnectionId,
       requestKey,
       fingerprint,
       mimeType,
-      locale,
+      locale: retry?.locale ?? locale,
       refinementInstructions,
       targetCategory,
       dictionaryTerms,
@@ -386,6 +417,7 @@ export class VoiceInputCoordinator {
     this.assertOpen();
     this.sweepExpired();
     const record = this.ownedRecord(input.ownerConnectionId, input.voiceInputId);
+    this.releaseRetry(record);
     await record.controller?.cancel();
     return snapshot(record);
   }
@@ -398,6 +430,7 @@ export class VoiceInputCoordinator {
 
   async retireProviderConfiguration(): Promise<void> {
     this.providerGeneration += 1;
+    for (const record of this.sessions.values()) this.releaseRetry(record);
     await Promise.all([...this.sessions.values()].filter((record) => record.outcome === undefined)
       .map((record) => record.controller?.cancel().catch(() => undefined)));
   }
@@ -406,7 +439,7 @@ export class VoiceInputCoordinator {
     if (this.closed) return;
     this.closed = true;
     const records = [...this.sessions.values()];
-    for (const record of records) this.clearDrainTimer(record);
+    for (const record of records) { this.clearDrainTimer(record); this.releaseRetry(record); }
     await Promise.all(records.map((record) => record.controller?.cancel().catch(() => undefined)));
     for (const record of records) record.controller?.detach();
     this.sessions.clear();
@@ -416,6 +449,8 @@ export class VoiceInputCoordinator {
   }
 
   private async beginStart(input: {
+    readonly retry?: AudioRetry;
+    readonly retryOfVoiceInputId?: string;
     readonly targetCategory?: VoiceInputTarget;
     readonly ownerConnectionId: string;
     readonly requestKey: string;
@@ -443,12 +478,17 @@ export class VoiceInputCoordinator {
       throw new VoiceInputControlError("resource_exhausted");
     }
 
-    let provider: AsrProvider;
+    let provider: CapturedAsr;
     let refiner: VoiceRefiner | undefined;
     const providerGeneration = this.providerGeneration;
     let retired = input.signal?.aborted === true;
     let activeController: VoiceInputController | undefined;
-    const retire = (): void => { retired = true; void activeController?.cancel().catch(() => undefined); };
+    let activeRecord: VoiceInputRecord | undefined;
+    const retire = (): void => {
+      retired = true;
+      if (activeRecord) this.releaseRetry(activeRecord);
+      void activeController?.cancel().catch(() => undefined);
+    };
     const disposeOwner = this.onOwnerRetired?.(input.ownerConnectionId, retire);
     input.signal?.addEventListener("abort", retire, { once: true });
     if (retired) {
@@ -457,7 +497,7 @@ export class VoiceInputCoordinator {
       throw new VoiceInputControlError("provider_unavailable");
     }
     try {
-      provider = await this.provider!.create({
+      provider = input.retry ? input.retry.reopen() : await this.provider!.create({
         mimeType: input.mimeType,
         ...(input.locale === undefined ? {} : { locale: input.locale }),
         ...(input.recognitionContext === undefined ? {} : { recognitionContext: input.recognitionContext })
@@ -474,7 +514,7 @@ export class VoiceInputCoordinator {
       throw new VoiceInputControlError("provider_unavailable");
     }
     try {
-      refiner = await this.provider!.createRefiner?.({
+      refiner = input.retry ? input.retry.refiner : await this.provider!.createRefiner?.({
         ...(input.targetCategory === undefined ? {} : { targetCategory: input.targetCategory }),
         ...(input.locale === undefined ? {} : { locale: input.locale }),
         ...(input.refinementInstructions === undefined ? {} : { refinementInstructions: input.refinementInstructions }),
@@ -501,6 +541,7 @@ export class VoiceInputCoordinator {
     }
     const createdAt = this.now();
     const record: VoiceInputRecord = {
+      ...(input.retryOfVoiceInputId === undefined ? {} : { retryOfVoiceInputId: input.retryOfVoiceInputId }),
       id,
       ownerConnectionId: input.ownerConnectionId,
       requestKey: input.requestKey,
@@ -516,6 +557,7 @@ export class VoiceInputCoordinator {
       resultRevision: 0,
       ...(disposeOwner === undefined ? {} : { disposeOwner })
     };
+    activeRecord = record;
     const touch = (): void => { record.updatedAt = this.now(); };
     let controller: VoiceInputController;
     try {
@@ -528,8 +570,17 @@ export class VoiceInputCoordinator {
           record.state = state;
           if (outcome !== undefined) {
             this.clearDrainTimer(record);
-            record.disposeOwner?.();
-            delete record.disposeOwner;
+            if (outcome === "failed" && !retired && !this.closed && providerGeneration === this.providerGeneration
+              && !record.result && record.acceptedAudioBytes > 0 && input.mimeType === "audio/pcm"
+              && !input.retry && provider.reopenForRetry) {
+              record.retry = { reopen: provider.reopenForRetry, locale: input.locale, refiner,
+                expiresAt: this.now() + FAILED_AUDIO_RETENTION_MS };
+              record.retryTimer = setTimeout(() => this.releaseRetry(record), FAILED_AUDIO_RETENTION_MS);
+              record.retryTimer.unref?.();
+            } else {
+              record.disposeOwner?.();
+              delete record.disposeOwner;
+            }
             record.outcome = outcome;
             record.draft = undefined;
             if (outcome === "cancelled") {
@@ -630,7 +681,7 @@ export class VoiceInputCoordinator {
     for (const record of [...this.sessions.values()]) {
       const expiresAt = record.outcome === undefined
         ? record.drainDeadlineAt ?? record.createdAt + this.maximumSessionAgeMs
-        : record.updatedAt + this.terminalRetentionMs;
+        : record.retry?.expiresAt ?? record.updatedAt + this.terminalRetentionMs;
       if (at < expiresAt) continue;
       if (record.outcome === undefined) void record.controller?.cancel().catch(() => undefined);
       this.remove(record);
@@ -660,7 +711,17 @@ export class VoiceInputCoordinator {
     delete record.drainTimer;
   }
 
+  private releaseRetry(record: VoiceInputRecord): void {
+    if (!record.retry) return;
+    delete record.retry;
+    clearTimeout(record.retryTimer);
+    delete record.retryTimer;
+    record.disposeOwner?.();
+    delete record.disposeOwner;
+  }
+
   private remove(record: VoiceInputRecord): void {
+    this.releaseRetry(record);
     this.clearDrainTimer(record);
     record.disposeOwner?.();
     delete record.disposeOwner;
@@ -710,6 +771,8 @@ function unsupportedCapability(
 
 function snapshot(record: VoiceInputRecord): VoiceInputSessionSnapshot {
   return {
+    ...(record.retry ? { failedAudioRetryAvailable: true } : {}),
+    ...(record.retryOfVoiceInputId ? { retryOfVoiceInputId: record.retryOfVoiceInputId } : {}),
     id: record.id,
     state: record.state,
     ...(record.outcome === undefined ? {} : { outcome: record.outcome }),

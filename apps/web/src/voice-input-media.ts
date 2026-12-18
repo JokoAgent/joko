@@ -6,6 +6,7 @@ import type {
   VoiceInputSessionView
 } from "./model.js";
 import { randomUuid } from "./web-crypto.js";
+import { FailedVoiceAudio } from "@joko/connection-transport";
 import { claimDictationMicrophone } from "./dictation-microphone.js";
 import { playVoiceInputCue } from "./voice-input-cue.js";
 import {
@@ -92,6 +93,7 @@ const VOICE_MEDIA_ERROR_MESSAGES: Readonly<Record<VoiceMediaErrorCode, string>> 
  * values exist only in this instance and are never written to browser storage.
  */
 export class VoiceInputMediaSession {
+  private readonly failedAudio = new FailedVoiceAudio();
   private readonly dictation: boolean;
   private releaseDictation?: () => void;
   private readonly ownerWindow: Window & typeof globalThis;
@@ -166,6 +168,38 @@ export class VoiceInputMediaSession {
 
   get currentSession(): VoiceInputSessionView | undefined {
     return this.session;
+  }
+
+  get canRetryAudio(): boolean {
+    return !this.disposed && this.state === "error" && this.failedAudio.available;
+  }
+
+  async retryAudio(): Promise<void> {
+    if (!this.canRetryAudio) return;
+    const generation = ++this.generation;
+    const abort = new AbortController();
+    this.startAbort = abort;
+    this.session = undefined;
+    this.setState("submitting");
+    try {
+      const result = await this.failedAudio.replay<VoiceInputSessionView>({
+        signal: abort.signal,
+        open: retryOfVoiceInputId => this.api.startVoiceInput(randomUuid(), "audio/pcm", undefined,
+          { retryOfVoiceInputId }, abort.signal),
+        append: (id, sequence, audio, duration, voiced) => this.api.appendVoiceAudio(id, sequence, audio, duration, voiced, abort.signal),
+        stop: (id, sequence) => this.api.stopVoiceInput(id, sequence, abort.signal),
+        cancel: id => this.api.cancelVoiceInput(id),
+        progress: session => { if (this.isCurrent(generation)) this.acceptSession(session); }
+      });
+      if (!this.isCurrent(generation)) return;
+      this.acceptSession(result);
+      if (isVoiceSessionTerminal(result)) this.setState(terminalVoiceMediaState(result), result);
+      else this.schedulePoll(generation, true);
+    } catch (error) {
+      if (this.isCurrent(generation)) await this.fail(normalizeVoiceMediaError(error));
+    } finally {
+      if (this.startAbort === abort) this.startAbort = undefined;
+    }
   }
 
   async start(): Promise<void> {
@@ -299,6 +333,7 @@ export class VoiceInputMediaSession {
   }
 
   async cancel(): Promise<void> {
+    this.failedAudio.clear();
     this.recognitionContext = undefined;
     if (this.state === "cancelled" || this.state === "done") return;
     ++this.generation;
@@ -396,6 +431,7 @@ export class VoiceInputMediaSession {
         || nextBytes > capability.limits.maximumAudioBytes
         || nextDuration > capability.limits.maximumAudioDurationMs
       ) throw new VoiceMediaError("audioLimit");
+      if (this.dictation && typeof source !== "function") this.failedAudio.append(audio);
       const result = await this.api.appendVoiceAudio(
         this.session.id,
         this.chunkSequence,
@@ -408,6 +444,11 @@ export class VoiceInputMediaSession {
       this.acceptedBytes = result.acceptedAudioBytes;
       this.acceptedDurationMs = result.acceptedAudioDurationMs;
       this.acceptSession(result);
+      if (isVoiceSessionTerminal(result)) {
+        this.clearPoll();
+        this.stopCaptureResources();
+        this.setState(terminalVoiceMediaState(result), result);
+      }
     }).catch((error: unknown) => {
       if (this.isCurrent(generation)) void this.fail(normalizeVoiceMediaError(error));
     });
@@ -541,11 +582,16 @@ export class VoiceInputMediaSession {
 
   private setState(state: VoiceMediaState, session = this.session, error?: VoiceMediaError): void {
     this.state = state;
+    if (state === "error" && !error) {
+      this.failedAudio.retain(session, () => {
+        if (!this.disposed && this.state === "error" && session === this.session) this.onUpdate({ state, session });
+      });
+    } else if (state === "done" || state === "cancelled" || state === "error") this.failedAudio.clear();
     if (!this.disposed) this.onUpdate({ state, ...(session === undefined ? {} : { session }), ...(error === undefined ? {} : { error }) });
   }
 
   private isCurrent(generation: number): boolean {
-    return generation === this.generation && this.state !== "cancelled";
+    return generation === this.generation && this.state !== "cancelled" && this.state !== "error" && this.state !== "done";
   }
 
   private async fail(error: VoiceMediaError): Promise<void> {

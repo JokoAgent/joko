@@ -14,6 +14,62 @@ afterEach(async () => {
 });
 
 describe("VoiceInputCoordinator", () => {
+  async function failedRecording(salvage = false) {
+    const ownerConnectionId = "original-owner";
+    const request = { ownerConnectionId, requestId: "first", mimeType: "audio/pcm", locale: "zh-CN" };
+    const second = new FakeAsrProvider();
+    const reopenForRetry = vi.fn(() => second);
+    const first = Object.assign(new FakeAsrProvider(), { reopenForRetry });
+    const create = vi.fn(() => first);
+    let retire = () => {};
+    const coordinator = createCoordinator({
+      describe: () => ({ support: "supported", mimeTypes: ["audio/pcm"], supportsLocale: true }), create
+    }, { onOwnerRetired: (_owner, callback) => { retire = callback; return () => { retire = () => {}; }; } });
+    const { id } = await coordinator.start(request);
+    const original = { ownerConnectionId, voiceInputId: id };
+    coordinator.append({ ...original, chunkSequence: 1n, audio: new Uint8Array(3840).fill(1), durationMs: 120, voiced: true });
+    if (salvage) first.emit({ type: "partial", text: "keep me" });
+    first.emit({ type: "error", category: "transport", recoverable: false });
+    await settlePromises();
+    const retry = { ownerConnectionId, requestId: "retry", mimeType: "audio/pcm", retryOfVoiceInputId: id };
+    return { coordinator, create, reopenForRetry, retire, original, second, retry };
+  }
+
+  it("reopens exactly the captured route and locale once after failure, including a lost retry reply", async () => {
+    const { coordinator, create, reopenForRetry, original, second, retry } = await failedRecording();
+    expect(coordinator.get(original)).toMatchObject({ outcome: "failed", failedAudioRetryAvailable: true });
+    await expect(coordinator.start({ ...retry, ownerConnectionId: "other-owner" })).rejects.toThrow();
+    for (const change of [{ locale: "en" }, { dictionaryTerms: ["changed"] }, { targetCategory: "code_editor" as const }]) {
+      await expect(coordinator.start({ ...retry, ...change })).rejects.toMatchObject({ code: "invalid_argument" });
+    }
+    const [opened, duplicate] = await Promise.all([coordinator.start(retry), coordinator.start(retry)]);
+    expect(duplicate).toEqual(opened);
+    expect(opened).toMatchObject({ retryOfVoiceInputId: original.voiceInputId, state: "listening" });
+    expect(second.startRequests[0]).toMatchObject({ locale: "zh-CN", mimeType: "audio/pcm" });
+    expect(coordinator.get(original).failedAudioRetryAvailable).toBeUndefined();
+    coordinator.append({ ownerConnectionId: original.ownerConnectionId, voiceInputId: opened.id,
+      audio: new Uint8Array(3840).fill(1), chunkSequence: 1n, durationMs: 120, voiced: true });
+    second.emit({ type: "error", category: "transport", recoverable: false });
+    await settlePromises();
+    expect(coordinator.get({ ...original, voiceInputId: opened.id }).failedAudioRetryAvailable).toBeUndefined();
+    await expect(coordinator.start({ ...retry, requestId: "third" })).rejects.toThrow();
+    expect(create).toHaveBeenCalledOnce();
+    expect(reopenForRetry).toHaveBeenCalledOnce();
+  });
+
+  it.each(["retire", "cancel", "configuration", "timeout", "salvage"])("denies retry after %s", async reason => {
+    vi.useFakeTimers();
+    try {
+      const { coordinator, reopenForRetry, retire, original, retry } = await failedRecording(reason === "salvage");
+      if (reason === "retire") retire();
+      if (reason === "cancel") await coordinator.cancel(original);
+      if (reason === "configuration") await coordinator.retireProviderConfiguration();
+      if (reason === "timeout") vi.advanceTimersByTime(600_000);
+      await expect(coordinator.start(retry)).rejects.toThrow();
+      expect(reopenForRetry).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("freezes authorized recognition context and validates its capability before creating a provider", async () => {
     const provider = new FakeAsrProvider();
     let context: AsrRecognitionContext | undefined;
