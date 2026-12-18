@@ -2775,6 +2775,15 @@ export class PiResourceManager {
     return waitForCaller(snapshot, signal);
   }
 
+  sharedGlobalSkills() {
+    return this.#store.findSetting<{ readonly enabled?: boolean }>("service", this.#scopeId, "shared_global_skills");
+  }
+
+  setSharedGlobalSkills(enabled: boolean | undefined): void {
+    if (this.sharedGlobalSkills()?.value.enabled === enabled) return;
+    this.#store.setSetting("service", this.#scopeId, "shared_global_skills", enabled === undefined ? {} : { enabled });
+  }
+
   /** Complete approved directories for native loaders, with an exact service lease. */
   async runtimeSkillSnapshot(backendId: string, targetId: string, signal: AbortSignal, allowedSkillIds?: ReadonlySet<string>, runtimeOwner?: AdapterContext,
     catalogSource?: RuntimeResourceCatalogSource): Promise<readonly ApprovedSkillSeed[]> {
@@ -2790,8 +2799,14 @@ export class PiResourceManager {
           && runtimeOwner.hostedExecution === undefined && runtimeOwner.runtimePolicy !== "review_read_only";
         seeds.push(...await this.#builtinSkills.snapshot(() => this.#assertTargetOwner(backendId, targetId, runtimeOwner), signal, localAuthoring));
       }
+      const local = this.#store.getTarget(targetId).descriptor.remoteWorkspace === undefined && runtimeOwner?.target.remoteWorkspace === undefined
+        && runtimeOwner?.hostedExecution === undefined && runtimeOwner?.runtimePolicy !== "review_read_only" && catalogSource === undefined;
+      const sharedPreference = local && allowedSkillIds === undefined ? this.sharedGlobalSkills() : undefined;
+      const shared = sharedPreference?.value.enabled === true
+        ? this.#shareableGlobalSkills(backendId, targetId, seeds) : new Set<StoredResource>();
       for (const record of this.#records.values()) {
-        if (record.backendId !== backendId && !sourceOwns(record) && !(runtimeOwner !== undefined && record.targetId === targetId
+        const sharedSkill = shared.has(record);
+        if (record.backendId !== backendId && !sharedSkill && !sourceOwns(record) && !(runtimeOwner !== undefined && record.targetId === targetId
           && (record.partnerSkill !== undefined || record.importedSkill !== undefined) && allowedSkillIds?.has(record.id) === true)
           || (record.targetId !== undefined && record.targetId !== targetId)
           || record.kind !== "skill" || !record.enabled || !runtimeTextState(record.state)
@@ -2807,6 +2822,11 @@ export class PiResourceManager {
           remoteSourceGuard?.();
           this.#assertTargetOwner(backendId, targetId, runtimeOwner);
           if (sourceOwns(record)) catalogSource!.assertCurrent();
+          if (sharedSkill && (this.sharedGlobalSkills()?.revision !== sharedPreference?.revision
+            || this.#store.getTarget(targetId).descriptor.remoteWorkspace !== undefined
+            || !this.#backendSupportsResourceKind(authority.backendId, "skill"))) {
+            throw new Error("Shared global Skill authority is no longer current.");
+          }
           const current = this.#records.get(authority.id);
           const sameIncarnation = current !== undefined && ((current.state === authority.state && current.versionNumber === authority.versionNumber)
             || (current.state === "loaded" && (authority.state === "approved" || authority.state === "installed")
@@ -2833,6 +2853,23 @@ export class PiResourceManager {
       return Object.freeze(seeds);
     });
     return waitForCaller(snapshot, signal);
+  }
+
+  #shareableGlobalSkills(backendId: string, targetId: string, nativeSeeds: readonly ApprovedSkillSeed[]): ReadonlySet<StoredResource> {
+    const unavailable = new Set(nativeSeeds.map(seed => seed.resource.name.toLowerCase()));
+    const candidates = new Map<string, StoredResource>();
+    for (const record of this.#records.values()) {
+      if (record.kind !== "skill" || record.state === "removed") continue;
+      const name = record.name.toLowerCase();
+      if (record.backendId === backendId && (record.targetId === undefined || record.targetId === targetId)) {
+        unavailable.add(name);
+      } else if (record.backendId !== backendId && record.targetId === undefined && record.scope !== "project" && record.enabled
+        && runtimeTextState(record.state) && this.#backendSupportsResourceKind(record.backendId, "skill")) {
+        if (candidates.has(name)) unavailable.add(name);
+        else candidates.set(name, record);
+      }
+    }
+    return new Set([...candidates].filter(([name]) => !unavailable.has(name)).map(([, record]) => record));
   }
 
   /** Approved enabled Skills visible to local ACP plugin task engines. */

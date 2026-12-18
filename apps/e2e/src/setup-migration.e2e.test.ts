@@ -558,6 +558,73 @@ it("revalidates subagent selections, rolls back a stale second Backend and recon
 
 const mounted = process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR ? it : it.skip;
 
+mounted("imports shared global Skills from the reviewed node and retains the receiving choice after restart", { timeout: 180_000 }, async () => {
+  const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR!;
+  let destination = await RealPiSystemFixture.start({ webDirectory });
+  fixtures.push(destination);
+  const source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl] }); fixtures.push(source);
+  const from = await source.pair("Shared Skills source");
+  let receiver = await destination.pair("Shared Skills recipient");
+  const localChoice = async () => (await receiver.clients.settings.getSetupSettingsOverrides({})).overrides?.sharedGlobalSkills;
+  expect((await localChoice())?.enabled).toBeUndefined();
+  await expect(source.anonymous.settings.getSetupSettingsOverrides({})).rejects.toMatchObject({ code: Code.Unauthenticated });
+  const enabled = await change(from, { case: "setSharedGlobalSkills", value: { choice: { case: "enabled", value: true } } });
+  expect(enabled.state, enabled.error?.message).toBe(OperationState.SUCCEEDED);
+
+  const browser = await launchSettingsBrowser();
+  const context = await browser.newContext();
+  await routeFixtureDiscovery(context, destination.baseUrl);
+  const page = await context.newPage();
+  const settingsUrl = destination.baseUrl + "/#/settings/general";
+  await page.goto(destination.baseUrl + "/#/tasks");
+  await pairMountedNode(page, source, "Source for shared Skills");
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click({ timeout: 20_000 });
+  const paired = page.waitForResponse(reply => reply.url() === destination.baseUrl + "/joko.v1.ConnectionService/CompletePairing"
+    && reply.request().method() === "POST");
+  await pairMountedNode(page, destination, "Receiving shared Skills");
+  const pairing = fromBinary(CompletePairingResponseSchema, await (await paired).body()).result!;
+  await page.goto(settingsUrl);
+  const migration = page.locator("section.settings-card").filter({ has: page.getByRole("heading", { name: "Migrate settings", exact: true }) });
+  await migration.getByRole("combobox").selectOption({ index: 1 });
+  await migration.getByRole("button", { name: "Preview source settings" }).click();
+  await migration.getByRole("checkbox", { name: "Shared Global Skills", exact: true }).check();
+  expect((await localChoice())?.enabled).toBeUndefined();
+  const request = page.waitForRequest(candidate => {
+    if (candidate.url() !== destination.baseUrl + "/joko.v1.OperationService/SubmitOperation") return false;
+    const bytes = candidate.postDataBuffer();
+    const mutation = bytes && fromBinary(SubmitOperationRequestSchema, bytes).mutation?.payload;
+    return mutation?.case === "applySetupSettingsGroup" && mutation.value.group.case === "sharedGlobalSkills";
+  });
+  await migration.getByRole("button", { name: "Apply selected groups" }).click();
+  await migration.getByText(/Shared Global Skills.*1 copied.*0 kept/u).waitFor();
+  const original = fromBinary(SubmitOperationRequestSchema, (await request).postDataBuffer()!);
+  expect((await localChoice())?.enabled).toBe(true);
+  const toggle = page.getByRole("switch", { name: "Share Across Backends" });
+  await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("true");
+  await toggle.click();
+  await expect.poll(async () => (await localChoice())?.enabled).toBe(false);
+
+  const { rootDirectory } = destination;
+  const port = Number(new URL(destination.baseUrl).port);
+  await page.goto("about:blank");
+  await destination.close({ removeRoot: false });
+  fixtures.splice(fixtures.indexOf(destination), 1);
+  destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory }); fixtures.push(destination);
+  receiver = { ...receiver, clients: destination.clients(receiver.authKey) };
+  await page.goto(settingsUrl);
+  await reconnectSavedMountedNode(page, destination.baseUrl);
+  await page.goto(settingsUrl);
+  await expect.poll(() => toggle.getAttribute("aria-checked")).toBe("false");
+  const replay = await submit(destination.clients(pairing.authKey).operation, original.connectionId, original.mutation!, original.operationId);
+  expect(replay.result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 1, retainedFields: 0 } });
+  expect((await localChoice())?.enabled).toBe(false);
+  const retained = await change(receiver, { case: "applySetupSettingsGroup", value: { group: {
+    case: "sharedGlobalSkills", value: { enabled: true }
+  } } });
+  expect(retained.result?.payload).toMatchObject({ case: "setupSettingsGroup", value: { appliedFields: 0, retainedFields: 1 } });
+  expect((await localChoice())?.enabled).toBe(false);
+});
+
 mounted("opens the receiving messaging settings only for source configured channel types that still need credentials", { timeout: 90_000 }, async () => {
   const destination = await RealPiSystemFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR }); fixtures.push(destination);
   const source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl] }); fixtures.push(source);

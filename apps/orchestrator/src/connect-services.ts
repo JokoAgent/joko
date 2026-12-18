@@ -16381,6 +16381,7 @@ function setupSettingsOverrides(
     builtinTools: readGroup(() => dependencies.toolPolicies?.portable(includeBuiltinToolDefaults)),
     browserBackend: dependencies.browserProvider && readGroup(() => dependencies.browserSettings?.portable()),
     providerFastPolicy: readGroup(() => descriptors && portableProviderFastPolicies(dependencies.store, descriptors)),
+    sharedGlobalSkills: dependencies.piResources && readGroup(() => ({ enabled: dependencies.piResources!.sharedGlobalSkills()?.value.enabled })),
     customProviders: portable ? readGroup(() => setupProviderCatalog(dependencies)) : undefined,
     credentialHints: portable ? readGroup(() => {
       const { credentials, providers, store } = dependencies;
@@ -17346,6 +17347,12 @@ function applySetupSettingsGroup(dependencies: ConnectServiceDependencies, repos
     case "builtinTools":
       if (!dependencies.toolPolicies) throw new ConnectError("Built-in tool settings are unavailable on this node.", Code.FailedPrecondition);
       return dependencies.toolPolicies.applyPortable(group.value);
+    case "sharedGlobalSkills": {
+      const owner = dependencies.piResources;
+      if (!owner) throw new ConnectError("Global Skills settings are unavailable on this node.", Code.FailedPrecondition);
+      return merge({ enabled: group.value.enabled }, owner.sharedGlobalSkills()?.value ?? {},
+        patch => owner.setSharedGlobalSkills(patch.enabled));
+    }
     case "silentStopAutoResume": {
       if (group.value.enabled === undefined) throw invalidArgument("Choose an explicit silent-stop auto-resume setting.");
       const profile = dependencies.setupSilentStopAutoResume;
@@ -22881,6 +22888,18 @@ async function dispatchMutation(
         }
       }
       return presented(execution);
+    }
+    case "setSharedGlobalSkills": {
+      const owner = dependencies.piResources, choice = payload.value.choice;
+      if (!owner) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case,
+        "Global Skills settings are unavailable on this node.");
+      if (choice.case !== "enabled" && !(choice.case === "restoreDefault" && choice.value)) {
+        throw invalidArgument("Choose a shared global Skills setting or restore the default.");
+      }
+      return presented(await host.mutate({ operationId, connection, body: mutation, kind: payload.case, commit: () => {
+        owner.setSharedGlobalSkills(choice.case === "enabled" ? choice.value : undefined);
+        return { accepted: true, resultCase: "settings" as const, entityId: "settings" };
+      } }));
     }
     case "setGlobalMemoryTidyCadence": {
       const owner = dependencies.globalMemoryTidy;

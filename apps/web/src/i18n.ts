@@ -7486,6 +7486,9 @@ const en = {
   ,"settings.agentResource.priorityOptions.lowest": "Lowest"
   ,"settings.agentResource.capThreads": "Cap Toolchain Parallelism"
   ,"settings.agentResource.capThreadsHint": "Set conservative thread environment variables for new test and build processes without overriding values you set."
+  ,"settings.sharedGlobalSkills.title": "Shared Global Skills"
+  ,"settings.sharedGlobalSkills.toggle": "Share Across Backends"
+  ,"settings.sharedGlobalSkills.description": "Make approved global Skills available when local Backends start a new runtime."
   ,"settings.gitSafety.title": "Git Safety"
   ,"settings.gitSafety.autoSnapshotTitle": "Hidden Git savepoints"
   ,"settings.gitSafety.description": "Record hidden savepoints around local agent edits. Existing repositories are protected by default; All projects also initializes empty local projects."
@@ -12625,6 +12628,9 @@ const zhBase: Record<MessageKey, string> = {
   "settings.agentResource.priorityOptions.lowest": "最低",
   "settings.agentResource.capThreads": "限制工具链并行度",
   "settings.agentResource.capThreadsHint": "为新启动的测试和构建进程设置保守的线程环境变量，不覆盖你自行配置的值。",
+  "settings.sharedGlobalSkills.title": "共享全局 Skills",
+  "settings.sharedGlobalSkills.toggle": "跨 Backend 共享",
+  "settings.sharedGlobalSkills.description": "本机 Backend 启动新的运行时后，可以使用已批准的全局 Skills。",
   "settings.gitSafety.title": "Git 安全",
   "settings.gitSafety.autoSnapshotTitle": "隐藏 Git 保存点",
   "settings.gitSafety.description": "在本机 Agent 修改前后记录隐藏保存点。默认保护已有 Git 仓库；所有项目也会初始化空的本地项目。",

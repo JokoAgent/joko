@@ -69,6 +69,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     "settings.applicationBehavior", "settings.sessionNotifications", "settings.keepAwake", "settings.sendShortcut",
     "settings.agentResource.title", "settings.agentResource.preset", "settings.agentResource.maxConcurrent",
     "settings.agentResource.priority", "settings.agentResource.capThreads", "settings.collaboration.title",
+    "settings.sharedGlobalSkills.title", "settings.sharedGlobalSkills.toggle",
     "settings.collaboration.workerSoftLimit", "settings.collaboration.workerHardLimit", "settings.collaboration.idleRelease",
     "settings.collaboration.defaultWorkerPermission",
     "settings.gitSafety.title", "settings.gitSafety.autoSnapshotTitle", "settings.languageTools.title"

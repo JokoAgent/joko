@@ -1028,6 +1028,7 @@ message SetupSettingsOverrides {
   optional bool android_automation_enabled = 31;
   SetupBrowserBackend browser_backend = 32;
   ProviderFastPolicies provider_fast_policy = 33;
+  SetupToggleSetting shared_global_skills = 34;
   // An unreadable or oversized group was omitted from this snapshot.
   bool partial = 64;
 }

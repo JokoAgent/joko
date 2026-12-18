@@ -133,6 +133,52 @@ function registerTarget(store: OperationalStore, input: {
 }
 
 describe("PiResourceManager", () => {
+  it("shares approved global Skills across local Backends without reviving an old grant or shadowing an existing Skill", async () => {
+    const { root, store, manager } = await fixture();
+    registerBackend(store, "native");
+    const workspace = join(root, "workspace");
+    await mkdir(workspace);
+    registerTarget(store, { id: "local", root: workspace, trusted: true });
+    const add = async (id: string, backendId: string, name: string, enabled = true) => {
+      const path = join(root, id);
+      await mkdir(join(path, "assets"), { recursive: true });
+      await writeFile(join(path, "SKILL.md"), `---\nname: ${name}\ndescription: Check the original file\n---\n${id}\n`);
+      await writeFile(join(path, "assets", "evidence.txt"), id);
+      const skill = await manager.discover({ id, backendId, name, kind: "skill", scope: "global", source: { kind: "local", path } });
+      await manager.approve(id, skill.discoveredRevision, "original-owner");
+      await manager.install(id);
+      await manager.setEnabled(id, enabled);
+    };
+    try {
+      await add("pi-review", "pi", "review");
+      await add("native-review", "native", "review");
+      await add("native-report", "native", "report");
+      await add("native-retired", "native", "retired", false);
+      const signal = new AbortController().signal;
+      const read = (allowed?: ReadonlySet<string>) => manager.runtimeSkillSnapshot("pi", "local", signal, allowed);
+      const ids = (seeds: Awaited<ReturnType<typeof read>>) => seeds.map(seed => seed.resource.id).sort();
+      expect(ids(await read())).toEqual(["pi-review"]);
+      manager.setSharedGlobalSkills(true);
+      const seeds = await read();
+      expect(ids(seeds)).toEqual(["native-report", "pi-review"]);
+      expect(ids(await read(new Set(["native-report", "pi-review"])))).toEqual(["pi-review"]);
+      const shared = seeds.find(seed => seed.resource.id === "native-report")!;
+      const snapshot = await snapshotNativeSkills([shared], signal);
+      try {
+        expect(await readFile(join(snapshot.skills[0]!.path, "assets", "evidence.txt"), "utf8")).toBe("native-report");
+        manager.setSharedGlobalSkills(false);
+        expect(() => shared.assertCurrent()).toThrow("Shared global Skill authority");
+        expect(ids(await read())).toEqual(["pi-review"]);
+        manager.setSharedGlobalSkills(true);
+        expect(() => shared.assertCurrent()).toThrow("Shared global Skill authority");
+        const renewed = (await read()).find(seed => seed.resource.id === "native-report")!;
+        await manager.setEnabled("native-report", false);
+        expect(() => renewed.assertCurrent()).toThrow("Native skill authority");
+        expect(ids(await read())).toEqual(["pi-review"]);
+      } finally { await snapshot.dispose(); }
+    } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+  });
+
   it("discards local discovery if package content changes during compatibility inspection", async () => {
     const { root, store, manager } = await fixture();
     try {

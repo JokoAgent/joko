@@ -20,6 +20,7 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
   const gitSafety = snapshot.settings.gitSafety;
   const defaults = snapshot.settings.objectiveDefaults, goal = snapshot.settings.setupOverrides?.goal;
   const compaction = snapshot.settings.claudeCompactionPreference;
+  const globalSkills = snapshot.settings.setupOverrides?.sharedGlobalSkills;
 
   const commitWithRollback = (key: string, action: () => Promise<void>, rollback: () => void): void => {
     runAction(key, () => Promise.resolve().then(action).catch((error: unknown) => {
@@ -72,6 +73,18 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
         <BoundedNumberSetting title={t("settings.claudeCompaction.threshold")} body={t("settings.claudeCompaction.description", { pct: compaction.defaultPct })}
           value={compaction.pct} minimum={50} maximum={95}
           onCommit={(pct, rollback) => commitWithRollback("save-claude-compaction", () => controller.setClaudeCompactionPreference(pct), rollback)} />
+      </div>
+    </section>}
+    {globalSkills && <section className="runtime-governance-section" aria-labelledby="shared-global-skills-heading">
+      <GovernanceHeading id="shared-global-skills-heading" title={t("settings.sharedGlobalSkills.title")}
+        customized={globalSkills.enabled !== undefined}
+        onReset={() => runAction("restore-shared-global-skills", () => controller.setSharedGlobalSkills())} t={t} />
+      <div className="settings-card runtime-governance-card">
+        <div className="setting-row">
+          <SettingCopy title={t("settings.sharedGlobalSkills.toggle")} body={t("settings.sharedGlobalSkills.description")} />
+          <SwitchControl checked={globalSkills.enabled === true} aria-label={t("settings.sharedGlobalSkills.toggle")}
+            onChange={event => runAction("save-shared-global-skills", () => controller.setSharedGlobalSkills(event.target.checked))} />
+        </div>
       </div>
     </section>}
   </>;

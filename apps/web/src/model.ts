@@ -7687,6 +7687,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   ): Promise<void>;
   updateGoalSettings(patch: Partial<Record<keyof ObjectiveLimitsView, number | null>> | { readonly resetAll: true }): Promise<void>;
   setClaudeCompactionPreference(pct?: number): Promise<void>;
+  setSharedGlobalSkills(enabled?: boolean): Promise<void>;
   updateAgentResourceSettings(patch: Partial<Pick<AgentResourceSettingsView,
     "maxConcurrentCommands" | "processPriority" | "capToolchainThreads">> | { readonly resetAll: true }): Promise<void>;
   updateCollaborationSettings(patch: (Partial<Pick<CollaborationSettingsView,

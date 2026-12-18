@@ -40,6 +40,7 @@ export const setupGroupTitles = {
   builtinTools: "settings.toolPolicies.title",
   browserBackend: "settings.automationBrowserTarget",
   providerFastPolicy: "settings.providerFastPolicy",
+  sharedGlobalSkills: "settings.sharedGlobalSkills.title",
   goal: "settings.goalDefaults.title", compaction: "settings.claudeCompaction.title", providerOrder: "settings.providerOrder"
 } as const satisfies Record<SetupGroupId, MessageKey>;
 export const setupGroupIds = Object.keys(setupGroupTitles) as SetupGroupId[];
@@ -484,7 +485,7 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
     ]);
     groups.push({ id: "browserBackend", fields: browser.rows, mutation: { case: "browserBackend", value: browser.patch } });
   }
-  for (const id of ["silentEncryptedRetry", "sessionRuntimeFallback", "silentStopAutoResume"] as const) {
+  for (const id of ["silentEncryptedRetry", "sessionRuntimeFallback", "silentStopAutoResume", "sharedGlobalSkills"] as const) {
     const incoming = source[id]?.enabled;
     if (incoming === undefined) continue;
     const row = togglePreview("common.enabled", incoming, local[id]?.enabled, local[id] ? undefined : "settings.setupMigration.unavailable");

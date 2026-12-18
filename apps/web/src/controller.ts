@@ -6455,6 +6455,7 @@ export function useAppController(): AppController {
     updateToolPolicySettings: (toolProviderId, targetId, patch) => gateway().updateToolPolicySettings(toolProviderId, targetId, patch),
     updateGoalSettings: async (patch) => catalogGateway().updateGoalSettings(patch),
     setClaudeCompactionPreference: async (pct) => catalogGateway().setClaudeCompactionPreference(pct),
+    setSharedGlobalSkills: async enabled => catalogGateway().setSharedGlobalSkills(enabled),
     updateAgentResourceSettings: async (patch) => catalogGateway().updateAgentResourceSettings(patch),
     updateCollaborationSettings: (patch) => gateway().updateCollaborationSettings(patch),
     updateGitSafetySettings: (patch) => gateway().updateGitSafetySettings(patch),

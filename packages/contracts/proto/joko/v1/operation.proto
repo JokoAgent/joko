@@ -263,6 +263,7 @@ message OperationMutation {
     RunGlobalMemoryTidyMutation run_global_memory_tidy = 241;
     SetClaudeCompactionPreferenceMutation set_claude_compaction_preference = 242;
     SetProviderDisplayOrderMutation set_provider_display_order = 243;
+    SetSharedGlobalSkillsMutation set_shared_global_skills = 244;
   }
 }
 
@@ -303,6 +304,7 @@ message ApplySetupSettingsGroupMutation {
     SetupDesktopToggleSetting remote_control = 24;
     SetupBrowserBackend browser_backend = 25;
     ProviderFastPolicies provider_fast_policy = 26;
+    SetupToggleSetting shared_global_skills = 27;
   }
 }
 
@@ -332,6 +334,13 @@ message RunGlobalMemoryTidyMutation {}
 message SetClaudeCompactionPreferenceMutation {
   oneof choice {
     double pct = 1;
+    bool restore_default = 2;
+  }
+}
+
+message SetSharedGlobalSkillsMutation {
+  oneof choice {
+    bool enabled = 1;
     bool restore_default = 2;
   }
 }

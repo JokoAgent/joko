@@ -13685,6 +13685,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.submit({ case: "setClaudeCompactionPreference", value: { choice: pct === undefined
       ? { case: "restoreDefault", value: true } : { case: "pct", value: pct } } }, true);
   }
+  async setSharedGlobalSkills(enabled?: boolean): Promise<void> {
+    if (this.#taskSharing) throw new GatewayError("Global Skills settings require a paired connection.");
+    await this.submit({ case: "setSharedGlobalSkills", value: { choice: enabled === undefined
+      ? { case: "restoreDefault", value: true } : { case: "enabled", value: enabled } } }, true);
+  }
   async updateGoalSettings(patch: Parameters<OperationApi["updateGoalSettings"]>[0]): Promise<void> {
     const resetAll = "resetAll" in patch, values = "resetAll" in patch ? undefined : patch;
     const limit = (value: number | null | undefined) => value === undefined ? undefined : value === null ? {} : { value: BigInt(value) };
