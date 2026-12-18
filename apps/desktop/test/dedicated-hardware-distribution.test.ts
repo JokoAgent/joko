@@ -106,7 +106,7 @@ describe("packaged native USB hardware audit", () => {
 });
 
 describe("packaged native gamepad audit", () => {
-  it("builds a strict non-macOS manifest for an explicit package target", async () => {
+  it("retains an empty manifest on an unsupported platform and checks the macOS compilation targets", async () => {
     // The production build module is JavaScript because electron-builder imports it from afterPack.
     // @ts-expect-error The build script intentionally has no public TypeScript declaration surface.
     const nativeBuild = await import("../scripts/build-native-gamepad.mjs") as {
@@ -121,10 +121,10 @@ describe("packaged native gamepad audit", () => {
       }>;
     };
     const root = temporaryDirectory();
-    nativeBuild.buildNativeGamepad({ platform: "linux", architecture: "arm64", output: root });
+    nativeBuild.buildNativeGamepad({ platform: "freebsd", architecture: "arm64", output: root });
     expect(JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"))).toEqual({
       protocolVersion: 1,
-      platform: "linux",
+      platform: "freebsd",
       architecture: "arm64",
       helper: null,
       sha256: null
@@ -137,7 +137,7 @@ describe("packaged native gamepad audit", () => {
       compilerArchitecture: "arm64",
       triple: "arm64-apple-macos11.0"
     });
-    await expect(packagedAudit.auditNativeGamepad(root, "linux", "arm64")).resolves.toBeUndefined();
+    await expect(packagedAudit.auditNativeGamepad(root, "freebsd", "arm64")).resolves.toBeUndefined();
   });
 
   it.each(["x64", "arm64"] as const)("requires a strict %s Mach-O identity and digest", async (architecture) => {
@@ -177,7 +177,7 @@ describe("packaged native gamepad audit", () => {
       .rejects.toThrow("does not match its identity");
   });
 
-  it.each(["win32", "linux"] as const)("admits only a null %s manifest", async (platform) => {
+  it.each(["freebsd", "openbsd"] as const)("admits only a null %s manifest", async (platform) => {
     const root = temporaryDirectory();
     writeFileSync(join(root, "manifest.json"), JSON.stringify({
       protocolVersion: 1,
@@ -190,6 +190,34 @@ describe("packaged native gamepad audit", () => {
     writeFileSync(join(root, "unexpected-helper"), "not admitted\n");
     await expect(packagedAudit.auditNativeGamepad(root, platform, "x64"))
       .rejects.toThrow("incomplete or contains unexpected files");
+  });
+
+  it.each(["win32", "linux"] as const)("requires the exact %s gamepad executable and rejects a replaced architecture", async (platform) => {
+    const root = temporaryDirectory();
+    const helper = platform === "win32" ? "joko-windows-gamepad-helper.exe" : "joko-linux-gamepad-helper";
+    const bytes = Buffer.alloc(96);
+    if (platform === "win32") {
+      bytes.writeUInt16LE(0x5a4d, 0);
+      bytes.writeUInt32LE(64, 0x3c);
+      bytes.writeUInt32LE(0x4550, 64);
+      bytes.writeUInt16LE(0x8664, 68);
+    } else {
+      bytes.writeUInt32LE(0x464c457f, 0);
+      bytes[4] = 2;
+      bytes[5] = 1;
+      bytes.writeUInt16LE(3, 16);
+      bytes.writeUInt16LE(62, 18);
+    }
+    const write = () => {
+      writeFileSync(join(root, helper), bytes, { mode: 0o755 });
+      writeFileSync(join(root, "manifest.json"), JSON.stringify({ protocolVersion: 1, platform, architecture: "x64", helper,
+        sha256: createHash("sha256").update(bytes).digest("hex") }));
+    };
+    write();
+    await expect(packagedAudit.auditNativeGamepad(root, platform, "x64")).resolves.toBeUndefined();
+    bytes.writeUInt16LE(platform === "win32" ? 0xaa64 : 183, platform === "win32" ? 68 : 18);
+    write();
+    await expect(packagedAudit.auditNativeGamepad(root, platform, "x64")).rejects.toThrow("does not match its identity");
   });
 });
 

@@ -96,7 +96,7 @@ export class GamepadClient {
   private setNativeClientState(state: NativeGamepadClientState, generation: number, force = false): void {
     const bridge = this.nativeBridge();
     if (bridge === undefined) return;
-    const identity = `${state.enabled ? 1 : 0}:${state.preview ? 1 : 0}`;
+    const identity = `${state.enabled ? 1 : 0}:${state.preview ? 1 : 0}:${state.switch2Usb !== false ? 1 : 0}`;
     const now = this.host.performance.now();
     if (!force && identity === this.nativeInterest
       && (this.nativeInterestPending || !this.nativeInterestFailed || now < this.nativeInterestRetryAt)) return;
@@ -246,15 +246,18 @@ export class GamepadClient {
       this.setNativeClientState({
         version: 1,
         enabled: this.pageActive && preference.preferences.enabled,
-        preview: this.pageActive && preview
+        preview: this.pageActive && preview,
+        ...(preference.preferences.switch2Usb === undefined ? {} : { switch2Usb: preference.preferences.switch2Usb })
       }, this.generation);
       const bridge = this.nativeBridge();
       const nativeFallback = this.hasNativeCapability()
         ? (this.nativeInterestFailed ? "error" : this.nativeFallback ?? (bridge === undefined ? "error" : undefined))
         : undefined;
-      const useNative = bridge !== undefined && nativeFallback === undefined;
+      const browserAvailable = typeof this.host.navigator.getGamepads === "function";
+      const useNative = bridge !== undefined && nativeFallback === undefined
+        && (!browserAvailable || this.nativeSnapshot === undefined || this.nativeSnapshot.devices.length > 0);
       this.selectInputSource(useNative ? "native" : "browser");
-      if (!useNative && typeof this.host.navigator.getGamepads !== "function") {
+      if (!useNative && !browserAvailable) {
         this.reset(); this.publish({ status: "unsupported", devices: [], ...(nativeFallback === undefined ? {} : { nativeFallback }) }); return;
       }
       const pads = useNative

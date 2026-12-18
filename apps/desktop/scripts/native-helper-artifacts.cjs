@@ -10,7 +10,7 @@ const SIMPLE_NATIVE_ARTIFACTS = Object.freeze({
   filePreview: Object.freeze({ directory: "native-file-preview", maximumBytes: 2 * 1024 * 1024,
     helpers: Object.freeze({ win32: "joko-windows-file-preview.exe" }) }),
   gamepad: Object.freeze({ directory: "native-gamepad", maximumBytes: 16 * 1024 * 1024,
-    helpers: Object.freeze({ darwin: "joko-macos-gamepad-helper" }) }),
+    helpers: Object.freeze({ darwin: "joko-macos-gamepad-helper", win32: "joko-windows-gamepad-helper.exe", linux: "joko-linux-gamepad-helper" }) }),
   menuBar: Object.freeze({ directory: "native-menu-bar", maximumBytes: 16 * 1024 * 1024,
     helpers: Object.freeze({ darwin: "joko-macos-menu-bar-helper" }) }),
   voiceShortcut: Object.freeze({ directory: "native-voice-shortcut", maximumBytes: 8 * 1024 * 1024,

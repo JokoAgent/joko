@@ -962,6 +962,7 @@ async function auditNativeWindowsHelper(root, platform, targetArch, artifact, la
 }
 
 async function auditNativeGamepad(root, platform, targetArch) {
+  if (platform === "win32") return auditNativeWindowsHelper(root, platform, targetArch, SIMPLE_NATIVE_ARTIFACTS.gamepad, "native gamepad");
   return auditNativeMacHelper(root, platform, targetArch, SIMPLE_NATIVE_ARTIFACTS.gamepad, "native gamepad");
 }
 
@@ -1002,9 +1003,10 @@ async function auditNativeMacHelper(root, platform, targetArch, artifact, label)
     throw new Error(`The packaged ${label} helper binary does not match its identity.`);
   }
   const bytes = await readFile(path);
-  if (createHash("sha256").update(bytes).digest("hex") !== manifest.sha256 ||
-      bytes.readUInt32LE(0) !== 0xfeedfacf ||
-      bytes.readUInt32LE(4) !== (targetArch === "arm64" ? 0x0100000c : 0x01000007)) {
+  const matches = platform === "linux" ? bytes.length >= 64 && bytes.readUInt32LE(0) === 0x464c457f && bytes[4] === 2 && bytes[5] === 1
+    && [2, 3].includes(bytes.readUInt16LE(16)) && bytes.readUInt16LE(18) === (targetArch === "arm64" ? 183 : 62)
+    : bytes.readUInt32LE(0) === 0xfeedfacf && bytes.readUInt32LE(4) === (targetArch === "arm64" ? 0x0100000c : 0x01000007);
+  if (createHash("sha256").update(bytes).digest("hex") !== manifest.sha256 || !matches) {
     throw new Error(`The packaged ${label} helper binary does not match its identity.`);
   }
 }

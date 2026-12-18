@@ -95,6 +95,17 @@ describe("gamepad document sampler", () => {
     expect(getGamepads).toHaveBeenCalled();
     expect(client.getSnapshot().devices[0]?.source).toBe("browser");
   });
+  it("keeps browser input available until the native helper discovers a controller", async () => {
+    const getGamepads = vi.fn(() => pads);
+    Object.defineProperty(navigator, "getGamepads", { configurable: true, value: getGamepads });
+    const native = installNative(nativeSnapshot(1, "waiting"));
+    const { client } = sampler();
+    await vi.waitFor(() => expect(client.getSnapshot().devices[0]?.source).toBe("browser"));
+    const before = getGamepads.mock.calls.length;
+    native.push(nativeSnapshot(2));
+    expect(client.getSnapshot().devices[0]?.source).toBe("native");
+    expect(getGamepads).toHaveBeenCalledTimes(before);
+  });
   it("publishes native interest for enabled input or preview and clears it on pagehide and stop", async () => {
     const native = installNative(nativeSnapshot(1, "waiting"));
     const client = new GamepadClient(window);

@@ -105,6 +105,20 @@ describe("native gamepad helper protocol", () => {
 });
 
 describe("native gamepad runtime", () => {
+  it("changes Switch 2 USB interest without replacing the sampler for the other gamepads", async () => {
+    const child = new FakeChild();
+    const spawnProcess = vi.fn(() => child.process);
+    const runtime = createNativeGamepadRuntime<string>({ platform: "darwin", architecture: "arm64", directory: artifact(), spawnProcess });
+    runtime.setClientState("settings", { version: 1, enabled: true, preview: false, switch2Usb: false });
+    runtime.setClientState("preview", { version: 1, enabled: false, preview: true, switch2Usb: true });
+    runtime.retireClient("preview");
+    expect(child.input).toBe("switch2-usb off\nswitch2-usb on\nswitch2-usb off\n");
+    expect(spawnProcess).toHaveBeenCalledOnce();
+    const closing = runtime.dispose();
+    child.emit("exit", 0, null);
+    await closing;
+  });
+
   it("aggregates ephemeral client interest, streams strict snapshots and stops the helper boundedly", () => {
     vi.useFakeTimers();
     const child = new FakeChild();

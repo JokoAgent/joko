@@ -2683,11 +2683,14 @@ function exactRecord(value: unknown, keys: readonly string[]): value is Record<s
 }
 
 function parseDesktopNativeGamepadClientState(value: unknown): DesktopNativeGamepadClientState {
-  if (!exactRecord(value, ["version", "enabled", "preview"]) || value["version"] !== 1 ||
-    typeof value["enabled"] !== "boolean" || typeof value["preview"] !== "boolean") {
+  const keys = ["version", "enabled", "preview"];
+  if (value !== null && typeof value === "object" && Object.hasOwn(value, "switch2Usb")) keys.push("switch2Usb");
+  if (!exactRecord(value, keys) || value["version"] !== 1 || typeof value["enabled"] !== "boolean" || typeof value["preview"] !== "boolean"
+    || (keys.includes("switch2Usb") && typeof value["switch2Usb"] !== "boolean")) {
     throw new TypeError("Desktop native gamepad client state is invalid.");
   }
-  return Object.freeze({ version: 1, enabled: value["enabled"], preview: value["preview"] });
+  return Object.freeze({ version: 1, enabled: value["enabled"], preview: value["preview"],
+    ...(typeof value["switch2Usb"] === "boolean" ? { switch2Usb: value["switch2Usb"] } : {}) });
 }
 
 function parseDesktopNativeGamepadSnapshot(value: unknown): DesktopNativeGamepadSnapshot {

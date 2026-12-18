@@ -22,6 +22,7 @@ export interface GamepadStickPreference {
 export interface GamepadPreferences {
   readonly version: 1;
   readonly enabled: boolean;
+  readonly switch2Usb?: boolean;
   /** Browser standard mapping: face, shoulders, triggers, menu, stick clicks, D-pad, home. */
   readonly buttons: readonly GamepadBinding[];
   readonly leftStick: GamepadStickPreference;
@@ -76,14 +77,17 @@ function parseStick(value: unknown): GamepadStickPreference | undefined {
 
 /** Only the complete current shape is accepted; invalid data remains available for explicit reset. */
 export function parseGamepadPreferences(value: unknown): GamepadPreferences | undefined {
-  if (!recordHasKeys(value, ["version", "enabled", "buttons", "leftStick", "rightStick"])
+  const keys = ["version", "enabled", "buttons", "leftStick", "rightStick"];
+  if (value !== null && typeof value === "object" && Object.hasOwn(value, "switch2Usb")) keys.push("switch2Usb");
+  if (!recordHasKeys(value, keys) || (keys.includes("switch2Usb") && typeof value.switch2Usb !== "boolean")
     || value.version !== 1 || typeof value.enabled !== "boolean"
     || !Array.isArray(value.buttons) || value.buttons.length !== 17
     || !Array.from(value.buttons).every(isBinding)) return undefined;
   const leftStick = parseStick(value.leftStick);
   const rightStick = parseStick(value.rightStick);
   if (leftStick === undefined || rightStick === undefined) return undefined;
-  return { version: 1, enabled: value.enabled, buttons: [...value.buttons], leftStick, rightStick };
+  return { version: 1, enabled: value.enabled, buttons: [...value.buttons], leftStick, rightStick,
+    ...(typeof value.switch2Usb === "boolean" ? { switch2Usb: value.switch2Usb } : {}) };
 }
 export interface GamepadPreferencesRead {
   readonly preferences: GamepadPreferences;

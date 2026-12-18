@@ -27,6 +27,7 @@ export interface NativeGamepadClientState {
   readonly version: 1;
   readonly enabled: boolean;
   readonly preview: boolean;
+  readonly switch2Usb?: boolean;
 }
 
 export interface NativeGamepadBridge {

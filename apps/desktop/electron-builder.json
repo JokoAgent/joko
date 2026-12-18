@@ -89,7 +89,9 @@
       "to": "native-gamepad",
       "filter": [
         "manifest.json",
-        "joko-macos-gamepad-helper"
+        "joko-macos-gamepad-helper",
+        "joko-windows-gamepad-helper.exe",
+        "joko-linux-gamepad-helper"
       ]
     },
     {

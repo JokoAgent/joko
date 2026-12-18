@@ -13,7 +13,9 @@ import type {
   DesktopNativeGamepadTransport
 } from "./channels.js";
 
-const HELPER_NAME = "joko-macos-gamepad-helper";
+const HELPER_NAMES = new Map<NodeJS.Platform, string>([
+  ["darwin", "joko-macos-gamepad-helper"], ["win32", "joko-windows-gamepad-helper.exe"], ["linux", "joko-linux-gamepad-helper"]
+]);
 const HELPER_MANIFEST = "manifest.json";
 const MAXIMUM_HELPER_BYTES = 16 * 1024 * 1024;
 const MAXIMUM_PROTOCOL_LINE_BYTES = 64 * 1024;
@@ -78,7 +80,7 @@ export interface NativeGamepadRuntime<Owner> {
 }
 
 /**
- * Owns one verified macOS helper and starts it only while at least one trusted
+ * Owns one verified platform helper and starts it only while at least one trusted
  * renderer declares enabled input or an active preview.
  */
 export function createNativeGamepadRuntime<Owner>(
@@ -114,7 +116,7 @@ class NativeGamepadRuntimeController<Owner> implements NativeGamepadRuntime<Owne
       platform: options.platform,
       architecture: options.architecture
     });
-    this.#available = options.platform === "darwin" && resolveHelper() !== undefined;
+    this.#available = resolveHelper() !== undefined;
     this.#snapshot = frozenSnapshot(0, this.#available ? "idle" : "unavailable", []);
     if (this.#available) {
       this.#host = new NativeGamepadHost({
@@ -134,7 +136,7 @@ class NativeGamepadRuntimeController<Owner> implements NativeGamepadRuntime<Owne
 
   setClientState = (owner: Owner, state: DesktopNativeGamepadClientState): DesktopNativeGamepadSnapshot => {
     if (this.#disposed) return this.#snapshot;
-    this.#clients.set(owner, Object.freeze({ version: 1, enabled: state.enabled, preview: state.preview }));
+    this.#clients.set(owner, Object.freeze({ ...state }));
     this.#reconcileInterest();
     return this.#snapshot;
   };
@@ -188,7 +190,9 @@ class NativeGamepadRuntimeController<Owner> implements NativeGamepadRuntime<Owne
   };
 
   #reconcileInterest(): void {
-    const interested = [...this.#clients.values()].some((state) => state.enabled || state.preview);
+    const activeClients = [...this.#clients.values()].filter(state => state.enabled || state.preview);
+    const interested = activeClients.length > 0;
+    if (interested) this.#host?.setSwitch2UsbWanted(activeClients.some(state => state.switch2Usb !== false));
     if (interested === this.#interested) return;
     this.#interested = interested;
     this.#devices.clear();
@@ -293,6 +297,7 @@ class NativeGamepadHost {
   #child: ChildProcessWithoutNullStreams | undefined;
   readonly #retiringChildren = new Map<ChildProcessWithoutNullStreams, Promise<void>>();
   #wanted = false;
+  #switch2UsbWanted = false;
   #starting = false;
   #generation = 0;
   #restartAttempts = 0;
@@ -311,6 +316,15 @@ class NativeGamepadHost {
     this.#clearRestartTimer();
     this.#startChild();
   }
+
+  setSwitch2UsbWanted(wanted: boolean): void {
+    if (this.#switch2UsbWanted === wanted) return;
+    this.#switch2UsbWanted = wanted;
+    const child = this.#child;
+    if (child && !this.#write(child, this.#switch2UsbCommand()) && !child.killed) child.kill();
+  }
+
+  #switch2UsbCommand(): string { return this.#switch2UsbWanted ? "switch2-usb on\n" : "switch2-usb off\n"; }
 
   probe(): void {
     if (!this.#wanted) return;
@@ -475,7 +489,7 @@ class NativeGamepadHost {
     child.once("close", (code, signal) => {
       fail(`Native gamepad helper closed (${code ?? signal ?? "unknown"}).`, true);
     });
-    if (!this.#write(child, "switch2-usb on\n")) {
+    if (!this.#write(child, this.#switch2UsbCommand())) {
       fail("Native gamepad helper stdin is unavailable.");
       return;
     }
@@ -529,7 +543,8 @@ export function verifyNativeGamepadHelper(options: {
   readonly platform: NodeJS.Platform;
   readonly architecture: string;
 }): string | undefined {
-  if (options.platform !== "darwin" || (options.architecture !== "x64" && options.architecture !== "arm64")) {
+  const helper = HELPER_NAMES.get(options.platform);
+  if (!helper || (options.architecture !== "x64" && options.architecture !== "arm64")) {
     return undefined;
   }
   try {
@@ -539,24 +554,34 @@ export function verifyNativeGamepadHelper(options: {
       return undefined;
     }
     const entries = readdirSync(directory).sort();
-    if (entries.length !== 2 || entries[0] !== HELPER_NAME || entries[1] !== HELPER_MANIFEST) return undefined;
+    if (entries.length !== 2 || entries[0] !== helper || entries[1] !== HELPER_MANIFEST) return undefined;
     const manifestPath = resolve(directory, HELPER_MANIFEST);
     if (!regularFile(manifestPath, 4_096)) return undefined;
     const manifest: unknown = JSON.parse(readFileSync(manifestPath, "utf8"));
     if (!exactRecord(manifest, ["architecture", "helper", "platform", "protocolVersion", "sha256"]) ||
-      manifest.architecture !== options.architecture || manifest.helper !== HELPER_NAME || manifest.platform !== "darwin" ||
+      manifest.architecture !== options.architecture || manifest.helper !== helper || manifest.platform !== options.platform ||
       manifest.protocolVersion !== 1 || typeof manifest.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(manifest.sha256)) {
       return undefined;
     }
-    const helperPath = resolve(directory, HELPER_NAME);
+    const helperPath = resolve(directory, helper);
     if (!regularExecutableFile(helperPath, MAXIMUM_HELPER_BYTES)) return undefined;
     const helperBytes = readFileSync(helperPath);
-    if (!isTargetMachOExecutable(helperBytes, options.architecture)) return undefined;
+    if (!isTargetGamepadExecutable(helperBytes, options.platform, options.architecture)) return undefined;
     const digest = createHash("sha256").update(helperBytes).digest("hex");
     return digest === manifest.sha256 ? helperPath : undefined;
   } catch {
     return undefined;
   }
+}
+
+function isTargetGamepadExecutable(bytes: Buffer, platform: NodeJS.Platform, architecture: string): boolean {
+  if (platform === "darwin") return isTargetMachOExecutable(bytes, architecture);
+  if (bytes.length < 64) return false;
+  if (platform === "linux") return bytes.readUInt32LE(0) === 0x464c457f && bytes[4] === 2 && bytes[5] === 1
+    && [2, 3].includes(bytes.readUInt16LE(16)) && bytes.readUInt16LE(18) === (architecture === "arm64" ? 183 : 62);
+  const offset = bytes.readUInt32LE(0x3c);
+  return platform === "win32" && bytes.readUInt16LE(0) === 0x5a4d && offset >= 64 && offset <= bytes.length - 24
+    && bytes.readUInt32LE(offset) === 0x4550 && bytes.readUInt16LE(offset + 4) === (architecture === "arm64" ? 0xaa64 : 0x8664);
 }
 
 export function parseNativeGamepadHelperLine(line: string): NativeGamepadHelperMessage | undefined {

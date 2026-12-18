@@ -79,6 +79,11 @@ export function GamepadSettings({ t, listSkills, serverId, connected }: {
     <div className="gamepad-settings__heading"><div><h2 id="gamepad-heading"><Gamepad2 aria-hidden="true" />{t("settings.gamepad.title")}</h2><p className="muted">{t("settings.gamepad.body")}</p></div>
       <SwitchControl aria-label={t("settings.gamepad.enable")} checked={settings.enabled} disabled={disabled} onChange={(event) => save({ ...settings, enabled: event.target.checked })} />
     </div>
+    {window.jokoDesktop?.capabilities.includes("hardware.nativeGamepad") && <label className="setting-row">
+      <span>{t("settings.gamepad.switch2Usb")}</span>
+      <SwitchControl aria-label={t("settings.gamepad.switch2Usb")} checked={settings.switch2Usb !== false} disabled={disabled}
+        onChange={event => save({ ...settings, switch2Usb: event.target.checked })} />
+    </label>}
     <p role="status" aria-live="polite">{t(`settings.gamepad.status.${snapshot.status}`)}</p>
     <p className="muted">{t("settings.gamepad.preview")}</p>
     {snapshot.nativeFallback !== undefined && <ErrorBanner message={t(`settings.gamepad.nativeFallback.${snapshot.nativeFallback}`)} />}

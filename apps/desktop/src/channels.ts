@@ -871,14 +871,18 @@ export interface DesktopNativeGamepadClientState {
   readonly version: 1;
   readonly enabled: boolean;
   readonly preview: boolean;
+  readonly switch2Usb?: boolean;
 }
 
 export function parseDesktopNativeGamepadClientState(value: unknown): DesktopNativeGamepadClientState {
-  if (!plainRecordWithKeys(value, ["version", "enabled", "preview"]) || value.version !== 1 ||
-    typeof value.enabled !== "boolean" || typeof value.preview !== "boolean") {
+  const keys = ["version", "enabled", "preview"];
+  if (value !== null && typeof value === "object" && Object.hasOwn(value, "switch2Usb")) keys.push("switch2Usb");
+  if (!plainRecordWithKeys(value, keys) || value.version !== 1 || typeof value.enabled !== "boolean" || typeof value.preview !== "boolean"
+    || (keys.includes("switch2Usb") && typeof value.switch2Usb !== "boolean")) {
     throw new TypeError("Desktop native gamepad client state is invalid.");
   }
-  return Object.freeze({ version: 1, enabled: value.enabled, preview: value.preview });
+  return Object.freeze({ version: 1, enabled: value.enabled, preview: value.preview,
+    ...(typeof value.switch2Usb === "boolean" ? { switch2Usb: value.switch2Usb } : {}) });
 }
 
 export function parseDesktopNativeGamepadSnapshot(value: unknown): DesktopNativeGamepadSnapshot {

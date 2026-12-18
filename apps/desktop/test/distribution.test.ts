@@ -139,7 +139,7 @@ describe("Desktop distribution", () => {
       { from: "dist/orchestrator-runtime/node_modules", to: "orchestrator-runtime/node_modules" }
     ]);
     expect(config.extraResources.find(item => item.to === "native-gamepad")?.filter).toEqual([
-      "manifest.json", "joko-macos-gamepad-helper"
+      "manifest.json", "joko-macos-gamepad-helper", "joko-windows-gamepad-helper.exe", "joko-linux-gamepad-helper"
     ]);
     expect(config.extraResources.find(item => item.to === "native-remote-desktop")?.filter).toEqual([
       "manifest.json", "joko-macos-remote-desktop-capture", "joko-macos-remote-desktop-input",
@@ -167,13 +167,13 @@ describe("Desktop distribution", () => {
     expect(config.afterSign).toBe("scripts/seal-windows-native-remote-desktop.cjs");
   });
 
-  it("builds and packages the fixed macOS native gamepad target without claiming other platforms", () => {
+  it("builds and packages the fixed native gamepad targets on all three supported desktop platforms", () => {
     expect(manifest.scripts?.["build:native-gamepad"]).toBe("node scripts/build-native-gamepad.mjs");
     expect(manifest.scripts?.build).toContain("pnpm build:native-gamepad");
     expect(manifest.scripts?.["package:dir"]).toContain("node scripts/build-native-gamepad.mjs");
     expect(manifest.scripts?.["package:artifacts"]).toContain("node scripts/build-native-gamepad.mjs");
     expect(config.extraResources.find(item => item.to === nativeArtifacts.SIMPLE_NATIVE_ARTIFACTS["gamepad"]?.directory)?.filter)
-      .toContain(nativeArtifacts.SIMPLE_NATIVE_ARTIFACTS["gamepad"]?.helpers["darwin"]);
+      .toEqual(expect.arrayContaining(Object.values(nativeArtifacts.SIMPLE_NATIVE_ARTIFACTS["gamepad"]?.helpers ?? {})));
     expect(nativeGamepadBuild).toContain('x64: { compilerArchitecture: "x86_64", triple: "x86_64-apple-macos11.0" }');
     expect(nativeGamepadBuild).toContain('arm64: { compilerArchitecture: "arm64", triple: "arm64-apple-macos11.0" }');
     expect(nativeGamepadBuild).toContain('"GameController"');

@@ -27,6 +27,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Install Node.js for the native gamepad probe
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.19.0
+      - name: Compile the Windows gamepad helper and verify its live protocol
+        shell: pwsh
+        run: node apps/desktop/scripts/probe-native-gamepad.mjs (Join-Path $env:RUNNER_TEMP 'joko-native-gamepad')
       - name: Verify the Windows function key modifier checks
         shell: pwsh
         run: |
@@ -95,6 +102,9 @@ jobs:
             python3 --version
             python3 -m pip --version
           } 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/toolchain.log"
+
+      - name: Compile the Linux gamepad helper and verify its live protocol
+        run: node apps/desktop/scripts/probe-native-gamepad.mjs "$RUNNER_TEMP/joko-native-gamepad" 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/gamepad.log"
 
       - name: Install the source build toolchain
         uses: actions/setup-go@v6
