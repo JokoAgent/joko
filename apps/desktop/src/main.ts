@@ -3482,6 +3482,14 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
     throw new Error("Packaged smoke Timeline clipboard owner retired before verification.");
   }
   const writerContents = window.webContents;
+  const writerFrame = writerContents.mainFrame;
+  const settleOriginalTurn = async (): Promise<void> => {
+    await waitForPackagedSmokeTimelineClipboardBlocks(window, fixture);
+    if (window.isDestroyed() || writerContents.isDestroyed() || window.webContents !== writerContents
+      || writerContents.mainFrame !== writerFrame || !window.isFocused()) {
+      throw new Error("Packaged smoke Timeline clipboard owner changed while its blocks settled.");
+    }
+  };
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
@@ -3491,10 +3499,7 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
 
   // Foregrounding the task can remount its timeline. Verify the complete turn
   // in the focused document before taking ownership of the system clipboard.
-  await waitForPackagedSmokeTimelineClipboardBlocks(window, fixture);
-  if (window.isDestroyed() || writerContents.isDestroyed() || window.webContents !== writerContents || !window.isFocused()) {
-    throw new Error("Packaged smoke Timeline clipboard owner changed while its blocks settled.");
-  }
+  await settleOriginalTurn();
   const snapshot = capturePackagedSmokeClipboard();
   const sentinel = `joko-packaged-smoke-clipboard-${randomUUID()}`;
   let mermaidFingerprint: PackagedSmokeClipboardFingerprint | undefined;
@@ -3506,7 +3511,7 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
     if (clipboard.readText("clipboard") !== sentinel || !clipboard.readImage("clipboard").isEmpty()) {
       throw new Error("Packaged smoke could not establish its system clipboard sentinel.");
     }
-    await waitForPackagedSmokeTimelineClipboardBlocks(window, fixture);
+    await settleOriginalTurn();
     await clickPackagedSmokeTimelineCopy(window, ".timeline-code-block", ":scope > button.timeline-code-block__copy");
     await waitForPackagedSmokeTimelineTextClipboard(
       window,
@@ -3516,6 +3521,9 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
     );
     recordPackagedSmokeProgress("timeline_code_system_clipboard_verified");
 
+    // Completing a copy can remount the turn. Recheck all four original blocks
+    // before each new action, then check clipboard ownership again. Never reclick.
+    await settleOriginalTurn();
     assertPackagedSmokeTextClipboard(systemClipboardFixture.codeText);
     await clickPackagedSmokeTimelineCopy(
       window,
@@ -3530,6 +3538,7 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
     );
     recordPackagedSmokeProgress("timeline_mermaid_system_clipboard_verified");
 
+    await settleOriginalTurn();
     assertPackagedSmokeClipboardFingerprint(mermaidFingerprint);
     await clickPackagedSmokeTimelineCopy(
       window,
@@ -3545,6 +3554,7 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
     );
     recordPackagedSmokeProgress("timeline_table_system_clipboard_verified");
 
+    await settleOriginalTurn();
     assertPackagedSmokeClipboardFingerprint(tableFingerprint);
     await clickPackagedSmokeTimelineCopy(
       window,
