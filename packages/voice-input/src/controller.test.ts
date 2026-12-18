@@ -265,6 +265,139 @@ describe("VoiceInputController", () => {
     }
   );
 
+  it("previews only after both speech and text pause, then refines just the new sentence against the original range", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const provider = new FakeAsrProvider();
+    const drafts: string[] = [];
+    const submitted: string[] = [];
+    const apply = vi.fn(() => ({ applied: true, revision: 8 } as const));
+    const refine = vi.fn(async (request: RefinementRequest): Promise<RefinementResult> => ({
+      accepted: true, basedOnText: request.text,
+      refinedText: request.text === "第一句" ? "第一句。" : "第一句。下一句！"
+    }));
+    const controller = new VoiceInputController({
+      provider, refiner: { refine },
+      callbacks: callbacks({
+        onSubmitted: ({ text }) => (submitted.push(text), range(7)),
+        onDraftChanged: text => drafts.push(text),
+        inspectEditorRange: () => ({ exists: true, revision: 7, userEdited: false }),
+        applyRefinement: apply
+      })
+    });
+    await controller.start({ mimeType: "audio/pcm", locale: "zh-CN" });
+    provider.emit({ type: "partial", text: "第一" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    provider.emit({ type: "partial", text: "第一句" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.appendAudio(audioChunk(100, true));
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(refine).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(drafts.at(-1)).toBe("第一句。");
+    provider.emit({ type: "stable", text: "第一句，下一句" });
+    expect(drafts.at(-1)).toBe("第一句。下一句");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(refine).toHaveBeenCalledTimes(1);
+    expect(submitted).toEqual([]);
+    await controller.stop();
+    expect(refine).toHaveBeenCalledTimes(2);
+    expect(refine.mock.calls[1]?.[0]).toMatchObject({ text: "下一句", precedingText: "第一句。", locale: "zh-CN" });
+    expect(submitted).toEqual(["第一句，下一句"]);
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ rangeId: "range-1", expectedRevision: 7, refinedText: "第一句。下一句！" });
+  });
+
+  it("shares the paused request with stop and never applies it after the editor changes", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const provider = new FakeAsrProvider();
+    const result = deferred<RefinementResult>();
+    const refine = vi.fn(() => result.promise);
+    const apply = vi.fn();
+    const controller = new VoiceInputController({
+      provider, refiner: { refine }, callbacks: callbacks({
+        inspectEditorRange: () => ({ exists: true, revision: 1, userEdited: true }), applyRefinement: apply
+      })
+    });
+    await controller.start({ mimeType: "audio/pcm" });
+    provider.emit({ type: "stable", text: "test" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(refine).toHaveBeenCalledOnce();
+    const stop = controller.stop();
+    await settlePromises();
+    result.resolve({ accepted: true, basedOnText: "test", refinedText: "Test!" });
+    await stop;
+    expect(refine).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it.each(["correct", "cancel", "fail", "empty"] as const)("retires speculative text when ASR or the owner changes (%s)", async mode => {
+    vi.useFakeTimers({ now: 0 });
+    const provider = new FakeAsrProvider();
+    const result = deferred<RefinementResult>();
+    const drafts: string[] = [], submitted: string[] = [];
+    const refine = vi.fn((_request: RefinementRequest) => result.promise);
+    const controller = new VoiceInputController({ provider, refiner: { refine }, callbacks: callbacks({
+      onDraftChanged: text => drafts.push(text),
+      onSubmitted: ({ text }) => (submitted.push(text), range())
+    }) });
+    await controller.start({ mimeType: "audio/pcm" });
+    provider.emit({ type: "partial", text: "first" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(refine).toHaveBeenCalledOnce();
+    if (mode === "cancel") await controller.cancel();
+    else if (mode === "fail") provider.emit({ type: "error", category: "authentication", recoverable: false });
+    else provider.emit({ type: "stable", text: mode === "empty" ? "" : "last" });
+    expect(refine.mock.calls[0]?.[0].signal.aborted).toBe(true);
+    result.resolve({ accepted: true, basedOnText: "first", refinedText: "Stale!" });
+    await settlePromises();
+    if (mode === "empty" || mode === "correct") expect(drafts.at(-1)).toBe(mode === "empty" ? "" : "last");
+    expect(drafts).not.toContain("Stale!");
+    expect(submitted).toEqual(mode === "fail" ? ["first"] : []);
+    await controller.cancel();
+  });
+
+  it("unwinds only changed sentences and retains genuine repetitions", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const provider = new FakeAsrProvider();
+    const drafts: string[] = [];
+    const apply = vi.fn(() => ({ applied: true, revision: 2 } as const));
+    const refine = vi.fn(async ({ text }: RefinementRequest): Promise<RefinementResult> => ({
+      accepted: true, basedOnText: text, refinedText: text === "hello." ? "Hello." : text.toUpperCase()
+    }));
+    const controller = new VoiceInputController({ provider, refiner: { refine }, callbacks: callbacks({
+      onDraftChanged: text => drafts.push(text),
+      inspectEditorRange: () => ({ exists: true, revision: 1, userEdited: false }), applyRefinement: apply
+    }) });
+    await controller.start({ mimeType: "audio/pcm" });
+    for (const text of ["hello.", "hello. world"]) {
+      provider.emit({ type: "partial", text });
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(drafts.at(-1)).toBe("Hello. WORLD");
+    provider.emit({ type: "stable", text: "hello. Hello. again" });
+    expect(drafts.at(-1)).toBe("Hello. Hello. again");
+    await controller.stop();
+    expect(refine.mock.calls.map(([r]) => r.text)).toEqual(["hello.", "world", "Hello. again"]);
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ refinedText: "Hello. HELLO. AGAIN" }));
+  });
+
+  it("bounds uninterrupted chunks without splitting Unicode or changing untouched text on route failure", async () => {
+    const provider = new FakeAsrProvider();
+    const apply = vi.fn();
+    const refine = vi.fn(async (_: RefinementRequest): Promise<RefinementResult> => { throw new Error("offline"); });
+    const controller = new VoiceInputController({ provider, refiner: { refine }, callbacks: callbacks({
+      inspectEditorRange: () => ({ exists: true, revision: 1, userEdited: false }), applyRefinement: apply
+    }) });
+    await controller.start({ mimeType: "audio/pcm" });
+    const text = "a".repeat(599) + "🍏" + "b".repeat(610) + "  end";
+    provider.emit({ type: "stable", text });
+    await controller.stop();
+    const requests = refine.mock.calls.map(([r]) => r);
+    expect(requests.map(r => r.text).join("")).toBe(text);
+    expect(requests.every(r => r.text.length <= 600 && !/[\uD800-\uDFFF]/u.test(r.text) && (r.precedingText?.length ?? 0) <= 240)).toBe(true);
+    expect(apply).not.toHaveBeenCalled();
+    expect(controller.terminalOutcome).toBe("success");
+  });
+
   it("emits preview and applies refinement only against the accepted revision", async () => {
     const provider = new FakeAsrProvider();
     const events: RefinementEvent[] = [];

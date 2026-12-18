@@ -12,6 +12,7 @@ describe("ManagedDictationRefiner", () => {
     const result = await refiner.refine({
       runId: "voice-one",
       text: "please inspect src/app.ts",
+      precedingText: "old private text" + "a".repeat(240),
       locale: "en-US",
       signal: new AbortController().signal,
       onPreview: () => undefined
@@ -26,6 +27,7 @@ describe("ManagedDictationRefiner", () => {
     expect(requested).toBeDefined();
     expect(JSON.parse(requested?.user ?? "{}")).toMatchObject({
       sourceLanguage: "en-US",
+      precedingText: "a".repeat(240),
       dictationText: "please inspect src/app.ts",
       dictionaryTerms: ["Joko", "Orchestrator"]
     });

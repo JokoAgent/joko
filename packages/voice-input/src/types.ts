@@ -110,6 +110,8 @@ export type RefinementResult =
 export interface RefinementRequest {
   readonly runId: string;
   readonly text: string;
+  /** Bounded context from this run only. Never part of the text to replace. */
+  readonly precedingText?: string;
   readonly locale?: string;
   readonly signal: AbortSignal;
   readonly onPreview: (text: string) => void;

@@ -1122,6 +1122,8 @@ jobs:
           pnpm --filter @joko/adapter-transcription-sauc exec vitest run --reporter=verbose src/provider.test.ts -t 'allocates PCM|fences late provider results'
           pnpm --filter @joko/adapter-transcription-scribe exec vitest run --reporter=verbose src/provider.test.ts -t 'allocates replay storage|bounds recovery'
           pnpm --filter @joko/voice-input exec vitest run --reporter=verbose src/controller.test.ts
+          pnpm --filter @joko/adapter-dictation-refinement exec vitest run --reporter=verbose src/refiner.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/voice-input-settings.test.ts src/voice-input-coordinator.test.ts src/voice-input-connect-service.test.ts
       - name: Verify idle event heartbeat and original cursor replay
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |

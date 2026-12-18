@@ -380,11 +380,12 @@ describe("VoiceInputSettingsController", () => {
 
   it("resolves transcript refinement through one exact authenticated Provider route", async () => {
     const { credentials, store } = await fixture();
+    let generationId = "generation-one";
     const resolveInferenceRoute = vi.fn((backendId: string, providerId: string, modelId: string) => backendId === "backend-one" && providerId === "provider-one" && modelId === "model-one"
       ? {
           backendId,
           providerId,
-          generationId: "generation-one",
+          generationId,
           modelId,
           api: "openai-responses" as const,
           baseUrl: "https://text.example/v1",
@@ -426,13 +427,15 @@ describe("VoiceInputSettingsController", () => {
       refinerModel: { backendId: "backend-one", providerId: "provider-one", modelId: "model-one" }
     });
     expect(controller.describe()).toMatchObject({ support: "supported", supportsRefinement: true });
-    const result = await controller.createRefiner({ dictionaryTerms: [] })?.refine({
+    const refiner = controller.createRefiner({ dictionaryTerms: [] })!;
+    const input = {
       runId: "voice-run",
       text: "please inspect src/app.ts",
       locale: "en-US",
       signal: new AbortController().signal,
       onPreview: () => undefined
-    });
+    };
+    const result = await refiner.refine(input);
 
     expect(resolveInferenceRoute).toHaveBeenCalledWith("backend-one", "provider-one", "model-one");
     expect(result).toEqual({
@@ -441,6 +444,15 @@ describe("VoiceInputSettingsController", () => {
       refinedText: "Please inspect src/app.ts."
     });
     expect(JSON.stringify(store.listSettings().map((record) => record.value))).not.toContain("provider-secret");
+    expect(fetch).toHaveBeenCalledOnce();
+    fetch.mockImplementationOnce(async () => {
+      generationId = "generation-two";
+      return new Response(JSON.stringify({ output_text: JSON.stringify({ text: "Please inspect src/app.ts." }) }));
+    });
+    expect(await refiner.refine(input)).toEqual({ accepted: false, reason: "unavailable" });
+    expect(await refiner.refine(input)).toEqual({ accepted: false, reason: "unavailable" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const next = controller.createRefiner({ dictionaryTerms: [] })!;
     await expect(controller.apply(create(VoiceInputServiceSettingsPatchSchema, {
       refinerFallbackModel: { backendId: "backend-one", providerId: "provider-one", modelId: "model-one" }
     }), "connection-a")).rejects.toMatchObject({ code: "invalid" });
@@ -454,9 +466,11 @@ describe("VoiceInputSettingsController", () => {
     }), "connection-a");
     const retained = await controller.apply(create(VoiceInputServiceSettingsPatchSchema, {}), "connection-a");
     expect(retained.refinerModel).toMatchObject({ backendId: "backend-other", providerId: "provider-one", modelId: "model-one" });
+    expect(await next.refine(input)).toEqual({ accepted: false, reason: "unavailable" });
+    expect(fetch).toHaveBeenCalledTimes(2);
     await expect(controller.apply(create(VoiceInputServiceSettingsPatchSchema, { refinementEnabled: true }), "connection-a"))
       .rejects.toMatchObject({ code: "credential_unavailable" });
-    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(2);
     const cleared = await controller.apply(create(VoiceInputServiceSettingsPatchSchema, { refinerModel: {}, refinerFallbackModel: {} }), "connection-a");
     expect(cleared.refinerModel).toBeUndefined();
     expect(cleared.refinerFallbackModel).toBeUndefined();

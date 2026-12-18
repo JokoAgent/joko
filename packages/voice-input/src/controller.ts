@@ -8,6 +8,7 @@ import {
   validateAudioChunk,
   validateStableWait
 } from "./limits.js";
+import { PauseRefinement } from "./pause-refinement.js";
 import type {
   AsrErrorCategory,
   AsrEvent,
@@ -108,6 +109,7 @@ export class VoiceInputController {
   private recoveryInFlight: Promise<void> | undefined;
   private recoveryAttempts = 0;
   private activeRefinement: ActiveRefinement | undefined;
+  private pauses: PauseRefinement | undefined;
 
   constructor(options: VoiceInputControllerOptions) {
     this.provider = options.provider;
@@ -156,6 +158,7 @@ export class VoiceInputController {
     this.cancelPromise = undefined;
     this.closePromise = undefined;
     this.activeRefinement = undefined;
+    this.pauses = this.refiner && new PauseRefinement(this.refiner, this.runId, locale);
     this.outcome = undefined;
     this.resetStallWindow(false);
     this.setActiveState("listening");
@@ -181,6 +184,7 @@ export class VoiceInputController {
     this.totalAudioDurationMs = totals.durationMs;
     this.audioMsSinceLastSignal += chunk.durationMs;
     if (chunk.voiced) {
+      this.pauses?.voiced(this.clock.now());
       this.speechActivitySeen = true;
       this.voicedAudioMsSinceLastSignal += chunk.durationMs;
     }
@@ -227,6 +231,7 @@ export class VoiceInputController {
 
   /** Detaches callbacks after the host has ended the controller's lifetime. */
   detach(): void {
+    this.pauses?.clear();
     this.stopStallWatchdog();
     this.unsubscribeProvider();
     this.latestTranscript = "";
@@ -292,7 +297,8 @@ export class VoiceInputController {
     text: string,
     range: EditorRangeAcceptance
   ): Promise<void> {
-    if (this.refiner === undefined) return;
+    if (this.pauses === undefined) return;
+    this.pauses.observe(text, this.clock.now());
     const active: ActiveRefinement = {
       runId,
       generation,
@@ -303,9 +309,9 @@ export class VoiceInputController {
     this.activeRefinement = active;
     this.setActiveState("refining");
 
-    let result: Awaited<ReturnType<NonNullable<typeof this.refiner>["refine"]>>;
+    let result: Awaited<ReturnType<PauseRefinement["finish"]>>;
     try {
-      result = await this.refiner.refine({
+      result = await this.pauses.finish({
         runId,
         text,
         ...(this.locale === undefined ? {} : { locale: this.locale }),
@@ -440,7 +446,8 @@ export class VoiceInputController {
         if (normalizeTranscript(text) !== "") this.speechActivitySeen = true;
         this.resetStallWindow(true);
         if (event.type === "stable") this.resolveStableWaiters();
-        if (this.state === "listening") this.publishDraft(text, event.type);
+        this.pauses?.observe(normalizeTranscript(text), this.clock.now());
+        if (this.state === "listening") this.publishDraft(this.pauses?.draft() ?? text, event.type);
         return;
       }
       case "disconnected":
@@ -614,6 +621,7 @@ export class VoiceInputController {
 
   private finishTerminal(state: "done" | "error", outcome: VoiceInputTerminalOutcome): void {
     if (this.outcome !== undefined) return;
+    this.pauses?.clear();
     this.state = state;
     this.outcome = outcome;
     try {
@@ -675,6 +683,12 @@ export class VoiceInputController {
       this.stopStallWatchdog();
       return;
     }
+    const pauses = this.pauses;
+    pauses?.check(this.clock.now(), () => {
+      if (this.pauses === pauses && this.state === "listening" && this.outcome === undefined) {
+        this.publishDraft(pauses.draft(), this.latestTranscriptSource);
+      }
+    });
     const wallMs = this.clock.now() - this.lastSignalAt;
     if (
       this.stallWarned ||

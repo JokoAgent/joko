@@ -270,7 +270,7 @@ export class VoiceInputSettingsController implements VoiceInputProviderFactory {
     readonly refinementInstructions?: string;
     readonly dictionaryTerms: readonly string[];
   }): VoiceRefiner | undefined {
-    const settings = this.#settings();
+    const { value: settings, revision } = this.#record();
     if (!settings.refinementEnabled) return undefined;
     const routes = [settings.refinerModel, settings.refinerFallbackModel];
     const refiners = routes.flatMap((model) => {
@@ -279,19 +279,26 @@ export class VoiceInputSettingsController implements VoiceInputProviderFactory {
       try { route = this.#providers?.resolveInferenceRoute(model.backendId, model.providerId, model.modelId); }
       catch { return []; }
       if (route === undefined) return [];
+      const { generationId } = route;
+      const currentRoute = (signal: AbortSignal) => {
+        const current = !signal.aborted && this.#isConfigurationCurrent(revision)
+          ? this.#providers?.resolveInferenceRoute(model.backendId, model.providerId, model.modelId) : undefined;
+        if (!current || current.generationId !== generationId) {
+          throw new VoiceInputSettingsError("credential_unavailable", "Voice refinement route changed.");
+        }
+        return current;
+      };
       return [new ManagedDictationRefiner({
         ...(input.refinementInstructions === undefined ? {} : { instructions: input.refinementInstructions }),
         dictionaryTerms: input.dictionaryTerms,
-        request: ({ system, user, maxTokens, signal }) => requestManagedTextInference({
-          route,
-          system,
-          user,
-          maxTokens,
-          signal,
-          timeoutMs: 30_000,
-          ...(this.#fetch === undefined ? {} : { fetch: this.#fetch }),
-          ...(signal === undefined ? {} : { signal })
-        })
+        request: async ({ system, user, maxTokens, signal }) => {
+          const result = await requestManagedTextInference({
+            route: currentRoute(signal), system, user, maxTokens, signal, timeoutMs: 30_000,
+            ...(this.#fetch === undefined ? {} : { fetch: this.#fetch })
+          });
+          currentRoute(signal);
+          return result;
+        }
       })];
     });
     if (refiners.length === 0) return undefined;
