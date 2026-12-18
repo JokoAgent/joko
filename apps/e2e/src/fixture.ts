@@ -65,8 +65,9 @@ import {
   type BackendInstanceFactory,
   type OrchestratorConfig
 } from "@joko/orchestrator";
-import { PartnerGroupAttachments, PartnerGroupManager, PartnerGroupSessionRuntime, PartnerGroupWorkspaces,
+import { DEVICE_TERMINAL_LIMITS, DeviceTerminalOwner, PartnerGroupAttachments, PartnerGroupManager, PartnerGroupSessionRuntime, PartnerGroupWorkspaces,
   PartnerNetworkHome, PartnerNetworkHost, PartnerNetworkRuntime } from "@joko/orchestrator/testing";
+import { TerminalProvider } from "@joko/tool-terminal";
 import { ContactStore, OperationalStore, PartnerGroupStore, PartnerNetworkStore, PartnerStore, VoiceDictionaryPeerStore } from "@joko/store";
 import {
   FakeBackendAdapter,
@@ -115,6 +116,7 @@ export interface FixtureOptions {
   /** Bind explicitly enabled private-LAN HTTP to one fixture-owned host interface. */
   readonly publicLanHost?: string;
   readonly terminals?: OrchestratorApplication["terminals"];
+  readonly deviceTerminals?: boolean;
   readonly codeHostProviders?: OrchestratorApplication["codeHostProviders"];
   readonly historyMaintenanceClock?: () => number;
   readonly scheduler?: Pick<ScheduleCoordinatorOptions, "now" | "heartbeatLeaseMs" | "pullRequestProviders">;
@@ -346,7 +348,9 @@ export class OrchestratorE2eFixture {
     for (const adapter of backendInstances.availableAdapters()) {
       if (adapter instanceof InstrumentedFakeAdapter) adapters.set(adapter.id, adapter);
     }
-    const devicePeers = new DevicePeerOwner({ store });
+    const connections = new RecordingConnectionManager(store);
+    const devicePeers = new DevicePeerOwner({ store,
+      localDesktopHostConnection: connection => connections.isLocalDesktopHostConnection(connection) });
     const remoteExecution = auxiliaryServices?.remoteHosts === undefined
       ? undefined
       : new RemoteExecutionRouter({ hosts: auxiliaryServices.remoteHosts, peers: devicePeers });
@@ -475,7 +479,6 @@ export class OrchestratorE2eFixture {
       webDirectory: options.webDirectory ?? join(rootDirectory, "web-not-built"),
       corsOrigins: options.corsOrigins ?? []
     };
-    const connections = new RecordingConnectionManager(store);
     connections.openPairingWindow();
     const serverId = options.serverId ?? options.dictionaryPeerNodeId ?? "orchestrator-e2e";
     const modelWorkingContext = options.modelWorkingContext && auxiliaryServices?.providers !== undefined
@@ -569,6 +572,13 @@ export class OrchestratorE2eFixture {
       serverId, vault: await CredentialVault.open(join(dataDirectory, "credentials", "master.key")) }) : undefined;
     await taskSharingHome?.initialize();
     const serviceCleanups = new Set<() => void>();
+    const deviceTerminals = options.deviceTerminals ? new DeviceTerminalOwner({
+      store, connections, peers: devicePeers, home: rootDirectory,
+      terminals: new TerminalProvider({ maximumTerminals: DEVICE_TERMINAL_LIMITS.maximumTerminals,
+        maximumTerminalsPerSession: DEVICE_TERMINAL_LIMITS.maximumTerminalsPerSession,
+        maximumSettledTerminals: DEVICE_TERMINAL_LIMITS.maximumTerminals, scrollbackLines: 1_000 }),
+      registerCleanup: cleanup => { serviceCleanups.add(cleanup); }
+    }) : undefined;
     const linkspanIdentity = await openLinkspanIdentity({ dataDirectory, serverId, store,
       vault: await CredentialVault.open(join(dataDirectory, "credentials", "master.key")) });
     const groupStore = options.partnerGroups ? new PartnerGroupStore(join(dataDirectory, "partner-groups.db")) : undefined;
@@ -610,6 +620,7 @@ export class OrchestratorE2eFixture {
       store,
       connections,
       devicePeers,
+      ...(deviceTerminals === undefined ? {} : { deviceTerminals }),
       ...(remoteExecution === undefined ? {} : { remoteExecution }),
       serverId,
       linkspanIdentity,
@@ -676,6 +687,7 @@ export class OrchestratorE2eFixture {
           try { await cleanup(); } catch (error) { failures.push(error); }
         };
         for (const cleanup of serviceCleanups) await attempt(cleanup);
+        await attempt(() => deviceTerminals?.dispose());
         await attempt(() => serverAccess?.close());
         await attempt(() => taskSharingHome?.dispose());
         await attempt(() => collaborationGoals?.close());

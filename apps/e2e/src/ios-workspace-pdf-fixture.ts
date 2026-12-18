@@ -29,7 +29,7 @@ async function observePdfTask(): Promise<void> {
   const externalImport = nativeMobileImportFixture();
   let openedForSimulator = false;
   const fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
-    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true,
+    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true,
     serverId: "ios-workspace-pdf", webRtc: true, collaborationGoals: true,
     createAdapter: entry => entry.id === nativeHandoffReceiverId ? new InstrumentedFakeAdapter(entry) : new PdfTaskAdapter(entry),
     observeIdentityTransport: (effect, status) => {

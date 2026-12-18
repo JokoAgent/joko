@@ -39,6 +39,7 @@ import {
   SkillService,
   TargetService,
   TerminalService,
+  DeviceTerminalService,
   ToolService,
   VoiceInputService,
   WorktreeService,
@@ -89,6 +90,7 @@ export interface E2eClients {
   readonly browser: Client<typeof BrowserService>;
   readonly pi: Client<typeof PiService>;
   readonly terminal: Client<typeof TerminalService>;
+  readonly deviceTerminal: Client<typeof DeviceTerminalService>;
   readonly worktree: Client<typeof WorktreeService>;
   readonly taskActivity: Client<typeof TaskActivityService>;
 }
@@ -157,6 +159,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     browser: createClient(BrowserService, transport),
     pi: createClient(PiService, transport),
     terminal: createClient(TerminalService, transport),
+    deviceTerminal: createClient(DeviceTerminalService, transport),
     worktree: createClient(WorktreeService, transport),
     taskActivity: createClient(TaskActivityService, transport)
   };
