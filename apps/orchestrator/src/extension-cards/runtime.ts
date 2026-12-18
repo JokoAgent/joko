@@ -129,6 +129,8 @@ interface Options {
 
 /** Approved logic has a private browser context and a source-bound host bridge.
  * No plugin page is given a Node global, ordinary Connection bearer or UI bridge. */
+export function extensionRuntimeProviderId(extensionId: string): string { return `${extensionId}-runtime`; }
+
 export class ExtensionCardRuntime {
   readonly #instances = new Map<string, Instance>();
   readonly #pendingSubscriptions = new Map<string, { readonly authorityKey: string; readonly queue: SubscriptionQueue }>();
@@ -288,7 +290,7 @@ export class ExtensionCardRuntime {
           taskViewGestures: new Map(), pending: 0, messageHookFailures: 0, messageHooksPending: 0,
           subscriptions, publishingSubscriptions: false };
         this.#instances.set(id, instance);
-        const providerId = `${id}-runtime`, generation = ++this.#generation;
+        const providerId = extensionRuntimeProviderId(id), generation = ++this.#generation;
         const ui = authority.runtime.mcpApps?.ui;
         const tools: PluginAppConfig["tools"] = authority.runtime.tools.map(tool => ({
           name: tool.name, description: tool.description,

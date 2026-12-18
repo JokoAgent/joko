@@ -4,7 +4,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { TerminalPromptRequest } from '../service.js';
-import { ASKPASS_CURL_OPTIONS, ASKPASS_ROUTE_HEADER, ASKPASS_URL, createSystemProcessProbe, verifyAskpassChain, type ProcessProbe } from './processChain.js';
+import { ASKPASS_CURL_OPTIONS, ASKPASS_RECOVERY_CURL_OPTIONS, ASKPASS_RECOVERY_URL, ASKPASS_ROUTE_HEADER, ASKPASS_URL, createSystemProcessProbe,
+  verifyAskpassChain, verifyGithubAskpassRecovery, type ProcessProbe } from './processChain.js';
 import { readAskpassSocketPeer } from './nativeProbe.js';
 
 /**
@@ -18,6 +19,7 @@ import { readAskpassSocketPeer } from './nativeProbe.js';
  */
 
 export const INPUT_HANDOFF_ROUTE_ENV = 'JOKO_INPUT_HANDOFF_ROUTE';
+export const INPUT_HANDOFF_PREFER_TERMINAL_ENV = 'JOKO_INPUT_HANDOFF_PREFER_TERMINAL';
 const PROMPT_MAX_BYTES = 4096;
 
 /** Leave room for mkdtemp's six bytes and the socket name in Darwin's 104-byte sun_path. */
@@ -29,6 +31,8 @@ export interface AskpassHostDeps {
   startTerminalPrompt(request: TerminalPromptRequest): { ok: true; abandon?(): void } | { ok: false };
   /** Teammate owner switch, current policy. Resolves true when 代输入 is off for the task. */
   isDisabledForSession(sessionId: string): Promise<boolean>;
+  /** Read an already authorized tool's availability, without placing an account secret in the terminal. */
+  readonly githubRecovery?: (sessionId: string, assertCurrent: () => void) => string | undefined | Promise<string | undefined>;
   probe?: ProcessProbe;
   uid?: number;
   tmpRoot?: string;
@@ -39,7 +43,7 @@ export interface AskpassHostDeps {
 }
 
 /** POSIX sh helper. It holds no secret; the route value comes from the task env. */
-export function askpassHelperScript(socketPath: string): string {
+export function askpassHelperScript(socketPath: string, githubRecovery = false): string {
   const quoted = `'${socketPath.replace(/'/g, `'\\''`)}'`;
   return [
     '#!/bin/sh',
@@ -49,6 +53,16 @@ export function askpassHelperScript(socketPath: string): string {
     '[ -n "$route" ] && [ -S "$sock" ] || exit 1',
     'curl=/usr/bin/curl',
     '[ -x "$curl" ] || exit 1',
+    ...(githubRecovery ? [
+      'case "$1" in',
+      '  *https://*github.com*)',
+      `    if [ "\${${INPUT_HANDOFF_PREFER_TERMINAL_ENV}:-}" != 1 ]; then`,
+      `      recovery=$(exec "$curl" ${ASKPASS_RECOVERY_CURL_OPTIONS.join(' ')} --unix-socket "$sock" \\`,
+      `        -H "${ASKPASS_ROUTE_HEADER}: $route" --data-urlencode "prompt=$1" ${ASKPASS_RECOVERY_URL}) || recovery=`,
+      '      if [ -n "$recovery" ]; then printf "%s\\n" "$recovery" >&2; exit 1; fi',
+      '    fi ;;',
+      'esac',
+    ] : []),
     // exec keeps this pid, so Joko can check that the asker is this process's parent.
     `exec "$curl" ${ASKPASS_CURL_OPTIONS.join(' ')} --unix-socket "$sock" \\`,
     `  -H "${ASKPASS_ROUTE_HEADER}: $route" \\`,
@@ -183,7 +197,7 @@ export class AskpassHost {
     try {
       const socket = path.join(dir, 's');
       const helper = path.join(dir, 'askpass');
-      await writeFile(helper, askpassHelperScript(socket), { flag: 'wx', mode: 0o700 });
+      await writeFile(helper, askpassHelperScript(socket, this.deps.githubRecovery !== undefined), { flag: 'wx', mode: 0o700 });
       await chmod(helper, 0o700);
       const listener = http.createServer((req, res) => void this.handle(req, res, socket));
       server = listener;
@@ -214,7 +228,8 @@ export class AskpassHost {
       if (!res.headersSent) res.writeHead(403, { 'content-type': 'text/plain', connection: 'close' });
       res.end();
     };
-    if (req.method !== 'POST' || req.url !== '/askpass') return refuse('request');
+    const recovery = req.url === '/auth-recovery' ? this.deps.githubRecovery : undefined;
+    if (req.method !== 'POST' || req.url !== '/askpass' && !recovery) return refuse('request');
     const route = req.headers[ASKPASS_ROUTE_HEADER];
     const binding = typeof route === 'string' ? this.routes.get(route) : undefined;
     if (!binding || typeof route !== 'string') return refuse('request');
@@ -239,6 +254,22 @@ export class AskpassHost {
     const request = { socketPath: socket, route, prompt };
     const verify = () => verifyAskpassChain(this.probe, pid, request, this.uid).catch(() => ({ ok: false, reason: 'process' }) as const);
     try { assertCurrent(); } catch { releasePid(); return refuse('retired'); }
+    if (recovery) {
+      try {
+        const helper = this.helperPath;
+        const verifyRecovery = () => helper === null ? Promise.resolve(false)
+          : verifyGithubAskpassRecovery(this.probe, pid, helper, request, this.uid);
+        if (!await verifyRecovery() || await this.deps.isDisabledForSession(sessionId)) return refuse('');
+        assertCurrent();
+        const guidance = await recovery(sessionId, assertCurrent);
+        if (!guidance || guidance.length > 4096) { res.writeHead(204).end(); return; }
+        if (!await verifyRecovery() || await this.deps.isDisabledForSession(sessionId)) return refuse('');
+        assertCurrent();
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', connection: 'close' }).end(guidance);
+      } catch { refuse(''); }
+      finally { releasePid(); }
+      return;
+    }
     const verdict = await verify();
     if (!verdict.ok) { releasePid(); return refuse(verdict.reason); }
     if (await this.deps.isDisabledForSession(sessionId).catch(() => true)) { releasePid(); return refuse('disabled'); }

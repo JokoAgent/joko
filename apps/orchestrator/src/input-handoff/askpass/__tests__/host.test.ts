@@ -1,7 +1,9 @@
 import { rmdir, stat, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { AskpassHost, askpassTemporaryRoot } from '../host.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ExtensionCatalogDescriptor } from '../../../extension-catalog.js';
+import { AskpassHost, askpassHelperScript, askpassTemporaryRoot } from '../host.js';
+import { githubAskpassRecovery } from '../github-recovery.js';
 
 describe('askpass socket location', () => {
   it('keeps short roots and bounds long and multibyte roots by socket bytes', () => {
@@ -40,4 +42,34 @@ describe('askpass socket location', () => {
     expect((await stat(socket)).isSocket()).toBe(true);
     expect((await stat(helper)).mode & 0o777).toBe(0o700);
   });
+});
+
+it('offers only a connected GitHub OAuth plugin visible to the original task', () => {
+  const entry: ExtensionCatalogDescriptor = { id: 'github-connector', revision: 1n, installed: true, enabled: true, source: 'local',
+    installState: 'installed', name: 'GitHub', description: '', sidebarSupported: false, sidebarVisible: false,
+    tools: [], permissions: [], commands: [], useSupported: false,
+    owner: { kind: 'resource', resourceId: 'original-github-resource', discoveredRevision: 'installed', resourceVersion: 1n },
+    runtime: { extensionEntry: 'fixture', html: 'index.html', tools: [{ name: 'read_pull_request', description: '', inputSchema: {}, readOnly: true }] },
+    setup: { state: 'ready', revision: 1n, fields: [] } };
+  const account = { id: 'configured-account', createdAt: 1, isDefault: true, status: 'connected' as 'connected' | 'expired',
+    clientChanged: false, scopeStale: false, missingScopes: [] };
+  const slot = { key: 'github', label: 'GitHub', clientConfigured: true, clientCustomized: false, scopes: [],
+    authorizeOrigin: 'https://github.com', tokenOrigin: 'https://github.com', accounts: [account] };
+  const hasBridgeToolsForSession = vi.fn(() => true);
+  const check = () => githubAskpassRecovery({ catalog: { snapshot: () => ({ revision: 1n, entries: [entry], recoveredFromCorruption: false }) },
+    accounts: { get: extensionId => ({ extensionId, revision: 1n, slots: [slot] }) }, router: { hasBridgeToolsForSession },
+    sessionId: 'original-task', targetId: 'original-project' });
+  expect(check()).toContain('["github-connector"]');
+  expect(hasBridgeToolsForSession).toHaveBeenCalledWith('github-connector-runtime', 'original-task', 'original-project');
+  hasBridgeToolsForSession.mockReturnValueOnce(false);
+  expect(check()).toBeUndefined();
+  account.status = 'expired';
+  expect(check()).toBeUndefined();
+  account.status = 'connected';
+  slot.tokenOrigin = 'https://another.example';
+  expect(check()).toBeUndefined();
+  const script = askpassHelperScript('/tmp/joko-ih-x/s', true);
+  expect(script).toContain('JOKO_INPUT_HANDOFF_PREFER_TERMINAL');
+  expect(script).toContain('printf "%s\\n" "$recovery" >&2; exit 1');
+  expect(script).toContain('http://joko/askpass');
 });

@@ -31,6 +31,7 @@ export interface InputHandoffCoordinatorOptions {
   readonly liveViewAvailable?: () => boolean;
   readonly describeDevice?: (deviceId: string) => Omit<InputHandoffHolder, "local" | "deviceId">;
   readonly askpass?: Pick<AskpassHostDeps, "platform" | "uid" | "probe" | "tmpRoot" | "baseEnv">;
+  readonly githubRecovery?: AskpassHostDeps["githubRecovery"];
 }
 interface LiveOwner { readonly owner: InputHandoffOwner; window?: LiveHandoffWindow; unlisten?: () => void }
 interface RequestScope { readonly scope: InputHandoffTaskScope; native?: { readonly driver: HandoffDriver; readonly hostPid: number }; operationOwner?: () => void; liveOwners?: Map<string, LiveOwner> }
@@ -75,7 +76,7 @@ export class InputHandoffCoordinator {
         this.#assert(entry.scope); await options.continueAgent(entry.scope, requestId, metadata); this.#assert(entry.scope);
       }
     });
-    this.#askpass = new AskpassHost({ ...options.askpass, isDisabledForSession: options.isDisabledForSession,
+    this.#askpass = new AskpassHost({ ...options.askpass, isDisabledForSession: options.isDisabledForSession, githubRecovery: options.githubRecovery,
       startTerminalPrompt: request => this.#startTerminal(request) });
     this.#sweep = setInterval(() => this.#purge(), 1_000); this.#sweep.unref();
   }

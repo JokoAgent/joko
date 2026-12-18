@@ -62,8 +62,10 @@ const GIT_TRANSPORTS = new Set(['git-remote-http', 'git-remote-https']);
 const COMMAND_MAX = 1000;
 const MAX_PROCESS_ARGUMENT_BYTES = 256 * 1024;
 export const ASKPASS_CURL_OPTIONS = ['-q', '-sS', '-f', '--no-buffer', '--max-time', '3700'] as const;
+export const ASKPASS_RECOVERY_CURL_OPTIONS = ['-q', '-sf', '--max-time', '8'] as const;
 export const ASKPASS_ROUTE_HEADER = 'x-joko-route';
 export const ASKPASS_URL = 'http://joko/askpass';
+export const ASKPASS_RECOVERY_URL = 'http://joko/auth-recovery';
 
 function isSystemPath(file: string): boolean {
   const normal = path.posix.normalize(file);
@@ -85,12 +87,34 @@ interface AskpassRequestIdentity {
   readonly prompt: string;
 }
 
-function isSafeAskpassCurlArgs(process: ProcessFacts, request: AskpassRequestIdentity): boolean {
+function isSafeAskpassCurlArgs(process: ProcessFacts, request: AskpassRequestIdentity, options = ASKPASS_CURL_OPTIONS as readonly string[], url = ASKPASS_URL): boolean {
   const argv = process.argv;
   if (!argv || argv[0] !== '/usr/bin/curl') return false;
-  const expected = [...ASKPASS_CURL_OPTIONS, '--unix-socket', request.socketPath,
-    '-H', `${ASKPASS_ROUTE_HEADER}: ${request.route}`, '--data-urlencode', `prompt=${request.prompt}`, ASKPASS_URL];
+  const expected = [...options, '--unix-socket', request.socketPath,
+    '-H', `${ASKPASS_ROUTE_HEADER}: ${request.route}`, '--data-urlencode', `prompt=${request.prompt}`, url];
   return argv.length === expected.length + 1 && expected.every((value, index) => argv[index + 1] === value);
+}
+
+/** Prove the recovery reader is the exact askpass script under Git's HTTPS transport. */
+export async function verifyGithubAskpassRecovery(probe: ProcessProbe, curlPid: number, helperPath: string,
+  request: AskpassRequestIdentity, userUid: number): Promise<boolean> {
+  const curl = await probe.facts(curlPid);
+  if (!curl || curl.uid !== userUid || !isSafeAskpassCurlArgs(curl, request, ASKPASS_RECOVERY_CURL_OPTIONS, ASKPASS_RECOVERY_URL)) return false;
+  const curlExe = await probe.executable(curl.pid);
+  if (!curlExe || !isSystemPath(curlExe) || path.posix.basename(curlExe) !== 'curl') return false;
+  const shell = await probe.facts(curl.ppid);
+  if (!shell || shell.uid !== userUid || shell.argv?.length !== 3 || argv0Name(shell) !== 'sh'
+    || shell.argv[1] !== helperPath || shell.argv[2] !== request.prompt) return false;
+  const shellExe = await probe.executable(shell.pid);
+  if (!shellExe || !isSystemPath(shellExe) || !['sh', 'bash', 'dash'].includes(path.posix.basename(shellExe))) return false;
+  const git = await probe.facts(shell.ppid);
+  if (!git || git.uid !== userUid) return false;
+  const gitExe = await probe.executable(git.pid);
+  if (!gitExe || !isSystemPath(gitExe) || !GIT_TRANSPORTS.has(path.posix.basename(gitExe))) return false;
+  const promptUrl = request.prompt.match(/\bhttps:\/\/[^\s'"]+/iu)?.[0];
+  try {
+    return new URL(git.argv?.at(-1) ?? '').origin === 'https://github.com' && new URL(promptUrl ?? '').origin === 'https://github.com';
+  } catch { return false; }
 }
 
 /**

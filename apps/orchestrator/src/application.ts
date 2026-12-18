@@ -326,6 +326,7 @@ import { PartnerImportRuntime } from "./partner-import-runtime.js";
 import { adoptPartnerImportSettings, createPartnerImportEffects, isSavedPackageMissingDefault, preparePartnerImportCreation } from "./partner-import-effects.js";
 import { ExtensionRoutineRuntime } from "./extension-routine-runtime.js";
 import { ExtensionCardRuntime } from "./extension-cards/runtime.js";
+import { githubAskpassRecovery } from "./input-handoff/askpass/github-recovery.js";
 import { ExtensionFormHost } from "./extension-form-host.js";
 import { ExtensionNodeWorkers } from "./extension-cards/node-workers.js";
 import { ExtensionNetworkConnections } from "./extension-cards/network-connections.js";
@@ -2909,6 +2910,14 @@ export async function createOrchestratorApplication(
     publish: (sessionId, snapshot) => inputHandoffNotifications!.publish(sessionId, snapshot),
     notifyOwner: (sessionId, snapshot) => inputHandoffNotifications!.notify(sessionId, snapshot),
     isDisabledForSession: async sessionId => inputHandoffDisabled(sessionId),
+    githubRecovery: (sessionId, assertCurrent) => {
+      assertCurrent();
+      const { targetId, remoteWorkspace } = store.getSession(sessionId).descriptor;
+      if (remoteWorkspace !== undefined) return undefined;
+      const guidance = githubAskpassRecovery({ catalog: extensionCatalog, accounts: extensionOAuthAccounts, router: mcpRouter, sessionId, targetId });
+      assertCurrent();
+      return guidance;
+    },
     captureScope: identity => {
       const workspace = sessionHost.captureToolWorkspace(identity);
       const assertCurrent = () => {

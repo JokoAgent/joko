@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ASKPASS_CURL_OPTIONS, ASKPASS_ROUTE_HEADER, ASKPASS_URL, verifyAskpassChain, type ProcessFacts, type ProcessProbe } from '../processChain.js';
+import { ASKPASS_CURL_OPTIONS, ASKPASS_RECOVERY_CURL_OPTIONS, ASKPASS_RECOVERY_URL, ASKPASS_ROUTE_HEADER, ASKPASS_URL,
+  verifyAskpassChain, verifyGithubAskpassRecovery, type ProcessFacts, type ProcessProbe } from '../processChain.js';
 
 const USER = 501;
 const SOCK = '/tmp/joko-ih-x/s';
@@ -68,6 +69,23 @@ describe('askpass asker check', () => {
       { pid: 200, ppid: 1, uid: USER, args: 'git push origin main' },
     ]);
     expect(verdict).toEqual({ ok: true, asker: { program: 'git', command: 'git push origin main' } });
+  });
+
+  it('only reads GitHub recovery for the original system curl, askpass and Git HTTPS chain', async () => {
+    const request = { ...REQUEST, prompt: "Username for 'https://github.com': " };
+    const helper = '/tmp/joko-ih-x/askpass';
+    const argv = ['/usr/bin/curl', ...ASKPASS_RECOVERY_CURL_OPTIONS, '--unix-socket', SOCK,
+      '-H', `${ASKPASS_ROUTE_HEADER}: ${request.route}`, '--data-urlencode', `prompt=${request.prompt}`, ASKPASS_RECOVERY_URL];
+    const origin = 'https://github.com/workspace/repository.git';
+    const curl = { pid: 100, ppid: 200, uid: USER, argv, args: argv.join(' '), exe: '/usr/bin/curl' };
+    const shell = { pid: 200, ppid: 300, uid: USER, argv: ['/bin/sh', helper, request.prompt], args: '', exe: '/usr/bin/dash' };
+    const git = { pid: 300, ppid: 1, uid: USER, argv: ['git-remote-https', 'origin', origin], args: '', exe: '/usr/lib/git-core/git-remote-https' };
+    const check = (entries: Parameters<typeof probe>[0]) => verifyGithubAskpassRecovery(probe(entries), 100, helper, request, USER);
+    expect(await check([curl, shell, git])).toBe(true);
+    expect(await check([curl, { ...shell, argv: ['/bin/sh', '/tmp/other/askpass', request.prompt] }, git])).toBe(false);
+    expect(await check([curl, shell, { ...git, argv: ['git-remote-https', 'origin', 'https://other.example/repo'] }])).toBe(false);
+    expect(await check([curl, shell, { ...git, exe: '/tmp/git-remote-https' }])).toBe(false);
+    expect(await verifyAskpassChain(probe([curl, shell, git]), 100, request, USER)).toMatchObject({ ok: false });
   });
 
   it('refuses when the asking process is not the helper', async () => {

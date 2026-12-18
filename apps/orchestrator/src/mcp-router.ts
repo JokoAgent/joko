@@ -822,6 +822,13 @@ export class McpRouter {
     return this.#localCodexApproval?.(sessionId, targetId, serverId, toolName) === true;
   }
 
+  hasBridgeToolsForSession(providerId: string, sessionId: string, targetId: string): boolean {
+    const provider = this.#bridgeToolProviders.get(providerId);
+    if (!provider?.available || provider.includeInSnapshot === false) return false;
+    if (provider.includeForSession ? !provider.includeForSession(sessionId, targetId) : provider.includeForTarget?.(targetId) === false) return false;
+    return (provider.toolsForSession?.(sessionId, targetId) ?? provider.tools).length > 0;
+  }
+
   registerBridgeToolProvider(provider: BridgeToolProvider): () => void {
     this.#assertInitialized();
     nonBlank(provider.id, "Bridge Tool Provider ID");
