@@ -58,7 +58,7 @@ type AuditDedicatedHardwareSdkDirectory = (
 
 const require = createRequire(import.meta.url);
 const packagedAudit = require("../scripts/audit-packaged.cjs") as {
-  readonly auditNativeGamepad: (root: string, platform: "win32" | "darwin" | "linux", targetArch: string) => Promise<void>;
+  readonly auditNativeGamepad: (root: string, platform: string, targetArch: string) => Promise<void>;
   readonly auditNativeHardware: (root: string, platform: "win32" | "darwin" | "linux", targetArch: string) => Promise<void>;
   readonly auditNativeSystemFrontmostInput: (root: string, platform: "win32" | "darwin" | "linux", targetArch: string) => Promise<void>;
   readonly auditDedicatedHardwareSdkDirectory: AuditDedicatedHardwareSdkDirectory;
