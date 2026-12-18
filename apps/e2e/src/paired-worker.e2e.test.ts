@@ -16,6 +16,7 @@ import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resolvePermi
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, REAL_PI_RESPONSE_TEXT, RealPiSystemFixture } from "./real-pi-fixture.js";
 import { startPairedWorkerService } from "./paired-worker-service-process.js";
 import { createDispatchPhone, pairWorkerPhone } from "./paired-worker-mobile.js";
+import { readerLaunch, withAnnouncement } from "./screen-reader.js";
 
 async function mutate(actor: PairedClient, payload: MessageInitShape<typeof contract.OperationMutationSchema>["payload"]) {
   const operation = await submit(actor.clients.operation, actor.connectionId, create(contract.OperationMutationSchema, { payload }));
@@ -46,6 +47,103 @@ async function allowWorkerModel(operator: PairedClient) {
   await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "modelAccess", value: { ...model, access: { modelIds: [REAL_PI_MODEL_ID] } } } });
 }
 
+async function startDispatchPeer(lead: RealPiSystemFixture, execution: RealPiSystemFixture, peer: PairedClient) {
+  const directory = join(await realpath(execution.rootDirectory), "dispatch-peer");
+  await mkdir(directory, { mode: 0o700 });
+  if (process.platform === "win32") await makeWindowsDirectoryPrivate(directory);
+  const credentialPath = join(directory, "credential");
+  await writePrivateFixture(credentialPath, peer.authKey);
+  return startServiceDevicePeerAgent(execution.application, { controllerOrigin: lead.baseUrl, controllerServerId: lead.application.serverId,
+    connectionId: peer.connectionId, deviceId: peer.deviceId, stateDirectory: directory, credentialPath });
+}
+
+it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR)(
+  "announces the paired execution computer and dispatches its original Partner through production Web", { timeout: 150_000 }, async () => {
+    const lead = await RealPiSystemFixture.start({ enableInternalServer: true, workspaceTrusted: true, webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+    let execution: RealPiSystemFixture | undefined, agent: Awaited<ReturnType<typeof startServiceDevicePeerAgent>> | undefined, browser: Browser | undefined;
+    try {
+      const host = execution = await RealPiSystemFixture.start({ enableInternalServer: true, workspaceTrusted: true, corsOrigins: [lead.baseUrl],
+        providerResponder: () => ({ kind: "text", text: "REMOTE_REVIEW_COMPLETE" }) });
+      const owner = await lead.pair("Review lead", contract.DeviceKind.DESKTOP);
+      const computer = "Review computer", browserName = "Review Web";
+      const peer = await lead.pair(computer, contract.DeviceKind.SERVICE);
+      const operator = await host.pair("Execution owner", contract.DeviceKind.DESKTOP);
+      await allowPeer(owner, peer);
+      await allowWorkerModel(operator);
+      const partners = operator.clients.partner;
+      const directory = (await partners.getPartnerDirectory({})).directory!;
+      const identitySource = "You are the original remote editor. Review the release with the execution team.";
+      const description = "Reviews the release";
+      const original = (await partners.createPartner({
+        requestId: "paired-worker-partner", expectedDirectoryRevision: directory.revision,
+        draft: create(contract.PartnerDraftSchema, { displayName: "Amber", description, identitySource,
+          avatar: { value: { case: "presetId", value: "orbit" } }, templateId: "general", usesDirectoryDefaults: false,
+          capabilities: { modelChain: [{ ...model, modelId: REAL_PI_MODEL_ID }], permissionMode: contract.PermissionMode.AUTO } })
+      })).partner!;
+      agent = await startDispatchPeer(lead, host, peer);
+      const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+        ...model, targetId, modelId: REAL_PI_MODEL_ID, displayName: "Release lead", permissionMode: contract.PermissionMode.AUTO
+      })));
+      const generation = (await owner.clients.session.getSession({ sessionId })).session!.nativeBinding!.runtimeGeneration;
+      const api = owner.clients.collaboration;
+      const goal = (await api.createCollaborationGoal({ operationId: "remote-review", leadSessionId: sessionId, expectedSessionGeneration: generation,
+        title: "Release review", objective: "Review the original release." })).tree!.goal!;
+      const scope = { callerLeadSessionId: sessionId, goalId: goal.goalId };
+      await waitFor(() => api.listCollaborationExecutionTargets(scope), value => value.devices.some(row => row.route?.targetDeviceId === peer.deviceId),
+        "the original trusted execution device", 35_000);
+      browser = await chromium.launch(readerLaunch(process.env.JOKO_BROWSER_EXECUTABLE!));
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+      await page.goto(`${lead.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
+      await pairMountedNode(page, lead, browserName);
+      const store = lead.application.store;
+      const controller = store.listDevices().find(row => row.name === browserName)!;
+      store.setDeviceControlRelation({ controllerDeviceId: controller.id, targetDeviceId: peer.deviceId, outboundEnabled: true, inboundAllowed: true });
+      await page.getByRole("button", { name: "Open collaboration", exact: true }).click();
+      const panel = page.locator(".collaboration-panel");
+      await panel.locator(".collaboration-panel__create-worker > summary").click();
+      const form = panel.locator(".collaboration-panel__create-worker form");
+      const region = panel.getByRole("region", { name: "Paired execution computers" });
+      await region.getByRole("button", { name: "Find execution computers" }).click();
+      await region.getByRole("combobox", { name: "Paired execution computers" }).selectOption(peer.deviceId);
+      const target = region.getByRole("combobox", { name: "Target", exact: true });
+      await target.or(region.getByRole("alert")).waitFor();
+      expect(await region.getByRole("alert").count()).toBe(0);
+      await target.selectOption(targetId);
+      await region.getByRole("combobox", { name: "Model", exact: true }).selectOption(JSON.stringify([REAL_PI_PROVIDER_ID, REAL_PI_MODEL_ID]));
+      const picker = region.getByRole("group", { name: "Worker Partner", exact: true });
+      const standard = picker.getByRole("radio", { name: "Standard Worker", exact: true });
+      const amber = picker.getByRole("radio", { name: original.displayName, exact: true });
+      expect(await standard.isChecked()).toBe(true);
+      await withAnnouncement("remote standard", ["Standard Worker"], () => standard.focus());
+      await withAnnouncement("remote partner", [original.displayName, description, computer], () => standard.press("ArrowRight"));
+      expect(await amber.isChecked()).toBe(true);
+      const hint = `${description} · Uses the Partner profile on ${computer}.`;
+      await picker.getByText(hint, { exact: true }).waitFor();
+      expect(await amber.evaluate(input => input === document.activeElement)).toBe(true);
+      const label = "Release editor", assignment = "Review the original release summary.";
+      await form.getByLabel("Label", { exact: true }).fill(label);
+      await form.getByLabel("Role", { exact: true }).fill("Editor");
+      await form.getByLabel("Initial assignment").fill(assignment);
+      await form.getByRole("button", { name: "Create on the selected computer", exact: true }).click();
+      const { tree } = await waitFor(() => api.getCollaborationGoal({ goalId: goal.goalId, viewerSessionId: sessionId }),
+        result => result.tree?.pairedWorkers[0]?.state === "ready", "the paired Partner dispatch", 50_000);
+      expect(tree?.workers).toHaveLength(0);
+      expect(tree?.pairedWorkers).toHaveLength(1);
+      const worker = tree!.pairedWorkers[0]!;
+      expect(worker).toMatchObject({ deviceId: peer.deviceId, deviceName: computer, label, project: {
+        serverId: host.application.serverId, targetId, ...model, modelId: REAL_PI_MODEL_ID,
+        partner: { id: original.partnerId, profileVersion: original.profileVersion } } });
+      expect(store.findSession(worker.sessionId)).toBeUndefined();
+      expect(host.application.store.getSession(worker.sessionId).descriptor.id).toBe(worker.sessionId);
+      await waitFor(async () => host.providerRequests.map(request => JSON.stringify(request.body)),
+        bodies => bodies.some(body => body.includes(identitySource) && body.includes(assignment)), "the execution Partner and assignment in Pi", 30_000);
+      expect(lead.providerRequests).toHaveLength(0);
+    } finally {
+      await browser?.close();
+      try { await agent?.close(); } finally { try { await execution?.close({ removeRoot: true }); } finally { await lead.close({ removeRoot: true }); } }
+    }
+  });
+
 it("opens the original paired Worker directly from its dispatch receipt", { timeout: 180_000 }, async () => {
   const phoneLabel = "Phone reviewer", browserLabel = "Browser reviewer", answer = "The review Worker is ready.";
   let assignment: { prompt: string; args: Record<string, unknown>; callId: string } | undefined;
@@ -66,13 +164,7 @@ it("opens the original paired Worker directly from its dispatch receipt", { time
     const operator = await execution.pair("Execution owner", contract.DeviceKind.DESKTOP);
     await allowPeer(owner, peer);
     await allowWorkerModel(operator);
-    const directory = join(await realpath(execution.rootDirectory), "dispatch-peer");
-    await mkdir(directory, { mode: 0o700 });
-    if (process.platform === "win32") await makeWindowsDirectoryPrivate(directory);
-    const credentialPath = join(directory, "credential");
-    await writePrivateFixture(credentialPath, peer.authKey);
-    agent = await startServiceDevicePeerAgent(execution.application, { controllerOrigin: lead.baseUrl, controllerServerId: lead.application.serverId,
-      connectionId: peer.connectionId, deviceId: peer.deviceId, stateDirectory: directory, credentialPath });
+    agent = await startDispatchPeer(lead, execution, peer);
     const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
       ...model, targetId, modelId: REAL_PI_MODEL_ID, displayName: "Lead for original dispatch", permissionMode: contract.PermissionMode.BYPASS_PERMISSIONS
     })));

@@ -1405,6 +1405,8 @@ jobs:
           desktop_packages=()
           if [[ "${{ matrix.workload }}" == product ]]; then
             desktop_packages=(dbus-daemon gnome-keyring libsecret-tools)
+          elif [[ "${{ matrix.workload }}" == browser-regressions ]]; then
+            desktop_packages=(dbus-daemon at-spi2-core orca speech-dispatcher speech-dispatcher-espeak-ng espeak-ng pulseaudio pulseaudio-utils gsettings-desktop-schemas)
           fi
           sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes build-essential pkg-config libxcb1-dev libxcb-res0-dev libxcb-xkb-dev libwayland-dev libwayland-bin libxkbcommon-dev libjson-c-dev libturbojpeg0-dev libpng-dev libx11-dev libxtst-dev ripgrep xauth xvfb openbox x11-utils apparmor "${desktop_packages[@]}"
 
@@ -1888,6 +1890,22 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'hydrates attached native history'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.event-projection.test.ts -t 'keeps the live Pi answer visible once'
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-provisional-model-group-mounted-browser.e2e.test.ts src/real-pi-thinking-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/provisional-model-group.log"
+
+      - name: Hear pinned task locations and Worker identities through Orca (Linux)
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          xvfb-run --auto-servernum --server-args="-screen 0 1600x1100x24" bash scripts/ci/run-linux-gui.sh \
+            dbus-run-session -- python3 scripts/ci/run-linux-screen-reader.py \
+            pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose --no-file-parallelism \
+            src/session-events.e2e.test.ts src/collaboration-mounted-browser.e2e.test.ts src/paired-worker.e2e.test.ts \
+            -t 'announces the original project and device|selects the original Worker Partner by keyboard|announces the paired execution computer' \
+            2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/orca.log"
+          test "$(grep -c 'voiced frames after the final fragment' "$RUNNER_TEMP/joko-ci-logs/orca.log")" -eq 12
+        env:
+          XDG_SESSION_TYPE: x11
+          WAYLAND_DISPLAY: ""
 
       - name: Check committed workspace trust and the paired Collaboration project (Linux)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}

@@ -20,6 +20,7 @@ import {
   RealPiSystemFixture
 } from "./real-pi-fixture.js";
 import { pairMountedNode, waitFor } from "./fixture.js";
+import { readerLaunch, withAnnouncement } from "./screen-reader.js";
 
 const GOAL_TITLE = "Mounted collaboration Goal";
 const GOAL_OBJECTIVE = "Prove the production Web collaboration lifecycle and durable recovery.";
@@ -77,7 +78,7 @@ describe("mounted Collaboration Goal product chain", () => {
       backendId: "pi", targetId: "workspace-real-pi", displayName: "Identity lead",
       providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off", permissionMode: PermissionMode.AUTO
     }), "mounted-worker-identity-lead"));
-    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    browser = await chromium.launch(readerLaunch(requiredEnvironment("JOKO_BROWSER_EXECUTABLE")));
     const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
     await page.goto(`${node.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
     await pairMountedNode(page, node, "Worker identity Web");
@@ -93,7 +94,8 @@ describe("mounted Collaboration Goal product chain", () => {
     const indigo = picker.getByRole("radio", { name: original.displayName, exact: true });
     await picker.locator(".partner-avatar--orbit").waitFor({ state: "visible" });
     expect(await standard.isChecked()).toBe(true);
-    await standard.press("ArrowRight");
+    await withAnnouncement("local standard", ["Standard Worker"], () => standard.focus());
+    await withAnnouncement("local partner", [original.displayName, description], () => standard.press("ArrowRight"));
     expect(await indigo.isChecked()).toBe(true);
     await page.keyboard.press("ArrowLeft");
     expect(await standard.isChecked()).toBe(true);

@@ -198,6 +198,9 @@ describe("CollaborationGoalPanel", () => {
     expect(choices.querySelector("legend")?.textContent).toBe("collaboration.workerPartner");
     expect(radios[0]?.checked).toBe(true);
     expect(radios[0]?.closest("label")?.textContent).toBe("collaboration.standardWorker");
+    const descriptionId = radios[1]?.getAttribute("aria-describedby");
+    expect(document.getElementById(descriptionId ?? "")?.textContent).toBe(partner.description);
+    expect(document.getElementById(descriptionId ?? "")?.hidden).toBe(true);
     expect(label("Editor").querySelector(".partner-avatar--orbit")).not.toBeNull();
     await act(async () => {
       required(label("Editor").querySelector("input")).click();
@@ -208,6 +211,7 @@ describe("CollaborationGoalPanel", () => {
     expect(choices.textContent).toContain(partner.description);
     expect(radios[0]?.hasAttribute("aria-describedby")).toBe(false);
     expect(radios[1]?.getAttribute("aria-describedby")).toBe(choices.querySelector("p")?.id);
+    expect(radios[1]?.getAttribute("aria-describedby")).toBe(descriptionId);
     await act(async () => { button("collaboration.addWorker", form).click(); await settle(); });
     const draft = createCollaborationWorker.mock.calls[0]?.[1];
     expect(draft).toMatchObject({ label: "Reviewer", partner, targetId: "target-one" });
@@ -307,6 +311,9 @@ describe("CollaborationGoalPanel", () => {
     await pick(1, project.targetId);
     await pick(2, JSON.stringify(["native-provider", "allowed"]));
     const choices = required(section.querySelector<HTMLFieldSetElement>(".worker-identity-picker"));
+    const remoteRadio = required(choices.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]);
+    const locationId = remoteRadio.getAttribute("aria-describedby");
+    expect(document.getElementById(locationId ?? "")?.textContent).toContain("collaboration.workerPartnerLocation");
     await act(async () => { required(choices.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]).click(); await settle(); });
     expect(choices.textContent).toContain("collaboration.workerPartnerLocation");
     expect(host.querySelectorAll(".worker-identity-picker")).toHaveLength(1);

@@ -41,6 +41,7 @@ import { chromium, type Browser, type Page, type Request } from "playwright-core
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, PromptRecordingFakeAdapter, waitFor } from "./fixture.js";
+import { readerLaunch, withAnnouncement } from "./screen-reader.js";
 import {
   abortRunMutation,
   archiveMutation,
@@ -1257,7 +1258,8 @@ describe("session host, durable events, and reconnect semantics", () => {
     expect(fixture.application.store.listRuns({})).toHaveLength(0);
   });
 
-  mountedTimelineIt("announces the original project and device of identical pinned task titles in Chromium", { timeout: 100_000 }, async () => {
+  mountedTimelineIt("announces the original project and device of identical pinned task titles in Chromium",
+    { timeout: process.env.JOKO_ORCA_SESSION ? 270_000 : 100_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start({ serverId: "pinned-task-home", webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
     const home = fixture;
     const remote = await OrchestratorE2eFixture.start({ serverId: "pinned-task-studio", corsOrigins: [home.baseUrl],
@@ -1303,7 +1305,7 @@ describe("session host, durable events, and reconnect semantics", () => {
       await waitFor(() => remoteOwner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "the original remote pinned reply");
       const studioName = "Pinned tasks Studio Web";
 
-      browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+      browser = await chromium.launch(readerLaunch(process.env.JOKO_BROWSER_EXECUTABLE!));
       const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: "en-US" });
       await page.goto(home.baseUrl);
       await pairMountedNode(page, remote, studioName);
@@ -1316,13 +1318,15 @@ describe("session host, durable events, and reconnect semantics", () => {
       await switcher.locator("summary").click();
 
       const identities = [
-        { id: northTask, location: `Roadmap (${north.path})` }, { id: southTask, location: `Roadmap (${south.path})` },
-        { id: dialogueTask, location: "Dialogue" }, { id: remoteTask, location: `Roadmap · ${studioName}`, remote: true }
+        { id: northTask, location: `Roadmap (${north.path})`, words: ["Roadmap", north.id] },
+        { id: southTask, location: `Roadmap (${south.path})`, words: ["Roadmap", south.id] },
+        { id: dialogueTask, location: "Dialogue", words: ["Dialogue"] },
+        { id: remoteTask, location: `Roadmap · ${studioName}`, words: ["Roadmap", studioName], remote: true }
       ];
       const accessibility = await page.context().newCDPSession(page);
       const verifyLayout = async (container: string) => {
         const { root } = await accessibility.send("DOM.getDocument");
-        for (const { id, location, remote } of identities) {
+        for (const { id, location, remote, words } of identities) {
           const selector = `${container} button[data-session-id="${id}"]${remote ? "[data-machine-profile]" : ":not([data-machine-profile])"}`;
           const row = page.locator(selector);
           await row.waitFor({ state: "visible" });
@@ -1332,6 +1336,7 @@ describe("session host, durable events, and reconnect semantics", () => {
           expect(node?.role?.value).toBe("button");
           expect(node?.name?.value).toContain(`${title} · ${location} · `);
           expect(await row.evaluate(element => (element as HTMLButtonElement).tabIndex)).toBe(0);
+          await withAnnouncement(container, [title, ...words], () => row.focus());
         }
       };
       await verifyLayout(".session-section--pinned");
