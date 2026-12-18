@@ -96,6 +96,87 @@ packagedIt("imports original histories from the packaged Home and the current pr
   });
 });
 
+packagedIt("starts the packaged gamepad helper for preview, keeps its process across USB changes and retires it on leave",
+  { timeout: 150_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start();
+    const { application } = await launchSettingsDesktop();
+    const page = await application.firstWindow();
+    const owner = await application.evaluate(({ app }) => ({ pid: process.pid, packaged: app.isPackaged, exe: app.getPath("exe") }));
+    expect(owner.packaged).toBe(true);
+    const binary = process.platform === "win32" ? "joko-windows-gamepad-helper.exe"
+      : process.platform === "darwin" ? "joko-macos-gamepad-helper" : "joko-linux-gamepad-helper";
+    const helper = await realpath(resolve(dirname(owner.exe), process.platform === "darwin" ? "../Resources" : "resources",
+      "native-gamepad", binary));
+    const processes = () => gamepadChildProcesses(owner.pid, helper);
+    await pairSettingsDesktop(page, fixture);
+    const snapshot = () => page.evaluate(async () => {
+      const desktop = (window as Window & { jokoDesktop?: { capabilities: string[];
+        nativeGamepad: { getSnapshot(): Promise<{ status: string; revision: number }> } } }).jokoDesktop;
+      if (!desktop?.capabilities.includes("hardware.nativeGamepad")) throw new Error("Missing packaged gamepad capability.");
+      return desktop.nativeGamepad.getSnapshot();
+    });
+    expect((await snapshot()).status).toBe("idle");
+    expect(await processes()).toEqual([]);
+    await page.evaluate(() => { location.hash = "/settings/shortcuts"; });
+    const preview = page.locator("[data-gamepad-preview]");
+    await preview.waitFor();
+    const enabled = preview.getByRole("switch", { name: /^(Enable gamepad input|启用手柄输入)$/u });
+    const usb = preview.getByRole("switch", { name: /^(Nintendo Switch 2 over USB|Nintendo Switch 2 USB 手柄)$/u });
+    expect(await enabled.getAttribute("aria-checked")).toBe("false");
+    expect(await usb.getAttribute("aria-checked")).toBe("true");
+    await expect.poll(async () => (await snapshot()).status, { timeout: 15_000 }).toMatch(/^(waiting|connected)$/u);
+    const initial = await processes();
+    expect(initial).toHaveLength(1);
+    for (const value of ["false", "true"]) {
+      await usb.click();
+      await expect.poll(() => usb.getAttribute("aria-checked")).toBe(value);
+      await preview.getByRole("button", { name: /^(Check again|重新检查)$/u, exact: true }).click();
+      expect(await processes()).toEqual(initial);
+      expect((await snapshot()).status).toMatch(/^(waiting|connected)$/u);
+    }
+    const last = await snapshot();
+    await page.evaluate(() => { location.hash = "/settings/general"; });
+    await preview.waitFor({ state: "detached" });
+    await expect.poll(async () => (await snapshot()).status, { timeout: 15_000 }).toBe("idle");
+    expect((await snapshot()).revision).toBeGreaterThan(last.revision);
+    await expect.poll(processes, { timeout: 15_000 }).toEqual([]);
+  });
+
+// Only inspect direct children of the packaged process launched by this test.
+// A waiting snapshot alone cannot establish that the native child stayed alive.
+async function gamepadChildProcesses(parent: number, executable: string): Promise<number[]> {
+  if (!Number.isSafeInteger(parent) || parent <= 0) throw new Error("Invalid packaged Desktop PID.");
+  const run = promisify(execFile);
+  if (process.platform === "win32") {
+    const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ParentProcessId = " + parent
+        + "' | Where-Object { $_.ExecutablePath -eq $env:JOKO_EXPECTED_GAMEPAD } | Select-Object -ExpandProperty ProcessId"],
+    { windowsHide: true, timeout: 10_000, env: { ...process.env, JOKO_EXPECTED_GAMEPAD: executable } });
+    return stdout.trim().split(/\s+/u).filter(Boolean).map(Number);
+  }
+  const { stdout } = await run("ps", ["-ax", "-o", "pid=,ppid="], { timeout: 10_000 });
+  const children = stdout.trim().split("\n").map(line => line.trim().split(/\s+/u).map(Number))
+    .filter(([, ppid]) => ppid === parent).map(([pid]) => pid!);
+  if (!children.length) return [];
+  if (process.platform === "darwin") {
+    const files = await run("/usr/sbin/lsof", ["-nP", "-a", "-p", children.join(","), "-d", "txt", "-Fpn"], { timeout: 10_000 });
+    return files.stdout.split(/^p/mu).filter(section => section.split("\n").includes("n" + executable))
+      .map(section => Number(section.split("\n")[0]));
+  }
+  const paths = await Promise.all(children.map(async pid => {
+    try {
+      // Sandboxed renderers can deny access to /exe. Only inspect the helper's executable.
+      const name = await readFile(`/proc/${pid}/comm`, "utf8");
+      if (!name.startsWith("joko-linux-game")) return undefined;
+      return await realpath(`/proc/${pid}/exe`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  }));
+  return children.filter((_, index) => paths[index] === executable);
+}
+
 packagedIt("keeps Vim draft redo in the original packaged Desktop task", { timeout: 150_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start();
   const owner = await fixture.pair("Packaged Vim observer");

@@ -644,6 +644,7 @@ describe("main application preload deep-link occurrence fence", () => {
       "joko:main-document:occurrence:get",
       "joko:extension-forms:document",
       "joko:files:open-with:document:capture",
+      "joko:native-gamepad:document:capture",
       "joko:native-task-status:availability:get",
       "joko:locale:preferred-system:get"
     ]);
@@ -771,12 +772,13 @@ describe("application preload open-with Document occurrence fence", () => {
 });
 
 describe("application preload native gamepad Document occurrence fence", () => {
-  it("advertises the capability only after capture and privately binds every request", async () => {
+  const platforms = ["darwin", "win32", "linux"] as const;
+  it.each(platforms)("advertises the capability only after capture and privately binds every request on %s", async platform => {
     const loaded = loadPreload(
       "document-current",
       { randomUUID: () => MAIN_DOCUMENT_CLAIM },
       "en",
-      "darwin",
+      platform,
       "native-gamepad-current"
     );
 
@@ -785,6 +787,7 @@ describe("application preload native gamepad Document occurrence fence", () => {
       "joko:linkspan:document",
       "joko:main-document:occurrence:get",
       "joko:extension-forms:document",
+      ...(platform === "win32" ? ["joko:files:open-with:document:capture"] : []),
       "joko:native-gamepad:document:capture",
       "joko:native-task-status:availability:get",
       "joko:locale:preferred-system:get"
@@ -813,12 +816,12 @@ describe("application preload native gamepad Document occurrence fence", () => {
     );
   });
 
-  it("fails closed without advertising or invoking when capture is rejected", async () => {
+  it.each(platforms)("fails closed without advertising or invoking when capture is rejected on %s", async platform => {
     const loaded = loadPreload(
       "document-current",
       { randomUUID: () => MAIN_DOCUMENT_CLAIM },
       "en",
-      "darwin",
+      platform,
       null
     );
 
@@ -829,6 +832,12 @@ describe("application preload native gamepad Document occurrence fence", () => {
     await expect(loaded.nativeGamepad.probe()).rejects.toThrow(/unavailable/u);
     expect(loaded.invoke.mock.calls.some(([channel]) => String(channel).startsWith("joko:native-gamepad:")))
       .toBe(false);
+  });
+
+  it("does not claim a native sampler on an unsupported platform", () => {
+    const loaded = loadPreload("document-current", { randomUUID: () => MAIN_DOCUMENT_CLAIM }, "en", "freebsd");
+    expect(loaded.synchronousChannels).not.toContain("joko:native-gamepad:document:capture");
+    expect(loaded.exposed["capabilities"]).not.toContain("hardware.nativeGamepad");
   });
 });
 

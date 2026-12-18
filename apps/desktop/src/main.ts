@@ -9551,7 +9551,8 @@ function registerIpc(): void {
       : undefined;
   });
   ipcMain.on(DESKTOP_CHANNELS.nativeGamepadCaptureDocument, (event, ...parameters: unknown[]) => {
-    event.returnValue = process.platform === "darwin" && parameters.length === 1
+    event.returnValue = (process.platform === "darwin" || process.platform === "win32" || process.platform === "linux")
+      && parameters.length === 1
       && isDesktopMainDocumentClaim(parameters[0])
       ? captureNativeGamepadDocumentForSender(event, parameters[0])
       : undefined;

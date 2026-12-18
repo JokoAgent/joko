@@ -354,6 +354,7 @@ const openWithDocumentOccurrence = isDesktopDeepLinkOccurrence(openWithDocumentO
   ? openWithDocumentOccurrenceValue
   : undefined;
 const nativeGamepadDocumentOccurrenceValue: unknown = process.platform === "darwin"
+  || process.platform === "win32" || process.platform === "linux"
   ? ipcRenderer.sendSync(DESKTOP_CHANNELS.nativeGamepadCaptureDocument, mainDocumentPreloadClaim)
   : undefined;
 const nativeGamepadDocumentOccurrence = isDesktopDeepLinkOccurrence(nativeGamepadDocumentOccurrenceValue)
