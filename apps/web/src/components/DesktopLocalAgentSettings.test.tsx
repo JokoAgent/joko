@@ -18,7 +18,7 @@ async function fixture() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const origin = "http://127.0.0.1:53211";
   const applications = create(ListDesktopLocalAgentsResponseSchema, { requests: ["first", "second"].map(id => ({
-    requestId: id, application: { clientId: "test." + id, displayName: "Report Tool", version: "3.2" }, expiresAtUnixMs: BigInt(Date.now() + 60_000)
+    requestId: id, requestModelRoutes: id === "second", application: { clientId: "test." + id, displayName: "Report Tool", version: "3.2" }, expiresAtUnixMs: BigInt(Date.now() + 60_000)
   })) });
   const answer = vi.fn();
   const api: NonNullable<JokoDesktopApi["localAgents"]> = {
@@ -49,6 +49,8 @@ it.each([["Cancel", undefined], ["Deny access", false], ["Allow access", true]] 
       expect(dialog.textContent).not.toContain("test.first");
       expect(dialog.textContent).toContain(f.origin);
       expect(dialog.textContent).toContain("provider quota");
+      expect(dialog.textContent).toContain("model groups, paired computers and shared models");
+      expect(dialog.textContent).toContain("tool results may be sent to another computer");
       expect(dialog.textContent).toContain("supplied its name and ID");
       expect(f.answer).not.toHaveBeenCalled();
       await f.click(label);
@@ -57,11 +59,12 @@ it.each([["Cancel", undefined], ["Deny access", false], ["Allow access", true]] 
     } finally { await f.unmount(); }
   });
 
-it("dismisses a cancelled request when polling returns only the other application", async () => {
+it.each(["cancelled", "rescoping"])("dismisses an application review on %s during polling", async reason => {
   vi.useFakeTimers();
   const f = await fixture();
   try {
-    f.applications.requests.pop();
+    if (reason === "cancelled") f.applications.requests.pop();
+    else f.applications.requests[1]!.requestModelRoutes = false;
     await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
     expect(f.answer).toHaveBeenCalledExactlyOnceWith("second", undefined);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();

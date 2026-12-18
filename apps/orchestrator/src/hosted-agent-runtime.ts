@@ -179,7 +179,7 @@ export class HostedAgentRuntime {
   }
   localApplicationOptions(authenticate: HostedAgentConnectOptions["authenticate"]): HostedAgentConnectOptions {
     return {
-      host: this.host,
+      host: this.endpoint,
       authenticate,
       catalog: principal => {
         principal.assertCurrent();
@@ -209,10 +209,11 @@ export class HostedAgentRuntime {
   }
   async retireLocalApplication(principal: HostedAgentPrincipal): Promise<void> {
     if (principal.localApplication !== true || principal.trust !== "guest") throw new HostedAgentHostError("ACCESS_DENIED");
-    await this.host.closePrincipal(principal);
+    await this.endpoint.closePrincipal(principal);
     const store = new HostedAgentStore(this.#options.store);
     for (const record of store.list()) {
-      if (record.owner.authorityId !== principal.id || record.owner.deviceId !== principal.deviceId || record.owner.trust !== "guest") continue;
+      if ((record.owner.authorityId !== principal.id && !record.owner.authorityId.startsWith(`${principal.id}:member:`))
+        || record.owner.deviceId !== principal.deviceId || record.owner.trust !== "guest") continue;
       if (!this.#canPurgeNativeRecord(store, record)) throw new HostedAgentHostError("UNAVAILABLE");
       await purgeHostedAgentStorage({ root: this.#options.root, store, key: record.key, leaseId: record.leaseId });
     }
@@ -237,7 +238,8 @@ export class HostedAgentRuntime {
   }
   async purgeClosedRelayedGuestSessions(authorityId: string, backendId: string): Promise<void> {
     const store = new HostedAgentStore(this.#options.store);
-    for (const record of store.list()) if (record.owner.trust === "guest" && record.owner.authorityId === authorityId && record.owner.backendId === backendId
+    for (const record of store.list()) if (record.owner.trust === "guest"
+      && (record.owner.authorityId === authorityId && record.owner.backendId === backendId || record.owner.authorityId.startsWith(`${authorityId}:member:`))
       && this.#canPurgeNativeRecord(store, record)) await purgeHostedAgentStorage({ root: this.#options.root, store, key: record.key, leaseId: record.leaseId });
   }
   #canPurgeNativeRecord(store: HostedAgentStore, record: import("@joko/store").HostedNativeSessionRecord): boolean {

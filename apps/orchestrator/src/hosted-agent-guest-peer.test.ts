@@ -68,6 +68,25 @@ it("keeps an onward person guest over a real owner Device route and retains only
     await expect(capturedGuest.client.open({ ...input, runId: "foreign-scope", nativeSessionId: "foreign-context", providerId: "foreign", modelId: "foreign-model" }, active)).rejects.toBeDefined();
     expect(created).toBe(1);
     const record = new HostedAgentStore(modelStore).list()[0]!, privateRoot = join(root, "native", record.key);
+    const application = createHostedAgentGuestPeerCapture({ owner, authority, applicationId: "local-application:approved",
+      resolveGroup: false, backendId: "native", providerId: "provider", modelIds: ["model"], assertCurrent() {}, shouldPurge: () => true });
+    const declared = { ...input, localApplicationTools: { policy: "client-only" as const, tools: [{
+      name: "lookup", serverId: "client", description: "Read a report", inputSchema: { type: "object" }, requiresPermission: true
+    }] } };
+    await expect(application.client.open({ ...declared, permissionMode: "auto" }, active)).rejects.toBeDefined();
+    await expect(application.client.open({ ...declared, localApplicationTools: { ...declared.localApplicationTools,
+      tools: [{ ...declared.localApplicationTools.tools[0]!, requiresPermission: false }] } }, active)).rejects.toBeDefined();
+    await expect(application.client.open({ ...declared, modelId: "foreign-model" }, active)).rejects.toBeDefined();
+    expect(created).toBe(1);
+    await application.client.open(declared, active);
+    await application.client.call(input.runId, "ready", { kind: "state" }, active);
+    expect(created).toBe(2);
+    expect(captured?.hostedExecution).toMatchObject({ trust: "guest", providerId: "provider", modelIds: ["model"] });
+    const simultaneous = new HostedAgentStore(modelStore).list();
+    expect(simultaneous).toHaveLength(2);
+    expect(new Set(simultaneous.map(row => row.owner.authorityId)).size).toBe(2);
+    await application.close(input.runId, active);
+    expect(new HostedAgentStore(modelStore).list().map(row => row.key)).toEqual([record.key]);
     expect(frames[0]?.payload).toMatchObject({ action: { case: "invokeHostedAgent", value: { method: contract.HostedAgentPeerMethod.GUEST_RELAY_CATALOG } } });
     settings = runtime.settings.update({ kind: "provider", backendId: "native", providerId: "provider", enabled: false }, settings.revision);
     await expect(capturedGuest.client.catalog(active)).rejects.toBeDefined();

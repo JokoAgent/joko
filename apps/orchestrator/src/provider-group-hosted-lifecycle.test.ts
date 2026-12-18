@@ -32,7 +32,7 @@ function fixture(localMember = false, readRemote: ProviderGroupQuotaReaderOption
     { key: "local", kind: "local", backendId: "anchor", nativeBackendId: "native-local", nativeBackendInstanceGeneration: 1,
       providerId: "provider", nodeId: "local-node", displayName: "This computer", providerName: "Provider", agentKind: "pi", available: true,
       remotelyEnabled: true, models: [model], assertCurrent() {} },
-    { key: "remote", kind: "device", backendId: "remote", nativeBackendId: "native-remote", nativeBackendInstanceGeneration: 1,
+    { key: "remote", kind: "device", controllerDeviceId: "paired-desktop", backendId: "remote", nativeBackendId: "native-remote", nativeBackendInstanceGeneration: 1,
       providerId: "provider", nodeId: "remote-node", displayName: "Other computer", providerName: "Provider", agentKind: "pi", available: true,
       remotelyEnabled: true, models: [model], assertCurrent() {} }
   ];
@@ -121,6 +121,99 @@ function fixture(localMember = false, readRemote: ProviderGroupQuotaReaderOption
     binding: () => { const original = staged.mock.calls[0]?.[0]; return original === undefined ? undefined : groups.hostedBinding(original.id); },
     revoke: () => { live = false; }, closeUnknown: (value: boolean) => { closeUnknown = value; }, completePoll: (error?: Error) => completePoll(error) };
 }
+
+function application(id: string, assertCurrent = () => {}): HostedAgentPrincipal {
+  return { id, deviceId: id, trust: "guest", localApplication: true, localApplicationController: "paired-desktop", assertCurrent };
+}
+const tools = { policy: "client-only", tools: [] } as const;
+
+it.each(["group", "paired"] as const)("binds the approved application to its %s source and resumes only its original native member", async kind => {
+  const f = fixture();
+  const principal = application("local-application:one", f.principal.assertCurrent);
+  const routes = f.endpoint.localApplicationRoutes(principal);
+  expect(routes.map(row => [row.backendId, row.group, row.models[0]?.key?.modelId])).toEqual([["anchor", true, "model"], ["remote", false, "model"]]);
+  const route = routes.find(row => row.group === (kind === "group"))!;
+  const input = { ...f.input, backendId: route.backendId, localApplicationRoute: route.routeId, localApplicationTools: tools };
+  await expect(f.endpoint.begin(application("local-application:other"), input)).rejects.toThrow();
+  await expect(f.endpoint.begin(principal, { ...input, modelId: "unlisted" })).rejects.toThrow();
+  await expect(f.endpoint.begin(principal, { ...input, groupMember: true })).rejects.toThrow();
+  await expect(f.endpoint.begin(principal, { ...input, permissionMode: "auto" })).rejects.toThrow();
+  await f.endpoint.begin(principal, input);
+  await f.endpoint.call(principal, input.runId, "ready", { kind: "state" });
+  expect(f.opened).toHaveBeenCalledOnce();
+  const original = f.opened.mock.calls[0]![0];
+  expect(original).toMatchObject({ backendId: "native-remote", modelId: "model", start: "create", localApplicationTools: tools });
+  expect(original.localApplicationRoute).toBeUndefined();
+  expect(original.nativeSessionId).not.toBe(input.nativeSessionId);
+  expect(f.capture.mock.calls[0]![2]).toEqual(["model"]);
+  await expect(f.endpoint.begin(principal, f.input)).rejects.toThrow();
+  const steer = { kind: "send" as const, durableFence: false,
+    input: { text: "One correction", images: [], files: [], mentions: [], disposition: "steer" as const } };
+  await expect(f.endpoint.call(principal, input.runId, "too-early", steer)).rejects.toThrow();
+  await f.endpoint.call(principal, input.runId, "turn", { kind: "send", durableFence: false,
+    input: { text: "One application turn", images: [], files: [], mentions: [], disposition: "prompt" } });
+  await f.endpoint.call(principal, input.runId, "steer", steer);
+  expect(f.called).toHaveBeenLastCalledWith(input.runId, "steer", steer, expect.any(AbortSignal));
+  expect(f.leases.count("remote")).toBe(1);
+  await f.endpoint.close(principal, input.runId);
+  expect(f.binding()?.phase).toBe("closed");
+  const restarted = f.restart(), resume = { ...input, start: "resume" as const, runId: "resumed" };
+  await restarted.begin(principal, resume);
+  await restarted.call(principal, resume.runId, "ready", { kind: "state" });
+  expect(f.opened.mock.calls[1]![0]).toMatchObject({ start: "resume", nativeSessionId: original.nativeSessionId });
+  f.sources[1] = { ...f.sources[1]!, nativeBackendInstanceGeneration: 2 };
+  await expect(restarted.call(principal, resume.runId, "stale", { kind: "state" })).rejects.toThrow();
+  f.revoke();
+  await restarted.closePrincipal(principal);
+  expect(f.nativeClosures()).toBe(2);
+});
+
+it("keeps two same-name application runs distinct on one received Provider through polling and cleanup", async () => {
+  const f = fixture();
+  f.sources[1] = { ...f.sources[1]!, kind: "share", received: { joinId: "join", shareId: "shared", memberId: "member",
+    generation: 1, hostServerId: "remote-node", nativeBackendId: "native-remote", providerId: "provider" } };
+  const runs = [];
+  for (const id of ["first", "second"]) {
+    const app = application("local-application:" + id);
+    const route = f.endpoint.localApplicationRoutes(app).find(row => row.backendId === "remote")!;
+    const input = { ...f.input, backendId: route.backendId, localApplicationRoute: route.routeId, localApplicationTools: tools };
+    await f.endpoint.begin(app, input);
+    await f.endpoint.call(app, input.runId, "ready", { kind: "state" });
+    const sent = f.opened.mock.calls.at(-1)![0];
+    expect(sent.runId).not.toBe(input.runId);
+    expect(sent.targetId).not.toBe(input.targetId);
+    expect(sent.sessionId).not.toBe(input.sessionId);
+    runs.push(sent);
+    await vi.waitFor(() => expect(f.capture.mock.results.at(-1)?.value.client.poll).toHaveBeenCalledWith(
+      [expect.objectContaining({ runId: sent.runId })], expect.any(AbortSignal)));
+    f.completePoll();
+    const data = await f.endpoint.poll(app, [{ runId: input.runId, after: 0 }], new AbortController().signal, 1000);
+    expect(data[0]).toMatchObject({ runId: input.runId, cursor: 1 });
+    await f.endpoint.close(app, input.runId);
+    expect(f.close).toHaveBeenLastCalledWith(sent.runId, expect.any(AbortSignal));
+  }
+  for (const field of ["runId", "nativeSessionId", "sessionId", "targetId"] as const) {
+    expect(new Set(runs.map(row => row[field])).size).toBe(2);
+  }
+});
+
+it("filters other controllers, refuses a stale group revision and retains guest trust on the selected local member", async () => {
+  const f = fixture(true), principal = application("local-application:reviewed");
+  const other = { ...principal, localApplicationController: "other-desktop" };
+  expect(f.endpoint.localApplicationRoutes(other).map(row => row.backendId)).toEqual(["anchor"]);
+  const route = f.endpoint.localApplicationRoutes(principal)[0]!;
+  const input = { ...f.input, localApplicationRoute: route.routeId, localApplicationTools: tools };
+  await f.endpoint.begin(principal, input);
+  await f.endpoint.call(principal, input.runId, "ready", { kind: "state" });
+  expect(f.localPrincipals[0]).toMatchObject({ localApplication: true, trust: "guest", id: expect.stringMatching(/^local-application:reviewed:member:/u) });
+  expect(f.localPrincipals[0]?.providerGrant).toBeUndefined();
+  const key = { backendId: input.backendId, providerId: input.providerId };
+  const group = f.groups.snapshot(key);
+  f.groups.update(key, { ...group.config!, members: group.config!.members.slice(1) }, group.revision);
+  await expect(f.endpoint.call(principal, input.runId, "changed", { kind: "state" })).rejects.toThrow();
+  await expect(f.endpoint.begin(principal, { ...input, runId: "second" })).rejects.toThrow();
+  expect(f.capture).not.toHaveBeenCalled();
+});
 
 it("opens the owner's prepared native member after the pick request completes", async () => {
   const f = fixture();

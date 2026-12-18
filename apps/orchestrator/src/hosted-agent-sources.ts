@@ -242,10 +242,12 @@ export class HostedAgentSources {
     const entry = this.#entries.get(backendId); if (!entry) throw new Error("The group member native source is unavailable.");
     return this.#capture(entry, runId);
   }
-  captureGuestForGroup(backendId: string, recipient: ProviderSharingRecipient, providerId: string, modelIds: readonly string[], assertCurrent: () => void, shouldPurge?: () => boolean) {
+  captureGuestForGroup(backendId: string, recipient: ProviderSharingRecipient | { readonly applicationId: string; readonly resolveGroup: boolean },
+    providerId: string, modelIds: readonly string[], assertCurrent: () => void, shouldPurge?: () => boolean) {
     const entry = this.#entries.get(backendId); if (!entry || entry.record.received) throw new Error("The owner Device group member is unavailable.");
     const authority = this.#options.peers.captureBinding(entry.record.source.controllerDeviceId, entry.record.source.targetDeviceId, ["native_agents"]);
-    return createHostedAgentGuestPeerCapture({ owner: this.#options.peers, authority, recipient, backendId: entry.record.source.backendId, providerId, modelIds,
+    return createHostedAgentGuestPeerCapture({ owner: this.#options.peers, authority,
+      ...("applicationId" in recipient ? recipient : { recipient }), backendId: entry.record.source.backendId, providerId, modelIds,
       assertCurrent, ...(shouldPurge === undefined ? {} : { shouldPurge }) });
   }
   async refreshShared(signal: AbortSignal): Promise<void> {

@@ -1,9 +1,10 @@
-import { LocalAppToolPolicy, type LocalAgentToolCatalog } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { LocalAppToolPolicy, LocalAgentToolCatalogSchema, type LocalAgentToolCatalog } from "@joko/contracts";
 import type { PiMcpToolDescriptor } from "@joko/adapter-pi";
 import { z } from "zod";
 import type { HostedAgentExchange } from "./hosted-agent-exchange.js";
 import { hostedMcpRequestSchema, type HostedMcpRequest } from "./hosted-agent-mcp-wire.js";
-import { decodeHostedAgentValue, HostedAgentWireError } from "./hosted-agent-wire.js";
+import { decodeHostedAgentValue, encodeHostedAgentValue, HostedAgentWireError } from "./hosted-agent-wire.js";
 
 export interface LocalAgentTools {
   readonly policy: "client-only" | "native";
@@ -41,6 +42,25 @@ export function declareLocalAgentTools(input: LocalAgentToolCatalog): LocalAgent
     return { serverId: "client", name, description, inputSchema: { ...schema, type: "object" }, requiresPermission: true };
   });
   return { policy, tools };
+}
+
+const forwarded = z.strictObject({
+  policy: z.enum(["native", "client-only"]),
+  tools: z.array(z.strictObject({ serverId: z.literal("client"), name: z.string(), description: z.string(),
+    inputSchema: z.unknown(), requiresPermission: z.literal(true) })).max(256)
+});
+
+// Old peers reject this strict open field. A current execution owner rebuilds
+// the declaration instead of trusting an adapter descriptor from the relay.
+export function decodeRelayedApplicationTools(value: unknown): LocalAgentTools {
+  const result = forwarded.safeParse(value);
+  if (!result.success) throw new HostedAgentWireError();
+  return declareLocalAgentTools(create(LocalAgentToolCatalogSchema, {
+    policy: result.data.policy === "native" ? LocalAppToolPolicy.NATIVE : LocalAppToolPolicy.CLIENT_ONLY,
+    tools: result.data.tools.map(tool => ({
+      name: tool.name, description: tool.description, inputSchemaJson: encodeHostedAgentValue(tool.inputSchema)
+    }))
+  }));
 }
 
 const response = z.strictObject({ result: z.strictObject({

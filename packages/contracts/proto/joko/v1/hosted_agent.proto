@@ -65,6 +65,9 @@ message HostedAgentGuestRelayScope {
   string backend_id = 2;
   string provider_id = 3;
   repeated string model_ids = 4;
+  // Only for a paired computer's approved application selecting a group
+  // hosted here. A selected member must never resolve another group.
+  bool application_group = 5;
 }
 message HostedAgentGuestRelayRequest {
   HostedAgentGuestRelayScope scope = 1;

@@ -11,11 +11,18 @@ import type { HostedAgentOpen } from "./hosted-agent-host.js";
 /** Called by the group service after its own original guest grant is captured.
  * No public open payload, TaskShare grant, or Model identifier creates this. */
 export function createHostedAgentGuestPeerCapture(options: { readonly owner: DevicePeerOwner; readonly authority: DevicePeerAuthority;
-  readonly recipient: ProviderSharingRecipient; readonly backendId: string; readonly providerId: string; readonly modelIds: readonly string[];
-  readonly assertCurrent: () => void; readonly shouldPurge?: () => boolean }) {
+  readonly backendId: string; readonly providerId: string; readonly modelIds: readonly string[];
+  readonly assertCurrent: () => void; readonly shouldPurge?: () => boolean } & (
+    { readonly recipient: ProviderSharingRecipient } |
+    { readonly applicationId: string; readonly resolveGroup: boolean }
+  )) {
   options.assertCurrent(); options.authority.assertCurrent(["native_agents"]);
-  if (!options.recipient.shareId || !options.recipient.memberId || !Number.isSafeInteger(options.recipient.generation) || options.recipient.generation < 1) throw new Error("The original Provider recipient is invalid.");
-  const scope = create(contract.HostedAgentGuestRelayScopeSchema, { relayId: createHash("sha256").update(JSON.stringify([options.recipient.shareId, options.recipient.memberId])).digest("hex"),
+  const identity = "recipient" in options ? [options.recipient.shareId, options.recipient.memberId]
+    : ["application", options.applicationId, options.resolveGroup];
+  if ("recipient" in options ? !options.recipient.shareId || !options.recipient.memberId || !Number.isSafeInteger(options.recipient.generation) || options.recipient.generation < 1
+    : !options.applicationId) throw new Error("The original guest authority is invalid.");
+  const scope = create(contract.HostedAgentGuestRelayScopeSchema, { relayId: createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
+    applicationGroup: "resolveGroup" in options && options.resolveGroup,
     backendId: options.backendId, providerId: options.providerId, modelIds: [...options.modelIds] });
   const generated = createClient(contract.HostedAgentService, createHostedAgentPeerTransport({ owner: options.owner, authority: options.authority,
     guestRelay: { scope, ...(options.shouldPurge === undefined ? {} : { shouldPurge: options.shouldPurge }) } }));

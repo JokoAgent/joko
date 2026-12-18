@@ -456,7 +456,7 @@ jobs:
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'translates a complete turn with|rechecks the selected local directory'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/application.maker-memory.test.ts src/application.test.ts -t 'withholds the private index|startup and current same-task snapshots|omits ordinary Maker Memory'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-host.test.ts -t 'confirms only the original paired native run|previously denied open|inference receipts|carries native admission rejection|keeps an uncertain startup'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-source-native.test.ts -t 'tries another authorized group computer'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-source-native.test.ts -t 'tries another authorized group computer|routes an approved local application'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-sharing-host.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'guest memory approval label|fails closed on old Interaction JSON|keeps the cleared draft revision|expires an old composer draft'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'imports portable media only after receiving bytes are readable|uses both memory scopes on ordinary turns|rejects a late guest memory approval|retires the original private index'
@@ -470,7 +470,7 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/collaboration.e2e.test.ts -t 'uses the installed native (Worker|Lead)'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx src/gateway.collaboration.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx src/components/SessionPane.objective-handoff.test.tsx -t 'original Worker|originating Lead|local app ownership'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/local-agent-service.test.ts src/local-agent-tools.test.ts src/hosted-agent-source-mcp.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/local-agent-service.test.ts src/local-agent-tools.test.ts src/hosted-agent-source-mcp.test.ts src/provider-group-hosted-lifecycle.test.ts src/hosted-agent-guest-peer.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/local-agent-review.test.ts test/preload-deep-link.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopLocalAgentSettings.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-runtime-controls.test.ts

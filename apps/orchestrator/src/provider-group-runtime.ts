@@ -172,6 +172,7 @@ export class ProviderGroupRuntime {
       const models = options.registry.descriptors().find(backend => backend.id === entry.backendId)?.models.filter(model => model.providerId === provider.providerId) ?? [];
       const executionNodeId = entry.catalog.nodeId;
       result.push({ key: providerGroupMemberKey(executionNodeId, entry.source.backendId, provider.providerId, entry.received?.joinId),
+        controllerDeviceId: entry.source.controllerDeviceId, remoteGroup: !!provider.group,
         backendId: entry.backendId, nativeBackendId: entry.source.backendId, nativeBackendInstanceGeneration: Number(entry.catalog.instanceGeneration),
         providerId: provider.providerId, kind: entry.received ? "share" : "device", nodeId: executionNodeId,
         displayName: entry.name, providerName: provider.displayName, agentKind: entry.catalog.nativeAdapterKind, available: entry.available && provider.connected,
@@ -188,7 +189,7 @@ export class ProviderGroupRuntime {
     }
     return result;
   }
-  captureHosted(member: ProviderGroupMember, principal: HostedAgentPrincipal, modelIds: readonly string[], assertCurrent: () => void, runId: string): ProviderGroupNativeCapture {
+  captureHosted(member: ProviderGroupMember, principal: HostedAgentPrincipal, modelIds: readonly string[], assertCurrent: () => void, runId: string, resolveGroup = false): ProviderGroupNativeCapture {
     const options = this.#options;
     if (member.kind === "share") {
       const sharing = options.sharing; if (!sharing || !member.received) throw new Error("The original Provider share authority is unavailable.");
@@ -197,6 +198,13 @@ export class ProviderGroupRuntime {
       return { client: capture.client, assertCurrent: current, close: capture.close };
     }
     if (principal.trust === "guest") {
+      if (principal.localApplication && principal.localApplicationController || principal.providerGrant?.applicationGroup) {
+        if (member.kind !== "device" || modelIds.length !== 1 || resolveGroup && !principal.localApplication) throw new Error("Invalid application route.");
+        const source = this.directory.sourceForMember(member);
+        if (!source || principal.localApplication && source.controllerDeviceId !== principal.localApplicationController) throw new Error("The paired device is unavailable.");
+        return options.sources.captureGuestForGroup(member.backendId, { applicationId: principal.id, resolveGroup },
+          member.providerId, modelIds, assertCurrent, principal.providerGrant?.purgeRequested ?? principal.localApplicationRetired);
+      }
       const recipient = principal.providerGrant?.recipient; if (!recipient) throw new Error("The original guest recipient is unavailable.");
       return options.sources.captureGuestForGroup(member.backendId, recipient, member.providerId, modelIds, assertCurrent, principal.providerGrant?.purgeRequested);
     }

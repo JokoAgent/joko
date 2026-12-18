@@ -18,6 +18,9 @@ export interface HostedAgentPrincipal {
   readonly pairedControllerNodeId?: string;
   /** Issued only by the loopback application grant registry. */
   readonly localApplication?: true;
+  /** Issued by Desktop only after the expanded model scope was reviewed. */
+  readonly localApplicationController?: string;
+  readonly localApplicationRetired?: () => boolean;
   /** Server-owned Provider capability. Never decoded from an open payload. */
   readonly providerGrant?: HostedAgentProviderGrant;
 }
@@ -28,12 +31,15 @@ export interface HostedAgentProviderGrant {
   readonly purgeRequested?: () => boolean;
   /** Captured at a trusted member relay; a member must execute directly. */
   readonly groupMember?: true;
+  readonly applicationGroup?: true;
   /** Approved onward sharing of this Provider through its original share. */
   readonly reshare?: true;
   readonly recipient?: { readonly shareId: string; readonly memberId: string; readonly generation: number; readonly name: string; readonly avatarUrl: string | null };
   readonly assertCurrent: () => void;
 }
-export type HostedAgentOpen = HostedNativeOpen & Pick<HostedAgentRunOptions, "localApplicationTools">;
+export type HostedAgentOpen = HostedNativeOpen & Pick<HostedAgentRunOptions, "localApplicationTools"> & {
+  readonly localApplicationRoute?: string;
+};
 export interface HostedAgentPollCursor { readonly runId: string; readonly after: number; readonly holdsNative?: boolean }
 export interface HostedAgentPollRun { readonly runId: string; readonly cursor: number; readonly finished: boolean; readonly frames: readonly HostedAgentFrame[]; readonly idleReclaimed?: boolean }
 type AuthorizedRun = Omit<HostedAgentRunOptions, "runId" | "nativeSessionId" | "start" | "source" | "trust" | "backendId" | "providerId" | "modelId" | "name" | "permissionMode" | "fastMode" | "effort" | "workspace" | "onCreated">;
@@ -138,9 +144,15 @@ export class HostedAgentHost {
     this.#inferences.set(key, { principal, digest, owner, promise, assertAccess, expiresAt: now + 180_000 });
     void promise.catch(() => {}); return promise;
   }
+  retainsRun(principal: HostedAgentPrincipal, runId: string): boolean {
+    const key = this.#key(principal, runId);
+    return this.#entries.has(key) || this.#expired.has(key);
+  }
   open(principal: HostedAgentPrincipal, input: HostedAgentOpen): Promise<HostedAgentRun> {
     this.#assertPrincipal(principal); validateOpen(input);
-    if (input.localApplicationTools && !principal.localApplication) throw new HostedAgentHostError("ACCESS_DENIED");
+    if (principal.providerGrant?.applicationGroup && !principal.providerGrant.groupMember
+      || input.localApplicationRoute !== undefined || input.localApplicationTools && !principal.localApplication
+      && !(principal.trust === "guest" && principal.providerGrant && input.permissionMode === "ask")) throw new HostedAgentHostError("ACCESS_DENIED");
     const key = this.#key(principal, input.runId), digest = createHash("sha256").update(JSON.stringify(input)).digest("hex"), existing = this.#entries.get(key);
     if (existing) {
       this.#assertEntry(principal, existing);

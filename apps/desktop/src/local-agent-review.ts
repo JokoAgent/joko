@@ -49,8 +49,10 @@ export class LocalAgentReviewOwner {
     if (choice === undefined) return;
     const current = await read();
     if (current.expiresAtUnixMs !== original.expiresAtUnixMs || current.application?.clientId !== original.application?.clientId
+      || current.requestModelRoutes !== original.requestModelRoutes
       || current.application?.displayName !== original.application?.displayName
       || current.application?.version !== original.application?.version) throw new Error("The local application request changed.");
-    await rpc.decideDesktopLocalAgentAccess({ requestId, allow: choice }, { signal });
+    await rpc.decideDesktopLocalAgentAccess({ requestId, allow: choice,
+      ...(choice && original.requestModelRoutes ? { allowModelRoutes: true } : {}) }, { signal });
   }
 }

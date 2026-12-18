@@ -2721,7 +2721,7 @@ export async function createOrchestratorApplication(
       const assertCurrent = () => { computer(); provider(); hostedAgents.assertGuestSelection(principal, input); }; assertCurrent(); return assertCurrent;
     },
     captureWorkflowReadAccess: (principal, input) => hostedAgents.captureWorkflowReadAccess(principal, input),
-    capture: (member, principal, modelIds, assertCurrent, runId) => providerGroups!.captureHosted(member, principal, modelIds, assertCurrent, runId) }));
+    capture: (member, principal, modelIds, assertCurrent, runId, resolveGroup) => providerGroups!.captureHosted(member, principal, modelIds, assertCurrent, runId, resolveGroup) }));
   const personalDevelopmentRoot = join(config.dataDirectory, "personal-development");
   personalDevelopmentNativeBroker = new PersonalDevelopmentNativeBroker({
     directory: join(config.dataDirectory, "personal-development-native"), connections

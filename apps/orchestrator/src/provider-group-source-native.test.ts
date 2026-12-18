@@ -121,7 +121,7 @@ async function fixture(waitForModelResponse?: Promise<void>, shortUsed?: Readonl
       assertRemoteAllowed: key => { if (!native.settings.providerEnabled(key.backendId, key.providerId)) throw new Error("Disabled Provider."); },
       refreshSources: async signal => { signal.throwIfAborted(); await sources.refresh(connection); signal.throwIfAborted(); }, ...(sharing ? { sharing } : {}) }); host.installProviderGroupRuntime(groups);
     native.installEndpoint(createProviderGroupHostedEndpoint({ base: native.host, runtime: groups, root: join(directory, "native"), assertSelection: (principal, input) => native.assertGuestSelection(principal, input),
-      capture: (member, principal, models, current, runId) => groups.captureHosted(member, principal, models, current, runId) }));
+      capture: (member, principal, models, current, runId, resolveGroup) => groups.captureHosted(member, principal, models, current, runId, resolveGroup) }));
     await host.registerTarget({ id: "target", backendId: local.id, displayName: "Original", workspaceRoot: workspace, managed: false, trusted: true });
     const value: Node = { id, root: directory, store, registry, host, sources, peers, native, groups, artifacts, router, connection,
       close: async () => { await host.dispose(); await sources.close(); await native.close(); await groups.close(); await peers.shutdown(); await router.dispose(); store.close(); } }; nodes.push(value); return value;
@@ -461,6 +461,44 @@ it("runs same-owner C through B's group decision directly on A with the actual S
     leaseTime += 30_000;
     expect(b.groups.leases.count(remoteA.key)).toBe(0);
   } finally { finishModelResponse(); await f.close(); }
+});
+
+it("routes an approved local application through the paired computer's group to the original isolated Pi member", { timeout: 90_000 }, async () => {
+  const f = await fixture();
+  try {
+    const a = await f.node("A"), b = await f.node("B"), c = await f.node("C");
+    await f.pair(b, a);
+    const key = { backendId: "pi", providerId: "provider" };
+    const members = ["A", "B"].map(node => providerGroupDefaultMember(b.groups.sources().find(source =>
+      source.nodeId === node && source.providerId === key.providerId)!));
+    b.groups.store.update(key, { strategy: "ordered", autoSwitch: false, members }, 0n);
+    await f.pair(c, b);
+    let revoked = false;
+    const app: HostedAgentPrincipal = { id: "local-application:reviewed", deviceId: "local-application:reviewed",
+      trust: "guest", localApplication: true, localApplicationController: c.connection.deviceId,
+      localApplicationRetired: () => revoked, assertCurrent() { if (revoked) throw new Error("Application revoked."); } };
+    const service = c.native.localApplicationOptions(() => app);
+    const routes = service.host.localApplicationRoutes!(app);
+    const route = routes.find(row => row.providerId === "provider" && row.group)!;
+    expect(route).toMatchObject({ providerId: "provider", group: true, adapterKind: expect.any(String) });
+    expect(route.models.some(row => row.key?.modelId === "model")).toBe(true);
+    const input = { runId: "approved-run", nativeSessionId: "approved-original", sessionId: "application-task", start: "create" as const,
+      targetId: "application-target", generation: 1, backendId: route.backendId, providerId: route.providerId, modelId: "model",
+      permissionMode: "ask" as const, fastMode: false, workspace: { platform: "linux" as const, shell: "sh", isGitRepository: false },
+      localApplicationRoute: route.routeId, localApplicationTools: { policy: "client-only" as const, tools: [] } };
+    await service.host.begin(app, input);
+    await service.host.call(app, input.runId, "ready", { kind: "state" });
+    expect(f.nativeTrust).toEqual([{ node: "A", trust: "guest", guestHome: expect.any(String) }]);
+    expect(a.native.slots.summary().total).toBe(1);
+    expect(new HostedAgentStore(b.store).list()).toHaveLength(0);
+    expect(new HostedAgentStore(c.store).list()).toHaveLength(0);
+    revoked = true;
+    await expect(service.host.call(app, input.runId, "after-revocation", { kind: "state" })).rejects.toThrow();
+    await c.native.retireLocalApplication(app);
+    expect(a.native.slots.summary().total).toBe(0);
+    expect(new HostedAgentStore(a.store).list()).toHaveLength(0);
+    expect(f.calls).toHaveLength(0);
+  } finally { await f.close(); }
 });
 
 it("tries another authorized group computer after a positively rejected native capacity admission", { timeout: 90_000 }, async () => {

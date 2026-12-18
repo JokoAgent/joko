@@ -3,6 +3,7 @@ syntax = "proto3";
 package joko.v1;
 
 import "joko/v1/hosted_agent.proto";
+import "joko/v1/model.proto";
 import "joko/v1/runtime.proto";
 
 // Loopback access for an independently approved application. Application
@@ -41,7 +42,10 @@ enum LocalAgentAccessState {
   LOCAL_AGENT_ACCESS_STATE_DENIED = 3;
 }
 
-message RequestLocalAgentAccessRequest { LocalAgentApplication application = 1; }
+message RequestLocalAgentAccessRequest {
+  LocalAgentApplication application = 1;
+  bool request_model_routes = 2;
+}
 message RequestLocalAgentAccessResponse {
   string request_id = 1;
   string claim = 2;
@@ -66,6 +70,7 @@ message DesktopLocalAgentAccessRequest {
   string request_id = 1;
   LocalAgentApplication application = 2;
   uint64 expires_at_unix_ms = 3;
+  bool request_model_routes = 4;
 }
 message DesktopLocalAgentGrant {
   string grant_id = 1;
@@ -73,6 +78,7 @@ message DesktopLocalAgentGrant {
   uint64 granted_at_unix_ms = 3;
   bool retired = 4;
   bool create_visible_sessions = 5;
+  bool allow_model_routes = 6;
 }
 message ListDesktopLocalAgentsRequest {}
 message ListDesktopLocalAgentsResponse {
@@ -82,6 +88,9 @@ message ListDesktopLocalAgentsResponse {
 message DecideDesktopLocalAgentAccessRequest {
   string request_id = 1;
   bool allow = 2;
+  // Explicit acknowledgement by the reviewing Main. Old clients cannot
+  // accidentally authorize an expanded request.
+  bool allow_model_routes = 3;
 }
 message DecideDesktopLocalAgentAccessResponse {}
 message SetDesktopLocalAgentVisibleSessionsRequest {
@@ -95,7 +104,22 @@ message RevokeDesktopLocalAgentAccessRequest { string grant_id = 1; }
 message RevokeDesktopLocalAgentAccessResponse {}
 
 message ListLocalAgentModelsRequest {}
-message ListLocalAgentModelsResponse { repeated HostedAgentBackendCatalog backends = 1; }
+message LocalAgentModelRoute {
+  // Opaque selection for the current grant and source revision. The node
+  // resolves physical membership and owns the durable resume binding.
+  string route_id = 1;
+  string backend_id = 2;
+  string provider_id = 3;
+  string source_name = 4;
+  string provider_name = 5;
+  bool group = 6;
+  repeated ModelDescriptor models = 7;
+  string adapter_kind = 8;
+}
+message ListLocalAgentModelsResponse {
+  repeated HostedAgentBackendCatalog backends = 1;
+  repeated LocalAgentModelRoute routes = 2;
+}
 // A caller can declare only tools that it serves itself. The node owns
 // the server identity, transport, permission policy and native credentials.
 message LocalAgentTool {
@@ -112,6 +136,9 @@ message OpenLocalAgentRequest {
   // Absent retains the original v1 Source exchange. An explicit catalog
   // freezes this run's tools and never queries a second catalog on startup.
   LocalAgentToolCatalog client_tools = 2;
+  // Requires an explicit catalog, which can be empty, and a route from
+  // ListLocalAgentModels matching the selected backend, provider and model.
+  optional string route_id = 3;
 }
 message OpenLocalAgentResponse { OpenHostedAgentResponse result = 1; }
 message CallLocalAgentRequest { CallHostedAgentRequest call = 1; }

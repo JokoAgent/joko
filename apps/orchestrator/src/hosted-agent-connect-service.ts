@@ -9,8 +9,11 @@ import { HostedAgentWireError, HOSTED_AGENT_WIRE_FORMAT, assertHostedAgentWireFo
 import type { HostedNativeInferenceRequest } from "@joko/adapter-hosted";
 import type { HostedAgentSettings, HostedAgentSettingsUpdate } from "./hosted-agent-settings.js";
 import { HostedAgentLimitError, type HostedAgentSessionSlots } from "./hosted-agent-limits.js";
+import { decodeRelayedApplicationTools } from "./local-agent-tools.js";
 
 export type HostedAgentEndpointPort = Pick<HostedAgentHost, "call" | "poll" | "reply" | "readArtifact" | "close"> & {
+  retainsRun?(principal: HostedAgentPrincipal, runId: string): boolean;
+  localApplicationRoutes?(principal: HostedAgentPrincipal): readonly contract.LocalAgentModelRoute[];
   infer?(principal: HostedAgentPrincipal, request: HostedNativeInferenceRequest, signal: AbortSignal): Promise<string>;
   begin(principal: HostedAgentPrincipal, input: Parameters<HostedAgentHost["begin"]>[1]): Promise<{ readonly workspaceRoot: string }>;
 };
@@ -18,6 +21,7 @@ export type HostedAgentLifecycleEndpointPort = HostedAgentEndpointPort & Pick<Ho
 export interface HostedAgentConnectOptions {
   readonly host: HostedAgentEndpointPort;
   readonly localApplicationTools?: import("./local-agent-tools.js").LocalAgentTools;
+  readonly localApplicationRoute?: string;
   /** The authority remains valid after this individual HTTP request ends.
    * It must derive owner/guest, Device and Provider access from a current grant. */
   readonly authenticate: (context: HandlerContext) => HostedAgentPrincipal | Promise<HostedAgentPrincipal>;
@@ -99,10 +103,13 @@ export function createHostedAgentConnectService(options: HostedAgentConnectOptio
       return create(contract.UpdateHostedAgentSettingsResponseSchema, { settings: settings(principal) });
     }),
     openHostedAgent: (request, context) => invoke(request.format, context, async principal => {
-      const input = decodeHostedAgentOpen(request.openJson);
+      const input = decodeHostedAgentOpen(request.openJson,
+        principal.trust === "guest" && principal.providerGrant ? decodeRelayedApplicationTools : undefined);
+      if (principal.providerGrant?.applicationGroup && !input.localApplicationTools) throw new HostedAgentWireError();
       try {
         const run = await options.host.begin(principal, options.localApplicationTools
-          ? { ...input, localApplicationTools: options.localApplicationTools } : input);
+          ? { ...input, localApplicationTools: options.localApplicationTools,
+              ...(options.localApplicationRoute ? { localApplicationRoute: options.localApplicationRoute } : {}) } : input);
         return create(contract.OpenHostedAgentResponseSchema, { format, runId: input.runId, virtualRoot: run.workspaceRoot });
       } catch (error) {
         const capacityRejection = nativeCapacity(error); if (capacityRejection === undefined) throw error;

@@ -16,6 +16,7 @@ import type { HostedNativeInferenceRequest } from "@joko/adapter-hosted";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { HostedAgentLimitError } from "./hosted-agent-limits.js";
 import type { HostedWorkflowProgressCommand } from "./hosted-agent-workflow-progress.js";
+import { captureLocalApplicationRoute, isolateSharedApplicationRun, localApplicationRoutes } from "./local-agent-routes.js";
 
 interface NativeClient extends HostedAgentTransport {
   open(input: HostedAgentOpen, signal: AbortSignal): Promise<{ readonly virtualRoot: string }>;
@@ -31,7 +32,7 @@ export interface ProviderGroupHostedOptions {
   readonly assertSelection: (principal: HostedAgentPrincipal, input: Pick<HostedAgentOpen, "backendId" | "providerId" | "modelId">) => void | (() => void);
   readonly captureWorkflowReadAccess?: (principal: HostedAgentPrincipal, input: Pick<HostedAgentOpen, "backendId" | "providerId">) => () => void;
   /** Captured native-only authority, never a URL, bearer or caller-selected trust. */
-  readonly capture: (member: ProviderGroupMember, principal: HostedAgentPrincipal, modelIds: readonly string[], assertCurrent: () => void, runId: string) => ProviderGroupNativeCapture;
+  readonly capture: (member: ProviderGroupMember, principal: HostedAgentPrincipal, modelIds: readonly string[], assertCurrent: () => void, runId: string, resolveGroup?: boolean) => ProviderGroupNativeCapture;
   readonly now?: () => number;
 }
 interface Offer { readonly principal: string; readonly device: string; readonly session: string; readonly target: string; readonly backend: string; readonly provider: string; readonly model: string; readonly at: number; }
@@ -41,6 +42,8 @@ interface InferenceEntry {
   assertCurrent(): void; member?: ProviderGroupMember; ended?: number;
 }
 interface Entry {
+  readonly application?: ReturnType<typeof captureLocalApplicationRoute>;
+  privatePoller?: HostedAgentPoller;
   readonly principal: HostedAgentPrincipal; readonly input: HostedAgentOpen; readonly digest: string; readonly scope: string;
   readonly exchange: HostedAgentExchange; readonly virtualRoot: string; readonly lifetime: AbortController;
   readonly opening: Promise<void>; readonly calls: Map<string, { readonly digest: string; readonly value: Promise<unknown> }>;
@@ -131,20 +134,33 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     entry = { digest, value, abort, principal, request: snapshot, assertCurrent }; this.#inferences.set(key, entry); void value.catch(() => {});
     return value;
   }
+  localApplicationRoutes(principal: HostedAgentPrincipal) {
+    this.#assert(principal);
+    return localApplicationRoutes(this.options.runtime, principal);
+  }
   async begin(principal: HostedAgentPrincipal, input: HostedAgentOpen): Promise<{ readonly workspaceRoot: string }> {
     this.#assert(principal);
+    const key = this.#key(principal, input.runId), previous = this.#entries.get(key);
+    if (principal.localApplication && input.localApplicationRoute === undefined) {
+      if (previous) throw new HostedAgentHostError("CONFLICT");
+      return this.options.base.begin(principal, input);
+    }
+    const application = input.localApplicationRoute === undefined ? undefined
+      : captureLocalApplicationRoute(this.options.runtime, principal, input);
+    if (application && this.options.base.retainsRun?.(principal, input.runId)) throw new HostedAgentHostError("CONFLICT");
     const group = this.options.runtime.store.snapshot({ backendId: input.backendId, providerId: input.providerId });
     const scope = hash([principal.id, principal.deviceId, input.backendId, input.providerId, input.sessionId, input.targetId, input.nativeSessionId]);
     const priorBinding = this.options.runtime.store.hostedBinding(scope), retained = priorBinding?.phase === "admission_rejected" ? undefined : priorBinding;
-    if (executesDirectly(principal) || principal.trust === "owner" && input.groupMember || !group.config && !retained) return this.options.base.begin(principal, input);
+    if (principal.providerGrant?.applicationGroup && (!group.config || !input.localApplicationTools)) throw new HostedAgentHostError("ACCESS_DENIED");
+    if (!application && (executesDirectly(principal) || principal.trust === "owner" && input.groupMember || !group.config && !retained)) return this.options.base.begin(principal, input);
     if (this.options.runtime.directory.sources().some(source => source.kind === "local" && source.backendId === input.backendId && source.agentKind === ACP_ENGINE_KIND)) {
-      if (retained) throw new HostedAgentHostError("UNAVAILABLE");
+      if (retained || application || principal.providerGrant?.applicationGroup) throw new HostedAgentHostError("UNAVAILABLE");
       return this.options.base.begin(principal, input);
     }
-    const key = this.#key(principal, input.runId), digest = hash(input), previous = this.#entries.get(key);
+    const digest = hash(input);
     if (previous) { this.#entry(principal, input.runId); if (digest !== previous.digest) throw new HostedAgentHostError("CONFLICT"); return { workspaceRoot: previous.virtualRoot }; }
     if (this.#entries.size >= 65_536) throw new HostedAgentHostError("RESOURCE_EXHAUSTED");
-    if (principal.trust === "guest") {
+    if (principal.trust === "guest" && !application) {
       const grant = principal.providerGrant;
       if (!grant || grant.backendId !== input.backendId || grant.providerId !== input.providerId || !grant.modelIds.includes(input.modelId)) throw new HostedAgentHostError("ACCESS_DENIED");
     }
@@ -154,6 +170,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     let entry!: Entry;
     const exchange = new HostedAgentExchange({ assertCurrent: () => { this.#assert(principal); if (entry) this.#assertEntry(entry); }, onOverflow: () => { if (entry) void this.#close(entry).catch(() => {}); } });
     entry = { principal, input: structuredClone(input), scope, digest, lifetime, virtualRoot, exchange, startupComplete: false, calls: new Map(), touched: this.#now(),
+      ...(application ? { application } : {}),
       opening: Promise.resolve().then(() => this.#open(entry, retained)).catch(error => { exchange.finish(); throw error; }) };
     this.#entries.set(key, entry); exchange.onOutput(() => this.#notify()); void entry.opening.catch(() => {});
     return { workspaceRoot: virtualRoot };
@@ -172,7 +189,11 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       await entry.opening; this.#assertEntry(entry, principal); entry.touched = this.#now();
       if (entry.modelChanging && (command.kind === "send" || command.kind === "set_model" || command.kind === "derive")) throw new HostedAgentHostError("CONFLICT");
       let dispatchedTurn: string | undefined;
-      if (command.kind === "send") {
+      if (command.kind === "send" && command.input.disposition === "steer" && entry.input.localApplicationTools) {
+        if (!entry.turn || entry.acceptedTurn !== entry.turn) throw new HostedAgentHostError("CONFLICT");
+        this.#liveMember(entry);
+        entry.capture!.assertCurrent();
+      } else if (command.kind === "send") {
         if (entry.turn) throw new HostedAgentHostError("CONFLICT");
         if (command.newGroupRound) this.options.runtime.router.clearTurn(this.#session(entry));
         entry.offered = false;
@@ -180,7 +201,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         const attribution = this.#attribution(entry);
         const state = await entry.capture!.client.call(runId, randomUUID(), { kind: "state" }, entry.lifetime.signal) as NativeSessionState;
         this.#assertEntry(entry); this.#liveMember(entry); entry.lastUsage = state.usage;
-        dispatchedTurn = entry.turn = hash([entry.input.runId, callId]);
+        dispatchedTurn = entry.turn = entry.input.localApplicationTools ? hash([principal.id, entry.input.runId, callId]) : hash([entry.input.runId, callId]);
         this.options.runtime.usage.usage.captureNative(entry.turn, [attribution], state.usage, entry.principal.trust === "guest" || entry.binding!.member.kind === "share");
         const member = entry.binding!.member;
         this.options.runtime.leases.started({ sessionId: this.#session(entry), memberKey: member.key, backendId: member.backendId, providerId: member.providerId });
@@ -220,7 +241,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         return this.#result(entry, result);
       } catch (error) {
         if (childScope) this.options.runtime.store.settleHostedBinding(childScope, "unknown");
-        if (command.kind === "send" && providerGroupFailureSignals(error).stateMayHaveChanged !== true) { await this.#finishTurn(entry); this.#offer(entry, error); }
+        if (dispatchedTurn !== undefined && providerGroupFailureSignals(error).stateMayHaveChanged !== true) { await this.#finishTurn(entry); this.#offer(entry, error); }
         throw error;
       } finally {
         if (modelChange) delete entry.modelChanging;
@@ -390,13 +411,22 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         || offer.target !== entry.input.targetId || offer.backend !== entry.input.backendId || offer.provider !== entry.input.providerId || offer.model !== entry.input.modelId) throw new HostedAgentHostError("ACCESS_DENIED");
       this.#offers.delete(entry.input.groupSwitch);
     }
-    if (!retained || offer) this.options.assertSelection(entry.principal, entry.input);
+    if (entry.application) {
+      entry.application.assertCurrent();
+      if (retained && (retained.outerModelId !== entry.input.modelId
+        || retained.groupRevision !== runtime.store.snapshot(group).revision.toString())) throw new HostedAgentHostError("ACCESS_DENIED");
+      if (!retained && entry.input.start === "resume") throw new HostedAgentHostError("UNAVAILABLE");
+    } else if (!retained || offer) this.options.assertSelection(entry.principal, entry.input);
     if (retained && entry.input.start !== "resume") throw new HostedAgentHostError("CONFLICT");
-    const failures = new Set(runtime.router.tried(sessionId));
+    const failures = new Set([...runtime.router.tried(sessionId), ...(entry.application?.exclude ?? [])]);
     let capacityFailure: unknown;
     for (;;) {
       this.#assertEntry(entry); let assignment: ProviderGroupHostedSelection | undefined;
       if (retained) entry.binding = retained;
+      else if (entry.application?.direct) {
+        entry.binding = { format: 1, id: entry.scope, group, groupRevision: runtime.store.snapshot(group).revision.toString(),
+          member: entry.application.direct, modelId: entry.input.modelId, outerModelId: entry.input.modelId, phase: "opening" };
+      }
       else {
         const source = runtime.directory.sources().find(source => source.backendId === entry.input.backendId && source.providerId === entry.input.providerId);
         if (!source) throw new ProviderGroupUnavailableError();
@@ -423,15 +453,22 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       try {
         const source = runtime.directory.sourceForMember(member);
         if (!source) throw new ProviderGroupUnavailableError(); source.assertCurrent(); assignment?.assertCurrent();
-        const models = source.models.filter(model => entry.principal.trust === "owner" || entry.principal.providerGrant!.modelIds.includes(model.modelId) || entry.principal.providerGrant!.modelIds.includes(model.logicalId ?? model.modelId));
+        entry.application?.assertCurrent(member, binding.modelId);
+        const models = source.models.filter(model => entry.application ? model.modelId === binding.modelId
+          : entry.principal.trust === "owner" || entry.principal.providerGrant!.modelIds.includes(model.modelId) || entry.principal.providerGrant!.modelIds.includes(model.logicalId ?? model.modelId));
         if (!models.some(model => model.modelId === binding.modelId)) throw new HostedAgentHostError("ACCESS_DENIED");
         entry.capture = member.kind === "local" ? this.#local(entry, models.map(model => model.modelId), assertCurrent)
-          : this.options.capture(member, entry.principal, models.map(model => model.modelId), assertCurrent, entry.input.runId);
+          : this.options.capture(member, entry.principal, models.map(model => model.modelId), assertCurrent, entry.input.runId, entry.application?.resolveGroup);
+        if (member.kind === "share" && (entry.application || entry.principal.providerGrant?.applicationGroup)) {
+          entry.capture = isolateSharedApplicationRun(entry.capture, entry.principal.id, entry.input.runId);
+        }
         entry.capture.assertCurrent();
         runtime.store.stageHostedBinding({ ...binding, id: entry.scope }); staged = true;
         entry.lifetime.signal.throwIfAborted(); opening = true;
-        const opened = await entry.capture.client.open({ ...entry.input, backendId: member.nativeBackendId, providerId: member.providerId, modelId: binding.modelId,
-          nativeSessionId: hash([entry.input.nativeSessionId, member.key]), start: retained ? "resume" : "create", groupSwitch: undefined }, entry.lifetime.signal);
+        const { localApplicationRoute: _route, ...original } = entry.input;
+        const nativeSessionId = entry.application ? hash([entry.scope, member.key]) : hash([entry.input.nativeSessionId, member.key]);
+        const opened = await entry.capture.client.open({ ...original, backendId: member.nativeBackendId, providerId: member.providerId, modelId: binding.modelId,
+          nativeSessionId, start: retained ? "resume" : "create", groupSwitch: undefined }, entry.lifetime.signal);
         entry.actualRoot = opened.virtualRoot; this.#pump(entry);
         const state = await entry.capture.client.call(entry.input.runId, randomUUID(), { kind: "state" }, entry.lifetime.signal) as NativeSessionState;
         this.#assertEntry(entry); entry.capture.assertCurrent(); source.assertCurrent(); assignment?.assertCurrent(); entry.lastUsage = state.usage;
@@ -466,7 +503,9 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     }
   }
   #local(entry: Entry, models: readonly string[], assertCurrent: () => void): ProviderGroupNativeCapture {
-    const member = entry.binding!.member, original = entry.principal, id = "group-native:" + hash([original.id, member.key]);
+    const member = entry.binding!.member, original = entry.principal;
+    const id = original.localApplication || original.providerGrant?.applicationGroup
+      ? `${original.id}:member:${hash(member.key)}` : "group-native:" + hash([original.id, member.key]);
     const principal: HostedAgentPrincipal = { ...original, id, assertCurrent,
       ...(original.providerGrant ? { providerGrant: { ...original.providerGrant, groupMember: true, backendId: member.nativeBackendId, providerId: member.providerId, modelIds: models, assertCurrent } } : {}) };
     const base = this.options.base;
@@ -481,7 +520,10 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
   }
   #pump(entry: Entry): void {
     const capture = entry.capture!, key = hash([entry.principal.id, entry.principal.deviceId, entry.binding!.member.key, entry.principal.providerGrant?.recipient]);
-    const poller = capture.poller ?? this.#pools.get(key) ?? new HostedAgentPoller(capture.client); if (!capture.poller) this.#pools.set(key, poller);
+    const dedicated = !!entry.input.localApplicationTools && !capture.poller;
+    const poller = dedicated ? new HostedAgentPoller(capture.client) : capture.poller ?? this.#pools.get(key) ?? new HostedAgentPoller(capture.client);
+    if (dedicated) entry.privatePoller = poller;
+    else if (!capture.poller) this.#pools.set(key, poller);
     const port = poller.attach(entry.input.runId); entry.port = port;
     const attempt = new AbortController(); entry.attempt = attempt; const signal = AbortSignal.any([entry.lifetime.signal, attempt.signal]);
     entry.pump = (async () => {
@@ -522,6 +564,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
   }
   #liveMember(entry: Entry): ProviderGroupMember {
     const binding = entry.binding!, bound = binding.member;
+    if (entry.application?.direct) { entry.application.assertCurrent(bound, binding.modelId); return bound; }
     const member = this.options.runtime.store.snapshot(binding.group).config?.members.find(row => row.key === bound.key);
     if (!member || member.paused || member.kind !== bound.kind || member.nodeId !== bound.nodeId || member.backendId !== bound.backendId
       || member.nativeBackendId !== bound.nativeBackendId || member.providerId !== bound.providerId
@@ -578,11 +621,17 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       this.options.runtime.leases.ended(this.#session(entry)); entry.closed = this.#now(); this.#notify();
     })().finally(() => { entry.closing = undefined; });
   }
-  async #closeNative(entry: Entry): Promise<void> { entry.attempt?.abort(); entry.port?.detach(); if (entry.capture) await entry.capture.close(entry.input.runId, AbortSignal.timeout(30_000)); await entry.pump; }
+  async #closeNative(entry: Entry): Promise<void> {
+    entry.attempt?.abort(); entry.port?.detach();
+    if (entry.privatePoller) { await entry.privatePoller.close(); entry.privatePoller = undefined; }
+    if (entry.capture) await entry.capture.close(entry.input.runId, AbortSignal.timeout(30_000));
+    await entry.pump;
+  }
   #assert(principal: HostedAgentPrincipal): void { if (this.#closed) throw new HostedAgentHostError("UNAVAILABLE"); principal.assertCurrent(); principal.providerGrant?.assertCurrent(); }
   #assertEntry(entry: Entry, caller?: HostedAgentPrincipal): void {
     if (caller && (caller.id !== entry.principal.id || caller.deviceId !== entry.principal.deviceId || caller.trust !== entry.principal.trust)) throw new HostedAgentHostError("ACCESS_DENIED");
     this.#assert(entry.principal); if (entry.closed !== undefined) throw new HostedAgentHostError("UNAVAILABLE");
+    entry.application?.assertCurrent(entry.binding?.member, entry.binding?.modelId);
     entry.lifetime.signal.throwIfAborted();
   }
   #entry(principal: HostedAgentPrincipal, runId: string): Entry { const entry = this.#entries.get(this.#key(principal, runId)); if (!entry) throw new HostedAgentHostError("UNAVAILABLE"); this.#assertEntry(entry, principal); return entry; }

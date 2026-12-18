@@ -8,6 +8,7 @@ type Review = { request: DesktopLocalAgentAccessRequest; origin: string; decide:
 
 function sameRequest(original: DesktopLocalAgentAccessRequest, request: DesktopLocalAgentAccessRequest): boolean {
   return original.requestId === request.requestId && original.expiresAtUnixMs === request.expiresAtUnixMs
+    && request.requestModelRoutes === original.requestModelRoutes
     && request.application !== undefined && request.application.clientId === original.application?.clientId
     && request.application.displayName === original.application.displayName && request.application.version === original.application.version;
 }
@@ -66,7 +67,7 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
       await api.review(original.requestId, (request, origin) => new Promise(resolve => {
         if (!mounted.current || currentReview.current || snapshot?.origin !== origin || !sameRequest(original, request)
           || Number(request.expiresAtUnixMs) <= Date.now()) { resolve(undefined); return; }
-        const prompt: Review = { request, origin, decide: choice => {
+        const prompt: Review = { request: structuredClone(request), origin, decide: choice => {
           if (currentReview.current !== prompt) return;
           currentReview.current = undefined;
           if (mounted.current) setReview(undefined);
@@ -84,12 +85,14 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
         <article><div><span><strong>{t("settings.localAgents.endpoint")}</strong><small>{snapshot.origin}</small></span></div></article>
         {snapshot.applications.requests.map(request => <article key={request.requestId}>
           <div><span><strong>{request.application?.displayName}</strong><small>{request.application?.clientId}</small>
-            {request.application?.version && <small><bdi>{request.application.version}</bdi></small>}</span></div>
+            {request.application?.version && <small><bdi>{request.application.version}</bdi></small>}
+            {request.requestModelRoutes && <small>{t("settings.localAgents.modelRoutes")}</small>}</span></div>
           <Button disabled={pending || !request.application} onClick={() => void change(() => openReview(request))}>{t("settings.localAgents.review")}</Button>
         </article>)}
         {snapshot.applications.grants.map(grant => <article key={grant.grantId}>
           <div><span><strong>{grant.application?.displayName}</strong><small>{grant.application?.clientId}</small>
             {grant.application?.version && <small><bdi>{grant.application.version}</bdi></small>}
+            {grant.allowModelRoutes && <small>{t("settings.localAgents.modelRoutes")}</small>}
             {grant.retired && <small role="status">{t("settings.localAgents.retired")}</small>}
             {!grant.retired && <label className="settings-checkbox-row" style={{ marginTop: 6, display: "flex", alignItems: "flex-start", gap: 8 }}>
               <CheckboxControl
@@ -118,6 +121,7 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
           {review.request.application?.version && <small><bdi>{review.request.application.version}</bdi></small>}</span></div></article>
         <article><div><span><strong>{t("settings.localAgents.endpoint")}</strong><small>{review.origin}</small></span></div></article>
       </div>
+      {review.request.requestModelRoutes && <p>{t("settings.localAgents.reviewModelRoutes")}</p>}
       <p>{t("settings.localAgents.reviewTrust")}</p>
       <div className="modal__actions">
         <Button onClick={() => review.decide()}>{t("common.cancel")}</Button>

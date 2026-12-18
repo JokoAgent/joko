@@ -7,7 +7,7 @@ afterEach(() => vi.useRealTimers());
 
 function fixture() {
   const owner = new LocalAgentReviewOwner();
-  const request = { requestId: "original", expiresAtUnixMs: BigInt(Date.now() + 30_000),
+  const request = { requestId: "original", requestModelRoutes: false, expiresAtUnixMs: BigInt(Date.now() + 30_000),
     application: { clientId: "example.client", displayName: "Example", version: "1.1" } };
   const list = () => create(ListDesktopLocalAgentsResponseSchema, { requests: [request] });
   const rpc = {
@@ -37,12 +37,24 @@ it.each([true, false])("checks the original pending application twice and consum
     { requestId: "original", allow: choice }, { signal: f.abort.signal });
 });
 
-it.each(["changed", "version", "cancelled", "lost focus", "replaced"])("does not commit an answer when the application or document has %s", async reason => {
+it("acknowledges the model scope from the original application review", async () => {
+  const f = fixture();
+  f.request.requestModelRoutes = true;
+  const review = f.review();
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+  f.owner.answer("main", f.publish.mock.calls[0]![0], true);
+  await review;
+  expect(f.rpc.decideDesktopLocalAgentAccess).toHaveBeenCalledExactlyOnceWith(
+    { requestId: "original", allow: true, allowModelRoutes: true }, { signal: f.abort.signal });
+});
+
+it.each(["changed", "version", "model scope", "cancelled", "lost focus", "replaced"])("does not commit an answer when the application or document has %s", async reason => {
   const f = fixture();
   const review = f.review();
   await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
   if (reason === "changed") f.request.application.clientId = "different.client";
   if (reason === "version") f.request.application.version = "1.2";
+  if (reason === "model scope") f.request.requestModelRoutes = true;
   if (reason === "cancelled") f.rpc.listDesktopLocalAgents.mockResolvedValue(create(ListDesktopLocalAgentsResponseSchema));
   if (reason === "lost focus") f.current.mockImplementation(() => { throw new Error("Unfocused"); });
   if (reason === "replaced") f.request.expiresAtUnixMs += 1n;

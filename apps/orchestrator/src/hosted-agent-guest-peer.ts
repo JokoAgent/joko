@@ -13,6 +13,7 @@ import { decodeHostedAgentInvocation, HostedAgentWireError } from "./hosted-agen
 export function createHostedAgentGuestPeerPort(runtime: HostedAgentRuntime, controllerServerId: string, assertAuthorityCurrent: () => void = () => {}): DevicePeerNativeAgentPort {
   const lifetime = new AbortController(), scopes = new Map<string, { readonly principal: HostedAgentPrincipal; readonly client: ReturnType<typeof clientFor> }>();
   const owners = new Set<HostedAgentPrincipal>();
+  const purging = new Set<string>();
   const options = runtime.connectOptions(); let retiring: Promise<void> | undefined;
   function clientFor(principal: HostedAgentPrincipal) { return createClient(contract.HostedAgentService, createRouterTransport(router => {
     router.service(contract.HostedAgentService, createHostedAgentConnectService({ ...options, authenticate: () => principal }),
@@ -36,18 +37,19 @@ export function createHostedAgentGuestPeerPort(runtime: HostedAgentRuntime, cont
           if (command.backendId !== scope.backendId || command.providerId !== scope.providerId) throw new HostedAgentWireError();
         }
       }
-      if (!scope.modelIds.length && !workflowRead) throw new HostedAgentWireError();
+      if (!scope.modelIds.length && !workflowRead || scope.applicationGroup && (workflowRead || scope.modelIds.length !== 1)) throw new HostedAgentWireError();
       const ownerId = `owner-guest-relay:${hash([controllerServerId, authority.controllerDeviceId, scope.relayId, scope.backendId, scope.providerId])}`;
       if (kind === contract.HostedAgentPeerMethod.GUEST_RELAY_CLOSE) {
         const request = fromBinary(contract.CloseHostedAgentRequestSchema, envelope.requestBytes);
         if (request.format !== 1 || !validId(request.runId)) throw new HostedAgentWireError();
         const terminal: HostedAgentPrincipal = { id: ownerId, deviceId: authority.controllerDeviceId, trust: "guest", assertCurrent: assertAuthorityCurrent };
+        if (scope.applicationGroup && envelope.purge) purging.add(ownerId);
         await runtime.endpoint.closeRelayedGuest(terminal, request.runId, envelope.purge);
         if (envelope.purge) await runtime.purgeClosedRelayedGuestSessions(ownerId, scope.backendId);
         assertAuthorityCurrent(); signal.throwIfAborted();
         return toBinary(contract.CloseHostedAgentResponseSchema, create(contract.CloseHostedAgentResponseSchema, { format: 1 }));
       }
-      const scopeKey = JSON.stringify([ownerId, workflowRead, [...scope.modelIds].sort()]); let entry = scopes.get(scopeKey);
+      const scopeKey = JSON.stringify([ownerId, workflowRead, scope.applicationGroup, [...scope.modelIds].sort()]); let entry = scopes.get(scopeKey);
       if (entry) { try { entry.principal.assertCurrent(); } catch { entry = undefined; } }
       if (!entry) {
         if (owners.size >= 65_536) throw new HostedAgentWireError();
@@ -61,7 +63,8 @@ export function createHostedAgentGuestPeerPort(runtime: HostedAgentRuntime, cont
           const provider = runtime.shareableProvider(scope.backendId, scope.providerId); provider.assertCurrent();
           if (scope.modelIds.some(modelId => !provider.models.some(model => model.modelId === modelId))) throw new HostedAgentWireError(); };
         const principal: HostedAgentPrincipal = { id: ownerId, deviceId: authority.controllerDeviceId, trust: "guest", assertCurrent,
-          providerGrant: { backendId: scope.backendId, providerId: scope.providerId, modelIds: workflowRead ? [] : [...scope.modelIds], groupMember: true, assertCurrent } };
+          providerGrant: { backendId: scope.backendId, providerId: scope.providerId, modelIds: workflowRead ? [] : [...scope.modelIds],
+            ...(scope.applicationGroup ? { applicationGroup: true, purgeRequested: () => purging.has(ownerId) } : { groupMember: true }), assertCurrent } };
         entry = { principal, client: clientFor(principal) }; scopes.set(scopeKey, entry); owners.add(principal);
       }
       entry.principal.assertCurrent();

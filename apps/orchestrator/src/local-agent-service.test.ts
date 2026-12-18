@@ -164,6 +164,19 @@ it("keeps independently approved same-name applications isolated through a nativ
     await expect(host.desktop.decideDesktopLocalAgentAccess({ requestId: first.requestId, allow: true },
       { headers: { authorization: headers.authorization } })).rejects.toMatchObject({ code: Code.Unauthenticated });
     await expect(host.application.readLocalAgentAccess({ requestId: first.requestId, claim: second.claim })).rejects.toMatchObject({ code: Code.NotFound });
+    await expect(host.desktop.decideDesktopLocalAgentAccess({ requestId: first.requestId, allow: true, allowModelRoutes: true },
+      { headers })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const expanded = await host.application.requestLocalAgentAccess({ application: { clientId: "reports.expanded", displayName: "Local reports" },
+      requestModelRoutes: true });
+    expect((await host.desktop.listDesktopLocalAgents({}, { headers })).requests.find(value => value.requestId === expanded.requestId)?.requestModelRoutes).toBe(true);
+    await expect(decide(expanded, true)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await host.desktop.decideDesktopLocalAgentAccess({ requestId: expanded.requestId, allow: true, allowModelRoutes: true }, { headers });
+    const expandedGrant = await read(expanded);
+    for (const createVisibleSessions of [true, false]) {
+      expect((await host.desktop.setDesktopLocalAgentVisibleSessions({ grantId: expandedGrant.grantId, createVisibleSessions }, { headers })).grant)
+        .toMatchObject({ createVisibleSessions, allowModelRoutes: true });
+    }
+    await host.desktop.revokeDesktopLocalAgentAccess({ grantId: expandedGrant.grantId }, { headers });
     await decide(first, true);
     await decide(second, true);
     await decide(rejected, false);
@@ -195,6 +208,8 @@ it("keeps independently approved same-name applications isolated through a nativ
       type: "object", properties: { report: { type: "string" } }, required: ["report"]
     }) };
     const declared = { ...open("shared-name", "create"), clientTools: { policy: contract.LocalAppToolPolicy.CLIENT_ONLY, tools: [declaration] } };
+    await expect(host.application.openLocalAgent({ ...declared, routeId: "a".repeat(64) }, credentials(a)))
+      .rejects.toMatchObject({ code: Code.InvalidArgument });
     await expect(host.application.openLocalAgent({ ...declared, clientTools: { ...declared.clientTools, tools: [declaration, declaration] } },
       credentials(a))).rejects.toMatchObject({ code: Code.InvalidArgument });
     await host.application.openLocalAgent(declared, credentials(a));

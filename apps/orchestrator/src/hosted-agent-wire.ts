@@ -93,7 +93,18 @@ export function decodeHostedAgentValue(bytes: Uint8Array, maximum = HOSTED_AGENT
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value); if (!result.success) throw new HostedAgentWireError(); return result.data;
 }
-export function decodeHostedAgentOpen(bytes: Uint8Array): HostedAgentOpen { return parse(openSchema, decodeHostedAgentValue(bytes, 8 * 1024 * 1024)); }
+export function decodeHostedAgentOpen(bytes: Uint8Array, guestTools?: (value: unknown) => NonNullable<HostedAgentOpen["localApplicationTools"]>): HostedAgentOpen {
+  const raw = decodeHostedAgentValue(bytes, 8 * 1024 * 1024);
+  if (guestTools && raw && typeof raw === "object" && "localApplicationTools" in raw) {
+    const { localApplicationTools, ...rest } = raw;
+    const open = parse(openSchema, rest);
+    const tools = guestTools(localApplicationTools);
+    if (open.permissionMode !== "ask" || open.groupMember !== undefined || open.groupSwitch !== undefined
+      || (tools.policy === "native") !== (open.workspace.mcpEnabled === true)) throw new HostedAgentWireError();
+    return { ...open, localApplicationTools: tools };
+  }
+  return parse(openSchema, raw);
+}
 export function decodeHostedAgentInference(value: unknown): HostedNativeInferenceRequest {
   const request = parse(inferenceSchema, value);
   let total = 0;
