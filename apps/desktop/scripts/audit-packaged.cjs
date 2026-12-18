@@ -4,7 +4,7 @@ const { createRequire } = require("node:module");
 const { basename, extname, isAbsolute, join, relative, resolve, sep } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { SIMPLE_NATIVE_ARTIFACTS, REMOTE_NATIVE_DIGEST_ARTIFACTS } = require("./native-helper-artifacts.cjs");
-const { sealWindowsNativeHardware, sealWindowsNativeVoiceShortcut, sealWindowsNativeFilePreview, restoreWindowsNativeRemoteDesktop } = require("./seal-windows-native-hardware.cjs");
+const { sealWindowsNativeHardware, sealWindowsNativeVoiceShortcut, sealWindowsNativeFilePreview, sealWindowsNativeGamepad, restoreWindowsNativeRemoteDesktop } = require("./seal-windows-native-hardware.cjs");
 
 const FORBIDDEN_SEGMENTS = new Set([
   "__tests__",
@@ -106,6 +106,7 @@ module.exports = async function auditPackaged(context) {
     architecture: targetArch,
     output: resolve(resourcesRoot, "native-gamepad")
   });
+  await sealWindowsNativeGamepad(context, targetArch, auditNativeGamepad, resolve(resourcesRoot, "native-gamepad"));
   buildNativeMenuBar({
     platform: context.electronPlatformName,
     architecture: targetArch,

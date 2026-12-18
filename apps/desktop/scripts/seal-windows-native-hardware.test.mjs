@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 const require = createRequire(import.meta.url);
-const { sealWindowsNativeHardware } = require("./seal-windows-native-hardware.cjs");
-const { auditNativeHardware } = require("./audit-packaged.cjs");
+const { sealWindowsNativeHardware, sealWindowsNativeGamepad } = require("./seal-windows-native-hardware.cjs");
+const { auditNativeHardware, auditNativeGamepad } = require("./audit-packaged.cjs");
 const { SIMPLE_NATIVE_ARTIFACTS, digest } = require("./native-helper-artifacts.cjs");
 const helper = SIMPLE_NATIVE_ARTIFACTS.hardware.helpers.win32;
 
@@ -45,6 +45,29 @@ test("unsigned development packaging still seals the exact audited USB bytes", a
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
 
+test("the gamepad target compiled during afterPack is signed and audited before outer package signing", async () => {
+  for (const architecture of ["x64", "arm64"]) {
+    const artifact = SIMPLE_NATIVE_ARTIFACTS.gamepad;
+    const fixture = await create(architecture, artifact);
+    const path = join(fixture.packaged, artifact.helpers.win32);
+    try {
+      await writeFile(path, fixture.bytes);
+      const signed = [];
+      const seal = { electronPlatformName: "win32", appOutDir: fixture.directory, packager: { signIf: async executable => {
+        signed.push(executable);
+        assert.deepEqual(await readFile(executable), fixture.bytes);
+        await writeFile(executable, Buffer.concat([fixture.bytes, Buffer.from("configured-gamepad-signature")]));
+      } } };
+      await sealWindowsNativeGamepad(seal, architecture, auditNativeGamepad, fixture.packaged);
+      assert.deepEqual(signed, [path]);
+      await auditNativeGamepad(fixture.packaged, "win32", architecture);
+      const manifest = JSON.parse(await readFile(join(fixture.packaged, "manifest.json"), "utf8"));
+      assert.equal(manifest.sha256, digest(await readFile(path)));
+      assert.notEqual(manifest.sha256, digest(fixture.bytes));
+    } finally { await rm(fixture.directory, { recursive: true, force: true }); }
+  }
+});
+
 test("source mutations and signer failures cannot turn arbitrary bytes into a new USB receipt", async () => {
   for (const defect of ["source", "manifest", "signer"]) {
     const fixture = await create("x64");
@@ -65,9 +88,10 @@ test("source mutations and signer failures cannot turn arbitrary bytes into a ne
   }
 });
 
-async function create(architecture) {
+async function create(architecture, artifact = SIMPLE_NATIVE_ARTIFACTS.hardware) {
+  const helper = artifact.helpers.win32;
   const directory = await mkdtemp(join(tmpdir(), "joko-usb-signing-"));
-  const source = join(directory, "build"), packaged = join(directory, "resources", "native-hardware");
+  const source = join(directory, "build"), packaged = join(directory, "resources", artifact.directory);
   await mkdir(source); await mkdir(packaged, { recursive: true });
   const bytes = Buffer.alloc(128);
   bytes.writeUInt16LE(0x5a4d, 0); bytes.writeUInt32LE(64, 0x3c); bytes.writeUInt32LE(0x4550, 64);

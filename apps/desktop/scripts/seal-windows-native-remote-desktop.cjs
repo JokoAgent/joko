@@ -1,8 +1,8 @@
 const { createHash } = require("node:crypto");
 const { readFile, writeFile } = require("node:fs/promises");
 const { join, resolve } = require("node:path");
-const { auditNativeGamepad, auditNativeRemoteDesktop } = require("./audit-packaged.cjs");
-const { REMOTE_NATIVE_DIGEST_ARTIFACTS, SIMPLE_NATIVE_ARTIFACTS, refreshSimpleNativeManifest } = require("./native-helper-artifacts.cjs");
+const { auditNativeRemoteDesktop } = require("./audit-packaged.cjs");
+const { REMOTE_NATIVE_DIGEST_ARTIFACTS } = require("./native-helper-artifacts.cjs");
 
 // afterPack creates these extra resources. Sign them through the same configured
 // Windows signer as Main before committing their final packaged byte identities.
@@ -26,13 +26,6 @@ function createSealHook(audit = auditNativeRemoteDesktop) {
     }
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     await audit(root, "win32", architecture);
-
-    const gamepad = SIMPLE_NATIVE_ARTIFACTS.gamepad;
-    const gamepadRoot = resolve(context.appOutDir, "resources", gamepad.directory);
-    await auditNativeGamepad(gamepadRoot, "win32", architecture);
-    await context.packager.signIf(join(gamepadRoot, gamepad.helpers.win32));
-    await refreshSimpleNativeManifest(gamepadRoot, gamepad, "win32", architecture);
-    await auditNativeGamepad(gamepadRoot, "win32", architecture);
   };
 }
 
