@@ -145,7 +145,7 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
     const target = (pid: number, window?: contract.NativeWindowRef) => ({ pid, ...(window ? { window } : {}) });
     return { hostPid: host.pid, driver: {
       permission: () => call(Method.PERMISSION), requestPermission: () => call(Method.REQUEST_PERMISSION), windows: query => call(Method.WINDOWS, query),
-      snapshot: (pid, window) => call(Method.SNAPSHOT, target(pid, window)), act: request => call(Method.ACT, request),
+      snapshot: (pid, window, exposePage) => call(Method.SNAPSHOT, { ...target(pid, window), exposePage }), act: request => call(Method.ACT, request),
       commandLine: pid => call(Method.COMMAND_LINE, { pid }), capture: value => call(Method.CAPTURE, value),
       focusedField: pid => call(Method.FOCUSED_FIELD, { pid }), pointer: request => call(Method.POINTER, request),
       qr: (value, frame) => call(Method.QR, { ...value, frame }), raise: value => call(Method.RAISE, value)

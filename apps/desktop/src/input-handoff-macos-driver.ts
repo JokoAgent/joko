@@ -34,15 +34,14 @@ async function runHelper(request: Record<string, unknown>, timeoutMs: number, si
     child.stderr.resume();
     let output = '';
     let settled = false;
-    const abort = () => { child.kill('SIGKILL'); if (!settled) { settled = true; reject(new Error('INPUT_HANDOFF_RETIRED')); } };
-    signal?.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(() => {
+    let stopReason: string | undefined;
+    const stop = (reason: string) => {
+      stopReason ??= reason;
       child.kill('SIGKILL');
-      if (!settled) {
-        settled = true;
-        reject(new Error('INPUT_HANDOFF_HELPER_TIMEOUT'));
-      }
-    }, timeoutMs);
+    };
+    const abort = () => stop('INPUT_HANDOFF_RETIRED');
+    signal?.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(() => stop('INPUT_HANDOFF_HELPER_TIMEOUT'), timeoutMs);
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
       output += chunk;
@@ -56,13 +55,19 @@ async function runHelper(request: Record<string, unknown>, timeoutMs: number, si
         reject(error);
       }
     });
-    child.on('close', (code) => {
+    child.on('close', async (code) => {
       signal?.removeEventListener('abort', abort);
       clearTimeout(timer);
       child.stdin.destroy();
+      const pageAccess = /^page_access (\d{1,16})\r?\n/u.exec(output);
+      if (pageAccess && (stopReason || code !== 0)) {
+        // Only the helper that changed the attribute emits this process identity.
+        await runHelper({ op: 'restorePageAccess', pid: request.pid, launchTime: Number(pageAccess[1]) }, 3000).catch(() => undefined);
+      }
       if (settled) return;
       settled = true;
-      const line = output.trim();
+      if (stopReason) return reject(new Error(stopReason));
+      const line = output.slice(pageAccess?.[0].length ?? 0).trim();
       if (line === 'permission') return resolve({ error: 'permission' });
       if (line === 'locked') return resolve({ error: 'locked' });
       if (code === 77) return resolve({ error: 'unavailable' });
@@ -75,7 +80,8 @@ async function runHelper(request: Record<string, unknown>, timeoutMs: number, si
     // Stdin stays open until the helper exits: it checks who launched it on each descriptor,
     // and a closed one fails that check. The request ends at its newline.
     child.stdin.on('error', () => undefined);
-    child.stdin.write(`${JSON.stringify(request)}\n`);
+    if (signal?.aborted) abort();
+    else child.stdin.write(`${JSON.stringify(request)}\n`);
   });
 }
 
@@ -192,8 +198,8 @@ export function createMacHandoffDriver(signal?: AbortSignal): HandoffDriver {
       if (result.error || !Array.isArray(result.apps)) throw new Error(result.error ?? 'unavailable');
       return result;
     },
-    async snapshot(pid, window) {
-      const result = (await runHelper({ op: 'snapshot', pid, ...(window ? { window } : {}) }, 10_000, signal)) as
+    async snapshot(pid, window, exposePage) {
+      const result = (await runHelper({ op: 'snapshot', pid, window, exposePage }, 10_000, signal)) as
         | NativeAxSnapshot
         | { error: string };
       return result;

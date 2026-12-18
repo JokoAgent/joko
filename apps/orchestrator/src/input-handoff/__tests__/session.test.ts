@@ -112,6 +112,37 @@ describe('InputHandoffSession', () => {
     } finally { session.cancel(); }
   });
 
+  it.each([false, true])('requires the same browser window when recovering a missing accessibility page (%s)', async differentWindow => {
+    const desktop = fakeDesktop({ start: 'password' });
+    const driver: HandoffDriver = {
+      ...desktop.driver,
+      windows: async () => {
+        const list = await desktop.driver.windows();
+        return { ...list, apps: list.apps.map(app => ({ ...app, windows: app.windows.map(window => ({ ...window, windowId: 900 + app.pid })) })) };
+      },
+      snapshot: vi.fn(async (pid, window, exposePage) => {
+        const raw = await desktop.driver.snapshot(pid, window);
+        if ('error' in raw) return raw;
+        return { ...raw, window: { ...raw.window, windowId: differentWindow && exposePage ? 925 : 900 + pid },
+          nodes: pid === 20 && !exposePage ? [] : raw.nodes };
+      })
+    };
+    const { session, latest } = harness(driver, { target: { pid: 20 } });
+    try {
+      await session.start();
+      const step = latest();
+      expect(driver.snapshot).toHaveBeenCalledWith(20, expect.objectContaining({ windowId: 920 }), true);
+      if (differentWindow) {
+        expect(step).toMatchObject({ phase: 'failed', failure: 'unreadable' });
+        expect(desktop.acts).toEqual([]);
+      } else {
+        expect(step.source.origin).toBe('https://auth.example.com');
+        await session.submit({ expectedRevision: step.revision, values: { [field(step).id]: 'original-local-secret' }, action: { kind: 'submit' } });
+        expect(desktop.acts.map(act => [act.window.windowId, act.exposePage, act.kind])).toEqual([[920, true, 'text'], [920, true, 'press']]);
+      }
+    } finally { session.cancel(); }
+  });
+
   it('never types for a request that ended while it waited for the desktop', async () => {
     // The first handoff holds the desktop; the second queues behind it and is cancelled meanwhile.
     const first = fakeDesktop();

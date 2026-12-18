@@ -81,6 +81,8 @@ export interface NativeActRequest {
   ref: string;
   fp: string;
   kind: NativeActKind;
+  /** Reopen the same browser accessibility page used to obtain this field. */
+  exposePage?: true;
   /** Owner value for `text` / key name for `key`. Sent on stdin only. */
   value?: string;
 }
@@ -152,7 +154,7 @@ export interface HandoffDriver {
   permission(): Promise<'granted' | 'missing' | 'unknown'>;
   requestPermission(): Promise<void>;
   windows(target?: { pid?: number; app?: string }): Promise<NativeWindowList>;
-  snapshot(pid: number, window?: NativeWindowRef): Promise<NativeAxSnapshot | { error: string }>;
+  snapshot(pid: number, window?: NativeWindowRef, exposePage?: true): Promise<NativeAxSnapshot | { error: string }>;
   act(request: NativeActRequest): Promise<NativeActResult>;
   commandLine(pid: number): Promise<string>;
   capture?(target: { pid: number; window: NativeWindowRef }): Promise<WindowCapture | { error: WindowCaptureError }>;

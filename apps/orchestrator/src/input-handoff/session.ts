@@ -14,6 +14,7 @@ import {
 } from '@joko/contracts';
 import { HumanDesktopInput } from './input-ownership.js';
 import type { HandoffDriver } from './driver.js';
+import { isBrowserBundle } from './originPolicy.js';
 import { qrContent } from './qrCode.js';
 import { applyFieldPlan, extractStep, type ExtractedStep } from './stepExtractor.js';
 import type {
@@ -57,6 +58,8 @@ const actionable = (step: ExtractedStep) =>
 
 /** The window's structure can be read (it has controls), whether or not any are for the owner. */
 const readable = (step: ExtractedStep) => step.controls.some((control) => control.kind !== 'note');
+
+type HandoffStep = ExtractedStep & { exposePage?: true };
 
 function nativeTextMayHaveReachedField(result: NativeActResult): boolean {
   return result.ok === true || result.error === 'focus_lost' || result.error === 'verify_failed';
@@ -240,7 +243,7 @@ export class InputHandoffSession {
   private failure: InputHandoffFailure | undefined;
   private target: HandoffTarget | null = null;
   private initial: HandoffTarget | null = null;
-  private step: ExtractedStep | null = null;
+  private step: HandoffStep | null = null;
   private stepNumber = 0;
   private submissions = 0;
   private finishingUntil: number | undefined;
@@ -1036,14 +1039,27 @@ export class InputHandoffSession {
     this.target = target;
   }
 
-  private async read(applyPlan = false): Promise<ExtractedStep | null> {
+  private async read(applyPlan = false): Promise<HandoffStep | null> {
     const target = this.target;
     if (!target) return null;
-    const raw = await this.options.driver.snapshot(target.pid, target.window);
-    if (this.ended || this.target !== target || 'error' in raw || raw.pid !== target.pid
-      || target.window.windowId !== undefined && raw.window.windowId !== target.window.windowId) return null;
+    const snapshot = (window: NativeWindowRef, exposePage?: true) => exposePage
+      ? this.options.driver.snapshot(target.pid, window, true) : this.options.driver.snapshot(target.pid, window);
+    const currentSnapshot = (result: NativeAxSnapshot | { error: string }): result is NativeAxSnapshot => !this.ended
+      && this.target === target && !('error' in result) && result.pid === target.pid
+      && (target.window.windowId === undefined || result.window.windowId === target.window.windowId);
+    let raw = await snapshot(target.window);
+    if (!currentSnapshot(raw)) return null;
+    let step: HandoffStep = extractStep(raw);
+    if (!step.url && !raw.window.modal && isBrowserBundle(raw.bundleId)) {
+      const source = nativeWindowRef(raw.window);
+      const exposed = await snapshot(source, true).catch(() => null);
+      if (this.ended || this.target !== target) return null;
+      if (exposed && currentSnapshot(exposed) && sameNativeWindow(source, exposed.window)) {
+        const page = extractStep(exposed);
+        if (page.url) { raw = exposed; step = { ...page, exposePage: true }; }
+      }
+    }
     this.target = { ...target, window: nativeWindowRef(raw.window) };
-    const step = extractStep(raw as NativeAxSnapshot);
     if (applyPlan && !this.fieldPlanApplied && this.options.fields?.length) {
       this.fieldPlanApplied = true;
       if (!applyFieldPlan(step, this.options.fields)) {
@@ -1053,15 +1069,17 @@ export class InputHandoffSession {
     return step;
   }
 
-  private async act(binding: ControlBinding, kind: NativeActKind, value?: string, approvedSurface?: ExtractedStep): Promise<NativeActResult> {
+  private async act(binding: ControlBinding, kind: NativeActKind, value?: string, approvedSurface?: HandoffStep): Promise<NativeActResult> {
     // Checked before every fill and press: an ended request never touches the window again.
     const target = this.target;
     if (this.ended || !target) return { error: 'target_gone' };
-    const request = { pid: target.pid, window: target.window, ref: binding.ref, fp: binding.fp, kind, ...(value !== undefined ? { value } : {}) };
+    const exposePage = (approvedSurface ?? this.step)?.exposePage;
+    const request = { pid: target.pid, window: target.window, ref: binding.ref, fp: binding.fp, kind,
+      ...(exposePage ? { exposePage } : {}), ...(value !== undefined ? { value } : {}) };
     const result = await this.options.driver.act(request);
     if (result.ok !== true && result.error === 'stale') {
       // The screen re-rendered; find the same element by identity and retry once.
-      const fresh = await this.options.driver.snapshot(target.pid, target.window);
+      const fresh = await this.options.driver.snapshot(target.pid, target.window, exposePage);
       if ('error' in fresh || this.ended || this.target !== target) return result;
       if (approvedSurface && !matchesApprovedSurface(approvedSurface, target, fresh)) return { error: 'origin_changed' };
       const matches = fresh.nodes.filter(node => node.fp === binding.fp);
@@ -1086,10 +1104,10 @@ export class InputHandoffSession {
   }
 
   /** The page a secret is about to go into is still the one the owner was shown. */
-  private async sameSurface(step: ExtractedStep): Promise<boolean> {
+  private async sameSurface(step: HandoffStep): Promise<boolean> {
     const target = this.target;
     if (this.ended || !target) return false;
-    const raw = await this.options.driver.snapshot(target.pid, target.window);
+    const raw = await this.options.driver.snapshot(target.pid, target.window, step.exposePage);
     return !this.ended && this.target === target && !('error' in raw) && matchesApprovedSurface(step, target, raw);
   }
 

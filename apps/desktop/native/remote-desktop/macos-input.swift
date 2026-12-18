@@ -459,6 +459,36 @@ func handoffResolveWindow(_ app: AXUIElement, _ request: [String: Any]) -> (AXUI
   }
   return windows.isEmpty ? nil : (windows[0], 0)
 }
+
+let handoffPageAttribute = "AXEnhancedUserInterface"
+func handoffPageLaunchTime(_ running: NSRunningApplication) -> Int64? {
+  running.launchDate.map { Int64($0.timeIntervalSince1970 * 1000) }
+}
+func handoffWithPageAccess(_ request: [String: Any], read: () -> [String: Any]) -> [String: Any] {
+  guard request["exposePage"] as? Bool == true else { return read() }
+  guard let pid = handoffPid(request), let running = NSRunningApplication(processIdentifier: pid),
+    let launchTime = handoffPageLaunchTime(running), request["window"] is [String: Any] else { return ["error": "target_gone"] }
+  let app = AXUIElementCreateApplication(pid)
+  handoffPrepare(app)
+  guard handoffResolveWindow(app, request) != nil else { return ["error": "target_gone"] }
+  if handoffBool(app, handoffPageAttribute) == true { return read() }
+  // The host can restore this exact process if the command is retired mid-read.
+  FileHandle.standardOutput.write(Data("page_access \(launchTime)\n".utf8))
+  guard AXUIElementSetAttributeValue(app, handoffPageAttribute as CFString, kCFBooleanTrue) == .success else { return read() }
+  defer { AXUIElementSetAttributeValue(app, handoffPageAttribute as CFString, kCFBooleanFalse) }
+  usleep(180000)
+  return read()
+}
+func handoffRestorePageAccess(_ request: [String: Any]) -> [String: Any] {
+  guard let pid = handoffPid(request), let running = NSRunningApplication(processIdentifier: pid),
+    let launchTime = request["launchTime"] as? Int64,
+    handoffPageLaunchTime(running) == launchTime else { return ["error": "target_gone"] }
+  let app = AXUIElementCreateApplication(pid)
+  AXUIElementSetMessagingTimeout(app, 0.5)
+  let restored = handoffBool(app, handoffPageAttribute) != true
+    || AXUIElementSetAttributeValue(app, handoffPageAttribute as CFString, kCFBooleanFalse) == .success
+  return ["ok": restored]
+}
 func handoffResolveRef(_ window: AXUIElement, _ ref: String) -> AXUIElement? {
   var element = window
   for part in ref.split(separator: ".") {
@@ -990,12 +1020,13 @@ if inputArguments == ["--handoff"] {
   let request = bytes.count <= 65536 ? (try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String: Any]) : nil
   bytes.withUnsafeMutableBufferPointer { buffer in for i in buffer.indices { buffer[i] = 0 } }
   guard let request, inputCaller.code() != nil else { handoffRespond(["error": "unavailable"]) }
+  if request["op"] as? String == "restorePageAccess", AXIsProcessTrusted() { handoffRespond(handoffRestorePageAccess(request)) }
   guard unlockedSession() else { handoffRespond(["error": "locked"]) }
   guard AXIsProcessTrusted() else { handoffRespond(["error": "permission"]) }
   switch request["op"] as? String {
   case "windows": handoffRespond(handoffWindowList(request))
-  case "snapshot": handoffRespond(handoffSnapshot(request))
-  case "act": handoffRespond(handoffAct(request))
+  case "snapshot": handoffRespond(handoffWithPageAccess(request) { handoffSnapshot(request) })
+  case "act": handoffRespond(handoffWithPageAccess(request) { handoffAct(request) })
   case "secure": handoffRespond(handoffSecureTarget(request))
   case "raise": handoffRespond(handoffRaise(request))
   case "windowid": handoffRespond(handoffWindowIDFor(request))

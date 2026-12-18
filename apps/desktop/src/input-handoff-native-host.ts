@@ -224,7 +224,12 @@ export async function executeNativeInputHandoffCommand(
       if (processId !== undefined && processId > 0x7fff_ffff) throw invalid();
       return processId === undefined && body.app === undefined ? driver.windows() : driver.windows({ pid: processId, app: body.app });
     }
-    case Method.SNAPSHOT: exact(body, ["pid"], ["window"]); return driver.snapshot(pid(body.pid), body.window === undefined ? undefined : windowRef(body.window));
+    case Method.SNAPSHOT: {
+      exact(body, ["pid"], ["window", "exposePage"]);
+      if (body.exposePage !== undefined && (body.exposePage !== true || body.window === undefined)) throw invalid();
+      const window = body.window === undefined ? undefined : windowRef(body.window);
+      return body.exposePage === true ? driver.snapshot(pid(body.pid), window, true) : driver.snapshot(pid(body.pid), window);
+    }
     case Method.COMMAND_LINE: exact(body, ["pid"]); return driver.commandLine(pid(body.pid));
     case Method.CAPTURE: exact(body, ["pid", "window"]); if (!driver.capture) throw invalid(); return driver.capture(target());
     case Method.RAISE: exact(body, ["pid", "window"]); if (!driver.raise) throw invalid(); return driver.raise(target());
@@ -249,7 +254,8 @@ export async function executeNativeInputHandoffCommand(
     }
     case Method.QR: exact(body, ["pid", "window", "frame"]); if (!driver.qr) throw invalid(); return driver.qr(target(), body.frame === null ? null : numbers(body.frame, 4));
     case Method.ACT: {
-      exact(body, ["pid", "window", "ref", "fp", "kind"], ["value"]); target();
+      exact(body, ["pid", "window", "ref", "fp", "kind"], ["value", "exposePage"]); target();
+      if (body.exposePage !== undefined && body.exposePage !== true) throw invalid();
       if (!text(body.ref, 1024) || !text(body.fp, 4096) || !["press", "text", "key"].includes(String(body.kind)) || body.value !== undefined && !text(body.value, 4096, true)) throw invalid();
       return driver.act(body as unknown as NativeActRequest);
     }
