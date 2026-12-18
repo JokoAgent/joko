@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { create } from '@bufbuild/protobuf';
 import { DesktopVoiceConversationAction as Action, DesktopSpeechSelectionSchema, DesktopVoiceConversationPreferenceSchema,
   desktopSpeechModelSpeedRange, reconcileDesktopSpeechSelection, speechSpeedRange, defaultRealtimeVoice, GLM_REALTIME_VOICES, OPENAI_REALTIME_SPEED, isRealtimeProtocol, type SpeechProtocol,
-  type DesktopSpeechSelection, type DesktopSpeechModel, type ControlDesktopVoiceConversationResponse, type DesktopSpeechVoiceCatalog, type DesktopVoiceCallRecord } from '@joko/contracts';
+  type DesktopSpeechSelection, type DesktopSpeechModel, type ControlDesktopVoiceConversationResponse, type DesktopSpeechVoiceCatalog, type DesktopVoiceCallRecord,
+  type DesktopVoiceTaskNavigation } from '@joko/contracts';
 import { Phone, Volume2 } from 'lucide-react';
-import type { AppController } from '../controller.js';
+import { sessionRouteHash, type AppController } from '../controller.js';
+import { authenticatedConnectionKey } from '../connection-owner.js';
+import { partnerApplicationWindowIdentity } from '../partner-window-navigation.js';
 import type { SessionView } from '../model.js';
 import { ContinuousVoiceListener, DesktopSpeechPlayer, DesktopVoiceClient, spokenSentences, voiceExitIntent } from '../desktop-voice-conversation.js';
 import { currentVoiceQuestionTarget, type VoiceQuestionTarget } from '../voice-question-bridge.js';
@@ -49,29 +52,92 @@ const zh: typeof en = { title: '持续语音', body: '在独立通话上下文�
 const protocols = ['openai', 'elevenlabs', 'minimax', 'qwen-tts', 'dashscope-tts'] as const;
 const key = (value: Pick<DesktopSpeechSelection, 'backendId' | 'providerId' | 'modelId'>) => JSON.stringify([value.backendId, value.providerId, value.modelId]);
 
+type OpenVoiceTask = (offer: DesktopVoiceTaskNavigation, signal: AbortSignal) => Promise<boolean>;
+interface VoicePanelOwner { readonly scope: string; readonly serverId: string; readonly session: SessionView; }
+interface MountedVoicePanel extends VoicePanelOwner { readonly connection: string; readonly keptOnNavigation?: boolean; }
+const VoicePanelContext = createContext<{
+  readonly scope?: string;
+  readonly open: (owner: VoicePanelOwner) => void;
+  readonly release: (scope: string) => void;
+} | undefined>(undefined);
+
+/** Keep the same panel and audio owners mounted when their call opens another visible task. */
+export function DesktopVoiceConversationHost({ controller, children }: { readonly controller: AppController; readonly children: ReactNode }): JSX.Element {
+  const [panel, setPanel] = useState<MountedVoicePanel>();
+  const latest = useRef(controller); latest.current = controller;
+  const managed = controller.state.managedOrchestratorStatus;
+  const connection = managed?.state === 'ready' && managed.connection.serverId === controller.state.activeProfile?.serverId
+    ? authenticatedConnectionKey(controller.state) : undefined;
+  const live = panel?.connection === connection ? panel : undefined;
+  const open = useCallback((owner: VoicePanelOwner) => {
+    if (connection) setPanel({ ...owner, connection });
+  }, [connection]);
+  const close = useCallback(() => setPanel(undefined), []);
+  const release = useCallback((scope: string) => setPanel(previous => previous?.scope === scope && !previous.keptOnNavigation ? undefined : previous), []);
+  useEffect(() => {
+    setPanel(previous => previous?.connection === connection ? previous : undefined);
+  }, [connection]);
+
+  const openTask = useCallback<OpenVoiceTask>(async (offer, signal) => {
+    if (!live || !connection) return false;
+    const isCurrent = () => {
+      const state = latest.current.state;
+      const target = state.snapshot.sessions.find(session => session.id === offer.sessionId);
+      return !signal.aborted && authenticatedConnectionKey(state) === connection && !document.hidden
+        && target?.generation === offer.sessionGeneration && !target.archived && !target.hidden && !target.collaborationWorker
+        && !target.provisionalDraftId && !target.derivationOrigin?.sideChat;
+    };
+    if (!isCurrent()) return false;
+    const profileId = latest.current.state.activeProfile!.id;
+    if (partnerApplicationWindowIdentity(window.location) !== undefined) {
+      const native = window.jokoDesktop;
+      if (!native?.capabilities.includes('session.windows')) return false;
+      await native.sessionWindows.open({ profileId, sessionId: offer.sessionId });
+      return isCurrent();
+    }
+    const route = { kind: 'session' as const, profileId, sessionId: offer.sessionId, openAtLatest: true as const };
+    setPanel(previous => previous === live ? { ...previous, keptOnNavigation: true } : previous);
+    return new Promise(resolve => {
+      latest.current.navigate(route, { signal, isCurrent,
+        onSettled: () => resolve(isCurrent() && window.location.hash === sessionRouteHash(route)) });
+    });
+  }, [connection, live]);
+
+  return <VoicePanelContext.Provider value={{ scope: live?.scope, open, release }}>
+    {children}
+    {live && <DesktopVoiceConversationPanel key={live.scope} controller={controller} session={live.session} serverId={live.serverId} onClose={close} onOpenTask={openTask} />}
+  </VoicePanelContext.Provider>;
+}
+
 /** Mounted only in an owned task on the locally managed Desktop node. */
 export function DesktopVoiceConversationEntry({ controller, session, disabled }: {
   readonly controller: AppController; readonly session: SessionView; readonly disabled: boolean;
 }): JSX.Element | null {
   const [openScope, setOpenScope] = useState<string>();
   const target = useDesktopPartnerVoiceTarget(controller, session);
+  const host = useContext(VoicePanelContext);
+  const release = host?.release;
   const setPanelOpen = useDesktopMessageReadAloud()?.setPanelOpen;
   const text = controller.state.effectiveLocale === 'zh-CN' ? zh : en;
   const scope = target?.key;
-  const open = scope !== undefined && openScope === scope;
+  const open = scope !== undefined && (host ? host.scope : openScope) === scope;
   useEffect(() => setOpenScope(undefined), [scope]);
+  useEffect(() => () => { if (scope) release?.(scope); }, [scope, release]);
   useLayoutEffect(() => {
     if (!open || !setPanelOpen) return;
     setPanelOpen(true);
     return () => setPanelOpen(false);
   }, [open, setPanelOpen]);
   if (!target) return null;
-  return <><IconButton label={text.open} disabled={disabled} onClick={() => setOpenScope(target.key)}><Phone aria-hidden="true" /></IconButton>
-    {open && <DesktopVoiceConversationPanel key={scope} controller={controller} session={session} serverId={target.serverId} onClose={() => setOpenScope(undefined)} />}</>;
+  return <><IconButton label={text.open} disabled={disabled} onClick={() => {
+    if (host) host.open({ scope: target.key, serverId: target.serverId, session });
+    else setOpenScope(target.key);
+  }}><Phone aria-hidden="true" /></IconButton>
+    {!host && open && <DesktopVoiceConversationPanel key={scope} controller={controller} session={session} serverId={target.serverId} onClose={() => setOpenScope(undefined)} />}</>;
 }
 
-export function DesktopVoiceConversationPanel({ controller, session, serverId, onClose }: {
-  readonly controller: AppController; readonly session: SessionView; readonly serverId: string; readonly onClose: () => void;
+export function DesktopVoiceConversationPanel({ controller, session, serverId, onClose, onOpenTask }: {
+  readonly controller: AppController; readonly session: SessionView; readonly serverId: string; readonly onClose: () => void; readonly onOpenTask?: OpenVoiceTask;
 }): JSX.Element {
   const text = controller.state.effectiveLocale === 'zh-CN' ? zh : en;
   const host = window.jokoDesktop!.voiceConversation!;
@@ -93,8 +159,9 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
   const interactions = controller.state.snapshot?.interactions.filter(row => row.sessionId === session.id && row.generation === session.generation) ?? [];
   const question = interactions.find(row => row.kind === 'question' && row.runId && value?.call?.handoffs.some(handoff => handoff.runId === row.runId && ['accepted', 'completed'].includes(handoff.state)));
   const questionRef = useRef(question); questionRef.current = question;
-  const blocked = interactions.some(row => row.kind !== 'question')
-    || controller.state.snapshot?.queueControls.some(row => row.sessionId === session.id && row.state === 'paused') || false;
+  const realtimeSelected = value?.call && value.call.endedAtMs === undefined ? value.call.kind === 'realtime' : realtime !== undefined;
+  const blocked = interactions.some(row => row.kind !== 'question') || !realtimeSelected
+    && (controller.state.snapshot?.queueControls.some(row => row.sessionId === session.id && row.state === 'paused') ?? false);
   const current = useRef<{ live: boolean; callId?: string; kind?: string; polling: boolean; starting?: boolean; ending?: boolean; readId: number;
     retiredMicrophoneCallId?: string;
     pendingStart?: { readonly callId: string; readonly operationId: string; readonly playbackOnly: boolean } }>({ live: true, polling: false, readId: 0 });
@@ -118,6 +185,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
   const idleCheck = useRef<() => boolean>(() => false);
   const saveRequest = useRef<Parameters<DesktopVoiceClient['control']>[1] | undefined>(undefined);
   const pendingInput = useRef<{ readonly inputId: string; readonly text: string; readonly forceHandoff: boolean } | undefined>(undefined);
+  const navigation = useRef<{ readonly id: string; readonly abort: AbortController; readonly result: Promise<boolean>; ackInFlight: boolean } | undefined>(undefined);
   const read = useCallback(async () => {
     const owner = current.current; if (!owner.live || owner.polling || owner.starting || owner.ending) return;
     owner.polling = true; const readId = ++owner.readId;
@@ -137,6 +205,7 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     const owner = current.current, pending = owner.pendingStart;
     const id = owner.callId ?? pending?.callId;
     startGeneration.current++;
+    navigation.current?.abort.abort(); navigation.current = undefined;
     owner.readId++; owner.ending = true;
     speechGeneration.current++; semanticVersion.current++; exit.current = undefined; idleSince.current = undefined; setCountdown(undefined);
     realtimeAudio.current?.close(); realtimeAudio.current = undefined; listener.current?.stop(); player.stop(); setMic(false); setSpeaking(false);
@@ -144,6 +213,28 @@ export function DesktopVoiceConversationPanel({ controller, session, serverId, o
     try { if (id) await client.control(Action.END, pending?.callId === id ? pending : { callId: id }).catch(() => undefined); }
     finally { owner.ending = false; }
   }, [client, player]);
+  useEffect(() => {
+    const offer = value?.taskNavigation, owner = current.current, callId = owner.callId;
+    if (!offer || !onOpenTask || !callId || !owner.live || owner.ending || value.call?.callId !== callId || value.call.endedAtMs !== undefined) {
+      navigation.current?.abort.abort(); navigation.current = undefined;
+      return;
+    }
+    if (navigation.current?.id !== offer.navigationId) {
+      navigation.current?.abort.abort();
+      const abort = new AbortController();
+      const remaining = Math.min(12_000, Math.max(0, Number(offer.expiresAtMs) - Date.now()));
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(remaining)]);
+      navigation.current = { id: offer.navigationId, abort, ackInFlight: false,
+        result: remaining > 0 ? onOpenTask(offer, signal).catch(() => false) : Promise.resolve(false) };
+    }
+    const pending = navigation.current;
+    if (pending.ackInFlight) return;
+    pending.ackInFlight = true;
+    void pending.result.then(async opened => {
+      if (navigation.current !== pending || current.current !== owner || !owner.live || owner.callId !== callId) return;
+      await client.control(Action.ACK_TASK_NAVIGATION, { callId, operationId: offer.navigationId, taskNavigationOpened: opened });
+    }).catch(() => { pending.ackInFlight = false; });
+  }, [client, onOpenTask, value?.call, value?.taskNavigation]);
   useEffect(() => {
     const owner = { live: true, polling: false, readId: 0 } as typeof current.current; current.current = owner;
     client.activate();

@@ -3,7 +3,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { ControlDesktopVoiceConversationRequestSchema, ControlDesktopVoiceConversationResponseSchema, DesktopVoiceCallRecordSchema, DesktopVoiceCallHandoffSchema, DesktopVoiceCallTurnSchema,
-  DesktopVoiceConversationAction as Action, type ControlDesktopVoiceConversationRequest, type DesktopVoiceCallRecord } from '@joko/contracts';
+  DesktopVoiceConversationAction as Action, DesktopVoiceTaskNavigationSchema, type ControlDesktopVoiceConversationRequest, type DesktopVoiceCallRecord,
+  type DesktopVoiceTaskNavigation } from '@joko/contracts';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AppController } from '../controller.js';
 import type { SessionView } from '../model.js';
@@ -233,7 +234,34 @@ it('releases paused speech after the original microphone ends and keeps its draf
   } finally { await view.dispose(); vi.unstubAllGlobals(); }
 });
 
-async function mountCall(override?: (request: ControlDesktopVoiceConversationRequest) => Promise<DesktopVoiceCallRecord> | undefined, decision = 'continue') {
+it('acknowledges the exact navigation after it opens while keeping the original call mounted', async () => {
+  vi.useFakeTimers();
+  let offer: DesktopVoiceTaskNavigation | undefined;
+  let report!: (opened: boolean) => void;
+  const openTask = vi.fn((_offer: DesktopVoiceTaskNavigation, _signal: AbortSignal) => new Promise<boolean>(resolve => { report = resolve; }));
+  const view = await mountCall(undefined, 'continue', { offer: () => offer, openTask });
+  try {
+    await view.start();
+    const original = view.call();
+    offer = create(DesktopVoiceTaskNavigationSchema, { navigationId: 'original-voice-navigation', sessionId: 'next-task',
+      sessionGeneration: 7n, expiresAtMs: BigInt(Date.now() + 10_000) });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_500); });
+    expect(openTask).toHaveBeenCalledOnce();
+    expect(openTask.mock.calls[0]?.[0]).toEqual(offer);
+    expect(view.requests.filter(row => row.action === Action.ACK_TASK_NAVIGATION)).toEqual([]);
+    await act(async () => report(true));
+    expect(view.requests.filter(row => row.action === Action.ACK_TASK_NAVIGATION)).toMatchObject([{
+      sessionId: 'task', sessionGeneration: 1n, callId: original.callId, operationId: offer.navigationId, taskNavigationOpened: true
+    }]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(view.requests.filter(row => row.action === Action.END)).toEqual([]);
+    expect(openTask).toHaveBeenCalledOnce();
+    expect(view.onClose).not.toHaveBeenCalled();
+  } finally { await view.dispose(); }
+});
+
+async function mountCall(override?: (request: ControlDesktopVoiceConversationRequest) => Promise<DesktopVoiceCallRecord> | undefined, decision = 'continue',
+  navigation?: { offer: () => DesktopVoiceTaskNavigation | undefined; openTask: (offer: DesktopVoiceTaskNavigation, signal: AbortSignal) => Promise<boolean> }) {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const before = Object.getOwnPropertyDescriptor(window, 'jokoDesktop');
   const requests: ControlDesktopVoiceConversationRequest[] = [];
@@ -258,6 +286,7 @@ async function mountCall(override?: (request: ControlDesktopVoiceConversationReq
       ...(request.action === Action.END ? {} : { call: responseCall }), accepted: true,
       ...(request.action === Action.SPEAK ? { sampleRate: 24_000 } : {}),
       ...(request.action === Action.READ_SPEECH ? { pcm: Uint8Array.of(0, 0), speechDone: true } : {}),
+      ...(request.action === Action.SNAPSHOT && active ? { taskNavigation: navigation?.offer() } : {}),
       exitDecision: request.action === Action.CLASSIFY_EXIT ? decision : '',
       models: [{ backendId: 'backend', providerId: 'provider', modelId: 'tts-1', displayName: 'Speech', providerName: 'Local fixture', protocol: 'openai', protocolLocked: true }],
       preference: { conversation: { backendId: 'backend', providerId: 'provider', modelId: 'tts-1', protocol: 'openai', voice: 'alloy' }, sentencePlayback: true }
@@ -268,7 +297,7 @@ async function mountCall(override?: (request: ControlDesktopVoiceConversationReq
   const controller = { state } as unknown as AppController;
   const session = { id: 'task', generation: 1n, name: 'Partner task', state: 'idle' } as SessionView;
   const container = document.body.appendChild(document.createElement('div')), root = createRoot(container), onClose = vi.fn();
-  const render = async () => { await act(async () => root.render(<DesktopVoiceConversationPanel controller={controller} session={session} serverId="node" onClose={onClose} />)); };
+  const render = async () => { await act(async () => root.render(<DesktopVoiceConversationPanel controller={controller} session={session} serverId="node" onClose={onClose} onOpenTask={navigation?.openTask} />)); };
   await render();
   return { requests, state, onClose, render, unmountPanel: async () => { await act(async () => root.render(null)); },
     call: () => active!, listener: () => capture!,

@@ -55,6 +55,7 @@ import { PortableSessionDialogHost, type PortableSessionImportRequest } from "./
 import { TaskCopyDialog } from "./components/TaskCopyDialog.js";
 import { taskCopySourceSupported } from "./task-copy-ui.js";
 import { authenticatedConnectionKey } from "./connection-owner.js";
+import { DesktopVoiceConversationHost } from "./components/DesktopVoiceConversation.js";
 import { MergedTaskArchive } from "./components/MergedTaskArchive.js";
 import { useOfflineTaskInbox, usePairedTaskInbox } from "./offline-task-inbox.js";
 import type { RemoteInboxChoice } from "./task-inbox-sources.js";
@@ -323,12 +324,12 @@ function ConnectedAppControllerRoot(): JSX.Element {
 /** Injectable application shell used by deterministic development harnesses. */
 export function AppWithController(props: AppWithControllerProps): JSX.Element {
   const { state } = props.controller;
-  return <>
+  return <DesktopVoiceConversationHost controller={props.controller}>
     <ApplicationWorkspace {...props} />
     <VimNavigation active={state.ready && state.activeProfile !== undefined && state.connectionState !== "disconnected"}
       routeKey={typeof window === "undefined" ? state.route.kind : window.location.hash}
       t={(key, values) => translate(state.effectiveLocale, key, values)} />
-  </>;
+  </DesktopVoiceConversationHost>;
 }
 
 interface AppWithControllerProps {

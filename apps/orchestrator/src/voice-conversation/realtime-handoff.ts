@@ -35,9 +35,12 @@ const listTasksFunction = { name: "list_tasks", description: "List visible tasks
   parameters: { type: "object", properties: {
     view: { type: "string", enum: taskViews }, query: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 20 }
   }, additionalProperties: false } };
+const openTaskFunction = { name: "open_task", description: "Open the exact visible task from list_tasks when the user asks to see it. The call stays attached to its original task.",
+  parameters: { type: "object", properties: { session_id: { type: "string" } }, required: ["session_id"], additionalProperties: false } };
 
 export type RealtimeTaskControl =
   | { name: "list_tasks"; view: TaskView; query: string; limit: number }
+  | { name: "open_task"; sessionId: string }
   | { name: "get_chat_state"; sessionId?: string; limit: number }
   | { name: "stop_chat"; id: string; revision: string }
   | { name: "manage_queue"; id: string; revision: string; action: "cancel" | "promote" }
@@ -70,6 +73,7 @@ function parseRequest(request: Request, compact: boolean): RealtimeTaskControl |
       && (args.limit === undefined || Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 20)) {
       return { name: "list_tasks", view: args.view ?? "all", query: args.query?.trim() ?? "", limit: args.limit ?? 10 };
     }
+    if (!compact && request.name === "open_task" && count === 1 && identity(args.session_id)) return { name: "open_task", sessionId: args.session_id };
     const revision = args.revision;
     if (typeof revision !== "string" || !/^\d{1,20}$/u.test(revision)) return;
     if (request.name === "stop_chat" && count === 2 && identity(args.run_id)) return { name: "stop_chat", id: args.run_id, revision };
@@ -101,7 +105,7 @@ export class RealtimeTaskHandoffs {
     if (!this.control) return [handoffTaskFunction];
     return this.untagged
       ? [handoffTaskFunction, ...realtimeTaskControls]
-      : [handoffTaskFunction, ...realtimeTaskControls, listTasksFunction];
+      : [handoffTaskFunction, ...realtimeTaskControls, listTasksFunction, openTaskFunction];
   }
 
   get waiting(): boolean { return this.#turn?.request !== undefined; }

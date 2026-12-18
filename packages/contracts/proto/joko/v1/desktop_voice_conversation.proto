@@ -22,6 +22,7 @@ enum DesktopVoiceConversationAction {
   DESKTOP_VOICE_CONVERSATION_ACTION_CLASSIFY_EXIT = 11;
   DESKTOP_VOICE_CONVERSATION_ACTION_REALTIME_INPUT = 12;
   DESKTOP_VOICE_CONVERSATION_ACTION_REALTIME_READ = 13;
+  DESKTOP_VOICE_CONVERSATION_ACTION_ACK_TASK_NAVIGATION = 14;
 }
 
 message DesktopSpeechSelection {
@@ -104,6 +105,15 @@ enum DesktopRealtimeCaptureState {
   DESKTOP_REALTIME_CAPTURE_STATE_DICTATION = 3;
 }
 
+// An offer to open an already visible task in the owning Desktop. The
+// original call, task handoff destination and audio lease keep their owners.
+message DesktopVoiceTaskNavigation {
+  string navigation_id = 1;
+  string session_id = 2;
+  uint64 session_generation = 3;
+  uint64 expires_at_ms = 4;
+}
+
 message ControlDesktopVoiceConversationRequest {
   // Assigned by Desktop Main from the trusted top-level WebContents.
   string window_id = 1;
@@ -126,6 +136,8 @@ message ControlDesktopVoiceConversationRequest {
   optional uint32 interrupt_through_response = 17;
   // On REALTIME_READ, the owning window reports whether a task result may wake a muted call.
   DesktopRealtimeCaptureState realtime_capture_state = 18;
+  // ACK_TASK_NAVIGATION pairs this outcome with operation_id and the live call.
+  optional bool task_navigation_opened = 19;
 }
 enum DesktopSpeechEncoding {
   DESKTOP_SPEECH_ENCODING_UNSPECIFIED = 0;
@@ -159,4 +171,5 @@ message ControlDesktopVoiceConversationResponse {
   optional uint32 realtime_reconnect_attempt = 19;
   // Set when speech buffered across a reconnect overflowed or could not be replayed.
   optional bool realtime_reconnect_audio_lost = 20;
+  DesktopVoiceTaskNavigation task_navigation = 21;
 }

@@ -21,6 +21,7 @@ export function isVisibleVoiceTask(store: OperationalStore, task: SessionDescrip
 export function createRealtimeTaskControls(options: {
   store: OperationalStore; sessionId: string; generation: number; callId: string; assertCurrent: () => void;
   submit: SubmitVoiceTaskOperation;
+  openTask: (sessionId: string, generation: number) => Promise<boolean>;
 }): RealtimeTaskControlHandler {
   const { store, sessionId, generation } = options;
   const pending = (taskId = sessionId) => store.listQueueItems({ sessionId: taskId, states: ["accepted"], limit: 20 }).filter(item => {
@@ -35,6 +36,8 @@ export function createRealtimeTaskControls(options: {
   let observedInputId: string | undefined;
   let directoryInputId: string | undefined;
   let listedTasks = new Map<string, number>();
+  const listed = (task: SessionDescriptor, inputId: string) => directoryInputId === inputId
+    && listedTasks.get(task.id) === task.binding.generation && isVisibleVoiceTask(store, task);
   const denied = { status: "not_accepted" } as const;
   const applied = { status: "accepted" } as const;
   const session: NonNullable<Mutation["preconditions"]>[number] = {
@@ -80,11 +83,15 @@ export function createRealtimeTaskControls(options: {
       }
       return { ...applied, state: { tasks } };
     }
+    if (request.name === "open_task") {
+      const task = store.findSession(request.sessionId)?.descriptor;
+      return task && listed(task, inputId) && await options.openTask(task.id, task.binding.generation) ? applied : denied;
+    }
     if (request.name === "get_chat_state") {
       const selectedId = request.sessionId ?? sessionId;
       const own = selectedId === sessionId;
       const task = store.findSession(selectedId)?.descriptor;
-      if (!task || !own && (directoryInputId !== inputId || listedTasks.get(selectedId) !== task.binding.generation || !isVisibleVoiceTask(store, task))) return denied;
+      if (!task || !own && !listed(task, inputId)) return denied;
       const queue = pending(selectedId);
       const run = active(selectedId);
       if (own) {

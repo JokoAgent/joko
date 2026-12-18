@@ -514,7 +514,7 @@ it.each(['cancel', 'stale', 'update'] as const)('uses the owning Desktop to read
     });
     f.submitTaskOperations(submit);
     await f.control(A.START, { callId, operationId: 'start-queue-voice', selection: { ...f.speech, protocol: 'qwen-audio-realtime' } });
-    expect(functions).toEqual(['handoff_task', 'get_chat_state', 'stop_chat', 'manage_queue', 'list_tasks']);
+    expect(functions).toEqual(['handoff_task', 'get_chat_state', 'stop_chat', 'manage_queue', 'list_tasks', 'open_task']);
     await f.control(A.SUBMIT, { callId, inputId: 'review-and-mutate',
       text: scenario === 'update' ? `Check the queue and replace the original item with: ${replacement}` : 'Check the queue and cancel the original item.' });
     await vi.waitFor(() => expect(responses).toBe(1));
@@ -546,7 +546,7 @@ it.each(['cancel', 'stale', 'update'] as const)('uses the owning Desktop to read
   } finally { await f.close(); }
 });
 
-it.each([false, true])('chains a title search and a read of only the listed visible task (hidden: %s)', async hidden => {
+it.each([false, true])('chains a search, read and exact navigation of only the listed visible task (hidden: %s)', async hidden => {
   const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;
   const results: Array<{ status: string; state?: unknown }> = [];
   let socket: WebSocket, responses = 0;
@@ -576,7 +576,7 @@ it.each([false, true])('chains a title search and a read of only the listed visi
     f.submitTaskOperations(submit);
     const callId = 'voice-directory-call';
     await f.control(A.START, { callId, operationId: 'start-voice-directory', selection: { ...f.speech, protocol: 'openai-realtime' } });
-    await f.control(A.SUBMIT, { callId, inputId: 'voice-directory-query', text: 'Find my Billing follow-up and check its status.' });
+    await f.control(A.SUBMIT, { callId, inputId: 'voice-directory-query', text: 'Find my Billing follow-up, check its status and open it.' });
     await vi.waitFor(() => expect(responses).toBe(1));
     turn('list-billing', 'list_tasks', { view: 'inbox', query: 'billing' });
     await vi.waitFor(() => expect(responses).toBe(2));
@@ -585,6 +585,32 @@ it.each([false, true])('chains a title search and a read of only the listed visi
     await vi.waitFor(() => expect(results).toHaveLength(2));
     expect(results[1]).toEqual(hidden ? { status: 'not_accepted' } : { status: 'accepted', state: {
       task_id: task, title: 'Billing follow-up', controls_available: false, messages: [], queue: [], paused: false } });
+    await vi.waitFor(() => expect(responses).toBe(3));
+    turn('open-billing', 'open_task', { session_id: hidden ? hiddenId : task });
+    if (hidden) {
+      await vi.waitFor(() => expect(results).toHaveLength(3));
+      expect(results[2]).toEqual({ status: 'not_accepted' });
+      expect((await f.control(A.SNAPSHOT, { callId })).taskNavigation).toBeUndefined();
+    } else {
+      const current = await vi.waitFor(async () => {
+        const snapshot = await f.control(A.SNAPSHOT, { callId });
+        expect(snapshot.taskNavigation?.sessionId).toBe(task);
+        return snapshot;
+      });
+      const offer = current.taskNavigation!;
+      expect(offer.sessionGeneration).toBe(BigInt(f.store.getSession(task).descriptor.binding.generation));
+      expect(results).toHaveLength(2);
+      const receipt = { callId, operationId: offer.navigationId, taskNavigationOpened: true };
+      await expect(f.control(A.ACK_TASK_NAVIGATION, { ...receipt, windowId: 'other-voice-window' })).rejects.toBeDefined();
+      expect((await f.control(A.ACK_TASK_NAVIGATION, receipt)).accepted).toBe(true);
+      expect((await f.control(A.ACK_TASK_NAVIGATION, receipt)).accepted).toBe(true);
+      await vi.waitFor(() => expect(results[2]).toEqual({ status: 'accepted' }));
+      const attached = await f.control(A.SNAPSHOT, { callId });
+      expect(attached.taskNavigation).toBeUndefined();
+      expect(attached.call?.callId).toBe(callId);
+      expect(attached.call?.endedAtMs).toBeUndefined();
+      expect((await f.control(A.SNAPSHOT, { callId, sessionId: task, sessionGeneration: offer.sessionGeneration })).call).toBeUndefined();
+    }
     expect(submit).not.toHaveBeenCalled();
   } finally { await f.close(); }
 });
