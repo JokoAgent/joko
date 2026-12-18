@@ -65,6 +65,7 @@ concurrency:
   group: mobile-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && format('{0}-{1}', github.sha, inputs.platform || 'all') || github.ref }}${{ inputs.scope == 'js-exports' && format('-js-exports-{0}', github.sha) || inputs.scope == 'android-signer-diagnostics' && '-android-signer-diagnostics' || inputs.scope == 'ios-startup-diagnostics' && '-ios-startup-diagnostics' || '' }}-${{ inputs.sdk_runtime || 'relay' }}${{ inputs.scope == 'full' && inputs.platform != 'android' && inputs.ios_runner == 'arm64' && '-arm64' || '' }}${{ inputs.ios_carplay && '-carplay' || '' }}${{ inputs.ios_narrow_directory && '-narrow-directory' || '' }}
   # Native builds finish while subsequent pushes replace only the pending run.
   cancel-in-progress: false
+  queue: max
 
 jobs:
   hermes:
