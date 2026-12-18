@@ -17,9 +17,12 @@ import { materializeHostedProjectFiles } from "./hosted-agent-project-files.js";
 import { hostedDirectoryPath } from "./hosted-agent-directories.js";
 import { HostedAgentNavigation } from "./hosted-agent-navigation.js";
 
-export type HostedAgentCall = HostedNativeCommand;
+export type HostedAgentCall = HostedNativeCommand | { readonly kind: "application_instructions"; readonly instructions?: string };
 
 export interface HostedAgentRunOptions {
+  readonly localApplication?: true;
+  readonly applicationEfforts?: () => readonly string[];
+  readonly localApplicationMessage?: (runId: string, event: Extract<EventPayload, { type: "message_complete" }>, operationId?: string) => void;
   readonly localApplicationTools?: LocalAgentTools;
   readonly now?: () => number;
   readonly runId: string;
@@ -109,6 +112,7 @@ export class HostedAgentRun {
   #ready = false;
   #startupSettled = false;
   #inputOperationId?: string;
+  #pendingInstructions?: { readonly value?: string };
   #shellOperationId?: string;
   readonly #inputBlobs = new AsyncLocalStorage<HostedInputBlobs>();
   readonly #pendingFollowUps = new Set<string>();
@@ -388,6 +392,7 @@ export class HostedAgentRun {
       if (scopeId !== undefined && event.run.providerRunIds[0] === scopeId) this.#retireBackgroundTools(scopeId);
     }
     this.exchange.emit(event, metadata, owner);
+    if (event.type === "message_complete") this.#options.localApplicationMessage?.(this.#options.runId, event, owner);
     if (terminal && usageOwner !== undefined) {
       this.#pendingFollowUps.delete(usageOwner);
       this.#usageFollowUps.delete(usageOwner);
@@ -449,7 +454,8 @@ export class HostedAgentRun {
     return { registered: true };
   }
   async #executeTool(value: unknown, signal: AbortSignal): Promise<Record<string, unknown>> {
-    if (this.#options.localApplicationTools?.policy === "client-only") throw new Error("This task allows only the application's declared tools.");
+    if (this.#options.localApplicationTools?.policy === "client-only"
+      || this.#options.localApplication && !this.#options.workspace.mcpEnabled) throw new Error("This task allows only the application's declared tools.");
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Hosted tool ownership is invalid.");
     const { origin, backgroundScope, ...input } = value as Record<string, unknown>;
     if (origin !== "agent" && origin !== "user_shell" || typeof input.callId !== "string") throw new Error("Hosted tool ownership is invalid.");
@@ -539,7 +545,8 @@ export class HostedAgentRun {
   async #invokeOnce(id: string, digest: string, command: HostedAgentCall): Promise<unknown> {
     if (command.kind === "idle_release_status") return this.#idleReleaseStatus(command.releaseCallId);
     this.#assertCurrent();
-    if (READ_ONLY_HOSTED_CALLS.has(command.kind) || command.kind === "dispatch_during_compaction") return this.#invoke(id, command);
+    if (READ_ONLY_HOSTED_CALLS.has(command.kind) || command.kind === "dispatch_during_compaction"
+      || command.kind === "application_instructions") return this.#invoke(id, command);
     const prior = this.#options.store.call(this.id, id);
     if (prior) {
       if (prior.digest !== digest) throw new Error("Hosted Agent durable call identity conflicts.");
@@ -572,7 +579,24 @@ export class HostedAgentRun {
       case "idle_release_status": return this.#idleReleaseStatus(command.releaseCallId);
       case "state": return adapter.inspectSession(this.#binding!, context);
       case "turn_activity": return await adapter.readLiveTurnRunning?.(this.#binding!, context) ?? null;
-      case "send": return this.#send(id, command, context);
+      case "application_instructions": {
+        if (!this.#options.localApplication && !this.#options.localApplicationTools || this.#persistentReadOnly) {
+          throw new Error("Session instructions require the original application run.");
+        }
+        this.#pendingInstructions = command.instructions === undefined ? {} : { value: command.instructions };
+        return null;
+      }
+      case "send": {
+        const application = this.#options.localApplication || this.#options.localApplicationTools;
+        if (application && command.input.disposition === "steer" && (!this.#inputOperationId || !this.#activeProvider)) {
+          throw new Error("There is no active application turn to steer.");
+        }
+        if (this.#pendingInstructions && command.input.disposition === "prompt") {
+          await this.#applyInstructions(this.#pendingInstructions);
+          return this.#send(id, command, this.#operationContext(id));
+        }
+        return this.#send(id, command, context);
+      }
       case "abort": await adapter.abort(context); return null;
       case "delete": await adapter.deleteSession(this.#binding!, context); return null;
       case "set_model": {
@@ -580,7 +604,14 @@ export class HostedAgentRun {
         const model = await adapter.setModel(command.providerId, command.modelId, context); this.#assertCurrent();
         this.#context = { ...this.#context!, modelSelection: { providerId: command.providerId, modelId: command.modelId } }; return model;
       }
-      case "set_effort": await adapter.setEffort(command.effort, context); return null;
+      case "set_effort": {
+        if ((this.#options.localApplication || this.#options.localApplicationTools)
+          && (this.#activeProvider || this.#inputOperationId || !this.#options.applicationEfforts?.().includes(command.effort))) {
+          throw new Error("The requested effort is unavailable for this application session.");
+        }
+        await adapter.setEffort(command.effort, context);
+        return null;
+      }
       case "set_fast": await adapter.setFastMode(command.enabled, context); return null;
       case "set_permission": await adapter.setPermissionMode(command.mode, context); return null;
       case "set_plan": await adapter.setPlanMode(command.enabled, context); return null;
@@ -725,9 +756,51 @@ export class HostedAgentRun {
     if (receipt?.state === "completed" && receipt.resultJson === "false") return "busy";
     return "unknown";
   }
+  async #applyInstructions(pending: { readonly value?: string }): Promise<void> {
+    if (this.#inputOperationId || this.#activeProvider || this.#pendingFollowUps.size) throw new Error("The native turn is still active.");
+    const adapter = this.#adapter!, binding = this.#binding!, context = this.#context!;
+    const execution = context.hostedExecution!;
+    const { personalInstructions: _prior, ...workspace } = execution.workspace;
+    const updated = { ...execution, workspace: { ...workspace, ...(pending.value === undefined ? {} : { personalInstructions: pending.value }) } };
+    const selection = context.modelSelection!;
+    this.#options.assertModelAllowed(selection.providerId, selection.modelId);
+    this.#navigating = true;
+    let closing = false;
+    try {
+      const state = await adapter.inspectSession(binding, context);
+      this.#assertCurrent();
+      if (state.streaming || state.compacting || state.pendingMessages || this.#binding !== binding || this.#activeProvider) throw new Error("The application context is busy.");
+      closing = true;
+      await adapter.closeSession(binding, context);
+      this.#assertCurrent();
+      const next = { ...context, hostedExecution: updated };
+      const resumed = await adapter.resumeSession(binding, next);
+      this.#assertCurrent();
+      if (resumed.binding.nativeSessionId !== binding.nativeSessionId || resumed.binding.opaqueRef !== binding.opaqueRef
+        || resumed.binding.generation !== binding.generation || resumed.streaming || resumed.providerId !== selection.providerId
+        || resumed.modelId !== selection.modelId || resumed.permissionMode !== "ask") throw new Error("The original application context was not confirmed.");
+      if (state.effort && state.effort !== resumed.effort) await adapter.setEffort(state.effort, next);
+      if (state.fastMode !== undefined && state.fastMode !== resumed.fastMode) await adapter.setFastMode(state.fastMode, next);
+      this.#assertCurrent();
+      this.#context = next;
+      this.#pendingInstructions = undefined;
+    } catch (error) {
+      if (closing) this.#ready = false;
+      throw error;
+    } finally { this.#navigating = false; }
+  }
   async #send(id: string, command: Extract<HostedAgentCall, { kind: "send" }>, context: AdapterContext): Promise<null> {
     const adapter = this.#adapter!, selection = context.modelSelection!;
     const disposition = command.input.disposition;
+    const clientOnly = this.#options.localApplicationTools?.policy === "client-only"
+      || this.#options.localApplication && !this.#options.workspace.mcpEnabled;
+    // Keep application text out of native slash-command dispatch. Offsets
+    // stay relative to the exact string seen by the adapter.
+    const prompt = clientOnly && command.input.text.startsWith("/") ? {
+      ...command.input, text: " " + command.input.text,
+      ...(command.input.mentionRanges ? { mentionRanges: command.input.mentionRanges.map(row => ({ ...row, start: row.start + 1, end: row.end + 1 })) } : {}),
+      ...(command.input.pastedTextRanges ? { pastedTextRanges: command.input.pastedTextRanges.map(row => ({ ...row, start: row.start + 1, end: row.end + 1 })) } : {})
+    } : command.input;
     const assertDispatchCurrent = () => {
       this.#assertCurrent();
       if (this.#context?.generation !== context.generation || this.#navigating) throw new Error("The original native input owner changed.");
@@ -758,9 +831,9 @@ export class HostedAgentRun {
       images: command.input.images.map(image => ({ ...image.blob })) };
     try {
       await this.#inputBlobs.run(blobs, async () => {
-        if (command.durableFence) await adapter.sendWithDurableNativeDispatchFence!(command.input, context,
+        if (command.durableFence) await adapter.sendWithDurableNativeDispatchFence!(prompt, context,
           preparation => this.exchange.nativeDispatch(id, preparation, this.#lifetime.signal));
-        else await adapter.send(command.input, context);
+        else await adapter.send(prompt, context);
       });
     } catch (error) {
       if (!(error instanceof JokoError) || !error.publicError.stateMayHaveChanged) {

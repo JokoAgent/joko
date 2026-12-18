@@ -9,12 +9,15 @@ import "joko/v1/runtime.proto";
 // Loopback access for an independently approved application. Application
 // credentials never authenticate Device or Hosted Agent management services.
 service LocalAgentService {
+  rpc GetLocalAgentCapabilities(GetLocalAgentCapabilitiesRequest) returns (GetLocalAgentCapabilitiesResponse);
   rpc RequestLocalAgentAccess(RequestLocalAgentAccessRequest) returns (RequestLocalAgentAccessResponse);
   rpc ReadLocalAgentAccess(ReadLocalAgentAccessRequest) returns (ReadLocalAgentAccessResponse);
   rpc CancelLocalAgentAccess(CancelLocalAgentAccessRequest) returns (CancelLocalAgentAccessResponse);
+  rpc RevokeLocalAgentAccess(RevokeLocalAgentAccessRequest) returns (RevokeLocalAgentAccessResponse);
   rpc ListLocalAgentModels(ListLocalAgentModelsRequest) returns (ListLocalAgentModelsResponse);
   rpc OpenLocalAgent(OpenLocalAgentRequest) returns (OpenLocalAgentResponse);
   rpc CallLocalAgent(CallLocalAgentRequest) returns (CallLocalAgentResponse);
+  rpc SetLocalAgentInstructions(SetLocalAgentInstructionsRequest) returns (SetLocalAgentInstructionsResponse);
   rpc PollLocalAgents(PollLocalAgentsRequest) returns (PollLocalAgentsResponse);
   rpc ReplyLocalAgent(ReplyLocalAgentRequest) returns (ReplyLocalAgentResponse);
   rpc ReadLocalAgentArtifact(ReadLocalAgentArtifactRequest) returns (ReadLocalAgentArtifactResponse);
@@ -33,6 +36,18 @@ message LocalAgentApplication {
   string client_id = 1;
   string display_name = 2;
   optional string version = 3;
+}
+message GetLocalAgentCapabilitiesRequest {}
+message GetLocalAgentCapabilitiesResponse {
+  uint32 protocol = 1;
+  string version = 2;
+  string instance = 3;
+  bool isolated_sessions = 4;
+  bool individual_revocation = 5;
+  bool model_routes = 6;
+  repeated LocalAppToolPolicy tool_policies = 7;
+  bool native_read_only = 8;
+  bool session_instructions = 9;
 }
 
 enum LocalAgentAccessState {
@@ -65,6 +80,9 @@ message CancelLocalAgentAccessRequest {
   string claim = 2;
 }
 message CancelLocalAgentAccessResponse {}
+// The credential selects only its own grant.
+message RevokeLocalAgentAccessRequest {}
+message RevokeLocalAgentAccessResponse {}
 
 message DesktopLocalAgentAccessRequest {
   string request_id = 1;
@@ -143,6 +161,13 @@ message OpenLocalAgentRequest {
 message OpenLocalAgentResponse { OpenHostedAgentResponse result = 1; }
 message CallLocalAgentRequest { CallHostedAgentRequest call = 1; }
 message CallLocalAgentResponse { CallHostedAgentResponse result = 1; }
+message SetLocalAgentInstructionsRequest {
+  string run_id = 1;
+  string call_id = 2;
+  // Applied on the next prompt. Omission clears this run's instructions.
+  optional string instructions = 3;
+}
+message SetLocalAgentInstructionsResponse {}
 message PollLocalAgentsRequest { PollHostedAgentsRequest poll = 1; }
 message PollLocalAgentsResponse { PollHostedAgentsResponse result = 1; }
 message ReplyLocalAgentRequest { ReplyHostedAgentRequest reply = 1; }

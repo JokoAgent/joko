@@ -21,6 +21,7 @@ export interface HostedAgentPrincipal {
   /** Issued by Desktop only after the expanded model scope was reviewed. */
   readonly localApplicationController?: string;
   readonly localApplicationRetired?: () => boolean;
+  readonly localApplicationMessage?: HostedAgentRunOptions["localApplicationMessage"];
   /** Server-owned Provider capability. Never decoded from an open payload. */
   readonly providerGrant?: HostedAgentProviderGrant;
 }
@@ -186,6 +187,8 @@ export class HostedAgentHost {
       const run = await (this.#options.createRun ?? HostedAgentRun.create)({ ...allowed, ...snapshot,
         source: { authorityId: principal.id, deviceId: principal.deviceId, sessionId: snapshot.sessionId, targetId: snapshot.targetId, generation: snapshot.generation },
         trust: principal.trust, assertCurrent, onCreated: captureRun,
+        ...(principal.localApplication ? { localApplication: true } : {}),
+        ...(principal.localApplicationMessage ? { localApplicationMessage: principal.localApplicationMessage } : {}),
         ...(principal.providerGrant?.cleanupOwner ? { providerCleanup: principal.providerGrant.cleanupOwner } : {}) });
       captureRun(run);
       try { assertCurrent(); }

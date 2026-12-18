@@ -16,6 +16,7 @@ import { decodeHostedAgentCall, decodeHostedAgentOpen, encodeHostedAgentValue, H
 import type { LocalAppToolPolicy } from "./session-host.js";
 import type { LocalAgentDiscovery } from "./local-agent-discovery.js";
 import { declareLocalAgentTools } from "./local-agent-tools.js";
+import { readStandaloneCliIdentity } from "./standalone-installation.js";
 
 const scope = "local-agent-applications";
 const requestLifetimeMs = 120_000;
@@ -61,6 +62,9 @@ interface VisibleRunBinding {
   readonly runId: string;
   readonly visibleSessionId: string;
   readonly unregister: () => void;
+  readonly pending: Map<string, string>;
+  readonly accepted: Set<string>;
+  assistantMessages: number;
 }
 interface AccessRequest {
   readonly requestModelRoutes: boolean;
@@ -98,6 +102,16 @@ export class LocalAgentApplications {
     const options = this.options.runtime.localApplicationOptions(context => this.#authenticate(context));
     const native = createHostedAgentConnectService(options);
     return {
+      getLocalAgentCapabilities: async (_request, context) => {
+        this.#assertOpen(context);
+        const { version } = await readStandaloneCliIdentity();
+        this.#assertOpen(context);
+        return create(contract.GetLocalAgentCapabilitiesResponseSchema, {
+          protocol: 1, version, instance: this.#instance ?? "", isolatedSessions: true,
+          individualRevocation: true, modelRoutes: !!options.host.localApplicationRoutes, sessionInstructions: true,
+          toolPolicies: [contract.LocalAppToolPolicy.CLIENT_ONLY, contract.LocalAppToolPolicy.NATIVE], nativeReadOnly: false
+        });
+      },
       requestLocalAgentAccess: (request, context) => {
         this.#assertOpen(context);
         this.#pruneRequests();
@@ -125,6 +139,11 @@ export class LocalAgentApplications {
           if (grant) await this.#revoke(grant);
         }
         return create(contract.CancelLocalAgentAccessResponseSchema);
+      },
+      revokeLocalAgentAccess: async (_request, context) => {
+        const principal = this.#authenticate(context);
+        await this.#revoke(this.#assertGrant(principal.id.slice("local-application:".length)));
+        return create(contract.RevokeLocalAgentAccessResponseSchema);
       },
       listLocalAgentModels: async (_request, context) => {
         const catalog = await native.getHostedAgentCatalog(create(contract.GetHostedAgentCatalogRequestSchema, { format: HOSTED_AGENT_WIRE_FORMAT }), context);
@@ -162,31 +181,38 @@ export class LocalAgentApplications {
               visibleSessionId,
               toolPolicy,
               async () => {
+                await this.options.runtime.localApplicationOptions(() => principal).host.close(principal, parsed.runId);
                 this.#releaseVisibleRun(runKey);
-                await this.options.runtime.localApplicationOptions(() => principal).host.close(principal, parsed.runId).catch(() => undefined);
               }
             );
-            this.#visibleRuns.set(runKey, { grantId: grant.id, runId: parsed.runId, visibleSessionId, unregister });
+            this.#visibleRuns.set(runKey, { grantId: grant.id, runId: parsed.runId, visibleSessionId, unregister,
+              pending: new Map(), accepted: new Set(), assistantMessages: 0 });
           }
         }
         return create(contract.OpenLocalAgentResponseSchema, { result });
+      },
+      setLocalAgentInstructions: async (request, context) => {
+        this.#authenticate(context);
+        const result = await native.callHostedAgent(create(contract.CallHostedAgentRequestSchema, {
+          format: HOSTED_AGENT_WIRE_FORMAT, runId: request.runId, callId: request.callId,
+          commandJson: encodeHostedAgentValue({ kind: "application_instructions", instructions: request.instructions })
+        }), context);
+        if (result.capacityRejection) throw new ConnectError("The original application run is unavailable.", Code.ResourceExhausted);
+        return create(contract.SetLocalAgentInstructionsResponseSchema);
       },
       callLocalAgent: async (request, context) => {
         const principal = this.#authenticate(context);
         const grantId = principal.id.slice("local-application:".length);
         if (request.call === undefined) throw invalid();
         const { encoded: command, sendText } = decodeLocalCall(request.call.commandJson);
-        const result = await native.callHostedAgent(create(contract.CallHostedAgentRequestSchema, { ...request.call, commandJson: command }), context);
-        const binding = this.#visibleRuns.get(`${grantId}:${request.call.runId}`);
-        if (binding !== undefined && sendText !== undefined) {
-          this.options.sessionHost?.appendLocalAgentVisibleMessage(
-            binding.visibleSessionId,
-            "user",
-            sendText,
-            `local-agent-visible:${binding.runId}:${request.call.callId}`
-          );
-        }
-        return create(contract.CallLocalAgentResponseSchema, { result });
+        const key = `${grantId}:${request.call.runId}`, binding = this.#visibleRuns.get(key), callId = request.call.callId;
+        const submit = binding && sendText !== undefined && !binding.pending.has(callId) && !binding.accepted.has(callId);
+        if (submit) binding.pending.set(callId, sendText);
+        try {
+          const result = await native.callHostedAgent(create(contract.CallHostedAgentRequestSchema, { ...request.call, commandJson: command }), context);
+          if (!result.capacityRejection && binding && binding === this.#visibleRuns.get(key)) this.#acceptVisibleInput(binding, callId);
+          return create(contract.CallLocalAgentResponseSchema, { result });
+        } finally { if (submit) binding.pending.delete(callId); }
       },
       pollLocalAgents: async (request, context) => {
         if (request.poll === undefined) throw invalid();
@@ -281,6 +307,15 @@ export class LocalAgentApplications {
     await Promise.allSettled(this.#retirements.values());
   }
 
+  #acceptVisibleInput(binding: VisibleRunBinding, id: string): void {
+    const text = binding.pending.get(id);
+    if (text === undefined || binding.accepted.has(id)) return;
+    this.options.sessionHost?.appendLocalAgentVisibleMessage(binding.visibleSessionId, "user", text,
+      `local-agent-visible:${binding.visibleSessionId}:input:${hash(id)}`);
+    binding.accepted.add(id);
+    binding.pending.delete(id);
+  }
+
   #releaseVisibleRun(runKey: string): void {
     const binding = this.#visibleRuns.get(runKey);
     if (binding === undefined) return;
@@ -324,6 +359,16 @@ export class LocalAgentApplications {
     const principal: HostedAgentPrincipal = {
       id: identity, deviceId: identity, trust: "guest", localApplication: true,
       ...(controller ? { localApplicationController: controller, localApplicationRetired: () => this.#getGrant(id)?.retired === true } : {}),
+      localApplicationMessage: (runId, event, operationId) => {
+        const binding = this.#visibleRuns.get(`${id}:${runId}`);
+        if (!binding) return;
+        this.#assertGrant(id);
+        if (operationId) this.#acceptVisibleInput(binding, operationId);
+        if (event.role !== "assistant") return;
+        const text = event.blocks.flatMap(block => block.kind === "text" ? [block.text] : []).join("");
+        if (text.trim()) this.options.sessionHost?.appendLocalAgentVisibleMessage(binding.visibleSessionId, "assistant", text,
+          `local-agent-visible:${binding.visibleSessionId}:answer:${++binding.assistantMessages}`);
+      },
       assertCurrent: () => {
         const current = this.#assertGrant(id);
         if (controller && (!current.allowModelRoutes || controller !== current.owner.deviceId)) throw invalid();
@@ -470,7 +515,7 @@ function decodeLocalCall(bytes: Uint8Array): { readonly encoded: Uint8Array; rea
       // task whose separate dispatch receipt would need to be committed.
       return { encoded: encodeHostedAgentValue({ kind: "send", input, durableFence: false }), sendText: input.text };
     }
-    if (command.kind === "abort" || command.kind === "state" || command.kind === "history") return { encoded: bytes };
+    if (command.kind === "abort" || command.kind === "state" || command.kind === "history" || command.kind === "set_effort") return { encoded: bytes };
   } catch { throw invalid(); }
   throw new ConnectError("This method is unavailable to local applications.", Code.PermissionDenied);
 }

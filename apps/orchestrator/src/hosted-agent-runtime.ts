@@ -417,6 +417,8 @@ export class HostedAgentRuntime {
       if (!factory.models().some(model => model.providerId === providerId && model.modelId === modelId)) throw new HostedAgentHostError("UNAVAILABLE");
     };
     assertModelAllowed(input.providerId, input.modelId);
+    const applicationEfforts = () => factory.models().find(model => model.providerId === input.providerId && model.modelId === input.modelId)?.thinkingLevels ?? [];
+    if (input.localApplicationTools && input.effort && !applicationEfforts().includes(input.effort)) throw new HostedAgentHostError("ACCESS_DENIED");
     const modelIds = factory.models().filter(model => model.providerId === input.providerId
       && this.settings.allowsModel(input.backendId, input.providerId, model.modelId)
       && (principal.trust !== "guest" || principal.providerGrant?.modelIds.includes(model.modelId))).map(model => model.modelId);
@@ -432,7 +434,7 @@ export class HostedAgentRuntime {
           agentKind: factory.describe?.().adapterKind ?? "native", backendId: input.backendId, providerId: input.providerId, modelId }], baseline, false),
         finish: (callId: string, observation: import("@joko/core").UsageSnapshot | undefined) => { ledger.finishNative(turnId(callId), observation, Date.now()); }
       } } : {}),
-      modelIds, assertCurrent: () => { principal.assertCurrent(); assertComputer(); }, assertModelAllowed,
+      modelIds, applicationEfforts, assertCurrent: () => { principal.assertCurrent(); assertComputer(); }, assertModelAllowed,
       createAdapter: creation => { principal.assertCurrent(); assertModelAllowed(creation.providerId, input.modelId);
         return factory.create({ ...creation, providerIds, assertModelAllowed }); } };
   };
@@ -460,8 +462,10 @@ export class HostedAgentRuntime {
     };
     const assertCurrent = () => assertModelAllowed(input.providerId, input.modelId);
     assertCurrent();
+    const applicationEfforts = () => factory.models().find(model => model.providerId === input.providerId && model.modelId === input.modelId)?.thinkingLevels ?? [];
+    if (input.effort && !applicationEfforts().includes(input.effort)) throw new HostedAgentHostError("ACCESS_DENIED");
     return {
-      root: this.#options.root, store: new HostedAgentStore(this.#options.store), slots: this.slots,
+      root: this.#options.root, store: new HostedAgentStore(this.#options.store), slots: this.slots, applicationEfforts,
       artifactCapacityBytes: this.#options.artifactCapacityBytes, modelIds: [input.modelId], assertCurrent, assertModelAllowed,
       createAdapter: creation => {
         assertCurrent();

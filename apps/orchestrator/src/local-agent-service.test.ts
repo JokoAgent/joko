@@ -12,7 +12,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import Fastify from "fastify";
 import * as contract from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
-import type { BackendAdapter, NativeSessionBinding, ProviderModel } from "@joko/core";
+import type { AdapterContext, BackendAdapter, NativeSessionBinding, ProviderModel } from "@joko/core";
 import { OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
@@ -92,7 +92,7 @@ it("keeps independently approved same-name applications isolated through a nativ
   const model: ProviderModel = { providerId: "provider", modelId: "model", displayName: "Model", api: "openai-completions",
     contextWindow: 32768, maxOutputTokens: 1024, supportsImages: false, thinkingLevels: [],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-  const sends = vi.fn(async () => {});
+  const sends = vi.fn(async (_input: unknown) => {});
   const resumes = vi.fn<(binding: NativeSessionBinding) => void>();
   const homes: string[] = [];
   const nativeTools: HostedAgentBackendCreation[] = [];
@@ -138,6 +138,11 @@ it("keeps independently approved same-name applications isolated through a nativ
       .rejects.toMatchObject({ code: Code.Unavailable });
     discovery.start(server.server.address());
     expect(discovery.instance).toBeTruthy();
+    expect(await local.getLocalAgentCapabilities({})).toMatchObject({
+      version: expect.stringMatching(/^\d+\./u), protocol: 1, instance: discovery.instance, isolatedSessions: true,
+      sessionInstructions: true, individualRevocation: true, nativeReadOnly: false,
+      toolPolicies: [contract.LocalAppToolPolicy.CLIENT_ONLY, contract.LocalAppToolPolicy.NATIVE]
+    });
     return { connections, runtime, application: createClient(contract.LocalAgentService, transport),
       desktop: createClient(contract.DesktopLocalAgentService, transport), hosted: createClient(contract.HostedAgentService, transport),
       close: async () => {
@@ -266,11 +271,12 @@ it("keeps independently approved same-name applications isolated through a nativ
       await expect(result).resolves.toMatchObject({ content: [{ type: "text", text: "acp response" }], isError: false });
     } finally { await mcp.close(); await acp.release(); }
     const send = { call: { format: 1, runId: "shared-name", callId: "message-1", commandJson: encodeHostedAgentValue({
-      kind: "send", durableFence: false, input: { text: "Summarize this report.", images: [], files: [], mentions: [], disposition: "prompt" }
+      kind: "send", durableFence: false, input: { text: "/status", images: [], files: [], mentions: [], disposition: "prompt" }
     }) } };
     await host.application.callLocalAgent(send, credentials(a));
     await host.application.callLocalAgent(send, credentials(a));
     expect(sends).toHaveBeenCalledTimes(1);
+    expect(sends.mock.calls[0]?.[0]).toMatchObject({ text: " /status" });
 
     await host.close();
     expect(() => bridge.pi()).toThrow();
@@ -287,6 +293,10 @@ it("keeps independently approved same-name applications isolated through a nativ
     expect(host.runtime.slots.summary().total).toBe(1);
     expect((await host.desktop.listDesktopLocalAgents({}, { headers })).grants.map(grant => grant.grantId)).toEqual([b.grantId]);
     expect(await host.application.listLocalAgentModels({}, credentials(b))).toMatchObject({ backends: [{ backendId: "native" }] });
+    await host.application.revokeLocalAgentAccess({}, credentials(b));
+    await expect(host.application.listLocalAgentModels({}, credentials(b))).rejects.toMatchObject({ code: Code.Unauthenticated });
+    expect(host.runtime.slots.summary().total).toBe(0);
+    expect((await host.desktop.listDesktopLocalAgents({}, { headers })).grants).toEqual([]);
   } finally {
     await host?.close();
     if (dirname(root) !== parent || !basename(root).startsWith("joko-local-agent-") || await realpath(root) !== root) throw new Error("Unsafe test cleanup.");
@@ -302,11 +312,12 @@ it("creates visible sessions when enabled, locks manual permission changes, and 
   const hostKey = "v".repeat(43);
   const model: ProviderModel = {
     providerId: "provider", modelId: "model", displayName: "Model", api: "openai-completions",
-    contextWindow: 32768, maxOutputTokens: 1024, supportsImages: false, thinkingLevels: [],
+    contextWindow: 32768, maxOutputTokens: 1024, supportsImages: false, thinkingLevels: ["low", "high"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   };
   let permissionApplied = "ask";
   const closeHostedRun = vi.fn(async () => {});
+  const setEffort = vi.fn(async () => {});
   const start = async () => {
     const store = new OperationalStore(database);
     try {
@@ -343,6 +354,7 @@ it("creates visible sessions when enabled, locks manual permission changes, and 
       } as unknown as BackendAdapter;
       const sessionHost = new SessionHost(store, new ArtifactStore({ rootDirectory: artifactsRoot, repository: new OperationalArtifactRepository(store), ingestRoots: [root] }), [adapter]);
       let runs = 0;
+      const applied: (string | undefined)[] = [];
       const runtime = new HostedAgentRuntime({
         store, root, connections, artifactCapacityBytes: 1_024,
         factories: [{
@@ -354,8 +366,13 @@ it("creates visible sessions when enabled, locks manual permission changes, and 
               binding, streaming: false, providerId: "provider", modelId: "model", fastMode: false, permissionMode: "ask"
             }),
             inspectSession: async (binding: unknown) => ({ binding }),
-            send: async () => {},
+            send: async (_input: unknown, context: AdapterContext) => {
+              applied.push(context.hostedExecution?.workspace.personalInstructions);
+              await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Report " }, { kind: "text", text: "ready" }] });
+              await context.emit({ type: "done", outcome: "completed" });
+            },
             closeSession: closeHostedRun,
+            setEffort,
             dispose: async () => {}
           } as unknown as BackendAdapter)
         }]
@@ -366,7 +383,7 @@ it("creates visible sessions when enabled, locks manual permission changes, and 
       const transport = createConnectTransport({ baseUrl: origin, httpVersion: "1.1", useBinaryFormat: true });
       return {
         store, connections, runtime, sessionHost,
-        application: createClient(contract.LocalAgentService, transport),
+        applied, application: createClient(contract.LocalAgentService, transport),
         desktop: createClient(contract.DesktopLocalAgentService, transport),
         close: async () => { await server.close(); await runtime.close(); await sessionHost.dispose(); store.close(); }
       };
@@ -418,8 +435,18 @@ it("creates visible sessions when enabled, locks manual permission changes, and 
     const deps = { store: host.store, sessionHost: host.sessionHost } as unknown as ConnectServiceDependencies;
     expect(mapSession(deps, visibleSession).localAppToolPolicy).toBe(contract.LocalAppToolPolicy.CLIENT_ONLY);
 
-    // Sending input via local app records visible user message.
-    await host.application.callLocalAgent({
+    const instructions = { runId: "vis-run-1", callId: "update", instructions: "Use short sentences" };
+    const effort = (value: string) => host!.application.callLocalAgent({ call: { format: 1, runId: "vis-run-1", callId: "effort-" + value,
+      commandJson: encodeHostedAgentValue({ kind: "set_effort", effort: value }) } }, appHeaders);
+    await expect(effort("unavailable")).rejects.toThrow();
+    await effort("high");
+    await effort("high");
+    expect(setEffort).toHaveBeenCalledExactlyOnceWith("high", expect.any(Object));
+    await host.application.setLocalAgentInstructions(instructions, appHeaders);
+    await host.application.setLocalAgentInstructions(instructions, appHeaders);
+    await expect(host.application.setLocalAgentInstructions({ ...instructions, instructions: "Another value" }, appHeaders)).rejects.toThrow();
+    expect(closeHostedRun).not.toHaveBeenCalled();
+    const prompt = {
       call: {
         format: 1, runId: "vis-run-1", callId: "msg-1",
         commandJson: encodeHostedAgentValue({
@@ -427,8 +454,17 @@ it("creates visible sessions when enabled, locks manual permission changes, and 
           input: { text: "Draft status summary", images: [], files: [], mentions: [], disposition: "prompt" }
         })
       }
-    }, appHeaders);
-    expect(host.store.listEvents({ sessionId }).some(e => e.payload.type === "message_complete" && e.payload.role === "user")).toBe(true);
+    };
+    await host.application.callLocalAgent(prompt, appHeaders);
+    await host.application.callLocalAgent(prompt, appHeaders);
+    expect(host.applied).toEqual(["Use short sentences"]);
+    expect(closeHostedRun).toHaveBeenCalledTimes(1);
+    expect(host.store.listEvents({ sessionId }).flatMap(e => e.payload.type === "message_complete" ? [[e.payload.role, e.payload.blocks]] : []))
+      .toEqual([["user", [{ kind: "text", text: "Draft status summary" }]], ["assistant", [{ kind: "text", text: "Report ready" }]]]);
+    await host.application.setLocalAgentInstructions({ runId: "vis-run-1", callId: "clear" }, appHeaders);
+    await host.application.callLocalAgent({ call: { ...prompt.call, callId: "msg-2" } }, appHeaders);
+    expect(host.applied).toEqual(["Use short sentences", undefined]);
+    expect(closeHostedRun).toHaveBeenCalledTimes(2);
 
     // Manual permission mode edits are rejected while local app owns the session.
     await expect(host.sessionHost.applySessionSettings(sessionId, { permissionMode: "auto" }))

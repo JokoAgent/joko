@@ -44,6 +44,8 @@ const callSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("close_status") }),
   z.strictObject({ kind: z.literal("set_model"), providerId: id, modelId: id }),
   z.strictObject({ kind: z.literal("set_effort"), effort: id }),
+  z.strictObject({ kind: z.literal("application_instructions"),
+    instructions: z.string().max(1024 * 1024).refine(value => !value.includes("\0")).optional() }),
   z.strictObject({ kind: z.literal("set_fast"), enabled: z.union([z.boolean(), z.literal("ultrafast")]) }),
   z.strictObject({ kind: z.literal("set_permission"), mode: permission }),
   z.strictObject({ kind: z.literal("set_plan"), enabled: z.boolean() }),

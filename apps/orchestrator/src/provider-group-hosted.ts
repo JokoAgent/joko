@@ -506,7 +506,9 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     const member = entry.binding!.member, original = entry.principal;
     const id = original.localApplication || original.providerGrant?.applicationGroup
       ? `${original.id}:member:${hash(member.key)}` : "group-native:" + hash([original.id, member.key]);
-    const principal: HostedAgentPrincipal = { ...original, id, assertCurrent,
+    // The outer exchange observes each visible message once after forwarding.
+    const { localApplicationMessage: _observe, ...identity } = original;
+    const principal: HostedAgentPrincipal = { ...identity, id, assertCurrent,
       ...(original.providerGrant ? { providerGrant: { ...original.providerGrant, groupMember: true, backendId: member.nativeBackendId, providerId: member.providerId, modelIds: models, assertCurrent } } : {}) };
     const base = this.options.base;
     const pollingPrincipal: HostedAgentPrincipal = { id, deviceId: original.deviceId, trust: original.trust,
@@ -539,6 +541,9 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
             if (event.type === "done") { await this.#finishTurn(entry); if (event.outcome === "completed") this.options.runtime.router.clearTurn(this.#session(entry)); }
           }
           entry.exchange.forward(this.#up(entry, frame.payload) as HostedAgentFrame["payload"]);
+          if (frame.payload.kind === "event" && frame.payload.event.type === "message_complete") {
+            entry.principal.localApplicationMessage?.(entry.input.runId, frame.payload.event, frame.payload.operationId);
+          }
         }
         if (batch.cursor !== cursor) throw new HostedAgentHostError("CONFLICT");
         if (batch.finished) { if (entry.startupComplete) entry.exchange.finish(); return; }

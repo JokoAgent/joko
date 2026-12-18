@@ -54,7 +54,7 @@ async function fixture(waitForModelResponse?: Promise<void>, shortUsed?: Readonl
     const paths = [...new Set([...userText.matchAll(/(?:Workspace file reference|Attached file|Artifact reference):[^\n]*\nPath: ([^\r\n]+)/gu)].map(match => match[1]!))];
     if (!paths.some(path => /[\\/]proof\.txt$/u.test(path))) paths.unshift("proof.txt");
     const hasTool = messages.slice(latestUser + 1).some(message => message.role === "tool");
-    const tool = !hasTool;
+    const tool = !hasTool && !userText.includes("APPLICATION_INSTRUCTION_CHECK");
     const instructions = messages.filter(message => typeof message.content === "string").map(message => message.content).join("\n");
     const workerId = userText.includes("MODEL_COMPUTER_WORKER")
       ? /Your worker_id is "([^"]+)"/u.exec(instructions)?.[1] ?? /Worker \(([^)]+)\) for a Goal/u.exec(instructions)?.[1] : undefined;
@@ -492,12 +492,38 @@ it("routes an approved local application through the paired computer's group to 
     expect(a.native.slots.summary().total).toBe(1);
     expect(new HostedAgentStore(b.store).list()).toHaveLength(0);
     expect(new HostedAgentStore(c.store).list()).toHaveLength(0);
+    await service.host.call(app, input.runId, "instructions", { kind: "application_instructions", instructions: "ORIGINAL_APPLICATION_DIRECTIVE" });
+    const prompt = { kind: "send" as const, durableFence: false, input: { text: "APPLICATION_INSTRUCTION_CHECK", images: [],
+      mentions: [], files: [], disposition: "prompt" as const } };
+    await service.host.call(app, input.runId, "application-message", prompt);
+    await service.host.call(app, input.runId, "application-message", prompt);
+    const signal = AbortSignal.timeout(20_000);
+    let after = 0, finished = false, response = "";
+    while (!finished) {
+      const [batch] = await service.host.poll(app, [{ runId: input.runId, after }], signal, 500);
+      if (!batch) continue;
+      after = batch.cursor;
+      for (const { payload } of batch.frames) {
+        if (payload.kind !== "event") continue;
+        if (payload.event.type === "message_complete" && payload.event.role === "assistant") {
+          response += payload.event.blocks.flatMap(block => block.kind === "text" ? [block.text] : []).join("");
+        }
+        if (payload.event.type === "done") {
+          expect(payload.event.outcome).toBe("completed");
+          finished = true;
+        }
+      }
+    }
+    expect(response).toContain("Executed on A");
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0]?.node).toBe("A");
+    expect(f.calls[0]?.body).toContain("ORIGINAL_APPLICATION_DIRECTIVE");
     revoked = true;
     await expect(service.host.call(app, input.runId, "after-revocation", { kind: "state" })).rejects.toThrow();
     await c.native.retireLocalApplication(app);
     expect(a.native.slots.summary().total).toBe(0);
     expect(new HostedAgentStore(a.store).list()).toHaveLength(0);
-    expect(f.calls).toHaveLength(0);
+    expect(f.calls).toHaveLength(1);
   } finally { await f.close(); }
 });
 
