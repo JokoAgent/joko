@@ -5,13 +5,13 @@ import { TaskShareStore, type OperationalStore, type PartnerStore } from "@joko/
 import type { BridgeToolCallContext, BridgeToolCallResult, BridgeToolProvider, McpToolDescriptor } from "./mcp-router.js";
 import type { PartnerImportController, PartnerImportManager, PartnerImportReview } from "./partner-import-manager.js";
 import type { PartnerManager } from "./partner-manager.js";
+import { captureOwnerPrompt, localOwnerBackends } from "./owner-prompt-authority.js";
 import type { SessionHost } from "./session-host.js";
 
 export const PARTNER_IMPORT_COMMAND_SERVER = "joko_partner_import";
 export const PARTNER_IMPORT_COMMAND_TOOL = "import_agent";
 const pageSize = 20;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
-const localBackends = new Set(["pi", "codex", "claude-agent-sdk-stdio"]);
 
 interface ImportCommandScope extends PartnerImportController {
   readonly receiptPrefix: string;
@@ -61,7 +61,7 @@ export class PartnerImportCommandTools implements BridgeToolProvider {
     try {
       const target = store.getTarget(targetId).descriptor;
       return target.trusted && target.remoteWorkspace === undefined
-        && localBackends.has(store.getBackend(target.backendId).descriptor.adapterKind);
+        && localOwnerBackends.has(store.getBackend(target.backendId).descriptor.adapterKind);
     } catch { return false; }
   }
 
@@ -86,39 +86,15 @@ export class PartnerImportCommandTools implements BridgeToolProvider {
 
   #scope(context: BridgeToolCallContext, writes: boolean, signal?: AbortSignal): ImportCommandScope {
     const { store } = this.options;
-    const original = context.inputQueueItem;
-    if (!context.localProductScope || !original) throw new AgentImportError("IMPORT_CALLER_UNAVAILABLE");
-    const initial = store.getQueueItem(original.id);
-    const operation = store.findOperation(initial.operationId);
-    if (!operation?.connectionId || operation.status !== "completed" || (operation.kind !== "sendInput" && operation.kind !== "send_input")
-      || new TaskShareStore(store).getAuthorForOperation(operation.id)) throw new AgentImportError("IMPORT_CALLER_UNAVAILABLE");
-    const connection = store.getConnection(operation.connectionId);
-    const assertCurrent = () => {
-      signal?.throwIfAborted(); context.assertCurrent?.();
-      store.authorizeConnection(connection.id, connection.authKeyDigest);
-      const session = store.getSession(context.sessionId).descriptor;
-      const queue = store.getQueueItem(original.id);
-      const run = store.getRun(original.runId).descriptor;
-      const attempt = store.getAttempt(original.attemptId).descriptor;
-      const backend = store.getBackend(session.backendId).descriptor;
-      if ((context.providerGeneration !== undefined && context.providerGeneration !== this.generation)
-        || !this.includeForTarget(context.targetId) || !this.#availableSession(session, context.targetId)
-        || session.binding.generation !== context.generation || !localBackends.has(backend.adapterKind)
-        || queue.sessionId !== session.id || queue.operationId !== initial.operationId || queue.bodyHash !== initial.bodyHash
-        || queue.runId !== run.id || queue.attemptId !== attempt.id || !["dispatching", "backend_accepted"].includes(queue.state)
-        || queue.disposition !== "prompt" || queue.body.messagingOrigin || queue.body.automaticContinuation
-        || queue.body.objectiveContinuation || queue.body.inputHandoffContinuation
-        || run.source !== "user" || run.sessionId !== session.id || run.parentRunId !== undefined
-        || !["queued", "running", "waiting", "retrying"].includes(run.state) || run.activeAttemptId !== attempt.id
-        || attempt.runId !== run.id || attempt.generation !== context.generation || attempt.endedAt !== undefined
-        || attempt.backendInstanceGeneration !== backend.instanceGeneration
-        || (writes && (queue.executionOverrides?.planMode ?? session.planMode))) throw new AgentImportError("IMPORT_CALLER_UNAVAILABLE");
-    };
-    assertCurrent();
+    const { connection, queueId, assertCurrent } = captureOwnerPrompt({
+      store, context, signal, writes, generation: this.generation,
+      available: (session, targetId) => this.includeForTarget(targetId) && this.#availableSession(session, targetId),
+      unavailable: () => new AgentImportError("IMPORT_CALLER_UNAVAILABLE")
+    });
     // A receipt stays with the same Connection and task across transport loss. A preview also belongs to its binding.
     const key = createHmac("sha256", connection.authKeyDigest)
       .update(JSON.stringify([PARTNER_IMPORT_COMMAND_SERVER, connection.id, context.sessionId])).digest("hex").slice(0, 32);
-    return { ownerKey: `${key}:${context.generation}`, receiptPrefix: `import_${key}_`, queueId: original.id, connectionId: connection.id,
+    return { ownerKey: `${key}:${context.generation}`, receiptPrefix: `import_${key}_`, queueId, connectionId: connection.id,
       generation: context.generation, assertCurrent };
   }
 

@@ -241,6 +241,7 @@ import type {
   ExtensionCatalogSnapshot as NativeExtensionCatalogSnapshot,
   ExtensionRuntimeObservation
 } from "./extension-catalog.js";
+import { PluginMarketTools, type PluginMarketChange } from "./plugin-market-tools.js";
 import { extensionMcpInput } from "./extension-catalog.js";
 import {
   type ExtensionLibraryAuthority as NativeExtensionLibraryAuthority,
@@ -1631,6 +1632,19 @@ export function createConnectServices(application: OrchestratorApplication, proj
       publicOrigin: application.advertisedOrigin ?? application.config.publicOrigin
     }
   };
+  if (dependencies.mcpRouter?.registerBridgeToolProvider && dependencies.extensionCatalog && dependencies.extensionSources
+    && dependencies.piResources && !marketToolOwners.has(dependencies.mcpRouter)) {
+    const router = dependencies.mcpRouter;
+    const unregister = router.registerBridgeToolProvider(new PluginMarketTools({
+      store: dependencies.store, connections: dependencies.connections, host: dependencies.sessionHost,
+      sources: dependencies.extensionSources, resources: dependencies.piResources,
+      catalog: () => currentExtensionCatalog(dependencies),
+      preview: (entry, backendId) => previewExtensionPackage(dependencies, entry, backendId),
+      change: change => changePluginPackage(dependencies, change)
+    }));
+    marketToolOwners.add(router);
+    application.registerServiceCleanup?.(() => { marketToolOwners.delete(router); unregister(); });
+  }
   scheduleDeletionRetryDisposed.delete(application.store);
   sessionLifecycleRetryDisposed.delete(application.store);
   application.registerServiceCleanup?.(() => {
@@ -6083,34 +6097,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const extensionId = nonBlankRequest(request.extensionId, "extension_id");
       const backendId = nonBlankRequest(request.backendId, "backend_id");
       const extension = requireExtensionMutation(dependencies, extensionId, expectedRevision);
-      const acquisition = extensionPackageAcquisition(extension);
-      const admission = backendResourceAdmission(dependencies, backendId, dependencies.store);
-      if (!admission.kinds.includes("package")) {
-        throw new ConnectError("The selected Backend does not support managed package resources.", Code.FailedPrecondition);
-      }
-      return extensionSourceEffect(() => dependencies.extensionSources!.withEntry(acquisition, async (entry, packageRoot) => {
-        const source = dependencies.extensionSources!.get(acquisition.sourceId);
-        if (source.revision !== acquisition.sourceRevision) {
-          throw new ExtensionSourceError("SOURCE_CHANGED", "Extension source changed concurrently.");
-        }
-        const preview = await dependencies.piResources!.previewExtensionPackage({
-          resourceId: entry.resourceId,
-          backendId,
-          sourceId: source.id,
-          sourceRevision: source.revision,
-          sourceIdentity: source.sourceIdentity,
-          sourceDisplay: source.sourceDisplay,
-          ...(source.source.kind === "git" ? { gitMarketName: source.name } : {}),
-          packageRelativePath: entry.packageRelativePath,
-          packageContentRevision: entry.packageContentRevision,
-          packageName: entry.packageName,
-          ...(entry.version === undefined ? {} : { version: entry.version }),
-          bindingName: entry.bindingName,
-          bindingOrdinal: entry.bindingOrdinal,
-          packageRoot
-        });
-        return { preview: mapExtensionPackagePreview(extension, preview) };
-      }));
+      const preview = await previewExtensionPackage(dependencies, extension, backendId);
+      return { preview: mapExtensionPackagePreview(extension, preview) };
     },
     getExtensionPackageExportPreview: async (request, context) => {
       authenticate(context);
@@ -25830,34 +25818,7 @@ async function dispatchMutation(
       const expectedRevision = fromProtoRevision(payload.value.expectedRevision, "remove_extension_package.expected_revision");
       const extensionId = nonBlankRequest(payload.value.extensionId, "extension_id");
       const extension = requireExtensionMutation(dependencies, extensionId, expectedRevision);
-      if (extension.owner.kind !== "resource") {
-        throw new ConnectError("Only an installed Resource-owned Extension can be removed.", Code.FailedPrecondition);
-      }
-      const resourceId = extension.owner.resourceId;
-      const result = await preparedResourceEffectOperation(
-        dependencies,
-        operationId,
-        connection,
-        mutation,
-        payload.case,
-        resourceId,
-        false,
-        () => dependencies.piResources!.prepareRemove(resourceId),
-        {
-          fenceBackendIdentity: true,
-          precondition: () => {
-            const current = requireCurrentExtensionMutation(dependencies, extensionId, expectedRevision);
-            if (current.owner.kind !== "resource" || current.owner.resourceId !== resourceId) {
-              throw new ConnectError("Extension owner changed concurrently.", Code.Aborted);
-            }
-          },
-          afterCommit: () => {
-            reconcileCommittedExtensionCatalog(dependencies, extensionId);
-          },
-          extensionLibraryAuthorityChange: "orphan"
-        }
-      );
-      return result;
+      return removeExtensionPackageOperation(dependencies, operationId, connection, mutation, extension);
     }
     case "startExtensionPackageExport": {
       if (
@@ -27054,6 +27015,113 @@ async function effectOperation(
   }));
 }
 
+const marketToolOwners = new WeakSet<McpRouter>();
+
+async function previewExtensionPackage(
+  dependencies: ConnectServiceDependencies,
+  extension: NativeExtensionCatalogDescriptor,
+  backendId: string
+): Promise<NativePiExtensionPackagePreview> {
+  const acquisition = extensionPackageAcquisition(extension);
+  const admission = backendResourceAdmission(dependencies, backendId, dependencies.store);
+  if (!admission.kinds.includes("package")) {
+    throw new ConnectError("The selected Backend does not support managed package resources.", Code.FailedPrecondition);
+  }
+  return extensionSourceEffect(() => dependencies.extensionSources!.withEntry(acquisition, async (entry, packageRoot) => {
+    const source = dependencies.extensionSources!.get(acquisition.sourceId);
+    if (source.revision !== acquisition.sourceRevision) {
+      throw new ExtensionSourceError("SOURCE_CHANGED", "Extension source changed concurrently.");
+    }
+    const preview = await dependencies.piResources!.previewExtensionPackage({
+      resourceId: entry.resourceId,
+      backendId,
+      sourceId: source.id,
+      sourceRevision: source.revision,
+      sourceIdentity: source.sourceIdentity,
+      sourceDisplay: source.sourceDisplay,
+      ...(source.source.kind === "git" ? { gitMarketName: source.name } : {}),
+      packageRelativePath: entry.packageRelativePath,
+      packageContentRevision: entry.packageContentRevision,
+      packageName: entry.packageName,
+      ...(entry.version === undefined ? {} : { version: entry.version }),
+      bindingName: entry.bindingName,
+      bindingOrdinal: entry.bindingOrdinal,
+      packageRoot
+    });
+    return preview;
+  }));
+}
+
+async function removeExtensionPackageOperation(
+  dependencies: ConnectServiceDependencies,
+  operationId: string,
+  connection: ConnectionRecord,
+  mutation: contract.OperationMutation,
+  extension: NativeExtensionCatalogDescriptor,
+  assertOwner?: () => void
+): Promise<PresentedOperation> {
+  const { id: extensionId, revision: expectedRevision } = extension;
+  if (extension.owner.kind !== "resource") {
+    throw new ConnectError("Only an installed Resource-owned Extension can be removed.", Code.FailedPrecondition);
+  }
+  const resourceId = extension.owner.resourceId;
+  return preparedResourceEffectOperation(
+    dependencies,
+    operationId,
+    connection,
+    mutation,
+    "removeExtensionPackage",
+    resourceId,
+    false,
+    () => dependencies.piResources!.prepareRemove(resourceId),
+    {
+      fenceBackendIdentity: true,
+      precondition: () => {
+        assertOwner?.();
+        const current = requireCurrentExtensionMutation(dependencies, extensionId, expectedRevision);
+        if (current.owner.kind !== "resource" || current.owner.resourceId !== resourceId) {
+          throw new ConnectError("Extension owner changed concurrently.", Code.Aborted);
+        }
+      },
+      afterCommit: () => {
+        reconcileCommittedExtensionCatalog(dependencies, extensionId);
+      },
+      extensionLibraryAuthorityChange: "orphan"
+    }
+  );
+}
+
+// Both entry points publish the same v1 operation body and the same resource
+// receipt. The tool must also retain the original prompt until the final commit.
+async function changePluginPackage(dependencies: ConnectServiceDependencies, change: PluginMarketChange): Promise<void> {
+  const { connection, operationId, entry, action, backendId, preview, assertCurrent } = change;
+  assertCurrent();
+  const current = requireExtensionMutation(dependencies, entry.id, entry.revision);
+  const identity = { extensionId: current.id, expectedRevision: toProtoRevision(current.revision) };
+  let result: PresentedOperation;
+  if (action === "uninstall") {
+    const mutation = create(contract.OperationMutationSchema, { preconditions: [], payload: { case: "removeExtensionPackage",
+      value: create(contract.RemoveExtensionPackageMutationSchema, identity) } });
+    result = await removeExtensionPackageOperation(dependencies, operationId, connection, mutation, current, assertCurrent);
+  } else {
+    if (!preview || preview.action !== action || preview.sourceReplacement) throw new StoreError("Unexpected plugin selection.");
+    const previous = preview.currentResource;
+    const value = create(contract.AdoptExtensionPackageMutationSchema, {
+      ...identity, backendId, expectedAction: protoExtensionPackageAction(action), allowSourceReplacement: false,
+      expectedCurrentResourceId: previous?.resourceId ?? "",
+      ...(previous ? { expectedCurrentResourceRevision: toProtoRevision(previous.resourceVersion) } : {})
+    });
+    const mutation = create(contract.OperationMutationSchema, { preconditions: [], payload: { case: "adoptExtensionPackage", value } });
+    result = await adoptExtensionPackageEffectOperation(dependencies, operationId, connection, mutation, "adoptExtensionPackage", {
+      extensionId: current.id, expectedRevision: current.revision, backendId, expectedAction: action, allowSourceReplacement: false,
+      ...(previous ? { expectedCurrentResourceId: previous.resourceId, expectedCurrentResourceVersion: previous.resourceVersion } : {})
+    }, assertCurrent);
+  }
+  if (result.record.status !== "completed" || !result.outcome.accepted || result.outcome.resultCase !== "resource") {
+    throw new StoreError("The plugin operation did not commit.");
+  }
+}
+
 interface AdoptExtensionPackageOperationInput {
   readonly extensionId: string;
   readonly expectedRevision: bigint;
@@ -27070,7 +27138,8 @@ async function adoptExtensionPackageEffectOperation(
   connection: ConnectionRecord,
   mutation: contract.OperationMutation,
   kind: string,
-  input: AdoptExtensionPackageOperationInput
+  input: AdoptExtensionPackageOperationInput,
+  assertOwner?: () => void
 ): Promise<PresentedOperation> {
   let admittedCapability: BackendResourceAdmission | undefined;
   let admittedAcquisition: ReturnType<typeof extensionPackageAcquisition> | undefined;
@@ -27080,6 +27149,7 @@ async function adoptExtensionPackageEffectOperation(
   let prepared: PreparedPiResourceMutation<NativePiResourceDescriptor> | undefined;
   let resourceCatalogFence: symbol | undefined;
   const assertAuthority = (store: OperationalStore): ReturnType<typeof extensionPackageAcquisition> => {
+    assertOwner?.();
     const observed = backendResourceAdmission(dependencies, input.backendId, store);
     if (!observed.kinds.includes("package")) {
       throw new ConnectError("The selected Backend does not support managed package resources.", Code.FailedPrecondition);
