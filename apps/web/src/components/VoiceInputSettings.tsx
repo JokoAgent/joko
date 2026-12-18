@@ -1082,7 +1082,8 @@ export function VoiceInputSettings({ controller, t }: {
         <SwitchControl disabled={invalidPreferences} checked={preferences.fastActivationEnabled} aria-label={t("settings.voiceInputFastActivation")} onChange={(event) => setPreferences(writeVoiceInputPreferences({ fastActivationEnabled: event.target.checked }))} />
       </div>
       {invalidPreferences && <div className="setting-row">
-        <div><strong>{t("settings.voiceInputPreferencesReset")}</strong><span>{t("settings.voiceInputPreferencesResetHint")}</span></div>
+        <div><strong>{t("settings.voiceInputPreferencesReset")}</strong><span>{t(window.jokoDesktop?.localAsr
+          ? "voice.local.resetHint" : "settings.voiceInputPreferencesResetHint")}</span></div>
         <Button tone="ghost" onClick={() => { setPreferences(resetVoiceInputPreferences()); setInvalidPreferences(false); }}>{t("settings.voiceInputPreferencesReset")}</Button>
       </div>}
       <div className="voice-input-setting-stack">
