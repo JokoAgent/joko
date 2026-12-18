@@ -6,12 +6,15 @@ import { createAuthenticatedCodeHostProvider, createPublicCodeHostProvider, GhCl
 import type { PartnerLearningFeedback } from "@joko/core";
 import { OperationalStore, TaskShareStore, type PersistedEvent } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
+import { TerminalProvider } from "@joko/tool-terminal";
 import { describe, expect, it, vi } from "vitest";
 
 import type { OrchestratorApplication } from "./application.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import { createConnectServices, eventWithServiceCursor, registerConnectServices, type ConnectServiceDependencies } from "./connect-services.js";
 import { ConnectionManager } from "./connection-manager.js";
+import { DevicePeerOwner } from "./device-peer-owner.js";
+import { DeviceTerminalOwner } from "./device-terminal-connect-service.js";
 import { OperationalCodeHostSessionAuthorization } from "./session-code-host-context.js";
 import { SessionHost } from "./session-host.js";
 
@@ -253,7 +256,7 @@ describe("Connect service composition", () => {
     expect(connections.fence.mock.calls).toEqual(Array.from({ length: 5 }, () => [{ id: "owner" }]));
     signal.abort(); await iterator.return?.();
   });
-  it("registers every public service and RPC handler", () => {
+  it.each([false, true])("registers every public service and RPC handler (device terminals=%s)", async enabled => {
     const registrations: Array<{ descriptor: { method: Record<string, unknown> }; implementation: Record<string, unknown> }> = [];
     const router = {
       service(descriptor: { method: Record<string, unknown> }, implementation: Record<string, unknown>) {
@@ -261,7 +264,22 @@ describe("Connect service composition", () => {
       }
     } as unknown as ConnectRouter;
 
-    registerConnectServices(router, stubApplication());
+    const store = new OperationalStore(":memory:");
+    const connections = new ConnectionManager(store);
+    const peers = new DevicePeerOwner({ store });
+    const cleanups: (() => void)[] = [];
+    const deviceTerminals = enabled ? new DeviceTerminalOwner({
+      store, connections, peers, terminals: new TerminalProvider(), registerCleanup: cleanup => cleanups.push(cleanup)
+    }) : undefined;
+    try {
+      registerConnectServices(router, stubApplication({ store, connections, deviceTerminals }));
+    } finally {
+      try { await deviceTerminals?.dispose(); } finally {
+        for (const cleanup of cleanups) cleanup();
+        peers.shutdown();
+        store.close();
+      }
+    }
 
     const expectedServices = [
       contract.DesktopVoiceConversationService,
@@ -271,6 +289,7 @@ describe("Connect service composition", () => {
       contract.ConnectionService,
       contract.AppDefaultModelService,
       contract.HelpService,
+      contract.PiReleaseService,
       contract.McpAppService,
       contract.ExtensionCardService,
       contract.ExtensionNetworkService,
@@ -318,6 +337,7 @@ describe("Connect service composition", () => {
       contract.SshKeyService,
       contract.VoiceInputService,
       contract.TerminalService,
+      ...(enabled ? [contract.DeviceTerminalService] : []),
       contract.PiService
     ] as unknown as Array<{ method: Record<string, unknown> }>;
     expect(registrations.map((item) => item.descriptor)).toEqual(expectedServices);
