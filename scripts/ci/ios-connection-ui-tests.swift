@@ -676,11 +676,11 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "Quartz")
         screenshot("13-pdf-word-pasted")
         try checkPairedDraftRevisions(composer, title: title)
+        try checkProtectedWorkspacePdf(returningTo: title)
         try checkPairedModelFavorites()
         try checkPairedExternalImport()
         try checkOriginalRuntimeHandoff()
         try checkImportedWallpaper()
-        try checkProtectedWorkspacePdf(returningTo: title)
         try checkOriginalGroupPhotos()
         try checkPairedComputers()
     }

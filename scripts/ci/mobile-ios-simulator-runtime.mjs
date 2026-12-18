@@ -52,7 +52,7 @@ const startupCommandLabels = new Set(["list-ios-runtimes", "list-device-types", 
   ...Object.values(simulatorApplicationLookupLabels).flatMap(label => [label, `retry-${label}`]),
   "capture-pre-appearance-framebuffer", "retry-pre-appearance-framebuffer", "read-initial-appearance", "read-final-appearance", "compile-screen-observer",
   ...Object.values(simulatorProcessLookupLabels),
-  "ocr-first-launch-frame", "ocr-reopened-frame", "import-owned-wallpaper-photo"]);
+  "ocr-first-launch-frame", "ocr-reopened-frame", "launch-owned-photo-library", "import-owned-wallpaper-photo"]);
 
 function save(name, value) { writeFileSync(join(evidence, name), JSON.stringify(value, null, 2) + "\n"); }
 async function recordHostResources(phase) {
@@ -737,6 +737,18 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   let requests = 0, unexpectedRequests = 0, screenshotCount = 0;
   let testAttempt = 0, testStartedAt;
   let photoImport, photoImportFinished;
+  const prepareWallpaperPhoto = async () => {
+    const image = join(evidence, "wallpaper-source.png");
+    await writeWallpaperTestImage(image);
+    const sha256 = await hashFile(image);
+    // Let the owned Simulator start its Photos service before XCTest drives
+    // the app. addmedia can otherwise wait for first-use library initialization.
+    await command("xcrun", ["simctl", "launch", owner.udid, "com.apple.mobileslideshow"],
+      { timeout: 45_000, startupLabel: "launch-owned-photo-library" });
+    await command("xcrun", ["simctl", "addmedia", owner.udid, image],
+      { timeout: simulatorPhotoImportTimeoutMs, startupLabel: "import-owned-wallpaper-photo" });
+    photoImport = { result: "passed", sha256 };
+  };
   let protectedPdfShare, protectedPdfShareFinished;
   const progress = [];
   const probe = createHttpServer((request, response) => {
@@ -822,17 +834,6 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     }
     if (request.method === "POST" && request.url === "/ci-wallpaper-photo" && workspacePdf !== undefined && testStartedAt !== undefined) {
       request.resume();
-      if (photoImportFinished === undefined) {
-        // The original Photos operation belongs to the wallpaper test. Earlier native UI receipts can settle first.
-        photoImportFinished = (async () => {
-          const image = join(evidence, "wallpaper-source.png");
-          await writeWallpaperTestImage(image);
-          const sha256 = await hashFile(image);
-          await command("xcrun", ["simctl", "addmedia", owner.udid, image],
-            { timeout: simulatorPhotoImportTimeoutMs, startupLabel: "import-owned-wallpaper-photo" });
-          photoImport = { result: "passed", sha256 };
-        })().catch(() => { photoImport = { result: "failed" }; });
-      }
       if (!photoImport) { response.writeHead(202); response.end(); return; }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify(photoImport));
@@ -901,6 +902,11 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       join(root, "scripts/ci/ios-connection-ui-tests.swift"), metroLocation, String(probePort), minimumOsVersion, sdkRuntime]);
     stage = "Apple UI-test runner build";
     await guiCommand([...common, "build-for-testing"], "gui-build.log", 5 * 60_000);
+    if (verifyWorkspacePdf) {
+      stage = "owned Photos fixture preparation";
+      photoImportFinished = prepareWallpaperPhoto().catch(() => { photoImport = { result: "failed" }; });
+      await photoImportFinished;
+    }
     stage = "UI-test runner prepared application identity verification";
     await assertIdentity("post-ui-build");
     stage = "actual connection page UI operations";
