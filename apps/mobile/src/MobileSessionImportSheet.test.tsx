@@ -249,8 +249,8 @@ describe("MobileSessionImportSheet", () => {
     let rejectOpen!: (error: Error) => void;
     const opening = new Promise<void>((_resolve, reject) => { rejectOpen = reject; });
     const openResult = vi.fn(async (): Promise<void> => {}).mockImplementationOnce(() => opening);
-    const { host, onBack, onOpenSession, onRefresh } = await renderSheet({ client,
-      api: { ownerKey: "node-1:conn-1", deviceName: "Studio Mac", client, openResult } });
+    const api = { ownerKey: "node-1:conn-1", deviceName: "Studio Mac", client, openResult };
+    const { host, onBack, onOpenSession, onRefresh } = await renderSheet({ client, api });
     expect(host.textContent).toContain("Found 2 importable tasks on Studio Mac");
     expect(host.textContent).toContain("Dialogue");
 
@@ -283,6 +283,18 @@ describe("MobileSessionImportSheet", () => {
     expect(host.textContent).toContain("Native resume · Claude Code");
 
     const result = host.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-result-claude:a"]')!;
+    const setOnline = (online: boolean) => act(async () => root?.render(createElement(MobileSessionImportSheet, {
+      api, colors, locale: "en", online, onBack, onOpenSession, onRefresh
+    })));
+    await setOnline(false);
+    expect(host.querySelector('[data-testid="mobile-session-import-offline"]')?.textContent).toContain("Studio Mac");
+    expect(result.disabled).toBe(true);
+    expect(result.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => { result.click(); });
+    expect(openResult).not.toHaveBeenCalled();
+    await setOnline(true);
+    expect(host.querySelector('[data-testid="mobile-session-import-offline"]')).toBeNull();
+    expect(result.disabled).toBe(false);
     await act(async () => { result.click(); });
     expect(openResult).toHaveBeenCalledExactlyOnceWith("req-42", "claude:a", "imported-session-a", expect.any(AbortSignal));
     expect(result.disabled).toBe(true);

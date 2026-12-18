@@ -1010,10 +1010,20 @@ final class JokoConnectionUITests: XCTestCase {
         try requireExternalImportReceipt("running")
         XCTAssertTrue(app.staticTexts["Imported 2 tasks"].firstMatch.waitForExistence(timeout: 20))
         let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "mobile-session-import-result-codex:")).firstMatch
-        wait(result, "exists == true AND enabled == true", timeout: 15)
         try requireExternalImportReceipt("completed")
+        let offline = app.descendants(matching: .any).matching(identifier: "mobile-session-import-offline").firstMatch
+        let rescan = app.buttons["mobile-session-import-rescan"].firstMatch
+        // The import receipt can arrive through the watcher during reconnection.
+        // Wait for this sheet's connection before opening the original result.
+        let canOpen = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !offline.exists && rescan.exists && rescan.isEnabled && result.exists && result.isEnabled && result.isHittable
+        }, object: nil)
+        guard XCTWaiter.wait(for: [canOpen], timeout: 30) == .completed else {
+            XCTFail("The original import result did not become available on its reconnected computer.")
+            return
+        }
         screenshot("17-cross-project-import-result")
-        result.tap()
+        tap(result, atCenter: true)
         let taskHeader = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
         wait(taskHeader, "exists == true AND label == '\(codexTitle)'", timeout: 20)
         XCTAssertTrue(app.buttons["Back to Tasks"].firstMatch.waitForExistence(timeout: 15), "The import receipt must open the original task view.")

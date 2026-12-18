@@ -388,7 +388,8 @@ export function MobileSessionImportSheet({
 
       <ScrollView contentContainerStyle={styles.body}>
         {(!online || error) && (
-          <Text accessibilityRole="alert" style={[styles.note, { color: colors.negative }]}>
+          <Text testID={!online ? "mobile-session-import-offline" : undefined} accessibilityRole="alert"
+            style={[styles.note, { color: colors.negative }]}>
             {!online ? copy.offline(api.deviceName) : copy.loadFailed}
           </Text>
         )}
@@ -403,6 +404,7 @@ export function MobileSessionImportSheet({
             <View style={[styles.box, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               {job.items.map((item, idx) => {
                 const openable = !running && item.status === "ready" && Boolean(item.sessionId) && onOpenSession !== undefined;
+                const disabled = !openable || !online || openingKey !== undefined;
                 const statusText = item.status === "queued" ? copy.queued
                   : item.status === "running" ? copy.writing(item.messagesWritten)
                     : item.status === "ready" ? (item.mode === "native" ? copy.readyNative(item.harnessLabel || item.harness || "Joko") : copy.readyHandoff(item.harnessLabel || item.harness || "Joko"))
@@ -414,10 +416,11 @@ export function MobileSessionImportSheet({
                     key={item.key}
                     testID={`mobile-session-import-result-${item.key}`}
                     accessibilityRole={openable ? "button" : undefined}
-                    disabled={!openable || !online || openingKey !== undefined}
-                    accessibilityState={{ busy: openingKey === item.key }}
+                    disabled={disabled}
+                    accessibilityState={{ busy: openingKey === item.key, disabled }}
                     onPress={() => { if (openable && item.sessionId) void open(job.requestId, item.key, item.sessionId); }}
-                    style={[styles.row, idx > 0 && { borderTopWidth: 1, borderTopColor: colors.border }]}
+                    style={[styles.row, openable && disabled && { opacity: 0.6 },
+                      idx > 0 && { borderTopWidth: 1, borderTopColor: colors.border }]}
                   >
                     <View style={styles.fill}>
                       <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.ink }]}>{item.title}</Text>
