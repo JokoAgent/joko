@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import type { Translator } from "./types.js";
-import { Button, CheckboxControl } from "./ui.js";
+import { Button, CheckboxControl, Modal } from "./ui.js";
+import type { DesktopLocalAgentAccessRequest } from "@joko/contracts";
 
 type LocalAgentApi = NonNullable<JokoDesktopApi["localAgents"]>;
+type Review = { request: DesktopLocalAgentAccessRequest; origin: string; decide: (choice?: boolean) => void };
+
+function sameRequest(original: DesktopLocalAgentAccessRequest, request: DesktopLocalAgentAccessRequest): boolean {
+  return original.requestId === request.requestId && original.expiresAtUnixMs === request.expiresAtUnixMs
+    && request.application !== undefined && request.application.clientId === original.application?.clientId
+    && request.application.displayName === original.application.displayName;
+}
 
 export function DesktopLocalAgentSettings({ t }: { readonly t: Translator }): JSX.Element | null {
   const api = typeof window === "undefined" ? undefined : window.jokoDesktop?.localAgents;
@@ -14,6 +22,9 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
   const [unavailable, setUnavailable] = useState(false);
   const [actionFailed, setActionFailed] = useState(false);
   const [pending, setPending] = useState(false);
+  const [review, setReview] = useState<Review>();
+  const currentReview = useRef<Review | undefined>(undefined);
+  const mounted = useRef(false);
   const readId = useRef(0);
   const load = useCallback(async () => {
     const current = ++readId.current;
@@ -25,6 +36,7 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
     }
   }, [api]);
   useEffect(() => {
+    mounted.current = true;
     let active = true;
     let timer: number | undefined;
     const tick = async () => {
@@ -32,14 +44,38 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
       if (active) timer = window.setTimeout(() => { void tick(); }, 2_500);
     };
     void tick();
-    return () => { active = false; readId.current++; window.clearTimeout(timer); };
+    return () => {
+      active = false; mounted.current = false; readId.current++; window.clearTimeout(timer);
+      currentReview.current?.decide();
+    };
   }, [load]);
+  useEffect(() => {
+    if (review && (snapshot?.origin !== review.origin || !snapshot.applications.requests.some(row => sameRequest(review.request, row)))) {
+      review.decide();
+    }
+  }, [review, snapshot]);
   const change = async (action: () => Promise<void>) => {
     setPending(true);
     setActionFailed(false);
     try { await action(); }
     catch { setActionFailed(true); }
-    finally { await load(); setPending(false); }
+    finally { if (mounted.current) { await load(); setPending(false); } }
+  };
+  const openReview = async (original: DesktopLocalAgentAccessRequest) => {
+    try {
+      await api.review(original.requestId, (request, origin) => new Promise(resolve => {
+        if (!mounted.current || currentReview.current || snapshot?.origin !== origin || !sameRequest(original, request)
+          || Number(request.expiresAtUnixMs) <= Date.now()) { resolve(undefined); return; }
+        const prompt: Review = { request, origin, decide: choice => {
+          if (currentReview.current !== prompt) return;
+          currentReview.current = undefined;
+          if (mounted.current) setReview(undefined);
+          resolve(choice);
+        } };
+        currentReview.current = prompt;
+        setReview(prompt);
+      }));
+    } finally { currentReview.current?.decide(); }
   };
   return <>
     <h3 className="settings-subheading">{t("settings.localAgents.title")}</h3>
@@ -48,7 +84,7 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
         <article><div><span><strong>{t("settings.localAgents.endpoint")}</strong><small>{snapshot.origin}</small></span></div></article>
         {snapshot.applications.requests.map(request => <article key={request.requestId}>
           <div><span><strong>{request.application?.displayName}</strong><small>{request.application?.clientId}</small></span></div>
-          <Button disabled={pending} onClick={() => void change(() => api.review(request.requestId))}>{t("settings.localAgents.review")}</Button>
+          <Button disabled={pending || !request.application} onClick={() => void change(() => openReview(request))}>{t("settings.localAgents.review")}</Button>
         </article>)}
         {snapshot.applications.grants.map(grant => <article key={grant.grantId}>
           <div><span><strong>{grant.application?.displayName}</strong><small>{grant.application?.clientId}</small>
@@ -72,5 +108,19 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
       </>}
       {actionFailed && <p role="alert">{t("settings.localAgents.actionFailed")}</p>}
     </section>
+    {review && <Modal open size="small" dialogRole="alertdialog" title={t("settings.localAgents.reviewTitle")}
+      description={t("settings.localAgents.reviewBody")} onClose={() => review.decide()}>
+      <div className="settings-card settings-list">
+        <article><div><span><strong><bdi>{review.request.application?.displayName}</bdi></strong>
+          <small>{review.request.application?.clientId}</small></span></div></article>
+        <article><div><span><strong>{t("settings.localAgents.endpoint")}</strong><small>{review.origin}</small></span></div></article>
+      </div>
+      <p>{t("settings.localAgents.reviewTrust")}</p>
+      <div className="modal__actions">
+        <Button onClick={() => review.decide()}>{t("common.cancel")}</Button>
+        <Button onClick={() => review.decide(false)}>{t("settings.localAgents.deny")}</Button>
+        <Button tone="primary" onClick={() => review.decide(true)}>{t("settings.localAgents.allow")}</Button>
+      </div>
+    </Modal>}
   </>;
 }

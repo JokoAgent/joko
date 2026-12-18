@@ -415,6 +415,7 @@ import {
 import { createDesktopRemoteDesktopControllerDirectory } from "./remote-desktop-controller-directory.js";
 import { RemoteDesktopConsentStatus } from "@joko/contracts";
 import { RemoteDesktopConsentPromptOwner } from "./remote-desktop-consent-prompt.js";
+import { LocalAgentReviewOwner } from "./local-agent-review.js";
 import { desktopRemoteDesktopWindowsHost, verifyPackagedWindowsUpdatePublisher, type DesktopRemoteDesktopWindowsSupport } from "./remote-desktop-windows-host.js";
 import type { DesktopRemoteDesktopHost } from "./remote-desktop-host.js";
 import { createDesktopRemoteDesktopUdpRetirement } from "./remote-desktop-udp-retirement.js";
@@ -8681,6 +8682,7 @@ function requireDesktopRemoteDesktopSettings(): DesktopRemoteDesktopSettingsStor
 }
 
 const remoteDesktopConsentPrompt = new RemoteDesktopConsentPromptOwner();
+const localAgentReview = new LocalAgentReviewOwner();
 
 async function askDesktopRemoteDesktopConsent(request: { readonly purpose: string; readonly signal: AbortSignal },
   lookupController: () => Promise<string | undefined>, hostCurrent: () => boolean): Promise<RemoteDesktopConsentStatus> {
@@ -9477,28 +9479,22 @@ function registerIpc(): void {
       ({ origin, applications: await rpc.listDesktopLocalAgents({}, { signal }) })));
   ipcMain.handle(DESKTOP_CHANNELS.localAgentsReview, (event, occurrence: unknown, requestId: unknown) => {
     if (typeof requestId !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(requestId)) throw new TypeError("The local application request ID is invalid.");
-    const owner = assertFocusedTrustedIpcSender(event);
-    return withLocalDesktopAgentManagement(event, occurrence, async (rpc, signal, _origin, assertCurrent) => {
-      const snapshot = await rpc.listDesktopLocalAgents({}, { signal });
-      const request = snapshot.requests.find(candidate => candidate.requestId === requestId);
-      if (!request?.application) throw new Error("The local application request has ended.");
-      assertCurrent();
-      assertFocusedTrustedIpcSender(event);
-      const remaining = Number(request.expiresAtUnixMs) - Date.now();
-      if (remaining <= 0) throw new Error("The local application request has expired.");
-      const chinese = applicationMenuLocale === "zh-CN";
-      const choice = await dialog.showMessageBox(owner, {
-        type: "question",
-        message: chinese ? "允许此本机应用使用 Joko Agent？" : "Allow this local application to use Joko Agent?",
-        detail: `${request.application.displayName}\n${request.application.clientId}\n\n${chinese
-          ? "此应用可在独立的任务中使用本机模型及供应商配额。"
-          : "This application can use this computer's models and provider quota in isolated tasks."}`,
-        buttons: chinese ? ["取消", "拒绝", "允许"] : ["Cancel", "Deny", "Allow"],
-        defaultId: 0, cancelId: 0, signal: AbortSignal.any([signal, AbortSignal.timeout(remaining)])
-      });
-      assertCurrent();
-      if (choice.response === 1 || choice.response === 2) await rpc.decideDesktopLocalAgentAccess({ requestId, allow: choice.response === 2 }, { signal });
-    });
+    const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
+    assertFocusedTrustedIpcSender(event);
+    return withLocalDesktopAgentManagement(event, occurrence, (rpc, signal, origin, assertCurrent) =>
+      localAgentReview.review(document, requestId, rpc, signal, () => {
+        assertCurrent();
+        assertFocusedTrustedIpcSender(event);
+      }, (nonce, request) => event.sender.send(DESKTOP_CHANNELS.localAgentsPrompt, document, nonce, request, origin)));
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.localAgentsAnswer, (event, occurrence: unknown, nonce: unknown, choice: unknown) => {
+    const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
+    if (typeof nonce !== "string" || (choice !== undefined && typeof choice !== "boolean")) throw new TypeError("Invalid local application decision.");
+    if (choice !== undefined && (!mainWindow?.isFocused() || powerMonitor.getSystemIdleState(1) === "locked")) {
+      localAgentReview.answer(document, nonce, undefined);
+      return false;
+    }
+    return localAgentReview.answer(document, nonce, choice);
   });
   ipcMain.handle(DESKTOP_CHANNELS.localAgentsSetVisibleSessions, (event, occurrence: unknown, grantId: unknown, enabled: unknown) => {
     if (typeof grantId !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(grantId)) throw new TypeError("The local application grant ID is invalid.");

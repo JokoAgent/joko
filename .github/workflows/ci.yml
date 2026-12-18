@@ -471,6 +471,8 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx src/gateway.collaboration.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx src/components/SessionPane.objective-handoff.test.tsx -t 'original Worker|originating Lead|local app ownership'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/local-agent-service.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/local-agent-review.test.ts test/preload-deep-link.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopLocalAgentSettings.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-runtime-controls.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'remote Worker|archived collaboration Worker'
   orchestrator-regressions:

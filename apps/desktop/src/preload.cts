@@ -116,6 +116,8 @@ const DESKTOP_CHANNELS = {
   codeHostLoginCancel: "joko:code-host-login:cancel",
   localAgentsList: "joko:local-agents:list",
   localAgentsReview: "joko:local-agents:review",
+  localAgentsPrompt: "joko:local-agents:prompt",
+  localAgentsAnswer: "joko:local-agents:answer",
   localAgentsSetVisibleSessions: "joko:local-agents:set-visible-sessions",
   localAgentsRevoke: "joko:local-agents:revoke",
   windowMinimize: "joko:window:minimize",
@@ -530,8 +532,21 @@ const desktopApi = Object.freeze({
   ...(mainDocumentOccurrence === undefined ? {} : { localAgents: Object.freeze({
     list: (): Promise<{ readonly origin: string; readonly applications: ListDesktopLocalAgentsResponse }> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsList, mainDocumentOccurrence),
-    review: (requestId: string): Promise<void> =>
-      ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsReview, mainDocumentOccurrence, requestId),
+    review: async (requestId: string, present: (request: import("@joko/contracts").DesktopLocalAgentAccessRequest,
+      origin: string) => Promise<boolean | undefined>): Promise<void> => {
+      let answered = false;
+      const listen = (_event: IpcRendererEvent, document: string, nonce: string,
+        request: import("@joko/contracts").DesktopLocalAgentAccessRequest, origin: string) => {
+        if (answered || document !== mainDocumentOccurrence || request.requestId !== requestId) return;
+        answered = true;
+        void Promise.resolve().then(() => present(request, origin)).catch(() => undefined).then(choice =>
+          ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsAnswer, mainDocumentOccurrence, nonce,
+            typeof choice === "boolean" ? choice : undefined)).catch(() => undefined);
+      };
+      ipcRenderer.on(DESKTOP_CHANNELS.localAgentsPrompt, listen);
+      try { await ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsReview, mainDocumentOccurrence, requestId); }
+      finally { ipcRenderer.removeListener(DESKTOP_CHANNELS.localAgentsPrompt, listen); }
+    },
     setVisibleSessions: (grantId: string, enabled: boolean): Promise<void> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsSetVisibleSessions, mainDocumentOccurrence, grantId, enabled),
     revoke: (grantId: string): Promise<void> =>

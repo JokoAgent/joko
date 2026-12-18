@@ -635,6 +635,26 @@ describe("main application preload deep-link occurrence fence", () => {
     expect(primary.invoke).toHaveBeenCalledWith("joko:remote-desktop-viewer:bind", "document-current", owner);
   });
 
+  it("shows a local application review only in the captured document and keeps the answer nonce private", async () => {
+    const loaded = loadPreload("document-current");
+    const api = loaded.exposed["localAgents"] as { review(id: string, present: () => Promise<boolean>): Promise<void> };
+    const present = vi.fn(async () => true);
+    let finish!: () => void;
+    loaded.invoke.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const review = api.review("original", present);
+    const listener = loaded.listeners.get(DESKTOP_CHANNELS.localAgentsPrompt)!;
+    listener({}, "previous", "nonce", { requestId: "original" }, "origin");
+    listener({}, "document-current", "nonce", { requestId: "wrong" }, "origin");
+    listener({}, "document-current", "private", { requestId: "original" }, "origin");
+    listener({}, "document-current", "replay", { requestId: "original" }, "origin");
+    await vi.waitFor(() => expect(loaded.invoke).toHaveBeenCalledWith(DESKTOP_CHANNELS.localAgentsAnswer, "document-current", "private", true));
+    expect(present).toHaveBeenCalledExactlyOnceWith({ requestId: "original" }, "origin");
+    expect(loaded.invoke).toHaveBeenCalledTimes(2);
+    finish();
+    await review;
+    expect(loaded.listeners.has(DESKTOP_CHANNELS.localAgentsPrompt)).toBe(false);
+  });
+
   it("classifies isolated documents before capturing the host-owned primary occurrence without exposing capture", () => {
     const loaded = loadPreload("document-current");
 
