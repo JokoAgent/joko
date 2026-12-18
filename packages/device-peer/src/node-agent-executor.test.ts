@@ -121,10 +121,11 @@ afterEach(async () => {
 
 it("keeps CPU, memory, disk and activity off a remote read after the Desktop switch closes", async () => {
   let allowed = true;
-  const started = Promise.withResolvers<void>();
+  let markStarted = () => {};
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
   const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(await testRoot(), "recent.json"),
     machineStatusAllowed: controller => controller === "local-desktop" || allowed,
-    machineActivity: { idleSeconds: () => 0, onBattery: () => false, runningTasks: () => { started.resolve(); return 2; } } });
+    machineActivity: { idleSeconds: () => 0, onBattery: () => false, runningTasks: () => { markStarted(); return 2; } } });
   const read = async (controllerDeviceId: string) => {
     const results: NodeDevicePeerAgentEmission[] = [];
     await executor.execute(create(DevicePeerCommandSchema, { controllerDeviceId, capability: DevicePeerCapabilityKind.PROCESS,
@@ -134,7 +135,7 @@ it("keeps CPU, memory, disk and activity off a remote read after the Desktop swi
   };
   try {
     const pending = read("paired-desktop");
-    await started.promise;
+    await started;
     allowed = false;
     const closed = await pending;
     expect(closed).toMatchObject({ case: "machineStatus", value: { permitted: false } });
