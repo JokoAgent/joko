@@ -88,7 +88,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
-  | "settled-input-error" | "group-settings-error" | "pdf-task-list-error"
+  | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
@@ -110,6 +110,7 @@ type AndroidEvidence = {
   schemaVersion: 1;
   platform: "android";
   transport?: 'https' | 'webrtc' | 'http-connect';
+  deviceTerminal?: Array<{ method: string; afterMs: number; status?: number }>;
   httpConnect?: { beforePairing: number; afterPairing?: number; beforeRestart?: number; afterRestore?: number; directPortReversed: false };
   scope: "native-pairing-input-canonical-resources-and-process-reopen";
   backend: "local-instrumented-orchestrator-fixture";
@@ -265,6 +266,7 @@ nativeIt("pairs with a trusted node key, sends through native rich input, opens 
     evidence.scenarioResult = "passed";
   } catch (error) {
     evidence.scenarioResult = "failed";
+    if (activeStep?.name === "open-device-terminal") await screenshot("device-terminal-error").catch(() => undefined);
     failActiveStep();
     throw error;
   } finally { await persistEvidence(); }
@@ -318,8 +320,12 @@ async function runNativeScenario(): Promise<void> {
     { key: capabilityNames.inputFile, supported: true }, { key: capabilityNames.workspaceFiles, supported: true }
   ]);
   const externalImport = nativeMobileImportFixture();
+  const terminalRequests: NonNullable<AndroidEvidence["deviceTerminal"]> = evidence!.deviceTerminal = [];
   fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
     distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true,
+    observeDeviceTerminal(method, status) {
+      if (terminalRequests.length < 128) terminalRequests.push({ method, afterMs: elapsed(), ...(status === undefined ? {} : { status }) });
+    },
     createAdapter: entry => entry.id === nativeHandoffReceiverId ? new NativeMobileHandoffReceiver(entry) : new AndroidResourceAdapter(entry), collaborationGoals: true,
     webRtc: connectionTransport === 'webrtc', httpConnect: connectionTransport === 'http-connect' });
   const current = fixture;
@@ -438,6 +444,11 @@ async function runNativeScenario(): Promise<void> {
   await screenshot("device-terminal");
   await tap("Close terminal");
   await waitNode(item => shows(item, "Terminal ended."), "the confirmed device terminal close");
+  for (const method of ["CreateDeviceTerminal", "WriteDeviceTerminal", "CloseDeviceTerminal"]) {
+    expect(terminalRequests.filter(row => row.method === method).map(row => row.status), method).toEqual([undefined, 200]);
+  }
+  expect(terminalRequests.some(row => row.method === "WatchDeviceTerminal")).toBe(true);
+  expect(terminalRequests.some(row => row.method === "ClaimDeviceTerminalView" && row.status === 200)).toBe(true);
   await tap("Back");
   await waitNode(item => item.clickable && shows(item, "Open terminal"), "the original Desktop detail after closing the terminal");
   await tap("Back to Devices");

@@ -117,6 +117,7 @@ export interface FixtureOptions {
   readonly publicLanHost?: string;
   readonly terminals?: OrchestratorApplication["terminals"];
   readonly deviceTerminals?: boolean;
+  readonly observeDeviceTerminal?: (method: string, status?: number) => void;
   readonly codeHostProviders?: OrchestratorApplication["codeHostProviders"];
   readonly historyMaintenanceClock?: () => number;
   readonly scheduler?: Pick<ScheduleCoordinatorOptions, "now" | "heartbeatLeaseMs" | "pullRequestProviders">;
@@ -760,6 +761,15 @@ export class OrchestratorE2eFixture {
         webRtcRequests.responses.push({ path: request.url, status: reply.statusCode });
     });
     if (secureServer !== undefined) secureServer.log.level = 'silent';
+    const observeTerminal = options.observeDeviceTerminal;
+    if (observeTerminal) {
+      (secureServer ?? server).server.on("request", (request, response) => {
+        const method = /^\/joko\.v1\.DeviceTerminalService\/([A-Za-z]+)$/u.exec(request.url ?? "")?.[1];
+        if (request.method !== "POST" || !method) return;
+        observeTerminal(method);
+        response.once("finish", () => observeTerminal(method, response.statusCode));
+      });
+    }
     if (options.observeIdentityTransport) {
       const observe = options.observeIdentityTransport;
       (secureServer ?? server).server.on("request", (request, response) => {

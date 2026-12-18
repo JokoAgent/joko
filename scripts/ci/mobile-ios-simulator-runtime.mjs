@@ -509,6 +509,7 @@ function startWorkspacePdfFixture() {
   let runtimeHandoffRequested = false, runtimeHandoffReceipt;
   let linkspanUpgrades = 0;
   const serverInfoResponses = [];
+  const terminalRequests = [];
   const setupSteps = new Set(["child-started", "node-started", "manager-paired", "workspace-index-ready", "original-task-completed",
     "original-task-header-access-ready"]);
   const started = Date.now();
@@ -536,6 +537,11 @@ function startWorkspacePdfFixture() {
         && message.status >= 100 && message.status <= 599 && serverInfoResponses.length < 8) {
         serverInfoResponses.push({ status: message.status, elapsedMs: Date.now() - started });
       }
+    } else if (message.kind === "simulatorDeviceTerminal" && pairingWindowRequested && terminalRequests.length < 128
+      && typeof message.method === "string" && /^[A-Za-z]{1,64}$/u.test(message.method)
+      && (message.status === undefined || Number.isInteger(message.status) && message.status >= 100 && message.status <= 599)) {
+      terminalRequests.push({ method: message.method, status: message.status, elapsedMs: Date.now() - started });
+      save("gui-device-terminal-requests.json", terminalRequests);
     } else if (message.kind === "pairingCode" && typeof message.code === "string") {
       issuedCodes.push(message.code);
       pairingCode = message.code;
