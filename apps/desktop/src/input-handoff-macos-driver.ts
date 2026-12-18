@@ -187,8 +187,8 @@ export function createMacHandoffDriver(signal?: AbortSignal): HandoffDriver {
       const binary = await resolveDesktopInputBinary();
       await exec(binary, ['--request-permission'], { timeout: 5000, maxBuffer: 1024, signal }).catch(() => undefined);
     },
-    async windows() {
-      const result = (await runHelper({ op: 'windows' }, 8000, signal)) as NativeWindowList & { error?: string };
+    async windows(target) {
+      const result = (await runHelper({ op: 'windows', ...target }, 8000, signal)) as NativeWindowList & { error?: string };
       if (result.error || !Array.isArray(result.apps)) throw new Error(result.error ?? 'unavailable');
       return result;
     },

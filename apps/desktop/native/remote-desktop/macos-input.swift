@@ -431,16 +431,27 @@ func handoffWindows(_ app: AXUIElement) -> [AXUIElement] {
   guard let raw = handoffAttr(app, kAXWindowsAttribute), let windows = raw as? [AXUIElement] else { return [] }
   return windows
 }
+func handoffWindowServerMetadata() -> [[String: Any]] {
+  CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+}
+func handoffBoundWindowID(_ request: [String: Any]) -> CGWindowID? {
+  guard let spec = request["window"] as? [String: Any], let value = spec["windowId"] as? Int,
+    let id = CGWindowID(exactly: value), id > 0 else { return nil }
+  return id
+}
 func handoffResolveWindow(_ app: AXUIElement, _ request: [String: Any]) -> (AXUIElement, Int)? {
   let windows = handoffWindows(app)
   if let spec = request["window"] as? [String: Any] {
-    let title = spec["title"] as? String
-    if let index = spec["index"] as? Int, index >= 0, index < windows.count,
-      title == nil || handoffString(windows[index], kAXTitleAttribute) ?? "" == title! { return (windows[index], index) }
-    if let title = title, let index = windows.firstIndex(where: { handoffString($0, kAXTitleAttribute) ?? "" == title }) {
+    if spec["windowId"] != nil {
+      guard let id = handoffBoundWindowID(request), let pid = handoffPid(request) else { return nil }
+      let ids = handoffWindowIdentities(handoffWindowServerMetadata(), pid: pid, frames: windows.map { handoffFrame($0) ?? [] })
+      guard let index = ids.firstIndex(where: { $0 == id }) else { return nil }
       return (windows[index], index)
     }
-    return nil
+    guard let title = spec["title"] as? String else { return nil }
+    let matches = windows.indices.filter { (handoffString(windows[$0], kAXTitleAttribute) ?? "") == title }
+    guard matches.count == 1, let index = matches.first else { return nil }
+    return (windows[index], index)
   }
   for name in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
     if let window = handoffElement(handoffAttr(app, name)),
@@ -523,12 +534,17 @@ func handoffMenuItems(_ element: AXUIElement, limit: Int) -> [String] {
   return result
 }
 func handoffSnapshot(_ request: [String: Any]) -> [String: Any] {
-  guard let pid = request["pid"] as? Int32 ?? (request["pid"] as? Int).map({ Int32($0) }),
+  guard let pid = handoffPid(request),
     let running = NSRunningApplication(processIdentifier: pid) else { return ["error": "target_gone"] }
   let app = AXUIElementCreateApplication(pid)
   handoffPrepare(app)
   guard let resolved = handoffResolveWindow(app, request) else { return ["error": "target_gone"] }
   let (window, index) = resolved
+  let frame = handoffFrame(window) ?? []
+  var windowInfo: [String: Any] = ["index": index, "title": handoffString(window, kAXTitleAttribute) ?? "",
+    "frame": frame, "modal": handoffBool(window, kAXModalAttribute) ?? false]
+  let windowId = handoffBoundWindowID(request) ?? handoffUniqueWindowID(pid, app, window, frame, allowOffscreen: true)
+  if let windowId { windowInfo["windowId"] = Int(windowId) }
   var nodes: [[String: Any]] = []
   var walked = 0
   var stack: [(AXUIElement, String, Int, Bool)] = handoffChildren(window).enumerated().reversed().map { ($0.element, String($0.offset), 1, false) }
@@ -548,8 +564,7 @@ func handoffSnapshot(_ request: [String: Any]) -> [String: Any] {
   var result: [String: Any] = [
     "pid": Int(pid), "app": running.localizedName ?? "", "bundleId": running.bundleIdentifier ?? "",
     "frontmost": NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-    "window": ["index": index, "title": handoffString(window, kAXTitleAttribute) ?? "",
-               "frame": handoffFrame(window) ?? [], "modal": handoffBool(window, kAXModalAttribute) ?? false] as [String: Any],
+    "window": windowInfo,
     "nodes": nodes, "truncated": walked > handoffMaxWalked || nodes.count >= handoffMaxEmitted,
   ]
   if let focused = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute)), handoffSecureClassification(focused) != false {
@@ -582,28 +597,41 @@ func handoffSecureTarget(_ request: [String: Any]) -> [String: Any] {
   guard let secure = handoffSecureClassification(element) else { return ["error": "focus_failed"] }
   return ["secure": secure]
 }
-func handoffWindowList() -> [String: Any] {
-  var pids = Set<Int32>()
-  if let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
-    for info in infos where (info[kCGWindowLayer as String] as? Int) == 0 {
-      if let pid = info[kCGWindowOwnerPID as String] as? Int32 { pids.insert(pid) }
+func handoffWindowList(_ request: [String: Any]) -> [String: Any] {
+  let infos = handoffWindowServerMetadata()
+  var pids = Set(infos.filter { ($0[kCGWindowLayer as String] as? Int) == 0 }.compactMap { $0[kCGWindowOwnerPID as String] as? Int32 })
+  // A minimized regular app may have AX windows before Window Server publishes a matching frame.
+  if let pid = handoffPid(request) { pids.insert(pid) }
+  if let name = (request["app"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !name.isEmpty {
+    for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+      if app.bundleIdentifier?.lowercased() == name || app.localizedName?.lowercased().contains(name) == true {
+        pids.insert(app.processIdentifier)
+      }
     }
   }
+  let frontmost = handoffFrontPid() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+  if frontmost > 0 { pids.insert(frontmost) }
   var apps: [[String: Any]] = []
   for pid in pids {
     guard let running = NSRunningApplication(processIdentifier: pid), running.activationPolicy == .regular else { continue }
     let element = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(element, 0.3)
+    let axWindows = handoffWindows(element)
+    guard !axWindows.isEmpty else { continue }
     let focused = handoffElement(handoffAttr(element, kAXFocusedWindowAttribute))
-    let windows = handoffWindows(element).enumerated().map { offset, window -> [String: Any] in
-      ["index": offset, "title": handoffString(window, kAXTitleAttribute) ?? "",
-       "frame": handoffFrame(window) ?? [], "focused": focused.map { CFEqual($0, window) } ?? false,
+    let frames = axWindows.map { handoffFrame($0) ?? [] }
+    let ids = handoffWindowIdentities(infos, pid: pid, frames: frames)
+    let windows = axWindows.enumerated().map { offset, window -> [String: Any] in
+      var entry: [String: Any] = ["index": offset, "title": handoffString(window, kAXTitleAttribute) ?? "",
+       "frame": frames[offset], "focused": focused.map { CFEqual($0, window) } ?? false,
        "minimized": handoffBool(window, kAXMinimizedAttribute) ?? false]
+      if let id = ids[offset] { entry["windowId"] = Int(id) }
+      return entry
     }
     apps.append(["pid": Int(pid), "app": running.localizedName ?? "", "bundleId": running.bundleIdentifier ?? "",
                  "windows": windows])
   }
-  return ["frontmost": Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0), "apps": apps]
+  return ["frontmost": Int(frontmost), "apps": apps]
 }
 let handoffSource = CGEventSource(stateID: .privateState)
 func handoffKey(_ code: CGKeyCode, flags: CGEventFlags = []) {
@@ -678,6 +706,14 @@ func handoffWaitFront(_ pid: Int32, _ seconds: Double) -> Bool {
 /// Bring the window forward. Reports whether its app now takes keys: typing must never go anywhere else.
 @discardableResult
 func handoffActivate(_ pid: Int32, _ app: AXUIElement, _ window: AXUIElement) -> Bool {
+  if handoffBool(window, kAXMinimizedAttribute) == true {
+    AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+    let deadline = Date().addingTimeInterval(1.0)
+    while handoffBool(window, kAXMinimizedAttribute) == true {
+      guard Date() < deadline else { return false }
+      usleep(40000)
+    }
+  }
   let front = handoffFrontPid() == pid
   if !front {
     _ = NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateIgnoringOtherApps])
@@ -714,7 +750,7 @@ func handoffFocus(_ pid: Int32, _ app: AXUIElement, _ window: AXUIElement, _ ele
   return handoffFocused(app, is: element)
 }
 func handoffAct(_ request: [String: Any]) -> [String: Any] {
-  guard let pid = request["pid"] as? Int32 ?? (request["pid"] as? Int).map({ Int32($0) }),
+  guard let pid = handoffPid(request),
     NSRunningApplication(processIdentifier: pid) != nil else { return ["error": "target_gone"] }
   let app = AXUIElementCreateApplication(pid)
   handoffPrepare(app)
@@ -730,6 +766,7 @@ func handoffAct(_ request: [String: Any]) -> [String: Any] {
   if handoffBool(element, kAXEnabledAttribute) == false { return ["error": "disabled"] }
   let kind = request["kind"] as? String ?? ""
   let front = handoffActivate(pid, app, window)
+  if handoffBool(window, kAXMinimizedAttribute) == true { return ["error": "focus_failed"] }
   switch kind {
   case "press":
     if AXUIElementPerformAction(element, kAXPressAction as CFString) != .success {
@@ -783,7 +820,8 @@ func handoffAct(_ request: [String: Any]) -> [String: Any] {
 // ── Screenshot steps: a step the owner answers on a picture of the window ──
 let handoffEditableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
 func handoffPid(_ request: [String: Any]) -> Int32? {
-  request["pid"] as? Int32 ?? (request["pid"] as? Int).map({ Int32($0) })
+  guard let value = request["pid"] as? Int, let pid = Int32(exactly: value), pid > 0 else { return nil }
+  return pid
 }
 func handoffNumbers(_ raw: Any?, count: Int) -> [Double]? {
   guard let values = raw as? [Any], values.count == count else { return nil }
@@ -798,16 +836,20 @@ func handoffRaise(_ request: [String: Any]) -> [String: Any] {
   guard let window = handoffResolveWindow(app, request)?.0 else { return ["error": "target_gone"] }
   handoffActivate(pid, app, window)
   usleep(180000)
-  guard let frame = handoffFrame(window), frame[2] > 0, frame[3] > 0 else { return ["error": "target_gone"] }
+  guard handoffBool(window, kAXMinimizedAttribute) != true,
+    let frame = handoffFrame(window), frame[2] > 0, frame[3] > 0 else { return ["error": "target_gone"] }
   var result: [String: Any] = ["frame": frame]
-  if let id = handoffUniqueWindowID(pid, app, window, frame) { result["windowId"] = Int(id) }
+  if let id = handoffUniqueWindowID(pid, app, window, frame) {
+    if let bound = handoffBoundWindowID(request), bound != id { return ["error": "target_gone"] }
+    result["windowId"] = Int(id)
+  }
   return result
 }
 /** Match by geometry only when accessibility and the window server each identify one window. */
-func handoffUniqueWindowID(_ pid: Int32, _ app: AXUIElement, _ window: AXUIElement, _ frame: [Double]) -> CGWindowID? {
+func handoffUniqueWindowID(_ pid: Int32, _ app: AXUIElement, _ window: AXUIElement, _ frame: [Double], allowOffscreen: Bool = false) -> CGWindowID? {
   let matches = handoffWindows(app).filter { handoffSameFrame(handoffFrame($0), frame) }
   guard matches.count == 1, CFEqual(matches[0], window),
-    let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+    let infos = CGWindowListCopyWindowInfo([allowOffscreen ? .optionAll : .optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
   return handoffWindowIDMatching(infos, pid: pid, frame: frame)
 }
 /** The window-server id of the app's window at this frame, without bringing it forward (watching a code). */
@@ -818,6 +860,7 @@ func handoffWindowIDFor(_ request: [String: Any]) -> [String: Any] {
   handoffPrepare(app)
   guard let window = handoffResolveWindow(app, request)?.0,
     let id = handoffUniqueWindowID(pid, app, window, frame) else { return ["error": "target_gone"] }
+  if let bound = handoffBoundWindowID(request), bound != id { return ["error": "target_gone"] }
   return ["windowId": Int(id)]
 }
 /** Whether the app's focused element takes typing, and whether it is a password field. Roles only. */
@@ -856,6 +899,7 @@ func handoffPointer(_ request: [String: Any]) -> [String: Any] {
     else { return ["error": "invalid"] }
     let target = CGPoint(x: point[0], y: point[1])
     guard let windowId = handoffUniqueWindowID(pid, app, window, expected),
+      handoffBoundWindowID(request).map({ $0 == windowId }) != false,
       handoffOwnsPoint(pid, target, window: windowId) else { return ["error": "covered"] }
     handoffClick([target.x - 0.5, target.y - 0.5, 1, 1])
     return ["ok": true]
@@ -949,7 +993,7 @@ if inputArguments == ["--handoff"] {
   guard unlockedSession() else { handoffRespond(["error": "locked"]) }
   guard AXIsProcessTrusted() else { handoffRespond(["error": "permission"]) }
   switch request["op"] as? String {
-  case "windows": handoffRespond(handoffWindowList())
+  case "windows": handoffRespond(handoffWindowList(request))
   case "snapshot": handoffRespond(handoffSnapshot(request))
   case "act": handoffRespond(handoffAct(request))
   case "secure": handoffRespond(handoffSecureTarget(request))

@@ -48,6 +48,8 @@ export interface NativeAxNode {
 export interface NativeWindowRef {
   index: number;
   title: string;
+  /** The unique Window Server identity when AX and Window Server agree. */
+  windowId?: number;
 }
 
 export interface NativeAxSnapshot {
@@ -149,7 +151,7 @@ export interface HandoffTarget {
 export interface HandoffDriver {
   permission(): Promise<'granted' | 'missing' | 'unknown'>;
   requestPermission(): Promise<void>;
-  windows(): Promise<NativeWindowList>;
+  windows(target?: { pid?: number; app?: string }): Promise<NativeWindowList>;
   snapshot(pid: number, window?: NativeWindowRef): Promise<NativeAxSnapshot | { error: string }>;
   act(request: NativeActRequest): Promise<NativeActResult>;
   commandLine(pid: number): Promise<string>;

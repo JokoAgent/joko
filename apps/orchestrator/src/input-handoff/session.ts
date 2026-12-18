@@ -25,6 +25,7 @@ import type {
   NativeActResult,
   NativeAxSnapshot,
   NativeWindowList,
+  NativeWindowRef,
   WindowCapture,
 } from './types.js';
 
@@ -61,8 +62,24 @@ function nativeTextMayHaveReachedField(result: NativeActResult): boolean {
   return result.ok === true || result.error === 'focus_lost' || result.error === 'verify_failed';
 }
 
+function nativeWindowRef(window: NativeWindowRef): NativeWindowRef {
+  return { index: window.index, title: window.title, ...(window.windowId === undefined ? {} : { windowId: window.windowId }) };
+}
+
+function sameNativeWindow(expected: NativeWindowRef, observed: NativeWindowRef): boolean {
+  return expected.windowId === undefined ? expected.index === observed.index && expected.title === observed.title : expected.windowId === observed.windowId;
+}
+
+function findNativeWindow<T extends NativeWindowRef>(windows: readonly T[] | undefined, target: NativeWindowRef): T | undefined {
+  const exact = windows?.find(window => sameNativeWindow(target, window));
+  if (exact || target.windowId !== undefined || !target.title) return exact;
+  const sameTitle = windows?.filter(window => window.title === target.title);
+  return sameTitle?.length === 1 ? sameTitle[0] : undefined;
+}
+
 function matchesApprovedSurface(step: ExtractedStep, target: HandoffTarget, raw: NativeAxSnapshot): boolean {
-  if (raw.pid !== target.pid || raw.window.title !== target.window.title) return false;
+  if (raw.pid !== target.pid || raw.window.title !== target.window.title
+    || target.window.windowId !== undefined && raw.window.windowId !== target.window.windowId) return false;
   const current = extractStep(raw);
   return current.source.origin === step.source.origin && current.url === step.url;
 }
@@ -339,6 +356,7 @@ export class InputHandoffSession {
     if (!target || !driver.raise || !this.liveViewOffered() || this.busy) return null;
     const raised = await withDesktopTurn(() => driver.raise!(target)).catch(() => null);
     if (!raised || 'error' in raised || this.ended || this.target !== target) return null;
+    if (target.window.windowId !== undefined && raised.windowId !== target.window.windowId) return null;
     this.liveViewOpened = true;
     return {
       pid: target.pid,
@@ -390,7 +408,8 @@ export class InputHandoffSession {
           return;
         }
       }
-      const windows = await this.options.driver.windows();
+      const { pid, app } = this.options.target;
+      const windows = await this.options.driver.windows(pid === undefined && app === undefined ? undefined : { pid, app });
       const target = this.resolveTarget(windows);
       const ambiguous = target ? ambiguousWindowTitles(windows, this.options.target, target, this.options.hostPid) : null;
       if (!target || ambiguous) {
@@ -401,6 +420,7 @@ export class InputHandoffSession {
       await this.useTarget(target);
       this.initial = target;
       const step = await this.read(true).catch(() => null);
+      if (this.target?.pid === target.pid) this.initial = this.target;
       if (step && actionable(step)) {
         this.present(step);
         return;
@@ -554,7 +574,7 @@ export class InputHandoffSession {
     this.busy = true;
     this.pictureChosen = false;
     try {
-      const windows = await this.options.driver.windows().catch(() => null);
+      const windows = await this.options.driver.windows(this.target ? { pid: this.target.pid } : undefined).catch(() => null);
       const follow = windows ? this.followTarget(windows, null) : null;
       if (follow === 'ended') {
         this.end('succeeded', 'detected');
@@ -736,11 +756,10 @@ export class InputHandoffSession {
     const current = () => !this.ended && !this.busy && this.revision === revision && this.qrState !== null;
     this.qrChecking = true;
     try {
-      const windows = await driver.windows().catch(() => null);
+      const windows = await driver.windows({ pid: target.pid }).catch(() => null);
       if (!windows || !current()) return;
       const mine = windows.apps.find((entry) => entry.pid === target.pid);
-      const window = mine?.windows.find((w) => w.index === target.window.index && w.title === target.window.title)
-        ?? mine?.windows.find((w) => w.title === target.window.title);
+      const window = findNativeWindow(mine?.windows, target.window);
       const otherFocused = windows.frontmost === target.pid && mine?.windows.some((w) => w.focused && !w.minimized && w !== window);
       if (!window || otherFocused) {
         // The window closed, changed its title, or a new one of the same app took over. Whatever
@@ -758,8 +777,7 @@ export class InputHandoffSession {
           : AUTOMATION_FLAGS.test(await driver.commandLine(follow.pid).catch(() => ''));
         if (!current()) return;
         // A title that changed while the code still shows (a counter, a tab badge) is not a sign-in.
-        const frame = windows.apps.find((entry) => entry.pid === follow.pid)?.windows
-          .find((w) => w.index === follow.window.index && w.title === follow.window.title)?.frame;
+        const frame = findNativeWindow(windows.apps.find((entry) => entry.pid === follow.pid)?.windows, follow.window)?.frame;
         const still = frame && frame.length === 4 ? await driver.qr(follow, frame).catch(() => null) : null;
         if (!current()) {
           if (still && !('error' in still)) still.capture.jpeg.fill(0);
@@ -1008,7 +1026,7 @@ export class InputHandoffSession {
       ?? visibleWindows[0]
       ?? app.windows[0];
     if (!window) return null;
-    return { pid: app.pid, app: app.app, bundleId: app.bundleId, window: { index: window.index, title: window.title } };
+    return { pid: app.pid, app: app.app, bundleId: app.bundleId, window: nativeWindowRef(window) };
   }
 
   private async useTarget(target: HandoffTarget): Promise<void> {
@@ -1019,10 +1037,12 @@ export class InputHandoffSession {
   }
 
   private async read(applyPlan = false): Promise<ExtractedStep | null> {
-    if (!this.target) return null;
-    const raw = await this.options.driver.snapshot(this.target.pid, this.target.window);
-    if ('error' in raw) return null;
-    this.target = { ...this.target, window: { index: raw.window.index, title: raw.window.title } };
+    const target = this.target;
+    if (!target) return null;
+    const raw = await this.options.driver.snapshot(target.pid, target.window);
+    if (this.ended || this.target !== target || 'error' in raw || raw.pid !== target.pid
+      || target.window.windowId !== undefined && raw.window.windowId !== target.window.windowId) return null;
+    this.target = { ...target, window: nativeWindowRef(raw.window) };
     const step = extractStep(raw as NativeAxSnapshot);
     if (applyPlan && !this.fieldPlanApplied && this.options.fields?.length) {
       this.fieldPlanApplied = true;
@@ -1047,7 +1067,8 @@ export class InputHandoffSession {
       const matches = fresh.nodes.filter(node => node.fp === binding.fp);
       const targetField = matches.length === 1 ? matches[0] : undefined;
       if (!targetField || binding.kind === 'text' && Boolean(targetField.secure) !== binding.secure) return result;
-      return this.options.driver.act({ ...request, ref: targetField.ref, window: { index: fresh.window.index, title: fresh.window.title } });
+      if (target.window.windowId !== undefined && target.window.windowId !== fresh.window.windowId) return result;
+      return this.options.driver.act({ ...request, ref: targetField.ref, window: nativeWindowRef(fresh.window) });
     }
     return result;
   }
@@ -1151,8 +1172,8 @@ export class InputHandoffSession {
         const asks = last ? actionable(last) : !!this.step && actionable(this.step);
         const follow = this.followTarget(windows, before, asks);
         if (follow === 'ended') return 'ended';
-        if (follow && (follow.pid !== this.target?.pid || follow.window.index !== this.target?.window.index ||
-            follow.window.title !== this.target?.window.title)) {
+        const previousTarget = this.target;
+        if (follow && (!previousTarget || follow.pid !== previousTarget.pid || !sameNativeWindow(previousTarget.window, follow.window))) {
           await this.useTarget(follow);
           last = null;
           stableReads = 0;
@@ -1182,7 +1203,7 @@ export class InputHandoffSession {
     const hints = this.options.completeWhen;
     const app = (pid: number) => list.apps.find((entry) => entry.pid === pid);
     const toTarget = (entry: NativeWindowList['apps'][number], window: NativeWindowList['apps'][number]['windows'][number]): HandoffTarget => ({
-      pid: entry.pid, app: entry.app, bundleId: entry.bundleId, window: { index: window.index, title: window.title },
+      pid: entry.pid, app: entry.app, bundleId: entry.bundleId, window: nativeWindowRef(window),
     });
     // Another app came to the front (for example the browser for an authorization page). While the
     // form still asks the owner for something, only a window that just opened or changed counts:
@@ -1191,23 +1212,23 @@ export class InputHandoffSession {
       const front = app(list.frontmost);
       const window = front?.windows.find((w) => w.focused && !w.minimized) ?? front?.windows.find((w) => !w.minimized);
       const unchanged = !!window && !!before?.apps.find((entry) => entry.pid === list.frontmost)?.windows
-        .some((w) => w.index === window.index && w.title === window.title);
+        .some((w) => sameNativeWindow(window, w) && w.title === window.title);
       if (front && window && !(currentAsks && unchanged)) return toTarget(front, window);
     }
     const mine = app(current.pid);
-    const sameWindow = mine?.windows.find((w) => w.index === current.window.index && w.title === current.window.title)
-      ?? mine?.windows.find((w) => w.title === current.window.title);
+    const sameWindow = findNativeWindow(mine?.windows, current.window);
+    if (!sameWindow && current.window.windowId !== undefined && mine?.windows.some(w => w.windowId === undefined && w.title === current.window.title)) return null;
     // A new window in the same app took focus (dialogs, popups, sign-in windows).
     const focused = mine?.windows.find((w) => w.focused && !w.minimized);
     if (focused && focused !== sameWindow) {
       const existedBefore = before?.apps.find((entry) => entry.pid === current.pid)?.windows
-        .some((w) => w.title === focused.title && w.index === focused.index);
-      if (!existedBefore || !sameWindow) return toTarget(mine!, focused);
+        .some((w) => sameNativeWindow(focused, w));
+      if (!sameWindow || before && !existedBefore) return toTarget(mine!, focused);
     }
     if (sameWindow) return null;
     // The window closed.
     if (hints?.windowClosed && this.initial && current.pid === this.initial.pid &&
-        current.window.title === this.initial.window.title) return 'ended';
+        (this.initial.window.windowId === undefined ? current.window.title === this.initial.window.title : current.window.windowId === this.initial.window.windowId)) return 'ended';
     if (mine) {
       const next = mine.windows.find((w) => w.focused && !w.minimized) ?? mine.windows.find((w) => !w.minimized);
       if (next) return toTarget(mine, next);

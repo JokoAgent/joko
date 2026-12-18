@@ -25,6 +25,15 @@ func handoffWindowIDMatching(_ windows: [[String: Any]], pid: Int32, frame: [Dou
   return match
 }
 
+/** Associate an AX window with Window Server only when both sides agree uniquely. */
+func handoffWindowIdentities(_ windows: [[String: Any]], pid: Int32, frames: [[Double]]) -> [CGWindowID?] {
+  return frames.map { frame in
+    guard frame.count == 4, frame[2] > 0, frame[3] > 0,
+      frames.lazy.filter({ handoffSameFrame($0, frame) }).prefix(2).count == 1 else { return nil }
+    return handoffWindowIDMatching(windows, pid: pid, frame: frame)
+  }
+}
+
 func handoffTopWindowMatches(_ windows: [[String: Any]], pid: Int32, window: CGWindowID, point: CGPoint) -> Bool {
   for info in windows {
     if (info[kCGWindowAlpha as String] as? Double ?? 1) <= 0.01 { continue }

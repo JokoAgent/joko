@@ -217,7 +217,13 @@ export async function executeNativeInputHandoffCommand(
   switch (command.method) {
     case Method.PERMISSION: exact(body, []); return driver.permission();
     case Method.REQUEST_PERMISSION: exact(body, []); await driver.requestPermission(); return null;
-    case Method.WINDOWS: exact(body, []); return driver.windows();
+    case Method.WINDOWS: {
+      exact(body, [], ["pid", "app"]);
+      if (body.app !== undefined && !text(body.app, 300)) throw invalid();
+      const processId = body.pid === undefined ? undefined : pid(body.pid);
+      if (processId !== undefined && processId > 0x7fff_ffff) throw invalid();
+      return processId === undefined && body.app === undefined ? driver.windows() : driver.windows({ pid: processId, app: body.app });
+    }
     case Method.SNAPSHOT: exact(body, ["pid"], ["window"]); return driver.snapshot(pid(body.pid), body.window === undefined ? undefined : windowRef(body.window));
     case Method.COMMAND_LINE: exact(body, ["pid"]); return driver.commandLine(pid(body.pid));
     case Method.CAPTURE: exact(body, ["pid", "window"]); if (!driver.capture) throw invalid(); return driver.capture(target());
@@ -264,7 +270,13 @@ export async function executeNativeInputHandoffCommand(
 function record(value: unknown): Record<string, unknown> { if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid(); return value as Record<string, unknown>; }
 function exact(value: Record<string, unknown>, required: string[], optional: string[] = []): void { if (required.some(key => !Object.hasOwn(value, key)) || Object.keys(value).some(key => !required.includes(key) && !optional.includes(key))) throw invalid(); }
 function pid(value: unknown): number { if (!Number.isSafeInteger(value) || (value as number) <= 0) throw invalid(); return value as number; }
-function windowRef(value: unknown): NativeWindowRef { const item = record(value); exact(item, ["index", "title"]); if (!Number.isSafeInteger(item.index) || (item.index as number) < 0 || !text(item.title, 300, true)) throw invalid(); return item as unknown as NativeWindowRef; }
+function windowRef(value: unknown): NativeWindowRef {
+  const item = record(value);
+  exact(item, ["index", "title"], ["windowId"]);
+  if (!Number.isSafeInteger(item.index) || (item.index as number) < 0 || !text(item.title, 300, true)) throw invalid();
+  if (item.windowId !== undefined && (typeof item.windowId !== "number" || !Number.isSafeInteger(item.windowId) || item.windowId < 1 || item.windowId > 0xffff_ffff)) throw invalid();
+  return item as unknown as NativeWindowRef;
+}
 function text(value: unknown, maximum: number, empty = false): value is string { return typeof value === "string" && (empty || !!value) && value.length <= maximum && !value.includes("\0"); }
 function numbers(value: unknown, length: number): number[] { if (!Array.isArray(value) || value.length !== length || value.some(item => typeof item !== "number" || !Number.isFinite(item))) throw invalid(); return value as number[]; }
 function invalid(): Error { return new Error("Native input handoff command is invalid."); }

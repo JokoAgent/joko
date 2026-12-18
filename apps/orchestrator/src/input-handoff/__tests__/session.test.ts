@@ -73,6 +73,45 @@ describe('InputHandoffSession', () => {
     expect(latest().controls.map((control) => control.kind)).toEqual(['text']);
   });
 
+  it('keeps the original native window when the title and accessibility order change', async () => {
+    const desktop = fakeDesktop({ rejects: true, live: true });
+    const originalId = 910;
+    let renamed = false;
+    const driver: HandoffDriver = {
+      ...desktop.driver,
+      windows: async () => {
+        const list = await desktop.driver.windows();
+        return { ...list, apps: list.apps.map(app => app.pid !== 10 ? app : {
+          ...app, windows: renamed ? [
+            { ...app.windows[0]!, index: 0, windowId: 911 },
+            { ...app.windows[0]!, index: 1, title: 'Updated sign in', windowId: originalId, focused: false }
+          ] : [{ ...app.windows[0]!, windowId: originalId }]
+        }) };
+      },
+      snapshot: async (pid, window) => {
+        const raw = await desktop.driver.snapshot(pid, window);
+        if ('error' in raw || pid !== 10) return raw;
+        return { ...raw, window: { ...raw.window, windowId: window?.windowId ?? 911,
+          ...(renamed && window?.windowId === originalId ? { index: 1, title: 'Updated sign in' } : {}) } };
+      }
+    };
+    const { session, latest } = harness(driver, { liveView: () => true });
+    try {
+      await session.start();
+      const before = latest();
+      renamed = true;
+      await session.decide({ kind: 'input_handoff', action: 'refresh', expectedRevision: before.revision });
+      const update = latest();
+      expect(update.source).toMatchObject({ window: 'Updated sign in' });
+      expect((await session.liveWindow())?.windowId).toBe(originalId);
+      expect(await session.submit({ expectedRevision: update.revision, values: { [field(update).id]: 'original@example.test' }, action: { kind: 'submit' } })).toBe(true);
+      expect(desktop.acts.map(act => act.window)).toEqual([
+        { windowId: originalId, index: 1, title: 'Updated sign in' },
+        { windowId: originalId, index: 1, title: 'Updated sign in' }
+      ]);
+    } finally { session.cancel(); }
+  });
+
   it('never types for a request that ended while it waited for the desktop', async () => {
     // The first handoff holds the desktop; the second queues behind it and is cancelled meanwhile.
     const first = fakeDesktop();
