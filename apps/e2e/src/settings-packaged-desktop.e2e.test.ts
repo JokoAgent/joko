@@ -105,6 +105,18 @@ type SpeechWindow = Window & { jokoDesktop: {
   };
 } };
 
+async function connectManagedDesktop(page: Page, expectedProfileId: string): Promise<void> {
+  const connect = page.locator("[data-managed-local-connect]");
+  const shell = page.locator(".app");
+  await connect.or(shell).first().waitFor({ state: "visible", timeout: 30_000 });
+  const profile = () => page.evaluate(async () =>
+    (await (window as unknown as SpeechWindow).jokoDesktop.managedOrchestrator.getConnection())?.profileId);
+  expect(await profile()).toBe(expectedProfileId);
+  if (await connect.isVisible()) await connect.click();
+  await shell.waitFor({ state: "visible", timeout: 30_000 });
+  expect(await profile()).toBe(expectedProfileId);
+}
+
 packagedIt("installs the offline model from Settings and transcribes the original recording through the packaged worker",
   { timeout: 600_000 }, async () => {
     const url = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/test_wavs/en.wav";
@@ -130,7 +142,7 @@ packagedIt("installs the offline model from Settings and transcribes the origina
       return (await managed.getConnection())?.profileId;
     }), Boolean, "the local Desktop speech profile", 45_000);
     if (!profile) throw new Error("Missing Desktop speech profile.");
-    await page.locator(".app").waitFor();
+    await connectManagedDesktop(page, profile);
     await page.evaluate(() => { location.hash = "/settings/voice"; });
     const enabled = page.getByRole("switch", { name: /^(Transcribe on this computer|在这台电脑上离线听写)$/u });
     const status = () => page.evaluate(() => (window as unknown as SpeechWindow).jokoDesktop.localAsr.status());
@@ -508,10 +520,7 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
   expect(trust.state).toBe(OperationState.SUCCEEDED);
   const sessionId = sessionIdFrom(await submit(operations, connectionId,
     createSessionMutation({ backendId, providerId, modelId, targetId, displayName: "Native preview task" })));
-  const localConnect = page.locator("[data-managed-local-connect]");
-  await localConnect.or(page.locator(".app")).first().waitFor({ state: "visible", timeout: 30_000 });
-  if (await localConnect.isVisible()) await localConnect.click();
-  await page.locator(".app").waitFor({ state: "visible", timeout: 30_000 });
+  await connectManagedDesktop(page, connection.profileId);
   await page.evaluate(hash => { location.hash = hash; }, `#/files/${encodeURIComponent(sessionId)}?file=${encodeURIComponent(alternative)}`);
   const row = (name: string) => page.locator(`[role="treeitem"][data-relative-path="${name}"]`);
   const shortcut = process.platform === "win32" ? "Alt+P" : "Space";
