@@ -7,7 +7,7 @@ import { DesktopRealtimeCaptureState as CaptureState, OPENAI_REALTIME_SPEED, typ
 import { createSocks5Dispatcher } from "@joko/outbound-network";
 import type { RealtimeConnection } from "./models.js";
 import { GLM_REALTIME_MODEL, glmSessionUpdate } from "./realtime-protocol.js";
-import { handoffTaskFunction, RealtimeTaskHandoffs, type RealtimeHandoffEvent } from "./realtime-handoff.js";
+import { RealtimeTaskHandoffs, type RealtimeHandoffEvent, type RealtimeTaskControlHandler } from "./realtime-handoff.js";
 import {
   clearOpeningGreetingAudioCache,
   configureOpeningGreetingAudioCacheDir,
@@ -776,6 +776,7 @@ export class RealtimeVoiceSession {
   #wireResponse?: string;
   #discardRequested = false;
   #continuation = false;
+  #continuationInput?: string;
   constructor(readonly binding: RealtimeConnection, readonly selectedVoice: string, readonly instructions: string,
     readonly assertCurrent: () => void, readonly transcript: Transcript, readonly dial: RealtimeDial,
     handoff?: (inputId: string) => Promise<boolean>, readonly recovery?: {
@@ -785,15 +786,16 @@ export class RealtimeVoiceSession {
       readonly qwenDialDelayRangeMs?: readonly [number, number];
       readonly omitAssistantTurn?: (itemId: string) => void;
       readonly pendingSpeakerGateAudio?: () => Iterable<{ readonly pcm: ArrayBuffer; readonly trace?: RealtimeAudioTrace }>;
-    }) {
+    }, taskControl?: RealtimeTaskControlHandler) {
     if (handoff) this.#handoffs = new RealtimeTaskHandoffs(binding.protocol === "glm-realtime",
       id => { const input = this.#inputs.get(id); return input?.committed ? input.state : undefined; },
       id => { this.check(); return handoff(this.#canonicalInputId(id)); },
-      (wireId, accepted) => {
+      (wireId, result, continueInputId) => {
         this.#send({ type: "conversation.item.create", item: { type: "function_call_output", ...(wireId ? { call_id: wireId } : {}),
-          output: JSON.stringify({ status: accepted ? "accepted" : "not_accepted" }) } });
+          output: JSON.stringify(result) } });
+        this.#continuationInput = continueInputId;
         this.#continuation = true; this.#requestReply();
-      }, () => this.close());
+      }, () => this.close(), taskControl);
   }
 
   async open(mode: "conversation" | "preview" = "conversation"): Promise<void> {
@@ -956,7 +958,7 @@ export class RealtimeVoiceSession {
           socketOpened = true;
           try {
             if (this.binding.protocol === "glm-realtime") {
-              this.#send(glmSessionUpdate(this.selectedVoice, this.#preview ? undefined : instructions, this.#handoffs !== undefined));
+              this.#send(glmSessionUpdate(this.selectedVoice, this.#preview ? undefined : instructions, this.#handoffs?.functions));
               return;
             }
             const turn = { type: "server_vad", silence_duration_ms: 1_200 };
@@ -965,7 +967,7 @@ export class RealtimeVoiceSession {
                 modalities: ["text", "audio"], output_audio_format: "pcm", voice: this.selectedVoice,
                 turn_detection: this.#preview ? null : { ...turn, threshold: 0.5 },
                 ...(this.#preview ? {} : { instructions, input_audio_format: "pcm",
-                  tools: this.#handoffs ? [{ type: "function", function: handoffTaskFunction }] : [] })
+                  tools: this.#handoffs?.functions.map(fn => ({ type: "function", function: fn })) ?? [] })
               } });
               return;
             }
@@ -975,7 +977,7 @@ export class RealtimeVoiceSession {
                 turn_detection: this.#preview ? null : { ...turn, create_response: true, interrupt_response: true } },
                 output: { format: { type: "audio/pcm", rate: 24000 }, voice: this.selectedVoice, speed } }
             };
-            const tools = [{ type: "function", ...handoffTaskFunction }];
+            const tools = this.#handoffs?.functions.map(fn => ({ type: "function", ...fn })) ?? [];
             this.#send({ type: "session.update", session: this.#handoffs ? { ...session, tools } : session });
           } catch { this.close(); }
         };
@@ -1290,6 +1292,7 @@ export class RealtimeVoiceSession {
     for (const input of this.#inputs.values()) if (input.state === "pending") input.state = "failed";
     this.#wireResponse = this.#requestedInput = this.#queuedInput = this.#speaking = this.#response = undefined;
     this.#discardRequested = this.#continuation = false;
+    this.#continuationInput = undefined;
     this.#resamplePosition = 0; this.#lastSample = undefined;
     this.#preRollAudio = createReconnectAudioBuffer();
     this.#pendingUserAudio = null;
@@ -1549,6 +1552,7 @@ export class RealtimeVoiceSession {
       this.#wireResponse = this.#response = response;
       this.#requestedInput = undefined;
       this.#continuation = false;
+      this.#continuationInput = undefined;
       this.#handoffs?.begin(response, this.#speaking ? undefined : origin ?? undefined);
       if (this.#pendingGreetingCapture && this.#pendingGreetingCapture.responseId === null && !this.#pendingGreetingCapture.aborted) {
         this.#pendingGreetingCapture.responseId = response;
@@ -1930,6 +1934,7 @@ export class RealtimeVoiceSession {
       if (this.binding.protocol === "qwen-audio-realtime") this.#narrateInChinese = prefersChineseNarration(text);
       this.#requestedInput = wireId;
       this.#continuation = false;
+      this.#continuationInput = undefined;
       this.#send(textItem("user", text, wireId));
       this.#createResponse(false);
       return;
@@ -1946,8 +1951,9 @@ export class RealtimeVoiceSession {
     if (this.binding.protocol === "glm-realtime") {
       if (this.#queuedInput === undefined && !this.#continuation) return;
     } else if (!this.#continuation || this.#queuedInput !== undefined) return;
-    this.#requestedInput = this.#queuedInput ?? null;
+    this.#requestedInput = this.#queuedInput ?? this.#continuationInput ?? null;
     this.#queuedInput = undefined; this.#continuation = false;
+    this.#continuationInput = undefined;
     this.#createResponse(needsNarrationInput);
   }
   #createResponse(needsNarrationInput: boolean): void {

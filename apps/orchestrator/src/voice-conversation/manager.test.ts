@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { create, type MessageInitShape } from '@bufbuild/protobuf';
-import { Code, createClient, createRouterTransport } from '@connectrpc/connect';
+import { Code, createClient, createRouterTransport, type ServiceImpl } from '@connectrpc/connect';
 import * as contract from '@joko/contracts';
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from '@joko/contracts/desktop-bootstrap';
 import { OperationalStore, PartnerStore } from '@joko/store';
@@ -13,6 +13,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { ArtifactStore } from '../artifact-store.js';
 import { OperationalArtifactRepository } from '../artifact-repository.js';
 import { ConnectionManager } from '../connection-manager.js';
+import { validatePreconditions } from '../connect-services.js';
 import { SessionHost } from '../session-host.js';
 import type { ModelRouteCatalog } from '../personalization-inference.js';
 import { createDesktopVoiceConversationService } from './connect-service.js';
@@ -43,8 +44,9 @@ async function fixture(speechModelId?: string, reconnectDelays?: readonly number
   const fetcher = vi.fn<typeof fetch>(async () => new Response(new Uint8Array([1, 2, 3, 4]), { headers: { 'content-type': 'audio/pcm' } }));
   const companion = () => ({ identity: 'My companion', token: 'original-profile' });
   let manager = new DesktopVoiceConversationManager({ store, host, models: new SpeechModelCatalog(store, routes), companion, infer, fetch: fetcher, reconnectDelays });
+  let submitVoiceOperation: ServiceImpl<typeof contract.OperationService>["submitOperation"] | undefined;
   const rpc = () => createClient(contract.DesktopVoiceConversationService, createRouterTransport(router => router.service(contract.DesktopVoiceConversationService,
-    createDesktopVoiceConversationService(manager, connections))));
+    createDesktopVoiceConversationService(manager, connections, submitVoiceOperation))));
   const base = { windowId: 'desktop-window-one', sessionId, sessionGeneration: BigInt(store.getSession(sessionId).descriptor.binding.generation) };
   const speech = create(contract.DesktopSpeechSelectionSchema, { ...reference, protocol: 'openai', voice: 'alloy' });
   const control = (action: contract.DesktopVoiceConversationAction, input: MessageInitShape<typeof contract.ControlDesktopVoiceConversationRequestSchema> = {}) =>
@@ -52,6 +54,7 @@ async function fixture(speechModelId?: string, reconnectDelays?: readonly number
   const start = (callId = 'call-one', playbackOnly = false) => control(contract.DesktopVoiceConversationAction.START,
     { callId, operationId: `start-${callId}`, selection: speech, playbackOnly });
   return { root, store, connections, desktop, host, adapter, reference, headers, base, speech, infer, fetcher, control, start, rpc, manager,
+    submitTaskOperations: (submit: typeof submitVoiceOperation) => { submitVoiceOperation = submit; },
     rotate: () => { credentialGeneration = 'replacement'; }, disable: () => { enabled = false; },
     speechRoute: (baseUrl: string) => { speechBaseUrl = baseUrl; credentialGeneration = randomUUID(); },
     restart: () => { manager.close(); manager = new DesktopVoiceConversationManager({ store, host, models: new SpeechModelCatalog(store, routes), companion, infer, fetch: fetcher, reconnectDelays }); },
@@ -445,6 +448,101 @@ it.each(['openai-realtime', 'qwen-audio-realtime'])('accepts typed text once on 
     await f.control(A.SUBMIT, direct);
     expect(f.store.listQueueItems({ sessionId: f.base.sessionId }).map(row => row.body.text)).toEqual([text, direct.text]);
     expect(sent.filter(event => event.item?.role === 'user').map(event => event.item?.content?.[0]?.text)).toEqual([text]);
+  } finally { await f.close(); }
+});
+
+it.each(['cancel', 'stale', 'update'] as const)('uses the owning Desktop to read the current task and manage only the original queue item (%s)', async scenario => {
+  const f = await localRealtimeCall(), A = contract.DesktopVoiceConversationAction;
+  const results: Array<{ status: string; state?: { queue: { message_id: string; revision: string; text: string }[] } }> = [];
+  let functions: string[] = [];
+  let socket: WebSocket, responses = 0;
+  f.server.on('connection', peer => {
+    socket = peer;
+    peer.on('message', raw => {
+      const event = JSON.parse(raw.toString());
+      if (event.type === 'session.update') {
+        functions = event.session.tools.map((tool: { function: { name: string } }) => tool.function.name);
+        peer.send(JSON.stringify({ type: 'session.updated' }));
+      }
+      if (event.type === 'response.create') responses++;
+      if (event.item?.type === 'function_call_output') results.push(JSON.parse(event.item.output));
+    });
+  });
+  const emit = (event: object) => socket.send(JSON.stringify(event));
+  const toolTurn = (response: string, name: string, args: object) => {
+    emit({ type: 'response.created', response: { id: response } });
+    emit({ type: 'response.function_call_arguments.done', response_id: response, call_id: response + '-call', name, arguments: JSON.stringify(args) });
+    emit({ type: 'response.done', response: { id: response, status: 'completed' } });
+  };
+  const callId = 'owned-queue-call';
+  const { sessionId } = f.base;
+  const text = 'Original item pending review.';
+  const replacement = 'Use the exact new text.';
+  try {
+    f.store.setQueuePaused({ sessionId, paused: true, reason: 'Hold the original queue', connectionId: f.desktop.connection.id, traceId: 'pause-voice-queue' });
+    const enqueue = (id: string, text: string) => f.host.enqueueInput({ operationId: id, connection: f.desktop.connection,
+      sessionId, prompt: { text, files: [], images: [], mentions: [], disposition: 'prompt' } });
+    const original = (await enqueue('original-voice-queue', text)).value.queueItemId;
+    const sibling = (await enqueue('sibling-voice-queue', 'Keep this other input.')).value.queueItemId;
+    const submit = vi.fn<NonNullable<Parameters<typeof f.submitTaskOperations>[0]>>(async (request, context) => {
+      const owner = f.connections.authenticate(context.requestHeader.get('authorization') ?? undefined);
+      expect(owner.id).toBe(f.desktop.connection.id);
+      const mutation = request.mutation!;
+      validatePreconditions(f.store, mutation);
+      expect(request.operationId).toMatch(/^voice-control:/u);
+      const target = { queueItemId: original, connectionId: owner.id, traceId: request.operationId };
+      const payload = mutation.payload;
+      switch (payload.case) {
+        case 'cancelQueueItem':
+          expect(payload.value.queueItemId).toBe(original);
+          f.store.cancelQueueItem(target);
+          break;
+        case 'setQueueItemEditLock':
+          expect(payload.value.queueItemId).toBe(original);
+          f.store.setQueueItemEditLock({ ...target, lockToken: payload.value.lockToken, locked: payload.value.locked, ttlMs: 30000 });
+          break;
+        case 'editQueueItem':
+          expect(payload.value.queueItemId).toBe(original);
+          expect(payload.value.input?.parts[0]?.content).toEqual({ case: 'text', value: replacement });
+          expect(payload.value.textSplices.map(splice => [splice.start, splice.end, splice.replacementText])).toEqual([[0, text.length, replacement]]);
+          f.store.editQueueItem({ ...target, lockToken: payload.value.lockToken,
+            body: { ...f.store.getQueueItem(original).body, text: replacement } });
+          break;
+        default: throw new Error('Unexpected test operation.');
+      }
+      return { operation: create(contract.OperationSchema, { operationId: request.operationId, state: contract.OperationState.SUCCEEDED }) };
+    });
+    f.submitTaskOperations(submit);
+    await f.control(A.START, { callId, operationId: 'start-queue-voice', selection: { ...f.speech, protocol: 'qwen-audio-realtime' } });
+    expect(functions).toEqual(['handoff_task', 'get_chat_state', 'stop_chat', 'manage_queue']);
+    await f.control(A.SUBMIT, { callId, inputId: 'review-and-mutate',
+      text: scenario === 'update' ? `Check the queue and replace the original item with: ${replacement}` : 'Check the queue and cancel the original item.' });
+    await vi.waitFor(() => expect(responses).toBe(1));
+    toolTurn('read-queue', 'get_chat_state', {});
+    await vi.waitFor(() => expect(results).toHaveLength(1));
+    const [item, retained] = results[0]!.state!.queue;
+    expect(item).toMatchObject({ message_id: original, text });
+    expect(retained?.message_id).toBe(sibling);
+    if (scenario === 'stale') {
+      const current = f.store.getQueueItem(original);
+      const lock = { queueItemId: original, lockToken: 'parallel-window-edit', connectionId: f.desktop.connection.id, traceId: 'changed-voice-queue' };
+      f.store.setQueueItemEditLock({ ...lock, locked: true, ttlMs: 30000 });
+      f.store.editQueueItem({ queueItemId: original, body: { ...current.body, text: 'A new choice in the other window.' },
+        connectionId: lock.connectionId, lockToken: lock.lockToken, traceId: lock.traceId });
+      f.store.setQueueItemEditLock({ ...lock, locked: false, ttlMs: 30000 });
+    }
+    await vi.waitFor(() => expect(responses).toBe(2));
+    toolTurn('manage-reviewed', 'manage_queue', { message_id: original, revision: item!.revision,
+      ...(scenario === 'update' ? { action: 'update', message: replacement } : { action: 'cancel' }) });
+    await vi.waitFor(() => expect(results).toHaveLength(2));
+    expect(results[1]!.status).toBe(scenario === 'stale' ? 'not_accepted' : 'accepted');
+    expect(submit.mock.calls.map(([request]) => request.mutation?.payload.case)).toEqual(scenario === 'update'
+      ? ['setQueueItemEditLock', 'editQueueItem', 'setQueueItemEditLock'] : ['cancelQueueItem']);
+    expect(f.store.getQueueItem(sibling).state).toBe('accepted');
+    const managed = f.store.getQueueItem(original);
+    expect(managed.state).toBe(scenario === 'cancel' ? 'cancelled' : 'accepted');
+    expect(managed.editLocked).toBe(false);
+    if (scenario === 'update') expect(managed.body.text).toBe(replacement);
   } finally { await f.close(); }
 });
 

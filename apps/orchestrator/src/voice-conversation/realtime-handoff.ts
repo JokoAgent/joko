@@ -13,15 +13,56 @@ export const handoffTaskFunction = {
     required: ["supplement"], additionalProperties: false }
 };
 
+export const realtimeTaskControls = [
+  { name: "get_chat_state", description: "Read the current task's active turn and pending user messages.",
+    parameters: { type: "object", properties: {}, additionalProperties: false } },
+  { name: "stop_chat", description: "Stop the exact active turn after the user asks. Use the Run ID and revision from get_chat_state.",
+    parameters: { type: "object", properties: { run_id: { type: "string" }, revision: { type: "string" } },
+      required: ["run_id", "revision"], additionalProperties: false } },
+  { name: "manage_queue", description: "Modify an existing queued message after the user asks. Use its ID and revision from get_chat_state.",
+    parameters: { type: "object", properties: {
+      action: { type: "string", enum: ["promote", "move", "update", "cancel"] }, message_id: { type: "string" }, revision: { type: "string" },
+      message: { type: "string", description: "Replacement text for update." },
+      position: { type: "integer", description: "Zero-based destination within the displayed queue for move." }
+    }, required: ["action", "message_id", "revision"], additionalProperties: false } }
+];
+
+export type RealtimeTaskControl =
+  | { name: "get_chat_state" }
+  | { name: "stop_chat"; id: string; revision: string }
+  | { name: "manage_queue"; id: string; revision: string; action: "cancel" | "promote" }
+  | { name: "manage_queue"; id: string; revision: string; action: "update"; text: string }
+  | { name: "manage_queue"; id: string; revision: string; action: "move"; position: number };
+type ToolResult = { status: "accepted" | "not_accepted"; state?: unknown };
+export type RealtimeTaskControlHandler = (request: RealtimeTaskControl, inputId: string) => Promise<ToolResult>;
+
 type Request = { key: string; wireId?: string; arguments: unknown; name: unknown; handled: boolean };
 type Turn = { responseId: string; inputId?: string; ended: boolean; otherOutput: boolean; outputItemId?: string; request?: Request };
 
-function validArguments(request: Request): boolean {
-  if (request.name !== handoffTaskFunction.name || typeof request.arguments !== "string" || request.arguments.length > 50_000) return false;
+function parseRequest(request: Request): RealtimeTaskControl | { name: "handoff_task" } | undefined {
+  if (typeof request.arguments !== "string" || request.arguments.length > 50_000) return;
+  const identity = (value: unknown): value is string => typeof value === "string" && /^[a-z0-9._:-]{1,128}$/iu.test(value);
   try {
     const args = JSON.parse(request.arguments);
-    return args !== null && typeof args === "object" && Object.keys(args).length === 1 && typeof args.supplement === "string" && args.supplement.length <= 8000;
-  } catch { return false; }
+    if (!args || typeof args !== "object" || Array.isArray(args)) return;
+    const count = Object.keys(args).length;
+    if (request.name === "handoff_task" && count === 1 && typeof args.supplement === "string" && args.supplement.length <= 8000) {
+      return { name: "handoff_task" };
+    }
+    if (request.name === "get_chat_state" && count === 0) return { name: "get_chat_state" };
+    const revision = args.revision;
+    if (typeof revision !== "string" || !/^\d{1,20}$/u.test(revision)) return;
+    if (request.name === "stop_chat" && count === 2 && identity(args.run_id)) return { name: "stop_chat", id: args.run_id, revision };
+    if (request.name !== "manage_queue" || !identity(args.message_id)) return;
+    const target = { name: "manage_queue" as const, id: args.message_id, revision };
+    if (count === 3 && (args.action === "cancel" || args.action === "promote")) return { ...target, action: args.action };
+    if (count === 4 && args.action === "update" && typeof args.message === "string" && args.message.trim() && args.message.length <= 32_000) {
+      return { ...target, action: "update", text: args.message };
+    }
+    if (count === 4 && args.action === "move" && Number.isInteger(args.position) && args.position >= 0 && args.position < 20) {
+      return { ...target, action: "move", position: args.position };
+    }
+  } catch { /* Invalid tool arguments have no task effect. */ }
 }
 
 /** Only an original committed and transcribed input may enter the existing task. GLM has no reliable result call ID. */
@@ -29,11 +70,14 @@ export class RealtimeTaskHandoffs {
   #turn?: Turn;
   #timer?: ReturnType<typeof setTimeout>;
   readonly #seen = new Set<string>();
+  readonly #continued = new Set<string>();
   constructor(readonly untagged: boolean,
     readonly inputState: (id: string) => "pending" | "ready" | "failed" | undefined,
     readonly dispatch: (id: string) => Promise<boolean>,
-    readonly result: (wireId: string | undefined, accepted: boolean) => void,
-    readonly fail: () => void) {}
+    readonly result: (wireId: string | undefined, outcome: ToolResult, continueInputId?: string) => void,
+    readonly fail: () => void, readonly control?: RealtimeTaskControlHandler) {}
+
+  get functions() { return this.control ? [handoffTaskFunction, ...realtimeTaskControls] : [handoffTaskFunction]; }
 
   get waiting(): boolean { return this.#turn?.request !== undefined; }
 
@@ -98,7 +142,8 @@ export class RealtimeTaskHandoffs {
   flush(): void {
     const turn = this.#turn, request = turn?.request;
     if (!turn || !request || request.handled || this.untagged && !turn.ended) return;
-    const id = turn.inputId, state = id && validArguments(request) ? this.inputState(id) : undefined;
+    const id = turn.inputId, parsed = parseRequest(request);
+    const state = id && parsed ? this.inputState(id) : undefined;
     if (state === "pending") {
       this.#timer ??= setTimeout(() => { turn.inputId = undefined; this.flush(); }, 15_000);
       return;
@@ -106,10 +151,16 @@ export class RealtimeTaskHandoffs {
     clearTimeout(this.#timer); this.#timer = undefined;
     request.handled = true;
     const deliver = async () => {
-      const accepted = state === "ready" && !!id && await this.dispatch(id);
+      let outcome: ToolResult = { status: "not_accepted" };
+      if (state === "ready" && id && parsed) {
+        if (parsed.name === "handoff_task") outcome = { status: await this.dispatch(id) ? "accepted" : "not_accepted" };
+        else if (this.control) outcome = await this.control(parsed, id);
+      }
       if (this.#turn !== turn) return;
       turn.request = undefined;
-      this.result(request.wireId, accepted);
+      const continueInput = id && parsed?.name === "get_chat_state" && outcome.status === "accepted" && !this.#continued.has(id) ? id : undefined;
+      if (continueInput) this.#continued.add(continueInput);
+      this.result(request.wireId, outcome, continueInput);
     };
     void deliver().catch(() => { if (this.#turn === turn) this.fail(); });
   }

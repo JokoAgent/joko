@@ -1,16 +1,15 @@
 import type { PiManagedModel } from "@joko/adapter-pi";
 import type { RealtimeProtocol } from "@joko/contracts";
-import { handoffTaskFunction } from "./realtime-handoff.js";
 export { isRealtimeProtocol, type RealtimeProtocol } from "@joko/contracts";
 
 export const GLM_REALTIME_MODEL = "glm-realtime-flash";
 export const GLM_API_BASE = "https://open.bigmodel.cn/api/paas/v4";
-export function glmSessionUpdate(voice: string, instructions?: string, handoff = false) {
+export function glmSessionUpdate(voice: string, instructions?: string, functions: readonly object[] = []) {
   return { type: "session.update", session: {
     model: GLM_REALTIME_MODEL, modalities: ["audio", "text"], voice, input_audio_format: "pcm16", output_audio_format: "pcm",
     beta_fields: { chat_mode: "audio", auto_search: false, greeting_config: { enable: false } },
     ...(instructions === undefined ? { turn_detection: { type: "client_vad" } } : {
-      instructions, ...(handoff ? { tools: [{ type: "function", ...handoffTaskFunction }] } : {}),
+      instructions, ...(functions.length > 0 ? { tools: functions.map(fn => ({ type: "function", ...fn })) } : {}),
       turn_detection: { type: "server_vad", create_response: false, interrupt_response: true }
     })
   } };
