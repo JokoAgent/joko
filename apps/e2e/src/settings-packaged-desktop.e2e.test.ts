@@ -11,6 +11,7 @@ import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { create } from "@bufbuild/protobuf";
 import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
+import { type DesktopLocalAsrApi, VoiceInputState, VoiceInputTerminalOutcome } from "@joko/contracts";
 import { buildMenubarView, capabilityNames, ConnectionService, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES, ModelInputModality,
   OperationMutationSchema, OperationService, RunState, SetWorkspaceTrustMutationSchema, TargetWorkspaceInputSchema, OperationState, ProviderApiCompatibility, ProviderKind,
   TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
@@ -95,6 +96,71 @@ packagedIt("imports original histories from the packaged Home and the current pr
     await verifyImports(page);
   });
 });
+
+type SpeechWindow = Window & { jokoDesktop: {
+  localAsr: DesktopLocalAsrApi;
+  managedOrchestrator: { getConnection(): Promise<{ profileId: string } | undefined> };
+} };
+
+packagedIt("installs the offline model from Settings and transcribes the original recording through the packaged worker",
+  { timeout: 600_000 }, async () => {
+    const url = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/test_wavs/en.wav";
+    const response = await fetch(url, { signal: AbortSignal.timeout(60_000), credentials: "omit" });
+    expect(response.status).toBe(200);
+    const wav = Buffer.from(await response.arrayBuffer());
+    expect(createHash("sha256").update(wav).digest("hex")).toBe("eb1eb008904465b74c304aad8342e8c7d3c6e61ffe9f66adcaca9cf0f76a93f4");
+    expect([wav.readUInt16LE(20), wav.readUInt16LE(22), wav.readUInt32LE(24), wav.readUInt16LE(34),
+      wav.toString("ascii", 36, 40)]).toEqual([1, 1, 16_000, 16, "data"]);
+    const { application } = await launchSettingsDesktop(undefined, undefined, true);
+    expect(await application.evaluate(({ app }) => app.isPackaged)).toBe(true);
+    const page = await application.firstWindow();
+    const profile = await waitFor(() => page.evaluate(async () =>
+      (await (window as unknown as SpeechWindow).jokoDesktop?.managedOrchestrator.getConnection())?.profileId
+    ), Boolean, "the local Desktop speech profile", 45_000);
+    if (!profile) throw new Error("Missing Desktop speech profile.");
+    await page.locator(".app").waitFor();
+    await page.evaluate(() => { location.hash = "/settings/voice"; });
+    const enabled = page.getByRole("switch", { name: /^(Transcribe on this computer|在这台电脑上离线听写)$/u });
+    const status = () => page.evaluate(() => (window as unknown as SpeechWindow).jokoDesktop.localAsr.status());
+    await enabled.waitFor();
+    expect(await status()).toMatchObject({ state: "missing", supported: true });
+    expect(await enabled.isDisabled()).toBe(true);
+    await page.bringToFront();
+    await page.locator(".setting-row").filter({ hasText: /Offline speech model|离线语音模型/u })
+      .getByRole("button", { name: /^(Download model|下载模型)$/u }).click();
+    await expect.poll(status, { timeout: 420_000, interval: 1000 }).toMatchObject({ state: "ready", received: 239_549_735 });
+    await enabled.click();
+    await expect.poll(() => enabled.getAttribute("aria-checked")).toBe("true");
+    const id = await page.evaluate(async ({ profile, audio }) => {
+      const api = (window as unknown as SpeechWindow).jokoDesktop.localAsr;
+      const pcm = Uint8Array.from(atob(audio), byte => byte.charCodeAt(0));
+      const session = await api.start(profile, crypto.randomUUID(), "en-US");
+      const id = session.voiceInputId;
+      let sequence = session.nextChunkSequence;
+      if (!id || sequence !== 1n) throw new Error("Invalid offline session.");
+      for (let offset = 0; offset < pcm.length; offset += 6400) {
+        const chunk = pcm.slice(offset, offset + 6400);
+        const next = await api.append(profile, id, sequence, chunk, Math.round(chunk.length / 32), true);
+        sequence += 1n;
+        if (next.voiceInputId !== id || next.nextChunkSequence !== sequence || next.acceptedAudioBytes !== BigInt(offset + chunk.length)) {
+          throw new Error("Unexpected PCM receipt.");
+        }
+      }
+      const stopped = await api.stop(profile, id, sequence);
+      if (stopped.voiceInputId !== id) throw new Error("Wrong stopped session.");
+      return id;
+    }, { profile, audio: wav.subarray(44).toString("base64") });
+    const final = await waitFor(() => page.evaluate(({ profile, id }) =>
+      (window as unknown as SpeechWindow).jokoDesktop.localAsr.read(profile, id), { profile, id }),
+    value => value.outcome !== VoiceInputTerminalOutcome.UNSPECIFIED, "offline transcription result", 30_000);
+    expect(final).toMatchObject({ voiceInputId: id, state: VoiceInputState.DONE, outcome: VoiceInputTerminalOutcome.SUCCESS,
+      acceptedAudioBytes: BigInt(wav.length - 44), result: { salvaged: false } });
+    expect(final.result?.text.toLowerCase().replace(/[^a-z0-9 ]/gu, "").replace(/\s+/gu, " ").trim())
+      .toMatch(/\bcalled for the boy\b.*\bpresented him with (?:50|fifty) pieces of gold\b/u);
+    await expect(page.evaluate(id => (window as unknown as SpeechWindow).jokoDesktop.localAsr.read("other", id), id)).rejects.toThrow();
+    await enabled.click();
+    await expect.poll(() => enabled.getAttribute("aria-checked")).toBe("false");
+  });
 
 packagedIt("starts the packaged gamepad helper for preview, keeps its process across USB changes and retires it on leave",
   { timeout: 150_000 }, async () => {
