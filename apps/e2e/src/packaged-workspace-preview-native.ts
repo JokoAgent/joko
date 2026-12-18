@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
-import { basename } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import type { ElectronApplication, Page } from "playwright-core";
 
 const execFileAsync = promisify(execFile);
 
-export async function observeNativeWorkspacePreview(application: ElectronApplication, page: Page):
+export async function observeNativeWorkspacePreview(application: ElectronApplication, page: Page, profilePath: string):
   Promise<{ opened: (path: string) => Promise<boolean>; closed: () => Promise<boolean> }> {
   const owner = await application.browserWindow(page);
   if (process.platform === "win32") {
@@ -52,13 +53,31 @@ public static class JokoPreviewWindows {
     if (!app.isPackaged) throw new Error("Quick Look requires the packaged Desktop test.");
     return process.pid;
   });
-  const windows = async (): Promise<readonly number[]> => JSON.parse((await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e", `
-    ObjC.import('CoreGraphics');
-    const windows = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1, 0));
-    JSON.stringify(windows.filter(window => window.kCGWindowOwnerPID === ${pid}
-      && window.kCGWindowBounds.Width > 96 && window.kCGWindowBounds.Height > 96).map(window => window.kCGWindowNumber));
-  `], { timeout: 5_000 })).stdout) as number[];
+  const source = join(profilePath, "preview-windows.swift");
+  const probe = join(profilePath, "preview-windows");
+  // Read the window server directly. JavaScript for Automation leaves the
+  // returned CFArray bridged as a reference on some macOS runners.
+  await writeFile(source, `
+import CoreGraphics
+import Foundation
+
+enum ProbeError: Error { case noWindowServer }
+guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+  kCGNullWindowID) as? [[String: Any]] else { throw ProbeError.noWindowServer }
+let windowNumbers = windows.compactMap { window -> UInt32? in
+  guard (window[kCGWindowOwnerPID as String] as? NSNumber)?.intValue == ${pid},
+    let bounds = window[kCGWindowBounds as String] as? [String: Any],
+    let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+    frame.width > 96 && frame.height > 96 else { return nil }
+  return (window[kCGWindowNumber as String] as? NSNumber)?.uint32Value
+}
+print(String(decoding: try JSONEncoder().encode(windowNumbers), as: UTF8.self))
+`);
+  await execFileAsync("/usr/bin/xcrun", ["swiftc", source, "-o", probe], { timeout: 25_000 });
+  const windows = async (): Promise<readonly number[]> =>
+    JSON.parse((await execFileAsync(probe, [], { timeout: 5_000 })).stdout) as number[];
   const baseline = new Set(await windows());
+  if (baseline.size === 0) throw new Error("The focused packaged Desktop window is missing from the macOS window server.");
   await owner.evaluate(window => {
     const preview = window.previewFile.bind(window);
     window.previewFile = (file: string, displayName?: string) => {

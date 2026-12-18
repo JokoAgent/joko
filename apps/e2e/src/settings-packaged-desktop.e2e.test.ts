@@ -359,9 +359,9 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
   await expect.poll(() => row(original).getAttribute("aria-keyshortcuts")).toBe(shortcut);
   await expect.poll(() => row(alternative).getAttribute("aria-selected")).toBe("true");
   const nativeWindow = await application.browserWindow(page);
-  const observe = await observeNativeWorkspacePreview(application, page);
   await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
   await expect.poll(() => nativeWindow.evaluate(owner => owner.isFocused())).toBe(true);
+  const observe = await observeNativeWorkspacePreview(application, page, profilePath);
   await row(original).focus();
   await page.keyboard.press(shortcut);
   await expect.poll(() => observe.opened(join(projectPath, original)), { timeout: 15_000 }).toBe(true);
