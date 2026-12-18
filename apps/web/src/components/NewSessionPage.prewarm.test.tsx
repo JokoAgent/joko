@@ -19,7 +19,7 @@ vi.mock("./ModelPicker.js", () => ({ ModelPicker: () => null }));
 const roots: Root[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); localStorage.clear(); vi.unstubAllGlobals(); });
 
-async function renderDraft(queue?: NonNullable<AppController["queuedTaskCreations"]>["queue"]) {
+async function renderDraft(queue?: NonNullable<AppController["queuedTaskCreations"]>["queue"], restore?: (id: string) => Promise<void>) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("requestAnimationFrame", () => 0);
   const base = emptySnapshot();
   const snapshot: AppSnapshot = { ...base, settings: { ...base.settings, taskModelGroupsAvailable: true }, generation: 1n, backends: [{ id: "native", name: "Native", version: "1", health: "healthy", instanceGeneration: 1,
@@ -39,7 +39,9 @@ async function renderDraft(queue?: NonNullable<AppController["queuedTaskCreation
     connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", route: { kind: "newSession" }, preferences: { locale: "en", newSessionWorktreeEnabled: false } },
     readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: save,
     ...(queue === undefined ? {} : { queuedTaskCreations: {
-      canStart: () => true, canQueue: () => false, list: async () => [], subscribe: () => () => undefined, queue
+      canStart: () => true, canQueue: () => false, list: async () => restore
+        ? [{ operationId: "retained", canCancel: false, state: "cancelled", preview: "Cancel this deferred task" }] : [],
+      subscribe: () => () => undefined, queue, restore
     } }),
     providerGroups: { taskModels: { list: async () => ({ config: { revision: 7n, groups: [{ groupId: "work", name: "Work", candidates: [] }] },
       automaticGroups: [{ groupId: "auto-provider-smart", name: "OpenAI · Model", candidates: [] }], sources: [] }),
@@ -55,9 +57,23 @@ async function renderDraft(queue?: NonNullable<AppController["queuedTaskCreation
   const container = document.body.appendChild(document.createElement("div")), root = createRoot(container); roots.push(root);
   await act(async () => root.render(<NewSessionPage controller={controller} snapshot={snapshot} initialTargetId="project" navigationOpen t={key => key}
     onOpenNavigation={() => undefined} onClose={() => undefined} onSubmit={submit} />));
-  await vi.waitFor(() => expect(saved).toBeDefined());
+  await act(async () => { await vi.waitFor(() => expect(saved).toBeDefined()); });
   return { container, create, discard, submit, save, saved: () => saved };
 }
+
+it("does not commit an older empty editor over a queued draft while restoration is still in flight", async () => {
+  const pending = Promise.withResolvers<void>();
+  const restore = vi.fn(async (_id: string) => pending.promise);
+  const { container, save } = await renderDraft(async () => {}, restore);
+  const restoreButton = Array.from(container.querySelectorAll("button")).find(row => row.textContent === "composer.restoreQueuedInput")!;
+  save.mockClear();
+  try {
+    await act(async () => restoreButton.click());
+    expect(restore).toHaveBeenCalledExactlyOnceWith("retained");
+    await act(async () => roots.pop()!.unmount());
+    expect(save).not.toHaveBeenCalled();
+  } finally { await act(async () => pending.resolve()); }
+});
 
 it("prepares on real input, discards a cleared draft, and sends by adopting the next exact task", async () => {
   const { container, create, discard, submit, saved } = await renderDraft();

@@ -3457,13 +3457,28 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                   void taskQueue.cancel(item.operationId).catch(error => setDraftError(messageOf(error)));
                 }}>{t("common.cancel")}</Button>}
                 {(!item.canCancel && item.state !== "creating" && item.state !== "cancelling") && <Button
-                  type="button" disabled={submitting || hasInput || !!preparation} onClick={() => {
+                  type="button" disabled={!hydrated || hydratedProfileScope !== profileScope || submitting || hasInput || !!preparation || voice.active} onClick={() => {
+                    const epoch = submissionEpochRef.current;
+                    if (!epoch || submittingRef.current) return;
+                    // The restore transaction now owns the draft. Neither the old
+                    // editor timer nor unmount may queue an empty save behind it.
+                    submittingRef.current = true;
+                    setSubmitting(true);
+                    latestDraftRef.current = undefined;
+                    const current = () => mountedRef.current && submissionEpochRef.current === epoch;
                     void taskQueue.restore(item.operationId).then(() => {
-                      if (!mountedRef.current) return;
-                      latestDraftRef.current = undefined;
+                      if (!current()) return;
+                      setHydrated(false);
+                      setHydratedProfileScope(undefined);
                       if (initialTargetId !== undefined || initialDialogueBackendId !== undefined) controller.navigate({ kind: "newSession" });
                       else setRestoredQueueRevision(value => value + 1);
-                    }).catch(error => setDraftError(messageOf(error)));
+                    }).catch(error => {
+                      if (current()) setDraftError(messageOf(error));
+                    }).finally(() => {
+                      if (!current()) return;
+                      submittingRef.current = false;
+                      setSubmitting(false);
+                    });
                   }}>{t("composer.restoreQueuedInput")}</Button>}
               </li>)}
             </ul>

@@ -245,9 +245,20 @@ mountedIt.each(["project", "dialogue", "linked worktree"] as const)("creates ind
     expect(new URL(reopened.url()).hash).toContain("/settings");
     expect(fixture.application.store.findOperation(retained[2]!.createId)).toBeUndefined();
     await reopened.evaluate(value => { location.hash = value; }, route);
-    await reopened.getByRole("button", { name: "Restore to draft", exact: true }).click();
+    const restore = reopened.getByRole("button", { name: "Restore to draft", exact: true });
+    await restore.click();
+    await restore.waitFor({ state: "detached" });
     await expect.poll(() => reopened.locator(".new-task-page [contenteditable=true]").textContent()).toBe(messages[2]);
     expect(await retainedCreations(reopened)).toEqual([]);
+    // Reload the committed form, so an editor-only copy or a delayed blank
+    // save behind the restore transaction cannot satisfy the first assertion.
+    await reopened.reload();
+    await reconnectSavedMountedNode(reopened, fixture.baseUrl);
+    await reopened.evaluate(() => { location.hash = "#/tasks/new"; });
+    await reopened.locator(".new-task-page .composer-rich-editor__content[contenteditable=true]").waitFor();
+    await expect.poll(() => reopened.locator(".new-task-page [contenteditable=true]").textContent()).toBe(messages[2]);
+    expect(await retainedCreations(reopened)).toEqual([]);
+    expect(fixture.application.store.findOperation(retained[2]!.createId)).toBeUndefined();
   } finally { release?.(); await context?.close(); await fixture.close(); }
 });
 
