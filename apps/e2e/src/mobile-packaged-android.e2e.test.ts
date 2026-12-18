@@ -94,7 +94,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "extensions-all" | "extension-source"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn"
-  | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
+  | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
   name: EvidenceStepName;
@@ -955,7 +955,7 @@ async function runNativeScenario(): Promise<void> {
       if (failedStep === "settle-restored-input") await screenshot("settled-input-error").catch(() => undefined);
       if (failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo")
         await screenshot("group-settings-error").catch(() => undefined);
-      if (failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation")
+      if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1027,12 +1027,24 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<vo
     await tap("Open menu");
     await tap("Extensions", true);
     await waitNode(item => item.clickable && shows(item, "All computers"), "paired computer filters");
-    const row = await waitNode(item => item.clickable && item.enabled && item.contentDescription?.startsWith("View " + extension + " on ") === true
-      && item.contentDescription.endsWith(origin), "the second computer's installed package");
+    // Both computers load independently. A later result can move the row
+    // between capturing the list and sending the native tap.
+    const installed = (item: AndroidUiNode) => item.clickable && item.enabled
+      && item.contentDescription?.startsWith("View " + extension + " on ") === true && item.contentDescription.endsWith(origin);
+    const ready = await waitFor(nodes, items => items.some(item => item.enabled && shows(item, "Refresh Extensions"))
+      && items.some(installed), "the installed package after both computers have settled", 30_000);
+    const original = ready.find(installed)!;
     await screenshot("extensions-all");
+    const row = await waitNode(item => installed(item) && item.contentDescription === original.contentDescription
+      && item.resourceId === original.resourceId, "the second computer's original package action");
     await interaction("tap", () => tapNode(row));
-    await waitNode(item => shows(item, extension), "the original package details");
-    await scrollToNode(item => shows(item, "Remove package"), "management actions for the installed package");
+    await waitFor(nodes, items => items.some(item => item.clickable && shows(item, "Back to Extensions"))
+      && items.some(item => shows(item, extension))
+      && items.some(item => item.text?.includes(" · " + origin + " · ") === true),
+    "the original computer and package in the detail header", 25_000);
+    const remove = (item: AndroidUiNode) => item.clickable && shows(item, "Remove package");
+    await scrollToNode(remove, "management actions for the installed package", "later", undefined, true);
+    await waitNode(item => item.enabled && remove(item), "the original computer's enabled removal action");
     await screenshot("extension-source");
     await completeStep();
 
