@@ -99,7 +99,10 @@ packagedIt("imports original histories from the packaged Home and the current pr
 
 type SpeechWindow = Window & { jokoDesktop: {
   localAsr: DesktopLocalAsrApi;
-  managedOrchestrator: { getConnection(): Promise<{ profileId: string } | undefined> };
+  managedOrchestrator: {
+    getConnection(): Promise<{ profileId: string } | undefined>;
+    getStatus(): Promise<{ state: string; reason?: string }>;
+  };
 } };
 
 packagedIt("installs the offline model from Settings and transcribes the original recording through the packaged worker",
@@ -114,9 +117,18 @@ packagedIt("installs the offline model from Settings and transcribes the origina
     const { application } = await launchSettingsDesktop(undefined, undefined, true);
     expect(await application.evaluate(({ app }) => app.isPackaged)).toBe(true);
     const page = await application.firstWindow();
-    const profile = await waitFor(() => page.evaluate(async () =>
-      (await (window as unknown as SpeechWindow).jokoDesktop?.managedOrchestrator.getConnection())?.profileId
-    ), Boolean, "the local Desktop speech profile", 45_000);
+    if (process.platform === "linux") {
+      expect(await application.evaluate(({ safeStorage }) => ({
+        available: safeStorage.isEncryptionAvailable(), backend: safeStorage.getSelectedStorageBackend()
+      }))).toEqual({ available: true, backend: "gnome_libsecret" });
+    }
+    const profile = await waitFor(() => page.evaluate(async () => {
+      const managed = (window as unknown as SpeechWindow).jokoDesktop?.managedOrchestrator;
+      if (!managed) return undefined;
+      const { state, reason } = await managed.getStatus();
+      if (state !== "starting" && state !== "ready") throw new Error("Desktop speech profile unavailable " + state + " " + reason);
+      return (await managed.getConnection())?.profileId;
+    }), Boolean, "the local Desktop speech profile", 45_000);
     if (!profile) throw new Error("Missing Desktop speech profile.");
     await page.locator(".app").waitFor();
     await page.evaluate(() => { location.hash = "/settings/voice"; });

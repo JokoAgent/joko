@@ -1400,7 +1400,11 @@ jobs:
             printf 'https://mirror.math.princeton.edu/pub/ubuntu/\tpriority:0\n' | sudo tee -a /etc/apt/apt-mirrors.txt
             sudo apt-get "${apt_sources[@]}" update --error-on=any
           fi
-          sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes build-essential pkg-config libxcb1-dev libxcb-res0-dev libxcb-xkb-dev libwayland-dev libwayland-bin libxkbcommon-dev libjson-c-dev libturbojpeg0-dev libpng-dev libx11-dev libxtst-dev ripgrep xauth xvfb openbox x11-utils apparmor
+          desktop_packages=()
+          if [[ "${{ matrix.workload }}" == product ]]; then
+            desktop_packages=(dbus-daemon gnome-keyring libsecret-tools)
+          fi
+          sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes build-essential pkg-config libxcb1-dev libxcb-res0-dev libxcb-xkb-dev libwayland-dev libwayland-bin libxkbcommon-dev libjson-c-dev libturbojpeg0-dev libpng-dev libx11-dev libxtst-dev ripgrep xauth xvfb openbox x11-utils apparmor "${desktop_packages[@]}"
 
       - *regression_windows_ripgrep
       - *regression_ripgrep
@@ -2277,7 +2281,7 @@ jobs:
           fi
           if [[ "$RUNNER_OS" == 'Linux' ]]; then
             export XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY='' JOKO_DESKTOP_SMOKE_NO_SANDBOX=1
-            xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" bash scripts/ci/run-linux-gui.sh pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${packaged_files[@]}"
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" bash scripts/ci/run-linux-gui.sh dbus-run-session -- bash scripts/ci/run-linux-keyring.sh pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${packaged_files[@]}"
           else
             pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${packaged_files[@]}"
           fi 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/packaged-desktop-regressions.log"
