@@ -15,6 +15,7 @@ import { decodeHostedAgentCall, decodeHostedAgentOpen, encodeHostedAgentValue, H
   HOSTED_AGENT_WIRE_FORMAT, HostedAgentWireError } from "./hosted-agent-wire.js";
 import type { LocalAppToolPolicy } from "./session-host.js";
 import type { LocalAgentDiscovery } from "./local-agent-discovery.js";
+import { declareLocalAgentTools } from "./local-agent-tools.js";
 
 const scope = "local-agent-applications";
 const requestLifetimeMs = 120_000;
@@ -22,7 +23,7 @@ const maximumRequests = 8;
 const maximumGrants = 32;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/u;
 
-interface ApplicationIdentity { readonly clientId: string; readonly displayName: string }
+interface ApplicationIdentity { readonly clientId: string; readonly displayName: string; readonly version?: string }
 interface Grant {
   readonly version: 1;
   readonly id: string;
@@ -92,7 +93,8 @@ export class LocalAgentApplications {
   }
 
   applicationService(): ServiceImpl<typeof contract.LocalAgentService> {
-    const native = createHostedAgentConnectService(this.options.runtime.localApplicationOptions(context => this.#authenticate(context)));
+    const options = this.options.runtime.localApplicationOptions(context => this.#authenticate(context));
+    const native = createHostedAgentConnectService(options);
     return {
       requestLocalAgentAccess: (request, context) => {
         this.#assertOpen(context);
@@ -131,10 +133,11 @@ export class LocalAgentApplications {
         const grantId = principal.id.slice("local-application:".length);
         const grant = this.#assertGrant(grantId);
         if (request.open === undefined) throw invalid();
-        const { encoded: input, parsed } = decodeLocalOpen(request.open.openJson);
-        const result = await native.openHostedAgent(create(contract.OpenHostedAgentRequestSchema, { ...request.open, openJson: input }), context);
+        const { encoded: input, parsed, tools } = decodeLocalOpen(request.open.openJson, request.clientTools);
+        const service = tools ? createHostedAgentConnectService({ ...options, localApplicationTools: tools }) : native;
+        const result = await service.openHostedAgent(create(contract.OpenHostedAgentRequestSchema, { ...request.open, openJson: input }), context);
         const runKey = `${grant.id}:${parsed.runId}`;
-        if (grant.createVisibleSessions === true && this.options.sessionHost !== undefined && !this.#visibleRuns.has(runKey)) {
+        if (!result.capacityRejection && this.#assertGrant(grant.id).createVisibleSessions === true && this.options.sessionHost !== undefined && !this.#visibleRuns.has(runKey)) {
           const visible = this.options.sessionHost.openLocalAgentVisibleSession({
             displayName: grant.application.displayName,
             backendId: parsed.backendId,
@@ -424,17 +427,20 @@ function toProtoDesktopLocalAgentGrant(grant: Grant): contract.DesktopLocalAgent
   });
 }
 
-function decodeLocalOpen(bytes: Uint8Array) {
+function decodeLocalOpen(bytes: Uint8Array, catalog?: contract.LocalAgentToolCatalog) {
   try {
     const input = decodeHostedAgentOpen(bytes);
     if (input.groupSwitch !== undefined || input.groupMember !== undefined) throw new HostedAgentWireError();
     const platform = process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux";
-    const { personalInstructions, memoryInstructions, mcpEnabled } = input.workspace;
+    const tools = catalog ? declareLocalAgentTools(catalog) : undefined;
+    if (tools?.policy === "client-only" && input.workspace.mcpEnabled) throw new HostedAgentWireError();
+    const { personalInstructions, memoryInstructions } = input.workspace;
+    const mcpEnabled = tools?.policy === "native" ? true as const : input.workspace.mcpEnabled;
     const normalized = { ...input, permissionMode: "ask" as const, workspace: {
       platform, shell: platform === "win32" ? "PowerShell" : "sh", isGitRepository: false,
       personalInstructions, memoryInstructions, mcpEnabled
     } };
-    return { encoded: encodeHostedAgentValue(normalized), parsed: normalized };
+    return { encoded: encodeHostedAgentValue(normalized), parsed: normalized, tools };
   } catch { throw invalid(); }
 }
 
@@ -452,12 +458,14 @@ function decodeLocalCall(bytes: Uint8Array): { readonly encoded: Uint8Array; rea
   throw new ConnectError("This method is unavailable to local applications.", Code.PermissionDenied);
 }
 
-function applicationIdentity(value: Pick<contract.LocalAgentApplication, "clientId" | "displayName"> | undefined): ApplicationIdentity {
+function applicationIdentity(value: Pick<contract.LocalAgentApplication, "clientId" | "displayName" | "version"> | undefined): ApplicationIdentity {
   const clientId = value?.clientId;
   const displayName = value?.displayName.trim();
   if (!clientId || !/^[a-zA-Z0-9._-]{3,128}$/u.test(clientId) || !displayName || displayName.length > 96
     || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(displayName)) throw invalid();
-  return { clientId, displayName };
+  const version = value?.version?.trim();
+  if (version !== undefined && (!version || version.length > 64 || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(version))) throw invalid();
+  return { clientId, displayName, ...(version === undefined ? {} : { version }) };
 }
 
 function readGrant(id: string, value: unknown): Grant | undefined {

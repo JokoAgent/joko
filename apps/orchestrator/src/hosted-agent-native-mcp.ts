@@ -6,7 +6,8 @@ import type { CodexMcpSessionInput, CodexMcpRuntimeLease } from "@joko/adapter-c
 import { operationBodyHash } from "@joko/store";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, CallToolResultSchema, ListToolsRequestSchema, isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import type { McpBridgeCallResult } from "./mcp-router.js";
 import type { HostedMcpCatalog, HostedMcpFrame, HostedMcpRequest } from "./hosted-agent-mcp-wire.js";
 
@@ -15,11 +16,12 @@ interface Pipe { readonly id: string; readonly transport: Transport; readonly ab
 interface RootCall { readonly requestId: string; readonly serverId: string; readonly toolName: string; readonly arguments: Readonly<Record<string, unknown>>; readonly assertCurrent: () => void; readonly expiresAt: number }
 interface NativeHttpRoute {
   readonly serverId: string; readonly assertCurrent: () => void; readonly signal: AbortSignal; readonly bearer?: Buffer;
-  readonly native: (frame: NativeFrame) => Promise<void>;
+  readonly native: (frame: NativeFrame, signal: AbortSignal) => Promise<McpBridgeCallResult>;
   readonly transports: Map<string, { readonly transport: StreamableHTTPServerTransport; readonly pipe: Pipe }>;
   active: boolean;
 }
 interface HostedAgentNativeMcpOptions { readonly owner: { readonly sessionId: string; readonly targetId: string; readonly generation: number };
+  readonly localApplication?: boolean;
   readonly execute: (request: HostedMcpRequest, signal: AbortSignal) => Promise<Record<string, unknown>>; readonly signal: AbortSignal; readonly assertCurrent: () => void }
 const MAXIMUM_BYTES = 2 * 1024 * 1024;
 
@@ -92,21 +94,24 @@ export class HostedAgentNativeMcp {
     } };
   }
   async codex(input: CodexMcpSessionInput): Promise<CodexMcpRuntimeLease> {
-    return this.#openRoutes(input, input.signal ?? this.options.signal, input.assertSessionCurrent, async frame => {
+    return this.#openRoutes(input, input.signal ?? this.options.signal, input.assertSessionCurrent, async (frame, signal) => {
       const call = input.beginToolCall(nativeThreadId(frame.metadata), { requestId: frame.requestId, serverId: frame.serverId, toolName: frame.toolName });
       try { call.assertCurrent(); call.signal.throwIfAborted(); call.assertNativeRoot?.();
-        await this.#call({ kind: "call", requestId: frame.requestId, serverId: frame.serverId, toolName: frame.toolName, arguments: frame.arguments,
-          root: call.assertNativeRoot !== undefined, modelCallId: frame.callId }, call.signal); call.assertCurrent();
+        const result = await this.#call({ kind: "call", requestId: frame.requestId, serverId: frame.serverId, toolName: frame.toolName, arguments: frame.arguments,
+          root: call.assertNativeRoot !== undefined, modelCallId: frame.callId }, AbortSignal.any([signal, call.signal]));
+        call.assertCurrent();
+        return result;
       } finally { call.release(); }
     });
   }
   acp(owner: HostedAgentNativeMcpOptions["owner"], signal: AbortSignal, assertCurrent: () => void) {
     const bearer = randomBytes(32).toString("base64url");
-    const lease = this.#openRoutes(owner, signal, assertCurrent, async frame => {
+    const lease = this.#openRoutes(owner, signal, assertCurrent, async (frame, active) => {
       // ACP does not attest a native root caller through model-supplied MCP metadata.
-      assertCurrent(); await this.#call({ kind: "call", requestId: frame.requestId, serverId: frame.serverId, toolName: frame.toolName,
-        arguments: frame.arguments, root: false, modelCallId: frame.callId }, signal);
+      assertCurrent(); const result = await this.#call({ kind: "call", requestId: frame.requestId, serverId: frame.serverId, toolName: frame.toolName,
+        arguments: frame.arguments, root: false, modelCallId: frame.callId }, active);
       assertCurrent();
+      return result;
     }, Buffer.from("Bearer " + bearer));
     return { servers: lease.routes.map(route => ({ type: "http" as const, name: route.name, url: route.url,
       headers: [{ name: "Authorization", value: "Bearer " + bearer }] })), release: lease.release };
@@ -167,6 +172,40 @@ export class HostedAgentNativeMcp {
     pipe = { id, transport, abort, settled, close }; this.#pipes.add(pipe);
     try { await transport.start(); assert(); return pipe; } catch (error) { await close(); throw error; }
   }
+  // The node terminates MCP for a declared client catalog. Only a scoped
+  // tool call goes to the application, never the native transport or headers.
+  async #connectApplication(route: NativeHttpRoute, transport: StreamableHTTPServerTransport): Promise<Pipe> {
+    route.assertCurrent();
+    if (this.#pipes.size >= 32) throw new Error("Too many application MCP connections.");
+    const tools = this.#catalog.tools.filter(tool => tool.serverId === route.serverId);
+    const server = new Server({ name: "joko-application", version: "1" }, { capabilities: { tools: {} } });
+    const abort = new AbortController();
+    const signal = AbortSignal.any([abort.signal, route.signal, this.#lifetime.signal, this.options.signal]);
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      signal.throwIfAborted(); route.assertCurrent();
+      return { tools: tools.map(tool => ({ name: tool.name, description: tool.description,
+        inputSchema: { ...tool.inputSchema, type: "object" as const } })) };
+    });
+    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+      const active = AbortSignal.any([signal, extra.signal]);
+      active.throwIfAborted(); route.assertCurrent();
+      if (!tools.some(tool => tool.name === request.params.name)) throw new Error("The requested application tool is unavailable.");
+      const callId = randomUUID();
+      const result = await route.native({ kind: "native_call", callId, requestId: "client:" + callId, serverId: route.serverId,
+        toolName: request.params.name, arguments: request.params.arguments ?? {},
+        ...(request.params._meta ? { metadata: request.params._meta } : {}) }, active);
+      active.throwIfAborted(); route.assertCurrent();
+      return CallToolResultSchema.parse(result);
+    });
+    const retire = () => { abort.abort(); this.#pipes.delete(pipe); };
+    const pipe: Pipe = { id: randomUUID(), transport, abort, settled: Promise.resolve(), close: async () => {
+      if (!abort.signal.aborted) { retire(); await server.close(); }
+    } };
+    server.onclose = retire;
+    this.#pipes.add(pipe);
+    try { await server.connect(transport); signal.throwIfAborted(); route.assertCurrent(); return pipe; }
+    catch (error) { await pipe.close(); throw error; }
+  }
   async #http(request: IncomingMessage, response: ServerResponse): Promise<void> {
     response.setHeader("cache-control", "no-store");
     if (this.#httpRequests.size >= 64) { response.writeHead(503).end(); return; }
@@ -201,7 +240,8 @@ export class HostedAgentNativeMcp {
       if (!session && request.method === "POST" && isInitializeRequest(body)) {
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, onsessioninitialized: id => { route.transports.set(id, session!); } });
         transport.onclose = () => { if (transport.sessionId) route.transports.delete(transport.sessionId); };
-        const pipe = await this.#connect(route.serverId, transport, route.native, route.signal, route.assertCurrent);
+        const pipe = this.options.localApplication ? await this.#connectApplication(route, transport)
+          : await this.#connect(route.serverId, transport, async frame => { await route.native(frame, route.signal); }, route.signal, route.assertCurrent);
         session = { transport, pipe };
       }
       if (!session) { response.writeHead(400).end(); return; }

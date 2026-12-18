@@ -470,7 +470,7 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/collaboration.e2e.test.ts -t 'uses the installed native (Worker|Lead)'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx src/gateway.collaboration.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx src/components/SessionPane.objective-handoff.test.tsx -t 'original Worker|originating Lead|local app ownership'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/local-agent-service.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/local-agent-service.test.ts src/local-agent-tools.test.ts src/hosted-agent-source-mcp.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/local-agent-review.test.ts test/preload-deep-link.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopLocalAgentSettings.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-runtime-controls.test.ts

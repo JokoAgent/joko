@@ -17,6 +17,7 @@ export type HostedAgentEndpointPort = Pick<HostedAgentHost, "call" | "poll" | "r
 export type HostedAgentLifecycleEndpointPort = HostedAgentEndpointPort & Pick<HostedAgentHost, "closePrincipal" | "closeProviderGrant" | "closeRelayedGuest" | "activeProviderTurns" | "sweep" | "dispose">;
 export interface HostedAgentConnectOptions {
   readonly host: HostedAgentEndpointPort;
+  readonly localApplicationTools?: import("./local-agent-tools.js").LocalAgentTools;
   /** The authority remains valid after this individual HTTP request ends.
    * It must derive owner/guest, Device and Provider access from a current grant. */
   readonly authenticate: (context: HandlerContext) => HostedAgentPrincipal | Promise<HostedAgentPrincipal>;
@@ -100,7 +101,8 @@ export function createHostedAgentConnectService(options: HostedAgentConnectOptio
     openHostedAgent: (request, context) => invoke(request.format, context, async principal => {
       const input = decodeHostedAgentOpen(request.openJson);
       try {
-        const run = await options.host.begin(principal, input);
+        const run = await options.host.begin(principal, options.localApplicationTools
+          ? { ...input, localApplicationTools: options.localApplicationTools } : input);
         return create(contract.OpenHostedAgentResponseSchema, { format, runId: input.runId, virtualRoot: run.workspaceRoot });
       } catch (error) {
         const capacityRejection = nativeCapacity(error); if (capacityRejection === undefined) throw error;

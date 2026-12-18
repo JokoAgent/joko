@@ -9,7 +9,7 @@ type Review = { request: DesktopLocalAgentAccessRequest; origin: string; decide:
 function sameRequest(original: DesktopLocalAgentAccessRequest, request: DesktopLocalAgentAccessRequest): boolean {
   return original.requestId === request.requestId && original.expiresAtUnixMs === request.expiresAtUnixMs
     && request.application !== undefined && request.application.clientId === original.application?.clientId
-    && request.application.displayName === original.application.displayName;
+    && request.application.displayName === original.application.displayName && request.application.version === original.application.version;
 }
 
 export function DesktopLocalAgentSettings({ t }: { readonly t: Translator }): JSX.Element | null {
@@ -83,11 +83,13 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
       {snapshot === undefined ? <p className="muted" role="status">{t(unavailable ? "settings.localAgents.unavailable" : "common.loading")}</p> : <>
         <article><div><span><strong>{t("settings.localAgents.endpoint")}</strong><small>{snapshot.origin}</small></span></div></article>
         {snapshot.applications.requests.map(request => <article key={request.requestId}>
-          <div><span><strong>{request.application?.displayName}</strong><small>{request.application?.clientId}</small></span></div>
+          <div><span><strong>{request.application?.displayName}</strong><small>{request.application?.clientId}</small>
+            {request.application?.version && <small><bdi>{request.application.version}</bdi></small>}</span></div>
           <Button disabled={pending || !request.application} onClick={() => void change(() => openReview(request))}>{t("settings.localAgents.review")}</Button>
         </article>)}
         {snapshot.applications.grants.map(grant => <article key={grant.grantId}>
           <div><span><strong>{grant.application?.displayName}</strong><small>{grant.application?.clientId}</small>
+            {grant.application?.version && <small><bdi>{grant.application.version}</bdi></small>}
             {grant.retired && <small role="status">{t("settings.localAgents.retired")}</small>}
             {!grant.retired && <label className="settings-checkbox-row" style={{ marginTop: 6, display: "flex", alignItems: "flex-start", gap: 8 }}>
               <CheckboxControl
@@ -112,7 +114,8 @@ function LocalAgentSettingsPanel({ api, t }: { readonly api: LocalAgentApi; read
       description={t("settings.localAgents.reviewBody")} onClose={() => review.decide()}>
       <div className="settings-card settings-list">
         <article><div><span><strong><bdi>{review.request.application?.displayName}</bdi></strong>
-          <small>{review.request.application?.clientId}</small></span></div></article>
+          <small>{review.request.application?.clientId}</small>
+          {review.request.application?.version && <small><bdi>{review.request.application.version}</bdi></small>}</span></div></article>
         <article><div><span><strong>{t("settings.localAgents.endpoint")}</strong><small>{review.origin}</small></span></div></article>
       </div>
       <p>{t("settings.localAgents.reviewTrust")}</p>

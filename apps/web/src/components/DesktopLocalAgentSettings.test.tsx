@@ -18,7 +18,7 @@ async function fixture() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const origin = "http://127.0.0.1:53211";
   const applications = create(ListDesktopLocalAgentsResponseSchema, { requests: ["first", "second"].map(id => ({
-    requestId: id, application: { clientId: "test." + id, displayName: "Report Tool" }, expiresAtUnixMs: BigInt(Date.now() + 60_000)
+    requestId: id, application: { clientId: "test." + id, displayName: "Report Tool", version: "3.2" }, expiresAtUnixMs: BigInt(Date.now() + 60_000)
   })) });
   const answer = vi.fn();
   const api: NonNullable<JokoDesktopApi["localAgents"]> = {
@@ -45,6 +45,7 @@ it.each([["Cancel", undefined], ["Deny access", false], ["Allow access", true]] 
     try {
       const dialog = document.querySelector('[role="alertdialog"]')!;
       expect(dialog.textContent).toContain("test.second");
+      expect(dialog.textContent).toContain("3.2");
       expect(dialog.textContent).not.toContain("test.first");
       expect(dialog.textContent).toContain(f.origin);
       expect(dialog.textContent).toContain("provider quota");

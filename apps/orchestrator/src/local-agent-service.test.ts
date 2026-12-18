@@ -7,6 +7,8 @@ import { basename, dirname, join } from "node:path";
 import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { fastifyConnectPlugin } from "@connectrpc/connect-fastify";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import Fastify from "fastify";
 import * as contract from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
@@ -93,6 +95,7 @@ it("keeps independently approved same-name applications isolated through a nativ
   const sends = vi.fn(async () => {});
   const resumes = vi.fn<(binding: NativeSessionBinding) => void>();
   const homes: string[] = [];
+  const nativeTools: HostedAgentBackendCreation[] = [];
   let now = Date.now(), runs = 0;
   const start = async () => {
     const store = new OperationalStore(database);
@@ -106,6 +109,7 @@ it("keeps independently approved same-name applications isolated through a nativ
         expect(creation.trust).toBe("guest");
         expect(creation.providerIds).toEqual(["provider"]);
         homes.push(creation.home);
+          if (creation.sourceMcp) nativeTools.push(creation);
         return {
           id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
           createSession: async () => {
@@ -149,7 +153,7 @@ it("keeps independently approved same-name applications isolated through a nativ
       defaultDeviceName: "Local desktop", platform: process.platform, appVersion: "0.1.0", desktopHostAuthKey: hostKey });
     const headers = { authorization: `Bearer ${owner.authKey}`, [DESKTOP_HOST_AUTHORIZATION_HEADER]: `Bearer ${hostKey}` };
     host.connections.confirmTrustedDesktopConnection(owner.connection.id, owner.authKey);
-    const request = (clientId: string) => host!.application.requestLocalAgentAccess({ application: { clientId, displayName: "Local reports" } });
+    const request = (clientId: string) => host!.application.requestLocalAgentAccess({ application: { clientId, displayName: "Local reports", version: "3.2" } });
     const read = (value: contract.RequestLocalAgentAccessResponse) => host!.application.readLocalAgentAccess({ requestId: value.requestId, claim: value.claim });
     const decide = (value: contract.RequestLocalAgentAccessResponse, allow: boolean) =>
       host!.desktop.decideDesktopLocalAgentAccess({ requestId: value.requestId, allow }, { headers });
@@ -175,6 +179,7 @@ it("keeps independently approved same-name applications isolated through a nativ
     const directory = await host.desktop.listDesktopLocalAgents({}, { headers });
     expect(directory.requests).toHaveLength(0);
     expect(directory.grants.map(grant => grant.application?.clientId).sort()).toEqual(["reports.first", "reports.second"]);
+    expect(directory.grants.map(grant => grant.application?.version)).toEqual(["3.2", "3.2"]);
     expect(JSON.stringify(directory.grants, (_key, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(a.token);
     await expect(host.hosted.getHostedAgentSettings({}, credentials(a))).rejects.toMatchObject({ code: Code.Unauthenticated });
     await expect(host.desktop.listDesktopLocalAgents({}, credentials(a))).rejects.toMatchObject({ code: Code.Unauthenticated });
@@ -186,13 +191,65 @@ it("keeps independently approved same-name applications isolated through a nativ
         workspace: { platform: process.platform, shell: "sh", isGitRepository: false } }) }
     });
     const state = (runId: string) => ({ call: { format: 1, runId, callId: "read", commandJson: encodeHostedAgentValue({ kind: "state" }) } });
-    await host.application.openLocalAgent(open("shared-name", "create"), credentials(a));
+    const declaration = { name: "lookup", description: "Read a report", inputSchemaJson: encodeHostedAgentValue({
+      type: "object", properties: { report: { type: "string" } }, required: ["report"]
+    }) };
+    const declared = { ...open("shared-name", "create"), clientTools: { policy: contract.LocalAppToolPolicy.CLIENT_ONLY, tools: [declaration] } };
+    await expect(host.application.openLocalAgent({ ...declared, clientTools: { ...declared.clientTools, tools: [declaration, declaration] } },
+      credentials(a))).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await host.application.openLocalAgent(declared, credentials(a));
+    await host.application.openLocalAgent(declared, credentials(a));
+    await expect(host.application.openLocalAgent(open("shared-name", "create"), credentials(a))).rejects.toMatchObject({ code: Code.Aborted });
     await host.application.callLocalAgent(state("shared-name"), credentials(a));
     await expect(host.application.callLocalAgent(state("shared-name"), credentials(b))).rejects.toMatchObject({ code: Code.Unavailable });
     await host.application.openLocalAgent(open("shared-name", "create"), credentials(b));
     await host.application.callLocalAgent(state("shared-name"), credentials(b));
     expect(homes).toHaveLength(2);
     expect(homes[0]).not.toBe(homes[1]);
+    expect(nativeTools).toHaveLength(1);
+    const creation = nativeTools[0]!, bridge = creation.sourceMcp!;
+    const pi = bridge.pi();
+    expect(pi.tools).toEqual([{ name: "lookup", serverId: "client", requiresPermission: true, description: "Read a report",
+      inputSchema: { type: "object", properties: { report: { type: "string" } }, required: ["report"] } }]);
+    const callTool = (requestId: string, toolName: string) => fetch(pi.endpoint, { method: "POST",
+      headers: { authorization: "Bearer " + pi.token, "content-type": "application/json" },
+      body: JSON.stringify({ ...creation.nativeOwner, requestId, serverId: "client", toolName, arguments: { report: "42" } }) });
+    expect((await callTool("unregistered", "other")).ok).toBe(false);
+    let cursor = 0n;
+    const answer = async (text: string) => {
+      const { result } = await host!.application.pollLocalAgents({ poll: { format: 1, cursors: [{ runId: "shared-name", after: cursor }] } },
+        { ...credentials(a), timeoutMs: 5_000 });
+      const run = result!.runs[0]!;
+      cursor = run.cursor;
+      const frames = JSON.parse(new TextDecoder().decode(run.framesJson));
+      expect(frames).toHaveLength(1);
+      expect(frames[0].payload).toMatchObject({ kind: "request", request: { kind: "tool", input: {
+        operation: "mcp.request", request: { kind: "call", serverId: "client", toolName: "lookup", arguments: { report: "42" } }
+      } } });
+      expect(JSON.stringify(frames)).not.toContain(pi.token);
+      const reply = { reply: { format: 1, runId: "shared-name", requestId: frames[0].payload.id, resultJson: encodeHostedAgentValue({
+        ok: true, value: { result: { content: [{ type: "text", text }], isError: false } }
+      }) } };
+      await expect(host!.application.replyLocalAgent(reply, credentials(b))).rejects.toThrow();
+      await host!.application.replyLocalAgent(reply, credentials(a));
+      await host!.application.replyLocalAgent(reply, credentials(a));
+    };
+    const pending = callTool("original", "lookup");
+    await answer("pi response");
+    expect(await (await pending).json()).toEqual({ content: [{ type: "text", text: "pi response" }], isError: false });
+    expect((await callTool("original", "lookup")).ok).toBe(false);
+    const acp = bridge.acp(creation.nativeOwner, creation.signal, () => creation.signal.throwIfAborted());
+    const route = acp.servers[0]!;
+    const mcp = new Client({ name: "test-engine", version: "1" });
+    try {
+      await mcp.connect(new StreamableHTTPClientTransport(new URL(route.url), {
+        requestInit: { headers: Object.fromEntries(route.headers.map(row => [row.name, row.value])) }
+      }));
+      expect((await mcp.listTools()).tools.map(row => row.name)).toEqual(["lookup"]);
+      const result = mcp.callTool({ name: "lookup", arguments: { report: "42" } });
+      await answer("acp response");
+      await expect(result).resolves.toMatchObject({ content: [{ type: "text", text: "acp response" }], isError: false });
+    } finally { await mcp.close(); await acp.release(); }
     const send = { call: { format: 1, runId: "shared-name", callId: "message-1", commandJson: encodeHostedAgentValue({
       kind: "send", durableFence: false, input: { text: "Summarize this report.", images: [], files: [], mentions: [], disposition: "prompt" }
     }) } };
@@ -201,6 +258,7 @@ it("keeps independently approved same-name applications isolated through a nativ
     expect(sends).toHaveBeenCalledTimes(1);
 
     await host.close();
+    expect(() => bridge.pi()).toThrow();
     host = undefined;
     host = await start();
     await host.application.openLocalAgent(open("original-after-restart", "resume"), credentials(a));

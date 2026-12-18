@@ -33,7 +33,7 @@ export interface HostedAgentProviderGrant {
   readonly recipient?: { readonly shareId: string; readonly memberId: string; readonly generation: number; readonly name: string; readonly avatarUrl: string | null };
   readonly assertCurrent: () => void;
 }
-export type HostedAgentOpen = HostedNativeOpen;
+export type HostedAgentOpen = HostedNativeOpen & Pick<HostedAgentRunOptions, "localApplicationTools">;
 export interface HostedAgentPollCursor { readonly runId: string; readonly after: number; readonly holdsNative?: boolean }
 export interface HostedAgentPollRun { readonly runId: string; readonly cursor: number; readonly finished: boolean; readonly frames: readonly HostedAgentFrame[]; readonly idleReclaimed?: boolean }
 type AuthorizedRun = Omit<HostedAgentRunOptions, "runId" | "nativeSessionId" | "start" | "source" | "trust" | "backendId" | "providerId" | "modelId" | "name" | "permissionMode" | "fastMode" | "effort" | "workspace" | "onCreated">;
@@ -140,6 +140,7 @@ export class HostedAgentHost {
   }
   open(principal: HostedAgentPrincipal, input: HostedAgentOpen): Promise<HostedAgentRun> {
     this.#assertPrincipal(principal); validateOpen(input);
+    if (input.localApplicationTools && !principal.localApplication) throw new HostedAgentHostError("ACCESS_DENIED");
     const key = this.#key(principal, input.runId), digest = createHash("sha256").update(JSON.stringify(input)).digest("hex"), existing = this.#entries.get(key);
     if (existing) {
       this.#assertEntry(principal, existing);

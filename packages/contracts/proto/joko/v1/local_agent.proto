@@ -3,6 +3,7 @@ syntax = "proto3";
 package joko.v1;
 
 import "joko/v1/hosted_agent.proto";
+import "joko/v1/runtime.proto";
 
 // Loopback access for an independently approved application. Application
 // credentials never authenticate Device or Hosted Agent management services.
@@ -30,6 +31,7 @@ service DesktopLocalAgentService {
 message LocalAgentApplication {
   string client_id = 1;
   string display_name = 2;
+  optional string version = 3;
 }
 
 enum LocalAgentAccessState {
@@ -94,7 +96,23 @@ message RevokeDesktopLocalAgentAccessResponse {}
 
 message ListLocalAgentModelsRequest {}
 message ListLocalAgentModelsResponse { repeated HostedAgentBackendCatalog backends = 1; }
-message OpenLocalAgentRequest { OpenHostedAgentRequest open = 1; }
+// A caller can declare only tools that it serves itself. The node owns
+// the server identity, transport, permission policy and native credentials.
+message LocalAgentTool {
+  string name = 1;
+  string description = 2;
+  bytes input_schema_json = 3;
+}
+message LocalAgentToolCatalog {
+  LocalAppToolPolicy policy = 1;
+  repeated LocalAgentTool tools = 2;
+}
+message OpenLocalAgentRequest {
+  OpenHostedAgentRequest open = 1;
+  // Absent retains the original v1 Source exchange. An explicit catalog
+  // freezes this run's tools and never queries a second catalog on startup.
+  LocalAgentToolCatalog client_tools = 2;
+}
 message OpenLocalAgentResponse { OpenHostedAgentResponse result = 1; }
 message CallLocalAgentRequest { CallHostedAgentRequest call = 1; }
 message CallLocalAgentResponse { CallHostedAgentResponse result = 1; }

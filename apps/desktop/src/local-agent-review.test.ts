@@ -8,7 +8,7 @@ afterEach(() => vi.useRealTimers());
 function fixture() {
   const owner = new LocalAgentReviewOwner();
   const request = { requestId: "original", expiresAtUnixMs: BigInt(Date.now() + 30_000),
-    application: { clientId: "example.client", displayName: "Example" } };
+    application: { clientId: "example.client", displayName: "Example", version: "1.1" } };
   const list = () => create(ListDesktopLocalAgentsResponseSchema, { requests: [request] });
   const rpc = {
     listDesktopLocalAgents: vi.fn(async () => list()),
@@ -37,11 +37,12 @@ it.each([true, false])("checks the original pending application twice and consum
     { requestId: "original", allow: choice }, { signal: f.abort.signal });
 });
 
-it.each(["changed", "cancelled", "lost focus", "replaced"])("does not commit an answer when the application or document has %s", async reason => {
+it.each(["changed", "version", "cancelled", "lost focus", "replaced"])("does not commit an answer when the application or document has %s", async reason => {
   const f = fixture();
   const review = f.review();
   await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
   if (reason === "changed") f.request.application.clientId = "different.client";
+  if (reason === "version") f.request.application.version = "1.2";
   if (reason === "cancelled") f.rpc.listDesktopLocalAgents.mockResolvedValue(create(ListDesktopLocalAgentsResponseSchema));
   if (reason === "lost focus") f.current.mockImplementation(() => { throw new Error("Unfocused"); });
   if (reason === "replaced") f.request.expiresAtUnixMs += 1n;

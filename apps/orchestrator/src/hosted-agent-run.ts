@@ -11,6 +11,7 @@ import { HostedAgentExchange } from "./hosted-agent-exchange.js";
 import { HostedAgentSessionSlots, type HostedAgentSlot } from "./hosted-agent-limits.js";
 import { createHostedAgentToolChannel, type HostedAgentToolChannel } from "./hosted-agent-tool-channel.js";
 import { HostedAgentNativeMcp } from "./hosted-agent-native-mcp.js";
+import { localAgentToolExecutor, type LocalAgentTools } from "./local-agent-tools.js";
 import type { HostedNativeCommand } from "@joko/adapter-hosted";
 import { materializeHostedProjectFiles } from "./hosted-agent-project-files.js";
 import { hostedDirectoryPath } from "./hosted-agent-directories.js";
@@ -19,6 +20,7 @@ import { HostedAgentNavigation } from "./hosted-agent-navigation.js";
 export type HostedAgentCall = HostedNativeCommand;
 
 export interface HostedAgentRunOptions {
+  readonly localApplicationTools?: LocalAgentTools;
   readonly now?: () => number;
   readonly runId: string;
   readonly nativeSessionId: string;
@@ -257,9 +259,14 @@ export class HostedAgentRun {
       const currentGeneration = () => this.#context?.generation ?? retainedBinding?.generation ?? 1;
       const nativeOwner = { sessionId: `hosted-session:${this.id}`, targetId: `hosted-target:${this.#storageKey}`,
         get generation() { return currentGeneration(); }, backendInstanceGeneration: 1 };
-      if (hosted.workspace.mcpEnabled && !this.#persistentReadOnly) this.#mcp = await HostedAgentNativeMcp.create({ owner: nativeOwner, signal: this.#lifetime.signal,
-        assertCurrent: () => this.#assertAuthority(), execute: (request, signal) => this.exchange.tool({ operation: "mcp.request", request }, signal,
-          request.kind === "catalog" || request.kind === "model_open" || request.kind === "model_poll" || request.kind === "model_close" ? this.#options.runId : this.#inputOperationId ?? this.#options.runId) });
+      const declared = this.#options.localApplicationTools;
+      if ((declared ? declared.tools.length > 0 : hosted.workspace.mcpEnabled) && !this.#persistentReadOnly) {
+        this.#mcp = await HostedAgentNativeMcp.create({ owner: nativeOwner, signal: this.#lifetime.signal,
+          assertCurrent: () => this.#assertAuthority(), localApplication: declared !== undefined,
+          execute: declared ? localAgentToolExecutor(declared, this.exchange, () => this.#inputOperationId ?? this.#options.runId)
+            : (request, signal) => this.exchange.tool({ operation: "mcp.request", request }, signal,
+              request.kind === "catalog" || request.kind === "model_open" || request.kind === "model_poll" || request.kind === "model_close" ? this.#options.runId : this.#inputOperationId ?? this.#options.runId) });
+      }
       this.#adapter = await this.#options.createAdapter({ home, trust: this.#options.trust, providerId: this.#options.providerId,
         modelIds: this.#options.modelIds, signal: this.#lifetime.signal, execution: hosted,
         ...(this.#mcp ? { sourceMcp: this.#mcp } : {}),
@@ -442,6 +449,7 @@ export class HostedAgentRun {
     return { registered: true };
   }
   async #executeTool(value: unknown, signal: AbortSignal): Promise<Record<string, unknown>> {
+    if (this.#options.localApplicationTools?.policy === "client-only") throw new Error("This task allows only the application's declared tools.");
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Hosted tool ownership is invalid.");
     const { origin, backgroundScope, ...input } = value as Record<string, unknown>;
     if (origin !== "agent" && origin !== "user_shell" || typeof input.callId !== "string") throw new Error("Hosted tool ownership is invalid.");
