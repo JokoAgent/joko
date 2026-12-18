@@ -119,6 +119,33 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
 
+it("keeps CPU, memory, disk and activity off a remote read after the Desktop switch closes", async () => {
+  let allowed = true;
+  const started = Promise.withResolvers<void>();
+  const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(await testRoot(), "recent.json"),
+    machineStatusAllowed: controller => controller === "local-desktop" || allowed,
+    machineActivity: { idleSeconds: () => 0, onBattery: () => false, runningTasks: () => { started.resolve(); return 2; } } });
+  const read = async (controllerDeviceId: string) => {
+    const results: NodeDevicePeerAgentEmission[] = [];
+    await executor.execute(create(DevicePeerCommandSchema, { controllerDeviceId, capability: DevicePeerCapabilityKind.PROCESS,
+      effect: DevicePeerEffectKind.READ_ONLY, action: { case: "readMachineStatus", value: {} } }), new AbortController().signal,
+    result => { results.push(result); });
+    return results.at(-1)?.payload;
+  };
+  try {
+    const pending = read("paired-desktop");
+    await started.promise;
+    allowed = false;
+    const closed = await pending;
+    expect(closed).toMatchObject({ case: "machineStatus", value: { permitted: false } });
+    if (closed?.case !== "machineStatus") throw new Error("The agent returned a different payload.");
+    expect(closed.value.status).toBeUndefined();
+    expect(await read("local-desktop")).toMatchObject({ case: "machineStatus", value: { permitted: true, status: {
+      logicalCores: expect.any(Number), totalMemoryBytes: expect.any(BigInt), idleSeconds: 0, onBattery: false, runningTasks: 2
+    } } });
+  } finally { await executor.retire(); }
+});
+
 it("counts each reviewed application shortcut in the original Desktop receipt and rejects a collapsed count", async () => {
   const ownerDeviceId = crypto.randomUUID();
   const command = create(DevicePeerCommandSchema, {

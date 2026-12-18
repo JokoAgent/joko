@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { readWakeNetworkInterfaces, selectWakeNetworkRoutes, sendWakeNetworkPacket } from "./wake-on-lan.js";
+import { readLocalMachineStatus, type MachineActivity } from "./machine-status.js";
 import {
   constants,
   type Dirent,
@@ -74,6 +75,7 @@ import {
   DevicePeerTerminalOpenedResultSchema,
   DevicePeerTerminalOutputResultSchema,
   DevicePeerWakeNetworkResultSchema,
+  DevicePeerMachineStatusResultSchema,
   RemoteDesktopConsentResultSchema,
   RemoteDesktopConsentStatus,
   type RemoteDesktopClipboardContent,
@@ -217,6 +219,9 @@ export interface NodeDevicePeerAgentEmission extends DevicePeerAgentResult {}
 export interface NodeDevicePeerAgentExecutorOptions {
   /** Target-owned private file; it is never exposed to renderer or controller. */
   readonly recentDirectoriesPath: string;
+  readonly machineActivity?: MachineActivity;
+  /** Desktop's own remote-control switch also gates machine status. */
+  readonly machineStatusAllowed?: (controllerDeviceId: string) => boolean;
   readonly files?: DevicePeerFileTransportPort;
   readonly processes?: DevicePeerProcessTransportPort;
   /** Omit when the packaged runtime has no audited native PTY. */
@@ -267,6 +272,8 @@ export class NodeDevicePeerAgentExecutor {
   readonly #remoteDesktop: DevicePeerRemoteDesktopHostPort | undefined;
   readonly #nativeAgents: DevicePeerNativeAgentPort | undefined;
   readonly #desktopSetup: DevicePeerDesktopSetupPort | undefined;
+  readonly #machineActivity: MachineActivity;
+  readonly #machineStatusAllowed: (controllerDeviceId: string) => boolean;
   readonly #stopClipboardAuthority: (() => void) | undefined;
   readonly #runtimeExecutables: NodeDevicePeerRuntimeExecutableMap;
   readonly #observeRetirement: NodeDevicePeerAgentExecutorOptions["observeRetirement"];
@@ -288,6 +295,8 @@ export class NodeDevicePeerAgentExecutor {
     this.#remoteDesktop = options.remoteDesktop;
     this.#nativeAgents = options.nativeAgents;
     this.#desktopSetup = options.desktopSetup;
+    this.#machineActivity = options.machineActivity ?? {};
+    this.#machineStatusAllowed = options.machineStatusAllowed ?? (() => true);
     const clipboardSignal = new AbortController().signal;
     this.#stopClipboardAuthority = this.#remoteDesktop?.onClipboardAuthorityChanged?.(() => {
       const state = this.#remoteDesktopClipboardTransfer;
@@ -651,6 +660,13 @@ export class NodeDevicePeerAgentExecutor {
           throw invalidRemoteDesktopHostResult();
         }
         return { case: "remoteDesktopLockState", value: clone(RemoteDesktopLockStateResultSchema, value) };
+      }
+      case "readMachineStatus": {
+        const status = this.#machineStatusAllowed(command.controllerDeviceId) ? await readLocalMachineStatus(this.#machineActivity, signal) : undefined;
+        const permitted = status !== undefined && this.#machineStatusAllowed(command.controllerDeviceId);
+        return { case: "machineStatus", value: create(DevicePeerMachineStatusResultSchema, {
+          permitted, status: permitted ? status : undefined
+        }) };
       }
       case "wakePeerNetwork": {
         const targets = command.action.value.interfaces;
@@ -2050,6 +2066,7 @@ export function devicePeerCommandSpecification(action: DevicePeerCommand["action
     closeReverseForwardConnection: effect(DevicePeerCapabilityKind.FORWARDING),
     closeLoopbackListener: effect(DevicePeerCapabilityKind.FORWARDING),
     wakePeerNetwork: effect(DevicePeerCapabilityKind.PROCESS),
+    readMachineStatus: readOnly(DevicePeerCapabilityKind.PROCESS),
     getRemoteDesktopCapabilities: readOnly(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     getRemoteDesktopLockState: readOnly(DevicePeerCapabilityKind.REMOTE_DESKTOP),
     requestRemoteDesktopCredentials: effect(DevicePeerCapabilityKind.REMOTE_DESKTOP),
@@ -2238,6 +2255,7 @@ function validateCommandInput(command: DevicePeerCommand): void {
       return;
     case "getRemoteDesktopCapabilities":
     case "getRemoteDesktopLockState":
+    case "readMachineStatus":
     case "getRemoteDesktopPermissions":
     case "showRemoteDesktopPermissionGuide":
       remoteDesktopControllerId(command.controllerDeviceId);

@@ -326,7 +326,7 @@ const TERMINAL_HELPER_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
 ]);
 
 export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Object.freeze([
-  nestedTool("list_machines", "product", "List this computer, the paired computers authorized for this turn, and the workspace's configured SSH hosts. Use the exact paired device ID for Wake-on-LAN.", objectSchema({}), true),
+  nestedTool("list_machines", "product", "List this computer, authorized paired computers, and this workspace's SSH hosts. Reads live CPU, memory, disk, idle, power, and running-task count when available. Use the exact device ID to wake an offline paired computer or request remote control. An SSH host with an unverified or changed key requires the user's verification.", objectSchema({}), true),
   nestedTool("wake_machine", "control", "Wake a paired offline computer through an online same-network relay. Use the exact device_id from list_machines when its wake status is ready. Check list_machines again after sending.",
     objectSchema({ device_id: { type: "string", minLength: 1, maxLength: 256 } }, ["device_id"]), false),
   nestedTool("request_remote_control", "control", "Ask the person at an authorized online paired desktop to enable Remote Desktop. Use its exact device_id from list_machines and explain the purpose. Continue only after it reports enabled.",

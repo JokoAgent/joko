@@ -11047,6 +11047,17 @@ export class OperationalStore {
       .map(row => this.runWithUsage(row));
   }
 
+  countLocalRunningTasks(): number {
+    this.assertOpen();
+    const filter = runSqlFilter({ states: ["running", "waiting", "retrying"] });
+    const row = this.database.prepare(
+      `SELECT COUNT(DISTINCT run.session_id) AS count FROM runs AS run
+       JOIN product_sessions AS session ON session.id = run.session_id
+       ${filter.where} AND session.remote_location_kind IS NULL AND session.deleted_at IS NULL AND session.archived = 0`
+    ).get(...filter.params) as { count: number };
+    return row.count;
+  }
+
   findLatestRunForSessionGeneration(sessionId: string, generation: number): StoredRun | undefined {
     this.assertOpen();
     if (!Number.isSafeInteger(generation) || generation < 0) {

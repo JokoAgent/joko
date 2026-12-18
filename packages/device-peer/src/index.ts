@@ -1,4 +1,5 @@
 export * from "./in-process.js";
+export * from "./machine-status.js";
 export * from "./node-agent-executor.js";
 export * from "./node-agent-lifecycle.js";
 export * from "./node-agent-route.js";

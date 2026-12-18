@@ -273,7 +273,7 @@ import { DesktopRegionCapture, type RegionCaptureNode } from "./region-capture.j
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "./menu-bar.js";
 import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
 import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
-import { DesktopLocalAgentService, HelpService, ManageProductFeedbackRequestSchema, ManageProductFeedbackResponseSchema,
+import { DesktopLocalAgentService, DevicePeerService, HelpService, ManageProductFeedbackRequestSchema, ManageProductFeedbackResponseSchema,
   ProductFeedbackAction, isMenubarSupportedPlatform } from "@joko/contracts";
 import { createClient, type Client, type Transport } from "@connectrpc/connect";
 import { fromBinary, toBinary } from "@bufbuild/protobuf";
@@ -8813,6 +8813,19 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
         readHostKey: readDesktopDevicePeerAgentRouteAuthorization, isAuthorityCurrent: isDesktopDevicePeerAgentAuthorityCurrent
       }).catch(() => undefined);
       return new DesktopDevicePeerAgentExecutor({
+        machineStatusAllowed: controllerDeviceId => isDesktopDevicePeerAgentAuthorityCurrent(connection) &&
+          (controllerDeviceId === connection.deviceId || settings.get().enabled && !desktopRemoteDesktopWindowsSetupBusy),
+        machineActivity: {
+          idleSeconds: () => powerMonitor.getSystemIdleTime(),
+          onBattery: () => powerMonitor.isOnBatteryPower(),
+          runningTasks: async signal => {
+            const hostProof = await readDesktopDevicePeerAgentRouteAuthorization(connection.profileId);
+            if (!hostProof) throw new Error("Local machine activity is unavailable.");
+            return withManagedDesktopHostAuthority({ connection, signal, readAuthKey: readCredential,
+              readDesktopHostAuthKey: () => hostProof, isAuthorityCurrent: isDesktopDevicePeerAgentAuthorityCurrent }, async transport =>
+              (await createClient(DevicePeerService, transport).readLocalMachineTaskCount({}, { signal })).runningTasks);
+          }
+        },
         desktopSetup: createDesktopSetupUpdatePort({ connection, current: () => isDesktopDevicePeerAgentAuthorityCurrent(connection),
           auto: requireDesktopUpdateAutoSettings, channel: requireDesktopUpdateChannelSettings, menu: () => desktopMenuBar,
           keepAwake: requireDesktopKeepAwakeCoordinator,

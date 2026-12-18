@@ -19,6 +19,8 @@ service DevicePeerService {
   rpc InspectDevicePeerDirectory(InspectDevicePeerDirectoryRequest) returns (InspectDevicePeerDirectoryResponse);
   rpc ListDevicePeerWakeTargets(ListDevicePeerWakeTargetsRequest) returns (ListDevicePeerWakeTargetsResponse);
   rpc WakeDevicePeer(WakeDevicePeerRequest) returns (WakeDevicePeerResponse);
+  // The paired Desktop's Main process uses its local host authorization.
+  rpc ReadLocalMachineTaskCount(ReadLocalMachineTaskCountRequest) returns (ReadLocalMachineTaskCountResponse);
   rpc OpenDevicePeerAgentRoute(stream OpenDevicePeerAgentRouteRequest) returns (stream OpenDevicePeerAgentRouteResponse);
   // HTTP/1.1 production path: these two continuous streams form one
   // full-duplex route without polling. The bidi RPC remains available to
@@ -219,6 +221,7 @@ message DevicePeerAgentHello {
   bool supports_desktop_setup_settings = 3;
   // Host-provided private metadata. The controller RPC never projects it.
   DevicePeerWakeNetwork wake_network = 4;
+  bool supports_machine_status = 5;
 }
 
 message DevicePeerWakeNetworkInterface {
@@ -635,6 +638,7 @@ message DevicePeerCommand {
     DevicePeerApplyDesktopSetupSettingAction apply_desktop_setup_setting = 79;
     DevicePeerWakeNetwork wake_peer_network = 80;
     RemoteDesktopConsentRequest request_remote_desktop_consent = 81;
+    DevicePeerReadMachineStatusAction read_machine_status = 82;
   }
 }
 
@@ -835,11 +839,35 @@ message DevicePeerAgentResult {
     DevicePeerDesktopSetupSettingResult desktop_setup_setting = 62;
     DevicePeerWakeNetworkResult wake_peer_network = 63;
     RemoteDesktopConsentResult remote_desktop_consent = 64;
+    DevicePeerMachineStatusResult machine_status = 65;
     DevicePeerFailure failure = 30;
   }
 }
 
 message DevicePeerWakeNetworkResult { uint32 packets_sent = 1; }
+
+message ReadLocalMachineTaskCountRequest {}
+message ReadLocalMachineTaskCountResponse { uint32 running_tasks = 1; }
+
+message DevicePeerReadMachineStatusAction {}
+
+message DevicePeerMachineStatus {
+  uint32 logical_cores = 1;
+  optional double cpu_busy_percent = 2;
+  optional double load_average_1m = 3;
+  uint64 total_memory_bytes = 4;
+  optional uint64 available_memory_bytes = 5;
+  optional uint64 total_disk_bytes = 6;
+  optional uint64 available_disk_bytes = 7;
+  optional uint32 idle_seconds = 8;
+  optional bool on_battery = 9;
+  optional uint32 running_tasks = 10;
+}
+
+message DevicePeerMachineStatusResult {
+  bool permitted = 1;
+  DevicePeerMachineStatus status = 2;
+}
 
 // The enclosing request_id is the command to abort.
 message DevicePeerAbortCommand {}

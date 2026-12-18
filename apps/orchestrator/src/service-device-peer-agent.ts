@@ -40,6 +40,7 @@ export async function startServiceDevicePeerAgent(application: OrchestratorAppli
   const { hostedAgents, pairedWorkerExecution, providerGroups } = application;
   const agent = new ServiceDevicePeerAgent({
     config,
+    readRunningTasks: () => application.store.countLocalRunningTasks(),
     ...(pairedWorkerExecution && { bindWorkerBridge: forward => pairedWorkerExecution.bindBridge(forward) }),
     ...(hostedAgents && {
       createNativeAgentPort: () => {
@@ -61,6 +62,7 @@ export async function startServiceDevicePeerAgent(application: OrchestratorAppli
 
 export interface ServiceDevicePeerAgentOptions {
   readonly config: ServiceDevicePeerAgentConfig;
+  readonly readRunningTasks?: () => number;
   readonly environment?: Readonly<NodeJS.ProcessEnv>;
   readonly createExecutor?: NodeDevicePeerAgentLifecycleOptions["createExecutor"];
   readonly validateCredential?: (credentialPath: string) => Promise<void>;
@@ -113,6 +115,7 @@ export class ServiceDevicePeerAgent {
     const terminal = serviceTerminalPort(options.environment ?? process.env);
     const createExecutor = options.createExecutor ?? (() => new NodeDevicePeerAgentExecutor({
       recentDirectoriesPath: serviceRecentDirectoriesPath(options.config),
+      machineActivity: { runningTasks: options.readRunningTasks },
       terminals: terminal,
       ...(options.createNativeAgentPort === undefined ? {} : { nativeAgents: options.createNativeAgentPort() }),
       runtimeExecutables: options.runtimeExecutables ?? {}

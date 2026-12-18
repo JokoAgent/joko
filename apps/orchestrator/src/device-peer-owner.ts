@@ -41,6 +41,7 @@ export interface DevicePeerSelectionView extends DevicePeerSelectionIdentity {
   readonly kind: "desktop" | "service";
   readonly platform: string;
   readonly capabilities: readonly DevicePeerCapability[];
+  readonly supportsMachineStatus?: boolean;
 }
 
 export interface DevicePeerAuthority {
@@ -105,7 +106,7 @@ export class DevicePeerOwner {
   registerRoute(
     connection: ConnectionRecord,
     transport: DevicePeerRouteTransport,
-    options: { readonly deferredActivation?: boolean } = {}
+    options: { readonly deferredActivation?: boolean; readonly supportsMachineStatus?: boolean } = {}
   ): DevicePeerRouteLease {
     const current = this.#currentConnection(connection);
     const device = this.#store.getDevice(current.deviceId);
@@ -169,7 +170,20 @@ export class DevicePeerOwner {
         if (!hasCapabilities(required, requested) || !this.isLocalDesktopRoute(peer)) throw staleAuthority();
       } };
     }
-    if (this.localDesktopRouteConnectionId(route) !== current.id) return undefined;
+    return this.#captureSelfDesktop(current, target, route, required);
+  }
+
+  captureLocalMachineStatus(controller: ConnectionRecord): DevicePeerAuthority | undefined {
+    const current = this.#currentConnection(controller);
+    const route = this.#routes.getRoute(current.deviceId);
+    if (!route || !this.#routes.supportsMachineStatus(current.deviceId)) return undefined;
+    return this.#captureSelfDesktop(current, this.#store.getDevice(current.deviceId), route, ["process"]);
+  }
+
+  #captureSelfDesktop(current: ConnectionRecord, target: DeviceRecord, route: DevicePeerRouteLease,
+    required: readonly DevicePeerCapability[]): DevicePeerAuthority | undefined {
+    if (target.kind !== "desktop" || target.state !== "active" || target.id !== current.deviceId
+      || this.localDesktopRouteConnectionId(route) !== current.id || !hasCapabilities(route.capabilities, required)) return undefined;
     const identity = { targetDeviceId: target.id, targetDeviceRevision: target.revision,
       relationId: current.id, relationRevision: current.revision, routeGeneration: route.routeGeneration };
     return { controllerConnectionId: current.id, controllerDeviceId: current.deviceId, identity, capabilities: required,
@@ -230,7 +244,8 @@ export class DevicePeerOwner {
         displayName: target.name,
         kind: target.kind as "desktop" | "service",
         platform: target.platform,
-        capabilities: Object.freeze([...route.capabilities])
+        capabilities: Object.freeze([...route.capabilities]),
+        ...(this.#routes.supportsMachineStatus(target.id) ? { supportsMachineStatus: true } : {})
       }));
     }
     return Object.freeze(views.sort((left, right) => left.displayName.localeCompare(right.displayName)
@@ -342,7 +357,8 @@ export class DevicePeerOwner {
     try {
       let signal = input.signal;
       if ((input.capability === "files" && input.action === "renameFile" || input.capability === "desktop_setup_settings"
-        || input.action === "requestRemoteDesktopConsent" || input.action === "wakePeerNetwork") && this.#onDeviceRevoked !== undefined) {
+        || input.action === "requestRemoteDesktopConsent" || input.action === "wakePeerNetwork" || input.action === "readMachineStatus")
+        && this.#onDeviceRevoked !== undefined) {
         const revoked = new AbortController();
         stopRevocation = this.#onDeviceRevoked(authority.controllerDeviceId, () => revoked.abort(accessRevoked()));
         signal = signal === undefined ? revoked.signal : AbortSignal.any([signal, revoked.signal]);

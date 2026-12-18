@@ -31,6 +31,7 @@ export interface DevicePeerRouteRegistryOptions {
 export interface DevicePeerRouteRegistrationOptions {
   /** Reserve a generation without exposing or replacing a live route yet. */
   readonly deferredActivation?: boolean;
+  readonly supportsMachineStatus?: boolean;
 }
 
 export interface DevicePeerRouteLease extends DevicePeerRouteAcceptedFrame {}
@@ -61,6 +62,7 @@ export class DevicePeerRegistryError extends Error {
 
 interface RouteRecord {
   readonly lease: DevicePeerRouteLease;
+  readonly supportsMachineStatus: boolean;
   readonly transport: DevicePeerRouteTransport;
   readonly claims: Set<ClaimRecord>;
   readonly listeners: Set<(event: DevicePeerMultiplexEvent) => void>;
@@ -138,6 +140,7 @@ export class DevicePeerRouteRegistry {
 
     const route: RouteRecord = {
       lease,
+      supportsMachineStatus: options.supportsMachineStatus === true && capabilities.includes("process"),
       transport,
       claims: new Set(),
       listeners: new Set(),
@@ -185,6 +188,10 @@ export class DevicePeerRouteRegistry {
 
   getRoute(targetDeviceId: string): DevicePeerRouteLease | undefined {
     return this.#currentRoutes.get(targetDeviceId)?.lease;
+  }
+
+  supportsMachineStatus(targetDeviceId: string): boolean {
+    return this.#currentRoutes.get(targetDeviceId)?.supportsMachineStatus === true;
   }
 
   listRoutes(requiredCapabilities: readonly DevicePeerCapability[] = []): readonly DevicePeerRouteLease[] {

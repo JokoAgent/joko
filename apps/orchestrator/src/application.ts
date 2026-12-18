@@ -5,7 +5,7 @@ import { answerDeliveryPrompt } from "./answer-delivery-prompt.js";
 import { createHostedAgentAutoReviewer } from "./hosted-agent-auto-review.js";
 import { DevicePeerWakeStatus, RemoteDesktopConsentStatus, richAnswerText, supportsModelSpeed } from "@joko/contracts";
 import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
-import { availableParallelism, freemem, hostname, loadavg, totalmem, userInfo } from "node:os";
+import { hostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import {
@@ -346,6 +346,7 @@ import { CodeHostProjectProvider } from "@joko/code-host";
 import { PartnerToolBridgeProvider } from "./partner-tool-provider.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { DevicePeerWake } from "./device-peer-wake.js";
+import { listMachineStatus } from "./machine-directory.js";
 import {
   RemoteDesktopCoordinator,
   type RemoteDesktopIceConfigurationProvider
@@ -1477,10 +1478,12 @@ export async function createOrchestratorApplication(
         throw new Error("An original paired device is required for this task's machine controls.");
       }
       const controller = store.getConnection(operation.connectionId);
+      const target = store.getTarget(context.targetId);
       const assertCurrent = () => {
         signal.throwIfAborted();
         context.assertCurrent?.();
         connections.fence(controller);
+        if (store.getTarget(context.targetId).revision !== target.revision) throw new Error("This machine task's workspace changed.");
       };
       assertCurrent();
       if (targetDeviceId !== undefined && purpose !== undefined) {
@@ -1501,13 +1504,13 @@ export async function createOrchestratorApplication(
           return { ...result, status: DevicePeerWakeStatus[result.status].toLowerCase() };
         } finally { unlisten(); }
       }
-      const paired = devicePeerWake.list(controller).map(({ status, ...device }) => ({ ...device, kind: "paired",
-        online: status === DevicePeerWakeStatus.ONLINE, wakeStatus: DevicePeerWakeStatus[status].toLowerCase() }));
-      const ssh = remoteHosts.list(context.targetId).map(host => ({ id: host.id, displayName: host.displayName ?? host.hostname,
-        kind: "ssh", status: host.status.state }));
-      assertCurrent();
-      return { machines: [{ deviceId: "local", displayName: contactSyncDisplayName(), kind: "local", platform: process.platform, online: true,
-        cpuCount: availableParallelism(), load: loadavg(), availableMemoryBytes: freemem(), totalMemoryBytes: totalmem() }, ...paired, ...ssh] };
+      const revoked = new AbortController();
+      const unlisten = connections.onRevoked(controller.id, () => revoked.abort());
+      try {
+        return await listMachineStatus({ connection: controller, targetId: context.targetId, displayName: contactSyncDisplayName(),
+          peers: devicePeers, wake: devicePeerWake, ssh: remoteHosts, signal: AbortSignal.any([signal, revoked.signal]), assertCurrent,
+          allowSsh: target.descriptor.trusted, countLocalRunningTasks: () => store.countLocalRunningTasks() });
+      } finally { unlisten(); }
     },
     approveTerminalAction: async (request, signal) => {
       const host = sessionHostForHelperTools;

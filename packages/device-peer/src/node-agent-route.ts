@@ -204,6 +204,7 @@ export async function runNodeDevicePeerAgentRoute(
           capabilities: options.executor.capabilities.filter(value => value !== DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS),
           supportsDesktopSetupSettings: options.connection.expectedDeviceKind === DeviceKind.DESKTOP
             && options.executor.capabilities.includes(DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS),
+          supportsMachineStatus: true,
           wakeNetwork: { interfaces: readWakeNetworkInterfaces() },
           deviceNameSource: create(DeviceNameSourceSchema, { defaultDisplayName })
         })

@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import {
   DEVICE_PEER_AGENT_AUTHORIZATION_HEADER,
   DEVICE_PEER_PROTOCOL_VERSION,
@@ -50,8 +51,8 @@ const DEFAULT_MAXIMUM_UNATTACHED_SPLIT_ROUTES = 128;
 type PeerConnections = Pick<
   ConnectionManager,
   "authenticate" | "authenticateDevicePeerAgent" | "fence" | "onRevoked" | "refreshDeviceNameSource"
-> & Partial<Pick<ConnectionManager, "isLocalDesktopHostConnection">>;
-type PeerStore = Pick<OperationalStore, "touchConnection">;
+> & Partial<Pick<ConnectionManager, "isLocalDesktopHostConnection" | "authenticateDesktopHost">>;
+type PeerStore = Pick<OperationalStore, "touchConnection"> & Partial<Pick<OperationalStore, "countLocalRunningTasks">>;
 
 export interface DevicePeerConnectServiceDependencies {
   readonly owner: DevicePeerOwner;
@@ -119,6 +120,16 @@ export function createDevicePeerConnectService(
         dependencies.connections.fence(connection);
         return create(contract.WakeDevicePeerResponseSchema, reply);
       } finally { stop(); }
+    }),
+
+    readLocalMachineTaskCount: async (_request, context) => peerRpc(async () => {
+      const connection = authenticate(dependencies.connections, context);
+      if (!dependencies.connections.authenticateDesktopHost || !dependencies.store.countLocalRunningTasks) {
+        throw new ConnectError("Local machine activity is unavailable on this node.", Code.Unimplemented);
+      }
+      dependencies.connections.authenticateDesktopHost(connection, context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined);
+      context.signal.throwIfAborted();
+      return create(contract.ReadLocalMachineTaskCountResponseSchema, { runningTasks: dependencies.store.countLocalRunningTasks() });
     }),
 
     listDevicePeerRecentDirectories: async (request, context) => peerRpc(async () => {
@@ -276,7 +287,7 @@ async function* openDevicePeerAgentRoute(
   let pump: Promise<void> | undefined;
 
   try {
-    lease = dependencies.owner.registerRoute(connection, transport);
+    lease = dependencies.owner.registerRoute(connection, transport, { supportsMachineStatus: hello.supportsMachineStatus });
     if (hello.wakeNetwork) dependencies.wake?.report(connection, hello.wakeNetwork.interfaces);
     const exactLease = lease;
     stopRevocation = dependencies.connections.onRevoked(connection.id, () => {
@@ -332,7 +343,7 @@ async function* openDevicePeerAgentCommandRoute(
   let stopRevocation: (() => void) | undefined;
 
   try {
-    const lease = dependencies.owner.registerRoute(connection, transport, { deferredActivation: true });
+    const lease = dependencies.owner.registerRoute(connection, transport, { deferredActivation: true, supportsMachineStatus: hello.supportsMachineStatus });
     entry = {
       connectionId: connection.id,
       targetDeviceId: lease.targetDeviceId,
@@ -1149,6 +1160,7 @@ function completedPayloadCase(
     case "requestRemoteDesktopConsent": return "remoteDesktopConsent";
     case "performRemoteDesktopSystemAction": return "remoteDesktopSystemAction";
     case "wakePeerNetwork": return "wakePeerNetwork";
+    case "readMachineStatus": return "machineStatus";
     case "listRemoteDesktopDisplayModes": return "remoteDesktopDisplayModes";
     case "setRemoteDesktopViewerDisplay":
     case "restoreRemoteDesktopViewerDisplay": return "remoteDesktopViewerDisplay";
@@ -1219,7 +1231,8 @@ function responseFrame(
 function parseHello(
   request: contract.OpenDevicePeerAgentRouteRequest | contract.OpenDevicePeerAgentCommandRouteRequest,
   connection: ConnectionRecord, connections: PeerConnections
-): { readonly hello: DevicePeerHelloFrame; readonly requestId: string; readonly defaultDisplayName: string; readonly wakeNetwork?: contract.DevicePeerWakeNetwork } {
+): { readonly hello: DevicePeerHelloFrame; readonly requestId: string; readonly defaultDisplayName: string; readonly wakeNetwork?: contract.DevicePeerWakeNetwork;
+  readonly supportsMachineStatus: boolean } {
   validatePublicIdentifier(request.requestId, "request_id");
   if (request.targetDeviceId !== connection.deviceId || request.routeGeneration !== 0n
     || request.payload.case !== "hello") {
@@ -1242,6 +1255,7 @@ function parseHello(
     requestId: request.requestId,
     defaultDisplayName,
     wakeNetwork: request.payload.value.wakeNetwork,
+    supportsMachineStatus: request.payload.value.supportsMachineStatus,
     hello: Object.freeze({
       protocolVersion: DEVICE_PEER_PROTOCOL_VERSION,
       kind: "hello",
