@@ -3712,13 +3712,33 @@ async function clickPackagedSmokeTimelineCopy(
     "  const button = buttons[0];",
     "  if (!(button instanceof HTMLButtonElement)) return { ...state, buttons: 1, tag: button.tagName };",
     "  const control = { buttons: 1, disabled: button.disabled, busy: button.getAttribute('aria-busy'), ariaDisabled: button.getAttribute('aria-disabled') };",
-    "  if (button.disabled || button.getAttribute('aria-busy') === 'true') return { ...state, ...control };",
-    "  button.click();",
-    "  return { ...state, ...control, clicked: true };",
+    "  const label = button.getAttribute('aria-label');",
+    "  if (!label || button.disabled || control.busy === 'true' || control.ariaDisabled === 'true') return { ...state, ...control };",
+    // The renderer writes asynchronously. Opening the Windows system clipboard
+    // to poll for the PNG while the writer is busy can prevent its commit.
+    // Observe the original button's success feedback before the first OS read.
+    "  return new Promise((resolve) => {",
+    "    const finish = outcome => {",
+    "      observer.disconnect(); clearTimeout(timer);",
+    "      resolve({ ...state, ...control, clicked: true, outcome });",
+    "    };",
+    "    const observer = new MutationObserver(() => {",
+    "      if (!button.isConnected || !blocks[0].contains(button)) return finish('retired');",
+    "      if (blocks[0].querySelector('[role=\"alert\"]')) return finish('failed');",
+    "      const feedback = button.getAttribute('aria-label');",
+    "      if (feedback && feedback !== label && button.getAttribute('aria-busy') === 'false') finish('copied');",
+    "    });",
+    "    const timer = setTimeout(() => finish('timeout'), 20000);",
+    "    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'aria-label', 'role'] });",
+    "    button.click();",
+    "  });",
     "})()"
   ].join("\n"), true) as unknown;
   if (typeof observation !== "object" || observation === null || !("clicked" in observation) || observation.clicked !== true) {
     throw new Error(`Packaged smoke could not dispatch one Copy action for ${blockSelector} (${JSON.stringify(observation)}).`);
+  }
+  if (!("outcome" in observation) || observation.outcome !== "copied") {
+    throw new Error(`Packaged smoke did not observe the original ${blockSelector} Copy completion (${JSON.stringify(observation)}).`);
   }
 }
 

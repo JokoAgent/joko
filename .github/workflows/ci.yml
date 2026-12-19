@@ -2250,7 +2250,7 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: |
-          pnpm --filter @joko/desktop exec vitest run test/packaged-smoke-task.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/packaged-smoke-task.log"
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/packaged-smoke-task.test.ts src/packaged-smoke-clipboard-cleanup.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/packaged-smoke-task.log"
           pnpm --filter @joko/desktop exec node scripts/smoke-packaged.mjs --provider-smoke-classifier-test 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/provider-smoke-classifier.log"
 
       - name: Verify focused trackpad delivery to the actual isolated Electron frame
