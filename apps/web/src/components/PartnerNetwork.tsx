@@ -575,18 +575,19 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const alerts = !shareMode && !pollingStopped ? (room?.pendingFailures ?? []).filter(row =>
     thread ? row.threadRootId === thread : !openThread || row.threadRootId !== openThread) : [];
   const failureLabel = wire.partnerFailureLabel(alerts.length, controller.state.effectiveLocale);
-  const markingFailures = useRef(false);
-  const markFailures = async (seenFailures: wire.PartnerNetworkFailurePointer[]) => {
-    if (!room || !seenFailures.length || markingFailures.current) return;
+  const failureReads = useMemo(() => new wire.PartnerFailureReads(), [api, target.roomId, target.joinId]);
+  const markFailures = async (rows: wire.PartnerNetworkFailurePointer[]) => {
     const signal = lifetime.current.signal;
-    markingFailures.current = true;
+    if (!room || signal.aborted) return;
+    const { seenFailures, release } = failureReads.begin(rows);
+    if (!seenFailures.length) return;
     try {
       const result = await api.managePartnerNetwork({ ...target, operationId: randomUuid(), action: "mark-failures-read", seenFailures }, { signal });
       if (signal.aborted || result.room?.id !== room.id || result.room.selfId !== room.selfId || result.room.joinId !== room.joinId) return;
       setSnapshot(previous => previous?.room && previous.room.revision <= result.room!.revision
         ? create(wire.PartnerNetworkSnapshotSchema, { ...previous, room: result.room }) : previous);
     } catch (reason) { if (!signal.aborted) setError(errorText(reason, m)); }
-    finally { markingFailures.current = false; }
+    finally { release(); }
   };
   useVisiblePartnerFailures(list, settings || threadList || failures.error ? [] : wire.projectedPartnerFailures(alerts, thread, failures.bySource), items => void markFailures(items));
   const [locate, setLocate] = useState<wire.PartnerNetworkFailurePointer | undefined>(focusFailure);

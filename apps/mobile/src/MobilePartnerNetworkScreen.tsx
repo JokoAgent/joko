@@ -358,11 +358,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const alerts = exposed
     ? (snapshot?.room?.pendingFailures ?? []).filter(row => !thread || row.threadRootId === thread) : [];
   const failureLabel = contract.partnerFailureLabel(alerts.length, locale);
-  const markFlight = useRef<AbortSignal | undefined>(undefined);
-  const markFailures = async (seenFailures: contract.PartnerNetworkFailurePointer[]) => {
+  const failureReads = useMemo(() => new contract.PartnerFailureReads(), [roomSignal]);
+  const markFailures = async (rows: contract.PartnerNetworkFailurePointer[]) => {
     if (!exposed || AppState.currentState !== "active") return;
-    if (!api || !target || !room || !seenFailures.length || roomSignal.aborted || markFlight.current === roomSignal) return;
-    markFlight.current = roomSignal;
+    if (!api || !target || !room || roomSignal.aborted) return;
+    const { seenFailures, release } = failureReads.begin(rows);
+    if (!seenFailures.length) return;
     try {
       const result = await api.managePartnerNetwork({ ...target, operationId: randomUUID(), action: "mark-failures-read", seenFailures }, { signal: roomSignal });
       if (roomSignal.aborted || apiRef.current?.ownerKey !== api.ownerKey || result.room?.id !== room.id
@@ -370,7 +371,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       setSnapshot(previous => previous?.room && previous.room.revision <= result.room!.revision
         ? create(contract.PartnerNetworkSnapshotSchema, { ...previous, room: result.room }) : previous);
     } catch (reason) { if (!roomSignal.aborted) setError(failure(reason)); }
-    finally { if (markFlight.current === roomSignal) markFlight.current = undefined; }
+    finally { release(); }
   };
   const visibleFailures = contract.projectedPartnerFailures(failures.error ? [] : alerts, thread, failures.bySource)
     .filter(row => visibleSources.includes(row.sourceMessageId));

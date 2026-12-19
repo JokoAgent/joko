@@ -1,7 +1,23 @@
 import { create } from "@bufbuild/protobuf";
 import { expect, it } from "vitest";
-import { PartnerNetworkExecutionSchema, type PartnerNetworkExecution } from "./gen/joko/v1/partner_network_pb.js";
-import { networkFailureSourceBatches, PartnerNetworkFailureProjection } from "./partner-network-failure-projection.js";
+import { PartnerNetworkExecutionSchema, PartnerNetworkFailurePointerSchema, type PartnerNetworkExecution } from "./gen/joko/v1/partner_network_pb.js";
+import { networkFailureSourceBatches, PartnerFailureReads, PartnerNetworkFailureProjection } from "./partner-network-failure-projection.js";
+
+it("isolates pending reads by original view, lease, source and thread and releases only the completed set", () => {
+  const reads = new PartnerFailureReads();
+  const row = create(PartnerNetworkFailurePointerSchema, { executionId: "job", lease: 1n, sourceMessageId: "source" });
+  const distinct = [{ ...row, lease: 2n }, { ...row, sourceMessageId: "other" }, { ...row, threadRootId: "thread" }];
+  const first = reads.begin([row, { ...row }]);
+  expect(first.seenFailures).toEqual([row]);
+  const second = reads.begin([row, ...distinct]);
+  expect(second.seenFailures).toEqual(distinct);
+  expect(new PartnerFailureReads().begin([row]).seenFailures).toEqual([row]);
+  first.release();
+  expect(reads.begin([row, ...distinct]).seenFailures).toEqual([row]);
+  first.release();
+  second.release();
+  expect(reads.begin([row, ...distinct]).seenFailures).toEqual(distinct);
+});
 
 it("queries every loaded source in bounded deduplicated batches without creating history messages", async () => {
   const messages = Array.from({ length: 247 }, (_, index) => ({ id: String(index) })), projection = new PartnerNetworkFailureProjection(), requested: readonly string[][] = networkFailureSourceBatches([...messages, messages[0]!, { id: "deleted", deleted: true }]);

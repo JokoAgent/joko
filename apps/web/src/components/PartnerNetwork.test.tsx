@@ -642,6 +642,38 @@ describe("Shared conversation UI receipts", () => {
     expect(view.element.textContent).not.toContain("View 1 companion failure");
     expect(view.element.querySelector("[data-network-execution-failure]")).not.toBeNull();
   });
+  it("marks a newly visible failure while an earlier lease is still pending without replaying it", async () => {
+    const f = setup();
+    const pointers = ["one", "two"].map(id => create(wire.PartnerNetworkFailurePointerSchema, { executionId: id, lease: 1n, sourceMessageId: id }));
+    const failed = create(wire.PartnerNetworkRoomSchema, { ...room, pendingFailures: pointers });
+    for (const { sourceMessageId: id } of pointers) f.rows.push(create(wire.PartnerNetworkMessageSchema,
+      { id, authorId: "human", text: id, sequence: BigInt(f.rows.length + 1) }));
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: failed, messages: f.rows } }));
+    f.api.readPartnerNetworkFailures.mockImplementation(async () => create(wire.ReadPartnerNetworkFailuresResponseSchema, {
+      executions: f.rows.map(({ id }) => ({ id, actorId: "partner", sourceMessageId: id, lease: 1n, status: "failed", failureCode: "NETWORK_ERROR" })) }));
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    f.api.managePartnerNetwork.mockImplementation(async request => {
+      const first = request.seenFailures?.[0]?.executionId === "one";
+      if (first) await pending;
+      return create(wire.ManagePartnerNetworkResponseSchema, { room: { ...room,
+        revision: first ? 2n : 3n, pendingFailures: first ? pointers.slice(1) : [] } });
+    });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { await settle(); });
+    const list = view.element.querySelector<HTMLElement>(".partner-group-timeline")!;
+    vi.spyOn(list, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, 300, 240));
+    for (const { executionId } of pointers) {
+      const notice = list.querySelector<HTMLElement>(`[data-network-execution-failure="${executionId}"]`)!;
+      vi.spyOn(notice, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, executionId === "one" ? 30 : 90, 200, 30));
+      await act(async () => { list.dispatchEvent(new Event("scroll")); await new Promise(resolve => setTimeout(resolve, 290)); });
+    }
+    await act(async () => { release(); await settle(); });
+    const reads = f.api.managePartnerNetwork.mock.calls.map(([r]) => r).filter(r => r.action === "mark-failures-read");
+    expect(reads.map(r => r.seenFailures)).toEqual(pointers.map(row => [row]));
+    expect(view.element.textContent).not.toContain("View 1 companion failure");
+  });
   it("reads failures for every loaded old source and removes notices when authority clears them", async () => {
     const f = setup(); for (let index = 0; index < 215; index++) f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: `source-${index}`, text: `Message ${index}`, authorId: "human", sequence: BigInt(index + 1), createdAtMs: 1n }));
     f.api.readPartnerNetworkFailures.mockImplementation(async request => create(wire.ReadPartnerNetworkFailuresResponseSchema, { executions: request.sourceMessageIds?.includes("source-0") ? [{ id: "old-source-failure", sourceMessageId: "source-0", actorId: "partner", lease: 1n, status: "failed", failureCode: "RATE_LIMITED" }] : [] }));

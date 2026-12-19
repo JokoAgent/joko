@@ -10,6 +10,23 @@ export function projectedPartnerFailures(pending: readonly PartnerNetworkFailure
     job.id === row.executionId && job.lease === row.lease && job.sourceMessageId === row.sourceMessageId));
 }
 
+/** One joined room view. Match the authority's failure reader key, even
+ * when a new viewport overlaps a request whose reply hasn't arrived. */
+export class PartnerFailureReads {
+  readonly #pending = new Set<string>();
+  begin(rows: readonly PartnerNetworkFailurePointer[]) {
+    const keys: string[] = [];
+    const seenFailures = rows.filter(row => {
+      const key = JSON.stringify([row.executionId, String(row.lease), row.sourceMessageId, row.threadRootId]);
+      if (this.#pending.has(key)) return false;
+      this.#pending.add(key);
+      keys.push(key);
+      return true;
+    });
+    return { seenFailures, release: () => { for (const key of keys.splice(0)) this.#pending.delete(key); } };
+  }
+}
+
 export function networkFailureSourceBatches(messages: readonly { readonly id: string; readonly deleted?: boolean }[]): readonly string[][] {
   const ids = [...new Set(messages.filter(message => !message.deleted).map(message => message.id).filter(Boolean))];
   return Array.from({ length: Math.ceil(ids.length / 100) }, (_, index) => ids.slice(index * 100, index * 100 + 100));

@@ -578,6 +578,34 @@ it("keeps offscreen failure alerts until their projected message is viewable in 
   expect(seen()).toMatchObject([{ seenFailures: [pointer] }]);
   expect(document.body.textContent).not.toContain("View 1 companion failure");
 });
+it("marks a newly visible failure while an earlier lease is still pending without replaying it", async () => {
+  const f = fixture();
+  for (const id of ["one", "two"]) {
+    f.rows.push(create(contract.PartnerNetworkMessageSchema, { id, text: id, authorId: "owner", sequence: BigInt(f.rows.length + 1) }));
+    f.room.pendingFailures.push(create(contract.PartnerNetworkFailurePointerSchema, { executionId: id, lease: 1n, sourceMessageId: id }));
+  }
+  const readPartnerNetworkFailures = async () => create(contract.ReadPartnerNetworkFailuresResponseSchema,
+    { executions: f.rows.map(({ id }) => ({ id, actorId: "partner", sourceMessageId: id, status: "failed", lease: 1n, failureCode: "NETWORK_ERROR" })) });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const manage = vi.fn(async (request: Partial<contract.ManagePartnerNetworkRequest>) => {
+    const first = request.seenFailures?.[0]?.executionId === "one";
+    if (first) await pending;
+    return create(contract.ManagePartnerNetworkResponseSchema, { room: { ...f.room,
+      revision: first ? 2n : 3n, pendingFailures: first ? f.room.pendingFailures.slice(1) : [] } });
+  });
+  await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures } as MobilePartnerNetworkApi);
+  await click("Shared room"); await act(async () => pause());
+  for (const count of [1, 2]) {
+    await act(async () => native.viewable!({ viewableItems: f.rows.slice(0, count).map(item => ({ item, isViewable: true })) }));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+  }
+  await act(async () => { release(); await pause(); });
+  const reads = manage.mock.calls.map(([r]) => r).filter(r => r.action === "mark-failures-read");
+  expect(reads.map(r => r.seenFailures)).toEqual(f.room.pendingFailures.map(row => [row]));
+  expect(document.body.textContent).not.toContain("View 1 companion failure");
+});
+
 it("projects localized failures next to old loaded sources using complete bounded queries", async () => {
   const f = fixture(), query = vi.fn(async (request: Partial<contract.ReadPartnerNetworkFailuresRequest>) => create(contract.ReadPartnerNetworkFailuresResponseSchema, { executions: request.sourceMessageIds?.includes("source-0") ? [{ id: "failure", sourceMessageId: "source-0", actorId: "partner", status: "failed", failureCode: "AUTH_REQUIRED", lease: 1n }] : [] }));
   for (let index = 0; index < 131; index++) f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: `source-${index}`, text: `Old message ${index}`, sequence: BigInt(index + 1) }));
