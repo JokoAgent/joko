@@ -96,6 +96,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [visit, setVisit] = useState(0);
   const lifetime = useMemo(() => new AbortController(), [visit, api?.ownerKey]);
   const roomSignal = lifetime.signal;
+  const failureReads = useMemo(() => new contract.PartnerFailureReads(), [roomSignal]);
   useLayoutEffect(() => {
     setBusy(false);
     return () => lifetime.abort();
@@ -194,10 +195,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       const key = { roomId: selected.id, joinId: selected.joinId }, before = older ? messages.find(message => message.threadRootId === thread)?.sequence : undefined;
       const response = await current.getPartnerNetwork({ ...key, threadRootId: thread, ...(before ? { beforeSequence: before } : {}) }, { signal });
       if (signal.aborted || activeRead.current !== flight || !response.snapshot?.room) return;
+      const prior = older ? [] : await Promise.all(pages.current.map(beforeSequence => current.getPartnerNetwork({ ...key, beforeSequence, threadRootId: thread }, { signal })));
+      if (signal.aborted || activeRead.current !== flight || failureReads.supersedes(response.snapshot.room)) return;
       if (openedRead.current === undefined) openedRead.current = response.snapshot.threadReadSequence;
       if (before && !pages.current.includes(before)) pages.current.push(before);
-      const prior = older ? [] : await Promise.all(pages.current.map(beforeSequence => current.getPartnerNetwork({ ...key, beforeSequence, threadRootId: thread }, { signal })));
-      if (signal.aborted || activeRead.current !== flight) return;
       const rows = [...response.snapshot.messages, ...prior.flatMap(page => page.snapshot?.messages ?? [])];
       const plans = contract.mergePartnerNetworkPlans([
         ...(older ? snapshot?.plans ?? [] : []), ...response.snapshot.plans, ...prior.flatMap(page => page.snapshot?.plans ?? [])
@@ -358,7 +359,6 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const alerts = exposed
     ? (snapshot?.room?.pendingFailures ?? []).filter(row => !thread || row.threadRootId === thread) : [];
   const failureLabel = contract.partnerFailureLabel(alerts.length, locale);
-  const failureReads = useMemo(() => new contract.PartnerFailureReads(), [roomSignal]);
   const markFailures = async (rows: contract.PartnerNetworkFailurePointer[]) => {
     if (!exposed || AppState.currentState !== "active") return;
     if (!api || !target || !room || roomSignal.aborted) return;
@@ -368,6 +368,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       const result = await api.managePartnerNetwork({ ...target, operationId: randomUUID(), action: "mark-failures-read", seenFailures }, { signal: roomSignal });
       if (roomSignal.aborted || apiRef.current?.ownerKey !== api.ownerKey || result.room?.id !== room.id
         || result.room.selfId !== room.selfId || result.room.joinId !== room.joinId) return;
+      failureReads.confirm(result.room.revision);
       setSnapshot(previous => previous?.room && previous.room.revision <= result.room!.revision
         ? create(contract.PartnerNetworkSnapshotSchema, { ...previous, room: result.room }) : previous);
     } catch (reason) { if (!roomSignal.aborted) setError(failure(reason)); }

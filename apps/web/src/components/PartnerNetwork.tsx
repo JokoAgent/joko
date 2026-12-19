@@ -307,6 +307,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     } catch (reason) { if (!lifetime.current.signal.aborted) { if (wire.partnerMutationWasRejected(reason)) planAttempt.current = undefined; setError(errorText(reason, m)); } } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const activeRead = useRef<{ signal: AbortSignal } | undefined>(undefined), lastRead = useRef(new Map<string, bigint>());
+  const failureReads = useMemo(() => new wire.PartnerFailureReads(), [api, target.roomId, target.joinId]);
   const [dismissedThreads, setDismissedThreads] = useState(0n), [threadList, setThreadList] = useState(false);
   const followAttempt = useRef<{ id: string; following: boolean; through: bigint } | undefined>(undefined);
   const following = useRef(!focusId && !focusFailure), olderAnchor = useRef<{ top: number; height: number } | undefined>(undefined), openedRead = useRef<bigint | undefined>(undefined);
@@ -319,10 +320,10 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       if (older && list.current) { following.current = false; olderAnchor.current = { top: list.current.scrollTop, height: list.current.scrollHeight }; }
       const result = await api.getPartnerNetwork({ ...target, threadRootId: thread, ...(beforeSequence ? { beforeSequence } : {}) }, { signal });
       if (signal.aborted || activeRead.current !== flight || !result.snapshot?.room) return;
+      const pages = older ? [] : await Promise.all(loadedBefore.current.map(before => api.getPartnerNetwork({ ...target, threadRootId: thread, beforeSequence: before }, { signal })));
+      if (signal.aborted || activeRead.current !== flight || failureReads.supersedes(result.snapshot.room)) return;
       if (openedRead.current === undefined) openedRead.current = result.snapshot.threadReadSequence;
       if (beforeSequence && !loadedBefore.current.includes(beforeSequence)) loadedBefore.current.push(beforeSequence);
-      const pages = older ? [] : await Promise.all(loadedBefore.current.map(before => api.getPartnerNetwork({ ...target, threadRootId: thread, beforeSequence: before }, { signal })));
-      if (signal.aborted || activeRead.current !== flight) return;
       const readMessages = [...result.snapshot.messages, ...pages.flatMap(page => page.snapshot?.messages ?? [])];
       const hasMore = pages.at(-1)?.snapshot?.hasMore ?? result.snapshot.hasMore;
       const plans = wire.mergePartnerNetworkPlans([
@@ -575,7 +576,6 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const alerts = !shareMode && !pollingStopped ? (room?.pendingFailures ?? []).filter(row =>
     thread ? row.threadRootId === thread : !openThread || row.threadRootId !== openThread) : [];
   const failureLabel = wire.partnerFailureLabel(alerts.length, controller.state.effectiveLocale);
-  const failureReads = useMemo(() => new wire.PartnerFailureReads(), [api, target.roomId, target.joinId]);
   const markFailures = async (rows: wire.PartnerNetworkFailurePointer[]) => {
     const signal = lifetime.current.signal;
     if (!room || signal.aborted) return;
@@ -584,6 +584,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     try {
       const result = await api.managePartnerNetwork({ ...target, operationId: randomUuid(), action: "mark-failures-read", seenFailures }, { signal });
       if (signal.aborted || result.room?.id !== room.id || result.room.selfId !== room.selfId || result.room.joinId !== room.joinId) return;
+      failureReads.confirm(result.room.revision);
       setSnapshot(previous => previous?.room && previous.room.revision <= result.room!.revision
         ? create(wire.PartnerNetworkSnapshotSchema, { ...previous, room: result.room }) : previous);
     } catch (reason) { if (!signal.aborted) setError(errorText(reason, m)); }

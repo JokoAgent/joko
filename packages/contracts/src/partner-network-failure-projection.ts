@@ -1,4 +1,4 @@
-import type { PartnerNetworkExecution, PartnerNetworkFailurePointer } from "./gen/joko/v1/partner_network_pb.js";
+import type { PartnerNetworkExecution, PartnerNetworkFailurePointer, PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
 
 export function partnerFailureLabel(count: number, locale: string) {
   return locale === "zh-CN" ? { locate: `查看 ${count} 条伙伴执行失败提醒`, dismiss: "全部标为已读" }
@@ -14,6 +14,19 @@ export function projectedPartnerFailures(pending: readonly PartnerNetworkFailure
  * when a new viewport overlaps a request whose reply hasn't arrived. */
 export class PartnerFailureReads {
   readonly #pending = new Set<string>();
+  #confirmed = 0n;
+
+  confirm(revision: bigint) {
+    if (revision > this.#confirmed) this.#confirmed = revision;
+  }
+
+  // A poll can cross an acknowledgement on the wire. Reject the old
+  // active snapshot without suppressing a denial or membership change.
+  supersedes(room: PartnerNetworkRoom) {
+    return room.revision < this.#confirmed && room.state === "active" && room.availability === "available"
+      && room.members.some(member => member.id === room.selfId && member.state === "joined");
+  }
+
   begin(rows: readonly PartnerNetworkFailurePointer[]) {
     const keys: string[] = [];
     const seenFailures = rows.filter(row => {

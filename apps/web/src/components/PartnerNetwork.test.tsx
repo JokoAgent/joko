@@ -674,6 +674,23 @@ describe("Shared conversation UI receipts", () => {
     expect(reads.map(r => r.seenFailures)).toEqual(pointers.map(row => [row]));
     expect(view.element.textContent).not.toContain("View 1 companion failure");
   });
+  it("does not revive a dismissed failure when an earlier room poll finishes after the read receipt", async () => {
+    const f = setup();
+    const failed = create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: { ...room,
+      pendingFailures: [{ executionId: "job", lease: 1n, sourceMessageId: "old" }] } } });
+    f.api.getPartnerNetwork.mockResolvedValueOnce(failed);
+    f.api.managePartnerNetwork.mockResolvedValueOnce(create(wire.ManagePartnerNetworkResponseSchema, { room: { ...room, revision: 2n } }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    f.api.getPartnerNetwork.mockImplementationOnce(async () => { await delayed; return failed; });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(f.api.getPartnerNetwork).toHaveBeenCalledTimes(2);
+    await act(async () => { button("Mark all as read", view.element).click(); await settle(); });
+    expect(view.element.textContent).not.toContain("View 1 companion failure");
+    await act(async () => { release(); await settle(); });
+    expect(view.element.textContent).not.toContain("View 1 companion failure");
+  });
   it("reads failures for every loaded old source and removes notices when authority clears them", async () => {
     const f = setup(); for (let index = 0; index < 215; index++) f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: `source-${index}`, text: `Message ${index}`, authorId: "human", sequence: BigInt(index + 1), createdAtMs: 1n }));
     f.api.readPartnerNetworkFailures.mockImplementation(async request => create(wire.ReadPartnerNetworkFailuresResponseSchema, { executions: request.sourceMessageIds?.includes("source-0") ? [{ id: "old-source-failure", sourceMessageId: "source-0", actorId: "partner", lease: 1n, status: "failed", failureCode: "RATE_LIMITED" }] : [] }));

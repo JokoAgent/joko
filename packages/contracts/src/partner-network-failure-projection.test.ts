@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { expect, it } from "vitest";
-import { PartnerNetworkExecutionSchema, PartnerNetworkFailurePointerSchema, type PartnerNetworkExecution } from "./gen/joko/v1/partner_network_pb.js";
+import { PartnerNetworkExecutionSchema, PartnerNetworkFailurePointerSchema, PartnerNetworkRoomSchema, type PartnerNetworkExecution } from "./gen/joko/v1/partner_network_pb.js";
 import { networkFailureSourceBatches, PartnerFailureReads, PartnerNetworkFailureProjection } from "./partner-network-failure-projection.js";
 
 it("isolates pending reads by original view, lease, source and thread and releases only the completed set", () => {
@@ -17,6 +17,19 @@ it("isolates pending reads by original view, lease, source and thread and releas
   first.release();
   second.release();
   expect(reads.begin([row, ...distinct]).seenFailures).toEqual(distinct);
+});
+
+it("rejects older active polls after an acknowledgement without hiding revocation or a newer lease", () => {
+  const reads = new PartnerFailureReads();
+  const room = create(PartnerNetworkRoomSchema, { revision: 3n, availability: "available", state: "active",
+    selfId: "owner", members: [{ id: "owner", state: "joined" }] });
+  reads.confirm(4n);
+  reads.confirm(2n);
+  expect(reads.supersedes(room)).toBe(true);
+  expect(new PartnerFailureReads().supersedes(room)).toBe(false);
+  for (const change of [{ revision: 4n }, { revision: 5n }, { availability: "denied" }, { members: [] }, { state: "archived" }]) {
+    expect(reads.supersedes({ ...room, ...change })).toBe(false);
+  }
 });
 
 it("queries every loaded source in bounded deduplicated batches without creating history messages", async () => {

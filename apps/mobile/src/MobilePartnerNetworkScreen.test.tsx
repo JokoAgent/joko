@@ -620,6 +620,30 @@ it("marks a newly visible failure while an earlier lease is still pending withou
   expect(document.body.textContent).not.toContain("View 1 companion failure");
 });
 
+it("does not revive a dismissed failure when an earlier room poll finishes after the read receipt", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  f.room.pendingFailures.push(create(contract.PartnerNetworkFailurePointerSchema, { executionId: "job", lease: 1n, sourceMessageId: "old" }));
+  const read = vi.fn(f.api.getPartnerNetwork);
+  const { setForeground } = await mount(f, { ...f.api, getPartnerNetwork: read,
+    managePartnerNetwork: async () => create(contract.ManagePartnerNetworkResponseSchema,
+      { room: { ...f.room, revision: 2n, pendingFailures: [] } }) });
+  await click("Shared room");
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  read.mockImplementationOnce(async () => {
+    await delayed;
+    return create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room } });
+  });
+  await setForeground(false);
+  await setForeground(true);
+  expect(read).toHaveBeenCalledTimes(2);
+  await click("Mark all as read");
+  expect(document.body.textContent).not.toContain("View 1 companion failure");
+  await act(async () => { release(); await pause(); });
+  expect(document.body.textContent).not.toContain("View 1 companion failure");
+});
+
 it("projects localized failures next to old loaded sources using complete bounded queries", async () => {
   const f = fixture(), query = vi.fn(async (request: Partial<contract.ReadPartnerNetworkFailuresRequest>) => create(contract.ReadPartnerNetworkFailuresResponseSchema, { executions: request.sourceMessageIds?.includes("source-0") ? [{ id: "failure", sourceMessageId: "source-0", actorId: "partner", status: "failed", failureCode: "AUTH_REQUIRED", lease: 1n }] : [] }));
   for (let index = 0; index < 131; index++) f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: `source-${index}`, text: `Old message ${index}`, sequence: BigInt(index + 1) }));
