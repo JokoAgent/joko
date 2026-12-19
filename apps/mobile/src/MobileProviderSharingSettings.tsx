@@ -120,19 +120,31 @@ function Account({ receipt, account, zh, colors, run }: Pick<Props, "zh" | "colo
   const [invitation, setInvitation] = useState<MobilePrivateInvitation>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const [now, setNow] = useState(Date.now);
+  const [tick, refreshClock] = useState(0);
+  const now = Date.now();
   const lifetime = useRef<AbortController | null>(null);
   useEffect(() => {
     const owner = new AbortController();
     lifetime.current = owner;
-    const clock = setInterval(() => setNow(Date.now()), 1_000);
-    return () => { owner.abort(); clearInterval(clock); };
+    return () => owner.abort();
   }, []);
   const available = !!invitation && invitation.expiresAt > now && share?.shareId === invitation.shareId
-    && share.invitations.some(row => row.linkId === invitation.linkId) && !!provider;
+    && share.invitations.some(row => row.linkId === invitation.linkId && Number(row.expiresAtMs) === invitation.expiresAt) && !!provider;
+  // Only the private link created here needs a ticking countdown. Keep the
+  // other rows stable for accessibility, but retire every action at expiry.
+  let nextChange = available ? now + ((invitation.expiresAt - now) % 1_000 || 1_000) : Infinity;
+  for (const row of [...(share?.invitations ?? []), ...(share?.requests ?? [])]) {
+    const expires = Number(row.expiresAtMs);
+    if (expires > now) nextChange = Math.min(nextChange, expires);
+  }
+  useEffect(() => {
+    if (!Number.isFinite(nextChange)) return;
+    const timer = setTimeout(() => refreshClock(value => value + 1), Math.min(2_147_483_647, Math.max(0, nextChange - Date.now())));
+    return () => clearTimeout(timer);
+  }, [nextChange, tick]);
   useEffect(() => { if (!available) setInvitation(undefined); }, [available]);
   const valid = (intent: Pending) => {
-    try { checkShareAction(receipt, intent.action, now); return true; } catch { return false; }
+    try { checkShareAction(receipt, intent.action, Date.now()); return true; } catch { return false; }
   };
   const execute = (intent: Pending) => void run(async active => {
     const signal = AbortSignal.any([active, lifetime.current!.signal]);
@@ -154,7 +166,7 @@ function Account({ receipt, account, zh, colors, run }: Pick<Props, "zh" | "colo
   });
   const send = (copy: boolean) => void run(async active => {
     const signal = AbortSignal.any([active, lifetime.current!.signal]);
-    if (!invitation || !available || signal.aborted) return;
+    if (!invitation || !available || invitation.expiresAt <= Date.now() || signal.aborted) return;
     setBusy(true); setNotice("");
     try {
       await receipt.verifyInvitation(invitation, signal);
@@ -200,9 +212,14 @@ function Account({ receipt, account, zh, colors, run }: Pick<Props, "zh" | "colo
       </View>}
     {share?.invitations.filter(row => Number(row.expiresAtMs) > now).map(row => {
       const id = row.linkId.slice(0, 8);
+      const current = available && invitation.linkId === row.linkId;
+      const seconds = Math.ceil((Number(row.expiresAtMs) - now) / 1_000);
+      const expiry = current
+        ? zh ? `${seconds} 秒后失效` : `${seconds} ${seconds === 1 ? "second" : "seconds"} left`
+        : (zh ? "失效时间 " : "Expires ") + new Date(Number(row.expiresAtMs)).toLocaleString(zh ? "zh-CN" : "en-US");
       return <View key={row.linkId} style={styles.section}>
-        <Text style={ink}>{id} · {Math.ceil((Number(row.expiresAtMs) - now) / 1_000)} {zh ? "秒后失效" : "seconds left"}</Text>
-        {available && invitation.linkId === row.linkId && <>
+        <Text style={ink}>{id} · {expiry}</Text>
+        {current && <>
           <Action colors={colors} label={zh ? "复制邀请链接" : "Copy invitation link"} disabled={locked} press={() => send(true)} />
           <Action colors={colors} label={zh ? "分享邀请" : "Share invitation"} disabled={locked} press={() => send(false)} />
         </>}

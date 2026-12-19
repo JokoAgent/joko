@@ -835,9 +835,9 @@ describe("MobileSettingsScreen", () => {
     expect(mounted.onBack).not.toHaveBeenCalled();
   });
 
-  function sharing() {
+  function sharing(ttl = 180_000) {
     const remote = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example" };
-    const expiresAt = Date.now() + 180_000;
+    const expiresAt = Date.now() + ttl;
     const provider = { name: "Native · Plan", backendId: "node", providerId: "plan", generation: 1n };
     const share = create(ProviderSharingOwnedSchema, {
       shareId: "office-share", backendId: "node", providerId: "plan", providerName: "Original plan", owner: { name: "Owner" },
@@ -892,6 +892,72 @@ describe("MobileSettingsScreen", () => {
     act(() => { expect(native.hardwareBack?.()).toBe(true); });
     expect(view.container.textContent).toContain("0 pending");
     expect(view.onBack).not.toHaveBeenCalled();
+  });
+
+  it("keeps existing provider share invitations stable and retires each at its exact deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const { view, press, share, execute } = sharing();
+      const expiresAt = Date.now() + 2_350;
+      share.invitations = ["123abcde-first", "789fedcb-second"].map((linkId, index) => ({
+        $typeName: "joko.v1.ProviderSharingInvitation" as const, linkId, expiresAtMs: BigInt(expiresAt + index * 10_000)
+      }));
+      await press("Account sharing");
+      await press("Original plan");
+      const original = view.container.textContent;
+      expect(original).toContain("Expires");
+      expect(original).not.toContain("seconds left");
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(view.container.textContent).toBe(original);
+      await press("Revoke invitation 123abcde");
+      await act(async () => vi.advanceTimersByTimeAsync(1_349));
+      expect(button(view.container, "Confirm").disabled).toBe(false);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(view.container.textContent).toContain("The original record has changed.");
+      expect(view.container.textContent).not.toContain("Confirm");
+      await press("Dismiss");
+      expect(view.container.textContent).not.toContain("123abcde");
+      expect(view.container.textContent).toContain("Revoke invitation 789fedcb");
+      expect(execute).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("rechecks the provider share deadline before confirming when the phone clock advances while timers are suspended", async () => {
+    vi.useFakeTimers();
+    try {
+      const { view, press, share, execute } = sharing();
+      const expiresAt = Date.now() + 1_500;
+      share.invitations = [{ $typeName: "joko.v1.ProviderSharingInvitation", linkId: "123abcde-first", expiresAtMs: BigInt(expiresAt) }];
+      await press("Account sharing");
+      await press("Original plan");
+      await press("Revoke invitation 123abcde");
+      expect(button(view.container, "Confirm").disabled).toBe(false);
+      vi.setSystemTime(expiresAt);
+      await press("Confirm");
+      expect(execute).not.toHaveBeenCalled();
+      expect(view.container.textContent).toContain("The original record has changed.");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("counts down only the private provider share link and retires its sharing controls on expiry", async () => {
+    vi.useFakeTimers();
+    try {
+      const { view, press, invitation, share } = sharing(1_500);
+      await press("Account sharing");
+      await press("Original plan");
+      await press("Create invitation");
+      await press("Confirm");
+      expect(view.container.textContent).toContain("2 seconds left");
+      expect(view.container.textContent).toContain("Copy invitation link");
+      expect(view.container.textContent).not.toContain(invitation.link);
+      expect(share.invitations[0]?.linkId).toBe(invitation.linkId);
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(view.container.textContent).toContain("1 second left");
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(view.container.textContent).not.toContain("Copy invitation link");
+      expect(view.container.textContent).not.toContain("Share invitation");
+      expect(view.container.textContent).not.toContain("Revoke invitation");
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps a provider share link private, rechecks copying and refreshes the withdrawn invitation", async () => {
