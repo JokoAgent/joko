@@ -26,7 +26,7 @@ vi.mock("./MobileKeyboardAvoidingView", () => ({
 }));
 vi.mock("react-native", async () => {
   const React = await import("react"); const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
-  return { View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
+  return { AppState: { currentState: "active" }, View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
     Image: ({ source }: { source: { uri: string } }) => createElement("img", { src: source.uri }),
     ActivityIndicator: () => createElement("span", {}, "Loading"), StyleSheet: { create: (styles: unknown) => styles }, Linking: { openURL: native.openURL }, Alert: { alert: (...args: unknown[]) => native.alert(...args) },
     Pressable: ({ children, accessibilityRole, accessibilityLabel, accessibilityState, disabled, onPress, onLongPress, style }: {
@@ -518,6 +518,45 @@ it("keeps an unsent group draft while leaving the group view and reuses a matchi
   expect((document.querySelector('[aria-label="Message"]') as HTMLInputElement).value).toBe("Keep this draft"); await click("Send"); const original = f.send.mock.calls[0]![0];
   await click("Back to group"); await click("Shared room"); await click("Send"); expect(f.send.mock.calls[1]![0]).toEqual(original);
 });
+it("keeps the unread network group behind settings until the current message is exposed", async () => {
+  const f = fixture(), m = contract.partnerGroupMessages("en");
+  const source = create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Check", authorId: "partner", sequence: 7n });
+  f.rows.push(source);
+  const { container } = await mount(f);
+  await click("Shared room");
+  const report = native.viewable!;
+  await click(m.settings);
+  await act(async () => report({ viewableItems: [{ item: source, isViewable: true }] }));
+  expect(f.manage).not.toHaveBeenCalled();
+  await click(m.back, container.querySelector('[role="dialog"]')!);
+  await vi.waitFor(() => expect(f.manage).toHaveBeenCalledWith(
+    expect.objectContaining({ action: "mark-read", roomId: f.room.id, throughSequence: 7n }), expect.anything()));
+  await act(async () => report({ viewableItems: [{ item: source, isViewable: true }] }));
+  expect(f.manage).toHaveBeenCalledTimes(1);
+});
+
+it("does not mark an obscured network message after it leaves the viewport or the app goes to the background", async () => {
+  const f = fixture(), m = contract.partnerGroupMessages("en");
+  const source = create(contract.PartnerNetworkMessageSchema, { id: "first", authorId: "partner", sequence: 3n });
+  f.rows.push(source);
+  const { container, setForeground } = await mount(f);
+  await click("Shared room");
+  await click(m.settings);
+  const report = native.viewable!;
+  await act(async () => report({ viewableItems: [{ item: source, isViewable: true }] }));
+  await click(m.back, container.querySelector('[role="dialog"]')!);
+  await act(async () => report({ viewableItems: [] }));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+  expect(f.manage).not.toHaveBeenCalled();
+  await setForeground(false);
+  await act(async () => report({ viewableItems: [{ item: source, isViewable: true }] }));
+  expect(f.manage).not.toHaveBeenCalled();
+  await setForeground(true);
+  await act(async () => report({ viewableItems: [{ item: { ...source, id: "other" }, isViewable: true }] }));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+  expect(f.manage).not.toHaveBeenCalled();
+});
+
 it("keeps offscreen failure alerts until their projected message is viewable in the foreground", async () => {
   const f = fixture();
   const source = create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Check", authorId: "owner", sequence: 1n });

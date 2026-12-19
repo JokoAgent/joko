@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
+import { AppState } from "./mobile-app-state";
+import { useMobileGroupVisibility } from "./use-mobile-group-visibility";
 import { randomUUID } from "expo-crypto";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
@@ -344,19 +346,21 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       ?? api.managePartnerNetwork({ ...target, operationId, action: "mark-read", threadRootId: thread, throughSequence: through }, { signal: roomSignal });
     void saved.catch(() => { if (!roomSignal.aborted && lastRead.current.get(thread) === through) lastRead.current.delete(thread); });
   };
-  const markVisibleRef = useRef(markVisible); markVisibleRef.current = markVisible;
-  const viewable = useMemo(() => ({ viewableItems }: { viewableItems: readonly { isViewable: boolean; item: contract.PartnerNetworkMessage }[] }) => {
+  const exposed = foreground && !selectedPollingStopped && !members && !image && !threadList;
+  const viewable = useMobileGroupVisibility(roomSignal, room?.id, exposed, messages, rows => {
     if (roomSignal.aborted) return;
-    const visible = viewableItems.filter(row => row.isViewable && !row.item.deleted && row.item.threadRootId === thread);
-    setVisibleSources(visible.map(row => row.item.id));
-    markVisibleRef.current(visible.reduce((latest, row) => row.item.sequence > latest ? row.item.sequence : latest, 0n));
-  }, [roomSignal, thread]);
+    const visible = rows.filter(row => !row.deleted && row.threadRootId === thread);
+    setVisibleSources(visible.map(row => row.id));
+    markVisible(visible.reduce((latest, row) => row.sequence > latest ? row.sequence : latest, 0n));
+  });
+  useLayoutEffect(() => { setVisibleSources([]); }, [roomSignal, exposed]);
   const viewability = useRef({ itemVisiblePercentThreshold: 65, minimumViewTime: 250 }).current;
-  const alerts = foreground && !selectedPollingStopped && !members && !image && !threadList
+  const alerts = exposed
     ? (snapshot?.room?.pendingFailures ?? []).filter(row => !thread || row.threadRootId === thread) : [];
   const failureLabel = contract.partnerFailureLabel(alerts.length, locale);
   const markFlight = useRef<AbortSignal | undefined>(undefined);
   const markFailures = async (seenFailures: contract.PartnerNetworkFailurePointer[]) => {
+    if (!exposed || AppState.currentState !== "active") return;
     if (!api || !target || !room || !seenFailures.length || roomSignal.aborted || markFlight.current === roomSignal) return;
     markFlight.current = roomSignal;
     try {

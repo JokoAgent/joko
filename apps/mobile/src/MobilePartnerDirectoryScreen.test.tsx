@@ -603,6 +603,40 @@ it.each(["original", "changed revision", "other owner"])("checks the %s local gr
   } finally { picker.mockRestore(); }
 });
 
+it("keeps an unread group behind settings until its own message is visible again", async () => {
+  const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  const report = native.viewable!;
+  await press(m.settings);
+  await act(async () => report({ viewableItems: [{ item: f.message, isViewable: true }] }));
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  const back = Array.from(container.querySelectorAll<HTMLButtonElement>(`button[aria-label="${m.back}"]`)).at(-1)!;
+  await act(async () => { back.click(); });
+  await vi.waitFor(() => expect(f.api.markRead).toHaveBeenCalledWith(f.group.id, 5n, expect.any(AbortSignal)));
+  await act(async () => report({ viewableItems: [{ item: f.message, isViewable: true }] }));
+  expect(f.api.markRead).toHaveBeenCalledTimes(1);
+});
+
+it("rejects a retired group viewport even if the new connection has the same message and sequence", async () => {
+  const f = groupFixture(), active = transport(), m = groupWire.partnerGroupMessages("en");
+  const mount = (groupApi: groupWire.PartnerGroupApi) =>
+    render(active, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { ...f.props, groupApi });
+  await mount(f.api);
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  const retired = native.viewable!;
+  const next = { ...f.api, ownerKey: "group-owner-two", markRead: vi.fn(async () => undefined) };
+  await mount(next);
+  const report = native.viewable!;
+  const visible = { viewableItems: [{ item: f.message, isViewable: true }] };
+  await act(async () => retired(visible));
+  await act(async () => report({ viewableItems: [{ item: { ...f.message, id: "another" }, isViewable: true }] }));
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  expect(next.markRead).not.toHaveBeenCalled();
+  await act(async () => report(visible));
+  expect(next.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 5n, expect.any(AbortSignal));
+});
+
 it("keeps the group draft through settings and reconnection while binding visible reads and failed-step actions to the current owner", async () => {
   const f = groupFixture(), active = transport(), m = groupWire.partnerGroupMessages("en");
   await render(active, undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props); await press(`${f.group.name} · ${m.groups} · ${m.unread}`);

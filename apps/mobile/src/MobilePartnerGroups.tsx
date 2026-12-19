@@ -1,6 +1,7 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type Ref } from "react";
-import { ActivityIndicator, Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewToken } from "react-native";
+import { createContext, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type Ref, type SetStateAction } from "react";
+import { ActivityIndicator, Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { AppState } from "./mobile-app-state";
+import { useMobileGroupVisibility } from "./use-mobile-group-visibility";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import * as wire from "@joko/contracts";
 import { createPartnerMemberSearch } from "@joko/contracts";
@@ -115,6 +116,16 @@ export function MobilePartnerGroupCreateSheet({ view, partners, colors, locale, 
       </ScrollView></MobileKeyboardAvoidingView></SafeAreaView>
   </Modal>;
 }
+const GroupOverlays = createContext<Dispatch<SetStateAction<number>> | undefined>(undefined);
+function useGroupOverlay(visible: boolean) {
+  const update = useContext(GroupOverlays);
+  useLayoutEffect(() => {
+    if (!visible || !update) return;
+    update(count => count + 1);
+    return () => update(count => count - 1);
+  }, [visible, update]);
+}
+
 export function MobilePartnerGroupChat({ view, partners, colors, locale, attachments, incomingDraftStore, onBack, onDeleted }: {
   view: GroupView; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale; attachments?: MobileGroupAttachmentTransport; incomingDraftStore?: Pick<MobileComposerDraftStore, "read" | "clear">; onBack(): void; onDeleted?(groupId: string): void;
 }) {
@@ -126,15 +137,18 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
   const composer = useRef<{ mentionPartner(id: string): void }>(null);
   const [settings, setSettings] = useState(false), [decision, setDecision] = useState<string>(), [localError, setLocalError] = useState<string>();
   const keyboard = useMobileKeyboardState(), insets = useSafeAreaInsets(), list = useRef<FlatList<wire.PartnerGroupMessage>>(null), following = useRef(true);
-  const viewRef = useRef(view); viewRef.current = view;
-  const visible = useRef(({ viewableItems }: { viewableItems: ViewToken<wire.PartnerGroupMessage>[] }) => {
-    if (AppState.currentState === "active") { const sequence = viewableItems.reduce((last, item) => item.isViewable && item.item.sequence > last ? item.item.sequence : last, 0n); viewRef.current.markVisible(sequence); }
-  }).current;
+  const [overlays, setOverlays] = useState(0);
   const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
   const readingPill = colors.canvas ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 8, paddingVertical: 2 } : undefined;
   const interactions = state.detail?.interactions.flatMap(context => context.interactions) ?? [];
+  const deciding = !!decision && interactions.length > 0;
+  const visible = useMobileGroupVisibility(view, group?.id,
+    state.status === "ready" && !settings && !deciding && !overlays, detail?.messages, rows => {
+      const through = rows.reduce((last, row) => row.sequence > last ? row.sequence : last, 0n);
+      if (through) view.markVisible(through);
+    });
   const act = (label: string, run: (signal: AbortSignal) => Promise<unknown>) => <MobileGroupAction label={label} colors={colors} disabled={state.busy || state.status !== "ready"} onPress={() => void view.action(run)} />;
-  return <SafeAreaView edges={["bottom"]} style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom} enabled={!settings}>
+  return <GroupOverlays.Provider value={setOverlays}><SafeAreaView edges={["bottom"]} style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom} enabled={!settings}>
     <View style={[styles.header, readingSurface, { borderColor: colors.border }]}><GroupIconAction name="back" label={m.back} colors={colors} onPress={onBack} />
       {group?.avatarSha256 && <MobilePartnerGroupAvatar owner={view.api} groupKey={group.id} digest={group.avatarSha256} size={32} read={signal => view.api.readAvatar(group.id, group.avatarSha256!, signal)} />}
       <View style={styles.grow}><Text accessibilityRole="header" style={[styles.chatTitle, { color: colors.ink }]}>{group?.name ?? m.groups}</Text><Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{group?.members.map(member => member.name).join(" · ")}</Text></View>
@@ -167,12 +181,12 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom} behavior="height">
         <MobilePartnerGroupSettings view={view} group={group} partners={partners} colors={colors} locale={locale} onBack={() => setSettings(false)} onDeleted={() => { onDeleted?.(group.id); onBack(); }} />
       </MobileKeyboardAvoidingView></SafeAreaView></Modal>}
-    <MobileInteractionSheet visible={!!decision && interactions.length > 0} profileId={retainedProfile.current} interactions={interactions} selectedId={decision} busy={state.busy || state.status !== "ready"} colors={colors} locale={locale}
+    <MobileInteractionSheet visible={deciding} profileId={retainedProfile.current} interactions={interactions} selectedId={decision} busy={state.busy || state.status !== "ready"} colors={colors} locale={locale}
       onSelect={setDecision} onMinimize={() => setDecision(undefined)} onError={setLocalError}
       onResolve={async (interaction, submission) => !!await view.action(async signal => { const resolution = createMobileInteractionResolution(interaction, submission, view.api.ownerKey); if (!resolution.decision.case) throw new Error(m.decision);
         await view.api.respond(group!.id, interaction, resolution.decision, signal); return true; })}
       onDismiss={async interaction => !!await view.action(async signal => { await view.api.respond(group!.id, interaction, { case: "dismissal", value: { reason: "" } }, signal); return true; })} />
-  </MobileKeyboardAvoidingView></SafeAreaView>;
+  </MobileKeyboardAvoidingView></SafeAreaView></GroupOverlays.Provider>;
 }
 function MobileGroupMessage({ message, plans, view, group, partners, colors, locale, attachments, onMention, continued = false }: {
   message: wire.PartnerGroupMessage; plans: wire.PartnerGroupPlan[]; view: GroupView; group: wire.PartnerGroupSummary; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale;
@@ -207,6 +221,7 @@ function MobileGroupMessage({ message, plans, view, group, partners, colors, loc
 }
 function MobileGroupPlan({ plan, view, group, partners, colors, locale }: { plan: wire.PartnerGroupPlan; view: GroupView; group: wire.PartnerGroupSummary; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale }) {
   const state = useSyncExternalStore(view.subscribe, () => view.state), m = wire.partnerGroupMessages(locale), [editing, setEditing] = useState<number>();
+  useGroupOverlay(editing !== undefined && state.status === "ready");
   const selected = useRef<wire.PartnerGroupPlanStep | undefined>(undefined);
   const proposed = plan.status === wire.PartnerGroupPlanStatus.PROPOSED, waiting = plan.status === wire.PartnerGroupPlanStatus.WAITING;
   const muted = plan.status === wire.PartnerGroupPlanStatus.SUPERSEDED || plan.status === wire.PartnerGroupPlanStatus.DISMISSED, locked = state.busy || state.status !== "ready";
@@ -242,6 +257,7 @@ function MobileGroupComposer({ view, group, colors, locale, transport, incomingD
   const [picking, setPicking] = useState(false), [pickError, setPickError] = useState<string>(), [photos, setPhotos] = useState(false), [browsable, setBrowsable] = useState(false);
   const [more, setMore] = useState(false);
   const [image, setImage] = useState<{ session: MobileComposerImageEditorSession; attachment: MobileLocalComposerAttachment; transport: MobileGroupAttachmentTransport }>();
+  useGroupOverlay(picking || photos || !!image || (more && state.status === "ready"));
   const input = useRef<MobileComposerRichInputHandle>(null), staged = useRef(files); staged.current = files;
   const draft = useMemo(() => plainTextMobileComposerDraft(text), [text]), draftRef = useRef(draft); draftRef.current = draft;
   const [inputHeight, setInputHeight] = useState(44), caret = selection.start;
