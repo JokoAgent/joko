@@ -94,6 +94,59 @@ it("cuts on the quiet interval and preserves the exact tail while a partial deco
   expect(decoder.close).toHaveBeenCalledOnce();
 });
 
+it("keeps all uncommitted audio after a failed preview, ignores duplicate drafts and flushes once", async () => {
+  vi.useFakeTimers();
+  const decode = vi.fn(async (_samples: Float32Array) => "final result")
+    .mockResolvedValueOnce("draft").mockResolvedValueOnce("draft").mockResolvedValueOnce("")
+    .mockRejectedValueOnce(new Error("temporary decode failure"));
+  const provider = new LocalAsrProvider(() => ({ ready: async () => {}, decode, close: async () => {} }));
+  const events: AsrEvent[] = [];
+  provider.onEvent(event => events.push(event));
+  await provider.start({ runId: "test", mimeType: "audio/pcm" });
+  for (const [seconds, level] of [[1, 2000], [1, 1000], [1, -1000], [9, -2000]] as const) {
+    provider.appendAudio({ data: new Int16Array(seconds * 16_000).fill(level).buffer, durationMs: seconds * 1000, voiced: true });
+    await vi.advanceTimersByTimeAsync(700);
+  }
+  await vi.advanceTimersByTimeAsync(1400);
+  expect(decode).toHaveBeenCalledTimes(4);
+  expect(events).toEqual([{ type: "connected" }, { type: "partial", text: "draft" }]);
+  await provider.flushAudio();
+  const final = decode.mock.calls[4]![0];
+  expect(final.length).toBe(12 * 16_000);
+  expect([final[0], final[16_000], final[32_000], final.at(-1)]).toEqual([2000, 1000, -1000, -2000].map(value => value / 32768));
+  expect(events.at(-1)).toEqual({ type: "stable", text: "final result" });
+  await provider.stop();
+});
+
+it("reports a failed final decode even after an unsuccessful preview", async () => {
+  vi.useFakeTimers();
+  const decode = vi.fn(async () => { throw new Error("offline decode failed"); });
+  const provider = new LocalAsrProvider(() => ({ ready: async () => {}, decode, close: async () => {} }));
+  const events: AsrEvent[] = [];
+  provider.onEvent(event => events.push(event));
+  await provider.start({ runId: "test", mimeType: "audio/pcm" });
+  provider.appendAudio({ data: new Int16Array(6400).fill(1000).buffer, durationMs: 400, voiced: true });
+  await vi.advanceTimersByTimeAsync(700);
+  await expect(provider.flushAudio()).rejects.toThrow("offline decode failed");
+  expect(decode).toHaveBeenCalledTimes(2);
+  expect(events).toEqual([{ type: "connected" }]);
+  await provider.stop();
+});
+
+it("still fails immediately if the decoder exits during a preview", async () => {
+  vi.useFakeTimers();
+  const decoder = { closed: false, ready: async () => {}, close: async () => {},
+    decode: async () => { decoder.closed = true; throw new Error("worker exited"); } };
+  const provider = new LocalAsrProvider(() => decoder);
+  const events: AsrEvent[] = [];
+  provider.onEvent(event => events.push(event));
+  await provider.start({ runId: "test", mimeType: "audio/pcm" });
+  provider.appendAudio({ data: new Int16Array(6400).fill(1000).buffer, durationMs: 400, voiced: true });
+  await vi.advanceTimersByTimeAsync(700);
+  expect(events).toEqual([{ type: "connected" }, { type: "error", category: "unknown", recoverable: false }]);
+  await provider.stop();
+});
+
 it("previews only fresh speech and retires a late result on cancellation", async () => {
   vi.useFakeTimers();
   const pending = delayedTranscript();

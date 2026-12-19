@@ -15,7 +15,7 @@ const { model, tokens, locale } = workerData as LocalAsrPaths & { locale?: strin
 const { OfflineRecognizer } = createRequire(import.meta.url)("sherpa-onnx-node") as {
   OfflineRecognizer: new (options: object) => OfflineRecognizer;
 };
-const language = locale?.toLowerCase().split("-")[0] ?? "";
+const language = locale?.trim().toLowerCase().split(/[-_]/u)[0] ?? "";
 const recognizer = new OfflineRecognizer({
   featConfig: { sampleRate: 16_000, featureDim: 80 },
   modelConfig: {
@@ -38,6 +38,10 @@ port.on("message", (samples: Float32Array) => {
     recognizer.decode(stream);
     const text = recognizer.getResult(stream).text ?? "";
     port.postMessage(text.replace(/<\|[^|>]+\|>/gu, "").replace(/\s+/gu, " ").trim());
+  } catch {
+    // Fail this request without killing the recognizer. The owner retains
+    // the original PCM until a successful commit or explicit retirement.
+    port.postMessage({ failed: true });
   } finally { segment.fill(0); samples.fill(0); }
 });
 port.postMessage(null);

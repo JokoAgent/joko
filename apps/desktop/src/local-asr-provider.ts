@@ -3,6 +3,7 @@ import { MAXIMUM_AUDIO_DURATION_MS, type AsrEvent, type AsrProvider, type AsrSta
 import type { LocalAsrPaths } from "./local-asr-models.js";
 
 export interface LocalDecoder {
+  readonly closed?: boolean;
   ready(): Promise<void>;
   decode(samples: Float32Array): Promise<string>;
   close(): Promise<void>;
@@ -14,6 +15,7 @@ const unavailable = () => new Error("Offline speech recognition unavailable.");
 export class LocalSpeechWorker implements LocalDecoder {
   readonly #worker: Worker;
   #closed?: Promise<void>;
+  get closed(): boolean { return this.#closed !== undefined; }
   #pending?: { accept: (result: unknown) => void; reject: () => void };
   constructor(paths: LocalAsrPaths, locale?: string) {
     this.#worker = new Worker(new URL("./local-asr-worker.js", import.meta.url), { workerData: { ...paths, locale } });
@@ -79,6 +81,7 @@ export class LocalAsrProvider implements AsrProvider {
   #total = 0;
   #previewed = 0;
   #committed = "";
+  #lastPartial = "";
   #preview?: Promise<void>;
   #timer?: ReturnType<typeof setInterval>;
   #closed = false;
@@ -102,7 +105,9 @@ export class LocalAsrProvider implements AsrProvider {
       if (this.#closed || this.#preview || this.#flushing || this.#length < rate * 0.4 || this.#total === this.#previewed) return;
       this.#previewed = this.#total;
       this.#preview = this.#step(false).catch(() => {
-        this.#emit({ type: "error", category: "unknown", recoverable: false });
+        // A failed preview did not consume PCM. Retry it only with fresh
+        // audio or on flush. A retired worker cannot perform either decode.
+        if (this.#decoder?.closed) this.#emit({ type: "error", category: "unknown", recoverable: false });
       }).finally(() => { this.#preview = undefined; });
     }, 700);
   }
@@ -139,7 +144,10 @@ export class LocalAsrProvider implements AsrProvider {
       this.#length -= cut;
       this.#previewed = 0;
     }
-    if (!final && !this.#flushing) this.#emit({ type: "partial", text: draft });
+    if (!final && !this.#flushing && draft && draft !== this.#lastPartial) {
+      this.#lastPartial = draft;
+      this.#emit({ type: "partial", text: draft });
+    }
   }
   async flushAudio(): Promise<void> {
     if (this.#flushing || this.#closed) return;
@@ -157,6 +165,7 @@ export class LocalAsrProvider implements AsrProvider {
     this.#buffer = new Float32Array();
     this.#length = 0;
     this.#committed = "";
+    this.#lastPartial = "";
     this.#listeners.clear();
     await this.#decoder?.close();
   }
