@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { Code } from "@connectrpc/connect";
 import type { PhoneDiagnosticRequest } from "@joko/contracts";
@@ -23,8 +23,8 @@ interface Props {
   readonly locale: MobileSupportedLocale;
 }
 
-function requestKey(request: PhoneDiagnosticRequest): string {
-  return JSON.stringify([request.requestId, request.revision.toString()]);
+function requestKey(ownerKey: string, request: PhoneDiagnosticRequest): string {
+  return JSON.stringify([ownerKey, request.requestId, request.revision.toString()]);
 }
 
 export function MobilePhoneDiagnosticsCard({ transport, ...props }: Props) {
@@ -44,7 +44,8 @@ export function MobilePhoneDiagnosticsCard({ transport, ...props }: Props) {
       try {
         const request = await current.read(abort.signal);
         if (abort.signal.aborted || transportRef.current?.ownerKey !== ownerKey) return;
-        setVisible(request && completed.current !== requestKey(request) ? { ownerKey, request } : undefined);
+        setVisible(request && request.expiresAtMs > BigInt(Date.now()) && completed.current !== requestKey(ownerKey, request)
+          ? { ownerKey, request } : undefined);
       } catch (error) {
         if (abort.signal.aborted || transportRef.current?.ownerKey !== ownerKey) return;
         setVisible(undefined);
@@ -57,26 +58,52 @@ export function MobilePhoneDiagnosticsCard({ transport, ...props }: Props) {
   }, [ownerKey]);
 
   if (!transport || !visible || visible.ownerKey !== ownerKey) return null;
-  const key = requestKey(visible.request);
+  const key = requestKey(transport.ownerKey, visible.request);
   return <PhoneDiagnosticDecisionCard key={key} {...props} request={visible.request} transport={transport} onFinished={() => {
     completed.current = key;
-    setVisible(current => current?.ownerKey === ownerKey && requestKey(current.request) === key ? undefined : current);
+    setVisible(current => current && requestKey(current.ownerKey, current.request) === key ? undefined : current);
   }} />;
 }
 
 function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata, colors, locale, onFinished }:
   Omit<Props, "transport"> & { transport: MobilePhoneDiagnosticsTransport; request: PhoneDiagnosticRequest; onFinished(): void }) {
   const state = useSyncExternalStore(listener => diagnostics.subscribe(listener), () => diagnostics.snapshot);
-  const active = useRef<AbortController | undefined>(undefined);
+  const active = useRef<{ controller: AbortController; sharing: boolean } | undefined>(undefined);
   const attachment = useRef<Uint8Array | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<"empty" | "failed" | "recording">();
-  useEffect(() => () => active.current?.abort(), []);
+  useLayoutEffect(() => {
+    const unsubscribe = diagnostics.subscribe(() => {
+      if (diagnostics.snapshot.enabled && !diagnostics.snapshot.saving) return;
+      attachment.current = undefined;
+      if (active.current?.sharing) {
+        active.current.controller.abort();
+        active.current = undefined;
+        setBusy(false);
+      }
+    });
+    return () => { unsubscribe(); active.current?.controller.abort(); };
+  }, [diagnostics]);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const expire = () => {
+      const remaining = request.expiresAtMs - BigInt(Date.now());
+      if (remaining > 0n) {
+        timer = setTimeout(expire, Math.min(Number(remaining), 2_147_483_647));
+        return;
+      }
+      active.current?.controller.abort();
+      onFinished();
+    };
+    expire();
+    return () => clearTimeout(timer);
+  }, [request.expiresAtMs, onFinished]);
 
   const choose = async (choice: "record" | "share" | "decline") => {
     if (active.current) return;
+    if (request.expiresAtMs <= BigInt(Date.now())) { onFinished(); return; }
     const abort = new AbortController();
-    active.current = abort;
+    active.current = { controller: abort, sharing: choice === "share" };
     setBusy(true);
     setNotice(undefined);
     try {
@@ -88,15 +115,19 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
       }
       if (choice === "share") {
         if (!diagnostics.snapshot.enabled) return;
-        attachment.current ??= await diagnostics.taskAttachment(metadata);
-        if (!attachment.current) { if (!abort.signal.aborted) setNotice("empty"); return; }
+        const prepared = attachment.current ?? await diagnostics.taskAttachment(metadata);
+        abort.signal.throwIfAborted();
+        if (request.expiresAtMs <= BigInt(Date.now())) { onFinished(); return; }
+        if (!diagnostics.snapshot.enabled || diagnostics.snapshot.saving) return;
+        if (!prepared) { setNotice("empty"); return; }
+        attachment.current = prepared;
       }
       abort.signal.throwIfAborted();
       await transport.finish(request, choice === "share" ? attachment.current : undefined, abort.signal);
       if (!abort.signal.aborted) onFinished();
     } catch { if (!abort.signal.aborted) setNotice("failed"); }
     finally {
-      if (active.current === abort) active.current = undefined;
+      if (active.current?.controller === abort) active.current = undefined;
       if (!abort.signal.aborted) setBusy(false);
     }
   };

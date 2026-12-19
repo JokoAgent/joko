@@ -22,8 +22,11 @@ vi.mock("react-native", async () => {
   };
 });
 
+const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#555", border: "#aaa",
+    accent: "#ff9800", negative: "#b00", brandBackground: "#fff0d0" };
+
 it("keeps enabling recording local until the original phone explicitly shares on its current task", async () => {
-  const initial = 2_000_000_000_000;
+  const initial = Date.now();
   let now = initial, stored: string | null = null;
   const diagnostics = new MobileDiagnosticsStore({
     getItem: async () => stored,
@@ -33,8 +36,6 @@ it("keeps enabling recording local until the original phone explicitly shares on
     sessionGeneration: 3n, purpose: "Check the connection stall.", computerName: "Office", expiresAtMs: BigInt(now + 600_000) });
   const finish = vi.fn<MobilePhoneDiagnosticsTransport["finish"]>(async () => undefined);
   const transport: MobilePhoneDiagnosticsTransport = { ownerKey: "original", read: async () => request, finish };
-  const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#555", border: "#aaa",
-    accent: "#ff9800", negative: "#b00", brandBackground: "#fff0d0" };
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   const press = async (label: string) => {
@@ -69,5 +70,67 @@ it("keeps enabling recording local until the original phone explicitly shares on
       { at: initial + 1, name: "js.stall", fields: { elapsedMs: 1_234 } }
     ]);
     expect(host.textContent).toBe("");
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+it.each(["idle", "pressed", "preparing"] as const)("retires an expired phone diagnostic request while %s", async phase => {
+  vi.useFakeTimers();
+  const now = Date.now();
+  const diagnostics = new MobileDiagnosticsStore({ getItem: async () => null, setItem: async () => undefined });
+  const request = create(PhoneDiagnosticRequestSchema, { requestId: "expiring", revision: 1n, sessionId: "native-task",
+    sessionGeneration: 3n, purpose: "Check the stall.", computerName: "Office", expiresAtMs: BigInt(now + 4_000) });
+  const finish = vi.fn<MobilePhoneDiagnosticsTransport["finish"]>(async () => undefined);
+  const read = vi.fn<MobilePhoneDiagnosticsTransport["read"]>().mockResolvedValueOnce(request)
+    .mockImplementation(() => new Promise(() => {}));
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await diagnostics.hydrate();
+    await diagnostics.setEnabled(true);
+    const prepare = vi.spyOn(diagnostics, "taskAttachment").mockImplementation(async () => {
+      if (phase === "preparing") vi.setSystemTime(now + 4_000);
+      return new Uint8Array([1]);
+    });
+    await act(async () => root.render(createElement(MobilePhoneDiagnosticsCard, {
+      transport: { ownerKey: "original", read, finish }, diagnostics, locale: "en", metadata: { appVersion: "0.1.0", platform: "ios" },
+      colors
+    })));
+    const share = host.querySelector<HTMLButtonElement>('[aria-label="Share diagnostics"]')!;
+    expect(share).toBeTruthy();
+    if (phase === "idle") {
+      await act(async () => vi.advanceTimersByTimeAsync(4_000));
+      expect(read).toHaveBeenCalledTimes(2);
+    } else {
+      if (phase === "pressed") vi.setSystemTime(now + 4_000);
+      await act(async () => share.click());
+    }
+    expect(prepare).toHaveBeenCalledTimes(phase === "preparing" ? 1 : 0);
+    expect(finish).not.toHaveBeenCalled();
+    expect(host.textContent).toBe("");
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); }
+});
+
+it("discards a prepared phone diagnostic journal if the user clears it before retry", async () => {
+  const diagnostics = new MobileDiagnosticsStore({ getItem: async () => null, setItem: async () => undefined });
+  const request = create(PhoneDiagnosticRequestSchema, { requestId: "retry", revision: 1n, sessionId: "native-task",
+    sessionGeneration: 3n, purpose: "Check the stall.", computerName: "Office", expiresAtMs: BigInt(Date.now() + 60_000) });
+  const finish = vi.fn<MobilePhoneDiagnosticsTransport["finish"]>().mockRejectedValue(new Error("Disconnected"));
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await diagnostics.hydrate();
+    await diagnostics.setEnabled(true);
+    diagnostics.record("js.stall", { elapsedMs: 1_234 });
+    await act(async () => root.render(createElement(MobilePhoneDiagnosticsCard, {
+      transport: { ownerKey: "original", read: async () => request, finish }, diagnostics, locale: "en",
+      metadata: { appVersion: "0.1.0", platform: "ios" },
+      colors
+    })));
+    const share = host.querySelector<HTMLButtonElement>('[aria-label="Share diagnostics"]')!;
+    await act(async () => share.click());
+    expect(finish).toHaveBeenCalledOnce();
+    await act(async () => diagnostics.clear());
+    await act(async () => share.click());
+    expect(finish).toHaveBeenCalledOnce();
   } finally { await act(async () => root.unmount()); host.remove(); }
 });

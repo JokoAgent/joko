@@ -14,13 +14,14 @@ import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./re
 it("asks the original phone viewing the task and admits one redacted attachment only after its consent", { timeout: 120_000 }, async () => {
   const toolName = "mcp__joko_session_helper__call_tool";
   const purpose = "Find the cause of the last connection stall.";
-  let ask = false;
+  const purposes: string[] = [];
   const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true, providerResponder: ({ request }) => {
-    if (!ask) return { kind: "text", text: "Ready." };
+    const requested = purposes.shift();
+    if (!requested) return { kind: "text", text: "Ready." };
     const tools = request.body["tools"] as readonly { function?: { name?: string } }[] | undefined;
     expect(tools?.some(definition => definition.function?.name === toolName)).toBe(true);
-    ask = false;
-    return { kind: "tool", name: toolName, callId: `diagnostics-${randomUUID()}`, arguments: { name: "request_phone_diagnostic_logs", args: { purpose } } };
+    return { kind: "tool", name: toolName, callId: `diagnostics-${randomUUID()}`,
+      arguments: { name: "request_phone_diagnostic_logs", args: { purpose: requested } } };
   } });
   const streams: AbortController[] = [];
   try {
@@ -44,13 +45,13 @@ it("asks the original phone viewing the task and admits one redacted attachment 
       expect((await iterator.next()).done).toBe(false);
       return () => { abort.abort(); void iterator.return?.().catch(() => undefined); };
     };
-    const send = async (label: string) => {
-      ask = true;
+    const send = async (label: string, requested = [purpose]) => {
+      purposes.push(...requested);
       const run = queueRunIdFrom(await submit(phone.clients.operation, phone.connectionId,
         sendInputMutation(task, start().sessionGeneration, label)));
       await waitFor(() => phone.clients.run.getRun({ runId: run }), value => value.run?.state === RunState.SUCCEEDED,
         "the original Pi tool turn", 25_000);
-      expect(ask).toBe(false);
+      expect(purposes).toEqual([]);
       return run;
     };
     await watch(other, [task]);
@@ -94,9 +95,14 @@ it("asks the original phone viewing the task and admits one redacted attachment 
     expect((await api.getPhoneDiagnosticRequest(start())).request).toBeUndefined();
     await waitFor(() => phone.clients.run.getRun({ runId: queued.runId }), value => value.run?.state === RunState.SUCCEEDED,
       "the accepted user attachment", 25_000);
-    await send("Ask again on my next ordinary input.");
+    const revised = "Check why the app stopped responding after reconnecting.";
+    await send("Ask again on my next ordinary input.", [purpose, revised, revised]);
     const next = (await api.getPhoneDiagnosticRequest(start())).request!;
     expect(next.requestId).not.toBe(pending.requestId);
+    expect(next).toMatchObject({ ...start(), purpose: revised, revision: 2n });
+    await expect(api.resolvePhoneDiagnosticRequest({ ...approve, requestId: next.requestId, expectedRevision: 1n }))
+      .rejects.toMatchObject({ code: Code.NotFound });
+    expect((await api.getPhoneDiagnosticRequest(start())).request).toEqual(next);
     const declined = await api.resolvePhoneDiagnosticRequest({ ...start(), requestId: next.requestId, expectedRevision: next.revision,
       decision: PhoneDiagnosticDecision.DECLINE });
     expect(declined).toMatchObject({ requestId: next.requestId, revision: next.revision, decision: PhoneDiagnosticDecision.DECLINE });

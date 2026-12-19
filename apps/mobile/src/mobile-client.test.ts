@@ -4,6 +4,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { ModelSourceKind, ModelSourceDescriptorSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema, MessageBlockSchema } from "@joko/contracts";
 import { RemoteHostSchema } from "@joko/contracts";
+import { PhoneDiagnosticDecision, PhoneDiagnosticRequestSchema, ResolvePhoneDiagnosticRequestResponseSchema } from "@joko/contracts";
 import { GetHostedAgentCatalogResponseSchema, ListProviderSharesResponseSchema, DecideProviderShareRequestResponseSchema,
   RevokeProviderShareLinkResponseSchema, SetProviderShareMemberResponseSchema, CreateProviderShareLinkResponseSchema,
   buildProviderSharingLink } from "@joko/contracts";
@@ -1810,6 +1811,40 @@ describe("mobile current task delegated reads", () => {
     network.readSession = vi.fn(async () => detail);
     return { network, owner, detail };
   }
+
+  it("rechecks phone diagnostic purpose, revision and expiry before sending any bytes", async () => {
+    const { network } = delegatedNetwork();
+    const request = create(PhoneDiagnosticRequestSchema, { requestId: "diagnostics-1", revision: 1n, sessionId: "session",
+      sessionGeneration: 8n, expiresAtMs: BigInt(Date.now() + 60_000), computerName: "Office", purpose: "Check the stall." });
+    const get = network.getPhoneDiagnosticRequest = vi.fn<NonNullable<MobileNetwork["getPhoneDiagnosticRequest"]>>()
+      .mockResolvedValue(request);
+    const resolve = network.resolvePhoneDiagnosticRequest = vi.fn<NonNullable<MobileNetwork["resolvePhoneDiagnosticRequest"]>>()
+      .mockResolvedValue(create(ResolvePhoneDiagnosticRequestResponseSchema, { requestId: request.requestId, revision: 1n,
+        decision: PhoneDiagnosticDecision.SHARE, queueItemId: "queue" }));
+    const app = client(network, memoryStorage(credential).storage); await app.start();
+    const transport = app.phoneDiagnosticsTransport()!;
+    const signal = new AbortController().signal;
+    const bytes = new Uint8Array([1, 2]);
+    expect(await transport.read(signal)).toEqual(request);
+    for (const change of [{ revision: 2n }, { purpose: "Check another problem." }, { computerName: "Home" },
+      { sessionGeneration: 9n }, { requestId: "diagnostics-2" }, { expiresAtMs: request.expiresAtMs + 1n }]) {
+      get.mockResolvedValueOnce({ ...request, ...change });
+      await expect(transport.finish(request, bytes, signal)).rejects.toThrow();
+    }
+    get.mockResolvedValueOnce(undefined);
+    await expect(transport.finish(request, bytes, signal)).rejects.toThrow();
+    const expired = { ...request, expiresAtMs: BigInt(Date.now()) };
+    await expect(transport.finish(expired, bytes, signal)).rejects.toThrow();
+    get.mockResolvedValueOnce(expired);
+    expect(await transport.read(signal)).toBeUndefined();
+    expect(resolve).not.toHaveBeenCalled();
+    await transport.finish(request, bytes, signal);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(credential, { requestId: request.requestId, expectedRevision: 1n,
+      sessionId: "session", sessionGeneration: 8n, diagnosticsJson: bytes, decision: PhoneDiagnosticDecision.SHARE }, expect.any(AbortSignal));
+    get.mockImplementationOnce(async () => { app.setForeground(false); return request; });
+    await expect(transport.finish(request, bytes, signal)).rejects.toThrow();
+    expect(resolve).toHaveBeenCalledOnce();
+  });
 
   it("reads header role only for the exact current task source without granting backend controls", async () => {
     const { network } = delegatedNetwork(); network.readTaskHeaderRole = vi.fn(async () => "worker" as const);

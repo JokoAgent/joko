@@ -60,8 +60,18 @@ export class PhoneDiagnosticRequests {
     if (!purpose.trim() || purpose.length > 400 || /[\0\r\n]/u.test(purpose)) throw new ConnectError("Explain why the logs are needed in one short sentence.", Code.InvalidArgument);
     for (const [id, request] of this.#active) if (request.value.expiresAtMs <= BigInt(this.#now()) && !request.flight) this.#active.delete(id);
     const previous = this.#active.get(sessionId);
+    if (previous?.decision !== undefined && !previous.receipt) {
+      throw new ConnectError("The original phone decision is still pending.", Code.FailedPrecondition);
+    }
     if (previous?.runId === run.id && previous.value.sessionGeneration === BigInt(generation)) {
+      if (previous.targetId !== targetId || previous.connection.id !== connection.id
+        || previous.connection.authKeyDigest !== connection.authKeyDigest || previous.connection.deviceId !== connection.deviceId
+        || previous.platform !== platform) throw this.#unavailable();
       if (previous.receipt) throw new ConnectError("The original phone has already decided on this request.", Code.FailedPrecondition);
+      if (previous.value.purpose !== purpose) {
+        // A changed explanation requires a fresh decision, with the original deadline.
+        previous.value = create(PhoneDiagnosticRequestSchema, { ...previous.value, purpose, revision: previous.value.revision + 1n });
+      }
       return previous.value;
     }
     if (!previous && this.#active.size >= 256) throw new ConnectError("Too many pending phone requests.", Code.ResourceExhausted);

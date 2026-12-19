@@ -2948,12 +2948,22 @@ export class MobileClient {
         const request = await get.call(this.network, credential, task.sessionId, generation, signal);
         assertCurrent(signal);
         if (request && !matches(request)) throw new Error("The phone diagnostic request belongs to a different task.");
-        return request;
+        return request && request.expiresAtMs > BigInt(Date.now()) ? request : undefined;
       },
       finish: async (request, bytes, caller) => {
         const signal = AbortSignal.any([caller, ownerSignal]);
         assertCurrent(signal);
-        if (!matches(request)) throw new Error("The phone diagnostic request belongs to a different task.");
+        if (!matches(request) || request.expiresAtMs <= BigInt(Date.now())) throw new Error("The phone diagnostic request is unavailable.");
+        if (bytes) {
+          // A poll can lag behind a changed purpose. Recheck without sending the journal.
+          const current = await get.call(this.network, credential, task.sessionId, generation, signal);
+          assertCurrent(signal);
+          if (!current || !matches(current) || current.requestId !== request.requestId || current.revision !== request.revision
+            || current.purpose !== request.purpose || current.computerName !== request.computerName
+            || current.expiresAtMs !== request.expiresAtMs || current.expiresAtMs <= BigInt(Date.now())) {
+            throw new Error("The phone diagnostic request changed.");
+          }
+        }
         const decision = bytes ? PhoneDiagnosticDecision.SHARE : PhoneDiagnosticDecision.DECLINE;
         const receipt = await resolve.call(this.network, credential, { requestId: request.requestId, expectedRevision: request.revision,
           sessionId: task.sessionId, sessionGeneration: generation, decision, ...(bytes ? { diagnosticsJson: bytes } : {}) }, signal);
