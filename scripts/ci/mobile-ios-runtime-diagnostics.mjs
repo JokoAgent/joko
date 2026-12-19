@@ -7,6 +7,19 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 
+export const terminalScreenshots = ["11-device-terminal-original-output", "11-device-terminal-ended"];
+
+export function terminalVerified(requests, steps) {
+  const expected = ["CreateDeviceTerminal", "WriteDeviceTerminal", "CloseDeviceTerminal"];
+  const changes = requests.filter(row => expected.includes(row.method));
+  return changes.length === expected.length * 2 && expected.every((method, index) => {
+    const request = changes[index * 2], response = changes[index * 2 + 1];
+    return request.method === method && request.status === undefined && response.method === method && response.status === 200;
+  }) && requests.some(row => row.method === "WatchDeviceTerminal" && row.status === undefined)
+    && requests.some(row => row.method === "ClaimDeviceTerminalView" && row.status === 200)
+    && terminalScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported));
+}
+
 export const pairedDraftPhases = ["first", "second", "routes", "clear", "reply", "clear-reply"];
 export const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-routes", "13-paired-draft-cleared"];
 

@@ -507,10 +507,10 @@ final class JokoConnectionUITests: XCTestCase {
         let observed = app.webViews.firstMatch.descendants(matching: .any).matching(NSPredicate(
             format: "label CONTAINS %@ OR value CONTAINS %@", output, output)).firstMatch
         XCTAssertTrue(observed.waitForExistence(timeout: 25), "The original PTY bytes must reach the native terminal WebView.")
-        reportCheckpoint("11-device-terminal-original-output")
         screenshot("11-device-terminal-original-output")
         tapModelControl(app.buttons["Close terminal"].firstMatch, "close the original terminal")
         XCTAssertTrue(app.staticTexts["Terminal ended."].firstMatch.waitForExistence(timeout: 15))
+        screenshot("11-device-terminal-ended")
         tapModelControl(app.buttons["deviceTerminal.back"].firstMatch, "back to the original Desktop details")
         XCTAssertTrue(app.buttons["Open terminal"].firstMatch.waitForExistence(timeout: 10))
         tapModelControl(app.buttons["Back to Devices"].firstMatch, "back to paired devices")

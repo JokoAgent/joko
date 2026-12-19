@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { observeWallpaperFrame, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 import { assertNoNotificationStartupError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
   locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
-  readUiTestSummary, recoverSimulatorApplicationLaunch,
+  readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
   simulatorApplicationLookupLabels, simulatorProcessLookupLabels, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
 
 const exec = promisify(execFile);
@@ -537,7 +537,7 @@ function startWorkspacePdfFixture() {
         && message.status >= 100 && message.status <= 599 && serverInfoResponses.length < 8) {
         serverInfoResponses.push({ status: message.status, elapsedMs: Date.now() - started });
       }
-    } else if (message.kind === "simulatorDeviceTerminal" && pairingWindowRequested && terminalRequests.length < 128
+    } else if (message.kind === "simulatorDeviceTerminal" && pairingWindowRequested && terminalRequests.length <= 128
       && typeof message.method === "string" && /^[A-Za-z]{1,64}$/u.test(message.method)
       && (message.status === undefined || Number.isInteger(message.status) && message.status >= 100 && message.status <= 599)) {
       terminalRequests.push({ method: message.method, status: message.status, elapsedMs: Date.now() - started });
@@ -587,6 +587,7 @@ function startWorkspacePdfFixture() {
     get pairingCode() { return pairingCode; },
     get paired() { return paired; },
     get pairingRequests() { return issuedCodes.length; },
+    terminalObservations: () => [...terminalRequests],
     computerReceipt(phase) {
       if (!paired || exit || childError) return undefined;
       if (!computerRequests.has(phase)) {
@@ -728,7 +729,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
-    ...(verifyWorkspacePdf ? [...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots,
+    ...(verifyWorkspacePdf ? [...terminalScreenshots, ...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots,
       runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot, ...protectedPdfScreenshots] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots, ...groupPhotoScreenshots, ...computerScreenshots];
   const homeSearchScreenshot = "11-home-search-above-keyboard";
@@ -736,6 +737,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
     "11-pdf-address-and-key-confirmed", "11-pdf-identity-check-tapped", "11-pdf-identity-confirmed", "11-pdf-pairing-available",
     "11-pdf-pairing-request-tapped", "11-pdf-pairing-code-issued", "11-pdf-pairing-submitted", "11-pdf-paired-task-visible",
+    "11-device-terminal-closed",
     "11-home-search-waiting-for-field", "11-home-search-field-tapped", "11-home-search-keyboard-visible", "11-home-search-field-above-keyboard",
     "11-home-search-nonmatching-task-hidden", "11-home-search-matching-query-entered",
     "11-partner-directory-back-tapped", "11-partner-directory-back-retapped", "11-partner-directory-home-restored", "11-pdf-original-task-tapped",
@@ -957,6 +959,9 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       return { name, screenshotExported: true, sha256: createHash("sha256").update(bytes).digest("hex") };
     });
     screenshotCount = steps.filter(step => step.screenshotExported).length;
+    const terminalCalls = workspacePdf?.terminalObservations();
+    const terminal = terminalCalls && { calls: terminalCalls.length,
+      passed: terminalCalls.length <= 128 && terminalVerified(terminalCalls, steps) };
     const pdfTask = workspacePdf === undefined ? undefined : {
       pdfSha256: workspacePdf.inputs?.pdfSha256, pairingRequests: workspacePdf.pairingRequests,
       pairedIosDevice: workspacePdf.paired,
@@ -1010,12 +1015,12 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       passed: handoffReceipt?.verified === "true" && handoffFrame !== undefined && handoffClosedFrame !== undefined } : undefined;
     save("gui-steps.json", { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId, sdkRuntime,
       steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
-      groupPhoto, protectedPdf, computers,
+      terminal, groupPhoto, protectedPdf, computers,
       testExitSucceeded: !executionError, passed: !executionError && summary.result === "Passed" && summary.passedTests === 1
         && summary.failedTests === 0 && summary.skippedTests === 0 && steps.every(step => step.screenshotExported)
         && (!verifyWorkspacePdf || pdfTask?.passed === true && modelPicker?.passed === true && externalImport?.passed === true
           && pairedDraft?.passed === true && wallpaper?.passed === true && runtimeHandoff?.passed === true && groupPhoto?.passed === true
-          && protectedPdf?.passed === true && computers?.passed === true) });
+          && protectedPdf?.passed === true && computers?.passed === true && terminal?.passed === true) });
     if (executionError || summary.result !== "Passed") {
       try {
         exportFirstAddressFailure(screenshots, attachments, { requests, unexpectedRequests, steps, progress });
@@ -1029,7 +1034,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       || !steps.every(step => step.screenshotExported) || requests !== 2 || unexpectedRequests !== 0
       || (verifyWorkspacePdf && (pdfTask?.passed !== true || modelPicker?.passed !== true || externalImport?.passed !== true
         || pairedDraft?.passed !== true || wallpaper?.passed !== true || runtimeHandoff?.passed !== true || groupPhoto?.passed !== true
-        || protectedPdf?.passed !== true || computers?.passed !== true))) {
+        || protectedPdf?.passed !== true || computers?.passed !== true || terminal?.passed !== true))) {
       throw new Error("The actual UI test or its complete screenshot/transport receipts did not pass; see gui-summary.json and gui-steps.json.");
     }
     // XCTest activates the already observed reopened occurrence. A replacement
@@ -1038,8 +1043,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const pid = await assertIdentity("post-ui-test");
     return { passed: true, test: "JokoConnectionUITests/testConnectionPageInteractions", sourceCommit: expectedSha, sdkRuntime,
       executableSha256: expectedHash, simulatorUdid: udid, bundleId, pid, screenshotCount, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
-      computers,
-      scope: pdfTask ? "Connection-page checks, native PDF copy and paste, paired draft revisions, model favorites, cross-project history import, wallpaper reading appearance, the original runtime handoff, two paired computers and phone diagnostic consent."
+      terminal, groupPhoto, protectedPdf, computers,
+      scope: pdfTask ? "Connection-page checks, native terminal output and closure, PDF copy and protected sharing, paired draft revisions, model favorites, cross-project history import, wallpaper reading appearance, group photos, the original runtime handoff, two paired computers and phone diagnostic consent."
         : "Connection-page modes, address typing and validation, the local error and cancellation, retained draft, theme changes and selected CONNECT invitation configuration." };
   } catch (error) {
     uiFailed = true;
@@ -1320,6 +1325,7 @@ async function main() {
       process.stdout.write(startupDiagnosticsOnly ? "Owned Simulator startup commands and framebuffer capture passed; no application GUI was tested.\n"
         : "Actual Joko Simulator startup, reopen and connection-page UI operations passed.\n");
       if (result.gui?.pdfTask?.passed) process.stdout.write("An actual paired task copied Quartz from its original workspace PDF and pasted Quartz into the same task.\n");
+      if (result.gui?.terminal?.passed) process.stdout.write("The paired device produced the exact PTY reply with one create, one write and one close.\n");
       if (result.gui?.modelPicker?.passed) process.stdout.write("Both native model pickers showed provider-scoped favorites. Confirming the fast medium favorite changed only the paired task and started no run.\n");
       if (result.gui?.pairedDraft?.passed) process.stdout.write("The original native editor applied two consecutive paired drafts and a clear, then wrote back without starting a Run.\n");
       if (result.gui?.externalImport?.passed) process.stdout.write("Native history import required confirmation, displayed progress, and opened the original Codex task from the two-project batch.\n");

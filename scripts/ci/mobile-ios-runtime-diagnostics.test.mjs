@@ -3,8 +3,26 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
 import { assertNoNotificationStartupError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
-  pairedDraftScreenshots, pairedDraftVerified, parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
+  pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified, parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
+
+test("requires the original iOS PTY frames and a single ordered create, write and close", () => {
+  const steps = ["11-device-terminal-original-output", "11-device-terminal-ended"].map(name => ({ name, screenshotExported: true }));
+  assert.deepEqual(terminalScreenshots, steps.map(item => item.name));
+  const ok = method => [{ method }, { method, status: 200 }];
+  const requests = [...ok("CreateDeviceTerminal"), { method: "WatchDeviceTerminal" }, ...ok("ClaimDeviceTerminalView"),
+    ...ok("ResizeDeviceTerminal"), ...ok("WriteDeviceTerminal"), ...ok("CloseDeviceTerminal")];
+  assert.equal(terminalVerified(requests, steps), true);
+  for (const step of steps) assert.equal(terminalVerified(requests, steps.filter(item => item !== step)), false);
+  for (const row of requests.filter(row => row.method !== "ResizeDeviceTerminal" && (row.status || row.method === "WatchDeviceTerminal"))) {
+    assert.equal(terminalVerified(requests.filter(item => item !== row), steps), false);
+  }
+  for (const method of ["CreateDeviceTerminal", "WriteDeviceTerminal", "CloseDeviceTerminal"]) {
+    assert.equal(terminalVerified([...requests, ...ok(method)], steps), false);
+    assert.equal(terminalVerified(requests.map(row => row.method === method && row.status ? { ...row, status: 403 } : row), steps), false);
+  }
+  assert.equal(terminalVerified([...requests.slice(-2), ...requests.slice(0, -2)], steps), false);
+});
 
 test("requires the iOS draft reference chips frame and the paired node's readback of all revisions", () => {
   const steps = ["first", "second", "routes", "cleared"].map(phase => ({ name: `13-paired-draft-${phase}`, screenshotExported: true }));
