@@ -37,6 +37,18 @@ def run(root, command):
                       XDG_CURRENT_DESKTOP="GNOME", LANG="C.UTF-8", LC_ALL="C.UTF-8",
                       PULSE_SERVER=f"unix:{root}/native", PULSE_SINK="joko_voice")
     os.environ.pop("NO_AT_BRIDGE", None)
+    # In a fresh profile Orca starts Say All on every document load. Use
+    # its keyboard-reading preference so a page being read in the background
+    # cannot supply audio for a focus announcement. Leave focus speech,
+    # voice, verbosity, roles and descriptions at their shipped defaults.
+    preferences = root / "data" / "orca"
+    preferences.mkdir(parents=True)
+    (preferences / "user-settings.conf").write_text(json.dumps({
+        "general": {"startingProfile": ["Default", "default"]},
+        "profiles": {"default": {"profile": ["Default", "default"], "sayAllOnLoad": False,
+                                 "keybindings": {}, "pronunciations": {}}},
+        "keybindings": {}, "pronunciations": {},
+    }))
     ready = threading.Event()
     marker = root / "active"
     marker.write_text("")

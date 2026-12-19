@@ -1901,6 +1901,7 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-provisional-model-group-mounted-browser.e2e.test.ts src/real-pi-thinking-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/provisional-model-group.log"
 
       - name: Hear pinned task locations and Worker identities through Orca (Linux)
+        id: orca
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 10
         shell: bash
@@ -1915,6 +1916,15 @@ jobs:
         env:
           XDG_SESSION_TYPE: x11
           WAYLAND_DISPLAY: ""
+
+      - name: Preserve the keyboard and speech test results without the desktop transcript
+        if: ${{ !cancelled() && (steps.orca.outcome == 'success' || steps.orca.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-orca-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/joko-ci-logs/orca.log
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Check committed workspace trust and the paired Collaboration project (Linux)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}

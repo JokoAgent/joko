@@ -18,7 +18,7 @@ export function readerLaunch(executablePath: string): LaunchOptions {
 }
 
 const execute = promisify(execFile);
-const key = (name: "shift+Tab" | "Tab" | "Right") => execute("xdotool", ["key", name], { timeout: 3_000 });
+const key = (name: "shift+Tab" | "Control_L" | "Tab" | "Right") => execute("xdotool", ["key", name], { timeout: 3_000 });
 
 const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/gu, " ").trim();
 
@@ -44,14 +44,21 @@ export async function withAnnouncement(label: string, terms: string[], target: L
   await writeFile(marker, prior);
   let missing = terms, fragments = 0, frames = 0;
   try {
+    // Interrupt only the previous utterance using Orca's normal stop key.
+    // Never interrupt the target announcement or reuse its predecessor.
+    await key("Control_L");
     const started = Date.now();
     for (;;) {
       await delay(100);
       const lines = (await readFile(settling, "utf8")).split("\n");
       const last = lines.at(-2);
       if (Date.now() - (last ? Number(JSON.parse(last)[0]) : started) > 800) break;
-      if (Date.now() - started > 15_000) throw new Error(`Orca ${label}: previous speech did not settle`);
+      if (Date.now() - started > 15_000) {
+        const messages = lines.slice(0, -1).filter(line => JSON.parse(line)[1] !== null).length;
+        throw new Error(`Orca ${label}: previous speech did not settle (${messages} fragments, ${lines.length - 1 - messages} voiced frames)`);
+      }
     }
+    if (await focused(target) || (fromRadio && !await focused(fromRadio))) throw new Error(`Orca ${label}: focus moved before the keystroke`);
     await writeFile(events, "", { flag: "wx", mode: 0o600 });
     await writeFile(marker, id);
     await key(fromRadio ? "Right" : "Tab");
