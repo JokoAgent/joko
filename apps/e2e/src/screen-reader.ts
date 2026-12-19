@@ -1,11 +1,14 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { LaunchOptions } from "playwright-core";
+import { promisify } from "node:util";
+import type { LaunchOptions, Locator } from "playwright-core";
 
 const directory = process.env.JOKO_ORCA_SESSION;
-if (directory && (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "linux")) {
+if (directory && (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "linux"
+  || !/^:\d+(?:\.\d+)?$/u.test(process.env.DISPLAY ?? "") || !process.env.DBUS_SESSION_BUS_ADDRESS)) {
   throw new Error("Screen reader observations require the isolated Linux desktop.");
 }
 
@@ -14,18 +17,45 @@ export function readerLaunch(executablePath: string): LaunchOptions {
     : { executablePath, headless: true };
 }
 
+const execute = promisify(execFile);
+const key = (name: "shift+Tab" | "Tab" | "Right") => execute("xdotool", ["key", name], { timeout: 3_000 });
+
 const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/gu, " ").trim();
 
 // Each action gets a new observation window. Never print the desktop transcript or the workspace path.
-export async function withAnnouncement(label: string, terms: string[], action: () => Promise<void>): Promise<void> {
-  if (!directory) return action();
+export async function withAnnouncement(label: string, terms: string[], target: Locator, fromRadio?: Locator): Promise<void> {
+  if (!directory) return fromRadio ? fromRadio.press("ArrowRight") : target.focus();
+  const page = target.page();
+  await page.bringToFront();
+  const focused = (locator: Locator) => locator.evaluate(element => document.hasFocus() && document.activeElement === element);
+  if (!fromRadio) {
+    // Programmatic focus can be coalesced with the preceding mouse or page
+    // change. Start one tab stop back and enter through the desktop keyboard.
+    await target.focus();
+    await key("shift+Tab");
+    if (await focused(target)) throw new Error(`Orca ${label}: Shift+Tab did not leave the target`);
+  } else if (!await focused(fromRadio)) throw new Error(`Orca ${label}: the original radio lost focus`);
   const marker = join(directory, "active");
   const id = randomUUID(), events = join(directory, id);
-  await writeFile(events, "", { flag: "wx", mode: 0o600 });
-  await writeFile(marker, id);
+  // Drain previous speech into a separate file. Its words and audio can
+  // never count towards the announcement for this keystroke.
+  const prior = randomUUID(), settling = join(directory, prior);
+  await writeFile(settling, "", { flag: "wx", mode: 0o600 });
+  await writeFile(marker, prior);
   let missing = terms, fragments = 0, frames = 0;
   try {
-    await action();
+    const started = Date.now();
+    for (;;) {
+      await delay(100);
+      const lines = (await readFile(settling, "utf8")).split("\n");
+      const last = lines.at(-2);
+      if (Date.now() - (last ? Number(JSON.parse(last)[0]) : started) > 800) break;
+      if (Date.now() - started > 15_000) throw new Error(`Orca ${label}: previous speech did not settle`);
+    }
+    await writeFile(events, "", { flag: "wx", mode: 0o600 });
+    await writeFile(marker, id);
+    await key(fromRadio ? "Right" : "Tab");
+    if (!await focused(target)) throw new Error(`Orca ${label}: keyboard did not focus the original target`);
     const until = Date.now() + 20_000;
     while (Date.now() < until) {
       await delay(100);
@@ -38,6 +68,7 @@ export async function withAnnouncement(label: string, terms: string[], action: (
       const lastMessage = records.findLastIndex(([, message]) => message !== null);
       frames = lastMessage < 0 ? 0 : records.length - lastMessage - 1;
       if (!missing.length && frames >= 3 && Date.now() - records.at(-1)![0] > 450) {
+        if (!await focused(target)) throw new Error(`Orca ${label}: focus changed during speech`);
         console.info(`Orca ${label}: ${terms.join(", ")} verified, ${fragments} speech fragments, ${frames} voiced frames after the final fragment`);
         return;
       }

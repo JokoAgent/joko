@@ -94,8 +94,8 @@ describe("mounted Collaboration Goal product chain", () => {
     const indigo = picker.getByRole("radio", { name: original.displayName, exact: true });
     await picker.locator(".partner-avatar--orbit").waitFor({ state: "visible" });
     expect(await standard.isChecked()).toBe(true);
-    await withAnnouncement("local standard", ["Standard Worker"], () => standard.focus());
-    await withAnnouncement("local partner", [original.displayName, description], () => standard.press("ArrowRight"));
+    await withAnnouncement("local standard", ["Standard Worker"], standard);
+    await withAnnouncement("local partner", [original.displayName, description], indigo, standard);
     expect(await indigo.isChecked()).toBe(true);
     await page.keyboard.press("ArrowLeft");
     expect(await standard.isChecked()).toBe(true);

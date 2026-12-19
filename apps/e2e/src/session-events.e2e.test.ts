@@ -1336,7 +1336,7 @@ describe("session host, durable events, and reconnect semantics", () => {
           expect(node?.role?.value).toBe("button");
           expect(node?.name?.value).toContain(`${title} · ${location} · `);
           expect(await row.evaluate(element => (element as HTMLButtonElement).tabIndex)).toBe(0);
-          await withAnnouncement(container, [title, ...words], () => row.focus());
+          await withAnnouncement(container, [title, ...words], row);
         }
       };
       await verifyLayout(".session-section--pinned");

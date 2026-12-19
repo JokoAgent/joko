@@ -114,8 +114,8 @@ it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR
       const standard = picker.getByRole("radio", { name: "Standard Worker", exact: true });
       const amber = picker.getByRole("radio", { name: original.displayName, exact: true });
       expect(await standard.isChecked()).toBe(true);
-      await withAnnouncement("remote standard", ["Standard Worker"], () => standard.focus());
-      await withAnnouncement("remote partner", [original.displayName, description, computer], () => standard.press("ArrowRight"));
+      await withAnnouncement("remote standard", ["Standard Worker"], standard);
+      await withAnnouncement("remote partner", [original.displayName, description, computer], amber, standard);
       expect(await amber.isChecked()).toBe(true);
       const hint = `${description} · Uses the Partner profile on ${computer}.`;
       await picker.getByText(hint, { exact: true }).waitFor();
