@@ -676,8 +676,8 @@ describe("Shared conversation UI receipts", () => {
   });
   it("does not revive a dismissed failure when an earlier room poll finishes after the read receipt", async () => {
     const f = setup();
-    const failed = create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: { ...room,
-      pendingFailures: [{ executionId: "job", lease: 1n, sourceMessageId: "old" }] } } });
+    const pointer = create(wire.PartnerNetworkFailurePointerSchema, { executionId: "job", lease: 1n, sourceMessageId: "old" });
+    const failed = create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: { ...room, pendingFailures: [pointer] } } });
     f.api.getPartnerNetwork.mockResolvedValueOnce(failed);
     f.api.managePartnerNetwork.mockResolvedValueOnce(create(wire.ManagePartnerNetworkResponseSchema, { room: { ...room, revision: 2n } }));
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
