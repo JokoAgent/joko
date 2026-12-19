@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { MAXIMUM_AUDIO_DURATION_MS, type AsrEvent, type AsrProvider, type AsrStartRequest, type AudioChunk } from "@joko/voice-input";
 import type { LocalAsrPaths } from "./local-asr-models.js";
+import { quietSpeechCut, rate } from "./local-asr-segment.js";
 
 export interface LocalDecoder {
   readonly closed?: boolean;
@@ -9,7 +10,6 @@ export interface LocalDecoder {
   close(): Promise<void>;
 }
 
-const rate = 16_000;
 const unavailable = () => new Error("Offline speech recognition unavailable.");
 
 export class LocalSpeechWorker implements LocalDecoder {
@@ -49,19 +49,6 @@ export class LocalSpeechWorker implements LocalDecoder {
     this.#pending?.reject();
     return this.#closed ??= this.#worker.terminate().then(() => undefined);
   }
-}
-
-// Search 200 ms energy windows in 20 ms steps. Prefer the latest equally
-// quiet interval to avoid needlessly short segments in a continuous phrase.
-export function quietSpeechCut(samples: Float32Array, begin: number, end: number): number {
-  const width = rate / 5;
-  let best = Infinity, cut = end;
-  for (let offset = begin; offset + width <= end; offset += rate / 50) {
-    let energy = 0;
-    for (let i = offset; i < offset + width; i++) energy += samples[i]! ** 2;
-    if (energy <= best) { best = energy; cut = offset + width / 2; }
-  }
-  return cut;
 }
 
 export function joinSpeech(left: string, right: string): string {

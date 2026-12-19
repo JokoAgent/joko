@@ -8,7 +8,8 @@ import { VoiceInputTerminalOutcome } from "@joko/contracts";
 import type { AsrEvent } from "@joko/voice-input";
 import { afterEach, expect, it, vi } from "vitest";
 import { LocalAsrModels } from "./local-asr-models.js";
-import { LocalAsrProvider, joinSpeech, quietSpeechCut } from "./local-asr-provider.js";
+import { LocalAsrProvider, joinSpeech } from "./local-asr-provider.js";
+import { quietSpeechCut, speechDecoderInput } from "./local-asr-segment.js";
 import { registerLocalAsr } from "./local-asr.js";
 
 const temporary: string[] = [];
@@ -65,6 +66,21 @@ it("fences a different window's cancellation and removes a partial download when
   await task;
   expect(await readdir(root)).toEqual([]);
   expect((await models.status()).state).toBe("missing");
+});
+
+it("keeps every PCM sample between complete quiet windows even for a fractional final frame", () => {
+  for (const length of [1, 319, 320, 321, 16_000 * 28]) {
+    const pcm = new Float32Array(length).fill(0.25);
+    pcm[length - 1] = -0.5;
+    const segment = speechDecoderInput(pcm);
+    const start = 3_200, end = start + length;
+    expect(segment.length).toBe(2 * start + Math.ceil(length / 320) * 320);
+    expect(segment.subarray(0, start).every(sample => sample === 0)).toBe(true);
+    expect(segment.subarray(start, end).every((sample, index) => sample === pcm[index])).toBe(true);
+    expect(segment.subarray(end).every(sample => sample === 0)).toBe(true);
+    segment.fill(0);
+    expect(pcm.at(-1)).toBe(-0.5);
+  }
 });
 
 it("cuts on the quiet interval and preserves the exact tail while a partial decode is pending", async () => {
