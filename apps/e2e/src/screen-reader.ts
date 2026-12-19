@@ -66,7 +66,7 @@ export async function withAnnouncement(label: string, terms: string[], target: L
     await writeFile(events, "", { flag: "wx", mode: 0o600 });
     await writeFile(marker, id);
     await key(fromRadio ? "Right" : "Tab");
-    const until = Date.now() + 20_000;
+    const pressedAt = Date.now();
     // XTest returns when the key is queued. AT-SPI and Chromium can process
     // it later. Wait for this single action without injecting another one.
     const focusDeadline = Date.now() + 3_000;
@@ -74,7 +74,11 @@ export async function withAnnouncement(label: string, terms: string[], target: L
       if (Date.now() >= focusDeadline) throw new Error(`Orca ${label}: keyboard did not focus the original target`);
       await delay(50);
     }
-    while (Date.now() < until) {
+    // Orca may read both full project paths when entering a pinned row.
+    // Keep the original deadline for the first speech, but allow a long
+    // utterance to finish before checking for silence.
+    let lastEvent = pressedAt, lastSpeech = pressedAt;
+    while (Date.now() - pressedAt < 45_000 && Date.now() - lastEvent < 20_000) {
       await delay(100);
       const lines = (await readFile(events, "utf8")).split("\n").slice(0, -1);
       const records = lines.map(line => JSON.parse(line) as [number, string | null]);
@@ -83,13 +87,17 @@ export async function withAnnouncement(label: string, terms: string[], target: L
       missing = terms.filter(term => !spoken.includes(` ${normalize(term)} `));
       fragments = text.length;
       const lastMessage = records.findLastIndex(([, message]) => message !== null);
+      if (lastMessage >= 0) {
+        lastSpeech = records[lastMessage]![0];
+        lastEvent = records.at(-1)![0];
+      }
       frames = lastMessage < 0 ? 0 : records.length - lastMessage - 1;
-      if (!missing.length && frames >= 3 && Date.now() - records.at(-1)![0] > 450) {
+      if (!missing.length && frames >= 3 && Date.now() - lastEvent > 450) {
         if (!await focused(target)) throw new Error(`Orca ${label}: focus changed during speech`);
         console.info(`Orca ${label}: ${terms.join(", ")} verified, ${fragments} speech fragments, ${frames} voiced frames after the final fragment`);
         return;
       }
     }
-    throw new Error(`Orca ${label}: missing [${missing.join(", ")}], ${fragments} speech fragments, ${frames} voiced frames`);
+    throw new Error(`Orca ${label}: missing [${missing.join(", ")}], ${fragments} speech fragments, ${frames} voiced frames, last speech at ${lastSpeech - pressedAt} ms, last event at ${lastEvent - pressedAt} ms, waited ${Date.now() - pressedAt} ms`);
   } finally { await writeFile(marker, ""); }
 }
