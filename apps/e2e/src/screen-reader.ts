@@ -18,7 +18,7 @@ export function readerLaunch(executablePath: string): LaunchOptions {
 }
 
 const execute = promisify(execFile);
-const key = (name: "shift+Tab" | "Control_L" | "Tab" | "Right") => execute("xdotool", ["key", name], { timeout: 3_000 });
+const key = (name: "shift+Tab" | "Control_L" | "Insert+a" | "Tab" | "Right") => execute("xdotool", ["key", name], { timeout: 3_000 });
 
 const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/gu, " ").trim();
 
@@ -47,13 +47,17 @@ export async function withAnnouncement(label: string, terms: string[], target: L
     // Interrupt only the previous utterance using Orca's normal stop key.
     // Never interrupt the target announcement or reuse its predecessor.
     await key("Control_L");
+    // Orca treats a native radio group as browse content on Tab. Switch
+    // to focus mode on the checked radio so Right operates the group.
+    // The mode announcement belongs to the preceding window, too.
+    if (fromRadio) await key("Insert+a");
     const started = Date.now();
     for (;;) {
       await delay(100);
       const lines = (await readFile(settling, "utf8")).split("\n");
       const last = lines.at(-2);
       if (Date.now() - (last ? Number(JSON.parse(last)[0]) : started) > 800) break;
-      if (Date.now() - started > 15_000) {
+      if (Date.now() - started > 25_000) {
         const messages = lines.slice(0, -1).filter(line => JSON.parse(line)[1] !== null).length;
         throw new Error(`Orca ${label}: previous speech did not settle (${messages} fragments, ${lines.length - 1 - messages} voiced frames)`);
       }
@@ -62,8 +66,14 @@ export async function withAnnouncement(label: string, terms: string[], target: L
     await writeFile(events, "", { flag: "wx", mode: 0o600 });
     await writeFile(marker, id);
     await key(fromRadio ? "Right" : "Tab");
-    if (!await focused(target)) throw new Error(`Orca ${label}: keyboard did not focus the original target`);
     const until = Date.now() + 20_000;
+    // XTest returns when the key is queued. AT-SPI and Chromium can process
+    // it later. Wait for this single action without injecting another one.
+    const focusDeadline = Date.now() + 3_000;
+    while (!await focused(target)) {
+      if (Date.now() >= focusDeadline) throw new Error(`Orca ${label}: keyboard did not focus the original target`);
+      await delay(50);
+    }
     while (Date.now() < until) {
       await delay(100);
       const lines = (await readFile(events, "utf8")).split("\n").slice(0, -1);
