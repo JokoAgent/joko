@@ -228,13 +228,37 @@ async function editGroupDraftImage(draw?: boolean): Promise<void> {
   await act(async () => { await vi.runOnlyPendingTimersAsync(); });
   expect(document.querySelector(".workspace-image-lightbox")).toBeNull();
 }
+it("keeps the original group unread while its document is blurred or a modal covers the timeline", async () => {
+  const f = fixture();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await act(async () => { root.render(<PartnerGroupPage controller={f.controller} groupId={f.group.id} t={t} onOpenNavigation={() => undefined} />); await settle(); });
+  const report = observers.at(-1)!;
+  const entry = (intersectionRatio: number) => ({ target: host.querySelector(".partner-group-last")!, isIntersecting: true, intersectionRatio }) as IntersectionObserverEntry;
+  await act(async () => report([entry(1)], {} as IntersectionObserver));
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  await act(async () => button(m.settings).click());
+  focus.mockReturnValue(true);
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+    report([entry(1)], {} as IntersectionObserver);
+    await settle();
+  });
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  await act(async () => report([entry(0.1)], {} as IntersectionObserver));
+  await act(async () => { button(m.cancel, document.querySelector('[role="dialog"]')!).click(); await settle(); });
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  await act(async () => observers.at(-1)!([entry(1)], {} as IntersectionObserver));
+  expect(f.api.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 5n, expect.any(AbortSignal));
+});
+
 it("acknowledges only observed messages and exposes plan retry, reassignment, continuation and authenticated handoff actions", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const f = fixture(), plan = create(wire.PartnerGroupPlanSchema, { id: "plan-one", groupId: f.group.id, revision: { value: 2n }, status: wire.PartnerGroupPlanStatus.WAITING, currentStep: 0,
     organizerName: "Alex", steps: [{ position: 0, partnerId: "first", partnerName: "Alex", task: "Create result", status: wire.PartnerGroupStepStatus.FAILED }, { position: 1, partnerId: "second", partnerName: "Alex", task: "Review result", status: wire.PartnerGroupStepStatus.PENDING }] });
   f.setPlans([plan]); f.setMessages([create(wire.PartnerGroupMessageSchema, { id: "plan-message", sequence: 4n, kind: wire.PartnerGroupMessageKind.PLAN, planId: plan.id }),
     create(wire.PartnerGroupMessageSchema, { id: "handoff-message", sequence: 5n, kind: wire.PartnerGroupMessageKind.MESSAGE, authorKind: wire.PartnerGroupAuthorKind.PARTNER, content: "Ready", files: ["result.txt"] })]);
   await act(async () => { root.render(<PartnerGroupPage controller={f.controller} groupId={f.group.id} t={t} onOpenNavigation={() => undefined} />); await settle(); }); expect(f.api.markRead).not.toHaveBeenCalled();
-  await act(async () => { observers.at(-1)!([{ isIntersecting: true }] as IntersectionObserverEntry[], {} as IntersectionObserver); await settle(); }); expect(f.api.markRead).toHaveBeenCalledWith(f.group.id, 5n, expect.any(AbortSignal));
+  await act(async () => { observers.at(-1)!([{ target: host.querySelector(".partner-group-last")!, isIntersecting: true, intersectionRatio: 1 }] as IntersectionObserverEntry[], {} as IntersectionObserver); await settle(); }); expect(f.api.markRead).toHaveBeenCalledWith(f.group.id, 5n, expect.any(AbortSignal));
   await act(async () => button(`${m.reassign} 1`).click());
   await act(async () => { document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[1]!.click(); await settle(); }); expect(f.api.planEdit).toHaveBeenCalledWith(f.group.id, expect.objectContaining({ id: plan.id }), 0, wire.PartnerGroupPlanEditAction.REASSIGN, "second", expect.any(AbortSignal));
   await act(async () => { button(m.retry).click(); await settle(); }); expect(f.api.planAction).toHaveBeenCalledWith(f.group.id, expect.objectContaining({ id: plan.id }), wire.PartnerGroupPlanAction.RETRY, expect.any(AbortSignal));

@@ -7,6 +7,7 @@ import { createPartnerMemberSearch } from "@joko/contracts";
 import * as pinyinSearch from "pinyin-pro";
 import type { AppController } from "../controller.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
+import { observePartnerTimelineExposure, partnerTimelineExposed } from "../partner-group-visibility.js";
 import { GroupPinButton, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
 import type { ArtifactView, AttachmentDraft, PartnerProfileView } from "../model.js";
 import type { Translator } from "./types.js";
@@ -155,9 +156,26 @@ export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation }: {
     observer.observe(host); observer.observe(body); return () => observer.disconnect();
   }, [view, !!detail]);
   useEffect(() => { const abort = new AbortController(); void controller.listPartners(undefined, abort.signal).then(result => { if (!abort.signal.aborted) setPartners(result.partners); }).catch(() => undefined); return () => abort.abort(); }, [controller, key]);
-  useEffect(() => { const element = last.current, host = timeline.current; if (!element || !host || !detail?.messages.length) return;
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) view?.markVisible(detail.messages.at(-1)!.sequence); }, { root: host, threshold: .6 }); observer.observe(element); return () => observer.disconnect();
-  }, [view, detail?.messages.at(-1)?.sequence]);
+  const tail = detail?.messages.at(-1);
+  useLayoutEffect(() => {
+    const element = last.current, host = timeline.current;
+    if (!element || !host || !tail || !view || state.status !== "ready") return;
+    let active = true, visible = false;
+    const check = () => {
+      if (active && visible && last.current === element && element.isConnected && partnerTimelineExposed(host)) {
+        view.markVisible(tail.sequence);
+      }
+    };
+    const observer = new IntersectionObserver(entries => {
+      const current = entries.findLast(entry => entry.target === element);
+      if (!current) return;
+      visible = current.isIntersecting && current.intersectionRatio >= 0.6;
+      check();
+    }, { root: host, threshold: 0.6 });
+    const unsubscribe = observePartnerTimelineExposure(host, check);
+    observer.observe(element);
+    return () => { active = false; unsubscribe(); observer.disconnect(); };
+  }, [view, groupId, state.status, tail?.id, tail?.sequence]);
   const separateWindow = controller.state.partnerWindowOwner !== undefined;
   if (!view) return <main className="partner-group-page" ref={root}>{!separateWindow && <Button onClick={() => controller.navigate({ kind: "partners" })}>{m.back}</Button>}<p>{m.unavailable}</p></main>;
   return <PartnerAvatarProvider controller={controller} ownerKey={key}><main className="partner-group-page" ref={root}

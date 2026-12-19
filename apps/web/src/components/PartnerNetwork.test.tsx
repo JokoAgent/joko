@@ -214,6 +214,19 @@ describe("Shared conversation UI receipts", () => {
     expect(view.element.textContent).toContain("Revised proposal");
     expect(view.element.textContent).not.toContain("First proposal");
   });
+  it("keeps the original network group unread while its settings cover the focused timeline", async () => {
+    const f = setup();
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "latest", text: "Latest", authorId: "partner", sequence: 7n }));
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    focus.mockReturnValue(true);
+    await act(async () => { window.dispatchEvent(new Event("focus")); await settle(); });
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+    await act(async () => { button("Close", document.querySelector('[role="dialog"]')!).click(); await settle(); });
+    await vi.waitFor(() => expect(f.api.managePartnerNetwork).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ action: "mark-read", roomId: room.id, throughSequence: 7n }), expect.anything()));
+  });
   it("keeps the main chat mounted beside a resizable thread and advances only that reader at the visible bottom", async () => {
     const f = setup(), root = create(wire.PartnerNetworkMessageSchema, { id: "root", authorId: "partner", authorName: "Nova", text: "Thread source", sequence: 1n,
       threadPreview: { rootId: "root", replyCount: 2n, authorName: "Other", text: "New reply" } });
@@ -617,7 +630,14 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { [...view.element.querySelectorAll("button")].find(button => button.textContent?.includes("View 1 companion failure"))!.click(); });
     expect(notice.scrollIntoView).toHaveBeenCalledOnce();
     expect(sent()).toEqual([]);
-    await act(async () => { top = 90; list.dispatchEvent(new Event("scroll")); await new Promise(resolve => setTimeout(resolve, 290)); });
+    await act(async () => {
+      top = 90;
+      list.dispatchEvent(new Event("scroll"));
+      document.body.classList.add("modal-open");
+      await new Promise(resolve => setTimeout(resolve, 290));
+    });
+    expect(sent()).toEqual([]);
+    await act(async () => { document.body.classList.remove("modal-open"); await new Promise(resolve => setTimeout(resolve, 290)); });
     expect(sent()).toMatchObject([{ seenFailures: [pointer] }]);
     expect(view.element.textContent).not.toContain("View 1 companion failure");
     expect(view.element.querySelector("[data-network-execution-failure]")).not.toBeNull();

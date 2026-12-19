@@ -3,6 +3,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { PartnerNetworkFailureProjection, type PartnerNetworkExecution, type PartnerNetworkMessage } from "@joko/contracts";
 import type { PartnerNetworkApi } from "./partner-network-api.js";
 import type { PartnerNetworkFailurePointer } from "@joko/contracts";
+import { observePartnerTimelineExposure, partnerTimelineExposed } from "./partner-group-visibility.js";
 
 export function useVisiblePartnerFailures(list: { current: HTMLDivElement | null },
   alerts: readonly PartnerNetworkFailurePointer[], mark: (items: PartnerNetworkFailurePointer[]) => void) {
@@ -13,7 +14,8 @@ export function useVisiblePartnerFailures(list: { current: HTMLDivElement | null
     if (!root || !alerts.length) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const visible = () => {
-      if (!document.hasFocus() || document.visibilityState === "hidden" || !root.isConnected) return [];
+      const host = root.ownerDocument.defaultView;
+      if (!host || !partnerTimelineExposed(root)) return [];
       const bounds = root.getBoundingClientRect();
       const nodes = [...root.querySelectorAll<HTMLElement>("[data-network-execution-failure]")];
       return alerts.filter(row => {
@@ -21,8 +23,8 @@ export function useVisiblePartnerFailures(list: { current: HTMLDivElement | null
           && item.dataset.failureLease === String(row.lease));
         if (!node) return false;
         const rect = node.getBoundingClientRect();
-        return rect.height > 0 && rect.width > 0 && Math.min(bounds.right, window.innerWidth, rect.right) > Math.max(0, bounds.left, rect.left)
-          && Math.min(bounds.bottom, window.innerHeight, rect.bottom) - Math.max(0, bounds.top, rect.top) >= rect.height * 0.65;
+        return rect.height > 0 && rect.width > 0 && Math.min(bounds.right, host.innerWidth, rect.right) > Math.max(0, bounds.left, rect.left)
+          && Math.min(bounds.bottom, host.innerHeight, rect.bottom) - Math.max(0, bounds.top, rect.top) >= rect.height * 0.65;
       });
     };
     const check = () => {
@@ -35,11 +37,10 @@ export function useVisiblePartnerFailures(list: { current: HTMLDivElement | null
     };
     const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(check);
     if (root.firstElementChild) resize?.observe(root.firstElementChild);
-    root.addEventListener("scroll", check); window.addEventListener("focus", check); window.addEventListener("blur", check);
-    document.addEventListener("visibilitychange", check); check();
+    const unsubscribe = observePartnerTimelineExposure(root, check);
+    root.addEventListener("scroll", check); check();
     return () => {
-      clearTimeout(timer); resize?.disconnect(); root.removeEventListener("scroll", check); window.removeEventListener("focus", check);
-      window.removeEventListener("blur", check); document.removeEventListener("visibilitychange", check);
+      clearTimeout(timer); resize?.disconnect(); root.removeEventListener("scroll", check); unsubscribe();
     };
   }, [key, list]);
 }

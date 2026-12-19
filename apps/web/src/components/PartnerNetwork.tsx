@@ -30,6 +30,7 @@ import { NetworkPlanCard, NetworkPlanFollowUp, NetworkProjectSetting } from "./P
 import { NetworkOwnerControls } from "./PartnerNetworkOwnerControls.js";
 import { readNetworkDraft, writeNetworkDraft, type NetworkComposerDraft } from "../partner-network-drafts.js";
 import { usePartnerNetworkFailures, useVisiblePartnerFailures } from "../use-partner-network-failures.js";
+import { observePartnerTimelineExposure, partnerTimelineExposed } from "../partner-group-visibility.js";
 import { PartnerGroupAvatar, PartnerGroupAvatarSettings } from "./PartnerGroupAvatar.js";
 import "./partner-network.css";
 import "./partner-groups.css";
@@ -361,7 +362,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   }, [pollingStopped, thread]);
   const markVisible = () => {
     const element = list.current, through = messages.findLast(message => !message.deleted && message.threadRootId === thread)?.sequence;
-    if (!allowed || !room || !element || document.visibilityState === "hidden" || !document.hasFocus()
+    if (!allowed || !room || !element || settings || threadList || !partnerTimelineExposed(element)
       || element.scrollHeight - element.scrollTop - element.clientHeight > 48 || !through || through <= (lastRead.current.get(thread) ?? 0n)) return;
     lastRead.current.set(thread, through);
     const operationId = randomUuid(), signal = lifetime.current.signal;
@@ -378,8 +379,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   useEffect(() => {
     const refresh = () => { markRef.current(); }, resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => { if (list.current && following.current) { list.current.scrollTop = list.current.scrollHeight; markRef.current(); } });
     const content = list.current?.firstElementChild; if (content) resize?.observe(content);
-    window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", refresh);
-    return () => { resize?.disconnect(); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", refresh); };
+    const unsubscribe = list.current && observePartnerTimelineExposure(list.current, refresh);
+    return () => { resize?.disconnect(); unsubscribe?.(); };
   }, []);
   const focusSearch = useRef<{ id: string; pages: number; reading: boolean; done?: boolean }>({ id: "", pages: 0, reading: false });
   useEffect(() => {
