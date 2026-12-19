@@ -111,6 +111,17 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
     setError(text("The terminal connection was interrupted. Reconnect before sending more input.", "终端连接中断。请重新连接后再输入。"));
   };
 
+  const finishClosed = () => {
+    ended.current = true;
+    closeOnLeave.current = undefined;
+    retained.current = undefined;
+    cursor.current = undefined;
+    creation.current = undefined;
+    restart.current = undefined;
+    setTerminal(undefined); setError(""); setPhase("closed");
+    send({ kind: "discard" });
+  };
+
   const resize = (lifetime: ViewLifetime) => {
     const size = bestSize.current;
     if (!size || !lifetime.ready || lifetime.abort.signal.aborted) return;
@@ -177,7 +188,7 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
       if (!active()) return;
       if (original && !found) {
         // A retired grant cannot start a second shell during reconnect.
-        setPhase("closed"); ended.current = true; return;
+        finishClosed(); return;
       }
       const createOriginal = () => api.createDeviceTerminal(creation.current ??= {
         targetDeviceId, requestId: randomUUID(), initialPalette: palette, shellId: "",
@@ -254,7 +265,8 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
       if (current.current?.abort === abort) current.current.ready = false;
       const code = ConnectError.from(reason).code;
       if (code === Code.NotFound && retained.current) {
-        restart.current = undefined; setPhase("closed"); ended.current = true;
+        abort.abort();
+        finishClosed();
       } else if (code === Code.PermissionDenied || code === Code.Unauthenticated || code === Code.Unimplemented || code === Code.NotFound) {
         send({ kind: "discard" }); cursor.current = undefined;
         if (code === Code.Unimplemented) setError(text("Update Joko on this computer to open its terminal.", "更新此电脑上的 Joko 后即可打开终端。"));
@@ -302,15 +314,25 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
   const close = async () => {
     const lifetime = current.current;
     if (busy || !lifetime || lifetime.abort.signal.aborted) return;
+    // Close owns this generation now. Retire the view before the keyboard
+    // collapses: a late resize, stream end or heartbeat cannot report a
+    // disconnect over a confirmed close. Leaving must not close it twice.
+    ended.current = true;
+    closeOnLeave.current = undefined;
+    lifetime.ready = false;
+    lifetime.abort.abort();
     setBusy(true);
+    setError("");
     try {
       await lifetime.binding.request(AbortSignal.timeout(8_000), (api, signal) => api.closeDeviceTerminal({ terminal: lifetime.reference }, { signal }));
-      lifetime.ready = false; lifetime.abort.abort();
-      closeOnLeave.current = undefined;
-      retained.current = undefined; cursor.current = undefined; creation.current = undefined;
-      ended.current = true; setTerminal(undefined); setPhase("closed");
-      send({ kind: "discard" });
-    } catch { loseView(lifetime); }
+      finishClosed();
+    } catch {
+      // Reconnect may only look up this terminal and generation. Do not
+      // declare it closed or create another shell on a lost receipt.
+      ended.current = false;
+      setPhase("offline");
+      setError(text("Could not confirm terminal closure. Reconnect to check its status.", "无法确认终端是否已关闭。请重新连接以查看状态。"));
+    }
     finally { setBusy(false); }
   };
 

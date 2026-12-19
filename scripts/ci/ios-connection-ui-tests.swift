@@ -482,10 +482,11 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(app.buttons["Open terminal"].firstMatch, "the original Desktop terminal")
         let input = app.textFields["deviceTerminal.input"].firstMatch
         wait(input, "exists == true AND enabled == true AND hittable == true", timeout: 30)
+        reportCheckpoint("11-device-terminal-ready")
         tap(input, atCenter: true)
         let send = app.buttons["deviceTerminal.send"].firstMatch
         let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(input.hasFocus || keyboard.waitForExistence(timeout: 10))
+        XCTAssertTrue(input.hasFocus || keyboard.waitForExistence(timeout: 10), "The terminal editor must have input focus or a keyboard.")
         wait(send, "exists == true AND enabled == true AND hittable == true")
         // Keep the terminal editor focused. Never submit a partial command or
         // replay a write to recover a missing acknowledgement.
@@ -504,12 +505,15 @@ final class JokoConnectionUITests: XCTestCase {
             XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY)
         }
         tapModelControl(send, "the native terminal Send action")
+        reportCheckpoint("11-device-terminal-sent")
         let observed = app.webViews.firstMatch.descendants(matching: .any).matching(NSPredicate(
             format: "label CONTAINS %@ OR value CONTAINS %@", output, output)).firstMatch
         XCTAssertTrue(observed.waitForExistence(timeout: 25), "The original PTY bytes must reach the native terminal WebView.")
         screenshot("11-device-terminal-original-output")
         tapModelControl(app.buttons["Close terminal"].firstMatch, "close the original terminal")
-        XCTAssertTrue(app.staticTexts["Terminal ended."].firstMatch.waitForExistence(timeout: 15))
+        reportCheckpoint("11-device-terminal-close-tapped")
+        XCTAssertTrue(app.staticTexts["Terminal ended."].firstMatch.waitForExistence(timeout: 15),
+                      "The original terminal must display its closed state after the close receipt.")
         screenshot("11-device-terminal-ended")
         tapModelControl(app.buttons["deviceTerminal.back"].firstMatch, "back to the original Desktop details")
         XCTAssertTrue(app.buttons["Open terminal"].firstMatch.waitForExistence(timeout: 10))

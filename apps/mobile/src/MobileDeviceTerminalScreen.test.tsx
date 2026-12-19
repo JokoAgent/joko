@@ -164,6 +164,72 @@ describe("mobile device terminal", () => {
     expect(native.commands).toHaveBeenCalledWith(expect.objectContaining({ kind: "discard" }));
   });
 
+  it("keeps the original terminal ended when a keyboard resize fails during close", async () => {
+    const f = fixture();
+    const original = new TerminalFrames();
+    original.frame(1n, terminal, "ready");
+    f.streams.push(original);
+    await render(f);
+    const token = browserToken();
+    await act(async () => deliver(token, { kind: "ready" }));
+    await vi.waitFor(() => expect(button("Send").disabled).toBe(false));
+    let failSize!: () => void, finish!: () => void;
+    f.api.resizeDeviceTerminal.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      failSize = () => reject(new ConnectError("View retired", Code.NotFound));
+    }));
+    f.api.closeDeviceTerminal.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({}); }));
+    await act(async () => deliver(token, { kind: "size", columns: 60, rows: 14 }));
+    await press("Close terminal");
+    await act(async () => { failSize(); deliver(token, { kind: "size", columns: 60, rows: 30 }); });
+    await act(async () => finish());
+    expect(container.textContent).toContain("Terminal ended.");
+    expect(container.textContent).not.toContain("interrupted");
+    expect(button("New terminal").disabled).toBe(false);
+    expect(f.api.resizeDeviceTerminal).toHaveBeenCalledOnce();
+    expect(f.api.closeDeviceTerminal).toHaveBeenCalledExactlyOnceWith({ terminal: reference }, expect.anything());
+    expect(native.commands).toHaveBeenCalledWith(expect.objectContaining({ kind: "discard" }));
+  });
+
+  it("closes only once when leaving while the original explicit close is pending", async () => {
+    const f = fixture();
+    const original = new TerminalFrames();
+    original.frame(1n, terminal, "ready");
+    f.streams.push(original);
+    await render(f);
+    await act(async () => deliver(browserToken(), { kind: "ready" }));
+    let finish!: () => void;
+    f.api.closeDeviceTerminal.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({}); }));
+    await press("Close terminal");
+    await act(async () => { mount!.unmount(); mount = undefined; });
+    finish();
+    expect(f.api.closeDeviceTerminal).toHaveBeenCalledOnce();
+  });
+
+  it("rechecks the same generation after a lost close response without starting another shell", async () => {
+    const f = fixture();
+    const original = new TerminalFrames();
+    original.frame(1n, terminal, "ready");
+    f.streams.push(original);
+    await render(f);
+    await act(async () => deliver(browserToken(), { kind: "ready" }));
+    f.api.closeDeviceTerminal.mockRejectedValueOnce(new ConnectError("receipt lost", Code.Unavailable));
+    await press("Close terminal");
+    expect(container.textContent).toContain("Could not confirm terminal closure.");
+    expect(button("Send").disabled).toBe(true);
+    expect(button("New terminal")).toBeNull();
+    f.api.listDeviceTerminals.mockResolvedValue({ terminals: [{ ...terminal, generation: terminal.generation + 1n }] });
+    await press("Reconnect");
+    expect(container.textContent).toContain("Terminal ended.");
+    expect(container.textContent).not.toContain("Original shell");
+    expect(button("Close terminal")).toBeNull();
+    expect(native.commands).toHaveBeenCalledWith(expect.objectContaining({ kind: "discard" }));
+    expect(f.api.listDeviceTerminals).toHaveBeenCalledTimes(2);
+    expect(f.api.watchDeviceTerminal).toHaveBeenCalledOnce();
+    expect(f.api.createDeviceTerminal).toHaveBeenCalledOnce();
+    expect(f.api.closeDeviceTerminal).toHaveBeenCalledOnce();
+    expect(f.api.writeDeviceTerminal).not.toHaveBeenCalled();
+  });
+
   it("retries a lost creation receipt with its original size and request ID", async () => {
     const f = fixture();
     f.api.createDeviceTerminal.mockRejectedValueOnce(new ConnectError("interrupted", Code.Unavailable));

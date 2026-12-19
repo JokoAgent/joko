@@ -799,6 +799,7 @@ jobs:
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-*-receipt.json
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-summary.json
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-steps.json
+            ${{ runner.temp }}/joko-ios-runtime-evidence/gui-device-terminal-requests.json
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-local-probe.json
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-setup-pre-input-hierarchy.txt
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-address-pre-input-hierarchy.txt
