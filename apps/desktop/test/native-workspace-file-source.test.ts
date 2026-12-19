@@ -160,6 +160,45 @@ it.each(["close", "hide", "minimize"])("retires only the initiating window's pre
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it("keeps a second original preview alive after a rejected download and late cancellation of its predecessors", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-preview-reopen-")));
+  const owner = new SourceWindow(), scope = { id: randomUUID(), isCurrent: () => true };
+  const handles = new Map<string, ReturnType<typeof vi.fn>>();
+  const openPath = vi.fn(async () => "");
+  const native = new NativeWorkspaceFileSource({
+    resolveSource: async input => ({ path: join(root, input.path), metadataRevision: input.revision, isCurrent: () => true }),
+    openPath,
+    previewPath: async (path, window, assertCurrent) => {
+      expect(window).toBe(owner);
+      await assertCurrent();
+      const close = vi.fn();
+      handles.set(path, close);
+      return { ready: Promise.resolve(path !== join(root, "download.txt")), close };
+    }
+  });
+  try {
+    const make = async (path: string, ordinal: number) => {
+      const source = join(root, path);
+      await writeFile(source, path);
+      return { ...request(ordinal, "preview"), path, revision: workspaceFileMetadataRevision(await lstat(source)) };
+    };
+    const original = await make("first.txt", 1), blocked = await make("download.txt", 2), next = await make("next.txt", 3);
+    await expect(native.execute(original, scope, owner)).resolves.toEqual({ status: "previewed" });
+    native.cancel(original.requestId, scope.id);
+    await expect(native.execute(blocked, scope, owner)).resolves.toEqual({ status: "unavailable" });
+    await expect(native.execute(next, scope, owner)).resolves.toEqual({ status: "previewed" });
+    for (const prior of [original, blocked]) {
+      native.cancel(prior.requestId, scope.id);
+      expect(handles.get(join(root, prior.path))).toHaveBeenCalledOnce();
+    }
+    const close = handles.get(join(root, next.path));
+    expect(close).not.toHaveBeenCalled();
+    owner.emit("close");
+    expect(close).toHaveBeenCalledOnce();
+    expect(openPath).not.toHaveBeenCalled();
+  } finally { native.dispose(); await rm(root, { recursive: true, force: true }); }
+});
+
 it("keeps system preview bound to the exact file and initiating window until retirement", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-native-workspace-preview-")));
   try {

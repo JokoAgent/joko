@@ -559,21 +559,46 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
   await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
   await expect.poll(() => nativeWindow.evaluate(owner => owner.isFocused())).toBe(true);
   const observe = await observeNativeWorkspacePreview(application, page, profilePath);
-  await row(original).focus();
-  await page.keyboard.press(shortcut);
+  const pressPreview = async (name: string) => {
+    const item = row(name);
+    await expect.poll(() => nativeWindow.evaluate(owner => owner.isFocused())).toBe(true);
+    await item.focus();
+    await expect.poll(() => item.evaluate(element => ({
+      focused: element.ownerDocument.hasFocus() && element.ownerDocument.activeElement === element,
+      shortcut: element.getAttribute("aria-keyshortcuts")
+    }))).toEqual({ focused: true, shortcut });
+    // Observe the real keyboard event on this row. An older preview error
+    // or a focus change cannot stand in for delivery of a new shortcut.
+    const delivery = await item.evaluateHandle(element => {
+      const received: KeyboardEvent[] = [];
+      const capture = (event: Event) => {
+        if (event instanceof KeyboardEvent && (event.code === "KeyP" || event.code === "Space")) received.push(event);
+      };
+      element.addEventListener("keydown", capture);
+      return () => {
+        element.removeEventListener("keydown", capture);
+        return received.map(event => ({ code: event.code, alt: event.altKey, handled: event.defaultPrevented, repeat: event.repeat }));
+      };
+    });
+    try {
+      await page.keyboard.press(shortcut);
+      expect(await delivery.evaluate(read => read()), name).toEqual([{
+        code: shortcut === "Space" ? "Space" : "KeyP", alt: shortcut !== "Space", handled: true, repeat: false
+      }]);
+    } finally { await delivery.dispose(); }
+  };
+  await pressPreview(original);
   await expect.poll(() => observe.opened(join(projectPath, original)), { timeout: 15_000 }).toBe(true);
   expect(await row(alternative).getAttribute("aria-selected")).toBe("true");
   await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
   await row(alternative).focus();
   await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
   if (process.platform === "win32") {
-    await row(internetFile).focus();
-    await page.keyboard.press(shortcut);
+    await pressPreview(internetFile);
     await page.getByText(/This file cannot be previewed in Joko\.|Joko 无法预览此文件。/u).waitFor({ state: "visible", timeout: 15_000 });
     expect(await observe.closed()).toBe(true);
-    await row(alternative).focus();
   }
-  await page.keyboard.press(shortcut);
+  await pressPreview(alternative);
   await expect.poll(() => observe.opened(join(projectPath, alternative)), { timeout: 15_000 }).toBe(true);
   await nativeWindow.evaluate(owner => { setTimeout(() => owner.close(), 0); });
   await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
