@@ -163,6 +163,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SkillTools.test.tsx src/contacts-sync-settings.test.tsx
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts test/device-boolean-settings.test.ts test/keep-awake-settings-coordinator.test.ts test/tray-menu.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/mac-native-task-status-host.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/input-handoff-native-host.test.ts test/input-handoff-native-host.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NativeTaskStatusBridge.test.tsx src/components/NativeTaskStatusBridge.remote.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/setup-extension-migration.test.ts src/setup-extension-git.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
       - name: Verify the native import filters beside external history on the mounted Settings page

@@ -221,7 +221,6 @@ export async function executeNativeInputHandoffCommand(
       exact(body, [], ["pid", "app"]);
       if (body.app !== undefined && !text(body.app, 300)) throw invalid();
       const processId = body.pid === undefined ? undefined : pid(body.pid);
-      if (processId !== undefined && processId > 0x7fff_ffff) throw invalid();
       return processId === undefined && body.app === undefined ? driver.windows() : driver.windows({ pid: processId, app: body.app });
     }
     case Method.SNAPSHOT: {
@@ -246,7 +245,6 @@ export async function executeNativeInputHandoffCommand(
       if (body.secureOnly === true) {
         exact(body, ["pid", "secureOnly"], ["point"]);
         const processId = pid(body.pid);
-        if (processId > 0x7fff_ffff) throw invalid();
         const point = body.point === undefined ? undefined : numbers(body.point, 2);
         return checkSecureInputTarget({ pid: processId, ...(point === undefined ? {} : { point: { x: point[0]!, y: point[1]! } }) });
       }
@@ -256,7 +254,8 @@ export async function executeNativeInputHandoffCommand(
     case Method.ACT: {
       exact(body, ["pid", "window", "ref", "fp", "kind"], ["value", "exposePage"]); target();
       if (body.exposePage !== undefined && body.exposePage !== true) throw invalid();
-      if (!text(body.ref, 1024) || !text(body.fp, 4096) || !["press", "text", "key"].includes(String(body.kind)) || body.value !== undefined && !text(body.value, 4096, true)) throw invalid();
+      if (!text(body.ref, 1024) || !text(body.fp, 4096) || typeof body.kind !== "string"
+        || !["press", "text", "key"].includes(body.kind) || body.value !== undefined && !text(body.value, 4096, true)) throw invalid();
       return driver.act(body as unknown as NativeActRequest);
     }
     case Method.POINTER: {
@@ -275,7 +274,10 @@ export async function executeNativeInputHandoffCommand(
 }
 function record(value: unknown): Record<string, unknown> { if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid(); return value as Record<string, unknown>; }
 function exact(value: Record<string, unknown>, required: string[], optional: string[] = []): void { if (required.some(key => !Object.hasOwn(value, key)) || Object.keys(value).some(key => !required.includes(key) && !optional.includes(key))) throw invalid(); }
-function pid(value: unknown): number { if (!Number.isSafeInteger(value) || (value as number) <= 0) throw invalid(); return value as number; }
+function pid(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0 || value > 0x7fff_ffff) throw invalid();
+  return value;
+}
 function windowRef(value: unknown): NativeWindowRef {
   const item = record(value);
   exact(item, ["index", "title"], ["windowId"]);
