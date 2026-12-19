@@ -15,9 +15,10 @@ import type { MobileSettingsColors } from "./MobileSettingsScreen";
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const native = vi.hoisted(() => ({
-  commands: vi.fn(), clipboard: vi.fn(async () => "pasted"),
+  commands: vi.fn(), clipboard: vi.fn(async () => "pasted"), clear: vi.fn(),
   web: undefined as { source: { html: string }; dataDetectorTypes?: unknown; onMessage: (event: { nativeEvent: { data: string } }) => void } | undefined,
-  input: undefined as { onChangeText: (value: string) => void; secureTextEntry: boolean } | undefined
+  input: undefined as { onChangeText: (value: string) => void; secureTextEntry: boolean; value?: string;
+    onSubmitEditing: (event: { nativeEvent: { text: string } }) => void } | undefined
 }));
 vi.mock("expo-crypto", async () => ({ randomUUID: (await import("node:crypto")).randomUUID }));
 vi.mock("expo-clipboard", () => ({ getStringAsync: native.clipboard }));
@@ -32,7 +33,7 @@ vi.mock("./MobileKeyboardAvoidingView", async () => {
   };
 });
 vi.mock("react-native", async () => {
-  const { createElement, forwardRef } = await import("react");
+  const { createElement, forwardRef, useImperativeHandle } = await import("react");
   return {
     AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
     BackHandler: { addEventListener: () => ({ remove() {} }) },
@@ -42,9 +43,10 @@ vi.mock("react-native", async () => {
     Text: ({ children }: { children?: ReactNode }) => createElement("span", {}, children),
     Pressable: ({ onPress, children, accessibilityLabel, disabled }: { onPress: () => void; children?: ReactNode; accessibilityLabel: string; disabled?: boolean }) =>
       createElement("button", { onClick: onPress, "aria-label": accessibilityLabel, disabled }, children),
-    TextInput: forwardRef((_props: NonNullable<typeof native.input> & { editable: boolean; value: string }, ref) => {
+    TextInput: forwardRef((_props: NonNullable<typeof native.input> & { editable: boolean }, ref) => {
       native.input = _props;
-      return createElement("input", { ref, readOnly: !_props.editable, value: _props.value, "aria-label": "Terminal input" });
+      useImperativeHandle(ref, () => ({ focus() {}, clear: native.clear }));
+      return createElement("input", { readOnly: !_props.editable, "aria-label": "Terminal input" });
     })
   };
 });
@@ -78,6 +80,36 @@ afterEach(async () => {
 });
 
 describe("mobile device terminal", () => {
+  it("leaves fast typing to the native editor and writes the exact command once across resize, Send and Return", async () => {
+    const f = fixture();
+    const stream = new TerminalFrames();
+    f.streams.push(stream);
+    stream.frame(1n, terminal, "bash", 3n);
+    await render(f);
+    const token = browserToken();
+    await act(async () => deliver(token, { kind: "ready" }));
+    await vi.waitFor(() => expect(button("Send").disabled).toBe(false));
+    const command = "cat /Users/runner/work/original.txt";
+    native.clear.mockClear();
+    await act(async () => {
+      for (let i = 1; i <= 16; i++) native.input!.onChangeText(command.slice(0, i));
+      deliver(token, { kind: "size", columns: 45, rows: 18 });
+    });
+    expect(native.input!.value).toBeUndefined();
+    expect(f.api.writeDeviceTerminal).not.toHaveBeenCalled();
+    await act(async () => { native.input!.onChangeText(command); button("Send").click(); });
+    expect(native.clear).toHaveBeenCalledOnce();
+    await act(async () => native.input!.onChangeText("echo xyz"));
+    await press("Backspace");
+    expect(native.input!.value).toBe("echo xy");
+    await act(async () => native.input!.onSubmitEditing({ nativeEvent: { text: "echo xyz!" } }));
+    await press("Ctrl");
+    await act(async () => native.input!.onChangeText("c"));
+    expect(native.clear).toHaveBeenCalledTimes(3);
+    await press("Up");
+    expect(f.api.writeDeviceTerminal.mock.calls.map(([request]) => request.data)).toEqual([command + "\r", "echo xyz!\r", "\x03", "\x1b[A"]);
+  });
+
   it("uses the bundled isolated display, sends native input in order and reconnects using the last applied original cursor", async () => {
     const f = fixture();
     const first = new TerminalFrames();

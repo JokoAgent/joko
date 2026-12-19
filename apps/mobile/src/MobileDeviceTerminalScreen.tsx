@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AppState, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -59,12 +59,14 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
   const [terminal, setTerminal] = useState<Terminal>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState("");
+  // Let the native editor own the caret during rapid input, including a
+  // keyboard-driven PTY resize. Only toolbar edits need to replace its text.
+  const [toolbarDraft, setToolbarDraft] = useState<string>();
   const [secret, setSecret] = useState(false);
   const [control, setControl] = useState(false);
   const editor = useRef<TextInput>(null);
-  const draftText = useRef(draft);
-  draftText.current = draft;
+  const draftText = useRef("");
+  const [clearRevision, setClearRevision] = useState(0);
   const view = useRef<WebView>(null);
   const current = useRef<ViewLifetime | undefined>(undefined);
   const retained = useRef<Terminal | undefined>(undefined);
@@ -134,9 +136,17 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
     return () => { subscription.remove(); closeOnLeave.current?.(); };
   }, []);
 
+  const clearDraft = () => {
+    draftText.current = "";
+    setToolbarDraft(undefined);
+    setClearRevision(value => value + 1);
+  };
+  // React Native advances its event count after onChangeText returns. Clear
+  // with that count so the editor also drops a locally consumed Ctrl key.
+  useLayoutEffect(() => { editor.current?.clear(); }, [clearRevision]);
   useEffect(() => {
     if (ready) return;
-    setDraft(""); setSecret(false); setControl(false);
+    clearDraft(); setSecret(false); setControl(false);
   }, [ready]);
 
   useEffect(() => {
@@ -304,21 +314,29 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
     finally { setBusy(false); }
   };
 
-  const shortcut = (sequence: string, includeDraft = true) => {
-    input((includeDraft ? draftText.current : "") + sequence);
-    setDraft(""); setControl(false);
-    if (!includeDraft || sequence === "\r") setSecret(false);
+  const shortcut = (sequence: string, text = draftText.current) => {
+    input(text + sequence);
+    clearDraft(); setControl(false);
+    if (sequence === "\x03" || sequence === "\r") setSecret(false);
   };
   const changeDraft = (value: string) => {
+    if (!ready) return;
+    const draft = draftText.current;
     if (control && value.startsWith(draft) && value.length === draft.length + 1) {
       const key = value.at(-1)!.toUpperCase();
       const code = key.charCodeAt(0);
       if (key === "?" || key.length === 1 && code >= 64 && code <= 95) {
-        shortcut(key === "?" ? "\x7f" : String.fromCharCode(code - 64), key !== "C");
+        shortcut(key === "?" ? "\x7f" : String.fromCharCode(code - 64), key === "C" ? "" : draft);
         return;
       }
     }
-    setDraft(value);
+    draftText.current = value;
+    if (toolbarDraft !== undefined) setToolbarDraft(value);
+  };
+  const backspace = () => {
+    if (!draftText.current) return shortcut("\x7f");
+    draftText.current = Array.from(draftText.current).slice(0, -1).join("");
+    setToolbarDraft(draftText.current);
   };
   const button = (label: string, action: () => void, { disabled = false, selected, testID, caption = label }:
     { disabled?: boolean; selected?: boolean; testID?: string; caption?: string } = {}) => <Pressable key={label}
@@ -355,10 +373,10 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
       <ScrollView horizontal keyboardShouldPersistTaps="always" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.keys}>
         {button("Ctrl", () => { setControl(value => !value); editor.current?.focus(); }, { disabled: !ready, selected: control })}
         {button(text("Secure input", "隐私输入"), () => { setSecret(value => !value); editor.current?.focus(); }, { disabled: !ready, selected: secret })}
-        {button("Ctrl+C", () => shortcut("\x03", false), { disabled: !ready })}
+        {button("Ctrl+C", () => shortcut("\x03", ""), { disabled: !ready })}
         {button("Tab", () => shortcut("\t"), { disabled: !ready })}
         {button("Esc", () => shortcut("\x1b"), { disabled: !ready })}
-        {button(text("Backspace", "退格"), () => draft.length ? setDraft(Array.from(draft).slice(0, -1).join("")) : shortcut("\x7f"), { disabled: !ready, caption: "⌫" })}
+        {button(text("Backspace", "退格"), backspace, { disabled: !ready, caption: "⌫" })}
         {button(text("Up", "上"), () => shortcut("\x1b[A"), { disabled: !ready, caption: "↑" })}
         {button(text("Down", "下"), () => shortcut("\x1b[B"), { disabled: !ready, caption: "↓" })}
         {button(text("Left", "左"), () => shortcut("\x1b[D"), { disabled: !ready, caption: "←" })}
@@ -372,7 +390,8 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
         <TextInput ref={editor} testID="deviceTerminal.input" accessibilityLabel={text("Terminal input", "终端输入")}
           placeholder={secret ? text("Secure input", "隐私输入") : control ? text("Type a control key", "输入控制键") : text("Terminal input", "终端输入")}
           placeholderTextColor={colors.muted} style={[styles.input, { color: colors.ink, borderColor: colors.border }]}
-          value={draft} onChangeText={changeDraft} onSubmitEditing={() => shortcut("\r")} secureTextEntry={secret}
+          value={toolbarDraft} onChangeText={changeDraft} onSubmitEditing={event => shortcut("\r", event.nativeEvent.text)} secureTextEntry={secret}
+          textContentType="none" smartInsertDelete={false}
           autoCapitalize="none" autoComplete="off" autoCorrect={false} spellCheck={false} returnKeyType="send" submitBehavior="submit" editable={ready} />
         {button(text("Send", "发送"), () => shortcut("\r"), { disabled: !ready, testID: "deviceTerminal.send" })}
       </View>
