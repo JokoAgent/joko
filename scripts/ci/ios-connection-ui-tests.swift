@@ -1231,7 +1231,19 @@ final class JokoConnectionUITests: XCTestCase {
                 tapModelControl(app.buttons["Group conversations"].firstMatch, "the network group directory")
             }
             let name = try XCTUnwrap(groups[kind])
-            tapModelControl(app.buttons[name].firstMatch, "the original \(kind) group")
+            let id = try XCTUnwrap(groups[kind + "Id"])
+            XCTAssertFalse(id.isEmpty)
+            // The network row also speaks its members and unread state. Select
+            // the hosted room by identity and verify its exact title on entry.
+            let rows = kind == "local"
+                ? app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@ AND label == %@",
+                    "home.partners.group.", "." + id, name))
+                : app.buttons.matching(identifier: "partnerNetwork.hosted." + id)
+            let row = rows.firstMatch
+            wait(row, "exists == true AND enabled == true AND hittable == true", timeout: 35)
+            XCTAssertEqual(rows.count, 1, "The original \(kind) group must have a unique row.")
+            tapModelControl(row, "the original \(kind) group")
+            wait(app.staticTexts[name].firstMatch, "exists == true AND hittable == true", timeout: 25)
             tapModelControl(app.buttons["Group settings"].firstMatch, "Settings for the original \(kind) group")
             tapModelControl(app.buttons["Choose photo"].firstMatch, "the system picker for the original \(kind) group")
             selectFixturePhoto()

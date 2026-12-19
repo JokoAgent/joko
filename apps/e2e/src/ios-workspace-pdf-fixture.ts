@@ -128,9 +128,9 @@ async function observePdfTask(): Promise<void> {
       const verify = async () => {
         if (phase === "prepare") {
           photoGroups ??= provisionNativeGroupPhotos(manager, profile.id);
-          await photoGroups;
+          const { local, network } = await photoGroups;
           runsBeforePhotos ??= runIds();
-          return { local: nativeLocalGroupName, network: nativeNetworkGroupName };
+          return { local: nativeLocalGroupName, network: nativeNetworkGroupName, localId: local.id, networkId: network.id };
         }
         const [kind, action] = phase.split("-");
         if (!photoGroups || (kind !== "local" && kind !== "network") || (action !== "set" && action !== "reset")) throw new Error("Unexpected group photo phase.");

@@ -429,7 +429,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         const pinId = federatedPartnerNetworkPinId(item);
         const pinned = pins.has(pinId);
         return <View style={[styles.row, styles.roomRow, { borderColor: colors.border }]}>
-          <Pressable accessibilityRole="button" onPress={() => selectRoom(item)} style={styles.roomRowMain}>
+          <Pressable accessibilityRole="button" testID={item.joinId ? undefined : `partnerNetwork.hosted.${item.id}`}
+            onPress={() => selectRoom(item)} style={styles.roomRowMain}>
             {item.avatarSha256 && picture(item)}<View style={styles.roomRowText}>
             <Text style={[styles.title, { color: colors.ink }]}>{item.name}{pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}{item.unread ? ` · ${m.unread}` : ""}</Text>
             <Text style={{ color: colors.muted }}>{item.state === "archived" ? m.archived : item.state === "dissolved" ? m.dissolved : item.members.filter(actor => actor.state === "joined").map(actor => contract.partnerNetworkActorName(actor, item)).join(" · ")}</Text></View>

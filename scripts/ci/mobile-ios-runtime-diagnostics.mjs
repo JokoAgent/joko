@@ -7,6 +7,19 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 
+export const groupPhotoPhases = ["prepare", "local-set", "local-reset", "network-set", "network-reset"];
+export const groupPhotoScreenshots = ["local-group-photo", "network-group-photo"];
+
+export function groupPhotoVerified(observations, steps) {
+  return groupPhotoPhases.every(phase => observations[phase]?.verified === "true")
+    && ["local", "network"].every(kind => {
+      const id = observations.prepare[kind + "Id"];
+      return typeof id === "string" && id.trim().length > 0
+        && /^[a-f0-9]{64}$/u.test(observations[kind + "-set"].digest ?? "");
+    })
+    && groupPhotoScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported));
+}
+
 export const terminalScreenshots = ["11-device-terminal-original-output", "11-device-terminal-ended"];
 
 export function terminalVerified(requests, steps) {

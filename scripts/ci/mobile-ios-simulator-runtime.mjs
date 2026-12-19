@@ -9,7 +9,8 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { observeWallpaperFrame, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 import { assertNoNotificationStartupError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
-  locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
+  groupPhotoPhases, groupPhotoScreenshots, groupPhotoVerified, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess,
+  pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
   readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
   simulatorApplicationLookupLabels, simulatorProcessLookupLabels, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
 
@@ -489,7 +490,6 @@ async function exportPreInputSetupFailure(screenshots, attachments, { expectedSh
 
 const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
-const groupPhotoPhases = ["prepare", "local-set", "local-reset", "network-set", "network-reset"];
 const protectedPdfRunPhases = ["before", "after"];
 const computerPhases = ["prepare", "pair", "view", "record", "share", "invitations", "withdrawn"];
 
@@ -561,7 +561,7 @@ function startWorkspacePdfFixture() {
         metrics: message.metrics, preview: message.preview };
     } else if (message.kind === "group-photo-receipt" && groupPhotoRequests.has(message.phase)) {
       groupPhotoReceipts.set(message.phase, { verified: String(message.verified === true),
-        ...(message.phase === "prepare" ? { local: message.local, network: message.network }
+        ...(message.phase === "prepare" ? { local: message.local, network: message.network, localId: message.localId, networkId: message.networkId }
           : message.phase.endsWith("-set") ? { digest: message.digest } : {}) });
     } else if (message.kind === "protected-pdf-receipt" && protectedPdfRunRequests.has(message.phase)) {
       protectedPdfRunReceipts.set(message.phase, { verified: String(message.verified === true) });
@@ -722,7 +722,6 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const runtimeHandoffClosedScreenshot = "original-runtime-handoff-closed";
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
     "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
-  const groupPhotoScreenshots = verifyWorkspacePdf ? ["local-group-photo", "network-group-photo"] : [];
   const computerScreenshots = verifyWorkspacePdf ? ["usage-all", "usage-source", "extensions-all", "extension-source",
     "diagnostics-recording", "diagnostics-shared", "account-invitations", "account-withdrawn"] : [];
   const protectedPdfScreenshots = ["protected-pdf-rejected-password", "protected-pdf-open", "protected-pdf-system-share"];
@@ -731,7 +730,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
     ...(verifyWorkspacePdf ? [...terminalScreenshots, ...pdfScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots,
       runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot, ...protectedPdfScreenshots] : []),
-    ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots, ...groupPhotoScreenshots, ...computerScreenshots];
+    ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots,
+    ...(verifyWorkspacePdf ? groupPhotoScreenshots : []), ...computerScreenshots];
   const homeSearchScreenshot = "11-home-search-above-keyboard";
   const progressNames = new Set([...names, homeSearchScreenshot, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
@@ -985,9 +985,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       passed: pairedDraftVerified(pairedDraftObservations, steps) };
     const groupPhotoObservations = workspacePdf?.groupPhotoObservations();
     const groupPhoto = groupPhotoObservations === undefined ? undefined : { observations: groupPhotoObservations,
-      passed: groupPhotoPhases.every(phase => groupPhotoObservations[phase]?.verified === "true")
-        && ["local-set", "network-set"].every(phase => /^[a-f0-9]{64}$/u.test(groupPhotoObservations[phase]?.digest ?? ""))
-        && groupPhotoScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
+      passed: groupPhotoVerified(groupPhotoObservations, steps) };
     const computerObservations = workspacePdf?.computerObservations();
     const computers = computerObservations && { ...computerObservations,
       passed: computerObservations.verified.length === computerPhases.length && /^[a-f0-9]{64}$/u.test(computerObservations.sha256 ?? "")

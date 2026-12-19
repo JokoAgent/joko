@@ -3,8 +3,26 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
 import { assertNoNotificationStartupError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
-  pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified, parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
+  groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
+  parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
+
+test("requires both original iOS groups, avatar digests, screenshots and verified resets", () => {
+  const steps = ["local-group-photo", "network-group-photo"].map(name => ({ name, screenshotExported: true }));
+  assert.deepEqual(groupPhotoScreenshots, steps.map(item => item.name));
+  const receipts = { prepare: { verified: "true", localId: "one", networkId: "two" } };
+  for (const kind of ["local", "network"]) {
+    receipts[kind + "-set"] = { verified: "true", digest: "a".repeat(64) };
+    receipts[kind + "-reset"] = { verified: "true" };
+  }
+  assert.equal(groupPhotoVerified(receipts, steps), true);
+  for (const key of Object.keys(receipts)) assert.equal(groupPhotoVerified({ ...receipts, [key]: undefined }, steps), false);
+  for (const step of steps) assert.equal(groupPhotoVerified(receipts, [step]), false);
+  for (const kind of ["local", "network"]) {
+    assert.equal(groupPhotoVerified({ ...receipts, prepare: { ...receipts.prepare, [kind + "Id"]: "" } }, steps), false);
+    assert.equal(groupPhotoVerified({ ...receipts, [kind + "-set"]: { verified: "true", digest: "abc" } }, steps), false);
+  }
+});
 
 test("requires the original iOS PTY frames and a single ordered create, write and close", () => {
   const steps = ["11-device-terminal-original-output", "11-device-terminal-ended"].map(name => ({ name, screenshotExported: true }));

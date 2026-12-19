@@ -29,10 +29,10 @@ vi.mock("react-native", async () => {
   return { AppState: { currentState: "active" }, View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
     Image: ({ source }: { source: { uri: string } }) => createElement("img", { src: source.uri }),
     ActivityIndicator: () => createElement("span", {}, "Loading"), StyleSheet: { create: (styles: unknown) => styles }, Linking: { openURL: native.openURL }, Alert: { alert: (...args: unknown[]) => native.alert(...args) },
-    Pressable: ({ children, accessibilityRole, accessibilityLabel, accessibilityState, disabled, onPress, onLongPress, style }: {
-      children?: ReactNode; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { checked?: boolean };
+    Pressable: ({ children, testID, accessibilityRole, accessibilityLabel, accessibilityState, disabled, onPress, onLongPress, style }: {
+      children?: ReactNode; testID?: string; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { checked?: boolean };
       disabled?: boolean; onPress?(): void; onLongPress?(): void; style?: { minHeight?: number } | { minHeight?: number }[];
-    }) => createElement("button", { role: accessibilityRole, "aria-label": accessibilityLabel, "aria-checked": accessibilityState?.checked,
+    }) => createElement("button", { "data-testid": testID, role: accessibilityRole, "aria-label": accessibilityLabel, "aria-checked": accessibilityState?.checked,
       style: { minHeight: (Array.isArray(style) ? Object.assign({}, ...style) : style)?.minHeight },
       disabled, onClick: onPress, onContextMenu: onLongPress }, children),
     TextInput: ({ value, onChangeText, onSelectionChange, editable, accessibilityLabel }: { value: string; onChangeText(value: string): void;
@@ -70,6 +70,20 @@ async function mount(f: ReturnType<typeof fixture>, api = f.api) { const contain
 async function pause() { await new Promise(resolve => setTimeout(resolve, 10)); }
 async function click(label: string, parent: ParentNode = document.body) { const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === label || button.textContent?.startsWith(label)); expect(target).toBeDefined(); await act(async () => { target!.click(); await pause(); }); }
 async function fill(value: string, label = "Message") { const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); await pause(); }); }
+it("identifies the original hosted photo group separately from a same-name joined room with the same id", async () => {
+  const f = fixture();
+  const joined = create(contract.PartnerNetworkRoomSchema, { ...f.room, hostServerId: "another", joinId: "other" });
+  const get = vi.fn(f.api.getPartnerNetwork);
+  const { container } = await mount(f, { ...f.api, getPartnerNetwork: get,
+    listPartnerNetwork: async () => create(contract.ListPartnerNetworkResponseSchema, { rooms: [joined, f.room] }) });
+  const original = container.querySelectorAll<HTMLButtonElement>('[data-testid="partnerNetwork.hosted.room"]');
+  expect(original).toHaveLength(1);
+  expect(original[0]!.textContent).toContain("Shared room");
+  expect(original[0]!.textContent).toContain("Owner · Nova");
+  await act(async () => { original[0]!.click(); await pause(); });
+  expect(get).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", joinId: "" }), expect.anything());
+});
+
 it("updates and resets the original joined room avatar through the native picker", async () => {
   const f = fixture(), m = contract.partnerGroupMessages("en");
   f.room.joinId = "original-join"; f.room.availability = "available"; f.room.supportsGroupAvatar = true;
