@@ -754,11 +754,15 @@ final class JokoConnectionUITests: XCTestCase {
         let ledger = try XCTUnwrap(inputs["ledger"])
         let packageName = try XCTUnwrap(inputs["extension"])
         XCTAssertNotEqual(origin, original)
-        // Settings, the network room, the room list, then the Partner directory.
-        for _ in 0..<4 {
-            if app.buttons["Open menu"].firstMatch.exists { break }
-            press("Back")
-        }
+        press("Back to group")
+        wait(app.buttons["Group settings"].firstMatch, "exists == true AND hittable == true")
+        press("Back to Group conversations")
+        wait(app.buttons["Show archived and past groups"].firstMatch, "exists == true AND hittable == true")
+        press("Back to Partners")
+        let directoryBack = app.buttons.matching(identifier: "partnerDirectory.back").firstMatch
+        wait(directoryBack, "exists == true AND hittable == true")
+        tapModelControl(directoryBack, "the Partner directory's Back action")
+        wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
         press("Open menu")
         press("Switch or add Joko node")
         tap(tab("Add Joko node"), atCenter: true)

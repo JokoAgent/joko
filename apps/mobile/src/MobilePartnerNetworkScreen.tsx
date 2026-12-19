@@ -403,7 +403,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.9 });
     if (visibleSources.includes(failureFocus.sourceMessageId)) setFailureFocus(undefined);
   }, [roomSignal, foreground, failureFocus, snapshot, messages, visibleSources, failures.bySource]);
-  const button = (label: string, onPress: () => void, disabled = false) => label === m.continue && !snapshot?.canContinue ? null : <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} style={[styles.button, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]}><Text style={{ color: colors.ink }}>{label}</Text></Pressable>;
+  const button = (label: string, onPress: () => void, disabled = false, accessibilityLabel?: string) =>
+    label === m.continue && !snapshot?.canContinue ? null : <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+      style={[styles.button, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]}>
+      <Text style={{ color: colors.ink }}>{label}</Text>
+    </Pressable>;
   const firstReply = thread ? messages.findIndex(message => message.threadRootId === thread) : -1;
   const unreadIndex = thread && openedRead.current !== undefined ? messages.findIndex(message => message.threadRootId === thread
     && message.authorId !== room?.selfId && message.sequence > openedRead.current!) : -1;
@@ -414,7 +419,15 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const picture = (room: contract.PartnerNetworkRoom, size?: number) => <MobilePartnerGroupAvatar owner={api} groupKey={federatedPartnerNetworkPinId(room)} size={size}
     digest={room.availability === "available" ? room.avatarSha256 : undefined}
     read={async signal => (await api!.readPartnerNetworkAvatar({ roomId: room.id, joinId: room.joinId, sha256: room.avatarSha256 }, { signal })).jpeg} />;
-  return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={styles.header}>{button(m.back, () => { if (thread && room) selectRoom(room); else if (selected) selectRoom(); else onBack(); })}
+  const backLabel = thread ? m.back : mobileMessage(locale, "common.backTo", {
+    label: selected ? m.title : mobileMessage(locale, "partnerDirectory.title")
+  });
+  return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={styles.header}>
+    {button(mobileMessage(locale, "common.back"), () => {
+      if (thread && room) selectRoom(room);
+      else if (selected) selectRoom();
+      else onBack();
+    }, false, backLabel)}
     {room?.avatarSha256 && picture(room, 32)}<Text style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setName(room?.name ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>
     {error && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{error}</Text>}
     {failures.error && !error && <Text style={[styles.notice, { color: colors.muted }]}>{m.unavailable}</Text>}

@@ -68,7 +68,7 @@ async function mount(f: ReturnType<typeof fixture>, api = f.api) { const contain
   });
   await setForeground(true); return { root, container, setForeground }; }
 async function pause() { await new Promise(resolve => setTimeout(resolve, 10)); }
-async function click(label: string, parent: ParentNode = document.body) { const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent === label || button.textContent?.startsWith(label)); expect(target).toBeDefined(); await act(async () => { target!.click(); await pause(); }); }
+async function click(label: string, parent: ParentNode = document.body) { const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button")).find(button => button.getAttribute("aria-label") === label || button.textContent === label || button.textContent?.startsWith(label)); expect(target).toBeDefined(); await act(async () => { target!.click(); await pause(); }); }
 async function fill(value: string, label = "Message") { const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); await pause(); }); }
 it("identifies the original hosted photo group separately from a same-name joined room with the same id", async () => {
   const f = fixture();
@@ -82,6 +82,20 @@ it("identifies the original hosted photo group separately from a same-name joine
   expect(original[0]!.textContent).toContain("Owner · Nova");
   await act(async () => { original[0]!.click(); await pause(); });
   expect(get).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", joinId: "" }), expect.anything());
+});
+
+it("names the actual destination at every step back from network settings to the Partner directory", async () => {
+  const { container } = await mount(fixture());
+  const back = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+  expect(back("Back to Partners")?.textContent).toBe("Back");
+  await click("Shared room");
+  await click("Group settings");
+  await click("Back to group", container.querySelector('[role="dialog"]')!);
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(back("Back to Group conversations")?.textContent).toBe("Back");
+  await click("Back to Group conversations");
+  expect(back("Back to Partners")?.textContent).toBe("Back");
+  expect(container.textContent).toContain("Show archived and past groups");
 });
 
 it("updates and resets the original joined room avatar through the native picker", async () => {
@@ -398,7 +412,7 @@ it("keeps a late send in its original room when the user opens a second conversa
     }) });
   await click("Shared room"); await fill("Same text"); await click("Send");
   expect(f.send.mock.calls[0]?.[0].roomId).toBe(f.room.id);
-  await click("Back to group"); await click("Second room"); await fill("Same text");
+  await click("Back to Group conversations"); await click("Second room"); await fill("Same text");
   await act(async () => { finish(create(contract.SendPartnerNetworkResponseSchema, { message: { id: "first-message" } })); await pause(); });
   expect(document.querySelector<HTMLInputElement>('[aria-label="Message"]')?.value).toBe("Same text");
   expect(document.body.textContent).toContain("Second room");
@@ -454,7 +468,7 @@ it("retires a pending file open when the user leaves the room", async () => {
     attachments: [{ id: "file", name: "report.txt", mediaType: "text/plain", sizeBytes: 12n }] }));
   let finish!: (response: contract.MediaPartnerNetworkResponse) => void;
   f.media.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  await mount(f); await click("Shared room"); await click("report.txt"); await click("Back to group");
+  await mount(f); await click("Shared room"); await click("report.txt"); await click("Back to Group conversations");
   await act(async () => {
     finish(create(contract.MediaPartnerNetworkResponseSchema, { downloadUrl: `${f.room.hostOrigin}/v1/blobs/download/file/ticket` }));
     await pause();
@@ -528,9 +542,9 @@ it("shows read-only plans, welcome events and localized task cards without expos
   expect(Array.from(document.querySelectorAll("button")).some(button => [contract.partnerGroupMessages("en").start, "Create thread", "Share to main conversation"].includes(button.textContent ?? ""))).toBe(false);
 });
 it("keeps an unsent group draft while leaving the group view and reuses a matching unknown send", async () => {
-  const f = fixture(); f.send.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable)); await mount(f, { ...f.api, ownerKey: "draft-owner:1" }); await click("Shared room"); await fill("Keep this draft"); await click("Back to group"); await click("Shared room");
+  const f = fixture(); f.send.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable)); await mount(f, { ...f.api, ownerKey: "draft-owner:1" }); await click("Shared room"); await fill("Keep this draft"); await click("Back to Group conversations"); await click("Shared room");
   expect((document.querySelector('[aria-label="Message"]') as HTMLInputElement).value).toBe("Keep this draft"); await click("Send"); const original = f.send.mock.calls[0]![0];
-  await click("Back to group"); await click("Shared room"); await click("Send"); expect(f.send.mock.calls[1]![0]).toEqual(original);
+  await click("Back to Group conversations"); await click("Shared room"); await click("Send"); expect(f.send.mock.calls[1]![0]).toEqual(original);
 });
 it("keeps the unread network group behind settings until the current message is exposed", async () => {
   const f = fixture(), m = contract.partnerGroupMessages("en");
