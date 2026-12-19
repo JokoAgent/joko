@@ -17367,6 +17367,44 @@ describe("native current-task Files ownership", () => {
     expect(perform).toHaveBeenCalledOnce();
   });
 
+  it("aborts an original PDF share if the preview retires while the same directory entry remains listed", async () => {
+    const bytes = previewPdfBytes(), digest = sha256Hex(bytes), byteSize = BigInt(bytes.length);
+    const entry = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: "proof.pdf", displayName: "proof.pdf",
+      kind: FileKind.REGULAR, mediaType: "application/pdf", revision: {
+        opaqueRevision: `sha256:${digest}:${byteSize}`, byteSize, sha256Hex: digest } });
+    const blob = create(BlobRefSchema, { blobId: "proof-blob", fileName: "proof.pdf", mediaType: entry.mediaType, byteSize, sha256Hex: digest });
+    const network = fakeNetwork(); configureFiles(network);
+    const directory = { entries: [entry], revision: "same-directory" };
+    vi.mocked(network.listWorkspaceDirectory).mockResolvedValue(directory);
+    vi.mocked(network.readWorkspaceFile).mockResolvedValue(create(FilePreviewSchema, { entry, content: { case: "blob", value: blob } }));
+    vi.mocked(network.downloadBlob).mockResolvedValue({ bytes, mediaType: entry.mediaType });
+    vi.mocked(network.materializeWorkspaceFileBlob).mockResolvedValue({ entry, blob });
+    vi.mocked(network.authorizeBlobDownload).mockResolvedValue({ url: "http://192.168.1.20:4318/v1/blobs/proof-ticket", headers: {},
+      blobId: blob.blobId, fileName: blob.fileName, mediaType: blob.mediaType, byteSize: bytes.length, sha256Hex: digest });
+    const dispatched = vi.fn();
+    const perform = vi.fn(async (request: Parameters<MobileFileShare["perform"]>[0]) => {
+      await request.assertCurrent(); request.onDispatch?.(); dispatched();
+    });
+    const pdf = pdfPreviewFixture(digest);
+    const app = client(network, memoryStorage(credential).storage, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, pdf.files, undefined, { perform });
+    await app.start(); await app.openFiles(); await app.openFilesPreviewPager({ kind: "workspace-entry", entry });
+    expect(app.state.files.preview?.kind).toBe("pdf");
+    const source = app.state.files.previewPager!.pages[0]!.source;
+    vi.mocked(network.listWorkspaceDirectory).mockImplementationOnce(async () => {
+      app.closeFilesPreview();
+      return directory;
+    });
+    await expect(app.shareFilesItem(source)).rejects.toMatchObject({ name: "AbortError" });
+    expect(app.state.files.entries).toContain(entry);
+    expect(network.materializeWorkspaceFileBlob).not.toHaveBeenCalled();
+    expect(perform).not.toHaveBeenCalled();
+    expect(dispatched).not.toHaveBeenCalled();
+    await app.shareFilesItem({ kind: "workspace-entry", entry });
+    expect(dispatched).toHaveBeenCalledOnce();
+    expect(network.submit).not.toHaveBeenCalled();
+  });
+
   it("removes the current pager PDF lease when its directory window is retired", async () => {
     const bytes = previewPdfBytes(); const digest = "f".repeat(64);
     const pdfEntry = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: "proof.pdf", displayName: "proof.pdf",

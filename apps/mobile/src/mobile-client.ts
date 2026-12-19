@@ -799,6 +799,7 @@ type MobileFileShareLease = {
   readonly kind: "files";
   readonly filesEpoch: number;
   readonly filesAuthorityKey: string;
+  readonly previewPager: MobileFilesState["previewPager"];
   readonly source: MobileFilesComposerSource;
 } | {
   readonly kind: "timeline";
@@ -9596,6 +9597,7 @@ export class MobileClient {
       phase: "preparing",
       filesEpoch,
       filesAuthorityKey: context.key,
+      previewPager: this.#state.files.previewPager,
       source
     };
     this.#fileShareLease = lease;
@@ -19415,7 +19417,10 @@ export class MobileClient {
       || this.#state.selectedId !== lease.sessionId
       || this.#taskAuthorityKey() !== lease.taskAuthorityKey) return false;
     if (lease.kind === "files") {
+      // The same entry can remain in the directory after a file watch retires
+      // its preview. A pending share belongs to the window that started it.
       return this.#currentFiles(lease.filesEpoch, lease.filesAuthorityKey)
+        && this.#state.files.previewPager === lease.previewPager
         && filesComposerSourceIsCurrent(this.#state.files, lease.source);
     }
     const events = this.#timelineEvents();
