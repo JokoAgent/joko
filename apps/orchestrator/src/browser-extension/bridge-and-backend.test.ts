@@ -275,7 +275,7 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     expect(openDenied.status).toBe(403);
   });
 
-  it("registers the inspected plugin only after both grants and retires the bridge on revocation", { timeout: 30_000 }, async () => {
+  it.each([false, true])("registers the inspected plugin only after both grants and retires the bridge on revocation (occupied %s)", { timeout: 30_000 }, async occupied => {
     const root = await mkdtemp(path.join(os.tmpdir(), "joko-browser-plugin-"));
     tempDirs.push(root);
     const store = new OperationalStore(path.join(root, "store.db"));
@@ -340,11 +340,35 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
       await host.configure("f".repeat(64));
       expect(host.unavailableReason()).toBe("plugin-selection-required");
       expect(host.current()).toBeNull();
+      const file = path.join(profile, "NativeMessagingHosts", name + ".json");
+      if (occupied) {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, JSON.stringify({ path: "other-host" }));
+      }
       await host.configure(selected.key);
+      if (occupied) {
+        const first = host.conflict!;
+        expect(first).toEqual({ reviewId: expect.any(String), hostName: name, pageControlKey: selected.key });
+        expect(host.current()).toBeNull();
+        await host.configure(selected.key);
+        const second = host.conflict!;
+        expect(second.reviewId).not.toBe(first.reviewId);
+        await expect(host.takeOver(selected.key, first.reviewId, () => {})).rejects.toThrow("expired");
+        expect(await fs.readFile(file, "utf8")).toBe(JSON.stringify({ path: "other-host" }));
+        const replacement = JSON.stringify({ path: "other-host", allowed_origins: ["other"] });
+        await fs.writeFile(file, replacement);
+        await expect(host.takeOver(selected.key, second.reviewId, () => {})).rejects.toThrow("could not be switched");
+        expect(await fs.readFile(file, "utf8")).toBe(replacement);
+        const third = host.conflict!;
+        await expect(host.takeOver(selected.key, third.reviewId, () => { throw new Error("revoked"); })).rejects.toThrow("revoked");
+        expect(await fs.readFile(file, "utf8")).toBe(replacement);
+        await host.takeOver(selected.key, third.reviewId, () => {});
+        expect(host.conflict).toBeUndefined();
+        await expect(host.takeOver(selected.key, third.reviewId, () => {})).rejects.toThrow("expired");
+      }
       const control = host.current();
       expect(control?.pluginId).toBe(plugin.id);
       const bridge = control!.bridge;
-      const file = path.join(profile, "NativeMessagingHosts", name + ".json");
       const installed = JSON.parse(await fs.readFile(file, "utf8")) as { path: string; allowed_origins: string[] };
       expect(installed.allowed_origins).toEqual(["chrome-extension://" + extensionId + "/"]);
       expect(await fs.readFile(installed.path, "utf8")).toBe("fixture-native-host");

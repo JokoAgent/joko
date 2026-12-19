@@ -15,6 +15,7 @@ import {
   type BrowserTargetSettings
 } from "@joko/contracts";
 import type { OperationalStore, SettingRecord, StoredTarget } from "@joko/store";
+import type { NativeHostConflict } from "./browser-extension/page-control.js";
 
 import { fromProtoDuration, toProtoDuration, toProtoEntityVersion } from "./proto-mapper.js";
 
@@ -79,6 +80,7 @@ export type BrowserBackendHealthFailureReason =
   | "browserMissing"
   | "pluginUpdating"
   | "nativeBindingUnavailable"
+  | "nativeHostInUse"
   | "pluginSelectionRequired";
 
 export interface BrowserBackendHealthState {
@@ -86,6 +88,7 @@ export interface BrowserBackendHealthState {
   readonly status: "ready" | "recovering" | "disconnected" | "unavailable" | "error";
   readonly canRecover: boolean;
   readonly reason?: BrowserBackendHealthFailureReason;
+  readonly nativeHostConflict?: NativeHostConflict;
 }
 
 interface StoredBrowserServiceSettings {
@@ -197,7 +200,8 @@ export class BrowserSettingsController {
         active: this.#backendHealth.active,
         status: toProtoBackendStatus(this.#backendHealth.status),
         canRecover: this.#backendHealth.canRecover,
-        reason: toProtoBackendFailureReason(this.#backendHealth.reason)
+        reason: toProtoBackendFailureReason(this.#backendHealth.reason),
+        nativeHostConflict: this.#backendHealth.nativeHostConflict
       }),
       version: toProtoEntityVersion(service.revision, 0, service.updatedAt)
     });
@@ -552,7 +556,7 @@ function validateBackendHealth(value: BrowserBackendHealthState): BrowserBackend
     || !["ready", "recovering", "disconnected", "unavailable", "error"].includes(value.status)
     || (value.reason !== undefined && ![
       "disposing", "hostUnavailable", "startFailed", "statusFailed", "recoveryFailed",
-      "extensionDisconnected", "pluginMissing", "browserMissing", "pluginUpdating", "pluginSelectionRequired", "nativeBindingUnavailable"
+      "extensionDisconnected", "pluginMissing", "browserMissing", "pluginUpdating", "pluginSelectionRequired", "nativeBindingUnavailable", "nativeHostInUse"
     ].includes(value.reason))) {
     throw new BrowserSettingsValidationError("backend_health", "Browser Backend health is invalid.");
   }
@@ -582,6 +586,7 @@ function toProtoBackendFailureReason(value: BrowserBackendHealthState["reason"])
     case "pluginUpdating": return BrowserBackendFailureReason.PLUGIN_UPDATING;
     case "pluginSelectionRequired": return BrowserBackendFailureReason.PLUGIN_SELECTION_REQUIRED;
     case "nativeBindingUnavailable": return BrowserBackendFailureReason.NATIVE_BINDING_UNAVAILABLE;
+    case "nativeHostInUse": return BrowserBackendFailureReason.NATIVE_HOST_IN_USE;
     case undefined: return BrowserBackendFailureReason.UNSPECIFIED;
   }
 }

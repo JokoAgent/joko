@@ -1872,6 +1872,8 @@ message CaptureBrowserScreenshotMutation {
 
 message RecoverBrowserMutation {
   string browser_provider_id = 1;
+  // Only the authenticated Desktop host may submit the reviewed conflict.
+  optional string native_host_review_id = 2;
 }
 
 message OperationResult {

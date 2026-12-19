@@ -37,6 +37,49 @@ function stubApplication(overrides: Record<string, unknown> = {}): OrchestratorA
 }
 
 describe("Connect service composition", () => {
+  it("requires the Desktop host proof and seals one browser host switch before touching registration", async () => {
+    const store = new OperationalStore(":memory:");
+    const sessionHost = new SessionHost(store, {} as ArtifactStore, []);
+    try {
+      await sessionHost.initialize();
+      const connections = new ConnectionManager(store);
+      const desktopHostAuthKey = Buffer.alloc(32, 19).toString("base64url");
+      const desktop = connections.issueTrustedDesktopConnection({ desktopInstanceId: "4e56f4d8-c6ee-4a17-9a89-56e059b7e592",
+        desktopDeviceId: "d6a365ef-ef33-4fb7-a0f1-a02eb57fef75", defaultDeviceName: "Desktop", platform: "linux", appVersion: "0.1.0", desktopHostAuthKey });
+      connections.confirmTrustedDesktopConnection(desktop.connection.id, desktop.authKey);
+      const headers = { authorization: `Bearer ${desktop.authKey}` };
+      const options = { headers: { ...headers, [DESKTOP_HOST_AUTHORIZATION_HEADER]: `Bearer ${desktopHostAuthKey}` } };
+      let selection = "selected", reviewId = "pending";
+      const operationId = "switch-native-host";
+      const refreshUserBrowserHealth = vi.fn(async (review: { reviewId: string; assertCurrent: () => void }) => {
+        expect(store.getOperation(operationId).status).toBe("started");
+        expect(review.reviewId).toBe("pending");
+        review.assertCurrent();
+        selection = "replaced";
+        expect(() => review.assertCurrent()).toThrow("selection changed");
+        selection = "selected";
+        reviewId = "retired";
+      });
+      const app = stubApplication({ store, sessionHost, connections, refreshUserBrowserHealth,
+        browserTransfers: { browserProviderId: "browser" },
+        browserSettings: { anyTargetEnabled: () => true, automationTarget: () => "user-browser",
+          pageControlKey: () => selection, backendHealth: () => ({ nativeHostConflict: { reviewId } }) } });
+      const client = createClient(contract.OperationService, createRouterTransport(router => registerConnectServices(router, app)));
+      const request = (id: string) => create(contract.SubmitOperationRequestSchema, { operationId,
+        mutation: { payload: { case: "recoverBrowser", value: { browserProviderId: "browser", nativeHostReviewId: id } } } });
+      await expect(client.submitOperation(request("pending"), { headers })).rejects.toMatchObject({ code: Code.Unauthenticated });
+      await expect(client.submitOperation(request("stale"), options)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(store.findOperation(operationId)).toBeUndefined();
+      await client.submitOperation(request("pending"), options);
+      expect((await client.getOperation({ operationId }, options)).operation).toMatchObject({
+        state: contract.OperationState.SUCCEEDED, mutation: request("pending").mutation });
+      expect((await client.submitOperation(request("pending"), options)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      await expect(client.submitOperation(request("pending"), { headers })).rejects.toMatchObject({ code: Code.Unauthenticated });
+      await expect(client.submitOperation(request("different"), options)).rejects.toThrow();
+      expect(refreshUserBrowserHealth).toHaveBeenCalledOnce();
+    } finally { await sessionHost.dispose(); store.close(); }
+  });
+
   it("projects explicit owner dialogue rewind on the wire and recovers only the original dialogue receipt", async () => {
     const store = new OperationalStore(":memory:");
     const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE,

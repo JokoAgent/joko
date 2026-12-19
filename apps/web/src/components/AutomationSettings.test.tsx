@@ -18,6 +18,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   for (const root of roots.splice(0).reverse()) await act(async () => root.unmount());
   document.body.replaceChildren();
   window.history.replaceState(null, "", "/");
@@ -97,6 +98,32 @@ describe("AutomationSettings", () => {
     const option = required([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.includes("extension-b")) ?? null);
     await act(async () => option.click());
     expect(controller.updateBrowserSettings).toHaveBeenCalledWith("browser-local", { pageControlKey: plugins[1]!.key });
+  });
+
+  it("requests a review only on the matching managed Desktop and keeps ordinary recovery separate", async () => {
+    const base = controllerFixture();
+    const plugin = { key: "a".repeat(64), extensionId: "original", name: "Browser", version: "1" };
+    const health = { active: false, status: "error" as const, reason: "nativeHostInUse" as const, canRecover: true,
+      nativeHostConflict: { hostName: "ai.joko.browser", reviewId: "pending", pageControlKey: plugin.key } };
+    const value = snapshot({ target: "user-browser", pageControlPlugins: [plugin], backendHealth: health });
+    const reviewBrowserHost = vi.fn(async () => undefined);
+    vi.stubGlobal("jokoDesktop", { reviewBrowserHost });
+    const remote = await render(base, value);
+    expect(remote.textContent).toContain("Another app is using the browser connection");
+    expect(remote.textContent).not.toContain("Review switch");
+    const controller = { ...base, refresh: vi.fn(async () => undefined), state: { ...base.state,
+      managedOrchestratorStatus: { state: "ready", connection: { profileId: "local", serverId: "node", deviceId: "owner", origin: "https://local" } },
+      activeProfile: { managedLocal: true, id: "local", serverId: "node", deviceId: "owner", origin: "https://local" } } } as unknown as AppController;
+    const local = await render(controller, value);
+    await act(async () => required(local.querySelector<HTMLButtonElement>(".automation-browser__check-user")).click());
+    expect(controller.restartBrowser).toHaveBeenCalledWith("browser-local");
+    expect(reviewBrowserHost).not.toHaveBeenCalled();
+    await act(async () => required([...local.querySelectorAll("button")].find(button => button.textContent === "Review switch") ?? null).click());
+    expect(reviewBrowserHost).toHaveBeenCalledExactlyOnceWith("node", "pending");
+    expect(controller.refresh).toHaveBeenCalledOnce();
+    const mismatched = await render({ ...controller, state: { ...controller.state,
+      activeProfile: { ...controller.state.activeProfile!, deviceId: "other" } } }, value);
+    expect(mismatched.textContent).not.toContain("Review switch");
   });
 
   it("opens a detected external browser and uses a forced external Chrome download when missing", async () => {

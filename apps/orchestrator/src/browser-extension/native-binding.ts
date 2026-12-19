@@ -20,7 +20,7 @@ export interface BrowserNativeBindingOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly root?: string;
   readonly registrationKey?: string;
-  readonly confirmTakeover?: () => Promise<boolean>;
+  readonly confirmTakeover?: (registration: string) => Promise<boolean>;
   readonly assertCurrent?: () => void;
   readonly admit?: () => void;
   readonly loadWindowsManifestReader?: () => Promise<WindowsManifestReader | undefined>;
@@ -45,7 +45,7 @@ export interface BrowserNativeBinding {
     port: number,
     extensionIds: readonly string[],
     options?: BrowserNativeInstallRequest
-  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: "NATIVE_BINDING_UNAVAILABLE"; readonly reason: string }>;
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: "NATIVE_BINDING_UNAVAILABLE"; readonly reason: string; readonly registration?: string }>;
   close(): Promise<void>;
   status(): BrowserNativeBindingState;
 }
@@ -181,41 +181,6 @@ export function createBrowserNativeBinding(options: BrowserNativeBindingOptions)
     return ["EPERM", "EACCES", "EROFS"].includes((error as NodeJS.ErrnoException)?.code ?? "");
   }
 
-  async function queryWindowsManifests(): Promise<string[]> {
-    const keys = Buffer.from(JSON.stringify(windowsRegistryKeys.map((key) =>
-      key.replace(/^HKCU/u, "HKEY_CURRENT_USER")))).toString("base64");
-    const script = `
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$keys = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${keys}')) | ConvertFrom-Json
-$values = @(foreach ($key in $keys) {
-  $value = [Microsoft.Win32.Registry]::GetValue($key, '', $null)
-  if ($null -ne $value) {
-    if ($value -isnot [string]) { throw 'NATIVE_PATH_UNSAFE' }
-    $value
-  }
-})
-[Console]::Write((ConvertTo-Json -InputObject $values -Compress))
-`;
-    const powershell = path.win32.join(
-      env.SystemRoot || env.WINDIR || "C:\\Windows",
-      "System32",
-      "WindowsPowerShell",
-      "v1.0",
-      "powershell.exe"
-    );
-    const result = await run(
-      powershell,
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-      { windowsHide: true, timeout: 10_000 }
-    ) as { stdout: string };
-    const values: unknown = JSON.parse(result.stdout.trim());
-    if (!Array.isArray(values) || !values.every((file) => typeof file === "string" && file)) {
-      throw new Error("NATIVE_PATH_UNSAFE");
-    }
-    return values;
-  }
-
   function browserProfiles(): string[] {
     if (options.profiles) return [...options.profiles];
     if (platform === "darwin") {
@@ -264,15 +229,17 @@ $values = @(foreach ($key in $keys) {
     expectedBinary?: string,
     reader?: WindowsManifestReader,
     inaccessible?: Map<string, unknown>,
-    profiles?: readonly string[]
+    profiles?: readonly string[],
+    identity?: crypto.Hash
   ): Promise<string | null> {
     const requiredFiles = new Set<string>();
     if (expectedBinary !== undefined && platform === "win32") {
       let files: readonly string[];
       try {
-        files = reader
-          ? windowsRegistryKeys.map(reader).filter((file): file is string => file !== null)
-          : await queryWindowsManifests();
+        const current = await readWindowsRegistryValues(reader);
+        if (current.size !== windowsRegistryKeys.length) throw new Error("REGISTRY_READ_FAILED");
+        identity?.update(JSON.stringify([...current]));
+        files = [...current.values()].filter((file): file is string => file !== null);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EACCES" || (error as Error).message === "NATIVE_PATH_UNSAFE") {
           throw error;
@@ -305,7 +272,8 @@ $values = @(foreach ($key in $keys) {
       }
       const target = (JSON.parse(text) as { path?: unknown }).path;
       if (typeof target !== "string") throw new Error("NATIVE_PATH_UNSAFE");
-      if (expectedBinary === undefined || (!inaccessible && target !== expectedBinary)) return target;
+      if (expectedBinary === undefined) return target;
+      identity?.update(JSON.stringify([file, text]));
       if (matched === null || matched === expectedBinary) matched = target;
     }
     return matched;
@@ -520,6 +488,7 @@ $values = @(foreach ($key in $keys) {
     let createdBinary: CommittedFileIdentity | null = null;
     let binaryExistedBefore = false;
     let committedRegistration: (CommittedFileIdentity & { readonly previousBytes: Buffer | null }) | null = null;
+    const writtenProfiles: Array<CommittedFileIdentity & { readonly previousBytes: Buffer | null }> = [];
     const modifiedRegistryKeys: Array<{ readonly key: string; readonly previousValue: string | null }> = [];
 
     async function fileHasOurToken(file: string): Promise<boolean> {
@@ -624,6 +593,11 @@ $values = @(foreach ($key in $keys) {
         return Boolean(current && current.dev === entry.dev && current.ino === entry.ino && current.path === binary);
       };
       const registryStillOurs = await rollbackRegistry();
+      for (const entry of writtenProfiles) {
+        if (!await stillOurRegistration(entry)) continue;
+        if (entry.previousBytes) await restoreFile(entry.file, entry.previousBytes, () => stillOurRegistration(entry)).catch(() => undefined);
+        else await fs.rm(entry.file, { force: true }).catch(() => undefined);
+      }
       const externalStillReferencesBinary = platform === "win32"
         ? registryStillOurs
         : await anyExternalManifestReferencesBinary();
@@ -668,12 +642,18 @@ $values = @(foreach ($key in $keys) {
       admit();
       const inaccessible = platform === "darwin" ? new Map<string, unknown>() : undefined;
       const profiles = platform === "win32" ? [] : await registrationProfiles(inaccessible);
-      const registered = await registeredBinary(binary, reader, inaccessible, profiles);
+      // Bind a review to all registrations we would replace. Paths and file
+      // contents never leave this host, even in an operation receipt.
+      const identity = crypto.createHash("sha256");
+      const registered = await registeredBinary(binary, reader, inaccessible, profiles, identity);
+      const registration = identity.digest("hex");
       if (registered !== null && registered !== binary) {
-        if (!takeover || !(await options.confirmTakeover?.())) {
-          return { ok: false as const, error: "NATIVE_BINDING_UNAVAILABLE" as const, reason: "NATIVE_HOST_IN_USE" };
+        if (!takeover || !(await options.confirmTakeover?.(registration))) {
+          return { ok: false as const, error: "NATIVE_BINDING_UNAVAILABLE" as const, reason: "NATIVE_HOST_IN_USE", registration };
         }
         admit();
+      } else if (takeover) {
+        return { ok: false as const, error: "NATIVE_BINDING_UNAVAILABLE" as const, reason: "REGISTRATION_CHANGED" };
       }
       const source = path.join(options.binaryDir, `${platform}-${arch}`, binaryFileName);
       let content: Buffer;
@@ -715,6 +695,12 @@ $values = @(foreach ($key in $keys) {
         allowed_origins: (await liveExtensionIds(port, extensionIds)).map((id) => `chrome-extension://${id}/`)
       };
       const manifestJson = JSON.stringify(manifest);
+      if (takeover) {
+        const latest = crypto.createHash("sha256");
+        await registeredBinary(binary, reader, inaccessible, profiles, latest);
+        if (latest.digest("hex") !== registration) throw new Error("REGISTRATION_CHANGED");
+        admit();
+      }
       await writeIfChanged(admit, registrationFile, manifestJson, 0o600, (identity, previousBytes) => {
         committedRegistration = { ...identity, previousBytes };
       });
@@ -752,7 +738,9 @@ $values = @(foreach ($key in $keys) {
           if (inaccessible?.has(manifestFile)) continue;
           try {
             await privateDirectory(dir, admit, platform === "darwin");
-            await writeIfChanged(admit, manifestFile, manifestJson, 0o600);
+            await writeIfChanged(admit, manifestFile, manifestJson, 0o600, (identity, previousBytes) => {
+              writtenProfiles.push({ ...identity, previousBytes });
+            });
             installed = true;
           } catch (error) {
             if (platform !== "darwin") throw error;

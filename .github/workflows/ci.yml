@@ -128,6 +128,14 @@ jobs:
           test -f apps/web/dist/index.html || pnpm --filter @joko/web build
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
           node -e "require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'web='+require('node:path').resolve('apps/web/dist')+'\n')"
+      - name: Verify native browser host review, private approval and original registration
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-extension/native-binding.test.ts src/browser-extension/bridge-and-backend.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.test.ts -t 'seals one browser host switch'
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/browser-host-review.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/AutomationSettings.test.tsx
       - name: Check portable settings owners and previews
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         env: &mounted_env

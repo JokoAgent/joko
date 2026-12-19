@@ -291,6 +291,7 @@ type JokoDesktopCapability =
   | "microphone.lifecycle"
   | "native.taskStatus"
   | "native.localAgents"
+  | "native.browserHostReview"
   | "navigation.deepLinks"
   | "navigation.sessionHistory"
   | "navigation.sessionSwipe"
@@ -518,6 +519,7 @@ type DesktopRuntimeProcessMonitorResponse = {
 };
 
 interface JokoDesktopApi {
+  readonly reviewBrowserHost?: (serverId: string, reviewId: string) => Promise<void>;
   readonly codeHostLogin?: JokoDesktopCodeHostLogin;
   readonly extensionForms?: {
     watch(serverId: string, nonce: string, receive: (bytes: Uint8Array) => void): Promise<void>;

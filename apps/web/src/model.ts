@@ -5094,6 +5094,7 @@ export interface BrowserTargetSettingsView {
 }
 
 export interface BrowserBackendHealthView {
+  readonly nativeHostConflict?: { readonly reviewId: string; readonly pageControlKey: string; readonly hostName: string };
   readonly active: boolean;
   readonly status: "ready" | "recovering" | "disconnected" | "unavailable" | "error";
   readonly canRecover: boolean;
@@ -5108,6 +5109,7 @@ export interface BrowserBackendHealthView {
     | "browserMissing"
     | "pluginUpdating"
     | "nativeBindingUnavailable"
+    | "nativeHostInUse"
     | "pluginSelectionRequired";
 }
 

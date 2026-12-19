@@ -279,6 +279,7 @@ import { DesktopLocalAgentService, DevicePeerService, DeviceTerminalService, Dev
 import { createClient, type Client, type Transport } from "@connectrpc/connect";
 import { fromBinary, toBinary } from "@bufbuild/protobuf";
 import { withManagedDesktopHostAuthority } from "./managed-desktop-host-authority.js";
+import { browserHostReviewDialog, reviewBrowserHost } from "./browser-host-review.js";
 import { DesktopSetupCredentialNotices, watchDesktopSetupCredentialNotices } from "./setup-credential-notices.js";
 import { registerDesktopExtensionForms } from "./extension-form-host.js";
 import { DESKTOP_WALLPAPER_SCHEME, createDesktopWallpaperProtocolHandler } from "./wallpaper-protocol.js";
@@ -9482,6 +9483,24 @@ function registerIpc(): void {
   desktopLinkspan.register();
   desktopMcpApps.register();
   desktopExtensionOAuth.register();
+  let browserReviewOpen = false;
+  ipcMain.handle(DESKTOP_CHANNELS.reviewBrowserHost, async (event, occurrence: unknown, serverId: unknown, reviewId: unknown) => {
+    assertCurrentMainApplicationDocumentSender(event, occurrence);
+    const owner = assertFocusedTrustedIpcSender(event);
+    if (browserReviewOpen || typeof serverId !== "string" || serverId !== managedOrchestratorConnection?.serverId
+      || typeof reviewId !== "string" || !/^[0-9a-f-]{36}$/u.test(reviewId)) throw new Error("Invalid browser host review.");
+    browserReviewOpen = true;
+    try {
+      await withLocalDesktopHostTransport(event, occurrence, (transport, signal, _origin, assertCurrent) =>
+        reviewBrowserHost(transport, reviewId, signal, () => {
+          assertCurrent();
+          assertFocusedTrustedIpcSender(event);
+        }, async review => {
+          const answer = await dialog.showMessageBox(owner, { ...browserHostReviewDialog(review, applicationMenuLocale === "zh-CN"), signal });
+          return answer.response === 0;
+        }));
+    } finally { browserReviewOpen = false; }
+  });
   ipcMain.handle(DESKTOP_CHANNELS.localAgentsList, (event, occurrence: unknown) =>
     withLocalDesktopAgentManagement(event, occurrence, async (rpc, signal, origin) =>
       ({ origin, applications: await rpc.listDesktopLocalAgents({}, { signal }) })));

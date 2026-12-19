@@ -22963,6 +22963,11 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
         active: browser.backendHealth?.active ?? false,
         status: browserBackendStatus(browser.backendHealth?.status),
         canRecover: browser.backendHealth?.canRecover ?? false,
+        ...(browser.backendHealth?.nativeHostConflict ? { nativeHostConflict: {
+          reviewId: browser.backendHealth.nativeHostConflict.reviewId,
+          pageControlKey: browser.backendHealth.nativeHostConflict.pageControlKey,
+          hostName: browser.backendHealth.nativeHostConflict.hostName
+        } } : {}),
         ...browserBackendFailureReason(browser.backendHealth?.reason)
       },
       profileDisplayName: browser.profileDisplayName,
@@ -28005,6 +28010,7 @@ function browserBackendFailureReason(
     case BrowserBackendFailureReason.BROWSER_MISSING: return { reason: "browserMissing" };
     case BrowserBackendFailureReason.PLUGIN_UPDATING: return { reason: "pluginUpdating" };
     case BrowserBackendFailureReason.NATIVE_BINDING_UNAVAILABLE: return { reason: "nativeBindingUnavailable" };
+    case BrowserBackendFailureReason.NATIVE_HOST_IN_USE: return { reason: "nativeHostInUse" };
     case BrowserBackendFailureReason.PLUGIN_SELECTION_REQUIRED: return { reason: "pluginSelectionRequired" };
     case BrowserBackendFailureReason.UNSPECIFIED:
     case undefined: return {};

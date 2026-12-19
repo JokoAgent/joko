@@ -115,6 +115,7 @@ const DESKTOP_CHANNELS = {
   codeHostLoginStart: "joko:code-host-login:start",
   codeHostLoginCancel: "joko:code-host-login:cancel",
   localAgentsList: "joko:local-agents:list",
+  reviewBrowserHost: "joko:browser:review-host",
   localAgentsReview: "joko:local-agents:review",
   localAgentsPrompt: "joko:local-agents:prompt",
   localAgentsAnswer: "joko:local-agents:answer",
@@ -430,7 +431,7 @@ const desktopCapabilities = Object.freeze([
   "runtime.processMonitorWindow",
   "remote.desktopHost",
   ...(mainDocumentOccurrence === undefined ? [] : ["remote.desktopViewer"]),
-  ...(mainDocumentOccurrence === undefined ? [] : ["native.localAgents"]),
+  ...(mainDocumentOccurrence === undefined ? [] : ["native.localAgents", "native.browserHostReview"]),
   ...(mainDocumentOccurrence !== undefined && (process.platform === "darwin" || process.platform === "win32") ? ["region.capture" as const] : []),
   "session.windows",
   "extension.windows",
@@ -529,6 +530,10 @@ const desktopApi = Object.freeze({
     close: (nonce: string): Promise<void> => ipcRenderer.invoke("joko:extension-forms:close", formDocument, nonce),
     answer: (nonce: string, bytes: Uint8Array): Promise<boolean> => ipcRenderer.invoke("joko:extension-forms:answer", formDocument, nonce, bytes)
   }) }),
+  ...(mainDocumentOccurrence === undefined ? {} : {
+    reviewBrowserHost: (serverId: string, reviewId: string): Promise<void> =>
+      ipcRenderer.invoke(DESKTOP_CHANNELS.reviewBrowserHost, mainDocumentOccurrence, serverId, reviewId)
+  }),
   ...(mainDocumentOccurrence === undefined ? {} : { localAgents: Object.freeze({
     list: (): Promise<{ readonly origin: string; readonly applications: ListDesktopLocalAgentsResponse }> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.localAgentsList, mainDocumentOccurrence),

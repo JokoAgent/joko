@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
-import { BrowserAutomationTarget, BrowserSettingsPatchSchema, SetupBrowserBackendSchema } from "@joko/contracts";
+import { BrowserAutomationTarget, BrowserBackendFailureReason, BrowserSettingsPatchSchema, SetupBrowserBackendSchema } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -32,6 +32,16 @@ const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
 
 describe("BrowserSettingsController Target policy", () => {
+  it("projects the pending native host review only in live browser health", () => {
+    const { controller } = createFixture();
+    const nativeHostConflict = { reviewId: "pending", pageControlKey: "a".repeat(64), hostName: "ai.joko.browser" };
+    controller.setBackendHealth({ active: false, status: "error", reason: "nativeHostInUse", canRecover: true, nativeHostConflict });
+    expect(controller.snapshot().backendHealth).toMatchObject({ reason: BrowserBackendFailureReason.NATIVE_HOST_IN_USE, nativeHostConflict });
+    expect(controller.portable()).not.toHaveProperty("backendHealth");
+    controller.setBackendHealth({ active: true, status: "ready", canRecover: true });
+    expect(controller.snapshot().backendHealth?.nativeHostConflict).toBeUndefined();
+  });
+
   it("only offers explicit backend choices, keeps intervening writes and commits the receiving preference with its setup receipt", async () => {
     const { store, controller, calls } = createFixture();
     expect(controller.portable().automationTarget).toBeUndefined();

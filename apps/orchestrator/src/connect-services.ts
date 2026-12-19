@@ -661,7 +661,7 @@ export interface ConnectServiceDependencies {
   readonly browserProvider?: BrowserProvider;
   readonly browserTransfers?: BrowserTransferCoordinator;
   readonly browserSettings?: BrowserSettingsController;
-  readonly refreshUserBrowserHealth?: () => Promise<void>;
+  readonly refreshUserBrowserHealth?: OrchestratorApplication["refreshUserBrowserHealth"];
   readonly browserAutomationNode?: BrowserAutomationNodeExecutor;
   readonly computerAutomation?: ComputerAutomationSettingsController;
   readonly computerBridge?: ComputerToolBridgeProvider;
@@ -2411,6 +2411,14 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const privateBody = privateBrowserOperationBody(request.mutation, publicMutation, request.operationId,
         context.requestHeader.get("authorization") ?? undefined);
       const mutation = request.mutation;
+      const desktopProof = context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined;
+      const assertBrowserReview = mutation.payload.case === "recoverBrowser" && mutation.payload.value.nativeHostReviewId !== undefined
+        ? () => {
+          context.signal.throwIfAborted();
+          dependencies.connections.fence(authenticated);
+          requireDesktopHostAuthentication(dependencies, authenticated, desktopProof);
+        } : undefined;
+      assertBrowserReview?.();
       const checkReplay = (record: OperationRecord<unknown>) => {
         if (record.connectionId !== authenticated.id) {
           throw new AuthorizationError("The operation belongs to a different connection.");
@@ -2455,7 +2463,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         () => preparation.abort(new AuthorizationError("The original connection was revoked.")));
       try {
         presented = await dispatchMutation(dependencies, request.operationId, stableConnection(authenticated), request.mutation, privateBody,
-          inputTraceparent(context.requestHeader.get("traceparent")), preparation?.signal);
+          inputTraceparent(context.requestHeader.get("traceparent")), preparation?.signal, assertBrowserReview);
       } catch (error) {
         if (
           !(error instanceof OperationPreviouslyFailedError)
@@ -19061,7 +19069,8 @@ async function dispatchMutation(
   mutation: contract.OperationMutation,
   privateBody?: unknown,
   inputTraceparent?: string,
-  creationSignal?: AbortSignal
+  creationSignal?: AbortSignal,
+  assertBrowserReview?: () => void
 ): Promise<PresentedOperation> {
   const host = withOperationPreconditions(dependencies.sessionHost as ExtendedSessionHost, mutation, privateBody);
   dependencies = { ...dependencies, sessionHost: host };
@@ -26244,6 +26253,26 @@ async function dispatchMutation(
       if (dependencies.browserTransfers === undefined) return unsupportedOperation(dependencies, operationId, connection, mutation, payload.case, "Browser recovery coordination is not configured.");
       if (payload.value.browserProviderId !== dependencies.browserTransfers.browserProviderId) throw new ConnectError("Browser Provider not found.", Code.NotFound);
       if (dependencies.browserSettings?.anyTargetEnabled() === false) throw new ConnectError("Browser Provider is disabled for every project.", Code.FailedPrecondition);
+      if (payload.case === "recoverBrowser" && payload.value.nativeHostReviewId !== undefined) {
+        const reviewId = payload.value.nativeHostReviewId;
+        const settings = dependencies.browserSettings, refresh = dependencies.refreshUserBrowserHealth;
+        if (!assertBrowserReview) throw new ConnectError("Desktop host authentication is required.", Code.Unauthenticated);
+        if (!settings || !refresh || !reviewId || settings.backendHealth().nativeHostConflict?.reviewId !== reviewId) {
+          throw new ConnectError("The browser host review expired.", Code.FailedPrecondition);
+        }
+        const selection = settings.pageControlKey();
+        const assertCurrent = () => {
+          assertBrowserReview();
+          if (settings.automationTarget() !== "user-browser" || !settings.anyTargetEnabled() || settings.pageControlKey() !== selection) {
+            throw new ConnectError("The original browser selection changed.", Code.FailedPrecondition);
+          }
+        };
+        assertCurrent();
+        return ackOperation(dependencies, operationId, connection, mutation, payload.case, async () => {
+          assertCurrent();
+          await refresh({ reviewId, assertCurrent });
+        });
+      }
       return ackOperation(
         dependencies,
         operationId,

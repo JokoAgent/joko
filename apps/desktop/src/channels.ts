@@ -9,6 +9,7 @@ export const DESKTOP_CHANNELS = {
   codeHostLoginStart: "joko:code-host-login:start",
   codeHostLoginCancel: "joko:code-host-login:cancel",
   localAgentsList: "joko:local-agents:list",
+  reviewBrowserHost: "joko:browser:review-host",
   localAgentsReview: "joko:local-agents:review",
   localAgentsPrompt: "joko:local-agents:prompt",
   localAgentsAnswer: "joko:local-agents:answer",

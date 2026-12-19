@@ -3696,6 +3696,9 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .automation-card__status--error > svg, .automation-card__status--unavailable > svg { color: var(--red); }
 .automation-card__status .button { min-height: 28px; flex: 0 0 auto; gap: 4px; border-radius: var(--radius-sm); padding: 3px 9px; font-size: var(--text-11); }
 .automation-card__status .button svg { width: 12px; height: 12px; }
+.automation-card__status[data-host-review] { flex-wrap: wrap; }
+.automation-card__status[data-host-review] > span { flex-basis: 14em; overflow-wrap: anywhere; }
+.automation-card__status[data-host-review] .button { max-width: 100%; height: auto; white-space: normal; }
 .automation-card__status--driver { min-height: 45px; position: relative; padding-block: 10px; }
 .automation-computer__driver-status { min-width: 0; display: flex; align-items: center; flex: 1; flex-wrap: wrap; gap: 4px 8px; }
 .automation-computer__driver-status > span { color: var(--text-soft); font-size: var(--text-11); }

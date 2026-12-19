@@ -606,6 +606,14 @@ enum BrowserBackendFailureReason {
   BROWSER_BACKEND_FAILURE_REASON_PLUGIN_UPDATING = 9;
   BROWSER_BACKEND_FAILURE_REASON_PLUGIN_SELECTION_REQUIRED = 10;
   BROWSER_BACKEND_FAILURE_REASON_NATIVE_BINDING_UNAVAILABLE = 11;
+  BROWSER_BACKEND_FAILURE_REASON_NATIVE_HOST_IN_USE = 12;
+}
+
+// A single failed registration attempt. The review ID is not a grant.
+message BrowserNativeHostConflict {
+  string review_id = 1;
+  string page_control_key = 2;
+  string host_name = 3;
 }
 
 message BrowserBackendHealth {
@@ -613,6 +621,7 @@ message BrowserBackendHealth {
   BrowserBackendStatus status = 2;
   bool can_recover = 3;
   BrowserBackendFailureReason reason = 4;
+  BrowserNativeHostConflict native_host_conflict = 5;
 }
 
 // Browser placement is owner policy, independent from whether browser tools

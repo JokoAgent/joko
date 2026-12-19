@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionCatalogManager } from "../extension-catalog.js";
@@ -16,9 +16,25 @@ interface PageControlPlugin {
   readonly version: string;
 }
 interface Candidate extends PageControlPlugin {
+  readonly approvalRevision: bigint;
   readonly lease: PiInstalledPackageLeaseInput;
   readonly entry: string;
   readonly declaration: BrowserPageControlDeclaration;
+}
+export interface NativeHostConflict {
+  readonly reviewId: string;
+  readonly pageControlKey: string;
+  readonly hostName: string;
+}
+interface PendingReview {
+  readonly conflict: NativeHostConflict;
+  readonly registration: string;
+  readonly candidate: Candidate;
+}
+
+function sameApproval(candidate: Candidate, latest: Candidate | undefined): boolean {
+  return latest?.key === candidate.key && latest.approvalRevision === candidate.approvalRevision
+    && latest.lease.expectedResourceVersion === candidate.lease.expectedResourceVersion;
 }
 interface Connection extends UserBrowserPageControl {
   readonly key: string;
@@ -48,6 +64,7 @@ export class BrowserPageControlHost {
   #tail: Promise<void> = Promise.resolve();
   #closed = false;
   #failed = false;
+  #review?: PendingReview;
   #generation = 0;
 
   constructor(private readonly options: Options) {
@@ -77,7 +94,7 @@ export class BrowserPageControlHost {
         const key = createHash("sha256").update(JSON.stringify([plugin.id, resource.backendId, resource.id,
           resource.packageIdentity, resource.discoveredRevision, extensionEntry])).digest("hex");
         candidates.push({ key, extensionId: plugin.id, name: plugin.name, version: plugin.version ?? "",
-          declaration: browserExtension, entry: extensionEntry,
+          declaration: browserExtension, entry: extensionEntry, approvalRevision: plugin.revision,
           lease: { resourceId: resource.id, backendId: resource.backendId, expectedResourceVersion: resource.versionNumber,
             expectedPackageIdentity: resource.packageIdentity, expectedPackageVersion: resource.version,
             expectedDiscoveredRevision: owner.discoveredRevision } });
@@ -105,6 +122,24 @@ export class BrowserPageControlHost {
     return this.#failed || this.#active?.binding.status() === "unavailable";
   }
 
+  get conflict(): NativeHostConflict | undefined {
+    const pending = this.#review;
+    return pending && sameApproval(pending.candidate, this.#selected()) ? { ...pending.conflict } : undefined;
+  }
+
+  async takeOver(selection: string, reviewId: string, assertCurrent: () => void): Promise<void> {
+    assertCurrent();
+    const review = this.#review;
+    if (!review || selection !== this.#selection || this.conflict?.reviewId !== reviewId) {
+      throw new Error("The browser host review expired.");
+    }
+    const attempt = this.#configure(selection, assertCurrent, review);
+    const generation = this.#generation;
+    await attempt;
+    assertCurrent();
+    if (generation !== this.#generation || !this.current()) throw new Error("The browser host could not be switched.");
+  }
+
   unavailableReason(): "plugin-missing" | "plugin-updating" | "plugin-selection-required" {
     if (this.#opening) return "plugin-updating";
     return this.#candidates().length ? "plugin-selection-required" : "plugin-missing";
@@ -112,8 +147,13 @@ export class BrowserPageControlHost {
 
   // null means another automation target. An empty selection allows only one eligible installation.
   configure(selection: string | null, assertCurrent?: () => void): Promise<void> {
+    return this.#configure(selection, assertCurrent);
+  }
+
+  #configure(selection: string | null, assertCurrent?: () => void, review?: PendingReview): Promise<void> {
     if (this.#closed) return Promise.resolve();
     assertCurrent?.();
+    this.#review = undefined;
     this.#selection = selection;
     if (this.current()) return Promise.resolve();
     const generation = ++this.#generation;
@@ -124,18 +164,16 @@ export class BrowserPageControlHost {
     const retired = old ? retire(old) : undefined;
     this.#tail = Promise.all([this.#tail, retired]).then(async () => {
       const candidate = this.#selected();
-      if (!candidate || generation !== this.#generation) return;
+      if (!candidate || generation !== this.#generation || (review && !sameApproval(review.candidate, candidate))) return;
       const opening = new AbortController();
       this.#opening = opening;
       const guard = () => {
         opening.signal.throwIfAborted();
         assertCurrent?.();
-        const latest = this.#selected();
-        if (generation !== this.#generation || latest?.key !== candidate.key
-          || latest.lease.expectedResourceVersion !== candidate.lease.expectedResourceVersion) throw new Error("Browser plugin authorization changed.");
+        if (generation !== this.#generation || !sameApproval(candidate, this.#selected())) throw new Error("Browser plugin authorization changed.");
       };
       try {
-        const active = await this.#install(candidate, opening.signal, guard);
+        const active = await this.#install(candidate, opening.signal, guard, review);
         try { guard(); }
         catch (error) { await retire(active); throw error; }
         this.#active = active;
@@ -148,7 +186,7 @@ export class BrowserPageControlHost {
     return this.#tail;
   }
 
-  async #install(candidate: Candidate, signal: AbortSignal, guard: () => void): Promise<Connection> {
+  async #install(candidate: Candidate, signal: AbortSignal, guard: () => void, review?: PendingReview): Promise<Connection> {
     const { resources, hostId, directory } = this.options;
     const { nativeHost, extensionIds } = candidate.declaration;
     guard();
@@ -171,15 +209,26 @@ export class BrowserPageControlHost {
         const binding = (this.options.createBinding ?? createBrowserNativeBinding)({
           hostName: nativeHost.name, binaryDir: join(temporary, nativeHost.binary),
           registrationKey: createHash("sha256").update(JSON.stringify([hostId, candidate.extensionId, nativeHost.name])).digest("hex"),
-          assertCurrent: guard
+          assertCurrent: guard,
+          confirmTakeover: async registration => {
+            guard();
+            return review !== undefined && review.registration === registration;
+          }
         });
         const bridgeOptions = { hostId, installedVersion: candidate.version, extensionIds, nativeToken: binding.token };
         const bridge = this.options.createBridge?.(bridgeOptions) ?? new BrowserExtensionBridge(bridgeOptions);
         connection = { key: candidate.key, pluginId: candidate.extensionId, pluginName: candidate.name, bridge, binding };
         await bridge.start();
         guard();
-        const result = await binding.install(bridge.listeningPort, extensionIds);
-        if (!result.ok) throw new Error(result.reason);
+        const result = await binding.install(bridge.listeningPort, extensionIds, { takeover: review !== undefined });
+        if (!result.ok) {
+          guard();
+          if (result.reason === "NATIVE_HOST_IN_USE" && result.registration) {
+            this.#review = { candidate, registration: result.registration,
+              conflict: { reviewId: randomUUID(), pageControlKey: candidate.key, hostName: nativeHost.name } };
+          }
+          throw new Error(result.reason);
+        }
         await lease.assertCurrent(signal);
       } finally {
         try { await lease.release(); }
@@ -196,6 +245,7 @@ export class BrowserPageControlHost {
   async close(): Promise<void> {
     this.#unsubscribe();
     this.#closed = true;
+    this.#review = undefined;
     ++this.#generation;
     this.#opening?.abort();
     const entry = this.#active;

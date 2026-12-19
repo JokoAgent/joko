@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -183,6 +184,31 @@ describe("createBrowserNativeBinding", () => {
     expect(registry.has(chromeKey)).toBe(false);
     expect(registry.has(braveKey)).toBe(false);
     expect(run).toHaveBeenCalledWith(expect.any(String), ["DELETE", chromeKey, "/ve", "/f"], expect.anything());
+  });
+
+  it("restores the original profile if approval retires just after the manifest replacement", async () => {
+    const root = await makeTempDir("joko-native-review-");
+    const profile = path.join(root, "profile"), binaryDir = path.join(root, "bin");
+    const hostName = "ai.joko.browser.native";
+    const file = path.join(profile, "NativeMessagingHosts", hostName + ".json");
+    const previous = JSON.stringify({ path: "other-host", allowed_origins: ["other-extension"] });
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, previous);
+    await fs.mkdir(path.join(binaryDir, "linux-x64"), { recursive: true });
+    await fs.writeFile(path.join(binaryDir, "linux-x64/joko-browser-native"), "test-host");
+    const binding = createBrowserNativeBinding({ hostName, binaryDir, root, platform: "linux", arch: "x64", profiles: [profile],
+      confirmTakeover: async () => true });
+    let replaced = false;
+    const admit = () => {
+      if (readFileSync(file, "utf8") === previous) return;
+      replaced = true;
+      throw new Error("Permission revoked");
+    };
+    expect(await binding.install(54321, ["c".repeat(32)], { takeover: true, admit })).toMatchObject({ ok: false, reason: "ADMISSION_REFUSED" });
+    expect(replaced).toBe(true);
+    await binding.close();
+    expect(await fs.readFile(file, "utf8")).toBe(previous);
+    await expect(fs.stat(path.join(root, "connections/54321.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("refuses takeover when another live host is active unless takeover is approved", async () => {

@@ -192,6 +192,20 @@ function BrowserAutomationCard({ controller, settings, targetId, runAction, t }:
     runBrowserAction(`automation-browser-recover:${providerId}`, () => controller.restartBrowser(providerId));
   };
 
+  const { activeProfile, connectionState, managedOrchestratorStatus: managed } = controller.state;
+  const review = window.jokoDesktop?.reviewBrowserHost;
+  const conflict = backendHealth.nativeHostConflict;
+  const selected = settings?.pageControlKey || (settings?.pageControlPlugins?.length === 1 ? settings.pageControlPlugins[0]?.key : undefined);
+  const reviewSwitch = review && conflict && selected === conflict.pageControlKey && backendHealth.reason === "nativeHostInUse"
+    && activeProfile?.managedLocal && managed?.state === "ready" && connectionState === "connected"
+    && activeProfile.id === managed.connection.profileId && activeProfile.serverId === managed.connection.serverId
+    && activeProfile.deviceId === managed.connection.deviceId && activeProfile.origin === managed.connection.origin
+    && settings?.targetSettings?.some(item => item.enabled)
+    ? () => runBrowserAction(`automation-browser-switch:${providerId}`, async () => {
+      try { await review(activeProfile.serverId, conflict.reviewId); }
+      finally { await controller.refresh(); }
+    }) : undefined;
+
   const saveServiceSettings = (): void => {
     if (!serviceValidation.profileValid || serviceValidation.timeoutSeconds === undefined) return;
     update({
@@ -281,7 +295,7 @@ function BrowserAutomationCard({ controller, settings, targetId, runAction, t }:
             {target === "sidebar"
               ? <BrowserBackendHealthStatus health={backendHealth} pending={pending} onRecover={recoverBrowser} t={t} />
               : target === "user-browser"
-                ? <UserBrowserStatus health={backendHealth} pending={pending} onCheck={recoverBrowser} t={t} />
+                ? <UserBrowserStatus health={backendHealth} pending={pending} onCheck={recoverBrowser} onReview={reviewSwitch} t={t} />
                 : <ExternalBrowserStatus
                     controller={controller}
                     detectedBrowser={settings.detectedBrowser}
@@ -433,10 +447,11 @@ function BrowserBackendHealthStatus({ health, pending, onRecover, t }: {
   );
 }
 
-function UserBrowserStatus({ health, pending, onCheck, t }: {
+function UserBrowserStatus({ health, pending, onCheck, onReview, t }: {
   readonly health: BrowserSettingsView["backendHealth"];
   readonly pending: boolean;
   readonly onCheck: () => void;
+  readonly onReview: (() => void) | undefined;
   readonly t: Translator;
 }): JSX.Element {
   const ready = health.status === "ready" && health.active;
@@ -450,12 +465,14 @@ function UserBrowserStatus({ health, pending, onCheck, t }: {
         error && "automation-card__status--error"
       )}
       data-automation-user-browser-status={health.status}
+      data-host-review={onReview ? "available" : undefined}
       role={error ? "alert" : "status"}
     >
       {ready ? <CircleCheck aria-hidden="true" /> : <AlertTriangle aria-hidden="true" />}
       <span>{ready
         ? t("settings.automationUserBrowserReady")
         : t(userBrowserHealthReasonKey(health.reason))}</span>
+      {onReview && <Button disabled={pending || !health.canRecover} onClick={onReview}>{t("settings.reviewBrowserHost")}</Button>}
       <Button className="automation-browser__check-user" disabled={pending || !health.canRecover} onClick={onCheck}>
         <RefreshCw className={cx((pending || recovering) && "automation-icon--spinning")} aria-hidden="true" />
         {recovering ? t("settings.automationRecovering") : t("settings.automationCheckConnection")}
@@ -1337,6 +1354,7 @@ function browserHealthReasonKey(
     case "browserMissing": return "settings.automationUserBrowserMissing";
     case "pluginUpdating": return "settings.automationUserBrowserPluginUpdating";
     case "nativeBindingUnavailable": return "settings.automationUserBrowserNativeUnavailable";
+    case "nativeHostInUse": return "settings.browserHostInUse";
     case "pluginSelectionRequired": return "settings.automationUserBrowserPluginSelectionRequired";
     case undefined: return "settings.automationSidebarError";
   }

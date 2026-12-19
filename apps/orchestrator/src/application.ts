@@ -713,7 +713,7 @@ export interface OrchestratorApplication {
   readonly browserSettings?: BrowserSettingsController;
   readonly browserPageControl?: BrowserPageControlHost;
   readonly userBrowserBackend?: UserBrowserBackend;
-  readonly refreshUserBrowserHealth?: () => Promise<void>;
+  readonly refreshUserBrowserHealth?: (review?: { readonly reviewId: string; readonly assertCurrent: () => void }) => Promise<void>;
   readonly browserAutomationNode?: BrowserAutomationNodeExecutor;
   readonly computerAutomation?: ComputerAutomationSettingsController;
   readonly computerBridge?: ComputerToolBridgeProvider;
@@ -3692,7 +3692,7 @@ export async function createOrchestratorApplication(
   let browserSettings: BrowserSettingsController | undefined;
   let browserPageControl: BrowserPageControlHost | undefined;
   let userBrowserBackend: UserBrowserBackend | undefined;
-  let refreshUserBrowserHealth: (() => Promise<void>) | undefined;
+  let refreshUserBrowserHealth: OrchestratorApplication["refreshUserBrowserHealth"];
   let browserAutomationNode: BrowserAutomationNodeExecutor | undefined;
   let unregisterBrowserBridge: (() => void) | undefined;
   let computerAutomation: ComputerAutomationSettingsController | undefined;
@@ -4204,6 +4204,8 @@ export async function createOrchestratorApplication(
       userBrowserBackend = configuredUserBrowser;
       const probeUserBrowserHealth = async (): Promise<BrowserBackendHealthState> => {
         try {
+          const nativeHostConflict = pageControl.conflict;
+          if (nativeHostConflict) return { active: false, status: "error", canRecover: true, reason: "nativeHostInUse", nativeHostConflict };
           if (pageControl.nativeUnavailable) return { active: false, status: "error", canRecover: true, reason: "nativeBindingUnavailable" };
           const status = await configuredUserBrowser.call({ action: "status" });
           const data = status.data;
@@ -4226,11 +4228,17 @@ export async function createOrchestratorApplication(
           return { active: false, status: "error", canRecover: true, reason: "statusFailed" };
         }
       };
-      refreshUserBrowserHealth = async () => {
+      refreshUserBrowserHealth = async review => {
+        review?.assertCurrent();
         if (browserSettings?.automationTarget() !== "user-browser") return;
-        await pageControl.configure(browserSettings.pageControlKey());
-        const health = await probeUserBrowserHealth();
-        if (browserSettings.automationTarget() === "user-browser") browserSettings.setBackendHealth(health);
+        const selection = browserSettings.pageControlKey();
+        try {
+          if (review) await pageControl.takeOver(selection, review.reviewId, review.assertCurrent);
+          else await pageControl.configure(selection);
+        } finally {
+          const health = await probeUserBrowserHealth();
+          if (browserSettings.automationTarget() === "user-browser" && browserSettings.pageControlKey() === selection) browserSettings.setBackendHealth(health);
+        }
       };
       const configuredSettings = new BrowserSettingsController({
         store,
