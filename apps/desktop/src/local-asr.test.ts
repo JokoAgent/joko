@@ -83,6 +83,24 @@ it("keeps every PCM sample between complete quiet windows even for a fractional 
   }
 });
 
+it("keeps recorded quiet windows intact and only pads hard speech boundaries", () => {
+  const width = 3_200;
+  const pcm = new Float32Array(2 * width + 1_731).fill(0.002);
+  pcm.fill(0.2, width, pcm.length - width);
+  const complete = speechDecoderInput(pcm);
+  expect(complete).toEqual(pcm);
+  const cutAtStart = pcm.subarray(width);
+  const prefix = speechDecoderInput(cutAtStart);
+  expect(prefix.subarray(0, width).every(sample => sample === 0)).toBe(true);
+  expect(prefix.subarray(width)).toEqual(cutAtStart);
+  const cutAtEnd = pcm.subarray(0, pcm.length - width);
+  const suffix = speechDecoderInput(cutAtEnd);
+  expect(suffix.subarray(0, cutAtEnd.length)).toEqual(cutAtEnd);
+  expect(suffix.length % 320).toBe(0);
+  expect(suffix.length - cutAtEnd.length).toBeGreaterThanOrEqual(width);
+  expect(suffix.subarray(cutAtEnd.length).every(sample => sample === 0)).toBe(true);
+});
+
 it("cuts on the quiet interval and preserves the exact tail while a partial decode is pending", async () => {
   vi.useFakeTimers();
   const samples = new Float32Array(12 * 16_000).fill(0.5);
