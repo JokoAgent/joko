@@ -137,6 +137,11 @@ export class MobilePartnerRoster {
     const transport = this.#transports.get(key)?.value;
     return this.#active && transport?.isCurrent() && this.#snapshot.find(shard => shard.source.key === key)?.status === "online" ? transport : undefined;
   }
+  #retireTransport(key: string): void {
+    const previous = this.#transports.get(key);
+    this.#transports.delete(key);
+    previous?.abort.abort();
+  }
   #publish(next: readonly MobilePartnerRosterShard[]): void { this.#snapshot = next; for (const listener of this.#listeners) listener(); }
   #write(key: string, effect: () => Promise<void>): void {
     const next = (this.#writes.get(key) ?? Promise.resolve()).catch(() => undefined).then(effect);
@@ -160,13 +165,18 @@ export class MobilePartnerRoster {
     for (const key of old.keys()) if (!keys.has(key)) {
       this.#cacheEpoch.set(key, (this.#cacheEpoch.get(key) ?? 0) + 1);
       this.#flights.get(key)?.abort(); this.#flights.delete(key); this.#queue.delete(key);
-      this.#transports.get(key)?.abort.abort(); this.#transports.delete(key);
+      this.#retireTransport(key);
       this.#recoveries.get(key)?.dispose(); this.#recoveries.delete(key);
       this.#write(key, () => this.storage.removeItem(cacheKey(key)));
     }
     const added = sources.filter(source => !old.has(source.key));
     if (this.#active) for (const source of sources) if (old.get(source.key)?.source.current !== source.current
-      || this.#transports.get(source.key)?.value.isCurrent() === false) this.#queue.add(source.key);
+      || this.#transports.get(source.key)?.value.isCurrent() === false) {
+      this.#flights.get(source.key)?.abort();
+      this.#flights.delete(source.key);
+      this.#retireTransport(source.key);
+      this.#queue.add(source.key);
+    }
     this.#publish(sources.map(source => old.has(source.key) ? { ...old.get(source.key)!, source }
       : { source, status: this.#active ? "loading" : "offline", refreshing: false, display: [], displayTotal: 0 }));
     for (const source of added) {
@@ -208,7 +218,6 @@ export class MobilePartnerRoster {
       this.#queue.delete(key); if (!shard) continue;
       const abort = new AbortController(), epoch = this.#epoch;
       this.#flights.set(key, abort);
-      this.#transports.get(key)?.abort.abort(); this.#transports.delete(key);
       const current = (): boolean => !abort.signal.aborted && this.#active && this.#epoch === epoch
         && this.#snapshot.some(item => item.source.key === key);
       let recovery = this.#recoveries.get(key);
@@ -221,12 +230,20 @@ export class MobilePartnerRoster {
       void readMobileDirectory(abort.signal, async () => {
         const transport = await this.resolve(shard.source.profile.profileId, abort.signal);
         if (!current() || transport.sourceKey !== key) throw new Error("The Partner source changed during its directory read.");
+        // Polling must not disable live rows. A different owner, however,
+        // cannot inherit the last successful directory while its list loads.
+        const previous = this.#transports.get(key)?.value;
+        if (previous && (!previous.isCurrent() || previous.ownerKey !== transport.ownerKey)) {
+          this.#retireTransport(key);
+          this.#publish(this.#snapshot.map(item => item.source.key === key ? { ...item, status: "loading", catalog: undefined } : item));
+        }
         const catalog = await transport.list(abort.signal);
         return { transport, catalog };
       }).then(({ transport, catalog }) => {
         if (!current()) return;
         if (!transport.isCurrent()) throw new Error("The Partner directory owner changed.");
         recovery.succeeded();
+        this.#retireTransport(key);
         this.#transports.set(key, { abort, value: transport });
         const rows = display(catalog), savedAt = this.now();
         this.#publish(this.#snapshot.map(item => item.source.key === key ? { source: item.source, status: "online", refreshing: false, settled: true, display: rows, displayTotal: rows.length, catalog, savedAt } : item));
@@ -234,6 +251,7 @@ export class MobilePartnerRoster {
         if (raw.length <= MAX_CACHE_CHARS) this.#write(key, () => current() ? this.storage.setItem(cacheKey(key), raw) : Promise.resolve());
       }).catch((error: unknown) => {
         if (!current()) return;
+        this.#retireTransport(key);
         const status = isRecoverableMobileDirectoryRead(error) ? "offline" : "error";
         this.#publish(this.#snapshot.map(item => item.source.key === key ? { ...item, status, refreshing: false, settled: true, catalog: undefined, error: error instanceof Error ? error.message : String(error) } : item));
         recovery.failed(error); abort.abort();

@@ -28,6 +28,40 @@ function model(storage: ReturnType<typeof store>, resolve: ConstructorParameters
   const result = new MobilePartnerGroupRoster(storage, resolve, () => 1234); models.push(result); return result;
 }
 describe("paired group directory display ownership", () => {
+  it("keeps a verified row usable during polling and retires it on replacement, read failure or removal", async () => {
+    vi.useFakeTimers();
+    const key = source("a").key;
+    let read = async () => catalog("Original");
+    const roster = model(store(), async (id, signal) => transport(id, () => read(), signal));
+    roster.setSources([source("a")]); roster.setActive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = roster.transport(key)!;
+    expect(first.isCurrent()).toBe(true);
+    let release!: () => void;
+    read = () => new Promise(resolve => { release = () => resolve(catalog("Updated")); });
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(roster.snapshot[0]?.refreshing).toBe(true);
+    expect(roster.transport(key)).toBe(first);
+    release(); await vi.advanceTimersByTimeAsync(0);
+    expect(first.isCurrent()).toBe(false);
+    const second = roster.transport(key)!;
+    expect(second.isCurrent()).toBe(true);
+    read = async () => { throw new Error("Network offline"); };
+    roster.refresh(key); await vi.advanceTimersByTimeAsync(0);
+    expect(second.isCurrent()).toBe(false);
+    expect(roster.transport(key)).toBeUndefined();
+    read = async () => catalog("Back");
+    roster.refresh(key); await vi.advanceTimersByTimeAsync(0);
+    const current = roster.transport(key)!;
+    read = () => new Promise(resolve => { release = () => resolve(catalog("Late")); });
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(roster.transport(key)).toBe(current);
+    roster.setSources([]);
+    expect(current.isCurrent()).toBe(false);
+    release(); await vi.advanceTimersByTimeAsync(0);
+    expect(roster.snapshot).toEqual([]);
+  });
+
   it("keeps the original source cursor while accepting presentation changes at the same sequence", async () => {
     vi.useFakeTimers();
     let name = "Current", sequence = 6n;

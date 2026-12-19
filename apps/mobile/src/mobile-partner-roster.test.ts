@@ -26,6 +26,33 @@ function model(storage: ReturnType<typeof store>, resolve: ConstructorParameters
   const result = new MobilePartnerRoster(storage, resolve, () => 1234); models.push(result); return result;
 }
 describe("paired Partner roster source ownership", () => {
+  it("keeps the verified Partner owner during a poll but drops it before loading a new owner's directory", async () => {
+    vi.useFakeTimers();
+    const key = source("a").key;
+    let ownerKey = "first";
+    let resolveList!: (value: MobilePartnerCatalog) => void;
+    const roster = model(store(), async (id, signal) => ({
+      ...transport(id, () => new Promise(resolve => { resolveList = resolve; }), signal), ownerKey
+    }));
+    roster.setSources([source("a")]); roster.setActive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    resolveList(catalog("Original")); await vi.advanceTimersByTimeAsync(0);
+    const first = roster.transport(key)!;
+    expect(first.isCurrent()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(roster.transport(key)).toBe(first);
+    resolveList(catalog("Updated")); await vi.advanceTimersByTimeAsync(0);
+    expect(first.isCurrent()).toBe(false);
+    const second = roster.transport(key)!;
+    ownerKey = "different";
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(second.isCurrent()).toBe(false);
+    expect(roster.transport(key)).toBeUndefined();
+    expect(roster.snapshot[0]?.catalog).toBeUndefined();
+    resolveList(catalog("New")); await vi.advanceTimersByTimeAsync(0);
+    expect(roster.transport(key)?.ownerKey).toBe("different");
+  });
+
   it("recovers a failed source without a page reopen and cancels retries when it is forgotten", async () => {
     vi.useFakeTimers();
     let offline = true;
