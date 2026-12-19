@@ -798,15 +798,19 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertTrue(computer(origin).exists)
         press("All paired computers")
         XCTAssertTrue(app.staticTexts["Today’s tokens"].firstMatch.waitForExistence(timeout: 20))
+        func usageReceipt(_ address: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", " · " + address + " · ")).firstMatch
+        }
         for address in [original, origin] {
-            let receipt = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", " · " + address + " · ")).firstMatch
-            XCTAssertTrue(receipt.waitForExistence(timeout: 25), "The original computer must return a timestamped usage receipt.")
+            XCTAssertTrue(usageReceipt(address).waitForExistence(timeout: 25), "The original computer must return a timestamped usage receipt.")
         }
         screenshot("usage-all")
         tapModelControl(computer(origin), "the additional computer's ledger")
+        wait(usageReceipt(original), "exists == false")
+        wait(usageReceipt(origin), "exists == true", timeout: 25)
         let tokens = app.staticTexts[ledger].firstMatch
         XCTAssertTrue(tokens.waitForExistence(timeout: 20))
-        if !tokens.isHittable { app.swipeUp() }
+        for _ in 0..<4 where !tokens.isHittable { app.swipeUp() }
         wait(tokens, "hittable == true")
         screenshot("usage-source")
         press("Back to Settings")
@@ -815,13 +819,22 @@ final class JokoConnectionUITests: XCTestCase {
         press("Open menu")
         press("Extensions")
         XCTAssertTrue(app.buttons["All computers"].firstMatch.waitForExistence(timeout: 15))
+        wait(app.buttons["Refresh Extensions"].firstMatch, "exists == true AND enabled == true", timeout: 30)
         let installed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@",
             "View " + packageName + " on ", origin)).firstMatch
-        wait(installed, "exists == true AND enabled == true", timeout: 30)
+        wait(installed, "exists == true AND enabled == true AND hittable == true", timeout: 30)
+        let packageRow = installed.identifier
+        XCTAssertTrue(packageRow.hasPrefix("extensions.computer."))
         screenshot("extensions-all")
+        XCTAssertEqual(installed.identifier, packageRow)
         tapModelControl(installed, "the additional computer's package")
         XCTAssertTrue(app.staticTexts[packageName].firstMatch.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["Remove package"].firstMatch.waitForExistence(timeout: 15))
+        let source = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", " · " + origin + " · ")).firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 15), "The package detail must belong to the selected computer.")
+        let removal = app.buttons["Remove package"].firstMatch
+        wait(removal, "exists == true AND enabled == true", timeout: 15)
+        for _ in 0..<5 where !removal.isHittable { app.swipeUp() }
+        wait(removal, "hittable == true")
         screenshot("extension-source")
         press("Back to Extensions")
         press("Back")
