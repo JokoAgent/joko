@@ -472,7 +472,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     const filtered = rooms?.filter(item => !item.removedFromList && (history || item.state === "active"));
     return filtered ? orderMobilePinnedGroups(filtered, pins, federatedPartnerNetworkPinId) : undefined;
   }, [rooms, history, pins]);
-  const picture = (room: contract.PartnerNetworkRoom, size?: number) => <MobilePartnerGroupAvatar owner={api} groupKey={federatedPartnerNetworkPinId(room)} size={size}
+  // The client recreates its API wrapper on each render. The visit signal
+  // survives those renders and retires with the selected room or connection.
+  const picture = (room: contract.PartnerNetworkRoom, size?: number) => <MobilePartnerGroupAvatar owner={api && roomSignal} groupKey={federatedPartnerNetworkPinId(room)} size={size}
     digest={room.availability === "available" ? room.avatarSha256 : undefined}
     read={async signal => (await api!.readPartnerNetworkAvatar({ roomId: room.id, joinId: room.joinId, sha256: room.avatarSha256 }, { signal })).jpeg} />;
   const backLabel = thread ? m.back : mobileMessage(locale, "common.backTo", {

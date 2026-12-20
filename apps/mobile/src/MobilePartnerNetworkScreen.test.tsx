@@ -149,6 +149,37 @@ it("names the actual destination at every step back from network settings to the
   expect(container.textContent).toContain("Show archived and past groups");
 });
 
+it("keeps a slow avatar read through wrapper renders but retires it on a new authenticated connection", async () => {
+  const f = fixture();
+  const jpeg = Uint8Array.of(255, 216, 255, 217);
+  f.room.avatarSha256 = bytesToHex(sha256(jpeg));
+  f.room.availability = "available";
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  const original = vi.fn<MobilePartnerNetworkApi["readPartnerNetworkAvatar"]>(async () => {
+    await slow;
+    return create(contract.ReadPartnerNetworkAvatarResponseSchema, { jpeg });
+  });
+  const readAvatar = vi.fn(async () => create(contract.ReadPartnerNetworkAvatarResponseSchema, { jpeg }));
+  const api = { ...f.api, readPartnerNetworkAvatar: original };
+  const { root, container } = await mount(f, api);
+  const render = (next: MobilePartnerNetworkApi) => act(async () => {
+    root.render(<MobilePartnerNetworkScreen api={next} storage={f.storage} colors={colors} locale="en" foreground onBack={() => {}} />);
+    await pause();
+  });
+  expect(original).toHaveBeenCalledOnce();
+  const signal = original.mock.calls[0]![1]!.signal!;
+  await render({ ...api });
+  expect(original).toHaveBeenCalledOnce();
+  expect(signal.aborted).toBe(false);
+  await act(async () => release());
+  expect(container.querySelector("img")?.getAttribute("src")).toBe(contract.partnerGroupAvatarUri(jpeg));
+  await render({ ...api, ownerKey: "authority:browser:2", readPartnerNetworkAvatar: readAvatar });
+  expect(signal.aborted).toBe(true);
+  expect(readAvatar).toHaveBeenCalledOnce();
+  expect(container.querySelector("img")?.getAttribute("src")).toBe(contract.partnerGroupAvatarUri(jpeg));
+});
+
 it("updates and resets the original joined room avatar through the native picker", async () => {
   const f = fixture(), m = contract.partnerGroupMessages("en");
   f.room.joinId = "original-join"; f.room.availability = "available"; f.room.supportsGroupAvatar = true;
