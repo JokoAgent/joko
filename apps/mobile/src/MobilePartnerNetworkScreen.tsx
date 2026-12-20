@@ -81,6 +81,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   }, [foreground, denied, selected, inviteOwner, api?.ownerKey]);
   const [quoteId, setQuoteId] = useState("");
   const [thread, setThread] = useState(""), [threadList, setThreadList] = useState(false);
+  const [failureList, setFailureList] = useState(false);
   const openedRead = useRef<bigint | undefined>(undefined);
   const followAttempt = useRef<{ id: string; following: boolean; through: bigint } | undefined>(undefined);
   const [nicknames, setNicknames] = useState<Record<string, string>>({});
@@ -177,7 +178,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     setVisit(previous => previous + 1);
     activeRead.current = undefined;
     pages.current = [];
-    openedRead.current = undefined; followAttempt.current = undefined; setThread(rootId); setThreadList(false);
+    openedRead.current = undefined; followAttempt.current = undefined; setThread(rootId); setThreadList(false); setFailureList(false);
     lastRead.current.clear();
     following.current = !focus;
     setVisibleSources([]); setFailureFocus(focus); focusRetries.current = 0;
@@ -347,7 +348,14 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       ?? api.managePartnerNetwork({ ...target, operationId, action: "mark-read", threadRootId: thread, throughSequence: through }, { signal: roomSignal });
     void saved.catch(() => { if (!roomSignal.aborted && lastRead.current.get(thread) === through) lastRead.current.delete(thread); });
   };
-  const exposed = foreground && !selectedPollingStopped && !members && !image && !threadList;
+  const timelineAvailable = foreground && !selectedPollingStopped && !members && !image && !threadList;
+  const alerts = timelineAvailable
+    ? (snapshot?.room?.pendingFailures ?? []).filter(row => !thread || row.threadRootId === thread) : [];
+  const failureListVisible = failureList && alerts.length > 0;
+  useLayoutEffect(() => { if (!failureListVisible) setFailureList(false); }, [failureListVisible]);
+  const exposed = timelineAvailable && !failureListVisible;
+  const failureSurface = useRef({ exposed, failureListVisible });
+  failureSurface.current = { exposed, failureListVisible };
   const viewable = useMobileGroupVisibility(roomSignal, room?.id, exposed, messages, rows => {
     if (roomSignal.aborted) return;
     const visible = rows.filter(row => !row.deleted && row.threadRootId === thread);
@@ -356,11 +364,14 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   });
   useLayoutEffect(() => { setVisibleSources([]); }, [roomSignal, exposed]);
   const viewability = useRef({ itemVisiblePercentThreshold: 65, minimumViewTime: 250 }).current;
-  const alerts = exposed
-    ? (snapshot?.room?.pendingFailures ?? []).filter(row => !thread || row.threadRootId === thread) : [];
-  const failureLabel = contract.partnerFailureLabel(alerts.length, locale);
-  const markFailures = async (rows: contract.PartnerNetworkFailurePointer[]) => {
-    if (!exposed || AppState.currentState !== "active") return;
+  const singleFailure = alerts.length === 1 ? alerts[0] : undefined;
+  const singleEntry = singleFailure ? contract.partnerFailureEntry(singleFailure, room, locale, failures.bySource) : undefined;
+  const failureLabel = contract.partnerFailureLabel(alerts.length, locale, singleEntry && {
+    actor: singleEntry.actor, scope: singleFailure?.threadRootId ? singleEntry.scope : undefined
+  });
+  const markFailures = async (rows: contract.PartnerNetworkFailurePointer[], fromList = false) => {
+    const surface = failureSurface.current;
+    if (!(fromList ? surface.failureListVisible : surface.exposed) || AppState.currentState !== "active") return;
     if (!api || !target || !room || roomSignal.aborted) return;
     const { seenFailures, release } = failureReads.begin(rows);
     if (!seenFailures.length) return;
@@ -374,7 +385,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     } catch (reason) { if (!roomSignal.aborted) setError(failure(reason)); }
     finally { release(); }
   };
-  const visibleFailures = contract.projectedPartnerFailures(failures.error ? [] : alerts, thread, failures.bySource)
+  const visibleFailures = contract.projectedPartnerFailures(!exposed || failures.error ? [] : alerts, thread, failures.bySource)
     .filter(row => visibleSources.includes(row.sourceMessageId));
   const visibleKey = JSON.stringify(visibleFailures.map(row => [row.executionId, String(row.lease), row.sourceMessageId]));
   useEffect(() => {
@@ -460,7 +471,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {button([topic.rootText || m.replies, topic.mentioned ? m.mentionedYou : "", topic.unreadCount ? m.newReplies.replace("{count}", String(topic.unreadCount)) : ""].filter(Boolean).join(" · "),
             () => selectRoom(room, topic.rootId))}</View>)}</ScrollView>}
         {alerts.length > 0 && <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "center" }}>
-          {button(failureLabel.locate, () => jumpFailure(alerts[0]!))}
+          {button(failureLabel.locate, () => { if (singleFailure) jumpFailure(singleFailure); else setFailureList(true); })}
           {button(failureLabel.dismiss, () => void markFailures(alerts))}
         </View>}
         <FlatList key={JSON.stringify([selected.id, selected.joinId, thread])} ref={list} data={messages} keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline} onScroll={event => { const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent; following.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 48; }}
@@ -506,6 +517,27 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {searchMembers(mentionQuery?.query ?? "").filter(actor => actor.id !== room?.selfId).map(actor => <Pressable accessibilityRole="button" accessibilityState={{ selected: mentions.includes(actor.id) }} key={actor.id} disabled={!canSend || busy} onPress={() => pickMention(actor.id)} style={[styles.button, { borderColor: mentions.includes(actor.id) ? colors.accent : colors.border }]}><Text style={{ color: colors.ink }}>@{contract.partnerNetworkActorName(actor, room!)}</Text></Pressable>)}</ScrollView><TextInput ref={editor} selection={forcedSelection} accessibilityLabel={m.message} multiline maxLength={8000} value={draft} onChangeText={editDraft}
             onSelectionChange={event => { const selection = event.nativeEvent.selection; mentionSelection.current = selection;
               setCaret(selection.start === selection.end ? selection.end : undefined); setForcedSelection(undefined); }} editable={canSend} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /><View style={styles.actions}>{button(m.continue, () => { void action("continue"); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(m.send, () => { void send(); }, !canSend || !journalReady || busy || !draft.trim())}</View></View></>}
+    <Modal visible={failureListVisible} animationType="slide" onRequestClose={() => setFailureList(false)}>
+      <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
+        <View style={styles.header}>
+          {button(m.close, () => setFailureList(false))}
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{failureLabel.title}</Text>
+          {button(failureLabel.dismiss, () => { void markFailures(alerts, true); setFailureList(false); })}
+        </View>
+        <ScrollView contentContainerStyle={styles.timeline}>
+          {alerts.map(row => {
+            const entry = contract.partnerFailureEntry(row, room, locale, failures.bySource);
+            return <Pressable key={`${row.executionId}:${row.lease}`} accessibilityRole="button"
+              accessibilityLabel={[entry.actor, entry.scope, entry.summary].filter(Boolean).join(" · ")}
+              style={[styles.row, { borderColor: colors.border }]}
+              onPress={() => { setFailureList(false); jumpFailure(row); }}>
+              <Text style={{ color: colors.ink }}>{[entry.actor, entry.scope].filter(Boolean).join(" · ")}</Text>
+              <Text style={{ color: colors.muted }}>{entry.summary}</Text>
+            </Pressable>;
+          })}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
     <Modal visible={members && !!room} animationType="slide" onRequestClose={() => setMembers(false)}><SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={bottom} behavior="padding"><View style={styles.header}>{button(m.back, () => setMembers(false))}<Text style={[styles.title, { color: colors.ink }]}>{m.settings}</Text></View><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline}>
       {members && admin && !denied && room?.state === "active" && room.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={JSON.stringify([federatedPartnerNetworkPinId(room), room.selfId])}
         m={contract.partnerGroupMessages(locale)} colors={colors} busy={busy || !foreground || !api} revision={room.revision} avatar={room.avatarSha256} picture={picture(room)}

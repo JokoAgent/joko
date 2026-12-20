@@ -243,6 +243,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const lifetime = useRef(new AbortController()), list = useRef<HTMLDivElement>(null), requestTail = useRef(Promise.resolve()), attempt = useRef<wire.SendPartnerNetworkRequest | undefined>(undefined);
   const pendingActions = useRef(new Set<string>());
   const [accessDenied, setAccessDenied] = useState(false);
+  const [failureList, setFailureList] = useState(false);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
   const pollingStopped = accessDenied || room?.state === "dissolved" || room?.state === "archived" || room?.availability === "denied";
   const allowedRef = useRef(allowed); allowedRef.current = allowed;
@@ -575,7 +576,14 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const interestingThreads = snapshot?.threads.filter(value => value.rootId !== openThread && value.unreadCount > 0n && (value.mentioned || value.following)) ?? [];
   const alerts = !shareMode && !pollingStopped ? (room?.pendingFailures ?? []).filter(row =>
     thread ? row.threadRootId === thread : !openThread || row.threadRootId !== openThread) : [];
-  const failureLabel = wire.partnerFailureLabel(alerts.length, controller.state.effectiveLocale);
+  const failureListVisible = failureList && alerts.length > 0 && !settings && !threadList;
+  useEffect(() => { if (!failureListVisible) setFailureList(false); }, [failureListVisible]);
+  const locale = controller.state.effectiveLocale;
+  const singleFailure = alerts.length === 1 ? alerts[0] : undefined;
+  const singleEntry = singleFailure ? wire.partnerFailureEntry(singleFailure, room, locale, failures.bySource) : undefined;
+  const failureLabel = wire.partnerFailureLabel(alerts.length, locale, singleEntry && {
+    actor: singleEntry.actor, scope: singleFailure?.threadRootId ? singleEntry.scope : undefined
+  });
   const markFailures = async (rows: wire.PartnerNetworkFailurePointer[]) => {
     const signal = lifetime.current.signal;
     if (!room || signal.aborted) return;
@@ -590,7 +598,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     } catch (reason) { if (!signal.aborted) setError(errorText(reason, m)); }
     finally { release(); }
   };
-  useVisiblePartnerFailures(list, settings || threadList || failures.error ? [] : wire.projectedPartnerFailures(alerts, thread, failures.bySource), items => void markFailures(items));
+  useVisiblePartnerFailures(list, settings || threadList || failureListVisible || failures.error ? [] : wire.projectedPartnerFailures(alerts, thread, failures.bySource), items => void markFailures(items));
   const [locate, setLocate] = useState<wire.PartnerNetworkFailurePointer | undefined>(focusFailure);
   const jumpFailure = (row: wire.PartnerNetworkFailurePointer) => {
     if (row.threadRootId !== thread) { setThread(row.threadRootId, undefined, row); return; }
@@ -623,9 +631,23 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     {error && <p className="partner-group-error" role="alert">{error}<Button onClick={() => { void read(); }}>{m.refresh}</Button></p>}
     {failures.error && !error && <p role="status">{m.unavailable}</p>}
     {alerts.length > 0 && <div className="partner-network-failures" data-rendered-share-exclude="">
-      <Button tone="ghost" onClick={() => jumpFailure(alerts[0]!)}>{failureLabel.locate}</Button>
+      <Button tone="ghost" aria-haspopup={alerts.length > 1 ? "dialog" : undefined} onClick={() => {
+        if (singleFailure) jumpFailure(singleFailure);
+        else setFailureList(true);
+      }}>{failureLabel.locate}</Button>
       <Button tone="ghost" onClick={() => void markFailures(alerts)}>{failureLabel.dismiss}</Button>
     </div>}
+    {failureListVisible && <Modal open showClose closeLabel={m.close} title={failureLabel.title} onClose={() => setFailureList(false)}>
+      <div className="partner-group-form">
+        {alerts.map(row => {
+          const entry = wire.partnerFailureEntry(row, room, locale, failures.bySource);
+          return <Button key={`${row.executionId}:${row.lease}`} tone="ghost" onClick={() => { setFailureList(false); jumpFailure(row); }}>
+            {[entry.actor, entry.scope, entry.summary].filter(Boolean).join(" · ")}
+          </Button>;
+        })}
+        <Button tone="ghost" onClick={() => { setFailureList(false); void markFailures(alerts); }}>{failureLabel.dismiss}</Button>
+      </div>
+    </Modal>}
     {room?.state !== "active" && room && <p className="partner-group-error">{room.state === "archived" ? m.archived : m.dissolved}</p>}
     {!snapshot && !error && <Spinner />}
     <div className={`partner-group-timeline${shareMode ? " is-share-selecting" : ""}`} ref={list} data-timeline-session-id={timelineId} onScroll={() => { if (list.current) following.current = list.current.scrollHeight - list.current.scrollTop - list.current.clientHeight <= 48; markVisible(); }}><div className="partner-group-timeline-content">

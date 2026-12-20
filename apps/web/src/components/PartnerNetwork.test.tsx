@@ -642,6 +642,35 @@ describe("Shared conversation UI receipts", () => {
     expect(view.element.textContent).not.toContain("View 1 companion failure");
     expect(view.element.querySelector("[data-network-execution-failure]")).not.toBeNull();
   });
+  it("opens the selected failure in its original thread without reading the first failure", async () => {
+    const f = setup();
+    const pointers = [
+      create(wire.PartnerNetworkFailurePointerSchema, { executionId: "root-failure", lease: 1n,
+        sourceMessageId: "root", actorId: "partner", failureCode: "NETWORK_ERROR" }),
+      create(wire.PartnerNetworkFailurePointerSchema, { executionId: "reply-failure", lease: 2n,
+        sourceMessageId: "reply", threadRootId: "root", actorId: "partner", failureCode: "RATE_LIMITED" })
+    ];
+    const failed = create(wire.PartnerNetworkRoomSchema, { ...room, pendingFailures: pointers });
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "root", text: "Original topic", sequence: 1n }),
+      create(wire.PartnerNetworkMessageSchema, { id: "reply", threadRootId: "root", text: "Original reply", sequence: 2n }));
+    f.api.getPartnerNetwork.mockImplementation(async request => create(wire.GetPartnerNetworkResponseSchema,
+      { snapshot: { room: failed, messages: f.rows.filter(row => row.threadRootId === (request.threadRootId ?? "")) } }));
+    f.api.readPartnerNetworkFailures.mockImplementation(async request => create(wire.ReadPartnerNetworkFailuresResponseSchema,
+      { executions: pointers.filter(row => request.sourceMessageIds?.includes(row.sourceMessageId)).map(row => ({
+        id: row.executionId, actorId: "partner", sourceMessageId: row.sourceMessageId, lease: row.lease, status: "failed", failureCode: row.failureCode
+      })) }));
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => button("View 2 companion failures", view.element).click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("Nova (Owner) · Shared room");
+    const selected = [...dialog.querySelectorAll("button")].find(row => row.textContent?.includes("temporarily rate limited"))!;
+    await act(async () => { selected.click(); await settle(); });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(f.api.getPartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", threadRootId: "root" }), expect.anything());
+    expect(view.element.querySelector('.partner-network-thread [data-network-execution-failure="reply-failure"][data-failure-lease="2"]')).not.toBeNull();
+    expect(f.api.managePartnerNetwork.mock.calls.map(([request]) => request.action)).not.toContain("mark-failures-read");
+  });
   it("marks a newly visible failure while an earlier lease is still pending without replaying it", async () => {
     const f = setup();
     const pointers = ["one", "two"].map(id => create(wire.PartnerNetworkFailurePointerSchema, { executionId: id, lease: 1n, sourceMessageId: id }));

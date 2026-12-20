@@ -693,14 +693,15 @@ describe("Built-in conversation authority and execution", () => {
     f.host.settle(create(contract.SettlePartnerNetworkRequestSchema, { roomId: f.room.id, executionId: job.id, lease: job.lease,
       action: "fail", failureCode: "NETWORK_ERROR" }), actor.ownerId);
     const failed = await readGuest();
-    expect(failed.pendingFailures).toMatchObject([{ executionId: job.id, lease: job.lease, sourceMessageId: source.id, threadRootId: "" }]);
+    expect(failed.pendingFailures).toMatchObject([{ executionId: job.id, lease: job.lease, sourceMessageId: source.id,
+      threadRootId: "", actorId: actor.id, failureCode: "NETWORK_ERROR" }]);
     expect(failed.unread).toBe(true);
     const dismiss = (operationId: string, patch: Partial<contract.PartnerNetworkFailurePointer> = {}) =>
       f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...guest, action: "mark-failures-read", operationId,
         seenFailures: [{ ...failed.pendingFailures[0]!, ...patch }] }), authority());
     expect((await dismiss("wrong-lease", { lease: job.lease + 1n })).pendingFailures).toHaveLength(1);
     expect((await dismiss("wrong-source", { sourceMessageId: "unrelated" })).pendingFailures).toHaveLength(1);
-    expect((await dismiss("seen")).pendingFailures).toEqual([]);
+    expect((await dismiss("seen", { actorId: "unrelated", failureCode: "RATE_LIMITED" })).pendingFailures).toEqual([]);
     const replay = await dismiss("seen");
     expect(replay.readSequence).toBe(source.sequence);
     expect(replay.unread).toBe(false);

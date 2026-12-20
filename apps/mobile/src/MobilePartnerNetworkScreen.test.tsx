@@ -634,6 +634,46 @@ it("marks a newly visible failure while an earlier lease is still pending withou
   expect(document.body.textContent).not.toContain("View 1 companion failure");
 });
 
+it("keeps failures unread in the list and reads only the selected thread lease after exposure", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  const root = create(contract.PartnerNetworkMessageSchema, { id: "root", text: "Original topic", sequence: 1n });
+  const reply = create(contract.PartnerNetworkMessageSchema, { id: "reply", threadRootId: "root", text: "Original reply", sequence: 2n });
+  const first = create(contract.PartnerNetworkFailurePointerSchema, { executionId: "first", lease: 1n, sourceMessageId: root.id,
+    actorId: "partner", failureCode: "NETWORK_ERROR" });
+  const second = create(contract.PartnerNetworkFailurePointerSchema, { executionId: "second", lease: 2n, sourceMessageId: reply.id,
+    threadRootId: root.id, actorId: "partner", failureCode: "RATE_LIMITED" });
+  f.room.pendingFailures = [first, second];
+  const read = vi.fn(async (request: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema,
+    { snapshot: { room: f.room, messages: request.threadRootId === root.id ? [reply] : [root] } }));
+  const manage = vi.fn(async (_request: Partial<contract.ManagePartnerNetworkRequest>) => create(contract.ManagePartnerNetworkResponseSchema,
+    { room: { ...f.room, revision: 2n, pendingFailures: [first] } }));
+  const failures = async (request: Partial<contract.ReadPartnerNetworkFailuresRequest>) => create(contract.ReadPartnerNetworkFailuresResponseSchema,
+    { executions: [first, second].filter(row => request.sourceMessageIds?.includes(row.sourceMessageId)).map(row => ({
+      id: row.executionId, actorId: "partner", sourceMessageId: row.sourceMessageId, lease: row.lease, status: "failed", failureCode: row.failureCode
+    })) });
+  await mount(f, { ...f.api, getPartnerNetwork: read, managePartnerNetwork: manage, readPartnerNetworkFailures: failures });
+  await click("Shared room");
+  await click("View 2 companion failures");
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Nova (Owner) · Shared room");
+  await act(async () => { native.viewable!({ viewableItems: [{ item: root, isViewable: true }] }); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+  const reads = () => manage.mock.calls.map(([request]) => request).filter(request => request.action === "mark-failures-read");
+  expect(reads()).toEqual([]);
+  native.scrollToIndex.mockClear();
+  const selected = [...dialog.querySelectorAll("button")].find(row => row.textContent?.includes("temporarily rate limited"))!;
+  await act(async () => { selected.click(); await pause(); });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", threadRootId: root.id }), expect.anything());
+  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 0 }));
+  expect(reads()).toEqual([]);
+  await act(async () => { native.viewable!({ viewableItems: [{ item: reply, isViewable: true }] }); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+  expect(reads().map(request => request.seenFailures)).toEqual([[create(contract.PartnerNetworkFailurePointerSchema,
+    { executionId: second.executionId, lease: second.lease, sourceMessageId: reply.id, threadRootId: root.id })]]);
+});
+
 it("does not revive a dismissed failure when an earlier room poll finishes after the read receipt", async () => {
   const f = fixture();
   f.room.availability = "available";

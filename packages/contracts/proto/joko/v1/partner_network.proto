@@ -136,6 +136,9 @@ message PartnerNetworkFailurePointer {
   uint64 lease = 2;
   string source_message_id = 3;
   string thread_root_id = 4;
+  // Display metadata from the room authority. Reads match fields 1–4.
+  optional string actor_id = 5;
+  optional string failure_code = 6;
 }
 message PartnerNetworkSnapshot {
   PartnerNetworkRoom room = 1;

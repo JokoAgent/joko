@@ -266,6 +266,7 @@ export class PartnerNetworkHome {
     for (const failure of room.pendingFailures) {
       networkIdentity(failure.executionId); networkIdentity(failure.sourceMessageId);
       if (failure.threadRootId) networkIdentity(failure.threadRootId);
+      if (failure.actorId !== undefined) networkIdentity(failure.actorId);
     }
   }
   #single<T>(key: string, task: () => Promise<T>): Promise<T> { const old = this.#flights.get(key); if (old) return old as Promise<T>;

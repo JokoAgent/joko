@@ -13,11 +13,16 @@ export function pendingNetworkFailures(storage: PartnerNetworkStore, roomId: str
     && (job.status === "failed" || job.status === "unknown"))
     .sort((a, b) => a.failedAt! - b.failedAt! || a.id.localeCompare(b.id)).slice(-50);
   if (!latest.length) return [];
-  const current = new Set(readCurrentPartnerNetworkFailures(storage, roomId, actorId, latest.map(job => job.sourceMessageId)).map(job => job.id));
-  return latest.filter(job => current.has(job.id)).map(job => create(PartnerNetworkFailurePointerSchema, {
-    executionId: job.id, lease: BigInt(job.lease), sourceMessageId: job.sourceMessageId,
-    threadRootId: storage.message(roomId, job.sourceMessageId).threadRootId
-  })).filter(row => !reader.dismissed.includes(networkFailureReadKey(row)));
+  const current = new Map(readCurrentPartnerNetworkFailures(storage, roomId, actorId, latest.map(job => job.sourceMessageId)).map(job => [job.id, job]));
+  return latest.flatMap(({ id }) => {
+    const job = current.get(id);
+    if (!job) return [];
+    const row = create(PartnerNetworkFailurePointerSchema, {
+      executionId: job.id, lease: BigInt(job.lease), sourceMessageId: job.sourceMessageId,
+      threadRootId: storage.message(roomId, job.sourceMessageId).threadRootId, actorId: job.actorId, failureCode: job.failureCode
+    });
+    return reader.dismissed.includes(networkFailureReadKey(row)) ? [] : [row];
+  });
 }
 
 /** A bounded source selection, independent of the latest message/execution page.

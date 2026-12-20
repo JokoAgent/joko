@@ -1,8 +1,24 @@
-import type { PartnerNetworkExecution, PartnerNetworkFailurePointer, PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
+import { create } from "@bufbuild/protobuf";
+import { PartnerNetworkFailurePointerSchema, type PartnerNetworkExecution, type PartnerNetworkFailurePointer, type PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
+import { partnerNetworkActorName, partnerNetworkMessages } from "./partner-network.js";
+import { partnerNetworkFailureMessage } from "./partner-network-failure.js";
 
-export function partnerFailureLabel(count: number, locale: string) {
-  return locale === "zh-CN" ? { locate: `查看 ${count} 条伙伴执行失败提醒`, dismiss: "全部标为已读" }
-    : { locate: `View ${count} companion failure${count === 1 ? "" : "s"}`, dismiss: "Mark all as read" };
+export function partnerFailureLabel(count: number, locale: string, single?: { actor: string | undefined; scope: string | undefined }) {
+  const copy = locale === "zh-CN" ? { locate: `查看 ${count} 条伙伴执行失败提醒`, dismiss: "全部标为已读", title: "伙伴执行失败" }
+    : { locate: `View ${count} companion failure${count === 1 ? "" : "s"}`, dismiss: "Mark all as read", title: "Companion failures" };
+  return { ...copy, locate: [copy.locate, single?.actor, single?.scope].filter(Boolean).join(" · ") };
+}
+
+export function partnerFailureEntry(row: PartnerNetworkFailurePointer, room: PartnerNetworkRoom | undefined, locale: string,
+  bySource: ReadonlyMap<string, readonly PartnerNetworkExecution[]>) {
+  const execution = bySource.get(row.sourceMessageId)?.find(job => job.id === row.executionId && job.lease === row.lease);
+  const member = room?.members.find(actor => actor.id === (row.actorId ?? execution?.actorId));
+  const copy = partnerNetworkMessages(locale);
+  return {
+    actor: member && room ? partnerNetworkActorName(member, room) : undefined,
+    scope: row.threadRootId ? copy.replies : room?.name || copy.title,
+    summary: partnerNetworkFailureMessage(row.failureCode ?? execution?.failureCode ?? "", locale)
+  };
 }
 export function projectedPartnerFailures(pending: readonly PartnerNetworkFailurePointer[], thread: string,
   bySource: ReadonlyMap<string, readonly PartnerNetworkExecution[]>) {
@@ -29,13 +45,14 @@ export class PartnerFailureReads {
 
   begin(rows: readonly PartnerNetworkFailurePointer[]) {
     const keys: string[] = [];
-    const seenFailures = rows.filter(row => {
-      const key = JSON.stringify([row.executionId, String(row.lease), row.sourceMessageId, row.threadRootId]);
-      if (this.#pending.has(key)) return false;
+    const seenFailures: PartnerNetworkFailurePointer[] = [];
+    for (const { executionId, lease, sourceMessageId, threadRootId } of rows) {
+      const key = JSON.stringify([executionId, String(lease), sourceMessageId, threadRootId]);
+      if (this.#pending.has(key)) continue;
       this.#pending.add(key);
       keys.push(key);
-      return true;
-    });
+      seenFailures.push(create(PartnerNetworkFailurePointerSchema, { executionId, lease, sourceMessageId, threadRootId }));
+    }
     return { seenFailures, release: () => { for (const key of keys.splice(0)) this.#pending.delete(key); } };
   }
 }
