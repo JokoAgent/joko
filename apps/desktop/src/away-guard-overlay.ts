@@ -195,6 +195,24 @@ export class DesktopAwayGuardOverlay {
     return run;
   }
 
+  async #watch(generation: number): Promise<AwayGuardInputMonitor> {
+    let monitor: AwayGuardInputMonitor | undefined;
+    monitor = await this.#options.watchInput(
+      (locked, failure) => {
+        // Stopping a helper for owner verification also produces an end event.
+        if (!monitor || generation !== this.#generation || this.#monitor !== monitor) return;
+        this.#monitor = undefined;
+        void this.#options.onEnded(locked, failure).then((keep) => {
+          if (keep !== false && generation === this.#generation) this.stop();
+        });
+      },
+      () => {
+        if (monitor && generation === this.#generation && this.#monitor === monitor) this.awaken();
+      },
+    );
+    return monitor;
+  }
+
   async show(isCurrent: () => boolean): Promise<void> {
     const generation = ++this.#generation;
     const windowGeneration = ++this.#windowGeneration;
@@ -210,19 +228,10 @@ export class DesktopAwayGuardOverlay {
       }
       if (!isCurrent() || generation !== this.#generation) throw new Error("DESKTOP_LEASE_EXPIRED");
       this.#windows = created;
-      this.#options.excluded?.(this.#maskWindowIds());
-      const monitor = await this.#options.watchInput(
-        (locked, failure) => {
-          if (this.#monitor === monitor) this.#monitor = undefined;
-          if (generation !== this.#generation) return;
-          void this.#options.onEnded(locked, failure).then((keep) => {
-            if (keep !== false && generation === this.#generation) this.stop();
-          });
-        },
-        () => {
-          this.awaken();
-        },
-      );
+      const ids = this.#maskWindowIds();
+      if (!ids.length || new Set(ids).size !== created.length) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+      this.#options.excluded?.(ids);
+      const monitor = await this.#watch(generation);
       if (!isCurrent() || generation !== this.#generation) {
         await monitor.stop().catch(() => undefined);
         throw new Error("DESKTOP_LEASE_EXPIRED");
@@ -232,10 +241,7 @@ export class DesktopAwayGuardOverlay {
       this.#shown = true;
     } catch (error) {
       for (const window of created) this.#retire(window);
-      if (generation === this.#generation) {
-        this.#shown = false;
-        this.#options.excluded?.([]);
-      }
+      if (generation === this.#generation) this.stop();
       throw error;
     }
   }
@@ -327,17 +333,8 @@ export class DesktopAwayGuardOverlay {
   async rearmInput(): Promise<void> {
     if (!this.#shown || this.#monitor) return;
     const generation = this.#generation;
-    const monitor = await this.#options.watchInput(
-      (locked, failure) => {
-        if (this.#monitor === monitor) this.#monitor = undefined;
-        if (generation !== this.#generation) return;
-        void this.#options.onEnded(locked, failure).then((keep) => {
-          if (keep !== false && generation === this.#generation) this.stop();
-        });
-      },
-      () => this.awaken(),
-    );
-    if (generation !== this.#generation || !this.#shown) {
+    const monitor = await this.#watch(generation);
+    if (generation !== this.#generation || !this.#shown || this.#monitor) {
       await monitor.stop().catch(() => undefined);
       return;
     }

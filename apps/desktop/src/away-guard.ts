@@ -77,6 +77,7 @@ export class AwayGuardController {
   #lastFailure: AwayGuardFailure | undefined;
   #previewUntil = 0;
   #displayAddedWhileShowing = false;
+  #coverGeneration = 0;
   #ticking = false;
   #persistent = false;
   #showing: Promise<boolean> | null = null;
@@ -191,6 +192,7 @@ export class AwayGuardController {
   }
 
   #beginShowing(): void {
+    this.#coverGeneration++;
     this.#mask = "showing";
     this.#displayAddedWhileShowing = false;
   }
@@ -206,11 +208,14 @@ export class AwayGuardController {
   }
 
   async #coverAddedDisplays(reason: string): Promise<boolean> {
+    const generation = this.#coverGeneration;
     try {
       await this.deps.coverNewDisplays();
+      if (generation !== this.#coverGeneration || this.#mask !== "shown") return false;
       this.deps.log("masks extended", { reason });
-      return this.#mask === "shown";
+      return true;
     } catch (error) {
+      if (generation !== this.#coverGeneration) return false;
       this.deps.log("masks not extended", { reason, error: error instanceof Error ? error.message : String(error) });
       if (this.#mask === "shown") await this.#end(true, reason);
       return false;

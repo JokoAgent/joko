@@ -97,6 +97,21 @@ describe("AwayGuardController", () => {
     expect(f.controller.masked).toBe(false);
   });
 
+  it("ignores an old screen extension failure after the user has unlocked and started a new cover", async () => {
+    let fail!: (error: Error) => void;
+    const f = createController({ coverNewDisplays: () => new Promise<void>((_, reject) => { fail = reject; }) });
+    await f.controller.activate();
+    const extending = f.controller.displaysChanged();
+    f.setScreenLocked(true);
+    f.controller.screenLockedNow();
+    f.setScreenLocked(false);
+    await f.controller.activate();
+    fail(new Error("DESKTOP_LEASE_EXPIRED"));
+    await extending;
+    expect(f.lockAndHideMasks).not.toHaveBeenCalled();
+    expect(f.controller.inputShielded).toBe(true);
+  });
+
   it("runs a 2-minute preview and releases without locking when preview expires", async () => {
     const f = createController();
     f.setEnabled(false);

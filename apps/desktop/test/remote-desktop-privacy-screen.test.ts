@@ -37,6 +37,7 @@ vi.mock("electron", () => ({
 }));
 vi.mock("../src/remote-desktop-privacy-input.js", () => ({ watchDesktopRemoteDesktopPrivacyInput: vi.fn() }));
 import { screen } from "electron";
+import { DesktopAwayGuardOverlay } from "../src/away-guard-overlay.js";
 import { DesktopRemoteDesktopPrivacyScreen } from "../src/remote-desktop-privacy-screen.js";
 
 beforeEach(() => {
@@ -44,6 +45,56 @@ beforeEach(() => {
   state.displays = [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }, { id: 2, bounds: { x: -900, y: -100, width: 900, height: 1200 } }];
   state.confirm.mockReset().mockResolvedValue({ response: 1 });
   state.permissionCheck.mockReset(); state.permissionRequest.mockReset(); state.beforeRequest.mockReset();
+});
+function awayOverlay() {
+  const monitor = { confirm: vi.fn(async () => {}), resume: vi.fn(async () => {}), stop: vi.fn(async () => {}),
+    lock: vi.fn(async () => false), lockOnExit: vi.fn() };
+  const watchInput = vi.fn(async (_ended: (locked: boolean) => void, _pointer: () => void) => monitor), excluded = vi.fn(), onEnded = vi.fn(async () => {});
+  const overlay = new DesktopAwayGuardOverlay({ html: () => "Away", excluded, watchInput, onEnded, onHeldInput: vi.fn() });
+  return { overlay, monitor, watchInput, excluded, onEnded };
+}
+it("does not claim away protection or arm physical input without a mask on a display", async () => {
+  const f = awayOverlay();
+  state.displays = [];
+  await expect(f.overlay.show(() => true)).rejects.toThrow("DESKTOP_PRIVACY_UNAVAILABLE");
+  expect(f.watchInput).not.toHaveBeenCalled();
+  expect(f.overlay.shown).toBe(false);
+});
+it("does not interpret a deliberate helper release for owner verification as physical input", async () => {
+  const f = awayOverlay();
+  f.watchInput.mockImplementationOnce(async (_ended, pointer) => {
+    pointer();
+    return f.monitor;
+  });
+  await f.overlay.show(() => true);
+  const ended = f.watchInput.mock.calls[0]![0];
+  f.monitor.stop.mockImplementationOnce(async () => ended(false));
+  await f.overlay.releaseInput();
+  expect(f.onEnded).not.toHaveBeenCalled();
+  expect(f.overlay.shown).toBe(true);
+  await f.overlay.rearmInput();
+  f.watchInput.mock.calls[1]![0](true);
+  expect(f.onEnded).toHaveBeenCalledExactlyOnceWith(true, undefined);
+  f.overlay.stop();
+});
+it("releases the away input helper if a display disappears between arming and showing the masks", async () => {
+  const f = awayOverlay();
+  f.watchInput.mockImplementationOnce(async () => {
+    state.displays.pop();
+    return f.monitor;
+  });
+  await expect(f.overlay.show(() => true)).rejects.toThrow("DESKTOP_PRIVACY_UNAVAILABLE");
+  expect(f.monitor.stop).toHaveBeenCalledOnce();
+  expect(f.overlay.monitor).toBeUndefined();
+  expect(f.overlay.shown).toBe(false);
+  expect(f.excluded).toHaveBeenLastCalledWith([]);
+  expect(state.windows.every(window => window.destroyed)).toBe(true);
+  expect(screen.listenerCount("display-metrics-changed")).toBe(0);
+  await f.overlay.show(() => true);
+  expect(f.overlay.shown).toBe(true);
+  expect(f.onEnded).not.toHaveBeenCalled();
+  f.overlay.stop();
+  expect(f.monitor.stop).toHaveBeenCalledTimes(2);
 });
 function fixture() {
   const token = Object.freeze({}); const command = new AbortController(); let current = true;

@@ -161,6 +161,14 @@ async function cover() {
   return { guard: service, overlay: state.overlay! };
 }
 
+it("accepts a confirmed system lock from the current input helper without starting another lock or owner prompt", async () => {
+  const { guard, overlay } = await cover();
+  await overlay.onEnded(true);
+  expect(state.lock).not.toHaveBeenCalled();
+  expect(state.verify).not.toHaveBeenCalled();
+  expect(guard.isCoverUp()).toBe(false);
+});
+
 it("keeps all screens covered after lock failure and denial until a new owner verification succeeds", async () => {
   state.verify.mockResolvedValueOnce("denied").mockResolvedValueOnce("verified");
   const { guard, overlay } = await cover();

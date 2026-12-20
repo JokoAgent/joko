@@ -33,7 +33,7 @@ import {
   resolveDesktopRemoteDesktopInputBinary,
   verifyDesktopRemoteDesktopOwner
 } from "./remote-desktop-input.js";
-import { watchDesktopAwayGuardInput, type AwayGuardInputMonitor } from "./remote-desktop-privacy-input.js";
+import { watchDesktopAwayGuardInput } from "./remote-desktop-privacy-input.js";
 
 const exec = promisify(execFile);
 const TICK_MS = 2_000;
@@ -113,8 +113,6 @@ export async function createDesktopAwayGuardService(
   let lockScreenUp = false;
   let heldUntilLocked = false;
   let verification: AbortController | undefined;
-  let helperLocked = false;
-  let monitor: AwayGuardInputMonitor | null = null;
   let restoreWindow: BrowserWindow | null = null;
   let settleTimer: ReturnType<typeof setTimeout> | null = null;
   let registeredShortcut: { accelerator: string } | undefined;
@@ -222,21 +220,8 @@ export async function createDesktopAwayGuardService(
       return buildAwayGuardPrivacyHtml(labels.status, labels.hint);
     },
     excluded: options.onExcludedWindows,
-    watchInput: async (ended, pointer) => {
-      helperLocked = false;
-      const watched = await watchDesktopAwayGuardInput(
-        (locked, failure) => {
-          helperLocked = locked;
-          if (monitor === watched) monitor = null;
-          ended(locked, failure);
-        },
-        () => undefined,
-        pointer
-      );
-      monitor = watched;
-      return watched;
-    },
-    onEnded: async (): Promise<false | void> => {
+    watchInput: (ended, pointer) => watchDesktopAwayGuardInput(ended, undefined, pointer),
+    onEnded: async (helperLocked): Promise<false | void> => {
       const generation = showGeneration;
       const transition = coverLockTransition;
       const locked = helperLocked || transition !== lockTransition || (await lockNow());
@@ -344,7 +329,7 @@ export async function createDesktopAwayGuardService(
       const transition = coverLockTransition;
       const locked =
         transition !== lockTransition
-        || (monitor ? await monitor.lock() : false)
+        || (await overlay.monitor?.lock())
         || transition !== lockTransition
         || (await lockNow());
       if (!locked && transition === lockTransition) {
@@ -640,7 +625,7 @@ export async function createDesktopAwayGuardService(
     screen.removeListener("display-added", onDisplayAdded);
     setDisplayAwake(false);
     options.setPrivacyKeepAwake(false);
-    monitor?.lockOnExit();
+    overlay.monitor?.lockOnExit();
     overlay.stop();
   };
 
