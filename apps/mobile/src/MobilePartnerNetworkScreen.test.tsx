@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
 import { pickMobilePartnerPhoto } from "./mobile-partner-avatar";
+import { wallpaperReadingFill } from "./mobile-wallpaper";
 type ViewItem = Pick<contract.PartnerNetworkMessage, "id" | "sequence">;
 type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }[] }) => void;
 const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn(),
@@ -26,7 +27,9 @@ vi.mock("./MobileKeyboardAvoidingView", () => ({
   MobileKeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children)
 }));
 vi.mock("react-native", async () => {
-  const React = await import("react"); const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
+  const React = await import("react");
+  const box = ({ children, style }: { children?: ReactNode; style?: { backgroundColor?: string } | unknown[] }) =>
+    createElement("div", { "data-surface": (Array.isArray(style) ? Object.assign({}, ...style) : style)?.backgroundColor }, children);
   return { AppState: { currentState: "active" }, View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
     Image: ({ source }: { source: { uri: string } }) => createElement("img", { src: source.uri }),
     ActivityIndicator: () => createElement("span", {}, "Loading"), StyleSheet: { create: (styles: unknown) => styles }, Linking: { openURL: native.openURL }, Alert: { alert: (...args: unknown[]) => native.alert(...args) },
@@ -63,15 +66,30 @@ function fixture() {
   const api = { ownerKey: "authority:browser:1", listPartnerNetwork: async () => create(contract.ListPartnerNetworkResponseSchema, { rooms: [room] }), getPartnerNetwork: async () => create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room, messages: rows } }), readPartnerNetworkFailures: async () => create(contract.ReadPartnerNetworkFailuresResponseSchema), sendPartnerNetwork: send, managePartnerNetwork: manage, mediaPartnerNetwork: media } as unknown as MobilePartnerNetworkApi;
   return { room, rows, disk, storage, send, manage, media, api };
 }
-async function mount(f: ReturnType<typeof fixture>, api = f.api) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
+async function mount(f: ReturnType<typeof fixture>, api = f.api, theme: typeof colors & { canvas?: string } = colors) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
   const setForeground = (foreground: boolean) => act(async () => {
-    root.render(<MobilePartnerNetworkScreen api={api} storage={f.storage} colors={colors} locale="en" foreground={foreground} onBack={() => {}} />);
+    root.render(<MobilePartnerNetworkScreen api={api} storage={f.storage} colors={theme} locale="en" foreground={foreground} onBack={() => {}} />);
     await pause();
   });
   await setForeground(true); return { root, container, setForeground }; }
 async function pause() { await new Promise(resolve => setTimeout(resolve, 10)); }
 async function click(label: string, parent: ParentNode = document.body) { const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button")).find(button => button.getAttribute("aria-label") === label || button.textContent === label || button.textContent?.startsWith(label)); expect(target).toBeDefined(); await act(async () => { target!.click(); await pause(); }); }
 async function fill(value: string, label = "Message") { const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); await pause(); }); }
+it.each([false, true])("protects the room, messages and composer over high-visibility wallpaper (dark %s)", async dark => {
+  const f = fixture();
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Check", authorName: "Owner", authorId: "owner", sequence: 1n }));
+  const surface = wallpaperReadingFill(dark ? "#24292d" : "#ffffff", dark, { visibility: 90, blur: 0 });
+  const { container } = await mount(f, f.api, { ...colors, canvas: "transparent", surface });
+  const fill = (node: Element | null) => node?.closest("[data-surface]")?.getAttribute("data-surface");
+  const title = () => Array.from(container.querySelectorAll("span")).find(node => node.textContent === "Shared room") ?? null;
+  expect(fill(title())).toBe(surface);
+  await click("Shared room");
+  expect(fill(title())).toBe(surface);
+  const body = container.querySelector('[data-message-id="original"]');
+  expect(fill(body)).toBe(surface);
+  expect(fill(body!.parentElement!.parentElement)).toBeUndefined();
+  expect(fill(container.querySelector('input[aria-label="Message"]'))).toBe(surface);
+});
 it("identifies the original hosted photo group separately from a same-name joined room with the same id", async () => {
   const f = fixture();
   const joined = create(contract.PartnerNetworkRoomSchema, { ...f.room, hostServerId: "another", joinId: "other" });

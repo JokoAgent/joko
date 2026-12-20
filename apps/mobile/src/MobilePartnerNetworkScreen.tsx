@@ -61,7 +61,7 @@ function MobileHiddenGroups({ api, colors, m, refresh, foreground }: {
   return <>
     {action(m.hiddenGroups, () => setOpen(true), !foreground)}
     <Modal visible={open && foreground} animationType="slide" onRequestClose={() => setOpen(false)}>
-      <SafeAreaView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}>
+      <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
         <View style={styles.header}>
           <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{m.hiddenGroups}</Text>
           {action(m.refresh, () => void groups.run(), groups.busy)}
@@ -444,10 +444,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
     if (visibleNotices.includes(noticeId)) setFailureFocus(undefined);
   }, [roomSignal, foreground, failureFocus, snapshot, messages, visibleNotices, timeline]);
+  const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
   const button = (label: string, onPress: () => void, disabled = false, accessibilityLabel?: string) =>
     label === m.continue && !snapshot?.canContinue ? null : <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-      style={[styles.button, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]}>
+      style={[styles.button, readingSurface, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]}>
       <Text style={{ color: colors.ink }}>{label}</Text>
     </Pressable>;
   const firstReply = thread ? messages.findIndex(message => message.threadRootId === thread) : -1;
@@ -463,27 +464,27 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const backLabel = thread ? m.back : mobileMessage(locale, "common.backTo", {
     label: selected ? m.title : mobileMessage(locale, "partnerDirectory.title")
   });
-  return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={styles.header}>
+  return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={[styles.header, readingSurface]}>
     {button(mobileMessage(locale, "common.back"), () => {
       if (thread && room) selectRoom(room);
       else if (selected) selectRoom();
       else onBack();
     }, false, backLabel)}
     {room?.avatarSha256 && picture(room, 32)}<Text style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setName(room?.name ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>
-    {error && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{error}</Text>}
-    {failures.error && !error && <Text style={[styles.notice, { color: colors.muted }]}>{m.unavailable}</Text>}
-    {!api && <Text style={[styles.notice, { color: colors.muted }]}>{m.unavailable}</Text>}
-    {!selected ? <><View style={[styles.header, styles.actions]}>{button(m.showArchived, () => setHistory(value => !value))}
+    {error && <Text accessibilityRole="alert" style={[styles.notice, readingSurface, { color: colors.negative }]}>{error}</Text>}
+    {failures.error && !error && <Text style={[styles.notice, readingSurface, { color: colors.muted }]}>{m.unavailable}</Text>}
+    {!api && <Text style={[styles.notice, readingSurface, { color: colors.muted }]}>{m.unavailable}</Text>}
+    {!selected ? <><View style={[styles.header, styles.actions, readingSurface]}>{button(m.showArchived, () => setHistory(value => !value))}
       {api && !denied && <MobileHiddenGroups key={api.ownerKey} api={api} colors={colors} m={m} foreground={foreground} refresh={() => void load()} />}
       {api && !denied && button(m.join, () => setInviteOwner(api.ownerKey), !foreground)}
     </View>
     {api && !denied && foreground && inviteOwner === api.ownerKey && <MobilePartnerNetworkInvite api={api} storage={storage}
       colors={colors} locale={locale} close={() => setInviteOwner(undefined)} open={room => { setInviteOwner(undefined); selectRoom(room); }} />}
-    <FlatList<contract.PartnerNetworkRoom> data={visibleRooms} keyExtractor={federatedPartnerNetworkPinId} ListEmptyComponent={!rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={{ color: colors.muted }}>{m.empty}</Text>}
+    <FlatList<contract.PartnerNetworkRoom> data={visibleRooms} keyExtractor={federatedPartnerNetworkPinId} ListEmptyComponent={!rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={[readingSurface, { color: colors.muted }]}>{m.empty}</Text>}
       renderItem={({ item }) => {
         const pinId = federatedPartnerNetworkPinId(item);
         const pinned = pins.has(pinId);
-        return <View style={[styles.row, styles.roomRow, { borderColor: colors.border }]}>
+        return <View style={[styles.row, styles.roomRow, readingSurface, { borderColor: colors.border }]}>
           <Pressable accessibilityRole="button" testID={item.joinId ? undefined : `partnerNetwork.hosted.${item.id}`}
             onPress={() => selectRoom(item)} style={styles.roomRowMain}>
             {item.avatarSha256 && picture(item)}<View style={styles.roomRowText}>
@@ -514,12 +515,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         }}
         onContentSizeChange={() => { if (following.current) list.current?.scrollToEnd({ animated: false }); }} onViewableItemsChanged={viewable} viewabilityConfig={viewability}
         ListHeaderComponent={snapshot?.hasMore ? button(m.older, () => { following.current = false; void load(true); }) : undefined}
-        ListFooterComponent={<>{retained.filter(entry => entry.request.roomId === selected.id && entry.request.joinId === selected.joinId && entry.request.threadRootId === thread && (!entry.messageId || !messages.some(message => message.id === entry.messageId))).map(entry => <View key={entry.request.operationId} style={styles.row}><Text style={{ color: colors.ink }}>{entry.request.text}</Text><Text style={{ color: colors.negative }}>{m.failed}</Text>{button(m.retry, () => { void send(entry); }, busy)}</View>)}{snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <Text key={job.id} style={{ color: colors.muted }}>{room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</Text>)}</>}
+        ListFooterComponent={<>{retained.filter(entry => entry.request.roomId === selected.id && entry.request.joinId === selected.joinId && entry.request.threadRootId === thread && (!entry.messageId || !messages.some(message => message.id === entry.messageId))).map(entry => <View key={entry.request.operationId} style={[styles.row, readingSurface]}><Text style={{ color: colors.ink }}>{entry.request.text}</Text><Text style={{ color: colors.negative }}>{m.failed}</Text>{button(m.retry, () => { void send(entry); }, busy)}</View>)}{snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <Text key={job.id} style={[readingSurface, { color: colors.muted }]}>{room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</Text>)}</>}
         renderItem={({ item }) => "failure" in item
           ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: colors.negative, backgroundColor: colors.surface }]}>
               {failureNotice(item.failure, room, locale)}
             </Text>
-          : <View style={[styles.row, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && unreadIndex > firstReply && <Text accessibilityRole="header" style={{ color: colors.muted }}>{m.newRepliesDivider}</Text>}{!(item.kind === "plan" && snapshot?.plans.some(plan => plan.id === item.planId && plan.kind === "talk")) && (canSend && !busy && foreground && room?.members.some(actor => actor.id === item.authorId && actor.state === "joined" && actor.kind === "partner")
+          : <View style={[styles.row, readingSurface, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && unreadIndex > firstReply && <Text accessibilityRole="header" style={{ color: colors.muted }}>{m.newRepliesDivider}</Text>}{!(item.kind === "plan" && snapshot?.plans.some(plan => plan.id === item.planId && plan.kind === "talk")) && (canSend && !busy && foreground && room?.members.some(actor => actor.id === item.authorId && actor.state === "joined" && actor.kind === "partner")
           ? <Pressable accessibilityRole="button" accessibilityLabel={`@${item.authorName}`} style={styles.touchTarget} onLongPress={() => pickMention(item.authorId, m.everyone, true)}
               accessibilityActions={[{ name: "activate", label: `@${item.authorName}` }]} onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") pickMention(item.authorId, m.everyone, true); }}>
               <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text></Pressable> : <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text>)}
@@ -543,7 +544,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
                 style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{emoji}</Text></Pressable>)}{!fullPicker && button(m.moreReactions, () => setFullPicker(true))}</View>}
           </View>}
         </View>} />
-        <View style={[styles.composer, { borderColor: colors.border }]}>
+        <View style={[styles.composer, readingSurface, { borderColor: colors.border }]}>
           {!!quoteId && <View><Text style={{ color: colors.muted }}>{messages.find(row => row.id === quoteId && !row.deleted)?.text.slice(0, 120) || m.quote}</Text>
             {button(m.clearQuote, () => { draftVersion.current++; setQuoteId(""); }, busy)}</View>}
           <ScrollView horizontal keyboardShouldPersistTaps="handled">{button(`@${m.everyone}`, () => pickMention(), !canSend)}
