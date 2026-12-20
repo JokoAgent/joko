@@ -1127,7 +1127,7 @@ final class JokoConnectionUITests: XCTestCase {
         wait(composer, "value == 'Show the wallpaper reading sample'")
         tapModelControl(app.buttons["Send"].firstMatch, "Send the wallpaper reading sample")
         let code = app.staticTexts["CEDAR"].firstMatch
-        wait(code, "exists == true AND hittable == true", timeout: 25)
+        positionWallpaperSample(code, centerForReading: false)
         returnToPairedHome(from: "Original workspace PDF task")
 
         func openSettings() {
@@ -1161,8 +1161,7 @@ final class JokoConnectionUITests: XCTestCase {
             XCTAssertTrue(app.buttons["Remove"].firstMatch.exists, "Zero visibility must preserve the photo already copied by Settings.")
             tapModelControl(app.buttons["Back to Joko"].firstMatch, "Back to Joko")
             tapModelControl(task, "the original wallpaper reading task")
-            wait(code, "exists == true AND hittable == true", timeout: 25)
-            if value == 90 { positionWallpaperSample(code) }
+            positionWallpaperSample(code, centerForReading: value == 90)
             XCTAssertFalse(app.staticTexts["Showing source. Open again to retry rendering."].firstMatch.exists)
             try captureWallpaperFrame("wallpaper-\(theme)-\(suffix)", checkReading: value == 90)
             if theme == "dark" && value == 90 { break }
@@ -1369,23 +1368,40 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("original-runtime-handoff-closed")
     }
 
-    private func positionWallpaperSample(_ code: XCUIElement) {
-        // A restored reading position can expose CEDAR while the table
-        // and formula are below the composer. Drag the timeline margin,
-        // outside the Markdown controls, leaving space above for the quote.
+    private func positionWallpaperSample(_ code: XCUIElement, centerForReading: Bool) {
+        // Restoring the task can land on the table below the code, especially
+        // when a notice changes the available height above the composer.
         let timeline = app.descendants(matching: .any).matching(identifier: "task.timeline").firstMatch
         wait(timeline, "exists == true AND hittable == true")
+        let table = app.staticTexts["GRANITE"].firstMatch
+        let quote = app.staticTexts["QUARRY"].firstMatch
+        let sample = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (code.exists && !code.frame.isEmpty) || (table.exists && table.isHittable) || (quote.exists && quote.isHittable)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [sample], timeout: 25), .completed,
+                       "The paired task must load its original wallpaper sample.")
         for _ in 0..<4 {
             let viewport = timeline.frame
-            guard !viewport.isEmpty, code.exists, !code.frame.isEmpty else { break }
-            let offset = viewport.minY + viewport.height * 0.30 - code.frame.midY
-            if abs(offset) < viewport.height * 0.05 { break }
+            guard !viewport.isEmpty else { break }
+            let offset: CGFloat
+            if code.exists && code.isHittable {
+                if !centerForReading { break }
+                offset = viewport.minY + viewport.height * 0.30 - code.frame.midY
+                if abs(offset) < viewport.height * 0.05 { break }
+            } else if table.exists && table.isHittable {
+                offset = 0.30 * viewport.height
+            } else if quote.exists && quote.isHittable {
+                offset = -0.30 * viewport.height
+            } else if code.exists && !code.frame.isEmpty {
+                offset = viewport.minY + viewport.height * 0.30 - code.frame.midY
+            } else { break }
+            // Drag only on the timeline margin, outside the Markdown controls.
             let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: offset > 0 ? 0.3 : 0.7))
             let distance = max(-0.4 * viewport.height, min(0.4 * viewport.height, offset))
             let end = start.withOffset(CGVector(dx: 0, dy: distance))
             start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        wait(code, "exists == true AND hittable == true")
+        wait(code, "exists == true AND hittable == true", timeout: 25)
     }
 
     private func captureWallpaperFrame(_ name: String, checkReading: Bool) throws {
