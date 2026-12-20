@@ -11,6 +11,7 @@ import {
   PartnerDraftSchema,
   PartnerModelRouteSchema,
   ClaimPartnerNetworkRequestSchema,
+  PublishPartnerNetworkActorRequestSchema,
   GetPartnerDelegationRequestSchema,
   GetPartnerDelegationResponseSchema,
   CancelPartnerDelegationRequestSchema,
@@ -154,6 +155,32 @@ describe("mounted Partner collaboration product chain", () => {
     await topic.locator(`[data-network-execution-failure="${second.executionId}"][data-failure-lease="${second.lease}"]`).waitFor({ state: "visible" });
     expect(await topic.getByText("Check the original notes", { exact: true }).count()).toBe(0);
     await expect.poll(pending, { timeout: 10_000 }).toMatchObject([first]);
+
+    const main = page.locator(".partner-network-main");
+    expect(await main.isVisible()).toBe(false);
+    await expect.poll(async () => (await currentRoom()).readSequence, { timeout: 10_000 }).toBeGreaterThanOrEqual(report.sequence);
+    const before = (await currentRoom()).readSequence;
+    // Let the mounted but hidden main chat receive two separate polls.
+    // The second arrival also bounds the check for a delayed acknowledgement of the first.
+    const publish = async (operationId: string, text: string) => {
+      const message = host.publish(create(PublishPartnerNetworkActorRequestSchema, {
+        roomId: room.id, actorId: actor.id, operationId, text
+      }), room.selfId);
+      const row = main.locator(`[data-rendered-share-message-id="${message.id}"]`);
+      await row.waitFor({ state: "attached" });
+      expect(await row.textContent()).toContain(text);
+      expect(await row.isVisible()).toBe(false);
+      return message;
+    };
+    const hidden = await publish("hidden-note", "News from the main group");
+    const latest = await publish("hidden-followup", "Second update to the group");
+    expect(hidden.sequence).toBeGreaterThan(before);
+    expect(latest.sequence).toBeGreaterThan(hidden.sequence);
+    expect((await currentRoom()).readSequence).toBe(before);
+    await topic.getByRole("button", { name: "Close", exact: true }).click();
+    await main.getByText(latest.text, { exact: true }).waitFor({ state: "visible" });
+    await expect.poll(async () => (await currentRoom()).readSequence, { timeout: 10_000 }).toBe(latest.sequence);
+    expect(await pending()).toMatchObject([first]);
   });
 
   for (const lock of ["Web Locks", "IndexedDB"]) {

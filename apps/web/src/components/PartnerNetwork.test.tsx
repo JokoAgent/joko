@@ -43,6 +43,12 @@ async function settle() { await new Promise(resolve => setTimeout(resolve, 15));
 function button(text: string, parent: ParentNode = document.body) { const value = [...parent.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === text || item.getAttribute("aria-label") === text); if (!value) throw new Error(`Missing button ${text}`); return value; }
 async function fill(input: HTMLTextAreaElement | HTMLInputElement, value: string) { await act(async () => { const type = input.tagName === "TEXTAREA" ? HTMLTextAreaElement : HTMLInputElement; Object.getOwnPropertyDescriptor(type.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); await settle(); }); }
 
+function mockConversationViewport(narrow = false) {
+  const hidden = (element: Element) => narrow && element.closest(".has-thread > .partner-network-main") !== null;
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function(this: Element) { return hidden(this) ? 0 : 240; });
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function(this: Element) { return hidden(this) ? 0 : 360; });
+}
+
 describe("Shared conversation UI receipts", () => {
   it("restores only the hidden human membership at its observed revision and keeps the original request on a lost reply", async () => {
     const f = setup();
@@ -215,6 +221,7 @@ describe("Shared conversation UI receipts", () => {
     expect(view.element.textContent).not.toContain("First proposal");
   });
   it("keeps the original network group unread while its settings cover the focused timeline", async () => {
+    mockConversationViewport();
     const f = setup();
     f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "latest", text: "Latest", authorId: "partner", sequence: 7n }));
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -227,7 +234,41 @@ describe("Shared conversation UI receipts", () => {
     await vi.waitFor(() => expect(f.api.managePartnerNetwork).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ action: "mark-read", roomId: room.id, throughSequence: 7n }), expect.anything()));
   });
+  it.each([false, true])("preserves the main cursor behind a narrow thread until the tail is visible (looking back %s)", async lookingBack => {
+    mockConversationViewport(true);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const f = setup();
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "original", text: "Discussion", authorId: "partner", sequence: 1n }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const main = view.element.querySelector(".partner-network-main")!;
+    const timeline = main.querySelector<HTMLElement>(".partner-group-timeline")!;
+    const reads = () => f.api.managePartnerNetwork.mock.calls.map(([r]) => r)
+      .filter(r => r.action === "mark-read" && !r.threadRootId).map(r => r.throughSequence);
+    expect(reads()).toEqual([1n]);
+    if (lookingBack) {
+      Object.defineProperty(timeline, "scrollHeight", { get: () => timeline.clientHeight ? 900 : 0 });
+      timeline.scrollTop = 120;
+      await act(async () => { timeline.dispatchEvent(new Event("scroll")); });
+    }
+    await act(async () => { button("Create thread", main).click(); await settle(); });
+    expect(timeline.clientHeight).toBe(0);
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "later", text: "Another message", authorId: "partner", sequence: 2n }));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(main.textContent).toContain("Another message");
+    await act(async () => { timeline.dispatchEvent(new Event("scroll")); window.dispatchEvent(new Event("focus")); await settle(); });
+    expect(reads()).toEqual([1n]);
+    await act(async () => { button("Close", view.element.querySelector(".partner-network-thread")!).click(); await settle(); });
+    expect(timeline.clientHeight).toBeGreaterThan(0);
+    if (lookingBack) {
+      expect(timeline.scrollTop).toBe(120);
+      expect(reads()).toEqual([1n]);
+      timeline.scrollTop = timeline.scrollHeight - timeline.clientHeight;
+      await act(async () => { timeline.dispatchEvent(new Event("scroll")); await settle(); });
+    }
+    expect(reads()).toEqual([1n, 2n]);
+  });
   it("keeps the main chat mounted beside a resizable thread and advances only that reader at the visible bottom", async () => {
+    mockConversationViewport();
     const f = setup(), root = create(wire.PartnerNetworkMessageSchema, { id: "root", authorId: "partner", authorName: "Nova", text: "Thread source", sequence: 1n,
       threadPreview: { rootId: "root", replyCount: 2n, authorName: "Other", text: "New reply" } });
     const replies = [2n, 3n].map(sequence => create(wire.PartnerNetworkMessageSchema, { id: `reply-${sequence}`, threadRootId: root.id, text: `Reply ${sequence}`, authorId: "other", authorName: "Other", sequence }));

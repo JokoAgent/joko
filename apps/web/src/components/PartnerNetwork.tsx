@@ -212,6 +212,12 @@ function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
       <div className="partner-network-thread" style={{ flexBasis: `${width}%` }}><NetworkConversation key={thread} {...props} thread={thread} openThread={thread} focusId={focusId} focusFailure={focusFailure} setThread={open} /></div></>}
   </div>;
 }
+// A narrow thread hides its mounted parent with display:none. Zero scroll
+// distance in that state says nothing about the owner's reading position.
+function hasTimelineViewport(element: HTMLElement | null): element is HTMLElement {
+  return !!element && element.clientHeight > 0 && element.clientWidth > 0;
+}
+
 interface Pending extends wire.PartnerNetworkOutboxEntry { readonly status: "queued" | "sending" | "failed" }
 function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, thread, openThread, focusId, focusFailure, setThread }: NetworkConversationProps & {
   thread: string; openThread: string; focusId?: string; focusFailure?: wire.PartnerNetworkFailurePointer;
@@ -364,7 +370,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   }, [pollingStopped, thread]);
   const markVisible = () => {
     const element = list.current, through = messages.findLast(message => !message.deleted && message.threadRootId === thread)?.sequence;
-    if (!allowed || !room || !element || settings || threadList || !partnerTimelineExposed(element)
+    if (!allowed || !room || !hasTimelineViewport(element) || settings || threadList || !partnerTimelineExposed(element)
       || element.scrollHeight - element.scrollTop - element.clientHeight > 48 || !through || through <= (lastRead.current.get(thread) ?? 0n)) return;
     lastRead.current.set(thread, through);
     const operationId = randomUuid(), signal = lifetime.current.signal;
@@ -374,12 +380,19 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   };
   const markRef = useRef(markVisible); markRef.current = markVisible;
   useEffect(() => {
-    if (list.current && olderAnchor.current) { list.current.scrollTop = olderAnchor.current.top + list.current.scrollHeight - olderAnchor.current.height; olderAnchor.current = undefined; }
-    else if (list.current && following.current) list.current.scrollTop = list.current.scrollHeight;
+    if (!hasTimelineViewport(list.current)) return;
+    if (olderAnchor.current) { list.current.scrollTop = olderAnchor.current.top + list.current.scrollHeight - olderAnchor.current.height; olderAnchor.current = undefined; }
+    else if (following.current) list.current.scrollTop = list.current.scrollHeight;
     markVisible();
-  }, [messages]);
+  }, [messages, openThread]);
   useEffect(() => {
-    const refresh = () => { markRef.current(); }, resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => { if (list.current && following.current) { list.current.scrollTop = list.current.scrollHeight; markRef.current(); } });
+    const refresh = () => { markRef.current(); };
+    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      if (!hasTimelineViewport(list.current)) return;
+      if (following.current) list.current.scrollTop = list.current.scrollHeight;
+      refresh();
+    });
+    if (list.current) resize?.observe(list.current);
     const content = list.current?.firstElementChild; if (content) resize?.observe(content);
     const unsubscribe = list.current && observePartnerTimelineExposure(list.current, refresh);
     return () => { resize?.disconnect(); unsubscribe?.(); };
@@ -650,7 +663,11 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     </Modal>}
     {room?.state !== "active" && room && <p className="partner-group-error">{room.state === "archived" ? m.archived : m.dissolved}</p>}
     {!snapshot && !error && <Spinner />}
-    <div className={`partner-group-timeline${shareMode ? " is-share-selecting" : ""}`} ref={list} data-timeline-session-id={timelineId} onScroll={() => { if (list.current) following.current = list.current.scrollHeight - list.current.scrollTop - list.current.clientHeight <= 48; markVisible(); }}><div className="partner-group-timeline-content">
+    <div className={`partner-group-timeline${shareMode ? " is-share-selecting" : ""}`} ref={list} data-timeline-session-id={timelineId} onScroll={() => {
+      if (!hasTimelineViewport(list.current)) return;
+      following.current = list.current.scrollHeight - list.current.scrollTop - list.current.clientHeight <= 48;
+      markVisible();
+    }}><div className="partner-group-timeline-content">
       {snapshot?.hasMore && <Button onClick={() => { void read(true); }}>{m.older}</Button>}
       {messages.map((message, index) => message.kind === "capability-notice" && !message.deleted ? <div key={message.id}>
         {showUnreadDivider && index === unreadStart && <p className="partner-network-unread-divider" role="separator">{m.newRepliesDivider}</p>}
