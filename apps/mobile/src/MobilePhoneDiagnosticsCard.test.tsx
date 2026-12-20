@@ -118,6 +118,43 @@ it.each([true, false])("respects the phone's automatic stop choice during a diag
   } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); }
 });
 
+it.each(["recording", "recent"] as const)("shows the first eligible %s event even when older logs fill the journal", async range => {
+  let now = Date.now();
+  const enabled = range === "recent";
+  const old = { at: now - 31 * 60_000, name: "js.stall", fields: { elapsedMs: 1_234 } };
+  const diagnostics = new MobileDiagnosticsStore({
+    getItem: async () => JSON.stringify({ version: 1, enabled, events: Array(500).fill(old) }),
+    setItem: async () => undefined
+  }, undefined, () => now);
+  const request = create(PhoneDiagnosticRequestSchema, { requestId: "fresh", revision: 1n, sessionId: "native-task",
+    sessionGeneration: 3n, purpose: "Check the connection.", computerName: "Office", expiresAtMs: BigInt(now + 60_000) });
+  const finish = vi.fn<MobilePhoneDiagnosticsTransport["finish"]>(async () => undefined);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const press = async (label: string) => act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  try {
+    await diagnostics.hydrate();
+    await act(async () => root.render(createElement(MobilePhoneDiagnosticsCard, {
+      transport: { ownerKey: "original", read: async () => request, finish }, diagnostics, locale: "en",
+      metadata: { appVersion: "0.1.0", platform: "ios" }, colors
+    })));
+    if (!enabled) await press("Enable recording");
+    expect(host.textContent).toContain(enabled ? "Last 30 minutes" : "Since recording started");
+    expect(host.textContent).toContain("About 0 KB");
+    await press("Share diagnostics");
+    expect(host.textContent).toContain("There are no new diagnostic events to share yet.");
+    const fresh = { at: ++now, name: "connection.state" as const, fields: { state: "connected", foreground: true } };
+    await act(async () => diagnostics.record(fresh.name, fresh.fields));
+    expect(diagnostics.snapshot.eventCount).toBe(500);
+    expect(host.textContent).toContain("About 1 KB");
+    expect(host.textContent).not.toContain("There are no new diagnostic events to share yet.");
+    expect(finish).not.toHaveBeenCalled();
+    await press("Share diagnostics");
+    expect(finish).toHaveBeenCalledOnce();
+    expect(JSON.parse(new TextDecoder().decode(finish.mock.calls[0]![1])).events).toEqual([fresh]);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
 it("estimates only the selected journal and drops the previous attachment when narrowing a retry", async () => {
   const now = Date.now();
   const recent = now - 30 * 60_000;

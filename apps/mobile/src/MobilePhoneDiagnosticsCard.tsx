@@ -79,7 +79,9 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
   const range = diagnostics.recordingFor(source) ? "recording" : selection;
   const [revision, setRevision] = useState(0);
   const { appVersion, platform } = metadata;
-  const hasEvents = state.eventCount > 0;
+  // A full journal can roll over without changing its count. The first
+  // eligible event needs an estimate even during the refresh interval.
+  const hasEvents = diagnostics.hasTaskEvents(range);
   const estimate = useMemo(() => {
     if (!state.enabled || state.saving) return;
     if (preparedSize !== undefined) return preparedSize;
@@ -87,6 +89,9 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
     try { return diagnostics.estimateTaskAttachment({ appVersion, platform }, range); }
     catch { return null; }
   }, [diagnostics, appVersion, platform, state.enabled, state.saving, range, revision, hasEvents, preparedSize]);
+  useEffect(() => {
+    if (notice === "empty" && estimate) setNotice(undefined);
+  }, [notice, estimate]);
   useEffect(() => {
     if (!state.enabled || state.saving || busy || estimate === null || preparedSize !== undefined || !hasEvents) return;
     const timer = setInterval(() => setRevision(value => value + 1), 30_000);

@@ -11,7 +11,7 @@ import { waitFor, type PairedClient } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
-it("asks the original phone viewing the task and admits one redacted attachment only after its consent", { timeout: 120_000 }, async () => {
+it.each(["android", "ios"] as const)("asks the original phone viewing the task and admits one redacted attachment only after its consent (%s)", { timeout: 120_000 }, async platform => {
   const toolName = "mcp__joko_session_helper__call_tool";
   const purpose = "Find the cause of the last connection stall.";
   const purposes: string[] = [];
@@ -25,8 +25,9 @@ it("asks the original phone viewing the task and admits one redacted attachment 
   } });
   const streams: AbortController[] = [];
   try {
-    const phone = await fixture.pair("Original diagnostics phone", DeviceKind.MOBILE, "android");
-    const other = await fixture.pair("Other diagnostics phone", DeviceKind.MOBILE, "ios");
+    const otherPlatform = platform === "android" ? "ios" : "android";
+    const phone = await fixture.pair("Original diagnostics phone", DeviceKind.MOBILE, platform);
+    const other = await fixture.pair("Other diagnostics phone", DeviceKind.MOBILE, otherPlatform);
     const task = sessionIdFrom(await submit(phone.clients.operation, phone.connectionId, createSessionMutation({
       backendId: "pi", targetId: "workspace-real-pi", displayName: "Original diagnostics task",
       providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, permissionMode: PermissionMode.BYPASS_PERMISSIONS
@@ -67,12 +68,15 @@ it("asks the original phone viewing the task and admits one redacted attachment 
     if (!pending) throw new Error("The original phone did not receive its diagnostic request.");
     expect((await bystander.getPhoneDiagnosticRequest(start())).request).toBeUndefined();
     const now = Date.now();
-    const bytes = encodeMobileDiagnosticJournal({ appVersion: "0.1.0", platform: "android" },
+    const journal = (source: "android" | "ios") => encodeMobileDiagnosticJournal({ appVersion: "0.1.0", platform: source },
       [{ at: now - 1, name: "js.stall", fields: { elapsedMs: 1_234 } }], now);
+    const bytes = journal(platform);
     const approve = { ...start(), requestId: pending.requestId, expectedRevision: pending.revision,
       decision: PhoneDiagnosticDecision.SHARE, diagnosticsJson: bytes };
     await expect(bystander.resolvePhoneDiagnosticRequest(approve)).rejects.toMatchObject({ code: Code.NotFound });
     await expect(api.resolvePhoneDiagnosticRequest({ ...approve, expectedRevision: 2n })).rejects.toMatchObject({ code: Code.NotFound });
+    await expect(api.resolvePhoneDiagnosticRequest({ ...approve, diagnosticsJson: journal(otherPlatform) }))
+      .rejects.toMatchObject({ code: Code.InvalidArgument });
     await expect(api.resolvePhoneDiagnosticRequest({ ...approve, diagnosticsJson: new TextEncoder().encode('{"private":"not a journal"}') }))
       .rejects.toMatchObject({ code: Code.InvalidArgument });
     expect(store.listRuns({ sessionId: task })).toHaveLength(2);

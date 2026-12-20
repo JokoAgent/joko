@@ -283,16 +283,27 @@ export class MobileDiagnosticsStore {
     return this.#journal(metadata, range)?.byteLength ?? 0;
   }
 
+  hasTaskEvents(range: DiagnosticRange): boolean {
+    const now = this.now();
+    const since = this.#taskRangeStart(range, now);
+    return since !== undefined && this.#events.some(event => event.at >= since && event.at <= now);
+  }
+
   async taskAttachment(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange = "recent"): Promise<Uint8Array | undefined> {
     if (!this.#hydrated) await this.hydrate();
     if (!this.recordingActive() || this.#state.saving) return undefined;
     return this.#journal(metadata, range);
   }
 
+  #taskRangeStart(range: DiagnosticRange, now: number): number | undefined {
+    if (!this.#enabled || this.#state.saving || (this.#task?.autoStop && now >= this.#task.startedAt + TASK_RECORDING_MS)) return;
+    return Math.max(this.#enabledAt ?? 0, this.#task?.startedAt ?? 0, now - (range === "recent" ? 30 * 60_000 : MOBILE_DIAGNOSTIC_RETENTION_MS));
+  }
+
   #journal(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange): Uint8Array | undefined {
     const now = this.now();
-    if (!this.#enabled || this.#state.saving || (this.#task?.autoStop && now >= this.#task.startedAt + TASK_RECORDING_MS)) return;
-    const since = Math.max(this.#enabledAt ?? 0, this.#task?.startedAt ?? 0, range === "recent" ? now - 30 * 60_000 : 0);
+    const since = this.#taskRangeStart(range, now);
+    if (since === undefined) return;
     const events = restoreMobileDiagnosticEvents(this.#events, now).filter(event => event.at >= since);
     return events.length ? encodeMobileDiagnosticJournal(metadata, events, now) : undefined;
   }
