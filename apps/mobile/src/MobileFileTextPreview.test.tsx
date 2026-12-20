@@ -82,16 +82,16 @@ describe("native file reading", () => {
       kind: FileKind.REGULAR, mediaType: "text/plain", revision: { opaqueRevision: "file-1", byteSize: size } });
     const preview = { ...base, fileName, text, workspaceEntry, workspacePath: path, sourceLabel: path, byteSize: size, endByte: size,
       revisionKey: workspaceEntryRevisionKey(workspaceEntry.revision) };
-    let active = true; let update: (() => void) | undefined;
+    let owner: string | undefined = "original-files-owner"; let update: (() => void) | undefined;
     const client = {
       filesHtmlResourceOwnerKey: vi.fn(), prepareFilesHtmlResources: vi.fn(), assertFilesHtmlResourcesCurrent: vi.fn(), releaseFilesHtmlResources: vi.fn(),
-      filesMarkdownResourceOwnerKey: () => active ? "original-files-owner" : undefined, prepareFilesMarkdownResources: vi.fn(),
+      filesMarkdownResourceOwnerKey: () => owner, prepareFilesMarkdownResources: vi.fn(),
       assertMarkdownResourcesCurrent: vi.fn(), releaseMarkdownResources: vi.fn(),
       subscribe: (listener: Parameters<MobileClient["subscribe"]>[0]) => {
         update = () => listener({} as MobileClient["state"]); return () => { update = undefined; };
       }
     };
-    return { props: { preview, client, colors, locale: "en" as const }, revoke() { active = false; update?.(); } };
+    return { props: { preview, client, colors, locale: "en" as const }, revoke(nextOwner?: string) { owner = nextOwner; update?.(); } };
   }
 
   it.each(["plan.mmd", "plan.MERMAID"])("mounts the isolated zoomable diagram, keeps exact source and retires the old page: %s", async (fileName) => {
@@ -135,6 +135,45 @@ describe("native file reading", () => {
       await act(async () => { revoke(); });
       expect(current.onShouldStartLoadWithRequest({ url: "about:blank" })).toBe(false);
       expect(container.querySelector("[data-document]")).toBeNull();
+      expect(container.querySelector('[aria-label="Source"]')).toBeNull();
+    } finally { await act(async () => { root.unmount(); }); }
+  });
+
+  it.each(["plan.mmd", "plan.drawio"])("retires the open source and copy action with workspace authority: %s", async (fileName) => {
+    const container = document.createElement("div"); const root = createRoot(container);
+    const { props, revoke } = diagram(fileName, "private diagram");
+    const actions = { busy: false, copySource: vi.fn(), quote: vi.fn(), cancel: vi.fn() };
+    try {
+      await act(async () => { root.render(createElement(MobileFileTextPreview, { ...props, actions })); });
+      await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click(); });
+      expect(container.textContent).toContain("private diagram");
+      expect(container.querySelector('[aria-label="Copy source"]')).not.toBeNull();
+      await act(async () => { revoke(); });
+      expect(container.textContent).not.toContain("private diagram");
+      expect(container.querySelector("button")).toBeNull();
+      await act(async () => { root.render(createElement(MobileFileTextPreview, { ...props, actions, themePreference: "dark" })); });
+      expect(container.textContent).toBe("Preview unavailable");
+      expect(container.querySelector("[data-document],button")).toBeNull();
+    } finally { await act(async () => { root.unmount(); }); }
+  });
+
+  it("requires a fresh preview after workspace replacement and keeps independent draw.io attachments usable", async () => {
+    const container = document.createElement("div"); const root = createRoot(container);
+    const { props, revoke } = diagram("plan.drawio", "<mxfile><diagram/></mxfile>");
+    try {
+      await act(async () => { root.render(createElement(MobileFileTextPreview, props)); });
+      const old = native.web!;
+      await act(async () => { revoke("replacement-files-owner"); });
+      expect(container.textContent).toBe("Preview unavailable");
+      expect(old.onShouldStartLoadWithRequest({ url: "about:blank" })).toBe(false);
+      await act(async () => { root.render(createElement(MobileFileTextPreview, { ...props, preview: { ...props.preview } })); });
+      expect(container.querySelector("[data-document]")).not.toBeNull();
+      await act(async () => { root.render(createElement(MobileFileTextPreview, {
+        ...props, client: undefined, preview: { ...props.preview, workspaceEntry: undefined, workspacePath: undefined }
+      })); });
+      expect(container.querySelector("[data-document]")).not.toBeNull();
+      await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click(); });
+      expect(native.list!.data).toEqual([props.preview.text]);
     } finally { await act(async () => { root.unmount(); }); }
   });
 
@@ -232,6 +271,9 @@ describe("native file reading", () => {
       // Revoking workspace authority fails closed.
       await act(async () => { setup.revoke(); });
       expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Retry"]')?.click(); });
+      expect(container.querySelector("[data-document]")).toBeNull();
+      expect(container.querySelector("button")).toBeNull();
     } finally { await act(async () => { root.unmount(); }); }
   });
 

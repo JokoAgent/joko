@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FileKind, isHtmlFilePath, isHtmlMediaType } from "@joko/contracts";
 import { FlatList, Linking, Platform, Pressable, StyleSheet, Text, View, type TextLayoutEvent } from "react-native";
 import { AppState } from "./mobile-app-state";
@@ -28,10 +28,25 @@ interface Props { readonly preview: TextPreview; readonly locale: MobileSupporte
 
 export function MobileFileTextPreview(props: Props) {
   const p = props.preview;
-  return <FileTextPage key={JSON.stringify([p.sourceLabel, p.fileName, p.revisionKey, p.focusLine, p.focusColumn, p.startByte.toString(), p.text])} {...props} />;
+  const key = JSON.stringify([p.sourceLabel, p.fileName, p.revisionKey, p.focusLine, p.focusColumn, p.startByte.toString(), p.text]);
+  return p.workspaceEntry && (isMobileWorkspaceMermaid(p) || isMobileWorkspaceDrawio(p))
+    ? <WorkspaceDiagramPage key={key} {...props} /> : <FileTextPage key={key} {...props} />;
 }
 
-function FileTextPage({ preview, locale, colors, client, themePreference, onViewChange, actions, workspaceHtmlNavigation }: Props) {
+function WorkspaceDiagramPage(props: Props) {
+  const { client, preview, locale, colors } = props;
+  // Source, copy and retry belong to the same workspace preview as the renderer.
+  const owner = useMemo(() => client?.filesMarkdownResourceOwnerKey(preview), [client, preview]);
+  const subscribe = useCallback((notify: () => void) => client?.subscribe(notify) ?? (() => {}), [client]);
+  const current = useSyncExternalStore(subscribe, () => client?.filesMarkdownResourceOwnerKey(preview));
+  if (!owner || current !== owner) {
+    return <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "preview.unavailable")}</Text>;
+  }
+  return <FileTextPage key={owner} {...props} workspaceDiagramOwner={owner} />;
+}
+
+function FileTextPage({ preview, locale, colors, client, themePreference, onViewChange, actions, workspaceHtmlNavigation, workspaceDiagramOwner }:
+  Props & { readonly workspaceDiagramOwner?: string }) {
   const mermaid = isMobileWorkspaceMermaid(preview);
   const drawio = !mermaid && isMobileWorkspaceDrawio(preview);
   const entry = preview.workspaceEntry;
@@ -43,12 +58,12 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
     && workspaceEntryRevisionKey(entry.revision) === preview.revisionKey && entry.revision.byteSize === preview.byteSize
     && !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize;
   const diagramOwner = mermaid && validWorkspaceDiagram
-    && preview.text.length > 0 && preview.text.length <= 100_000 ? client?.filesMarkdownResourceOwnerKey(preview) : undefined;
+    && preview.text.length > 0 && preview.text.length <= 100_000 ? workspaceDiagramOwner : undefined;
   const drawioOwner = drawio
     && !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize
     && preview.text.length > 0 && preview.text.length <= MOBILE_DRAWIO_MAX_SOURCE_CHARS
     ? (entry !== undefined
-        ? (validWorkspaceDiagram ? client?.filesMarkdownResourceOwnerKey(preview) : undefined)
+        ? (validWorkspaceDiagram ? workspaceDiagramOwner : undefined)
         : preview.revisionKey)
     : undefined;
   const renderable = markdown || html || !!diagramOwner || !!drawioOwner;
@@ -125,9 +140,6 @@ function FileMermaidReader({ preview, colors, locale, client, owner }: Props & {
     releaseRenderer: useCallback(() => undefined, []), reportFailure: useCallback(() => setFailed(true), []) });
   const token = lifecycle.rendererToken;
   const instanceId = "file-diagram:" + useId().replace(/[^a-z0-9._:-]/giu, "") + ":" + lifecycle.rendererGeneration;
-  useEffect(() => client.subscribe(() => {
-    if (client.filesMarkdownResourceOwnerKey(preview) !== owner) setFailed(true);
-  }), [client, owner, preview]);
   const current = () => lifecycle.ownsRenderer(token) && client.filesMarkdownResourceOwnerKey(preview) === owner;
   const source = useMemo(() => ({ baseUrl: "about:blank", html: buildMobileMarkdownRichHtml({
     instanceId, kind: "mermaid", source: preview.text.replace(/^\uFEFF/u, ""), colors, zoomable: true
@@ -164,12 +176,6 @@ function FileDrawioReader({ preview, colors, locale, client, owner, isWorkspace,
   });
   const token = lifecycle.rendererToken;
   const instanceId = "file-drawio:" + useId().replace(/[^a-z0-9._:-]/giu, "") + ":" + lifecycle.rendererGeneration;
-  useEffect(() => {
-    if (!isWorkspace || !client) return undefined;
-    return client.subscribe(() => {
-      if (client.filesMarkdownResourceOwnerKey(preview) !== owner) setFailed(true);
-    });
-  }, [client, isWorkspace, owner, preview]);
   const current = () => lifecycle.ownsRenderer(token)
     && (!isWorkspace || client?.filesMarkdownResourceOwnerKey(preview) === owner);
   const source = useMemo(() => {

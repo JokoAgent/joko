@@ -62,6 +62,7 @@ const momentum = (list: ListProps, index: number, width: number) =>
 describe("native Files preview paging", () => {
   beforeEach(() => {
     native.width = 360; native.scroll.mockClear(); native.presses.clear(); native.pager = undefined; native.layout = undefined;
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("requestAnimationFrame", (callback: (time: number) => void) => { callback(0); return 1; });
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
   });
