@@ -83,13 +83,14 @@ it("keeps every PCM sample between complete quiet windows even for a fractional 
   }
 });
 
-it("keeps recorded quiet windows intact and only pads hard speech boundaries", () => {
+it("keeps recorded quiet windows intact at an aligned onset and pads hard speech boundaries", () => {
   const width = 3_200;
-  const pcm = new Float32Array(2 * width + 1_731).fill(0.002);
-  pcm.fill(0.2, width, pcm.length - width);
+  const lead = width + 160;
+  const pcm = new Float32Array(lead + width + 1_731).fill(0.002);
+  pcm.fill(0.2, lead, pcm.length - width);
   const complete = speechDecoderInput(pcm);
   expect(complete).toEqual(pcm);
-  const cutAtStart = pcm.subarray(width);
+  const cutAtStart = pcm.subarray(lead);
   const prefix = speechDecoderInput(cutAtStart);
   expect(prefix.subarray(0, width).every(sample => sample === 0)).toBe(true);
   expect(prefix.subarray(width)).toEqual(cutAtStart);
@@ -99,6 +100,22 @@ it("keeps recorded quiet windows intact and only pads hard speech boundaries", (
   expect(suffix.length % 320).toBe(0);
   expect(suffix.length - cutAtEnd.length).toBeGreaterThanOrEqual(width);
   expect(suffix.subarray(cutAtEnd.length).every(sample => sample === 0)).toBe(true);
+});
+
+it("places the same first speech feature at one decoder position despite different quiet lead-in", () => {
+  const onset = 3_360;
+  for (const lead of [3_200, onset]) {
+    const pcm = new Float32Array(lead + 4_800).fill(0.002);
+    pcm.fill(0.2, lead, lead + 1_600);
+    const result = speechDecoderInput(pcm);
+    const prefix = onset - lead;
+    expect(result.length).toBe(onset + 4_800);
+    expect(result.subarray(0, prefix).every(sample => sample === 0)).toBe(true);
+    expect(result.subarray(prefix)).toEqual(pcm);
+    expect(result.findIndex(sample => sample > 0.012)).toBe(onset);
+  }
+  const silence = new Float32Array(8_000).fill(0.002);
+  expect(speechDecoderInput(silence)).toEqual(silence);
 });
 
 it("cuts on the quiet interval and preserves the exact tail while a partial decode is pending", async () => {
