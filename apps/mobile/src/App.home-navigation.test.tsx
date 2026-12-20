@@ -141,6 +141,7 @@ const nativePresses = new WeakMap<HTMLButtonElement, () => void>();
 const bindIncomingShare = vi.fn<MobileIncomingShareInbox["bind"]>();
 const claimIncomingShare = vi.fn<MobileIncomingShareInbox["claim"]>();
 const removeIncomingItem = vi.fn<MobileIncomingShareInbox["removeItem"]>();
+const discardIncomingBatch = vi.fn<MobileIncomingShareInbox["discard"]>();
 let headerSourceEpoch = 0;
 let shareSelectionActive = false;
 let composerProps: ComponentProps<typeof MobileComposerRichInput>;
@@ -341,7 +342,7 @@ beforeAll(async () => {
       getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: {} }) }));
   vi.doMock("./mobile-file-share", () => ({ mobileFileShare: { maintain: hydrate } }));
   const incomingShare = { get snapshot() { return incomingShareSnapshot; }, subscribe, refresh: hydrate,
-    bind: bindIncomingShare, claim: claimIncomingShare, canRemoveItems: true, removeItem: removeIncomingItem };
+    bind: bindIncomingShare, claim: claimIncomingShare, canRemoveItems: true, removeItem: removeIncomingItem, discard: discardIncomingBatch };
   vi.doMock("./mobile-incoming-share", () => new Proxy({ mobileIncomingShare: incomingShare }, {
     get: (object, key) => key in object ? object[key as keyof typeof object] : {}, has: () => true,
     getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: {} }) }));
@@ -917,6 +918,66 @@ it("rejects replaced share previews, missing owner epochs, ambiguous profiles an
   }
   expect(bindIncomingShare).not.toHaveBeenCalled();
   expect(claimIncomingShare).not.toHaveBeenCalled();
+});
+
+it("ignores queued discard presses after switching computers or replacing the preview of the same share", async () => {
+  const { a, b, epoch, batch, show } = prepareUnboundShare();
+  const label = message("common.discard");
+  discardIncomingBatch.mockReset().mockResolvedValue(undefined);
+  await show(a);
+  const first = nativePresses.get(button(label))!;
+  epoch.mockReturnValue("B/2");
+  await show(b);
+  await act(async () => first());
+  epoch.mockReturnValue("A/3");
+  await show(a);
+  await act(async () => first());
+  const unbound = nativePresses.get(button(label))!;
+  incomingShareSnapshot = { supported: true, busy: false, batch: { ...batch, boundProfileId: "profile" } };
+  await show(a);
+  await act(async () => unbound());
+  expect(discardIncomingBatch).not.toHaveBeenCalled();
+  expect(onBack).not.toHaveBeenCalled();
+  await press(label);
+  expect(discardIncomingBatch).toHaveBeenCalledExactlyOnceWith("share");
+});
+
+it("discards only the selected share and leaves the chooser once the queue is empty", async () => {
+  const { a, batch, show } = prepareUnboundShare();
+  const label = message("common.discard");
+  discardIncomingBatch.mockReset().mockImplementationOnce(async () => {
+    incomingShareSnapshot = { supported: true, busy: false, batch: { ...batch, batchId: "next" } };
+  }).mockImplementationOnce(async () => {
+    incomingShareSnapshot = { supported: true, busy: false };
+  });
+  await show(a);
+  await press(label);
+  expect(discardIncomingBatch).toHaveBeenNthCalledWith(1, "share");
+  expect(onBack).not.toHaveBeenCalled();
+  await show(a);
+  await press(label);
+  expect(discardIncomingBatch).toHaveBeenNthCalledWith(2, "next");
+  expect(onBack).toHaveBeenCalledOnce();
+  expect(claimIncomingShare).not.toHaveBeenCalled();
+  expect(createNewTask).not.toHaveBeenCalled();
+  expect(sendTask).not.toHaveBeenCalled();
+});
+
+it("keeps local discard available for an invalid share but ignores its late completion on a different computer", async () => {
+  const { a, b, epoch, batch, show } = prepareUnboundShare();
+  incomingShareSnapshot = { supported: true, busy: false, batch: { ...batch, status: "invalid", invalidReason: "missing file" } };
+  let finish!: () => void;
+  discardIncomingBatch.mockReset().mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  epoch.mockReturnValue(undefined);
+  await show({ ...a, status: "offline" });
+  await press(message("incoming.discardInvalid"));
+  expect(discardIncomingBatch).toHaveBeenCalledExactlyOnceWith("share");
+  epoch.mockReturnValue("B/2");
+  await show(b);
+  incomingShareSnapshot = { supported: true, busy: false };
+  await act(async () => finish());
+  expect(onBack).not.toHaveBeenCalled();
+  expect(host.textContent).not.toContain(message("incoming.discarded"));
 });
 
 it("ignores a queued item removal after switching back to the same profile or losing its verified device", async () => {

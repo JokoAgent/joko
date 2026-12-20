@@ -3379,6 +3379,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     && mobileIncomingShare.canRemoveItems;
   const incomingEditKey = canEditIncomingShare ? incomingOwnerKey : undefined;
   const incomingEditDisabled = !incomingEditKey || incomingShareState.busy || incomingSelectingTask || attachmentBusy;
+  const incomingDiscardDisabled = incomingShareState.busy || incomingSelectingTask || attachmentBusy || !!incomingSwitchingProfileId;
   const incomingSearch = incomingSessionSearch.trim().toLocaleLowerCase();
   const incomingMatchingSessions = incomingSessions.filter((session) => {
     if (!incomingSearch) return true;
@@ -3775,16 +3776,15 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       }
     }
   };
+  const sameIncomingSource = () => mountedRef.current && AppState.currentState === "active"
+    && client.state.activeProfileId === profileId && mobileHomeSourceKey(client.state) === mobileHomeSourceKey(state)
+    && client.sessionAttentionOwnerKey() === incomingSwitchSourceEpoch;
   const switchIncomingConnection = async (targetProfileId: string): Promise<void> => {
     const candidate = incomingConnections.find((item) => item.profileId === targetProfileId);
     const rendered = state.saved.find((item) => item.profileId === targetProfileId);
     const currentMatches = client.state.saved.filter((item) => item.profileId === targetProfileId);
     const current = currentMatches.length === 1 ? currentMatches[0] : undefined;
-    const sourceKey = mobileHomeSourceKey(state);
-    const sameSource = () => mountedRef.current && AppState.currentState === "active"
-      && mobileIncomingShare.snapshot === incomingShareState && client.state.activeProfileId === profileId
-      && mobileHomeSourceKey(client.state) === sourceKey
-      && client.sessionAttentionOwnerKey() === incomingSwitchSourceEpoch;
+    const sameSource = () => sameIncomingSource() && mobileIncomingShare.snapshot === incomingShareState;
     if (!sameSource() || incomingSwitchInFlight.current || incomingSelection.current || attachmentNativeActivityRef.current
       || incomingShareState.busy || !candidate?.eligible || !rendered || current?.credentialState !== "available"
       || mobilePartnerRosterSourceKey(rendered) !== mobilePartnerRosterSourceKey(current)) return;
@@ -3869,14 +3869,23 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       }
     }
   };
-  const discardIncomingShare = async (batchId: string): Promise<void> => {
+  const discardIncomingShare = async (): Promise<void> => {
+    // Binding, claiming and removing an item can all change the same batch ID's contents.
+    if (!incomingShareBatch || incomingDiscardDisabled || !sameIncomingSource() || mobileIncomingShare.snapshot !== incomingShareState
+      || incomingSelection.current || incomingSwitchInFlight.current || attachmentNativeActivityRef.current) return;
     setError("");
     setIncomingShareNotice("");
     try {
-      await mobileIncomingShare.discard(batchId);
-      if (mountedRef.current) setIncomingShareNotice(mobileMessage(locale, "incoming.discarded"));
+      await mobileIncomingShare.discard(incomingShareBatch.batchId);
+      if (!sameIncomingSource()) return;
+      const remainder = mobileIncomingShare.snapshot;
+      if (remainder.busy || remainder.error || remainder.batch) return;
+      if (showIncomingShareEmpty) requestLeave();
+      else setIncomingShareNotice(mobileMessage(locale, "incoming.discarded"));
     } catch {
-      if (mountedRef.current) setError(mobileMessage(locale, "incoming.actionFailed"));
+      if (sameIncomingSource() && mobileIncomingShare.snapshot.batch === incomingShareBatch) {
+        setError(mobileMessage(locale, "incoming.actionFailed"));
+      }
     }
   };
   const removeIncomingItem = async (batch: MobileIncomingShareReadyBatch, itemId: string): Promise<void> => {
@@ -4420,7 +4429,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
           {mobileMessage(locale, "incoming.invalidBatch")}
         </Text>
         <Action label={mobileMessage(locale, incomingShareState.busy ? "incoming.discarding" : "incoming.discardInvalid")} colors={colors} compact
-          disabled={incomingShareState.busy} onPress={() => void discardIncomingShare(incomingShareBatch.batchId)} />
+          disabled={incomingDiscardDisabled} onPress={() => void discardIncomingShare()} />
       </> : <>
         <Text style={[styles.description, { color: colors.muted }]}>
           {mobileMessage(locale, "incoming.waiting", {
@@ -4436,8 +4445,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
               label={mobileMessage(locale, incomingShareState.busy ? "incoming.binding" : "incoming.useConnection")} colors={colors} compact
               disabled={!incomingBindingKey || !!incomingSwitchingProfileId}
               onPress={() => void bindIncomingShare(incomingShareBatch)} />
-            <Action label={mobileMessage(locale, "common.discard")} colors={colors} compact disabled={incomingShareState.busy || !!incomingSwitchingProfileId}
-              onPress={() => void discardIncomingShare(incomingShareBatch.batchId)} />
+            <Action label={mobileMessage(locale, "common.discard")} colors={colors} compact disabled={incomingDiscardDisabled}
+              onPress={() => void discardIncomingShare()} />
           </View>
           {incomingConnections.some((item) => !item.active) && <>
             <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "incoming.otherConnections")}</Text>
@@ -4472,7 +4481,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
               disabled={incomingShareState.busy || !!incomingSwitchingProfileId}
               onPress={() => void switchIncomingConnection(incomingBoundConnection.profileId)} />}
             <Action label={mobileMessage(locale, incomingShareState.busy ? "incoming.discarding" : "incoming.discardBound")} colors={colors} compact
-              disabled={incomingShareState.busy || !!incomingSwitchingProfileId} onPress={() => void discardIncomingShare(incomingShareBatch.batchId)} />
+              disabled={incomingDiscardDisabled} onPress={() => void discardIncomingShare()} />
           </View>
         </> : <>
           <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "incoming.destination")}</Text>
@@ -4594,8 +4603,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
               {mobileMessage(locale, "incoming.claimedMismatch")}
             </Text>
             <Action label={mobileMessage(locale, "incoming.discardClaimed")} colors={colors} compact
-              disabled={incomingShareState.busy || attachmentBusy}
-              onPress={() => void discardIncomingShare(incomingShareBatch.batchId)} />
+              disabled={incomingDiscardDisabled}
+              onPress={() => void discardIncomingShare()} />
           </> : <>
             <Text style={[styles.caption, { color: colors.muted }]}>{incomingPreview
               ? mobileMessage(locale, "incoming.preview", { accepted: incomingPreview.accepted.length, skipped: incomingPreview.rejected.length })
@@ -4650,8 +4659,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
                   || incomingDestination.kind === "new_task" && !referencesEditable
                   || incomingDestination.kind !== "new_task" && (!incomingExistingDraftReady || state.busy)}
                 onPress={() => void importIncomingShare(incomingShareBatch)} />}
-              <Action label={mobileMessage(locale, "common.discard")} colors={colors} compact disabled={incomingShareState.busy || attachmentBusy}
-                onPress={() => void discardIncomingShare(incomingShareBatch.batchId)} />
+              <Action label={mobileMessage(locale, "common.discard")} colors={colors} compact disabled={incomingDiscardDisabled}
+                onPress={() => void discardIncomingShare()} />
             </View>
           </>}
         </>}
