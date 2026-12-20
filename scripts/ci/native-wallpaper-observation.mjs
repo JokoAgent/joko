@@ -55,25 +55,41 @@ export async function observeWallpaperFrame(path, visibility, dark, words) {
   const sharp = require("sharp");
   const { data, info: { width, height } } = await sharp(path, { limitInputPixels: 16_000_000 })
     .toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true });
-  const hues = [[], []];
+  const expectedChroma = value => visibility === 0 ? value <= 12
+    : visibility === 12 ? value >= 12 && value <= 40 : visibility === 90 && value >= 85;
+  const hues = [[], []], margins = [[], []];
+  function sample(x, y, side) {
+    const i = (y * width + x) * 3;
+    return ((data[i] + data[i + 2]) / 2 - data[i + 1]) * (side === 0 ? 1 : -1);
+  }
   for (let y = Math.floor(height * 0.18); y < height * 0.78; y += 3) {
     for (let x = Math.floor(width * 0.035); x < width * 0.965; x += 3) {
       const side = x < width / 2 ? 0 : 1;
-      const i = (y * width + x) * 3;
-      hues[side].push(((data[i] + data[i + 2]) / 2 - data[i + 1]) * (side === 0 ? 1 : -1));
+      hues[side].push(sample(x, y, side));
+    }
+    // A tall message and its status surfaces can cover the entire inner frame.
+    // Sample the exposed canvas symmetrically, away from the screen edge.
+    for (let x = Math.ceil(width * 0.01); x < width * 0.03; x += 3) {
+      margins[0].push(sample(x, y, 0));
+      margins[1].push(sample(width - 1 - x, y, 1));
     }
   }
-  const chroma = hues.map(values => {
+  function topChroma(values) {
     values.sort((a, b) => b - a);
     return values[Math.floor(values.length * 0.015)];
-  });
-  const wallpaperVisible = chroma.every(value => visibility === 0 ? value <= 12
-    : visibility === 12 ? value >= 12 && value <= 40 : visibility === 90 && value >= 85);
+  }
+  const innerChroma = hues.map(topChroma);
+  const chroma = hues.map((values, side) => topChroma(values.concat(margins[side])));
+  const marginCoverage = margins.map(values => values.filter(expectedChroma).length / values.length);
+  // Keep the original inner upper bounds as well. A colored card or an
+  // isolated stripe cannot stand in for the two halves of the selected photo.
+  const wallpaperVisible = chroma.every(expectedChroma) && marginCoverage.every(fraction => fraction >= 2 / 3)
+    && innerChroma.every(value => visibility === 90 || value <= (visibility === 0 ? 12 : 40));
   const textContrast = Object.fromEntries(wallpaperTestWords.map(term => {
     const word = words.find(entry => entry.text.toUpperCase() === term);
     return [term, word ? contrast(data, width, height, word, dark) : 0];
   }));
-  return { visibility, dark, chroma, wallpaperVisible, textContrast,
+  return { visibility, dark, chroma, innerChroma, marginCoverage, wallpaperVisible, textContrast,
     passed: wallpaperVisible && (visibility !== 90 || Object.values(textContrast).every(ratio => ratio >= 4.5)) };
 }
 
