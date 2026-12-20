@@ -87,14 +87,12 @@ export class DesktopRemoteDesktopPrivacyScreen {
         try {
           // Restore the remote helper while injected input is still fenced.
           await resumeInput?.();
-          resumeInput = undefined;
           if (this.#valid(owner, generation)) {
             owner.confirming = false;
             await owner.monitor?.resume();
           }
         } catch { if (this.#valid(owner, generation)) await this.#disconnect(owner, generation); }
       }
-      await resumeInput?.();
     }
   }
 

@@ -165,6 +165,19 @@ it.each(["confirmed", "watcher", "renderer"])("privacy retains masks until actua
   expect(state.windows.every((window) => window.destroyed)).toBe(true); expect(f.cleared).toHaveBeenCalledExactlyOnceWith(f.token);
 });
 
+it("disconnects once if restoring input on Cancel fails and never invokes the failed restore again", async () => {
+  const f = fixture();
+  state.confirm.mockResolvedValueOnce({ response: 0 });
+  f.resume.mockRejectedValueOnce(new Error("worker unavailable"));
+  await f.start();
+  f.local();
+  await settle();
+  expect(f.resume).toHaveBeenCalledOnce();
+  expect(f.monitor.resume).not.toHaveBeenCalled();
+  expect(f.stopped).toHaveBeenCalledExactlyOnceWith(f.token);
+  expect(f.cleared).toHaveBeenCalledExactlyOnceWith(f.token);
+});
+
 it("privacy ignores a delayed old dialog after a replacement mask occurrence", async () => {
   const f = fixture(); let finish!: (response: { response: number }) => void;
   state.confirm.mockImplementationOnce(async () => new Promise((resolve) => { finish = resolve; }));
@@ -172,6 +185,7 @@ it("privacy ignores a delayed old dialog after a replacement mask occurrence", a
   const next = Object.freeze({}); await f.start(next); finish({ response: 1 }); await settle();
   expect(f.stopped).not.toHaveBeenCalled(); expect(state.windows[2]!.destroyed).toBe(false);
   expect(f.excluded).toHaveBeenLastCalledWith(next, [3, 4]); expect(f.monitor.resume).not.toHaveBeenCalled();
+  expect(f.resume).not.toHaveBeenCalled();
   await f.masks.release(next);
 });
 

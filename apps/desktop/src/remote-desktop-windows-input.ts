@@ -56,13 +56,14 @@ export class DesktopRemoteDesktopWindowsInput {
     if (this.#retired) throw new Error("REMOTE_DESKTOP_INPUT_UNAVAILABLE");
     this.stop();
     const generation = this.#generation;
-    await this.#join();
-    await this.#fallback.release();
     const current = (): void => {
       if (signal.aborted || generation !== this.#generation) throw new Error("REMOTE_DESKTOP_LEASE_EXPIRED");
     };
+    await this.#join();
     current();
-    if (!await this.#runtime.supported(signal)) { current(); await this.#fallback.start(displayId, signal); return; }
+    await this.#fallback.release();
+    current();
+    if (!await this.#runtime.supported(signal)) { current(); await this.#fallback.start(displayId, signal); current(); return; }
     current();
     const connection = await this.#runtime.open(signal);
     if (signal.aborted || generation !== this.#generation) {
@@ -147,19 +148,26 @@ export class DesktopRemoteDesktopWindowsInput {
     if (this.#connection === undefined) return this.#fallback.pauseForPrivacy(current, signal);
     const displayId = this.#displayId;
     if (!current() || signal.aborted) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
-    await this.release();
-    this.#paused = true;
+    // release() retires the current worker synchronously. A later stop or
+    // replacement must also retire this pause while we wait for actual close.
+    const closing = this.release();
     const generation = this.#generation;
+    this.#paused = true;
+    await closing;
+    if (generation !== this.#generation || !current() || signal.aborted) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
     return async () => {
       if (generation !== this.#generation || !current() || signal.aborted) return;
-      await this.start(displayId, signal);
-      if (!current() || signal.aborted) { await this.release(); throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED"); }
+      await this.resumeAfterPrivacy(displayId, current, signal);
     };
   }
   async resumeAfterPrivacy(displayId: string, current: () => boolean, signal: AbortSignal): Promise<void> {
     if (!this.#paused) return this.#fallback.resumeAfterPrivacy(displayId, current, signal);
     if (!current() || signal.aborted) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
+    const restoring = this.#generation + 1;
     await this.start(displayId, signal);
-    if (!current() || signal.aborted) { await this.release(); throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED"); }
+    if (restoring !== this.#generation || !current() || signal.aborted) {
+      if (restoring === this.#generation) await this.release();
+      throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
+    }
   }
 }

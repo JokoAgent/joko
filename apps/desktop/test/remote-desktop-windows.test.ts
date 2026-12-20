@@ -95,6 +95,58 @@ describe("Windows authorized service boundary", () => {
 });
 
 describe("Windows input and capture worker ownership", () => {
+  it("restores only the original display once when the same owner cancels the privacy prompt", async () => {
+    const first = connection(), restored = connection();
+    const open = vi.fn(async () => restored).mockResolvedValueOnce(first);
+    const project = vi.fn(() => ({ x: 25, y: 30 }));
+    const port = new DesktopRemoteDesktopWindowsInput(vi.fn(), fallback(), { supported: async () => true, open, project });
+    const signal = new AbortController().signal;
+    await port.start("screen-1", signal);
+    const resume = await port.pauseForPrivacy(() => true, signal);
+    port.send([{ kind: "move", x: 0.1, y: 0.2 }]);
+    expect(project).not.toHaveBeenCalled();
+    expect(first.close).toHaveBeenCalled();
+    await resume();
+    await resume();
+    port.send([{ kind: "move", x: 0.3, y: 0.4 }]);
+    await vi.waitFor(() => expect(restored.request).toHaveBeenCalledOnce());
+    expect(project).toHaveBeenCalledExactlyOnceWith("screen-1", 0.3, 0.4);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(first.request).not.toHaveBeenCalled();
+    await port.release();
+  });
+  it("does not grant a restore callback for a privacy request retired while the input worker is closing", async () => {
+    const closed = deferred<void>(), worker = connection(), next = connection();
+    vi.mocked(worker.close).mockImplementation(() => closed.promise);
+    const open = vi.fn(async () => next).mockResolvedValueOnce(worker);
+    const port = new DesktopRemoteDesktopWindowsInput(vi.fn(), fallback(), { supported: async () => true, open, project: () => ({ x: 0, y: 0 }) });
+    const signal = new AbortController().signal;
+    await port.start("1", signal);
+    const pause = port.pauseForPrivacy(() => true, signal);
+    expect(worker.close).toHaveBeenCalled();
+    port.stop();
+    closed.resolve();
+    await expect(pause).rejects.toThrow("REMOTE_DESKTOP_PRIVACY_EXPIRED");
+    await port.resumeAfterPrivacy("1", () => true, signal);
+    expect(open).toHaveBeenCalledOnce();
+    await port.start("2", signal);
+    port.send([{ kind: "key", code: "KeyA", down: true }]);
+    await vi.waitFor(() => expect(next.request).toHaveBeenCalledOnce());
+    await port.release();
+  });
+  it("rejects a privacy pause that loses its original owner before the actual close receipt", async () => {
+    const closed = deferred<void>(), worker = connection();
+    vi.mocked(worker.close).mockImplementation(() => closed.promise);
+    const port = new DesktopRemoteDesktopWindowsInput(vi.fn(), fallback(), { supported: async () => true, open: async () => worker, project: () => ({ x: 0, y: 0 }) });
+    const signal = new AbortController().signal;
+    await port.start("1", signal);
+    let current = true;
+    const pause = port.pauseForPrivacy(() => current, signal);
+    current = false;
+    closed.resolve();
+    await expect(pause).rejects.toThrow("REMOTE_DESKTOP_PRIVACY_EXPIRED");
+    await port.release();
+  });
   it("does not let a late input worker outlive explicit release", async () => {
     const opening = deferred<DesktopRemoteDesktopWindowsConnection>(); const closed = deferred<void>(); const worker = connection();
     vi.mocked(worker.close).mockImplementation(() => closed.promise);

@@ -556,6 +556,7 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/config.test.ts -t 'uses adaptive M4 effort'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-code-host-context.test.ts src/extension-cards/sanitizer.test.ts src/collaboration-tool-provider.test.ts src/pi-provider-auth-supervisor.test.ts src/connect-services.audit.test.ts -t 'declared review slots|valid review declarations|identifies the addressed Worker|returns a durable starting flow|re-samples content-free runtime activity'
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-clipboard.test.ts test/remote-desktop-host.test.ts src/away-guard.test.ts src/away-guard-service.test.ts src/credential-decrypt-cache.test.ts test/keep-awake-controller.test.ts test/keep-awake-settings-coordinator.test.ts test/remote-desktop-privacy-screen.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-windows.test.ts test/remote-desktop-privacy-input.test.ts
       - name: Verify Mobile draft recovery, retirement and joined attachment reads
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -1746,10 +1747,12 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/web exec vitest run src/gateway.native-task-status-live.test.ts src/gateway.compaction.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/native-task-event-state.log"
 
-      - name: Check complete native task identities through the real preload
+      - name: Check native task identities, privacy covers and input retirement
         if: ${{ matrix.workload == 'product' && inputs.scope == 'desktop-product' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/desktop exec vitest run test/preload-deep-link.test.ts test/setup-appearance-host.test.ts test/packaged-smoke-task.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/native-task-preload.log"
+        run: |
+          pnpm --filter @joko/desktop exec vitest run test/preload-deep-link.test.ts test/setup-appearance-host.test.ts test/packaged-smoke-task.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/native-task-preload.log"
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/away-guard.test.ts src/away-guard-service.test.ts test/remote-desktop-privacy-screen.test.ts test/remote-desktop-privacy-input.test.ts test/remote-desktop-windows.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-privacy-input.log"
 
       - name: Check the packaged voice entry and managed stop recovery
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope != 'windows-native' }}
