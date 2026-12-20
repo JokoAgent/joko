@@ -1379,8 +1379,12 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
       let stationary = 0;
       for (let attempt = 0; attempt <= 15; attempt += 1) {
         const match = items.find(item => target(item) && item.bounds.y2 > item.bounds.y1 && item.bounds.x2 > item.bounds.x1);
-        if (match && checkFrame(items)) {
-          if (!match.resourceId?.endsWith("task.runtimeHandoff.toggle")) return match;
+        // UIAutomator keeps the enabled button in the tree even when only
+        // two pixels of it are visible above the preview. Keep scrolling
+        // until its tap target clears the edge of this AVD's timeline.
+        const toggle = match?.resourceId?.endsWith("task.runtimeHandoff.toggle");
+        if (match && (!toggle || match.bounds.y2 - match.bounds.y1 >= 64) && checkFrame(items)) {
+          if (!toggle) return match;
           // A first native layout can still be moving to the restored tail.
           // Never send a tap to bounds captured before a separate UI dump.
           await beforeTap?.();
