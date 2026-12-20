@@ -34,9 +34,15 @@ import { mobileMessage } from "./mobile-messages";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+type GroupScrollEvent = { nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } } };
 type GroupListEvents = {
-  onScroll?: (event: { nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } } }) => void;
-  onContentSizeChange?: () => void;
+  onScroll?: (event: GroupScrollEvent) => void;
+  onScrollBeginDrag?: () => void;
+  onScrollEndDrag?: (event: GroupScrollEvent) => void;
+  onMomentumScrollBegin?: () => void;
+  onMomentumScrollEnd?: (event: GroupScrollEvent) => void;
+  onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
+  onContentSizeChange?: (width?: number, height?: number) => void;
 };
 const native = vi.hoisted(() => ({
   platform: "ios", back: undefined as undefined | (() => boolean), dismiss: undefined as undefined | (() => void),
@@ -122,7 +128,7 @@ vi.mock("react-native", async () => {
       return { remove: () => { if (native.back === handler) native.back = undefined; } };
     } },
     FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListHeaderComponent, ListFooterComponent, onViewableItemsChanged,
-      onScroll, onContentSizeChange, testID }: GroupListEvents & {
+      onScroll, onContentSizeChange, onLayout, onScrollBeginDrag, onScrollEndDrag, onMomentumScrollBegin, onMomentumScrollEnd, testID }: GroupListEvents & {
       testID?: string;
       data: readonly unknown[];
       renderItem: (value: { item: unknown; index: number }) => React.ReactNode;
@@ -132,7 +138,9 @@ vi.mock("react-native", async () => {
       onViewableItemsChanged?: (items: unknown) => void;
     }, ref) => {
       React.useImperativeHandle(ref, () => ({ scrollToEnd: native.scrollToEnd }), []);
-      if (testID === "partnerGroups.messages") native.groupList = { onScroll, onContentSizeChange };
+      if (testID === "partnerGroups.messages") native.groupList = {
+        onScroll, onContentSizeChange, onLayout, onScrollBeginDrag, onScrollEndDrag, onMomentumScrollBegin, onMomentumScrollEnd
+      };
       if (onViewableItemsChanged) native.viewable = onViewableItemsChanged;
       return React.createElement("div", {}, ListHeaderComponent, data.length === 0 ? ListEmptyComponent
         : data.map((item, index) => React.createElement(React.Fragment, { key: index }, renderItem({ item, index }))), ListFooterComponent);
@@ -566,6 +574,64 @@ it("creates a group from the actual mixed directory and recovers its durable unk
   expect(f.api.create).toHaveBeenCalledTimes(1); expect(f.receipts.size).toBe(1); expect(container.textContent).toContain(m.pendingCreate);
   await press(m.checkCreate); expect(f.receipts.size).toBe(0); expect(container.querySelector('[data-testid="partnerGroups.composer"]')).not.toBeNull(); expect(f.api.markRead).not.toHaveBeenCalled();
 });
+it("follows the group tail on explicit return and signals new messages without acknowledging unseen rows", async () => {
+  const f = groupFixture(), m = groupWire.partnerGroupMessages("en"), latest = mobileMessage("en", "task.returnLatest");
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  const button = () => container.querySelector('[data-testid="partnerGroups.latest"]');
+  expect(button()).toBeNull();
+  await act(async () => native.groupList!.onScroll!({ nativeEvent: {
+    contentOffset: { y: 200 }, contentSize: { height: 1_600 }, layoutMeasurement: { height: 600 }
+  } }));
+  expect(button()?.textContent).toBe(latest);
+  const next = create(groupWire.PartnerGroupMessageSchema, { id: "group-end", sequence: 6n, kind: groupWire.PartnerGroupMessageKind.ROUND_END });
+  vi.mocked(f.api.get).mockResolvedValueOnce(create(groupWire.GetPartnerGroupResponseSchema, {
+    detail: { group: f.group, messages: [f.message, next], plans: [f.plan], canContinue: true },
+  }));
+  await press(m.continue);
+  expect(button()?.textContent).toBe(`${m.unread} · ${latest}`);
+  expect(native.scrollToEnd).not.toHaveBeenCalled();
+  await press(`${m.unread} · ${latest}`);
+  expect(native.scrollToEnd).toHaveBeenCalledExactlyOnceWith({ animated: true });
+  await act(async () => native.groupList!.onScroll!({ nativeEvent: {
+    contentOffset: { y: 450 }, contentSize: { height: 1_600 }, layoutMeasurement: { height: 600 }
+  } }));
+  expect(button()).toBeNull();
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  await act(async () => native.viewable!({ viewableItems: [{ item: next, isViewable: true }] }));
+  expect(f.api.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 6n, expect.any(AbortSignal));
+});
+
+it("follows the group tail on a keyboard resize without scrolling over a drag or momentum", async () => {
+  const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  const list = native.groupList!;
+  const resize = (height: number) => list.onLayout?.({ nativeEvent: { layout: { height } } });
+  const scroll = (y: number): GroupScrollEvent => ({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height: 1_600 }, layoutMeasurement: { height: 600 }
+  } });
+  list.onContentSizeChange!(400, 1_400);
+  native.scrollToEnd.mockClear();
+  resize(600);
+  expect(native.scrollToEnd).toHaveBeenCalledExactlyOnceWith({ animated: false });
+  list.onScrollBeginDrag!();
+  list.onContentSizeChange!(400, 1_500);
+  resize(500);
+  list.onScrollEndDrag!(scroll(990));
+  list.onMomentumScrollBegin!();
+  list.onContentSizeChange!(400, 1_600);
+  resize(600);
+  await act(async () => list.onMomentumScrollEnd!(scroll(500)));
+  resize(400);
+  expect(native.scrollToEnd).toHaveBeenCalledOnce();
+  await act(async () => list.onScroll!(scroll(1_000)));
+  resize(550);
+  expect(native.scrollToEnd).toHaveBeenCalledTimes(2);
+  resize(1_700);
+  expect(native.scrollToEnd).toHaveBeenCalledTimes(2);
+});
+
 it("follows the group tail across growth, pauses at the reading boundary and resumes on return or an accepted send", async () => {
   const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
   await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
@@ -576,13 +642,13 @@ it("follows the group tail across growth, pauses at the reading boundary and res
   const grow = () => native.groupList!.onContentSizeChange!();
   grow();
   expect(native.scrollToEnd).toHaveBeenCalledWith({ animated: false });
-  scroll(48);
+  await act(async () => scroll(48));
   grow();
   expect(native.scrollToEnd).toHaveBeenCalledOnce();
-  scroll(47);
+  await act(async () => scroll(47));
   grow();
   expect(native.scrollToEnd).toHaveBeenCalledTimes(2);
-  scroll(500);
+  await act(async () => scroll(500));
   grow();
   expect(native.scrollToEnd).toHaveBeenCalledTimes(2);
   await act(async () => {
