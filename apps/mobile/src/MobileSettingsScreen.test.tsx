@@ -835,6 +835,15 @@ describe("MobileSettingsScreen", () => {
     expect(mounted.onBack).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, "transparent"])("uses a reading surface for the account sharing heading only on wallpaper (%s)", async canvas => {
+    const { container } = mount({ colors: { ...colors, canvas }, client: mobileClient({
+      readProviderShares: vi.fn(async () => { throw new Error("offline"); })
+    }) });
+    await act(async () => button(container, "Account sharing").click());
+    const title = Array.from(container.querySelectorAll('[role="header"]')).find(node => node.textContent === "Account sharing");
+    expect(title?.getAttribute("data-native-background")).toBe(canvas ? colors.surface : null);
+  });
+
   function sharing(ttl = 180_000) {
     const remote = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example" };
     const expiresAt = Date.now() + ttl;

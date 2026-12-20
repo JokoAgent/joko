@@ -109,7 +109,8 @@ vi.mock("react-native", async () => {
       ...(onPress ? { onClick: onPress } : {}),
       ...(disabled ? { disabled: true } : {}),
       ...(testID ? { "data-testid": testID } : {}),
-      style: { flexWrap: (props.style as React.CSSProperties | undefined)?.flexWrap }
+      "data-native-background": Object.assign({}, ...[props.style].flat()).backgroundColor,
+      style: { flexWrap: (props.style as React.CSSProperties | undefined)?.flexWrap, opacity: Object.assign({}, ...[props.style].flat()).opacity }
     }, props.children);
   return {
     AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
@@ -486,6 +487,26 @@ it("opens a home group selection once after refreshing its source and rejects a 
   await render(transport("directory-1"), undefined, undefined, undefined, undefined, undefined, undefined, undefined,
     { ...f.props(), initialHomeEntry: { kind: "partner", sourceKey: "forgotten-source", id: "ada" }, onHomeEntryConsumed: consumed });
   expect(f.open).toHaveBeenCalledOnce(); expect(container.querySelector('[role="alert"]')).not.toBeNull();
+});
+it("keeps partner directory headings, paired computer names and group summaries readable over wallpaper", async () => {
+  const f = pairedGroupsFixture();
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { ...f.props(), colors: { ...colors, canvas: "transparent" } });
+  await act(async () => { await vi.waitFor(() => expect(f.groupRoster.snapshot.every(item => item.status === "online")).toBe(true)); });
+  const title = Array.from(container.querySelectorAll("span")).find(element => element.textContent === "Partners");
+  expect(title?.closest('[data-native-background="#fff"]')).toBeTruthy();
+  for (const id of ["partnerDirectory.source.second", "partnerGroups.sourceItem.second.shared-group"]) {
+    expect(container.querySelector(`[data-testid="${id}"]`)?.getAttribute("data-native-background")).toBe(colors.surface);
+  }
+  await act(async () => {
+    f.failSecond();
+    await vi.waitFor(() => expect(f.groupRoster.snapshot[1]?.status).toBe("offline"));
+  });
+  const cached = container.querySelector<HTMLButtonElement>('[data-testid="partnerGroups.sourceItem.second.shared-group"]')!;
+  expect(cached.disabled).toBe(true);
+  expect(cached.textContent).toContain("Offline · Second preview");
+  expect(cached.getAttribute("data-native-background")).toBe(colors.surface);
+  expect(cached.style.opacity).toBe("");
 });
 it("opens a same-ID group from its original source and hides its body synchronously on source change", async () => {
   const f = pairedGroupsFixture();

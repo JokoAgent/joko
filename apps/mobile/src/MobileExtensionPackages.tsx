@@ -6,7 +6,7 @@ import type { MobileExtensionPackagePreview } from "./mobile-extension-packages"
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
-import { mobileRadius } from "./mobile-surface-style";
+import { mobileRadius, mobileReadingSurface } from "./mobile-surface-style";
 
 export function MobileExtensionPackages({ extension, transport, colors, locale, disabled, onChanged }: {
   readonly extension: MobileExtension;
@@ -83,7 +83,8 @@ export function MobileExtensionPackages({ extension, transport, colors, locale, 
     <Text style={{ color: colors.ink }}>{label}</Text>
   </Pressable>;
   if (!transport.previewPackage && !transport.removePackage) return null;
-  return <View testID="extensions.package" style={{ gap: 10, padding: 12, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.panel }}>
+  return <View testID="extensions.package" style={[mobileReadingSurface(colors),
+    { gap: 10, padding: 12, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.panel }]}>
     <Text style={{ color: colors.ink, fontWeight: "600" }}>{mobileMessage(locale, "extension.package.title")}</Text>
     {transport.previewPackage && (!extension.installed || extension.updateAvailable) && (transport.packageBackends?.() ?? []).map(backend =>
       button(`extension.package.${extension.installed ? "update" : "install"}`, () => prepare(backend.backendId),

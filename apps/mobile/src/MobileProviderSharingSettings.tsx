@@ -5,7 +5,7 @@ import * as Clipboard from "expo-clipboard";
 import type { MobileSettingsClient, MobileSettingsColors } from "./MobileSettingsScreen";
 import type { SavedMobileConnection } from "./mobile-client";
 import { checkShareAction, sameProvider, type MobileShareAction, type MobilePrivateInvitation, type MobileShareReceipt } from "./mobile-provider-sharing";
-import { mobileRadius, mobileAccentInk } from "./mobile-surface-style";
+import { mobileRadius, mobileAccentInk, mobileReadingSurface } from "./mobile-surface-style";
 
 interface Props {
   profiles: readonly SavedMobileConnection[];
@@ -58,8 +58,8 @@ export function MobileProviderSharingSettings({ profiles, client, colors, zh, on
   return <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
     contentContainerStyle={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}>
     <Action label={zh ? "返回" : "Back"} colors={colors} press={back} />
-    <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{zh ? "账号共享" : "Account sharing"}</Text>
-    {!profiles.length && <Text style={{ color: colors.muted }}>{zh ? "暂无可用的配对电脑。" : "No paired computers available."}</Text>}
+    <Text accessibilityRole="header" style={[styles.title, mobileReadingSurface(colors), { color: colors.ink }]}>{zh ? "账号共享" : "Account sharing"}</Text>
+    {!profiles.length && <Text style={[mobileReadingSurface(colors), { color: colors.muted }]}>{zh ? "暂无可用的配对电脑。" : "No paired computers available."}</Text>}
     {profiles.filter(profile => !selection || selection.profileId === profile.profileId).map(profile =>
       <Computer key={profile.profileId} {...{ profile, client, colors, zh, selection, select, readDirectory }} />)}
   </ScrollView>;

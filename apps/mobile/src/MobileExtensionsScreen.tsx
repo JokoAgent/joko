@@ -39,7 +39,7 @@ import { MobileExtensionTaskPreferences } from "./MobileExtensionTaskPreferences
 import { MobileExtensionMainView } from "./MobileExtensionMainView";
 import { MobileExtensionPackages } from "./MobileExtensionPackages";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
-import { mobileRadius } from "./mobile-surface-style";
+import { mobileRadius, mobileReadingSurface } from "./mobile-surface-style";
 
 export interface MobileExtensionsScreenProps {
   readonly colors: MobilePartnersColors;
@@ -123,7 +123,7 @@ function Centered({ text, colors, loading = false, error = false }: {
 }) {
   return <View style={styles.centered} accessibilityRole={error ? "alert" : undefined}>
     {loading && <ActivityIndicator color={colors.accent} />}
-    <Text style={[styles.body, styles.centeredText, { color: error ? colors.negative : colors.muted }]}>{text}</Text>
+    <Text style={[styles.body, styles.centeredText, mobileReadingSurface(colors), { color: error ? colors.negative : colors.muted }]}>{text}</Text>
   </View>;
 }
 
@@ -254,9 +254,10 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
     return typeof result === "object" && result.isCurrent()
       ? filterMobileExtensions(result.catalog.extensions, query).map(extension => ({ computer, extension })) : [];
   });
+  const readingSurface = mobileReadingSurface(colors);
   const loading = scoped.some(source => !results.has(source.key));
   return <View style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} testID="extensions.computers">
-    <View style={styles.header}>
+    <View style={[styles.header, readingSurface]}>
       <Action label={mobileMessage(locale, "common.back")} colors={colors} onPress={props.onBack} />
       <Text style={[styles.grow, styles.title, { color: colors.ink }]}>{mobileMessage(locale, "extension.title")}</Text>
       <Action label={mobileMessage(locale, "extension.refresh")} colors={colors} disabled={loading || opening}
@@ -275,10 +276,10 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
         placeholder={mobileMessage(locale, "extension.search")} placeholderTextColor={colors.muted} autoCorrect={false}
         style={[styles.searchInput, { color: colors.ink }]} />
     </View>
-    {unavailable.length > 0 && <Text accessibilityRole="alert" style={[styles.notice, styles.caption, { color: colors.muted }]}>
+    {unavailable.length > 0 && <Text accessibilityRole="alert" style={[styles.notice, styles.caption, readingSurface, { color: colors.muted }]}>
       {mobileMessage(locale, "extension.computers.unavailable", { names: unavailable.join(", ") })}
     </Text>}
-    {openFailed && <Text accessibilityRole="alert" style={[styles.notice, styles.caption, { color: colors.negative }]}>
+    {openFailed && <Text accessibilityRole="alert" style={[styles.notice, styles.caption, readingSurface, { color: colors.negative }]}>
       {mobileMessage(locale, "extension.detailError")}
     </Text>}
     {opening && <ActivityIndicator color={colors.accent} accessibilityLabel={mobileMessage(locale, "extension.detailLoading")} />}
@@ -651,11 +652,12 @@ function MobileExtensionsOnComputer({
       .some((value) => value.normalize("NFKC").toLocaleLowerCase().includes(needle)));
   }, [taskChoices, taskQuery]);
 
+  const readingSurface = mobileReadingSurface(colors);
   const directoryPane = <View style={[styles.pane, wide && styles.directoryPane]} testID="extensions.directory">
     {transport?.browse && <Action colors={colors} label={mobileMessage(locale,
       browseAvailable ? "extension.package.installedOnly" : "extension.package.browse")}
       disabled={mutation !== undefined} onPress={() => setBrowseAvailable(value => !value)} />}
-    <View style={styles.header}>
+    <View style={[styles.header, readingSurface]}>
       <Action label={mobileMessage(locale, "common.back")} colors={colors} onPress={onBack} />
       <View style={styles.grow}>
         <Text style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, "extension.title")}</Text>
@@ -718,7 +720,7 @@ function MobileExtensionsOnComputer({
   const extension = visibleDetail.extension;
   const detailPane = <View style={[styles.pane, styles.detailPane, { borderColor: colors.border }]}
     testID="extensions.detail">
-    <View style={styles.header}>
+    <View style={[styles.header, readingSurface]}>
       {!wide && <Action label={mobileMessage(locale, "extension.backToDirectory")} colors={colors}
         onPress={closeDetail} />}
       <View style={styles.grow}>
@@ -738,7 +740,7 @@ function MobileExtensionsOnComputer({
             <Action label={mobileMessage(locale, "common.retry")} colors={colors} onPress={() => openDetail(selected)} />
           </View>
           : <ScrollView contentContainerStyle={styles.detailContent}>
-            {extension.description.length > 0 && <Text style={[styles.body, { color: colors.ink }]}>{extension.description}</Text>}
+            {extension.description.length > 0 && <Text style={[styles.body, readingSurface, { color: colors.ink }]}>{extension.description}</Text>}
             {extension.settings && transport?.openSettings && <Action colors={colors} label={mobileMessage(locale, "extension.settings")}
               disabled={!extension.installed || selectedBusy || mutation !== undefined || pending.length > 0}
               onPress={() => { const active = transportRef.current; if (active) { setLibraryView(undefined); setMainView({ ownerKey: active.ownerKey, extension, settings: true }); } }}
@@ -761,15 +763,15 @@ function MobileExtensionsOnComputer({
               {extension.updateAvailable && <Text style={[styles.caption, { color: colors.accent }]}>{mobileMessage(locale,
                 "extension.updateAvailable")}</Text>}
             </View>
-            {extension.error && <Text accessibilityRole="alert" style={[styles.body, { color: colors.negative }]}>
+            {extension.error && <Text accessibilityRole="alert" style={[styles.body, readingSurface, { color: colors.negative }]}>
               {mobileMessage(locale, "extension.extensionError", { error: extension.error })}
             </Text>}
-            {extension.setup.error && <Text accessibilityRole="alert" style={[styles.body, { color: colors.negative }]}>
+            {extension.setup.error && <Text accessibilityRole="alert" style={[styles.body, readingSurface, { color: colors.negative }]}>
               {mobileMessage(locale, "extension.setupError", { error: extension.setup.error })}
             </Text>}
 
             {extension.mainView !== undefined && <>
-              <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "extension.mainView")}</Text>
+              <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.mainView")}</Text>
               <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
                 testID="extensions.mainView.entry">
                 <View style={styles.controlRow}>
@@ -795,7 +797,7 @@ function MobileExtensionsOnComputer({
             </>}
 
             {extension.library !== undefined && <>
-              <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "extension.library")}</Text>
+              <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.library")}</Text>
               <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
                 testID="extensions.library.entry">
                 <View style={styles.controlRow}>
@@ -819,7 +821,7 @@ function MobileExtensionsOnComputer({
               </View>
             </>}
 
-            <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "extension.controls")}</Text>
+            <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.controls")}</Text>
             {transport && extension.installed && <MobileExtensionTaskPreferences key={`${transport.ownerKey}:${extension.extensionId}`} extension={extension} transport={transport} colors={colors} locale={locale} disabled={selectedBusy || pending.length > 0} />}
             <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <View style={styles.controlRow}>
@@ -848,7 +850,7 @@ function MobileExtensionsOnComputer({
               </View>}
             </View>
 
-            <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "extension.setupSection")}</Text>
+            <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.setupSection")}</Text>
             <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
               testID="extensions.setup">
               <View style={styles.controlRow}>
@@ -1012,7 +1014,7 @@ function MobileExtensionsOnComputer({
                 "extension.changeFailed", { error: mutationError })}</Text>
             </View>}
 
-            <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "extension.capabilities")}</Text>
+            <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.capabilities")}</Text>
             <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
               <Capability label={mobileMessage(locale, "extension.mainView")} available={extension.mainView !== undefined}
                 colors={colors} locale={locale} />
@@ -1022,22 +1024,22 @@ function MobileExtensionsOnComputer({
                 colors={colors} locale={locale} />
             </View>
 
-            <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "extension.tools", {
+            <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.tools", {
               count: extension.tools.length
             })}</Text>
             {extension.tools.length === 0
-              ? <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "extension.noTools")}</Text>
+              ? <Text style={[styles.body, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.noTools")}</Text>
               : extension.tools.map((tool) => <View key={tool.name}
                 style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <Text style={[styles.label, { color: colors.ink }]}>{tool.name}</Text>
                 {tool.description.length > 0 && <Text style={[styles.caption, { color: colors.muted }]}>{tool.description}</Text>}
               </View>)}
 
-            <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "extension.permissions", {
+            <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.permissions", {
               count: extension.permissions.length
             })}</Text>
             {extension.permissions.length === 0
-              ? <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "extension.noPermissions")}</Text>
+              ? <Text style={[styles.body, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.noPermissions")}</Text>
               : extension.permissions.map((permission) => <View key={permission.permissionId}
                 style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <Text style={[styles.label, { color: colors.ink }]}>{permission.label}</Text>
@@ -1048,11 +1050,11 @@ function MobileExtensionsOnComputer({
                 ].join(" · ")}</Text>
               </View>)}
 
-            <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "extension.commands", {
+            <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.commands", {
               count: extension.commands.length
             })}</Text>
             {extension.commands.length === 0
-              ? <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "extension.noCommands")}</Text>
+              ? <Text style={[styles.body, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "extension.noCommands")}</Text>
               : extension.commands.map((command) => <View key={command.name}
                 style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
                 <View style={styles.controlRow}>

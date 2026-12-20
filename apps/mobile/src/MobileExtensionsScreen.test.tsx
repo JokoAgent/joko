@@ -45,6 +45,7 @@ vi.mock("react-native", async () => {
       ...(accessibilityState?.disabled === undefined ? {} : { "aria-disabled": accessibilityState.disabled }),
       ...(onPress ? { onClick: onPress } : {}),
       ...(disabled ? { disabled: true } : {}),
+      "data-native-background": Object.assign({}, ...[props.style].flat()).backgroundColor,
       style: undefined
     }, props.children);
   return {
@@ -189,7 +190,7 @@ const onBack = vi.fn();
 const onOpenNewTask = vi.fn();
 const onOpenTask = vi.fn();
 
-async function render(active?: MobileExtensionTransport, computers?: MobileExtensionsScreenProps["computers"]) {
+async function render(active?: MobileExtensionTransport, computers?: MobileExtensionsScreenProps["computers"], palette = colors) {
   if (!root) {
     container = document.createElement("div");
     document.body.append(container);
@@ -197,7 +198,7 @@ async function render(active?: MobileExtensionTransport, computers?: MobileExten
   }
   await act(async () => {
     root.render(createElement(MobileExtensionsScreen, {
-      colors, locale: "en", transport: active, computers, onBack, onOpenNewTask, onOpenTask
+      colors: palette, locale: "en", transport: active, computers, onBack, onOpenNewTask, onOpenTask
     }));
   });
 }
@@ -265,6 +266,32 @@ describe("MobileExtensionsScreen", () => {
     await act(async () => { finish.get("key-0")!(); finish.get("key-5")!(); });
     expect(read).toHaveBeenCalledTimes(6);
     expect(container.textContent).not.toContain("PC 0");
+  });
+
+  it("protects the extension directory heading and unavailable computer notice over wallpaper", async () => {
+    const home = { key: "home", profileId: "home", name: "Home" };
+    const office = { key: "office", profileId: "office", name: "Office" };
+    const computers = { revision: "offline", sources: [home, office],
+      read: vi.fn(async (source: typeof home) => {
+        if (source === office) throw new Error("offline");
+        return { isCurrent: () => true, catalog: catalog([mail]) };
+      }), open: vi.fn() };
+    await render(undefined, computers, { ...colors, canvas: "transparent" });
+    for (const text of ["Extensions", "Unavailable: Office"]) {
+      const node = Array.from(container.querySelectorAll("span")).find(element => element.textContent === text);
+      expect(node?.closest('[data-native-background="#fff"]'), text).toBeTruthy();
+    }
+  });
+
+  it("keeps the original extension description and package actions on reading surfaces over wallpaper", async () => {
+    const active = transport();
+    active.removePackage = vi.fn(async () => catalog([]));
+    await render(active, undefined, { ...colors, canvas: "transparent" });
+    await press("View Calendar");
+    const description = Array.from(container.querySelectorAll("span")).find(node => node.textContent === calendar.description);
+    expect(description?.getAttribute("data-native-background")).toBe(colors.surface);
+    const remove = container.querySelector('button[aria-label="Remove package"]');
+    expect(remove?.closest('[data-native-background="#fff"]')).toBeTruthy();
   });
 
   it("shows same-name Extensions by computer, preserves reachable results and removes only from the opened source", async () => {

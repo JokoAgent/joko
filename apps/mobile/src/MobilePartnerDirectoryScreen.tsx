@@ -55,7 +55,7 @@ import type { MobilePartnerOfflineConversation } from "./mobile-partner-offline-
 import { MobilePartnerOfflineConversationScreen } from "./MobilePartnerOfflineConversation";
 import type { MobileHomePartnerEntry } from "./MobileHomePartners";
 import { localPartnerGroupPinId, setMobileGroupPinned, useMobileGroupPins } from "./mobile-partner-group-pins";
-import { mobileRadius } from "./mobile-surface-style";
+import { mobileRadius, mobileReadingSurface } from "./mobile-surface-style";
 
 export interface MobilePartnerDirectoryScreenProps {
   readonly colors: MobilePartnersColors;
@@ -509,8 +509,9 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
   if (initialization) return <MobilePartnerInitializationScreen partnerId={initialization.partnerId}
     transport={initializationTransport?.ownerKey === initialization.ownerKey ? initializationTransport : undefined}
     foreground={rosterActive} colors={colors} locale={locale} onBack={leaveInitialization} onOpenTask={onOpenTask} />;
+  const readingSurface = mobileReadingSurface(colors);
   return <View style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} testID="partnerDirectory.screen">
-    <View style={styles.header}>
+    <View style={[styles.header, readingSurface]}>
       <Action label={mobileMessage(locale, "common.back")} colors={colors} onPress={leaveDirectory} testID="partnerDirectory.back" />
       <View style={styles.grow}>
         <Text style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, "partnerDirectory.title")}</Text>
@@ -534,7 +535,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       items={groupCreateTargets.map(shard => ({ id: shard.source.key, label: mobileMessage(locale, "partnerGroups.sourceChoice", {
         name: shard.source.profile.displayName, origin: shard.source.profile.origin }), disabled: sourceOpening !== undefined || !rosterActive }))}
       onAction={key => { const shard = groupCreateTargets.find(item => item.source.key === key); if (shard) openGroupSource(shard.source); }} />
-    {groups.state.error && <View style={styles.notice}><Text accessibilityRole="alert" style={{ color: colors.negative }}>{groups.state.error}</Text><MobileGroupAction label={groupCopy.refresh} colors={colors} onPress={() => groups.view?.setActive(true)} /></View>}
+    {groups.state.error && <View style={[styles.notice, readingSurface]}><Text accessibilityRole="alert" style={{ color: colors.negative }}>{groups.state.error}</Text><MobileGroupAction label={groupCopy.refresh} colors={colors} onPress={() => groups.view?.setActive(true)} /></View>}
     {groupCreation && groups.view && <MobilePartnerGroupCreateSheet key={groups.view.api.ownerKey} view={groups.view} partners={catalog?.partners ?? []} colors={colors} locale={locale} storage={groupCreationStorage} receiptScope={groupReceiptScope}
       onClose={() => setGroupEntry(undefined)} onCreated={id => { if (groupEntry && groupMatches(groupEntry.selection)) {
         setGroupEntry({ selection: groupEntry.selection, groupId: id }); groupRoster?.refresh(groupEntry.selection.sourceKey);
@@ -549,7 +550,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       }} />}
     <MobilePartnerDeletionPanel transport={deletionTransport} colors={colors} locale={locale} onChanged={() => load()} />
     <MobilePartnerRestartPanel transport={restartTransport} colors={colors} locale={locale} onChanged={() => load()} />
-    {catalog && <View style={styles.summary} accessibilityLabel={mobileMessage(locale, "partnerDirectory.summary", {
+    {catalog && <View style={[styles.summary, readingSurface]} accessibilityLabel={mobileMessage(locale, "partnerDirectory.summary", {
       active: catalog.directory.activeCount, archived: catalog.directory.archivedCount,
       errors: catalog.directory.errorCount
     })}>
@@ -560,7 +561,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       </Text>
     </View>}
     {(catalog || roster) && <View style={styles.controls}>
-      <View accessibilityRole="radiogroup" style={[styles.segmented, { borderColor: colors.border }]}>
+      <View accessibilityRole="radiogroup" style={[styles.segmented, readingSurface, { borderColor: colors.border }]}>
         {(["active", "archived"] as const).map((value) => <Pressable key={value} accessibilityRole="radio"
           accessibilityState={{ checked: lifecycle === value }} onPress={() => setLifecycle(value)}
           testID={`partnerDirectory.filter.${value}`}
@@ -588,12 +589,12 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
         catalog ? "partnerDirectory.stale" : "partnerDirectory.error")}</Text>
     </View>}
     {!roster && status === "offline" && !catalog ? <View style={styles.center}>
-      <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "partnerDirectory.offline")}</Text>
+      <Text style={[styles.body, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "partnerDirectory.offline")}</Text>
     </View> : !roster && status === "loading" ? <View style={styles.center}>
       <ActivityIndicator color={colors.accent} />
-      <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "partnerDirectory.loading")}</Text>
+      <Text style={[styles.body, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "partnerDirectory.loading")}</Text>
     </View> : !roster && status === "error" ? <View style={styles.center}>
-      <Text style={[styles.body, { color: colors.negative }]}>{mobileMessage(locale, "partnerDirectory.error")}</Text>
+      <Text style={[styles.body, readingSurface, { color: colors.negative }]}>{mobileMessage(locale, "partnerDirectory.error")}</Text>
       <Action label={mobileMessage(locale, "common.retry")} colors={colors} onPress={load} />
     </View> : <FlatList data={entries} keyExtractor={entry => entry.kind === "partner" ? `partner:${entry.partner.partnerId}`
       : entry.kind === "group" ? `group:${entry.group.id}` : entry.kind === "source" ? `source:${entry.shard.source.key}`
@@ -602,7 +603,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
       refreshControl={<RefreshControl refreshing={state.refreshing || groups.state.refreshing || shards.some(shard => shard.refreshing) || groupShards.some(shard => shard.refreshing)}
         onRefresh={() => { load(); roster?.refresh(); groupRoster?.refresh(); void groups.view?.refresh(); }} tintColor={colors.accent} />}
-      ListEmptyComponent={<View style={styles.center}><Text style={[styles.body, styles.emptyText, { color: colors.muted }]}>
+      ListEmptyComponent={<View style={styles.center}><Text style={[styles.body, readingSurface, styles.emptyText, { color: colors.muted }]}>
         {mobileMessage(locale, emptyKey)}
       </Text>{!query.trim() && lifecycle === "active" && <Action label={mobileMessage(locale, "partnerCreation.create")}
         colors={colors} onPress={() => setCreation(true)} disabled={!creationTransport || creationTransport.ownerKey !== transport?.ownerKey}
@@ -615,7 +616,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
             : live ? mobileMessage(locale, "connections.state.connected")
               : shard.status === "error" ? mobileMessage(locale, shard.display.length ? "partnerDirectory.stale" : "partnerDirectory.error")
                 : mobileMessage(locale, "common.offline");
-          return <View style={styles.sourceHeader} testID={`partnerDirectory.source.${shard.source.profile.profileId}`}>
+          return <View style={[styles.sourceHeader, readingSurface]} testID={`partnerDirectory.source.${shard.source.profile.profileId}`}>
             <View style={styles.grow}><Text style={[styles.body, { color: colors.ink }]}>{shard.source.profile.displayName}</Text>
               <Text style={[styles.caption, { color: colors.muted }]}>{shard.source.profile.origin}</Text>
               <Text accessibilityRole={shard.error ? "alert" : undefined} style={[styles.caption, { color: shard.error ? colors.negative : colors.muted }]}>{label}</Text>
@@ -656,14 +657,14 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
             : `${mobileMessage(locale, "common.offline")} · ${row.preview || row.members.map(member => member.name).join(" · ")}`;
           const disabled = !live || !rosterActive || sourceOpening !== undefined || !onOpenGroupSource || !group || group.deleting;
           const avatarSource = groupRoster?.transport(source.key);
-          const fallback = <View style={styles.groupAvatars}>{row.members.slice(0, 4).map(member => {
+          const fallback = <View style={[styles.groupAvatars, !live && readingSurface && styles.unavailable]}>{row.members.slice(0, 4).map(member => {
             const partner = partners.find(item => item.partnerId === member.partnerId), cached = cachedPartners.find(item => item.partnerId === member.partnerId);
             return <View key={member.partnerId} style={styles.groupAvatar}><MobilePartnerAvatar preset={partner?.avatar ?? cached?.avatar ?? "orbit"} partner={partner} colors={colors} size={26} /></View>;
           })}</View>;
           return <MobilePartnerAvatarProvider transport={roster?.transport(source.key)?.avatar}>
             <Pressable accessibilityRole="button" accessibilityLabel={`${row.name} · ${groupCopy.groups}${row.unread ? ` · ${groupCopy.unread}` : ""}${!live ? ` · ${mobileMessage(locale, "common.offline")}` : ""}`}
               accessibilityState={{ disabled }} disabled={disabled} onPress={() => openGroupSource(source, row.groupId)}
-              testID={`partnerGroups.sourceItem.${source.profile.profileId}.${row.groupId}`} style={[styles.row, !live && styles.unavailable]}>
+              testID={`partnerGroups.sourceItem.${source.profile.profileId}.${row.groupId}`} style={[styles.row, readingSurface, !live && !readingSurface && styles.unavailable]}>
               <MobilePartnerGroupAvatar owner={avatarSource?.readAvatar ? avatarSource : undefined} groupKey={row.groupId} digest={group?.avatarSha256}
                 read={signal => avatarSource!.readAvatar!(row.groupId, group!.avatarSha256!, signal)} fallback={fallback} />
               <View style={[styles.rowBody, { borderBottomWidth: index === entries.length - 1 ? 0 : StyleSheet.hairlineWidth, borderColor: colors.border }]}>
@@ -680,8 +681,8 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
           accessibilityState={{ disabled: !readOfflineConversation || !entry.row.conversation || !rosterActive || !!sourceOpening }}
           disabled={!readOfflineConversation || !entry.row.conversation || !rosterActive || !!sourceOpening}
           onPress={() => openOfflineConversation(entry.shard.source, entry.row)}
-          style={[styles.row, styles.unavailable]} testID={`partnerDirectory.cached.${entry.shard.source.profile.profileId}.${entry.row.partnerId}`}>
-          <MobilePartnerAvatarProvider><MobilePartnerAvatar preset={entry.row.avatar} colors={colors} /></MobilePartnerAvatarProvider>
+          style={[styles.row, readingSurface ?? styles.unavailable]} testID={`partnerDirectory.cached.${entry.shard.source.profile.profileId}.${entry.row.partnerId}`}>
+          <MobilePartnerAvatarProvider><View style={readingSurface && styles.unavailable}><MobilePartnerAvatar preset={entry.row.avatar} colors={colors} /></View></MobilePartnerAvatarProvider>
           <View style={styles.grow}><Text style={[styles.name, { color: colors.ink }]}>{entry.row.displayName}</Text>
             <Text style={[styles.preview, { color: colors.muted }]} numberOfLines={1}>{mobileMessage(locale, "common.offline")} · {entry.row.preview || mobileMessage(locale, "partnerDirectory.startChat")}</Text></View>
         </Pressable>;
