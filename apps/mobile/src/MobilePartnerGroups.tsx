@@ -172,7 +172,7 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
           </View>; }} />
         {interactions.length > 0 && <MobileGroupAction label={`${m.decision} · ${interactions.length}`} colors={colors} onPress={() => setDecision(interactions[0]!.interactionId)} />}
       </>}
-    {composerGroup && <MobileGroupComposer key={composerGroup.id} composerRef={composer} view={view} group={composerGroup} colors={colors} locale={locale} transport={attachments}
+    {composerGroup && <MobileGroupComposer key={composerGroup.id} composerRef={composer} view={view} group={composerGroup} colors={colors} locale={locale} transport={group ? attachments : undefined}
       incomingDraftStore={incomingDraftStore}
       running={detail?.roundRunning ?? false}
       onSent={() => { following.current = true; list.current?.scrollToEnd({ animated: false }); }} />}
@@ -266,7 +266,8 @@ function MobileGroupComposer({ view, group, colors, locale, transport, incomingD
   const tracked = useRef<wire.PartnerGroupTrackedMention[]>([]);
   const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch,
     group.members.filter(member => member.status === wire.PartnerGroupMemberStatus.ACTIVE)), [group.members, view.api.ownerKey]);
-  const disabled = picking || state.busy || state.status !== "ready" || group.deleting, query = wire.findPartnerGroupMentionQuery(text, caret, group.members);
+  const hasDetail = state.detail?.detail?.group?.id === group.id;
+  const disabled = picking || state.busy || state.status !== "ready" || !hasDetail || group.deleting, query = wire.findPartnerGroupMentionQuery(text, caret, group.members);
   const divisionBlocked = !!group.openPlan && group.openPlan.status !== wire.PartnerGroupPlanStatus.PROPOSED, showStop = running && !text.trim() && !files.length;
   useEffect(() => () => { nativePick.current?.abort(); if (fileOwner.current) for (const file of staged.current) void fileOwner.current.remove(file).catch(() => undefined); }, []);
   useEffect(() => { if (state.status !== "ready" || paste.current && paste.current.transport.ownerKey !== transport?.ownerKey) {
@@ -335,6 +336,8 @@ function MobileGroupComposer({ view, group, colors, locale, transport, incomingD
       insertMention(base, { start: base.length, end: base.length }, member.name.trim(), id);
     }
   }));
+  // Preserve the draft for this group without exposing an unavailable group's input or recipients.
+  if (!hasDetail) return null;
   return <View style={[styles.composer, { backgroundColor: colors.canvas ?? colors.background }]}>
     {division && <View style={styles.divisionTagRow}><View style={[styles.divisionTag, { backgroundColor: colors.brandBackground }]}><Text style={[styles.caption, { color: colors.ink }]}>{m.divisionTag}</Text><GroupIconAction label={m.removeDivision} name="close" colors={colors} disabled={disabled} onPress={() => { setDivision(false); input.current?.focus(); }} /></View></View>}
     {files.length > 0 && <ScrollView horizontal keyboardShouldPersistTaps="handled"><View style={styles.choices}>{files.map(file => <View key={file.attachmentId} style={styles.choices}>

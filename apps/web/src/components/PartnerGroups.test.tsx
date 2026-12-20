@@ -56,6 +56,32 @@ function fixture(empty = false) {
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
 function button(label: string, parent: ParentNode = host) { const found = [...parent.querySelectorAll<HTMLButtonElement>("button")].find(item => item.getAttribute("aria-label") === label || item.textContent === label); expect(found, label).toBeDefined(); return found!; }
 async function input(element: HTMLInputElement | HTMLTextAreaElement, text: string) { await act(async () => { Object.getOwnPropertyDescriptor(element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value")!.set!.call(element, text); element.dispatchEvent(new Event("input", { bubbles: true })); }); }
+it("hides group identity, history and the local draft after a denied page until access is restored", async () => {
+  const f = fixture();
+  await act(async () => { root.render(<PartnerGroupPage controller={f.controller} groupId={f.group.id} t={t} onOpenNavigation={() => undefined} />); await settle(); });
+  expect(host.textContent).toContain("Reply 5");
+  await input(host.querySelector("textarea")!, "My draft");
+  vi.mocked(f.api.get).mockRejectedValueOnce(Object.assign(new Error("Group access changed."), { code: 7 }));
+  await act(async () => { button(m.older).click(); await settle(); });
+  expect(host.textContent).toContain("Group access changed.");
+  expect(host.textContent).not.toContain("Reply 5");
+  expect(host.textContent).not.toContain(f.group.name);
+  expect(host.textContent).not.toContain("Alex");
+  expect(host.querySelector("textarea")).toBeNull();
+  const fresh = Promise.withResolvers<wire.GetPartnerGroupResponse>();
+  vi.mocked(f.api.get).mockReturnValueOnce(fresh.promise);
+  await act(async () => { button(m.refresh).click(); await settle(); });
+  expect(host.querySelector("textarea")).toBeNull();
+  expect(host.textContent).not.toContain(f.group.name);
+  await act(async () => {
+    fresh.resolve(create(wire.GetPartnerGroupResponseSchema, { detail: { group: f.group } }));
+    await settle();
+  });
+  expect(host.textContent).toContain(f.group.name);
+  expect(host.querySelector("textarea")?.value).toBe("My draft");
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  expect(f.api.send).not.toHaveBeenCalled();
+});
 it("updates and resets the original group avatar from its mounted settings", async () => {
   const f = fixture(); f.group.supportsGroupAvatar = true;
   const jpeg = Uint8Array.of(255, 216, 255, 217), digest = sha256HexSync(jpeg);

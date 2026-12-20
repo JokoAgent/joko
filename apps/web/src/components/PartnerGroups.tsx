@@ -182,7 +182,7 @@ export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation }: {
     onDragOver={event => { if (dropFiles.current && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
     onDrop={event => { if (dropFiles.current && event.dataTransfer.files.length) { event.preventDefault(); dropFiles.current(Array.from(event.dataTransfer.files)); } }}>
     <header className="partner-group-header">{!separateWindow && <IconButton label={m.back} onClick={() => controller.navigate({ kind: "partners" })}><ArrowLeft /></IconButton>}
-      {composerGroup && view && <AvatarPile group={composerGroup} partners={partners} api={view.api} />}<div><h1>{composerGroup?.name ?? m.groups}</h1><small>{composerGroup?.members.map(member => member.name).join(" · ")}</small></div>
+      {group && <AvatarPile group={group} partners={partners} api={view.api} />}<div><h1>{group?.name ?? m.groups}</h1><small>{group?.members.map(member => member.name).join(" · ")}</small></div>
       <IconButton label={m.settings} disabled={!group || state.busy} onClick={() => setSettings(true)}><Settings /></IconButton></header>
     {state.error && <div className="partner-group-error" role="alert">{state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></div>}
     {!detail ? <div className="partner-group-empty">{state.status === "loading" ? <Spinner /> : <Users />}<p>{state.status === "loading" ? m.loading : m.unavailable}</p></div>
@@ -311,7 +311,13 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
     group.members.filter(member => member.status === groupWire.PartnerGroupMemberStatus.ACTIVE)), [group.members, view.api.ownerKey]);
   const previews = useMemo(() => files.map(item => ({ ...item, kind: item.file.type.startsWith("image/") ? "image" as const : "file" as const, previewUrl: item.file.type.startsWith("image/") ? URL.createObjectURL(item.file) : undefined })), [files]);
   useEffect(() => () => { for (const item of previews) if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); }, [previews]);
-  useLayoutEffect(() => { const element = editor.current; if (element) { element.style.height = "auto"; element.style.height = `${Math.min(240, element.scrollHeight)}px`; } }, [text]);
+  const hasDetail = state.detail?.detail?.group?.id === group.id;
+  // An ordinary reconnect keeps the same disabled editor and selection. Once
+  // a read failed without a detail, require a fresh detail before showing it.
+  const hidden = useRef(false);
+  if (hasDetail) hidden.current = false;
+  else if (state.status === "error") hidden.current = true;
+  useLayoutEffect(() => { const element = editor.current; if (element) { element.style.height = "auto"; element.style.height = `${Math.min(240, element.scrollHeight)}px`; } }, [text, hasDetail]);
   const send = () => { void view.action(async signal => {
     const { mentions, ambiguousLabels } = groupWire.inspectPartnerGroupMentions(text, { members: group.members, tracked: tracked.current });
     const ambiguous = ambiguousLabels[0];
@@ -331,7 +337,7 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
     setText(inserted.text); setQuery(null);
     queueMicrotask(() => { editor.current?.focus(); editor.current?.setSelectionRange(inserted.caret, inserted.caret); });
   };
-  const disabled = state.busy || state.status !== "ready" || state.detail?.detail?.group?.id !== group.id || group.deleting;
+  const disabled = state.busy || state.status !== "ready" || !hasDetail || group.deleting;
   const divisionBlocked = !!group.openPlan && group.openPlan.status !== groupWire.PartnerGroupPlanStatus.PROPOSED, showStop = running && !text.trim() && !files.length;
   const candidates = query ? [
     ...("all".startsWith(query.query.toLowerCase()) || "所有人".startsWith(query.query) ? [{ name: "all", partnerId: undefined }] : []),
@@ -341,6 +347,7 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
   const syncQuery = (value: string, caret: number) => { const found = findPartnerGroupMentionQuery(value, caret, group.members); setQuery(found ? { ...found, end: caret } : null); setHighlight(0); };
   const addFiles = (incoming: readonly File[]) => { if (files.length + incoming.length > 20) { setFileError(m.attachmentsLimit); return; } setFileError(undefined); pending.current = undefined; setFiles(current => [...current, ...incoming.map(file => ({ file, id: randomUuid(), kind: file.type.startsWith("image/") ? "image" as const : "file" as const }))]); };
   useLayoutEffect(() => { dropFiles.current = disabled ? undefined : addFiles; return () => { dropFiles.current = undefined; }; });
+  if (hidden.current) return null;
   return <div className="partner-group-composer"><div className="partner-group-composer-frame">
     {division && <span className="partner-group-division-tag"><Users aria-hidden="true" />{m.divisionTag}<IconButton label={m.removeDivision} disabled={disabled} onClick={() => { setDivision(false); pending.current = undefined; editor.current?.focus(); }}><X /></IconButton></span>}
     <ComposerAttachmentTray ownerKey={view.api.ownerKey} attachments={previews} removeDisabled={disabled} t={t} onRemove={item => { pending.current = undefined; uploads.current.delete(item.id); setFiles(current => current.filter(file => file.id !== item.id)); }}

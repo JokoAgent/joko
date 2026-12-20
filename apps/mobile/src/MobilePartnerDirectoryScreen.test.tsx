@@ -652,6 +652,27 @@ it("keeps group access recovery available after going back from a denied group",
   expect(f.api.markRead).not.toHaveBeenCalled();
 });
 
+it("hides group history and the private draft until access is restored for that group", async () => {
+  const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
+  vi.mocked(f.api.get).mockResolvedValueOnce(create(groupWire.GetPartnerGroupResponseSchema, {
+    detail: { group: f.group, messages: [f.message], plans: [f.plan], hasMoreBefore: true },
+  })).mockRejectedValueOnce(Object.assign(new Error("Group access changed."), { code: 7 }));
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  const input = () => container.querySelector<HTMLInputElement>('[data-testid="partnerGroups.composer"] input');
+  await act(async () => { input()!.value = "My draft"; input()!.dispatchEvent(new Event("input", { bubbles: true })); });
+  await press(m.older);
+  expect(container.textContent).toContain("Group access changed.");
+  expect(container.textContent).not.toContain(f.group.name);
+  expect(container.textContent).not.toContain("Write result");
+  expect(input()).toBeNull();
+  await press(m.refresh);
+  expect(container.textContent).toContain(f.group.name);
+  expect(input()?.value).toBe("My draft");
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  expect(f.api.send).not.toHaveBeenCalled();
+});
+
 it("keeps an unread group behind settings until its own message is visible again", async () => {
   const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
   await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
