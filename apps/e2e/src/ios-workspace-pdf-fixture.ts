@@ -65,6 +65,8 @@ async function observePdfTask(): Promise<void> {
       const current = await computer;
       if (phase === "pair") return { code: await current.pairingCode() };
       if (phase === "view") await current.arm();
+      else if (phase === "prompt") await current.verifyPrompt();
+      else if (phase === "request") await current.verifyRequest();
       else if (phase === "record") await current.verifyRecording();
       else if (phase === "share") return { digest: await current.verifyShare() };
       else if (phase === "invitations") return await current.prepareInvitations();

@@ -849,15 +849,24 @@ final class JokoConnectionUITests: XCTestCase {
         composer.typeText("Check my connection")
         wait(composer, "value == 'Check my connection'")
         press("Send")
-        XCTAssertTrue(app.staticTexts["Check the connection on this phone."].firstMatch.waitForExistence(timeout: 45))
+        reportCheckpoint("diagnostics-sent")
+        _ = try observe("prompt")
+        _ = try observe("request", timeout: 75)
+        let purpose = app.staticTexts["Check the connection on this phone."].firstMatch
+        XCTAssertTrue(purpose.waitForExistence(timeout: 45), "The phone must show the exact purpose from the second computer.")
+        wait(purpose, "hittable == true")
+        reportCheckpoint("diagnostics-purpose")
         let autoStop = app.switches["Stop recording automatically after 24 hours"].firstMatch
         wait(autoStop, "exists == true AND value == '1'")
+        reportCheckpoint("diagnostics-auto-stop")
         press("Enable recording")
         let consent = app.buttons["Share diagnostics"].firstMatch
         wait(consent, "exists == true AND enabled == true")
-        XCTAssertTrue(app.staticTexts["Since recording started"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Since recording started"].firstMatch.waitForExistence(timeout: 10), "Show the consented time range.")
+        reportCheckpoint("diagnostics-range")
         let estimate = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "About [1-9][0-9]* KB")).firstMatch
-        XCTAssertTrue(estimate.waitForExistence(timeout: 10))
+        XCTAssertTrue(estimate.waitForExistence(timeout: 10), "Show the nonempty redacted journal estimate.")
+        reportCheckpoint("diagnostics-size")
         _ = try observe("record")
         screenshot("diagnostics-recording")
         tapModelControl(consent, "explicitly share a redacted diagnostic journal")

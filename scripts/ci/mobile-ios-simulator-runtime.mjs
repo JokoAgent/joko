@@ -491,7 +491,7 @@ async function exportPreInputSetupFailure(screenshots, attachments, { expectedSh
 const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
 const protectedPdfRunPhases = ["before", "after"];
-const computerPhases = ["prepare", "pair", "view", "record", "share", "invitations", "withdrawn"];
+const computerPhases = ["prepare", "pair", "view", "prompt", "request", "record", "share", "invitations", "withdrawn"];
 
 function startWorkspacePdfFixture() {
   const child = fork(join(root, "apps/e2e/src/ios-workspace-pdf-fixture.ts"), [], {
@@ -740,6 +740,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     "11-device-terminal-ready", "11-device-terminal-sent", "11-device-terminal-close-tapped", "11-device-terminal-closed",
     "11-home-search-waiting-for-field", "11-home-search-field-tapped", "11-home-search-keyboard-visible", "11-home-search-field-above-keyboard",
     "11-home-search-nonmatching-task-hidden", "11-home-search-matching-query-entered",
+    "diagnostics-sent", "diagnostics-purpose", "diagnostics-auto-stop", "diagnostics-range", "diagnostics-size",
     "11-partner-directory-back-tapped", "11-partner-directory-back-retapped", "11-partner-directory-home-restored", "11-pdf-original-task-tapped",
     "11-pdf-find-opened", "11-pdf-find-submitted",
     "11-pdf-task-read-retried", "11-pdf-header-role-retry-tapped", "11-pdf-partner-read-retry-tapped",

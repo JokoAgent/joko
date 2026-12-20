@@ -77,6 +77,22 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         if (store.listRuns({ sessionId: task }).length !== 1 || rows().length !== 1) throw new Error("Browsing created an extra Run.");
         armed = true;
       },
+      async verifyPrompt() {
+        await waitFor(async () => rows().some(row => row.body.text === diagnosticsPrompt), Boolean,
+          "the diagnostic prompt on the additional computer", 25_000);
+        const input = rows().find(row => row.body.text === diagnosticsPrompt)!;
+        const original = phone();
+        if (store.getOperation(input.operationId).connectionId !== original.id || !connections.taskActivity.hasConnectionTaskView(task, original)
+          || rows().length !== 2 || rows().some(row => row.body.files?.length) || store.listRuns({ sessionId: task }).length !== 2) {
+          throw new Error("Expected one text-only prompt from the phone viewing the original task.");
+        }
+      },
+      async verifyRequest() {
+        await waitFor(async () => requested, Boolean, "the original Pi diagnostic tool call", 25_000);
+        const input = rows().find(row => row.body.text === diagnosticsPrompt);
+        if (!input || store.getOperation(input.operationId).connectionId !== phone().id) throw new Error("The requesting phone changed.");
+        await completed(input.runId);
+      },
       async verifyRecording() {
         const input = rows().find(row => row.body.text === diagnosticsPrompt);
         if (!requested || !input || store.getOperation(input.operationId).connectionId !== phone().id) {
