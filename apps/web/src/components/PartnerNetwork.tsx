@@ -129,9 +129,9 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
   const filteredRooms = directory.rooms?.filter(room => !room.removedFromList && (history || room.state === "active") && [room.name, ...room.members.map(member => wire.partnerNetworkActorName(member, room))].some(value => value.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
   const rooms = filteredRooms === undefined ? undefined : orderedGroups(filteredRooms, pins, networkPinId);
   return <section className="partner-groups-section partner-network-section" aria-label={m.title}>
-    <header><h2><Users aria-hidden="true" />{m.title}</h2><div>
+    <header><h2><Users aria-hidden="true" />{m.title}</h2>{directory.rooms !== undefined && <div>
       {profile && <HiddenGroupsAction api={api} m={m} refresh={directory.refresh} visible />}
-      <Button onClick={() => setDialog({ kind: "create", owner, api })}><Plus aria-hidden="true" />{m.create}</Button><Button onClick={() => setDialog({ kind: "join", owner, api })}>{m.join}</Button></div></header>
+      <Button onClick={() => setDialog({ kind: "create", owner, api })}><Plus aria-hidden="true" />{m.create}</Button><Button onClick={() => setDialog({ kind: "join", owner, api })}>{m.join}</Button></div>}</header>
     <input aria-label={m.search} placeholder={m.search} value={search} onChange={event => setSearch(event.target.value)} />
     <label className="partner-group-check"><input type="checkbox" checked={history} onChange={event => setHistory(event.target.checked)} />{m.showArchived}</label>
     {directory.error !== undefined && <p role="alert">{errorText(directory.error, m)} <Button onClick={directory.refresh}>{m.refresh}</Button></p>}

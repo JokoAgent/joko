@@ -492,6 +492,36 @@ describe("Shared conversation UI receipts", () => {
     expect(element.textContent).toContain(m.create);
     expect(element.textContent).toContain(m.join);
   });
+  it("requires a fresh directory receipt before enabling entry on a reconnected profile", async () => {
+    const first = setup(), reconnected = setup(), m = wire.partnerNetworkMessages("en");
+    const original = first.controller.state.activeProfile;
+    const directory = (controller: AppController) => <PartnerNetworkSection
+      key={controller.state.connectionGeneration} controller={controller} partners={[]} />;
+    const { element, root } = await mount(directory(first.controller));
+    expect(element.textContent).toContain(m.create);
+    first.api.listPartnerNetwork.mockRejectedValueOnce(new ConnectError("revoked", Code.PermissionDenied));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(element.textContent).toContain(m.denied);
+
+    let failRead!: (error: Error) => void;
+    reconnected.api.listPartnerNetwork.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRead = reject; }));
+    await act(async () => root.render(directory({ ...reconnected.controller,
+      state: { ...reconnected.controller.state, activeProfile: original, connectionGeneration: 2, connectionState: "connected" } })));
+    expect(element.textContent).not.toContain(m.create);
+    expect(element.textContent).not.toContain(m.join);
+    expect(element.textContent).not.toContain(m.hiddenGroups);
+    await act(async () => { failRead(new ConnectError("offline", Code.Unavailable)); await settle(); });
+    expect(element.textContent).toContain(m.unavailable);
+    expect(element.textContent).not.toContain(m.create);
+    expect(element.textContent).not.toContain(m.join);
+
+    reconnected.api.listPartnerNetwork.mockResolvedValueOnce(create(wire.ListPartnerNetworkResponseSchema));
+    await act(async () => { button(m.refresh, element).click(); await settle(); });
+    expect(element.textContent).toContain(m.create);
+    expect(element.textContent).toContain(m.join);
+    expect(element.textContent).toContain(m.hiddenGroups);
+    expect(element.textContent).not.toContain("Nova");
+  });
   it("withdraws history and the composer on an explicit membership rejection", async () => {
     const f = setup(); f.api.getPartnerNetwork.mockRejectedValue(new ConnectError("revoked", Code.PermissionDenied));
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
