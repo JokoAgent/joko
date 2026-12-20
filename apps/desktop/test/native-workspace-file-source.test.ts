@@ -160,6 +160,52 @@ it.each(["close", "hide", "minimize"])("retires only the initiating window's pre
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+it("retires a refocused preview during its last file check but allows the dispatched viewer to take focus", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-preview-focus-")));
+  const owner = new SourceWindow(), scope = { id: randomUUID(), isCurrent: () => true };
+  const opened = vi.fn(), close = vi.fn();
+  let interrupt = true;
+  const native = new NativeWorkspaceFileSource({
+    resolveSource: async input => ({ path: join(root, input.path), metadataRevision: input.revision, isCurrent: () => true }),
+    openPath: vi.fn(),
+    previewPath: async (path, _window, assertCurrent) => {
+      const verified = assertCurrent();
+      if (interrupt) {
+        interrupt = false;
+        owner.focused = false;
+        owner.emit("blur");
+        owner.focused = true;
+      }
+      await verified;
+      opened(path);
+      owner.focused = false;
+      owner.emit("blur");
+      return { ready: Promise.resolve(true), close };
+    }
+  });
+  try {
+    const path = join(root, "preview.txt");
+    await writeFile(path, "Original file");
+    const input = { ...request(1, "preview"), path: "preview.txt", revision: workspaceFileMetadataRevision(await lstat(path)) };
+    await expect(native.execute(input, scope, owner)).resolves.toEqual({ status: "cancelled" });
+    const replay = native.execute(input, scope, owner);
+    await expect(replay).resolves.toEqual({ status: "cancelled" });
+    expect(opened).not.toHaveBeenCalled();
+    expect(owner.eventNames()).toEqual([]);
+    const next = { ...input, requestId: request(2, "preview").requestId };
+    await expect(native.execute(next, scope, owner)).resolves.toEqual({ status: "previewed" });
+    expect(opened).toHaveBeenCalledExactlyOnceWith(path);
+    expect(owner.listenerCount("blur")).toBe(0);
+    expect(close).not.toHaveBeenCalled();
+    owner.emit("close");
+    expect(close).toHaveBeenCalledOnce();
+    expect(owner.eventNames()).toEqual([]);
+  } finally {
+    native.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("keeps a second original preview alive after a rejected download and late cancellation of its predecessors", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-preview-reopen-")));
   const owner = new SourceWindow(), scope = { id: randomUUID(), isCurrent: () => true };

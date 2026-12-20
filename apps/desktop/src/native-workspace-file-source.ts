@@ -63,7 +63,10 @@ export class NativeWorkspaceFileSource {
     }
     // Refocusing the window cannot revive a gesture abandoned during source verification.
     const cancelOnBlur = () => abort.abort();
-    const unwatch = () => { owner.removeListener("blur", cancelOnBlur); };
+    const unwatch = () => {
+      abort.signal.removeEventListener("abort", unwatch);
+      owner.removeListener("blur", cancelOnBlur);
+    };
     owner.once("blur", cancelOnBlur);
     abort.signal.addEventListener("abort", unwatch, { once: true });
     const result = Promise.resolve().then(async (): Promise<DesktopWorkspaceFileSourceResult> => {
@@ -77,17 +80,14 @@ export class NativeWorkspaceFileSource {
         }
         if (!current() || !source.isCurrent()) return { status: "cancelled" };
       } catch { return { status: current() ? "unavailable" : "cancelled" }; }
-      finally {
-        // Opening the OS application may itself blur this window. Keep the actual shell receipt.
-        abort.signal.removeEventListener("abort", unwatch);
-        unwatch();
-      }
       try {
         if (input.action === "preview") {
           const handle = await this.#options.previewPath!(source.path, owner, async () => {
             if (!current() || !source.isCurrent() || !await matchesVerifiedFile(source) || !current() || !source.isCurrent()) {
               throw new Error("The original Workspace preview request retired.");
             }
+            // The viewer may take focus only after its final asynchronous source check.
+            unwatch();
           });
           let closed = false;
           const close = () => { if (!closed) { closed = true; handle.close(); } };
@@ -98,10 +98,11 @@ export class NativeWorkspaceFileSource {
           return { status: ready ? "previewed" : "unavailable" };
         }
         const target = input.action === "reveal" ? dirname(source.path) : source.path;
+        unwatch();
         if (await this.#options.openPath(target) !== "") return { status: "failed" };
         return { status: input.action === "reveal" ? "revealed" : "opened" };
       } catch { return { status: belongsToWindow() ? "failed" : "cancelled" }; }
-    }).then(receipt => {
+    }).finally(unwatch).then(receipt => {
       if (input.action === "preview" && receipt.status !== "previewed") {
         this.cancel(input.requestId, scope.id);
       }
