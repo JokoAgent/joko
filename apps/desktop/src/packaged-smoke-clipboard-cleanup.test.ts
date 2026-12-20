@@ -1,4 +1,6 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import { verifyPackagedSmokeTimeline } from "./packaged-smoke-timeline-copy.js";
 
 import {
   cleanupPackagedSmokeClipboard,
@@ -14,6 +16,78 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
 }
+
+describe("packaged smoke Timeline copy", () => {
+  const fixture = { codeText: "owner\n", tableText: "a\tb", mathSource: "x_1" };
+  const action = () => ({ blockSelector: ".timeline-mermaid", buttonSelector: ".copy", assertClipboardOwner: vi.fn() });
+
+  it("waits through a remount and dispatches once in the same renderer task that sees all four original blocks", async () => {
+    let phase = 0;
+    const copy = action();
+    const click = vi.fn();
+    const poll = vi.fn(async () => { if (++phase > 2) throw new Error("Unexpected poll"); });
+    const evaluate = vi.fn(async (script: string) => {
+      let notify: () => void;
+      class Button {
+        isConnected = true;
+        getAttribute(name: string) {
+          if (name === "aria-label") return click.mock.calls.length ? "Copied" : "Copy";
+          return "false";
+        }
+        click() { click(phase); notify(); }
+      }
+      const button = new Button();
+      const mermaid = {
+        querySelector: (selector: string) => selector === ".timeline-mermaid__diagram svg" ? {} : null,
+        querySelectorAll: (selector: string) => selector === copy.buttonSelector ? [button] : [],
+        contains: (node: unknown) => node === button
+      };
+      const cells = [{ textContent: "a" }, { textContent: "b" }];
+      const table = { querySelectorAll: () => [{ querySelectorAll: () => cells }] };
+      const rows = new Map<string, unknown[]>([
+        [".message-assistant", [{ querySelector: (selector: string) => selector !== ".streaming-cursor" }]],
+        [".message-assistant__body .timeline-code-block", [{ querySelector: () => ({ textContent: phase === 1 ? "another turn" : fixture.codeText }) }]],
+        [".message-assistant__body .timeline-mermaid", phase ? [mermaid] : []],
+        [".message-assistant__body .timeline-copy-block--table", [{ querySelector: () => table }]],
+        [".message-assistant__body .timeline-copy-block--math", [{ querySelector: () => ({ textContent: fixture.mathSource }) }]]
+      ]);
+      return runInNewContext(script, {
+        document: { hasFocus: () => true, visibilityState: "visible", querySelectorAll: (selector: string) => rows.get(selector) },
+        HTMLButtonElement: Button, setTimeout, clearTimeout,
+        MutationObserver: class {
+          constructor(callback: () => void) { notify = callback; }
+          observe() {}
+          disconnect() {}
+        }
+      });
+    });
+    await verifyPackagedSmokeTimeline(fixture, vi.fn(), evaluate, poll, copy);
+    expect(click).toHaveBeenCalledExactlyOnceWith(2);
+    expect(evaluate).toHaveBeenCalledTimes(3);
+    expect(copy.assertClipboardOwner).toHaveBeenCalledTimes(3);
+    await verifyPackagedSmokeTimeline(fixture, vi.fn(), evaluate, poll);
+    expect(click).toHaveBeenCalledOnce();
+  });
+
+  it.each(["clipboard", "document"])("stops before dispatch if the %s changed during remount", async owner => {
+    const copy = action();
+    const document = vi.fn();
+    const evaluate = vi.fn(async () => ({ ready: false, clicked: false }));
+    const poll = async () => {
+      (owner === "clipboard" ? copy.assertClipboardOwner : document).mockImplementation(() => { throw new Error("Owner changed"); });
+    };
+    await expect(verifyPackagedSmokeTimeline(fixture, document, evaluate, poll, copy)).rejects.toThrow("Owner changed");
+    expect(evaluate).toHaveBeenCalledOnce();
+  });
+
+  it.each(["failed", "retired", "timeout", "lost"])("never replays a copy after a %s response", async outcome => {
+    const evaluate = vi.fn(async () => outcome === "lost" ? undefined : { ready: true, clicked: true, outcome });
+    const poll = vi.fn(async () => { throw new Error("unexpected retry"); });
+    await expect(verifyPackagedSmokeTimeline(fixture, vi.fn(), evaluate, poll, action())).rejects.toThrow("could not verify");
+    expect(evaluate).toHaveBeenCalledOnce();
+    expect(poll).not.toHaveBeenCalled();
+  });
+});
 
 describe("packaged smoke clipboard cleanup", () => {
   it("matches the native Windows clipboard line-ending boundary exactly", () => {

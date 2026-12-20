@@ -117,6 +117,7 @@ import {
 } from "./runtime-process-monitor.js";
 import { InspectorWindowLifecycle } from "./inspector-window-lifecycle.js";
 import { observePackagedSmokeWindowRetirement } from "./packaged-smoke-window-retirement.js";
+import { verifyPackagedSmokeTimeline, type TimelineCopyAction } from "./packaged-smoke-timeline-copy.js";
 import { DesktopRuntimeProcessSampler } from "./desktop-runtime-processes.js";
 import { projectDirectoryAuthorityMatches } from "./project-directory-authority.js";
 import { DesktopRemoteDesktopViewerWindows } from "./remote-desktop-viewer-windows.js";
@@ -3490,8 +3491,7 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
   }
   const writerContents = window.webContents;
   const writerFrame = writerContents.mainFrame;
-  const settleOriginalTurn = async (): Promise<void> => {
-    await waitForPackagedSmokeTimelineClipboardBlocks(window, fixture);
+  const assertDocumentOwner = (): void => {
     if (window.isDestroyed() || writerContents.isDestroyed() || window.webContents !== writerContents
       || writerContents.mainFrame !== writerFrame || !window.isFocused()) {
       throw new Error("Packaged smoke Timeline clipboard owner changed while its blocks settled.");
@@ -3506,20 +3506,23 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
 
   // Foregrounding the task can remount its timeline. Verify the complete turn
   // in the focused document before taking ownership of the system clipboard.
-  await settleOriginalTurn();
+  const verifyTurn = (action?: TimelineCopyAction) => verifyPackagedSmokeTimeline(
+    fixture, assertDocumentOwner, script => writerFrame.executeJavaScript(script, true), waitForPackagedSmokePoll, action
+  );
+  await verifyTurn();
   const snapshot = capturePackagedSmokeClipboard();
   const sentinel = `joko-packaged-smoke-clipboard-${randomUUID()}`;
-  let mermaidFingerprint: PackagedSmokeClipboardFingerprint | undefined;
-  let tableFingerprint: PackagedSmokeClipboardFingerprint | undefined;
-  let mathFingerprint: PackagedSmokeClipboardFingerprint | undefined;
   let copyActionsSettled = false;
   try {
     clipboard.writeText(sentinel, "clipboard");
     if (clipboard.readText("clipboard") !== sentinel || !clipboard.readImage("clipboard").isEmpty()) {
       throw new Error("Packaged smoke could not establish its system clipboard sentinel.");
     }
-    await settleOriginalTurn();
-    await clickPackagedSmokeTimelineCopy(window, ".timeline-code-block", ":scope > button.timeline-code-block__copy");
+    await verifyTurn({
+      blockSelector: ".timeline-code-block",
+      buttonSelector: ":scope > button.timeline-code-block__copy",
+      assertClipboardOwner: () => assertPackagedSmokeTextClipboard(sentinel)
+    });
     await waitForPackagedSmokeTimelineTextClipboard(
       window,
       ".timeline-code-block",
@@ -3528,16 +3531,12 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
     );
     recordPackagedSmokeProgress("timeline_code_system_clipboard_verified");
 
-    // Completing a copy can remount the turn. Recheck all four original blocks
-    // before each new action, then check clipboard ownership again. Never reclick.
-    await settleOriginalTurn();
-    assertPackagedSmokeTextClipboard(systemClipboardFixture.codeText);
-    await clickPackagedSmokeTimelineCopy(
-      window,
-      ".timeline-mermaid",
-      ":scope > .timeline-mermaid__toolbar > button.timeline-mermaid__copy"
-    );
-    mermaidFingerprint = await waitForPackagedSmokeTimelineClipboard(
+    await verifyTurn({
+      blockSelector: ".timeline-mermaid",
+      buttonSelector: ":scope > .timeline-mermaid__toolbar > button.timeline-mermaid__copy",
+      assertClipboardOwner: () => assertPackagedSmokeTextClipboard(systemClipboardFixture.codeText)
+    });
+    const mermaidFingerprint = await waitForPackagedSmokeTimelineClipboard(
       window,
       ".timeline-mermaid",
       ":scope > .timeline-mermaid__toolbar > button.timeline-mermaid__copy",
@@ -3545,14 +3544,12 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
     );
     recordPackagedSmokeProgress("timeline_mermaid_system_clipboard_verified");
 
-    await settleOriginalTurn();
-    assertPackagedSmokeClipboardFingerprint(mermaidFingerprint);
-    await clickPackagedSmokeTimelineCopy(
-      window,
-      ".timeline-copy-block--table",
-      ":scope > button.timeline-copy-block__button:not(.timeline-copy-block__annotate)"
-    );
-    tableFingerprint = await waitForPackagedSmokeTimelineClipboard(
+    await verifyTurn({
+      blockSelector: ".timeline-copy-block--table",
+      buttonSelector: ":scope > button.timeline-copy-block__button:not(.timeline-copy-block__annotate)",
+      assertClipboardOwner: () => assertPackagedSmokeClipboardFingerprint(mermaidFingerprint)
+    });
+    const tableFingerprint = await waitForPackagedSmokeTimelineClipboard(
       window,
       ".timeline-copy-block--table",
       ":scope > button.timeline-copy-block__button:not(.timeline-copy-block__annotate)",
@@ -3561,14 +3558,12 @@ async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow)
     );
     recordPackagedSmokeProgress("timeline_table_system_clipboard_verified");
 
-    await settleOriginalTurn();
-    assertPackagedSmokeClipboardFingerprint(tableFingerprint);
-    await clickPackagedSmokeTimelineCopy(
-      window,
-      ".timeline-copy-block--math",
-      ":scope > button.timeline-copy-block__button:not(.timeline-copy-block__annotate)"
-    );
-    mathFingerprint = await waitForPackagedSmokeTimelineClipboard(
+    await verifyTurn({
+      blockSelector: ".timeline-copy-block--math",
+      buttonSelector: ":scope > button.timeline-copy-block__button:not(.timeline-copy-block__annotate)",
+      assertClipboardOwner: () => assertPackagedSmokeClipboardFingerprint(tableFingerprint)
+    });
+    const mathFingerprint = await waitForPackagedSmokeTimelineClipboard(
       window,
       ".timeline-copy-block--math",
       ":scope > button.timeline-copy-block__button:not(.timeline-copy-block__annotate)",
@@ -3645,101 +3640,6 @@ function packagedSmokeTimelineClipboardFixture(): Readonly<{
     mathSource,
     mathText: `$$\n${mathSource}\n$$`
   });
-}
-
-async function waitForPackagedSmokeTimelineClipboardBlocks(
-  window: BrowserWindow,
-  fixture: ReturnType<typeof packagedSmokeTimelineClipboardFixture>
-): Promise<void> {
-  const deadline = Date.now() + 20_000;
-  let lastObservation = "unavailable";
-  while (Date.now() < deadline) {
-    const value = await window.webContents.executeJavaScript([
-      "(() => {",
-      "  const assistant = [...document.querySelectorAll('.message-assistant')].filter((node) =>",
-      "    node.querySelector('.timeline-code-block, .timeline-mermaid, .timeline-copy-block--table, .timeline-copy-block--math'));",
-      "  const codeBlocks = document.querySelectorAll('.message-assistant__body .timeline-code-block');",
-      "  const mermaidBlocks = document.querySelectorAll('.message-assistant__body .timeline-mermaid');",
-      "  const tableBlocks = document.querySelectorAll('.message-assistant__body .timeline-copy-block--table');",
-      "  const mathBlocks = document.querySelectorAll('.message-assistant__body .timeline-copy-block--math');",
-      "  const codeText = codeBlocks.length === 1 ? codeBlocks[0].querySelector('code')?.textContent ?? '' : '';",
-      "  const mermaidReady = mermaidBlocks.length === 1 && Boolean(mermaidBlocks[0].querySelector('.timeline-mermaid__diagram svg'));",
-      "  const table = tableBlocks.length === 1 ? tableBlocks[0].querySelector('table') : null;",
-      "  const tableText = table ? [...table.querySelectorAll('tr')].map((row) =>",
-      "    [...row.querySelectorAll('th, td')].map((cell) => cell.textContent?.trim() ?? '').join('\\t')).join('\\n') : '';",
-      "  const mathSource = mathBlocks.length === 1",
-      "    ? mathBlocks[0].querySelector('annotation[encoding=\"application/x-tex\"]')?.textContent?.trim() ?? '' : '';",
-      "  return {",
-      "    assistantCount: assistant.length, codeCount: codeBlocks.length, mermaidCount: mermaidBlocks.length,",
-      "    focused: document.hasFocus(), visible: document.visibilityState === 'visible',",
-      "    tableCount: tableBlocks.length, mathCount: mathBlocks.length, codeText, mermaidReady, tableText, mathSource,",
-      "    streaming: Boolean(assistant[0]?.querySelector('.streaming-cursor'))",
-      "  };",
-      "})()"
-    ].join("\n"), true) as unknown;
-    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-      const observation = value as Record<string, unknown>;
-      lastObservation = JSON.stringify(observation);
-      if (observation["focused"] === true && observation["visible"] === true
-        && observation["assistantCount"] === 1
-        && observation["codeCount"] === 1
-        && observation["mermaidCount"] === 1
-        && observation["tableCount"] === 1
-        && observation["mathCount"] === 1
-        && observation["codeText"] === fixture.codeText
-        && observation["mermaidReady"] === true
-        && observation["tableText"] === fixture.tableText
-        && observation["mathSource"] === fixture.mathSource
-        && observation["streaming"] === false) return;
-    }
-    await waitForPackagedSmokePoll();
-  }
-  throw new Error(`Packaged smoke Timeline clipboard blocks did not settle (${lastObservation}).`);
-}
-
-async function clickPackagedSmokeTimelineCopy(
-  window: BrowserWindow,
-  blockSelector: string,
-  buttonSelector: string
-): Promise<void> {
-  const observation = await window.webContents.executeJavaScript([
-    "(() => {",
-    `  const blocks = document.querySelectorAll(${JSON.stringify(`.message-assistant__body ${blockSelector}`)});`,
-    "  const state = { clicked: false, blocks: blocks.length, focused: document.hasFocus(), visibility: document.visibilityState };",
-    "  if (!state.focused || state.visibility !== 'visible' || blocks.length !== 1) return state;",
-    `  const buttons = blocks[0].querySelectorAll(${JSON.stringify(buttonSelector)});`,
-    "  if (buttons.length !== 1) return { ...state, buttons: buttons.length };",
-    "  const button = buttons[0];",
-    "  if (!(button instanceof HTMLButtonElement)) return { ...state, buttons: 1, tag: button.tagName };",
-    "  const control = { buttons: 1, disabled: button.disabled, busy: button.getAttribute('aria-busy'), ariaDisabled: button.getAttribute('aria-disabled') };",
-    "  const label = button.getAttribute('aria-label');",
-    "  if (!label || button.disabled || control.busy === 'true' || control.ariaDisabled === 'true') return { ...state, ...control };",
-    // The renderer writes asynchronously. Opening the Windows system clipboard
-    // to poll for the PNG while the writer is busy can prevent its commit.
-    // Observe the original button's success feedback before the first OS read.
-    "  return new Promise((resolve) => {",
-    "    const finish = outcome => {",
-    "      observer.disconnect(); clearTimeout(timer);",
-    "      resolve({ ...state, ...control, clicked: true, outcome });",
-    "    };",
-    "    const observer = new MutationObserver(() => {",
-    "      if (!button.isConnected || !blocks[0].contains(button)) return finish('retired');",
-    "      if (blocks[0].querySelector('[role=\"alert\"]')) return finish('failed');",
-    "      const feedback = button.getAttribute('aria-label');",
-    "      if (feedback && feedback !== label && button.getAttribute('aria-busy') === 'false') finish('copied');",
-    "    });",
-    "    const timer = setTimeout(() => finish('timeout'), 20000);",
-    "    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'aria-label', 'role'] });",
-    "    button.click();",
-    "  });",
-    "})()"
-  ].join("\n"), true) as unknown;
-  if (typeof observation !== "object" || observation === null || !("clicked" in observation) || observation.clicked !== true) {
-    throw new Error(`Packaged smoke could not dispatch one Copy action for ${blockSelector} (${JSON.stringify(observation)}).`);
-  }
-  if (!("outcome" in observation) || observation.outcome !== "copied") {
-    throw new Error(`Packaged smoke did not observe the original ${blockSelector} Copy completion (${JSON.stringify(observation)}).`);
-  }
 }
 
 async function waitForPackagedSmokeTimelineTextClipboard(
