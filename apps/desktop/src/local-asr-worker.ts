@@ -27,7 +27,7 @@ const recognizer = new OfflineRecognizer({
 });
 port.on("message", (samples: Float32Array) => {
   if (!(samples instanceof Float32Array) || samples.length > rate * 28) throw new Error("Invalid speech segment.");
-  const segment = speechDecoderInput(samples);
+  const segment = speechDecoderInput(samples, language);
   try {
     const stream = recognizer.createStream();
     stream.acceptWaveform({ samples: segment, sampleRate: rate });

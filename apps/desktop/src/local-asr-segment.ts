@@ -36,11 +36,11 @@ function speechOnsetPadding(samples: Float32Array): number {
   return 0;
 }
 
-export function speechDecoderInput(samples: Float32Array): Float32Array {
-  // Keep the entire recording. Pad hard cuts and align recordings that
-  // already have quiet lead-in without trimming or changing that audio.
+export function speechDecoderInput(samples: Float32Array, language: string): Float32Array {
+  // Keep the entire recording and pad hard cuts. Stabilize the English
+  // onset without shifting the native feature grid for other languages.
   const quiet = (offset: number) => samples.length >= width && windowEnergy(samples, offset) < width * voicedRms ** 2;
-  const prefix = quiet(0) ? speechOnsetPadding(samples) : width;
+  const prefix = !quiet(0) ? width : language === "en" ? speechOnsetPadding(samples) : 0;
   const end = quiet(samples.length - width) ? samples.length : Math.ceil(samples.length / step) * step + width;
   const segment = new Float32Array(prefix + end);
   segment.set(samples, prefix);
