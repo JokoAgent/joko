@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, forwardRef, isValidElement, useImperativeHandle, useRef, type ComponentProps, type ReactNode } from "react";
+import { act, cloneElement, createElement, forwardRef, isValidElement, useImperativeHandle, useRef, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { AuthenticationState, CapabilitySupport, CodeHostPullRequestProjectionSchema, EventCursorSchema, EventIdentitySchema, EventPayloadSchema, EventSchema, FileKind, FileRevisionSchema, InteractionKind, InteractionSchema, InteractionState, McpAppNativeOperation, McpAppNativeServiceOperateResponseSchema, McpAppOperation, McpAppServiceOperateResponseSchema,
@@ -125,6 +125,7 @@ const returnToLatest = vi.fn(() => {
 });
 const empty = Object.freeze([]);
 let activePartner: MobilePartnerDirectoryProfile | undefined;
+let taskReadFailed = false;
 const peer: MobilePartnerDirectoryProfile = {
   partnerId: "bea", revision: 3n, profileVersion: 1n, displayName: "Current Bea", description: "", avatar: "leaf",
   identitySource: "Help", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready",
@@ -177,7 +178,7 @@ const state = { status: "connected", activeProfileId: "profile", selectedId: "se
   saved: [], pending: [], older: [], live: [], busy: false, historyBusy: false, historyEnd: true, readReceipts: {} } as unknown as MobileState;
 let renderedState = state;
 const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ccc", accent: "#f80", negative: "#c00", brandBackground: "#ffe", dark: false };
-const surface = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
+const surface = ({ children, style }: { children?: ReactNode; style?: unknown }) => createElement("div", { "data-style": JSON.stringify(style) }, children);
 
 beforeAll(async () => {
   vi.doMock("react-native-webview", () => ({ WebView: ({ onMessage }: { onMessage?: typeof receiveAppMessage }) => {
@@ -188,10 +189,10 @@ beforeAll(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.doMock("react-native", () => ({
     View: surface, ScrollView: surface, SectionList: surface, Image: surface, ActivityIndicator: surface,
-    Text: ({ children, accessibilityRole, accessibilityLiveRegion }: { children?: ReactNode; accessibilityRole?: string; accessibilityLiveRegion?: "polite" | "assertive" }) =>
-      createElement("div", { role: accessibilityRole === "alert" ? "alert" : undefined, "aria-live": accessibilityLiveRegion }, children),
-    FlatList: forwardRef(({ data, renderItem, ListFooterComponent, onViewableItemsChanged, ...scrollHandlers }: { data?: readonly unknown[];
-      ListFooterComponent?: ReactNode;
+    Text: ({ children, style, accessibilityRole, accessibilityLiveRegion }: { children?: ReactNode; style?: unknown; accessibilityRole?: string; accessibilityLiveRegion?: "polite" | "assertive" }) =>
+      createElement("div", { role: accessibilityRole === "alert" ? "alert" : undefined, "aria-live": accessibilityLiveRegion, "data-style": JSON.stringify(style) }, children),
+    FlatList: forwardRef(({ data, renderItem, ListFooterComponent, ListEmptyComponent, onViewableItemsChanged, ...scrollHandlers }: { data?: readonly unknown[];
+      ListFooterComponent?: ReactNode; ListEmptyComponent?: ReactNode;
       renderItem?: (value: { item: unknown; index: number }) => ReactNode; onViewableItemsChanged?: TimelineVisibility } & TimelineScrollHandlers, ref) => {
       const instance = useRef({}).current;
       useImperativeHandle(ref, () => ({ scrollToIndex: scrollTimelineToIndex, scrollToOffset: scrollTimelineToOffset, scrollToEnd: scrollTimelineToEnd }), []);
@@ -203,7 +204,7 @@ beforeAll(async () => {
             item.props.onLayout?.({ nativeEvent: { layout: { height } } });
           }
         } };
-      return createElement("div", null, items?.map((item, index) => createElement("div", { key: index }, item)), ListFooterComponent);
+      return createElement("div", null, items?.length ? items.map((item, index) => createElement("div", { key: index }, item)) : ListEmptyComponent, ListFooterComponent);
     }), TextInput: forwardRef(() => null),
     Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => visible ? createElement("div", { "data-native-modal": true }, children) : null,
     Pressable: ({ children, onPress, disabled, accessibilityLabel }: { children?: ReactNode | ((value: { pressed: boolean }) => ReactNode); onPress?: () => void; disabled?: boolean; accessibilityLabel?: string }) => createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel }, typeof children === "function" ? children({ pressed: false }) : children),
@@ -281,7 +282,7 @@ beforeAll(async () => {
     return null;
   } }));
   vi.doMock("./MobileTaskTags", () => ({ MobileTaskTagDots: () => null, MobileTaskTagsSheet: () => null, mobileTaskTagName: () => "" }));
-  vi.doMock("./use-mobile-task-header-role", () => ({ useMobileTaskHeaderRole: () => ({ role: taskRole, failed: false, retry() {} }) }));
+  vi.doMock("./use-mobile-task-header-role", () => ({ useMobileTaskHeaderRole: () => ({ role: taskRole, failed: taskReadFailed, retry() {} }) }));
   vi.doMock("./MobileTaskHeader", () => ({ MobileTaskHeader: (props: ComponentProps<typeof MobileTaskHeader>) => {
     header = props;
     return providerUsage ? createElement("div", { "data-task-menu-header": true }, props.menuHeader) : null;
@@ -292,8 +293,8 @@ beforeAll(async () => {
   vi.doMock("./MobilePartnerConversationRow", () => ({ MobilePartnerConversationRow: surface }));
   vi.doMock("./MobileKeyboardAvoidingView", () => ({ MobileKeyboardAvoidingView: surface, useMobileKeyboardState: () => ({ shown: false, height: 0 }) }));
   vi.doMock("./use-mobile-voice-input", () => ({ useMobileVoiceInput: () => ({ busy: false, recording: false, preparing: false, error: undefined }) }));
-  vi.doMock("./use-mobile-partner-read", () => ({ useMobilePartnerIdentity: () => ({ ready: true, partner: activePartner, retrySequence: 0 }),
-    useMobilePartnerRead: () => ({ ready: true, partner: activePartner }) }));
+  vi.doMock("./use-mobile-partner-read", () => ({ useMobilePartnerIdentity: () => ({ ready: !taskReadFailed, partner: activePartner, retrySequence: 0 }),
+    useMobilePartnerRead: () => ({ ready: !taskReadFailed, failed: taskReadFailed, partner: activePartner, retry() {} }) }));
   vi.doMock("./use-mobile-audio-artwork", () => ({ useMobileAudioArtwork: () => new Map() }));
   vi.doMock("./mobile-delegated-reader", () => ({ useMobileDelegatedTasks: () => ({ entries: empty, loading: false }) }));
   vi.doMock("./use-mobile-hidden-history", () => ({ useMobileHiddenHistory: () => false }));
@@ -321,7 +322,7 @@ beforeEach(async () => {
   nativeAppState.currentState = "active";
   timelineList = undefined; scrollTimelineToIndex.mockReset(); scrollTimelineToOffset.mockClear(); scrollTimelineToEnd.mockClear();
   sendFollowSourceKey = undefined; sendFollowPresentationKey = undefined; ordinaryTimelineTransportKey = undefined;
-  activePartner = undefined; renderedState = state; privateDirectory.mockClear(); openPrivateThread.mockClear();
+  activePartner = undefined; taskReadFailed = false; renderedState = state; privateDirectory.mockClear(); openPrivateThread.mockClear();
   activeObjectiveApi = undefined;
   activeCollaborationApi = undefined; activeInputHandoffApi = undefined; providerUsage = undefined; taskRole = "ordinary";
   drafts.save(identity, plainTextMobileComposerDraft("/an arguments")); await drafts.flush(identity);
@@ -342,6 +343,21 @@ async function render(assertPalette = true): Promise<void> {
   await act(async () => {});
   if (assertPalette) { expect(input.editable).toBe(true); expect(input.selection).toEqual({ start: 3, end: 3 }); expect(palette.visible).toBe(true); expect(palette.checkingDraft).toBe(false); }
 }
+
+it("protects the task loading, live and retry text only while a wallpaper is visible", async () => {
+  taskReadFailed = true;
+  renderedState = { ...state, liveStatus: "streaming" };
+  const fill = "#ffffffF4";
+  for (const canvas of ["transparent", undefined]) {
+    await act(async () => root.render(cloneElement(taskScreen(), { colors: { ...colors, canvas, surface: fill } })));
+    for (const label of ["Live events", "Read status could not be confirmed.", "Task controls are unavailable.", "Loading…"]) {
+      const text = Array.from(host.querySelectorAll("div")).find(item => !item.children.length && item.textContent?.startsWith(label));
+      expect(text, label).toBeDefined();
+      const styles = [text, text?.parentElement].map(item => item?.getAttribute("data-style")).join();
+      expect(styles.includes(`"backgroundColor":"${fill}"`), label).toBe(!!canvas);
+    }
+  }
+});
 
 it("preserves edits to the retained task draft while the same node reconnects", async () => {
   retainedDraftEditable = true;

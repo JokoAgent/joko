@@ -8619,6 +8619,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         </View>
       </View>;
   };
+  const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
   return <View style={[styles.fill, { flexDirection: "row",
     paddingLeft: Math.max(0, adaptiveWindow.insets.left - safeArea.left),
     paddingRight: Math.max(0, adaptiveWindow.insets.right - safeArea.right),
@@ -8750,7 +8751,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         { id: "refresh" as const, label: mobileMessage(locale, "common.refresh"), onPress: () => { headerRole.retry(); void client.refresh(); }, disabled: attachmentBusy }
       ] satisfies readonly MobileTaskHeaderAction[]).filter(action => state.taskSource?.kind !== "joined"
         || ["task-sharing", "search", "context", "controls", "refresh"].includes(action.id))} />
-    {state.taskSource?.kind === "joined" && <View style={[styles.queue, { gap: 8 }]}>
+    {state.taskSource?.kind === "joined" && <View style={[styles.queue, readingSurface, { gap: 8 }]}>
       <View style={styles.actionRow}>
         <Action colors={colors} compact label={mobileTaskSharingCopy(locale).stop} disabled={state.busy || state.status !== "connected"}
           onPress={() => void client.controlSharedTask("stop").catch(failure => setLocalError(errorText(failure)))} />
@@ -8769,7 +8770,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           }} />)}
       </ScrollView>}
     </View>}
-    <Text accessibilityLiveRegion="polite" style={[styles.caption, styles.queue, { color: colors.muted }]}>
+    <Text accessibilityLiveRegion="polite" style={[styles.caption, styles.queue, readingSurface, { color: colors.muted }]}>
       {codexReconnect ? mobileMessage(locale, codexReconnect.backoff === "capacity" ? "task.codexCapacityBackoff"
         : codexReconnect.backoff === "rate-limit" ? "task.codexRateLimitBackoff" : "task.codexReconnecting", codexReconnect)
         : mobileMessage(locale, state.liveStatus === "streaming" ? "task.live"
@@ -8779,11 +8780,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     {state.status === "offline" && state.offlineSnapshotAt !== undefined
       && <MobileOfflineNotice cachedAt={state.offlineSnapshotAt} locale={locale} colors={colors} />}
     {state.error && <Banner text={state.error} colors={colors} />}
-    {headerRole.failed && <View accessibilityLiveRegion="polite" style={styles.connectionNotice}>
+    {headerRole.failed && <View accessibilityLiveRegion="polite" style={[styles.connectionNotice, readingSurface]}>
       <Text style={[styles.caption, styles.fill, { color: colors.muted }]}>{mobileMessage(locale, "task.headerRoleUnavailable")}</Text>
       <Action label={mobileMessage(locale, "common.retry")} colors={colors} onPress={headerRole.retry} testID="task.header-role.retry" />
     </View>}
-    {partnerRead.failed && <View accessibilityLiveRegion="polite" style={styles.connectionNotice}>
+    {partnerRead.failed && <View accessibilityLiveRegion="polite" style={[styles.connectionNotice, readingSurface]}>
       <Text style={[styles.caption, styles.fill, { color: colors.muted }]}>{mobileMessage(locale, "partnerDirectory.readFailed")}</Text>
       <Action label={mobileMessage(locale, "common.retry")} colors={colors} onPress={partnerRead.retry} testID="task.partner-read.retry" />
     </View>}
@@ -8944,12 +8945,12 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         {delegatedAffinity.orphanEntries.map((entry) => <View key={entry.key}
           style={searchVisible && searchFocus?.scope === searchScope && searchFocus.sourceKey === entry.key ? { outlineWidth: 1, outlineOffset: 1, outlineColor: colors.accent } : undefined}
           onLayout={(event) => { if (searchOwnerRef.current.scope === searchScope) { searchFooterRef.current.items.set(`delegated/${entry.key}`, event.nativeEvent.layout.y); scrollSearchFooter(); } }}>{renderDelegatedCard(entry)}</View>)}
-        {delegated.phase === "loading" && <View accessibilityLiveRegion="polite" style={styles.connectionNotice}>
+        {delegated.phase === "loading" && <View accessibilityLiveRegion="polite" style={[styles.connectionNotice, readingSurface]}>
           <ActivityIndicator color={colors.muted} />
           <Text style={[styles.caption, styles.fill, { color: colors.muted }]}>{mobileDelegatedTaskMessage(locale, "loading")}</Text>
           <Action label={mobileDelegatedTaskMessage(locale, "cancel")} colors={colors} compact onPress={delegated.cancel} />
         </View>}
-        {(delegated.phase === "error" || delegated.phase === "cancelled") && <View accessibilityLiveRegion="polite" style={styles.connectionNotice}>
+        {(delegated.phase === "error" || delegated.phase === "cancelled") && <View accessibilityLiveRegion="polite" style={[styles.connectionNotice, readingSurface]}>
           <Text style={[styles.caption, styles.fill, { color: colors.muted }]}>{mobileDelegatedTaskMessage(locale,
             delegated.phase === "cancelled" ? "cancelled" : delegated.error ?? "readFailed")}</Text>
           <Action label={mobileDelegatedTaskMessage(locale, "retry")} colors={colors} compact onPress={delegated.retry} />
@@ -8983,7 +8984,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         platform: Platform.OS === "android" || Platform.OS === "ios" ? Platform.OS : "unknown" }} />}
     <View testID="task.controls-viewport" pointerEvents="box-none" style={controlsRegion}>
     {state.window !== undefined && unsentOutbox.length > 0 && <View style={styles.queueRegion} testID="task.local-outbox">
-      <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "task.outbox")}</Text>
+      <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "task.outbox")}</Text>
       <ScrollView nestedScrollEnabled style={styles.queueScroll} contentContainerStyle={styles.queueList} keyboardShouldPersistTaps="handled">
         {unsentOutbox.map((item, index) => <View key={item.id}
           style={[styles.queueCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -9018,7 +9019,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     {(queueItems.length > 0 || retryableQueueItems.length > 0 || sharedQueueResume !== undefined) && <View ref={queueViewportRef} collapsable={false} style={styles.queueRegion}
       onLayout={() => setImageViewportPulse(value => value + 1)}>
       <View style={sharedQueueResume === undefined ? undefined : styles.actionRow}>
-        <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "task.queue")}</Text>
+        <Text style={[styles.section, readingSurface, { color: colors.muted }]}>{mobileMessage(locale, "task.queue")}</Text>
         {sharedQueueResume && <Action label={mobileMessage(locale, sharedQueueResume.pending
           ? "receipt.check" : "task.resumeQueue")} colors={colors} compact disabled={state.busy || queueMutationPending}
           onPress={() => mutateQueue(() => {
@@ -9109,7 +9110,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         onPress={cancelQueueEdit} />
     </View>}
     {inputHandoffApi && !conversationShare.active && <MobileInputHandoffPanel api={inputHandoffApi} colors={colors} locale={locale} />}
-    {partnerRead.partner?.lifecycle === "paused" && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{partnerResumeMessages(locale).paused}</Text>}
+    {partnerRead.partner?.lifecycle === "paused" && <Text accessibilityLiveRegion="polite" style={[readingSurface, { color: colors.muted }]}>{partnerResumeMessages(locale).paused}</Text>}
     {partnerRead.partner && partnerWorkingStatus && !conversationShare.active && interactions.length === 0
       && <View style={[styles.partnerWorkingFrame, { backgroundColor: colors.surface }]}>
         <MobilePartnerWorkingStatus key={partnerWorkingStatus.turnKey} status={partnerWorkingStatus} transport={client.partnerWorkingTransport()}
@@ -10728,7 +10729,7 @@ function InboxConfetti({ colors }: { colors: Colors }) {
   </View>;
 }
 function Banner({ text, colors }: { text: string; colors: Colors }) {
-  return <Text accessibilityRole="alert" style={[styles.warning, { color: colors.negative }]}>{text}</Text>;
+  return <Text accessibilityRole="alert" style={[styles.warning, { color: colors.negative, backgroundColor: colors.canvas ? colors.surface : undefined }]}>{text}</Text>;
 }
 function Notice({ text, colors, locale, onDismiss, dismissAccessibilityLabel }: {
   text: string; colors: Colors; locale: MobileSupportedLocale; onDismiss: () => void;
@@ -10743,7 +10744,8 @@ function Notice({ text, colors, locale, onDismiss, dismissAccessibilityLabel }: 
   </View>;
 }
 function Centered({ label, colors }: { label: string; colors: Colors }) {
-  return <View style={styles.center}><ActivityIndicator color={colors.accent} /><Text style={[styles.description, { color: colors.muted }]}>{label}</Text></View>;
+  return <View style={styles.center}><ActivityIndicator color={colors.accent} /><Text style={[styles.description,
+    { color: colors.muted, backgroundColor: colors.canvas ? colors.surface : undefined }]}>{label}</Text></View>;
 }
 function StartupLoading({ colors, dark, locale }: { colors: Colors; dark: boolean; locale: MobileSupportedLocale }) {
   const label = mobileMessage(locale, "shell.loading");

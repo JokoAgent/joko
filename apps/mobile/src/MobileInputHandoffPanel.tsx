@@ -13,7 +13,7 @@ import { mobileInputHandoffText } from "./mobile-input-handoff-text";
 import { MobileInputHandoffFields } from "./MobileInputHandoffFields";
 import { mobileRadius } from "./mobile-surface-style";
 
-interface Props { readonly api: MobileInputHandoffApi; readonly colors: MobileInteractionSheetColors & { readonly dark?: boolean }; readonly locale: MobileSupportedLocale }
+interface Props { readonly api: MobileInputHandoffApi; readonly colors: MobileInteractionSheetColors & { readonly dark?: boolean; readonly canvas?: string }; readonly locale: MobileSupportedLocale }
 /** Owner-only transient UI. Closing, backgrounding or changing owner destroys its native fields and pixels. */
 export function MobileInputHandoffPanel(props: Props) {
   const [foreground, setForeground] = useState(AppState.currentState === "active"), [occurrence, setOccurrence] = useState(0);
@@ -40,7 +40,8 @@ function PanelScope(props: Props) {
     return () => { active = false; controller.abort(); clearInterval(timer); app.remove(); };
   }, [props.api.ownerKey]);
   return <View style={styles.stack}>{snapshots.map(snapshot => <MobileInputHandoffCard key={`${inputHandoffStepKey(snapshot)}:${snapshot.revision}`}
-    {...props} snapshot={snapshot} />)}{failed && <Text accessibilityLiveRegion="polite" style={{ color: props.colors.muted }}>{mobileInputHandoffText(props.locale, "unavailable")}</Text>}</View>;
+    {...props} snapshot={snapshot} />)}{failed && <Text accessibilityLiveRegion="polite"
+      style={{ color: props.colors.muted, backgroundColor: props.colors.canvas ? props.colors.surface : undefined }}>{mobileInputHandoffText(props.locale, "unavailable")}</Text>}</View>;
 }
 
 export function MobileInputHandoffCard(props: Props & { readonly snapshot: InputHandoffSnapshot }) {

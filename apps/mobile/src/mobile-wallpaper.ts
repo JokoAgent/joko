@@ -67,7 +67,9 @@ function textSurfaceFill(surface: string, visible: number, maxArtwork: number, m
  * the open wallpaper canvas, preserving WCAG AA readability at every visibility setting.
  */
 export function wallpaperReadingFill(surface: string, dark: boolean, appearance?: WallpaperAppearance): string {
-  return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, dark), 4, 0);
+  // The light canvas is darker than the reading surface. At low visibility
+  // even a black image under the scrim can pull muted text below 4.5:1.
+  return textSurfaceFill(surface, wallpaperVisibility(appearance?.visibility ?? null, dark), 4, dark ? 0 : 0x80);
 }
 
 export function wallpaperRaisedFill(surface: string, dark: boolean, appearance?: WallpaperAppearance): string {

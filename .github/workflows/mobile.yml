@@ -158,12 +158,12 @@ jobs:
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/App.runtime-resource-command.test.tsx
           src/mobile-markdown-resources.test.ts src/MobileMarkdownMessage.test.tsx
-          -t 'opens the same explicit Markdown path|opens the linked Workspace preview|recovers an inline file position|bounds failed directory probes|keeps an explicit Workspace link clickable'
+          -t 'opens the same explicit Markdown path|opens the linked Workspace preview|recovers an inline file position|bounds failed directory probes|keeps an explicit Workspace link clickable|protects the task loading, live and retry text'
 
       - name: Verify foreground task header ownership and transport recovery
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose
-          src/MobileNavigationFrame.test.tsx src/network.task-header.test.ts
+          src/MobileNavigationFrame.test.tsx src/network.task-header.test.ts src/MobileInputHandoffPanel.test.tsx
 
       - name: Verify partner call safe areas and the bilingual directory header
         run: >-

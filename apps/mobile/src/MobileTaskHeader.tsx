@@ -38,7 +38,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
   readonly identity?: { readonly mark: ReactNode; readonly label: string; readonly settingsLabel: string;
     readonly disabled: boolean; readonly onOpen: () => void };
   readonly disabled: boolean;
-  readonly colors: { readonly background: string; readonly surface: string; readonly ink: string;
+  readonly colors: { readonly canvas?: string; readonly background: string; readonly surface: string; readonly ink: string;
     readonly muted: string; readonly border: string; readonly negative: string; readonly dark?: boolean };
   readonly locale: MobileSupportedLocale;
   readonly onMenuVisibilityChange: (visible: boolean) => void;
@@ -88,7 +88,8 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
     {list && <MobileTaskHeaderButtons buttons={[list]} colors={colors} focusRef={quickSwitch?.ref} />}
     <MobileTaskHeaderButtons buttons={[back]} colors={colors} focusRef={navigationRef} />
   </View>;
-  const heading = <View style={styles.heading}>
+  const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
+  const heading = <View style={[styles.heading, readingSurface]}>
     <View style={[styles.titleRow, Platform.OS === "ios" && styles.centered]}>
       {pinned && <View accessible accessibilityLabel={mobileMessage(locale, "common.pinned")} testID="task.header.pinned">
         <MobileTaskHeaderIcon id="pin" size={14} color={colors.muted} />
@@ -124,7 +125,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
     [selection !== undefined, drawerMounted, disabled]);
 
   return <>
-    {selection ? <View style={styles.selection} testID="task.header.selection">
+    {selection ? <View style={[styles.selection, readingSurface]} testID="task.header.selection">
       <Pressable accessibilityRole="checkbox" accessibilityLabel={mobileMessage(locale, selection.allSelected ? "share.restoreSelection" : "share.selectAll")}
         accessibilityState={{ checked: selection.allSelected, disabled: selection.busy }} disabled={selection.busy}
         onPress={() => { if (mounted.current && AppState.currentState === "active" && current.current.layout === "selection"

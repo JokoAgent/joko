@@ -176,14 +176,14 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
     ] as const;
 
     for (const theme of themes) {
-      for (const visibility of [null, 0, 16, 22, 50, 80, 100] as const) {
+      for (const visibility of [null, ...Array.from({ length: 101 }, (_, index) => index)]) {
         const appearance = { visibility, blur: 0 };
         const scrimOpacity = wallpaperScrimOpacity(appearance, theme.dark);
         const readingFill = wallpaperReadingFill(theme.surface, theme.dark, appearance);
         const raisedFill = wallpaperRaisedFill(theme.surface, theme.dark, appearance);
         const statusFill = wallpaperReadingFill(theme.background, theme.dark, appearance);
 
-        for (const worstArtwork of ["#000000", "#ffffff"] as const) {
+        for (const worstArtwork of ["#000000", "#ffffff", "#ff00ff", "#00ff00"] as const) {
           const canvas = compositeColor(theme.background, worstArtwork, scrimOpacity);
           const readingBg = compositeFill(readingFill, canvas);
           const raisedBg = compositeFill(raisedFill, canvas);

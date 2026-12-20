@@ -15,7 +15,8 @@ vi.mock("expo-clipboard", () => ({ setStringAsync: native.copy, setImageAsync: n
 vi.mock("react-native", () => {
   const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
   return { View: box, ScrollView: box, KeyboardAvoidingView: box,
-    Text: ({ children, onPress, accessibilityRole }: { children?: ReactNode; onPress?: () => void; accessibilityRole?: string }) => createElement("span", { onClick: onPress, role: accessibilityRole }, children),
+    Text: ({ children, onPress, accessibilityRole, style }: { children?: ReactNode; onPress?: () => void; accessibilityRole?: string; style?: unknown }) =>
+      createElement("span", { onClick: onPress, role: accessibilityRole, "data-style": JSON.stringify(style) }, children),
     Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => visible ? createElement("div", { role: "dialog" }, children) : null,
     Pressable: ({ children, onPress, disabled, accessibilityLabel }: { children?: ReactNode; onPress?: () => void; disabled?: boolean; accessibilityLabel?: string }) =>
       createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel }, children),
@@ -47,6 +48,17 @@ beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); native.listeners.clear(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
 async function render(value: MobileInputHandoffApi) { await act(async () => root.render(createElement(MobileInputHandoffPanel, { api: value, colors, locale: "en" }))); }
+
+it("keeps unavailable input requests readable over a wallpaper", async () => {
+  const owner = api();
+  vi.mocked(owner.list).mockRejectedValue(new Error("offline"));
+  for (const canvas of ["transparent", undefined]) {
+    await act(async () => root.render(createElement(MobileInputHandoffPanel, { api: owner, colors: { ...colors, canvas }, locale: "en" })));
+    const text = host.querySelector("span");
+    expect(text?.textContent).toBe("Input requests are temporarily unavailable.");
+    expect(JSON.parse(text!.getAttribute("data-style")!).backgroundColor).toBe(canvas ? colors.surface : undefined);
+  }
+});
 async function click(label: string) { const target = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`); expect(target, label).not.toBeNull(); await act(async () => target!.click()); }
 async function type(label: string, value: string) { const target = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(target, value); target.dispatchEvent(new Event("input", { bubbles: true })); }); }

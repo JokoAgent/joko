@@ -82,6 +82,25 @@ vi.mock("@expo/ui/swift-ui", async () => {
   };
 });
 
+it("keeps the native task title and notice readable over a wallpaper without covering the rest of the scene", () => {
+  const host = document.createElement("div"), root = createRoot(host);
+  environment.edge = "none";
+  try {
+    for (const canvas of ["transparent", undefined]) {
+      const colors = { canvas, background: "#15191d", surface: "#24292dF4", ink: "#f4f4f2", muted: "#adb6b7", border: "#394246", negative: "#cc634e" };
+      act(() => root.render(createElement(MobileNavigationFrame, { dark: true, children: createElement(MobileTaskHeader, {
+        title: "Current task", subtitle: "Idle", navigationLabel: "Back", onNavigate: vi.fn(), actions: [],
+        disabled: false, colors, locale: "en", onMenuVisibilityChange: vi.fn(), notice: "Queue paused"
+      }) })));
+      const title = host.querySelector('[data-testid="task.header.title"]');
+      const notice = host.querySelector('[data-testid="task.header.notice"]');
+      const heading = title?.parentElement?.parentElement;
+      expect(heading?.contains(notice)).toBe(true);
+      expect(heading?.getAttribute("data-style")?.includes(colors.surface)).toBe(!!canvas);
+    }
+  } finally { act(() => root.unmount()); }
+});
+
 it("uses one UIKit scene across native, inline, rail and share headers while retiring stale native actions", () => {
   const host = document.createElement("div"), root = createRoot(host), files = vi.fn(), back = vi.fn(), toggle = vi.fn();
   environment.edge = "none";
