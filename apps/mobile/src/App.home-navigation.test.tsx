@@ -860,20 +860,22 @@ it("switches a shared batch to a saved computer only from its current unbound pr
   expect(claimIncomingShare).not.toHaveBeenCalled();
 });
 
+const sessionIdForShare = "same-task";
+function withIncomingTask(base: MobileState): MobileState {
+  const owner = create(SnapshotSchema, { ...base.owner!,
+    sessions: [create(SessionSchema, { sessionId: sessionIdForShare, displayName: "Share recipient", targetId: "project", backendId: "backend" })],
+    targets: [create(TargetSchema, { targetId: "project", displayName: "Owned project", backendId: "backend", state: TargetState.ACTIVE })],
+    backends: [create(BackendDescriptorSchema, { backendId: "backend", capabilities: create(CapabilityManifestSchema, {
+      capabilities: [create(CapabilitySchema, { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED })]
+    }) })]
+  });
+  return { ...base, owner, detail: owner };
+}
+
 it("discards a late existing-task selection after the share changes computers", async () => {
   const { a, b, batch, epoch, show } = prepareUnboundShare();
-  const sessionId = "same-task";
-  const withSameTask = (base: MobileState): MobileState => {
-    const owner = create(SnapshotSchema, { ...base.owner!,
-      sessions: [create(SessionSchema, { sessionId, displayName: "Share recipient", targetId: "project", backendId: "backend" })],
-      targets: [create(TargetSchema, { targetId: "project", displayName: "Owned project", backendId: "backend", state: TargetState.ACTIVE })],
-      backends: [create(BackendDescriptorSchema, { backendId: "backend", capabilities: create(CapabilityManifestSchema, {
-        capabilities: [create(CapabilitySchema, { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED })]
-      }) })]
-    });
-    return { ...base, owner, detail: owner };
-  };
-  const original = withSameTask(a);
+  const sessionId = sessionIdForShare;
+  const original = withIncomingTask(a);
   const label = "Share recipient · Owned project · same-tas";
   incomingShareSnapshot = { ...incomingShareSnapshot, batch: { ...batch, boundProfileId: original.activeProfileId! } };
   await show(original);
@@ -884,12 +886,66 @@ it("discards a late existing-task selection after the share changes computers", 
   const signal = select.mock.calls[0]?.[1];
   expect(signal?.aborted).toBe(false);
   epoch.mockReturnValue("B/2");
-  await show({ ...withSameTask(b), selectedId: sessionId });
+  await show({ ...withIncomingTask(b), selectedId: sessionId });
   expect(signal?.aborted).toBe(true);
   epoch.mockReturnValue("A/3");
   await show({ ...original, selectedId: sessionId });
   await act(async () => release());
   expect(button(label).getAttribute("aria-selected")).toBe("false");
+  expect(claimIncomingShare).not.toHaveBeenCalled();
+});
+
+it("retires a pending share selection when the user switches to a new-task draft", async () => {
+  const { a, batch, show } = prepareUnboundShare();
+  const original = withIncomingTask(a);
+  incomingShareSnapshot = { ...incomingShareSnapshot, batch: { ...batch, boundProfileId: original.activeProfileId! } };
+  await show(original);
+  await press(message("incoming.existingTaskDraft"));
+  let release!: () => void;
+  select.mockImplementationOnce(async () => new Promise<void>(resolve => { release = resolve; }));
+  const label = "Share recipient · Owned project · same-tas";
+  const queued = nativePresses.get(button(label))!;
+  await press(label);
+  const signal = select.mock.calls[0]?.[1];
+  await press(message("incoming.newTaskDraft"));
+  await show({ ...original, selectedId: sessionIdForShare });
+  await act(async () => release());
+  expect(signal?.aborted).toBe(true);
+  expect(button(message("incoming.newTaskDraft")).getAttribute("aria-selected")).toBe("true");
+  await act(async () => queued());
+  await press(message("incoming.existingTaskDraft"));
+  await act(async () => queued());
+  expect(select).toHaveBeenCalledOnce();
+  expect(claimIncomingShare).not.toHaveBeenCalled();
+});
+
+it("rechecks the chosen partner on return from a shared task selection", async () => {
+  const { a, batch, show } = prepareUnboundShare();
+  const original = withIncomingTask(a);
+  const { mobilePartnerRosterSourceKey, MobilePartnerRoster } = await import("./mobile-partner-roster");
+  const profile = original.saved[0]!;
+  const shard = {
+    source: { key: mobilePartnerRosterSourceKey(profile), profile, current: true }, status: "online",
+    refreshing: false, display: [], displayTotal: 0,
+    catalog: { partners: [{ partnerId: "original", displayName: "Original partner", canonicalSessionId: sessionIdForShare,
+      lifecycle: "active", initializationState: "ready", updatedAt: 1 }] }
+  };
+  const roster = vi.spyOn(MobilePartnerRoster.prototype, "snapshot", "get")
+    .mockReturnValue([shard] as unknown as typeof MobilePartnerRoster.prototype.snapshot);
+  onTestFinished(() => { roster.mockRestore(); });
+  incomingShareSnapshot = { ...incomingShareSnapshot, batch: { ...batch, boundProfileId: original.activeProfileId! } };
+  await show(original);
+  await press(message("incoming.partnerDraft"));
+  let release!: () => void;
+  select.mockImplementationOnce(async () => new Promise<void>(resolve => { release = resolve; }));
+  await press("Original partner");
+  expect(select).toHaveBeenCalledOnce();
+  roster.mockReturnValue([{ ...shard, catalog: { partners: [
+    { ...shard.catalog.partners[0], partnerId: "next", displayName: "Replacement partner" }
+  ] } }] as unknown as typeof MobilePartnerRoster.prototype.snapshot);
+  await show({ ...original, selectedId: sessionIdForShare });
+  await act(async () => release());
+  expect(button("Replacement partner").getAttribute("aria-selected")).toBe("false");
   expect(claimIncomingShare).not.toHaveBeenCalled();
 });
 

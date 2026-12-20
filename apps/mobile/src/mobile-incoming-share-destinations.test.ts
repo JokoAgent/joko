@@ -18,6 +18,11 @@ describe("mobile incoming-share task destinations", () => {
     const owner = {
       sessions: [
         { sessionId: "ready", targetId: "active", backendId: "text" },
+        { sessionId: "archived", targetId: "active", backendId: "text", archived: true },
+        { sessionId: "worker", targetId: "active", backendId: "text", collaborationWorker: {} },
+        { sessionId: "hidden", targetId: "active", backendId: "text", hidden: true },
+        { sessionId: "draft", targetId: "active", backendId: "text", provisionalDraftId: "pending" },
+        { sessionId: "aside", targetId: "active", backendId: "text", derivationOrigin: { sideChat: true } },
         { sessionId: "duplicate", targetId: "active", backendId: "text" },
         { sessionId: "duplicate", targetId: "active", backendId: "text" },
         { sessionId: "inactive", targetId: "retired", backendId: "text" },
@@ -109,7 +114,10 @@ describe("mobile incoming-share task destinations", () => {
       }
     ] as unknown as MobilePartnerRosterShard[];
 
-    const result = mobileIncomingSharePartnerDestinations(shards, owner, "p-bound");
+    const result = mobileIncomingSharePartnerDestinations(shards, owner, "p-bound", "bound");
+    expect(mobileIncomingSharePartnerDestinations(shards, owner, "p-bound", "replacement")).toEqual([]);
+    expect(mobileIncomingSharePartnerDestinations([shards[1]!, ...shards], owner, "p-bound", "bound")).toEqual([]);
+    expect(mobileIncomingSharePartnerDestinations(shards, owner, "p-other", "other")).toEqual([]);
     expect(result).toEqual([
       { partnerId: "ready-1", displayName: "Ada", sessionId: "sess-a", targetId: "t-a", online: true, updatedAt: 500 },
       { partnerId: "paused-1", displayName: "Paused Bot", online: false, updatedAt: 400, reason: "paused" },
@@ -142,10 +150,13 @@ describe("mobile incoming-share task destinations", () => {
       }
     ] as unknown as MobilePartnerGroupRosterShard[];
 
-    expect(mobileIncomingShareGroupDestinations(shards, "p-bound", "owner-live")).toEqual([
+    expect(mobileIncomingShareGroupDestinations(shards, "p-bound", "owner-live", "replacement")).toEqual([]);
+    expect(mobileIncomingShareGroupDestinations(shards, "p-other", "owner-live", "other")).toEqual([]);
+    expect(mobileIncomingShareGroupDestinations([shards[1]!, ...shards], "p-bound", "owner-live", "bound")).toEqual([]);
+    expect(mobileIncomingShareGroupDestinations(shards, "p-bound", "owner-live", "bound")).toEqual([
       { groupId: "g-1", name: "Design Crew", memberCount: 3, online: true, updatedAt: 20_000 }
     ]);
-    expect(mobileIncomingShareGroupDestinations(shards, "p-bound", undefined)).toEqual([
+    expect(mobileIncomingShareGroupDestinations(shards, "p-bound", undefined, "bound")).toEqual([
       { groupId: "g-1", name: "Design Crew", memberCount: 3, online: false, updatedAt: 20_000, reason: "unavailable" }
     ]);
   });

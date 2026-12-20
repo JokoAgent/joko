@@ -79,7 +79,8 @@ export function mobileIncomingShareTaskDestinations(
     sessionCounts.set(session.sessionId, (sessionCounts.get(session.sessionId) ?? 0) + 1);
   }
   return owner.sessions.filter((session) => {
-    if (sessionCounts.get(session.sessionId) !== 1) return false;
+    if (!session.sessionId || sessionCounts.get(session.sessionId) !== 1 || session.archived || session.hidden
+      || session.provisionalDraftId || session.derivationOrigin?.sideChat || session.collaborationWorker) return false;
     const targets = owner.targets.filter((target) => target.targetId === session.targetId);
     const backends = owner.backends.filter((backend) => backend.backendId === session.backendId);
     if (targets.length !== 1 || backends.length !== 1) return false;
@@ -123,10 +124,10 @@ export function mobileIncomingShareOrderedTasks(
 export function mobileIncomingSharePartnerDestinations(
   shards: readonly MobilePartnerRosterShard[],
   owner: Pick<Snapshot, "sessions" | "targets" | "backends"> | undefined,
-  boundProfileId: string | undefined
+  boundProfileId: string | undefined,
+  sourceKey: string
 ): readonly MobileIncomingSharePartnerDestination[] {
-  if (!boundProfileId) return [];
-  const shard = shards.find((item) => item.source.profile.profileId === boundProfileId);
+  const shard = currentShareRoster(shards, boundProfileId, sourceKey);
   if (!shard) return [];
   const validTasks = new Map(
     mobileIncomingShareTaskDestinations(owner).map((session) => [session.sessionId, session] as const)
@@ -196,10 +197,10 @@ export function mobileIncomingSharePartnerDestinations(
 export function mobileIncomingShareGroupDestinations(
   shards: readonly MobilePartnerGroupRosterShard[],
   boundProfileId: string | undefined,
-  groupApiOwnerKey: string | undefined
+  groupApiOwnerKey: string | undefined,
+  sourceKey: string
 ): readonly MobileIncomingShareGroupDestination[] {
-  if (!boundProfileId) return [];
-  const shard = shards.find((item) => item.source.profile.profileId === boundProfileId);
+  const shard = currentShareRoster(shards, boundProfileId, sourceKey);
   if (!shard) return [];
   if (shard.status === "online" && shard.catalog) {
     const liveReady = groupApiOwnerKey !== undefined;
@@ -227,4 +228,13 @@ export function mobileIncomingShareGroupDestinations(
     updatedAt: group.updatedAt,
     reason: "offline"
   }));
+}
+
+function currentShareRoster<T extends MobilePartnerRosterShard | MobilePartnerGroupRosterShard>(
+  shards: readonly T[], profileId: string | undefined, sourceKey: string
+): T | undefined {
+  if (!profileId) return;
+  const matches = shards.filter(item => item.source.profile.profileId === profileId);
+  const shard = matches.length === 1 ? matches[0] : undefined;
+  return shard?.source.current && shard.source.key === sourceKey ? shard : undefined;
 }
