@@ -52,6 +52,44 @@ test("background retirement rejects late effects and the same current view can r
 });
 
 async function settle() { for (let index = 0; index < 20; index++) await Promise.resolve(); }
+test("reconnects the original group to fresh reads and actions without accepting a different authority", async () => {
+  const first = api(), next = api(), view = new PartnerGroupViewController(first);
+  try {
+    view.select(group.id); view.setActive(true); await ready(view);
+    view.setActive(false);
+    assert.throws(() => view.setActive(true, { ...next, ownerKey: "node-two" }), /owner changed/);
+    assert.equal(view.api, first);
+    let finish;
+    const original = next.get;
+    next.get = (...args) => new Promise(resolve => { finish = () => resolve(original(...args)); });
+    view.setActive(true, next);
+    await settle();
+    assert.equal(view.state.selectedId, group.id);
+    assert.equal(view.state.refreshing, true);
+    finish(); await settle();
+    assert.equal(view.state.refreshing, false);
+    view.markVisible(5n);
+    assert.deepEqual(next.reads, [[group.id, 5n]]);
+    assert.deepEqual(first.reads, []);
+    assert.equal(await view.action(async () => view.api, false, true), next);
+  } finally { view.dispose(); }
+});
+test("retries a visible cursor on the new connection even when its old acknowledgement settles late", async () => {
+  const first = api(), next = api(), view = new PartnerGroupViewController(first);
+  let fail;
+  first.markRead = () => new Promise((_, reject) => { fail = reject; });
+  try {
+    view.select(group.id); view.setActive(true); await ready(view);
+    view.markVisible(5n); view.setActive(false);
+    view.setActive(true, next); await settle();
+    assert.deepEqual(next.reads, []);
+    view.markVisible(5n);
+    assert.deepEqual(next.reads, [[group.id, 5n]]);
+    fail(new Error("Connection retired")); await settle();
+    view.markVisible(5n);
+    assert.deepEqual(next.reads, [[group.id, 5n]]);
+  } finally { view.dispose(); }
+});
 test("refreshes a changed group projection at a stable cursor and never orders digests as revisions", async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const source = api(), view = new PartnerGroupViewController(source);

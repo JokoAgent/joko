@@ -26,6 +26,8 @@ type GroupMethod<M extends { readonly input: DescMessage; readonly output: DescM
 export type PartnerGroupRpc = { readonly [K in keyof typeof PartnerGroupService.method]: GroupMethod<(typeof PartnerGroupService.method)[K]> };
 export interface PartnerGroupApi {
   readonly ownerKey: string;
+  /** One authenticated transport lifetime. Reconnecting can keep the same owner. */
+  readonly connectionSignal?: AbortSignal;
   newRequestId(): string;
   list(signal: AbortSignal): Promise<ListPartnerGroupsResponse>;
   create(revision: bigint, name: string, memberIds: readonly string[], requestId: string, signal: AbortSignal): Promise<PartnerGroupSummary>;

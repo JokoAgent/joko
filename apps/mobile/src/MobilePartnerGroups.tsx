@@ -46,10 +46,14 @@ export function useMobilePartnerGroups(api: wire.PartnerGroupApi | undefined, sc
     return true;
   }, [api, state.status, state.error]);
   useEffect(() => {
-    if (!view) return; view.setActive(active && AppState.currentState === "active");
-    const subscription = AppState.addEventListener("change", value => view.setActive(active && value === "active"));
-    return () => { subscription.remove(); view.setActive(false); };
-  }, [view, api?.ownerKey, active]);
+    if (!view) return;
+    const resume = (foreground: boolean) => view.setActive(active && foreground && !api?.connectionSignal?.aborted, api);
+    const retire = () => view.setActive(false);
+    resume(AppState.currentState === "active");
+    api?.connectionSignal?.addEventListener("abort", retire);
+    const subscription = AppState.addEventListener("change", value => resume(value === "active"));
+    return () => { subscription.remove(); api?.connectionSignal?.removeEventListener("abort", retire); retire(); };
+  }, [view, api?.ownerKey, api?.connectionSignal, active]);
   useEffect(() => { view?.select(selectedId); }, [view, selectedId]);
   return { view, state };
 }

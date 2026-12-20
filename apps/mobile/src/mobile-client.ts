@@ -2830,7 +2830,8 @@ export class MobileClient {
     const api = this.network.partnerGroupApi(context.credential, context.authorityKey, this.newId, signal => {
       signal.throwIfAborted(); if (this.#partnerPrivateAuthorityKey(this.#state) !== context.authorityKey || this.#credential !== context.credential) throw new Error("Partner group owner changed.");
     });
-    return { ...api, markRead: (groupId, throughSequence, signal) => this.#recordViewedPartnerConversation(context.credential, epoch,
+    return { ...api, connectionSignal: this.#abort?.signal,
+      markRead: (groupId, throughSequence, signal) => this.#recordViewedPartnerConversation(context.credential, epoch,
       { kind: "local", groupId, throughSequence: throughSequence.toString() }, signal, (row, active) => {
         if (row.kind !== "local") throw new Error("The original local group changed.");
         return api.markRead(row.groupId, BigInt(row.throughSequence), active);

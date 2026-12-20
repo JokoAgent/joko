@@ -22,7 +22,7 @@ export interface PartnerGroupViewState {
 /** Both clients observe the same authoritative pages; drafts stay in their owning surface. */
 export class PartnerGroupViewController {
   readonly #listeners = new Set<() => void>();
-  readonly #readThrough = new Map<string, bigint>();
+  readonly #readThrough = new Map<string, { sequence: bigint; pending?: AbortSignal }>();
   #state: PartnerGroupViewState = { status: "loading", refreshing: false, busy: false };
   #abort: AbortController | undefined;
   #epoch = 0;
@@ -30,24 +30,32 @@ export class PartnerGroupViewController {
   #readEpoch = 0;
   #disposed = false;
   #refresh: GroupRefresh | undefined;
-  constructor(readonly api: PartnerGroupApi) {}
+  #api: PartnerGroupApi;
+  constructor(api: PartnerGroupApi) { this.#api = api; }
+  get api(): PartnerGroupApi { return this.#api; }
   get state(): PartnerGroupViewState { return this.#state; }
   subscribe = (listener: () => void): (() => void) => { this.#listeners.add(listener); return () => this.#listeners.delete(listener); };
   #update(patch: Partial<PartnerGroupViewState>): void {
     if (this.#disposed) return; this.#state = { ...this.#state, ...patch }; for (const listener of this.#listeners) listener();
   }
-  setActive(active: boolean): void {
+  setActive(active: boolean, connection = this.#api): void {
+    if (connection.ownerKey !== this.#api.ownerKey) throw new Error("The group owner changed.");
     this.#abort?.abort(); this.#abort = undefined; this.#epoch++;
     if (!active || this.#disposed) { this.#update({ status: "offline", refreshing: false, busy: false }); return; }
+    // Keep the selected group and its pending picker for this authority, but
+    // retire every callback that was bound to the previous connection.
+    const reconnected = connection !== this.#api;
+    this.#api = connection;
     const abort = this.#abort = new AbortController(), epoch = this.#epoch;
-    this.#update({ status: this.#state.catalog ? "ready" : "loading", refreshing: true });
-    void this.#observe(epoch, abort.signal);
+    this.#update({ status: !reconnected && this.#state.catalog ? "ready" : "loading", refreshing: true, busy: false });
+    void this.#observe(epoch, abort.signal, reconnected);
   }
   #current(epoch: number, signal: AbortSignal): boolean { return !this.#disposed && epoch === this.#epoch && !signal.aborted; }
-  async #observe(epoch: number, signal: AbortSignal): Promise<void> {
+  async #observe(epoch: number, signal: AbortSignal, refreshDetail: boolean): Promise<void> {
     try {
       while (this.#current(epoch, signal)) {
-        await this.#refreshCurrent(epoch, signal, false, false);
+        await this.#refreshCurrent(epoch, signal, refreshDetail, false);
+        refreshDetail = false;
         if (!this.#current(epoch, signal)) return;
         await groupRefreshDelay(signal);
       }
@@ -136,11 +144,18 @@ export class PartnerGroupViewController {
   }
   markVisible(throughSequence: bigint): void {
     const id = this.#state.selectedId, signal = this.#abort?.signal;
-    if (!id || !signal || signal.aborted || throughSequence <= (this.#readThrough.get(id) ?? 0n)) return;
+    if (!id || !signal || signal.aborted || this.#state.status !== "ready" || throughSequence <= 0n) return;
+    const previous = this.#readThrough.get(id);
+    if (previous && !previous.pending?.aborted && throughSequence <= previous.sequence) return;
     const detail = this.#state.detail?.detail;
     if (detail?.group?.id !== id || !detail.messages.some(message => message.sequence === throughSequence)) return;
-    this.#readThrough.set(id, throughSequence);
-    void this.api.markRead(id, throughSequence, signal).catch(() => { if (this.#readThrough.get(id) === throughSequence) this.#readThrough.delete(id); });
+    const receipt = { sequence: throughSequence, pending: signal };
+    this.#readThrough.set(id, receipt);
+    void this.api.markRead(id, throughSequence, signal).then(() => {
+      if (!signal.aborted && this.#readThrough.get(id) === receipt) this.#readThrough.set(id, { sequence: throughSequence });
+    }, () => {
+      if (this.#readThrough.get(id) === receipt) this.#readThrough.delete(id);
+    });
   }
   async action<T>(run: (signal: AbortSignal) => Promise<T>, refresh = true, throwOnError = false): Promise<T | undefined> {
     const signal = this.#abort?.signal; if (this.#state.busy || !signal || signal.aborted || this.#state.status !== "ready") {

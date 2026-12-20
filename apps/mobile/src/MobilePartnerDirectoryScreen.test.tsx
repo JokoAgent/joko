@@ -603,6 +603,27 @@ it.each(["original", "changed revision", "other owner"])("checks the %s local gr
   } finally { picker.mockRestore(); }
 });
 
+it.each(["picker", "transport"])("rebinds visible group receipts to the same pairing after %s retirement", async mode => {
+  const f = groupFixture(), active = transport(), m = groupWire.partnerGroupMessages("en");
+  const mount = (groupApi?: groupWire.PartnerGroupApi) =>
+    render(active, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { ...f.props, groupApi });
+  const first = new AbortController();
+  await mount({ ...f.api, connectionSignal: first.signal });
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  await press(m.settings);
+  if (mode === "picker") await mount();
+  act(() => first.abort());
+  const restored = { ...f.api, connectionSignal: new AbortController().signal, markRead: vi.fn(async () => undefined), get: vi.fn(f.api.get) };
+  await mount(restored);
+  expect(restored.markRead).not.toHaveBeenCalled();
+  const backs = container.querySelectorAll<HTMLButtonElement>(`button[aria-label="${m.back}"]`);
+  await act(async () => backs[backs.length - 1]!.click());
+  await act(async () => native.viewable!({ viewableItems: [{ item: f.message, isViewable: true }] }));
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  expect(restored.get).toHaveBeenCalled();
+  expect(restored.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 5n, expect.any(AbortSignal));
+});
+
 it("keeps an unread group behind settings until its own message is visible again", async () => {
   const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
   await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
