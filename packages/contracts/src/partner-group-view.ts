@@ -64,6 +64,11 @@ export class PartnerGroupViewController {
     } catch (error) { if (this.#current(epoch, signal)) this.#update({ status: "error", refreshing: false, error: errorText(error) }); }
   }
   async refresh(): Promise<void> {
+    if (!this.#abort && this.#state.status === "error") {
+      this.setActive(true);
+      await this.#refresh?.promise;
+      return;
+    }
     const signal = this.#abort?.signal; if (!signal || signal.aborted) return;
     this.#catalogReadEpoch++; this.#readEpoch++;
     await this.#refreshCurrent(this.#epoch, signal, true, true);
@@ -108,11 +113,8 @@ export class PartnerGroupViewController {
         } while (refresh.again && this.#current(epoch, signal));
       } catch (error) {
         if (!this.#current(epoch, signal)) return;
-        if (groupReadDenied(error)) {
-          this.#abort?.abort();
-          this.#abort = undefined;
-          this.#update({ status: "error", error: errorText(error), catalog: undefined, detail: undefined, refreshing: false, busy: false });
-        } else this.#update({ status: "error", error: errorText(error) });
+        if (groupReadDenied(error)) this.#stopDenied(error);
+        else this.#update({ status: "error", error: errorText(error) });
       } finally {
         if (this.#refresh === refresh) this.#refresh = undefined;
         if (this.#current(epoch, signal)) this.#update({ refreshing: false });
@@ -120,14 +122,28 @@ export class PartnerGroupViewController {
     })();
     return refresh.promise;
   }
+  #stopDenied(error: unknown): void {
+    this.#abort?.abort();
+    this.#abort = undefined;
+    this.#update({ status: "error", error: errorText(error), catalog: undefined, detail: undefined, refreshing: false, busy: false });
+  }
   select(id: string | undefined): void {
-    this.#readEpoch++; this.#update({ selectedId: id, detail: undefined, error: undefined });
+    // A denied read stopped the directory too. Keep its retry action on Back.
+    this.#readEpoch++; this.#update({ selectedId: id, detail: undefined, error: this.#abort ? undefined : this.#state.error });
     const signal = this.#abort?.signal;
     if (id && signal && !signal.aborted) void this.#refreshCurrent(this.#epoch, signal, true, false);
   }
+  async #page(groupId: string, before: bigint | undefined, signal: AbortSignal): Promise<GetPartnerGroupResponse | undefined> {
+    try { return await boundedGroupRead(signal, current => this.api.get(groupId, before, current)); }
+    catch (error) {
+      if (signal.aborted || this.#state.selectedId !== groupId) return;
+      if (!groupReadDenied(error)) throw error;
+      this.#stopDenied(error);
+    }
+  }
   async #detail(groupId: string, signal: AbortSignal): Promise<void> {
-    const epoch = this.#epoch, read = ++this.#readEpoch, response = await boundedGroupRead(signal, current => this.api.get(groupId, undefined, current));
-    if (!this.#current(epoch, signal) || read !== this.#readEpoch || this.#state.selectedId !== groupId) return;
+    const epoch = this.#epoch, read = ++this.#readEpoch, response = await this.#page(groupId, undefined, signal);
+    if (!response || !this.#current(epoch, signal) || read !== this.#readEpoch || this.#state.selectedId !== groupId) return;
     if (this.#stale(response)) throw new Error("The group changed during refresh.");
     const previous = this.#state.detail?.detail, incoming = response.detail!;
     this.#update({ detail: { ...response, detail: mergeDetail(previous, incoming) } });
@@ -142,8 +158,8 @@ export class PartnerGroupViewController {
     const first = previous?.detail?.messages[0]; if (!selectedId || !first || !signal || signal.aborted || !previous.detail?.hasMoreBefore) return;
     const epoch = this.#epoch;
     await this.action(async current => {
-      const response = await boundedGroupRead(current, signal => this.api.get(selectedId, first.sequence, signal));
-      if (!this.#current(epoch, current) || this.#state.selectedId !== selectedId || this.#stale(response)) return;
+      const response = await this.#page(selectedId, first.sequence, current);
+      if (!response || !this.#current(epoch, current) || this.#state.selectedId !== selectedId || this.#stale(response)) return;
       const latest = this.#state.detail;
       if (latest?.detail) this.#update({ detail: { ...latest, detail: { ...latest.detail, messages: mergeMessages(response.detail!.messages, latest.detail.messages),
         plans: mergePlans(response.detail!.plans, latest.detail.plans), hasMoreBefore: response.detail!.hasMoreBefore } } });

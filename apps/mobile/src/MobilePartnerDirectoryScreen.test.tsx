@@ -638,6 +638,20 @@ it("keeps a denied group read stopped until the user refreshes the same connecti
   expect(container.textContent).toContain(f.group.name);
 });
 
+it("keeps group access recovery available after going back from a denied group", async () => {
+  const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
+  vi.mocked(f.api.get).mockRejectedValueOnce(new Error("Permission denied for this group"));
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  await press(m.back);
+  expect(container.textContent).toContain("Permission denied for this group");
+  expect(container.textContent).not.toContain(f.group.name);
+  await press(m.refresh);
+  expect(container.textContent).toContain(f.group.name);
+  expect(f.api.get).toHaveBeenCalledOnce();
+  expect(f.api.markRead).not.toHaveBeenCalled();
+});
+
 it("keeps an unread group behind settings until its own message is visible again", async () => {
   const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
   await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);

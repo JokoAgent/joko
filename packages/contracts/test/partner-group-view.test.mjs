@@ -118,6 +118,49 @@ for (const code of [7, 16]) test(`stops polling and retires group content on Con
     assert.equal(view.state.error, undefined);
   } finally { view.dispose(); }
 });
+test("retires visible history after a denied older page and lets the directory refresh explicitly", async () => {
+  const source = api(), view = new PartnerGroupViewController(source);
+  try {
+    view.select(group.id); view.setActive(true); await ready(view);
+    const get = source.get;
+    source.get = async (id, cursor) => {
+      if (cursor) throw Object.assign(new Error("Group access changed."), { code: 7 });
+      return get(id, cursor);
+    };
+    await view.older();
+    assert.equal(view.state.status, "error");
+    assert.equal(view.state.catalog, undefined);
+    assert.equal(view.state.detail, undefined);
+    assert.equal(view.state.busy, false);
+    view.markVisible(5n);
+    assert.deepEqual(source.reads, []);
+    view.select(undefined);
+    assert.equal(view.state.error, "Group access changed.");
+    await view.refresh(); await settle();
+    assert.equal(view.state.status, "ready");
+    assert.equal(view.state.catalog.groups[0].id, group.id);
+    assert.equal(view.state.error, undefined);
+    assert.equal(view.state.detail, undefined);
+  } finally { view.dispose(); }
+});
+test("ignores a denied detail for a group the user already left", async () => {
+  const source = api(), view = new PartnerGroupViewController(source);
+  const next = { ...group, id: "group-two" };
+  source.list = async () => create(ListPartnerGroupsResponseSchema, { groups: [group, next], changeSequence: 1n });
+  let deny;
+  source.get = async id => {
+    if (id === group.id) await new Promise((_, reject) => { deny = reject; });
+    return create(GetPartnerGroupResponseSchema, { detail: { group: next } });
+  };
+  try {
+    view.select(group.id); view.setActive(true); await settle();
+    view.select(next.id); deny(Object.assign(new Error("Group access changed."), { code: 7 }));
+    await settle();
+    assert.equal(view.state.status, "ready");
+    assert.equal(view.group().id, next.id);
+    assert.equal(view.state.error, undefined);
+  } finally { view.dispose(); }
+});
 test("refreshes a changed group projection at a stable cursor and never orders digests as revisions", async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const source = api(), view = new PartnerGroupViewController(source);
