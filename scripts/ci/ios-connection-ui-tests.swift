@@ -850,9 +850,14 @@ final class JokoConnectionUITests: XCTestCase {
         wait(composer, "value == 'Check my connection'")
         press("Send")
         XCTAssertTrue(app.staticTexts["Check the connection on this phone."].firstMatch.waitForExistence(timeout: 45))
+        let autoStop = app.switches["Stop recording automatically after 24 hours"].firstMatch
+        wait(autoStop, "exists == true AND value == '1'")
         press("Enable recording")
         let consent = app.buttons["Share diagnostics"].firstMatch
         wait(consent, "exists == true AND enabled == true")
+        XCTAssertTrue(app.staticTexts["Since recording started"].firstMatch.waitForExistence(timeout: 10))
+        let estimate = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "About [1-9][0-9]* KB")).firstMatch
+        XCTAssertTrue(estimate.waitForExistence(timeout: 10))
         _ = try observe("record")
         screenshot("diagnostics-recording")
         tapModelControl(consent, "explicitly share a redacted diagnostic journal")

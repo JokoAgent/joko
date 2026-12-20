@@ -139,6 +139,7 @@ jobs:
           src/mobile-composer-rich-input-html.test.ts src/mobile-widget-refresh.test.tsx src/remote-desktop-viewer-mouse.test.ts
           src/native-photo-library-boundary.test.mjs src/mobile-iroh-native.test.ts src/mobile-workspace-inputs.test.ts
           src/mobile-photo-native.test.ts src/mobile-photo-library.test.ts src/mobile-attachment-camera.test.ts
+          src/MobilePhoneDiagnosticsCard.test.tsx src/mobile-diagnostics.test.ts src/native-mobile-diagnostics-boundary.test.mjs
           src/mobile-pdf-viewer-runtime.test.ts src/mobile-partner-voice.test.ts src/mobile-partner-audio.test.ts
           src/mobile-voice-input.test.ts src/mobile-realtime-audio.test.ts
           src/composer-draft-store.test.ts src/interaction-draft-store.test.ts

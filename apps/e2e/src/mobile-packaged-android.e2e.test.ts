@@ -68,7 +68,8 @@ const evidenceSteps = {
   "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
   "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger"] },
   "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details"] },
-  "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-tool-purpose", "recording-does-not-send", "one-verified-original-phone-journal"] },
+  "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-tool-purpose", "automatic-stop-selected",
+    "recording-does-not-send", "current-recording-range", "journal-size-estimate", "one-verified-original-phone-journal"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "only-selected-invitation-revoked", "remaining-invitation-refreshed", "no-extra-run"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
@@ -1079,8 +1080,12 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<vo
     if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
     await tap("Send");
     await waitNode(item => shows(item, diagnosticsPurpose), "the original Pi diagnostic request", 45_000);
+    await waitNode(item => item.checked === true && shows(item, "Stop recording automatically after 24 hours"),
+      "automatic stop selected on the original request");
     await tap("Enable recording");
     await waitNode(item => item.enabled && shows(item, "Share diagnostics"), "separate consent after enabling recording");
+    await waitNode(item => shows(item, "Since recording started"), "the current recording scope");
+    await waitNode(item => /^About [1-9][0-9]* KB$/u.test(item.text ?? ""), "the nonempty redacted journal estimate");
     await second.verifyRecording();
     await screenshot("diagnostics-recording");
     await tap("Share diagnostics");
