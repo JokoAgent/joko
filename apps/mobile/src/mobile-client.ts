@@ -9784,7 +9784,8 @@ export class MobileClient {
           || !sameMobileTimelinePreviewArtifact(current.artifact, timeline.artifact)) throw new Error("The canonical Timeline text file changed.");
       } else if (entry) {
         const context = this.#filesContext();
-        const directory = await this.network.listWorkspaceDirectory(credential, entry.workspaceId, workspaceParentPath(entry.relativePath), signal);
+        const directory = await this.#readWorkspacePreviewSource(credential, preview, signal, () =>
+          this.network.listWorkspaceDirectory(credential, entry.workspaceId, workspaceParentPath(entry.relativePath), signal));
         assertCurrent(signal);
         const matches = directory.entries.filter((item) => item.relativePath === entry.relativePath); const current = matches.length === 1 ? matches[0] : undefined;
         if (!directory.revision || action === "copy" && pager?.window.kind === "workspace" && directory.revision !== pager.window.revision
@@ -9807,6 +9808,23 @@ export class MobileClient {
     return { path, assertCurrent, revalidate };
   }
 
+  async #readWorkspacePreviewSource<T>(credential: PairedCredential, preview: MobileFilePreview | undefined, signal: AbortSignal,
+    read: () => Promise<T>): Promise<T> {
+    const { authorityKey } = this.#state.files;
+    const epoch = this.#epoch, filesEpoch = this.#filesEpoch;
+    try { return await read(); }
+    catch (error) {
+      // Only a denial of the original Workspace read retires the visible page.
+      // A transport failure or a system share cancellation is not a revocation.
+      if (!signal.aborted && this.#credential === credential && authorityKey && this.#currentFiles(filesEpoch, authorityKey)
+        && preview && this.#state.files.preview === preview) {
+        if ((error as { code?: number })?.code === Code.PermissionDenied) this.closeFilesPreview();
+        else if (isRevoked(error)) await this.#invalidateRevokedOwnerRead(error, epoch, credential);
+      }
+      throw error;
+    }
+  }
+
   async #assertWorkspaceTextUnchanged(credential: PairedCredential, preview: Extract<MobileFilePreview, { kind: "text" }>,
     signal: AbortSignal, assertCurrent: () => void): Promise<void> {
     assertCurrent();
@@ -9814,7 +9832,8 @@ export class MobileClient {
     if (!entry?.revision || entry.kind !== FileKind.REGULAR || entry.relativePath !== preview.workspacePath) {
       throw new Error("The file text has no current canonical source.");
     }
-    const read = await this.network.readWorkspaceFile(credential, entry.workspaceId, entry.relativePath, entry.revision, signal);
+    const read = await this.#readWorkspacePreviewSource(credential, preview, signal, () =>
+      this.network.readWorkspaceFile(credential, entry.workspaceId, entry.relativePath, entry.revision!, signal));
     assertCurrent();
     assertWorkspaceFilePreview(entry.workspaceId, entry.relativePath, entry.revision, read);
     if (!read.entry?.revision || workspaceEntryRevisionKey(read.entry.revision) !== preview.revisionKey
@@ -19470,12 +19489,10 @@ export class MobileClient {
       selectedPath = result.kind === "workspace-content" ? result.match.relativePath : result.relativePath;
     }
     const path = canonicalWorkspacePath(selectedPath);
-    const directory = await this.network.listWorkspaceDirectory(
-      context.credential,
-      context.authority.workspace.workspaceId,
-      workspaceParentPath(path),
-      signal
-    );
+    const preview = this.#state.files.preview;
+    const directory = await this.#readWorkspacePreviewSource(context.credential,
+      preview?.workspacePath === path ? preview : undefined, signal, () =>
+        this.network.listWorkspaceDirectory(context.credential, context.authority.workspace.workspaceId, workspaceParentPath(path), signal));
     this.#assertFilesShareSourceCurrent(context, source, signal);
     if (!directory.revision) throw new Error("The Joko node returned an unfenced Workspace directory.");
     const matches = directory.entries.filter((candidate) => candidate.relativePath === path);

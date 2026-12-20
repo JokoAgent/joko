@@ -17006,6 +17006,58 @@ describe("native current-task Files ownership", () => {
     expect(() => copy.assertCurrent()).toThrow(/source changed/u);
   });
 
+  it.each(["list", "read", "share"] as const)("retires only the original Workspace preview after an authoritative %s denial", async (operation) => {
+    const perform = vi.fn();
+    const { app, network, preview } = await textActionFixture("flowchart LR\nA --> B", "plan.mmd", "text/plain", { perform });
+    const page = app.state.files.previewPager!;
+    const copy = await app.prepareFileTextSourceCopy(preview, new AbortController().signal);
+    const request = () => operation === "share" ? app.shareFilesItem(page.pages[page.index]!.source)
+      : app.prepareFileTextSourceCopy(preview, new AbortController().signal);
+    const read = operation === "read" ? vi.mocked(network.readWorkspaceFile) : vi.mocked(network.listWorkspaceDirectory);
+    read.mockRejectedValueOnce(new ConnectError("try later", Code.Unavailable));
+    await expect(request()).rejects.toMatchObject({ code: Code.Unavailable });
+    expect(app.state.files.preview).toBe(preview);
+    copy.assertCurrent();
+    read.mockRejectedValueOnce(new ConnectError("access denied", Code.PermissionDenied));
+    await expect(request()).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(app.state.files.preview).toBeUndefined();
+    expect(app.state.files.previewPager).toBeUndefined();
+    expect(app.filesMarkdownResourceOwnerKey(preview)).toBeUndefined();
+    expect(() => copy.assertCurrent()).toThrow(/source changed/u);
+    expect(app.state.files.open).toBe(true);
+    expect(perform).not.toHaveBeenCalled();
+    expect(network.submit).not.toHaveBeenCalled();
+  });
+
+  it("retires the original pairing on an unauthenticated Workspace source read", async () => {
+    const { app, network, preview } = await textActionFixture("flowchart LR\nA --> B", "plan.mmd", "text/plain");
+    vi.mocked(network.readWorkspaceFile).mockRejectedValueOnce(new ConnectError("revoked", Code.Unauthenticated));
+    await expect(app.prepareFileTextSourceCopy(preview, new AbortController().signal)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    expect(app.state.status).toBe("revoked");
+    expect(app.state.files.preview).toBeUndefined();
+    expect(app.filesMarkdownResourceOwnerKey(preview)).toBeUndefined();
+    expect(network.submit).not.toHaveBeenCalled();
+  });
+
+  it("ignores a delayed Workspace denial after reopening the exact same diagram", async () => {
+    const perform = vi.fn();
+    const { app, network, observed, preview } = await textActionFixture("<mxfile/>", "plan.drawio", "application/xml", { perform });
+    const page = app.state.files.previewPager!;
+    let deny!: (reason: Error) => void;
+    vi.mocked(network.listWorkspaceDirectory).mockImplementationOnce(() => new Promise((_resolve, reject) => { deny = reject; }));
+    const request = app.shareFilesItem(page.pages[page.index]!.source);
+    app.closeFilesPreview();
+    await app.openFilesPreviewPager({ kind: "workspace-entry", entry: observed });
+    const reopened = app.state.files.preview;
+    expect(reopened).not.toBe(preview);
+    if (reopened?.kind !== "text") throw new Error("Missing reopened diagram");
+    deny(new ConnectError("previous access denied", Code.PermissionDenied));
+    await expect(request).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(app.state.files.preview).toBe(reopened);
+    expect(app.filesMarkdownResourceOwnerKey(reopened)).toBeTruthy();
+    expect(perform).not.toHaveBeenCalled();
+  });
+
   it("quotes canonical selected file text into the retained draft and copies only displayed source with exact BOM and line endings", async () => {
     const body = "\uFEFF# First\r\n" + Array.from({ length: 5_001 }, (_, i) => "Row " + i).join("\r\n");
     const f = await textActionFixture(body); f.drafts.composer.save(f.identity, plainTextMobileComposerDraft("Question"));
