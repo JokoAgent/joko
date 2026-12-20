@@ -6177,7 +6177,7 @@ describe("explicit saved-computer usage reads", () => {
       list: vi.fn(async () => directory), catalog: vi.fn(async () => catalog),
       decide: vi.fn(async () => create(DecideProviderShareRequestResponseSchema, { share })),
       createLink: vi.fn(async () => create(CreateProviderShareLinkResponseSchema, { link, linkId: "unused", expiresAtMs, share })),
-      revokeLink: vi.fn(async () => create(RevokeProviderShareLinkResponseSchema, { share })),
+      revokeLink: vi.fn(async () => create(RevokeProviderShareLinkResponseSchema, { share: { ...share, invitations: [] } })),
       member: vi.fn(async () => create(SetProviderShareMemberResponseSchema, { share })), reshare: vi.fn()
     };
     network.providerSharingOwner = vi.fn(value => {
@@ -6195,7 +6195,7 @@ describe("explicit saved-computer usage reads", () => {
     const selected = app.state.selectedId;
     expect(receipt.providers.map(row => row.providerId)).toEqual(["account"]);
     expect(receipt.shares).toEqual([share]);
-    const invitation = await receipt.execute("invite", { kind: "issue", provider: receipt.providers[0]!, name: "Me" }, signal);
+    const { invitation } = await receipt.execute("invite", { kind: "issue", provider: receipt.providers[0]!, name: "Me" }, signal);
     expect(invitation?.link).toBe(link);
     expect(api.createLink).toHaveBeenCalledWith({ operationId: "invite", backendId: "native", providerId: "account", providerName: "Native · Plan",
       owner: { name: "Me" } }, expect.any(AbortSignal));
@@ -6206,13 +6206,30 @@ describe("explicit saved-computer usage reads", () => {
     }
     await receipt.execute("remove", { kind: "member", shareId: "share-1", memberId: "member", generation: 4n, action: "remove" }, signal);
     expect(api.member).toHaveBeenCalledWith({ operationId: "remove", shareId: "share-1", memberId: "member", generation: 4n, action: "remove" }, expect.any(AbortSignal));
-    await receipt.execute("withdraw", { kind: "revoke", shareId: "share-1", linkId: "unused" }, signal);
+    const { updated } = await receipt.execute("withdraw", { kind: "revoke", shareId: "share-1", linkId: "unused" }, signal);
+    expect(updated.shares[0]!.invitations).toEqual([]);
+    expect(receipt.shares[0]!.invitations[0]!.linkId).toBe("unused");
+    expect(updated.ownerKey).toBe(receipt.ownerKey);
+    expect(updated.isCurrent()).toBe(true);
     expect(api.revokeLink).toHaveBeenCalledWith({ operationId: "withdraw", shareId: "share-1", linkId: "unused" }, expect.any(AbortSignal));
     share.invitations = [];
     await expect(receipt.verifyInvitation(invitation!, signal)).rejects.toThrow();
     expect(app.state.selectedId).toBe(selected);
     expect(app.state.activeProfileId).toBe(credential.profileId);
     expect(saved.storage.saveConnection).not.toHaveBeenCalled();
+  });
+
+  it("rejects a provider share withdrawal receipt that keeps the selected invitation or swaps accounts", async () => {
+    const { api, receipt, signal, share } = await sharingFixture();
+    const withdraw = { kind: "revoke" as const, shareId: share.shareId, linkId: "unused" };
+    vi.mocked(api.list).mockResolvedValueOnce(create(ListProviderSharesResponseSchema, { owned: [{ ...share, providerId: "unrelated" }] }));
+    await expect(receipt.execute("withdraw", withdraw, signal)).rejects.toThrow();
+    expect(api.revokeLink).not.toHaveBeenCalled();
+    for (const invalid of [share, { ...share, providerId: "another-account", invitations: [] }]) {
+      vi.mocked(api.revokeLink).mockResolvedValueOnce(create(RevokeProviderShareLinkResponseSchema, { share: invalid }));
+      await expect(receipt.execute("withdraw", withdraw, signal)).rejects.toThrow();
+    }
+    expect(receipt.shares[0]!.invitations[0]!.linkId).toBe("unused");
   });
 
   it("blocks changed provider share members, withdrawn requests, disabled accounts and replacement credentials before dispatch", async () => {

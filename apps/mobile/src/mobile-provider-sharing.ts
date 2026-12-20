@@ -30,7 +30,8 @@ export interface MobilePrivateInvitation {
 export interface MobileShareReceipt extends MobileShareDirectory {
   readonly ownerKey: string;
   readonly isCurrent: () => boolean;
-  readonly execute: (operationId: string, action: MobileShareAction, signal: AbortSignal) => Promise<MobilePrivateInvitation | undefined>;
+  readonly execute: (operationId: string, action: MobileShareAction, signal: AbortSignal) =>
+    Promise<{ updated: MobileShareReceipt; invitation?: MobilePrivateInvitation }>;
   readonly verifyInvitation: (invitation: MobilePrivateInvitation, signal: AbortSignal) => Promise<void>;
 }
 
@@ -62,9 +63,8 @@ export function checkInvitation(directory: MobileShareDirectory, invitation: Mob
 // Check both the row that was rendered and the one read immediately before dispatch.
 export function checkShareAction(directory: MobileShareDirectory, action: MobileShareAction, now: number) {
   if (action.kind === "issue") {
-    unique(directory.providers, row => sameProvider(row, action.provider) && row.generation === action.provider.generation && row.name === action.provider.name);
     if (!action.name.trim() || action.name.trim().length > 200) changed();
-    return;
+    return unique(directory.providers, row => sameProvider(row, action.provider) && row.generation === action.provider.generation && row.name === action.provider.name);
   }
   const share = unique(directory.shares, row => row.shareId === action.shareId);
   if (action.kind === "revoke") {
@@ -82,10 +82,14 @@ export function checkShareAction(directory: MobileShareDirectory, action: Mobile
       unique(share.reshares, row => row.id === action.id && row.shareId === action.shareId && row.memberId === action.memberId && row.state === action.state);
     }
   }
+  return share;
 }
 
-export async function applyShareAction(api: MobileProviderSharingApi, action: MobileShareAction, operationId: string,
-  signal: AbortSignal, endpointPublicKey: string | undefined, now: () => number): Promise<MobilePrivateInvitation | undefined> {
+export async function applyShareAction(api: MobileProviderSharingApi, displayed: MobileShareDirectory, latest: MobileShareDirectory,
+  action: MobileShareAction, operationId: string,
+  signal: AbortSignal, endpointPublicKey: string | undefined, now: () => number): Promise<{ share: ProviderSharingOwned; invitation?: MobilePrivateInvitation }> {
+  const original = checkShareAction(displayed, action, now());
+  if (!sameProvider(original, checkShareAction(latest, action, now()))) changed();
   if (action.kind === "issue") {
     const { backendId, providerId, name: providerName } = action.provider;
     const result = await api.createLink({ operationId, backendId, providerId, providerName, owner: { name: action.name.trim() } }, signal);
@@ -94,13 +98,14 @@ export async function applyShareAction(api: MobileProviderSharingApi, action: Mo
       || endpointPublicKey && parsed.endpointPublicKey !== endpointPublicKey) changed();
     const invitation = { linkId: result.linkId, link: result.link, expiresAt: Number(result.expiresAtMs), shareId: result.share.shareId };
     checkInvitation({ providers: [action.provider], shares: [result.share] }, invitation, now());
-    return invitation;
+    return { share: result.share, invitation };
   }
   const { shareId } = action;
   const result = action.kind === "revoke" ? await api.revokeLink({ operationId, shareId, linkId: action.linkId }, signal)
     : action.kind === "member" ? await api.member({ operationId, shareId, memberId: action.memberId, generation: action.generation, action: action.action }, signal)
     : action.kind === "request" ? await api.decide(operationId, action.requestId, action.approve, signal)
     : await api.reshare(operationId, action.id, action.approve, signal);
-  if (result.share?.shareId !== shareId) changed();
-  return undefined;
+  if (!result.share || result.share.shareId !== shareId || !sameProvider(original, result.share)) changed();
+  if (action.kind === "revoke" && result.share.invitations.some(row => row.linkId === action.linkId)) changed();
+  return { share: result.share };
 }

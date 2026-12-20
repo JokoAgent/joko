@@ -121,7 +121,7 @@ function Computer({ profile, client, colors, zh, selection, select, readDirector
         "Enable remote use of a connected account on this computer."}</Text>}
       {receipt.providers.map(provider => <Action key={keyOf(provider)} colors={colors} label={provider.name}
         description={provider.backendId + " · " + provider.providerId} press={() => enter(provider)} />)}
-    </> : <Account key={JSON.stringify([receipt.ownerKey, keyOf(account)])} {...{ receipt, account, zh, colors }}
+    </> : <Account key={JSON.stringify([receipt.ownerKey, keyOf(account)])} {...{ receipt, account, zh, colors }} onChanged={setValue}
       run={async work => {
         const owner = scope.current;
         if (!owner || writing.current || owner.signal.aborted || !receipt.isCurrent()) return;
@@ -136,8 +136,9 @@ function Computer({ profile, client, colors, zh, selection, select, readDirector
   </View>;
 }
 
-function Account({ receipt, account, zh, colors, run }: Pick<Props, "zh" | "colors"> & {
+function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "zh" | "colors"> & {
   receipt: MobileShareReceipt; account: NonNullable<Selection["account"]>;
+  onChanged(updated: MobileShareReceipt): void;
   run: (work: (signal: AbortSignal) => Promise<void>) => Promise<void>;
 }) {
   const provider = receipt.providers.find(row => sameProvider(row, account));
@@ -180,9 +181,11 @@ function Account({ receipt, account, zh, colors, run }: Pick<Props, "zh" | "colo
     if (!valid(intent) || signal.aborted) return;
     setBusy(true); setNotice(""); setPending(undefined);
     try {
-      const link = await receipt.execute(intent.id, intent.action, signal);
+      const { updated, invitation } = await receipt.execute(intent.id, intent.action, signal);
       if (!signal.aborted && receipt.isCurrent()) {
-        if (link) setInvitation(link);
+        if (updated.ownerKey !== receipt.ownerKey || !updated.isCurrent()) throw new Error();
+        onChanged(updated);
+        if (invitation) setInvitation(invitation);
         setChecked(""); setUnknown(undefined);
         setNotice(zh ? "操作已确认。" : "Change confirmed.");
       }

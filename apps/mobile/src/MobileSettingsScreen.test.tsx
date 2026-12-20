@@ -849,18 +849,18 @@ describe("MobileSettingsScreen", () => {
     const execute = vi.fn<MobileShareReceipt["execute"]>(async (_id, action) => {
       if (action.kind === "issue") {
         share.invitations = [{ $typeName: "joko.v1.ProviderSharingInvitation", linkId: invitation.linkId, expiresAtMs: BigInt(expiresAt) }];
-        return invitation;
       }
       if (action.kind === "revoke") share.invitations = [];
       if (action.kind === "request") share.requests = [];
       if (action.kind === "member") share.members = [];
-      return undefined;
+      return { updated: directory(remote.profileId, new AbortController().signal), invitation: action.kind === "issue" ? invitation : undefined };
     });
     const verifyInvitation = vi.fn(async () => {});
-    const read = vi.fn<NonNullable<MobileSettingsClient["readProviderShares"]>>(async (id, signal) => ({
+    const directory = (id: string, signal: AbortSignal): MobileShareReceipt => ({
       providers: id === remote.profileId ? [provider] : [], shares: id === remote.profileId ? [share] : [],
       isCurrent: () => !signal.aborted, ownerKey: id, execute, verifyInvitation
-    }));
+    });
+    const read = vi.fn<NonNullable<MobileSettingsClient["readProviderShares"]>>(async (id, signal) => directory(id, signal));
     const state = mobileState({ saved: [profile, remote] });
     const view = mount({ state, client: mobileClient({ readProviderShares: read }) });
     const press = async (label: string) => act(async () => button(view.container, label).click());
@@ -955,6 +955,32 @@ describe("MobileSettingsScreen", () => {
     act(() => { expect(native.hardwareBack?.()).toBe(true); });
     expect(view.container.textContent).toContain("0 pending");
     expect(view.onBack).not.toHaveBeenCalled();
+  });
+
+  it("shows the verified account from the provider share withdrawal while the directory refresh is pending", async () => {
+    const { view, read, press, share, execute } = sharing();
+    share.invitations = ["123abcde-first", "789fedcb-second"].map(linkId => ({
+      $typeName: "joko.v1.ProviderSharingInvitation", linkId, expiresAtMs: BigInt(Date.now() + 180_000)
+    }));
+    await press("Account sharing");
+    await press("Original plan");
+    await press("Revoke invitation 123abcde");
+    const current = await read.mock.results[1]!.value as MobileShareReceipt;
+    const updated = { ...current, shares: [{ ...share, providerName: "Verified account", invitations: share.invitations.slice(1) }] };
+    const pending = deferred<MobileShareReceipt>();
+    read.mockImplementationOnce(() => pending.promise);
+    execute.mockResolvedValueOnce({ updated });
+    await press("Confirm");
+    expect(share.invitations).toHaveLength(2);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(view.container.textContent).toContain("Change confirmed.");
+    expect(view.container.textContent).toContain("Verified account");
+    expect(view.container.textContent).not.toContain("123abcde");
+    expect(button(view.container, "Revoke invitation 789fedcb").disabled).toBe(false);
+    await act(async () => pending.resolve({ ...updated, shares: [{ ...updated.shares[0]!, providerName: "Refreshed account" }] }));
+    expect(view.container.textContent).toContain("Refreshed account");
+    expect(view.container.textContent).not.toContain("123abcde");
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it("keeps existing provider share invitations stable and retires each at its exact deadline", async () => {

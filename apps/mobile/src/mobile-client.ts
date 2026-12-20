@@ -498,8 +498,8 @@ import { historyInvalidated, mobileEventWithoutCursorTicket, mobilePiHistoryReti
 import { ProviderSharingInsightsSchema, SnapshotInvalidationReason, SnapshotSchema, type ProviderAccountUsageSnapshot } from "@joko/contracts";
 import { PhoneDiagnosticDecision, type PhoneDiagnosticRequest } from "@joko/contracts";
 import { mobileComputerUsage, mobileUsageGrantIdentity, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
-import { applyShareAction, checkInvitation, checkShareAction, readShareDirectory, type MobileShareAction,
-  type MobilePrivateInvitation, type MobileShareReceipt } from "./mobile-provider-sharing";
+import { applyShareAction, checkInvitation, readShareDirectory, sameProvider,
+  type MobileShareDirectory, type MobileShareReceipt, type MobileProviderSharingApi } from "./mobile-provider-sharing";
 import { mobileProviderUsageIdentity, mobileProviderUsageSupported, mobileUsageTimestamp, type MobileProviderUsageTransport } from "./mobile-account-usage";
 import {
   canRestartMobileAutomationRun,
@@ -4641,7 +4641,7 @@ export class MobileClient {
       const original = await prove();
       const directory = await readShareDirectory(network.providerSharingOwner(original.credential, check, request), request);
       if ((await prove(original.credential)).key !== original.key) throw new CredentialIdentityError();
-      const verified = (active: AbortSignal, intent: { operationId: string; action: MobileShareAction } | { invitation: MobilePrivateInvitation }) =>
+      const verified = <T>(active: AbortSignal, run: (api: MobileProviderSharingApi, latest: MobileShareDirectory, signal: AbortSignal) => Promise<T>) =>
         this.#withSavedComputer(profileId, AbortSignal.any([signal, active]), async scope => {
           if (!isCurrent() || !scope.network.providerSharingOwner) throw new CredentialIdentityError();
           const confirm = async () => {
@@ -4652,20 +4652,27 @@ export class MobileClient {
           const api = scope.network.providerSharingOwner(original.credential, scope.check, scope.request);
           const latest = await readShareDirectory(api, scope.request);
           await confirm();
-          if ("invitation" in intent) {
-            checkInvitation(latest, intent.invitation, this.now());
-            return undefined;
-          }
-          checkShareAction(directory, intent.action, this.now());
-          checkShareAction(latest, intent.action, this.now());
-          const receipt = await applyShareAction(api, intent.action, intent.operationId, scope.request,
-            original.credential.endpointPublicKey, () => this.now());
+          const receipt = await run(api, latest, scope.request);
           await confirm();
           return receipt;
         });
-      return { ...directory, ownerKey: original.key, isCurrent: () => isCurrent() && this.#state.taskSource?.kind !== "joined",
-        execute: (operationId, action, active) => verified(active, { operationId, action }),
-        verifyInvitation: async (invitation, active) => { await verified(active, { invitation }); } };
+      const receiptFor = (displayed: MobileShareDirectory): MobileShareReceipt => ({
+        ...displayed, ownerKey: original.key, isCurrent: () => isCurrent() && this.#state.taskSource?.kind !== "joined",
+        execute: (operationId, action, active) => verified(active, async (api, latest, request) => {
+          const { share, invitation } = await applyShareAction(api, displayed, latest, action, operationId, request,
+            original.credential.endpointPublicKey, () => this.now());
+          // The host returns the complete account after committing. Use that
+          // receipt while the independent directory refresh is still pending.
+          const shares = [...latest.shares];
+          const index = shares.findIndex(row => row.shareId === share.shareId);
+          if (index < 0) shares.push(share);
+          else shares[index] = share;
+          if (shares.filter(row => sameProvider(row, share)).length !== 1) throw new CredentialIdentityError();
+          return { updated: receiptFor({ providers: latest.providers, shares }), invitation };
+        }),
+        verifyInvitation: (invitation, active) => verified(active, async (_api, latest) => checkInvitation(latest, invitation, this.now()))
+      });
+      return receiptFor(directory);
     });
   }
 
