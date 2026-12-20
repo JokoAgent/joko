@@ -892,7 +892,16 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertTrue(account.waitForExistence(timeout: 25))
         tapModelControl(reveal("Original phone account"), "the original account")
         let revoke = reveal(selected)
-        XCTAssertTrue(app.buttons[retained].firstMatch.exists)
+        let remaining = app.buttons[retained].firstMatch
+        let bounds = app.windows.firstMatch.frame
+        func visibleAction(_ action: XCUIElement) -> Bool {
+            action.exists && action.isEnabled && action.isHittable && !action.frame.isEmpty && bounds.contains(action.frame)
+        }
+        // The account's last two rows can exist in the scroll view without
+        // both being on screen. Require both controls on the original frame.
+        for _ in 0..<3 where !visibleAction(revoke) || !visibleAction(remaining) { app.swipeUp() }
+        XCTAssertTrue(visibleAction(revoke) && visibleAction(remaining), "Both original invitations must be visible and enabled together.")
+        XCTAssertFalse(revoke.frame.intersects(remaining.frame))
         screenshot("account-invitations")
         tapModelControl(revoke, "the selected invitation")
         let confirm = app.buttons["Confirm"].firstMatch
@@ -900,8 +909,11 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(confirm, "Confirm")
         _ = try observe("withdrawn")
         wait(revoke, "exists == false")
-        let remaining = reveal(retained)
+        let confirmation = app.staticTexts["Change confirmed."].firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 15), "The phone must confirm the original account change.")
+        _ = reveal(retained)
         wait(remaining, "exists == true AND enabled == true AND hittable == true")
+        XCTAssertTrue(visibleAction(remaining) && confirmation.isHittable)
         XCTAssertFalse(revoke.exists)
         screenshot("account-withdrawn")
     }
