@@ -503,6 +503,7 @@ function startWorkspacePdfFixture() {
   const modelPickerRequests = new Set(), modelPickerReceipts = new Map();
   const externalImportRequests = new Set(), externalImportReceipts = new Map();
   const pairedDraftRequests = new Set(), pairedDraftReceipts = new Map();
+  let wallpaperSampleRequested = false, wallpaperSampleVerified;
   const groupPhotoRequests = new Set(), groupPhotoReceipts = new Map();
   const protectedPdfRunRequests = new Set(), protectedPdfRunReceipts = new Map();
   const computerRequests = new Set(), computerReceipts = new Map();
@@ -556,6 +557,8 @@ function startWorkspacePdfFixture() {
       externalImportReceipts.set(message.phase, { verified: message.verified === true });
     } else if (message.kind === "paired-draft-receipt" && pairedDraftRequests.has(message.phase)) {
       pairedDraftReceipts.set(message.phase, { verified: message.verified === true, text: message.text });
+    } else if (message.kind === "wallpaper-sample-receipt" && wallpaperSampleRequested) {
+      wallpaperSampleVerified = message.verified === true;
     } else if (message.kind === "runtime-handoff-receipt" && runtimeHandoffRequested) {
       runtimeHandoffReceipt = { verified: String(message.verified === true), sessionId: message.sessionId, eventId: message.eventId,
         metrics: message.metrics, preview: message.preview };
@@ -633,6 +636,12 @@ function startWorkspacePdfFixture() {
       return undefined;
     },
     pairedDraftObservations: () => Object.fromEntries(pairedDraftReceipts),
+    get wallpaperSampleVerified() { return wallpaperSampleVerified; },
+    requestWallpaperSampleReceipt() {
+      if (!paired || exit || childError || wallpaperSampleRequested || !pairedDraftReceipts.get("clear-reply")?.verified) return;
+      wallpaperSampleRequested = true;
+      child.send({ kind: "wallpaper-sample-read" }, error => { if (error) childError = error; });
+    },
     groupPhotoReceipt(phase) {
       if (!paired || exit || childError) return undefined;
       const observed = groupPhotoReceipts.get(phase);
@@ -740,6 +749,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     "11-device-terminal-ready", "11-device-terminal-sent", "11-device-terminal-close-tapped", "11-device-terminal-closed",
     "11-home-search-waiting-for-field", "11-home-search-field-tapped", "11-home-search-keyboard-visible", "11-home-search-field-above-keyboard",
     "11-home-search-nonmatching-task-hidden", "11-home-search-matching-query-entered",
+    "wallpaper-sent", "wallpaper-reply", "wallpaper-code-visible", "wallpaper-photo-selected",
     "diagnostics-sent", "diagnostics-purpose", "diagnostics-auto-stop", "diagnostics-range", "diagnostics-size",
     "11-partner-directory-back-tapped", "11-partner-directory-back-retapped", "11-partner-directory-home-restored", "11-pdf-original-task-tapped",
     "11-pdf-find-opened", "11-pdf-find-submitted",
@@ -843,6 +853,14 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       if (!protectedPdfShare) { response.writeHead(202); response.end(); return; }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify({ verified: String(protectedPdfShare.verified), digest: protectedPdfShare.digest }));
+      return;
+    }
+    if (request.method === "POST" && request.url === "/ci-wallpaper-sample" && workspacePdf !== undefined && testStartedAt !== undefined) {
+      request.resume();
+      workspacePdf.requestWallpaperSampleReceipt();
+      if (workspacePdf.wallpaperSampleVerified === undefined) { response.writeHead(202); response.end(); return; }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify({ verified: String(workspacePdf.wallpaperSampleVerified) }));
       return;
     }
     if (request.method === "POST" && request.url === "/ci-wallpaper-photo" && workspacePdf !== undefined && testStartedAt !== undefined) {
@@ -995,7 +1013,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const protectedPdf = protectedPdfRuns === undefined ? undefined : { runs: protectedPdfRuns, share: protectedPdfShare,
       passed: protectedPdfRunPhases.every(phase => protectedPdfRuns[phase]?.verified === "true") && protectedPdfShare?.verified === true
         && protectedPdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
-    const wallpaper = verifyWorkspacePdf ? { photoImport, observations: await Promise.all(wallpaperScreenshots.map(async name => {
+    const wallpaper = verifyWorkspacePdf ? { photoImport, sampleVerified: workspacePdf?.wallpaperSampleVerified === true,
+      observations: await Promise.all(wallpaperScreenshots.map(async name => {
       const step = steps.find(item => item.name === name);
       if (!step?.screenshotExported) return { name, passed: false };
       const [, theme, value] = name.split("-");
@@ -1005,7 +1024,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
         ? JSON.parse(await command(join(evidence, "screen-text"), [frame, "--wallpaper-words"], { timeout: 10_000 })).words : [];
       return { name, sha256: step.sha256, ...await observeWallpaperFrame(frame, visibility, theme === "dark", words) };
     })) } : undefined;
-    if (wallpaper) wallpaper.passed = photoImport?.result === "passed" && wallpaper.observations.every(observed => observed.passed);
+    if (wallpaper) wallpaper.passed = wallpaper.sampleVerified && photoImport?.result === "passed" && wallpaper.observations.every(observed => observed.passed);
     const handoffReceipt = workspacePdf?.runtimeHandoffReceipt;
     const handoffFrame = steps.find(step => step.name === runtimeHandoffScreenshot && step.screenshotExported);
     const handoffClosedFrame = steps.find(step => step.name === runtimeHandoffClosedScreenshot && step.screenshotExported);

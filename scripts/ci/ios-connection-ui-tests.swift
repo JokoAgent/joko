@@ -109,7 +109,7 @@ final class JokoConnectionUITests: XCTestCase {
                       file: StaticString = #filePath, line: UInt = #line) {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: predicate), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed,
-                       "Connection control did not satisfy: \(predicate)", file: file, line: line)
+                       "Connection control at line \(line) did not satisfy: \(predicate)", file: file, line: line)
     }
 
     private var connectionPage: XCUIElement { app.webViews.firstMatch }
@@ -1135,8 +1135,13 @@ final class JokoConnectionUITests: XCTestCase {
         composer.typeText("Show the wallpaper reading sample")
         wait(composer, "value == 'Show the wallpaper reading sample'")
         tapModelControl(app.buttons["Send"].firstMatch, "Send the wallpaper reading sample")
+        reportCheckpoint("wallpaper-sent")
+        let reply = try XCTUnwrap(pdfFixtureInput("ci-wallpaper-sample", method: "POST", timeout: 60))
+        XCTAssertEqual(reply["verified"], "true", "The original phone must send the sample exactly once and receive a completed turn.")
+        reportCheckpoint("wallpaper-reply")
         let code = app.staticTexts["CEDAR"].firstMatch
         positionWallpaperSample(code, centerForReading: false)
+        reportCheckpoint("wallpaper-code-visible")
         returnToPairedHome(from: "Original workspace PDF task")
 
         func openSettings() {
@@ -1152,6 +1157,7 @@ final class JokoConnectionUITests: XCTestCase {
         // Wait for Photos to hand control back and for the imported file to
         // finish saving before resolving the newly mounted visibility track.
         wait(app.buttons["Remove"].firstMatch, "exists == true AND enabled == true", timeout: 30)
+        reportCheckpoint("wallpaper-photo-selected")
         let visibility = app.descendants(matching: .any).matching(identifier: "settings.wallpaper.visibility").firstMatch
         wait(visibility, "exists == true AND enabled == true", timeout: 20)
         for (theme, value, suffix) in [("light", 12, "12"), ("light", 90, "90"), ("light", 0, "0"),
@@ -1378,18 +1384,35 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func positionWallpaperSample(_ code: XCUIElement, centerForReading: Bool) {
-        // Restoring the task can land on the table below the code, especially
-        // when a notice changes the available height above the composer.
+        let header = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
+        wait(header, "exists == true AND label == 'Original workspace PDF task'", timeout: 30)
         let timeline = app.descendants(matching: .any).matching(identifier: "task.timeline").firstMatch
-        wait(timeline, "exists == true AND hittable == true")
+        wait(timeline, "exists == true AND hittable == true", timeout: 25)
         let table = app.staticTexts["GRANITE"].firstMatch
         let quote = app.staticTexts["QUARRY"].firstMatch
-        let sample = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        // A restored list can start at the previous PDF turn with the entire
+        // reply outside the native accessibility viewport. Scroll from a known
+        // earlier row only, and still require the real code to become hittable.
+        func dragMargin(_ offset: CGFloat, in viewport: CGRect) {
+            let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: offset > 0 ? 0.3 : 0.7))
+            let distance = max(-0.4 * viewport.height, min(0.4 * viewport.height, offset))
+            let end = start.withOffset(CGVector(dx: 0, dy: distance))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        let earlier = ["Show the original Workspace PDF.", "Show the wallpaper reading sample"].map { app.staticTexts[$0].firstMatch }
+        let sampleLoaded = {
             (code.exists && !code.frame.isEmpty) || (table.exists && table.isHittable) || (quote.exists && quote.isHittable)
-        }, object: nil)
+        }
+        for _ in 0..<4 {
+            guard !sampleLoaded(), earlier.contains(where: { $0.exists && $0.isHittable }) else { break }
+            let viewport = timeline.frame
+            guard !viewport.isEmpty else { break }
+            dragMargin(-0.4 * viewport.height, in: viewport)
+        }
+        let sample = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in sampleLoaded() }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [sample], timeout: 25), .completed,
                        "The paired task must load its original wallpaper sample.")
-        for _ in 0..<4 {
+        for _ in 0..<8 {
             let viewport = timeline.frame
             guard !viewport.isEmpty else { break }
             let offset: CGFloat
@@ -1404,11 +1427,7 @@ final class JokoConnectionUITests: XCTestCase {
             } else if code.exists && !code.frame.isEmpty {
                 offset = viewport.minY + viewport.height * 0.30 - code.frame.midY
             } else { break }
-            // Drag only on the timeline margin, outside the Markdown controls.
-            let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: offset > 0 ? 0.3 : 0.7))
-            let distance = max(-0.4 * viewport.height, min(0.4 * viewport.height, offset))
-            let end = start.withOffset(CGVector(dx: 0, dy: distance))
-            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+            dragMargin(offset, in: viewport)
         }
         wait(code, "exists == true AND hittable == true", timeout: 25)
     }

@@ -15,6 +15,7 @@ import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
+import { nativeWallpaperPrompt } from "./native-mobile-wallpaper-fixture.js";
 import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -44,6 +45,7 @@ async function observePdfTask(): Promise<void> {
   let observeModelPicker: ((message: unknown) => void) | undefined;
   let observeExternalImport: ((message: unknown) => void) | undefined;
   let observePairedDraft: ((message: unknown) => void) | undefined;
+  let observeWallpaper: ((message: unknown) => void) | undefined;
   let observeRuntimeHandoff: ((message: unknown) => void) | undefined;
   let observeGroupPhoto: ((message: unknown) => void) | undefined;
   let observeProtectedPdf: ((message: unknown) => void) | undefined;
@@ -237,6 +239,27 @@ async function observePdfTask(): Promise<void> {
       })().then(text => reply(true, text), () => reply(false));
     };
 
+    observeWallpaper = message => {
+      if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
+        || !("kind" in message) || message.kind !== "wallpaper-sample-read") return;
+      const read = async () => {
+        const { store } = application;
+        const row = await waitFor(async () => store.listQueueItems({ sessionId }).find(item => item.body.text === nativeWallpaperPrompt),
+          Boolean, "the iOS wallpaper prompt on the original PDF task", 25_000);
+        if (!row) return false;
+        await waitFor(() => manager.clients.run.getRun({ runId: row.runId }), result => result.run?.state === RunState.SUCCEEDED,
+          "the original wallpaper reply", 25_000);
+        const phones = store.listDevices().filter(device => device.kind === "mobile" && device.platform === "ios" && device.state === "active");
+        const connections = store.listConnections().filter(connection => connection.deviceId === phones[0]?.id && connection.state === "active");
+        const rows = store.listQueueItems({ sessionId });
+        return phones.length === 1 && connections.length === 1 && store.getOperation(row.operationId).connectionId === connections[0]!.id
+          && !row.body.files?.length && rows.length === 2 && rows.filter(item => item.body.text === nativeWallpaperPrompt).length === 1
+          && store.listRuns({ sessionId }).length === 2;
+      };
+      const reply = (verified: boolean) => { if (process.connected) process.send?.({ kind: "wallpaper-sample-receipt", verified }); };
+      void read().then(reply, () => reply(false));
+    };
+
     const headerAccess = await manager.clients.collaboration.listCollaborationGoals({ sessionId, includeArchived: true });
     if (headerAccess.access.length !== 0) throw new Error("The original PDF task must have ordinary task header access.");
     const baseline = (await manager.clients.session.getSession({ sessionId })).session?.model;
@@ -308,6 +331,7 @@ async function observePdfTask(): Promise<void> {
     process.on("message", observeModelPicker);
     process.on("message", observeExternalImport);
     process.on("message", observePairedDraft);
+    process.on("message", observeWallpaper);
     process.on("message", observeRuntimeHandoff);
     process.on("message", observeGroupPhoto);
     process.on("message", observeProtectedPdf);
@@ -322,6 +346,7 @@ async function observePdfTask(): Promise<void> {
     if (observeModelPicker) process.off("message", observeModelPicker);
     if (observeExternalImport) process.off("message", observeExternalImport);
     if (observePairedDraft) process.off("message", observePairedDraft);
+    if (observeWallpaper) process.off("message", observeWallpaper);
     if (observeRuntimeHandoff) process.off("message", observeRuntimeHandoff);
     if (observeGroupPhoto) process.off("message", observeGroupPhoto);
     if (observeProtectedPdf) process.off("message", observeProtectedPdf);
