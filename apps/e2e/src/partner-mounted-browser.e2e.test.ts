@@ -10,6 +10,7 @@ import {
   PartnerDelegationStatus,
   PartnerDraftSchema,
   PartnerModelRouteSchema,
+  ClaimPartnerNetworkRequestSchema,
   GetPartnerDelegationRequestSchema,
   GetPartnerDelegationResponseSchema,
   CancelPartnerDelegationRequestSchema,
@@ -20,6 +21,7 @@ import {
   PreviewPartnerNetworkResponseSchema,
   SendPartnerNetworkRequestSchema,
   SendPartnerNetworkResponseSchema,
+  SettlePartnerNetworkRequestSchema,
   OperationState,
   PermissionMode,
   RunState
@@ -89,6 +91,69 @@ describe("mounted Partner collaboration product chain", () => {
     browser = undefined;
     await fixture?.close({ removeRoot: true });
     fixture = undefined;
+  });
+
+  mountedIt("chooses the original companion failure on narrow production Web", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const node = fixture, manager = await node.pair("Failure inspector");
+    const partner = await createPartner(node, manager, "Nova", "orbit");
+    const api = manager.clients.partnerNetwork;
+    const room = required((await api.createPartnerNetwork({ operationId: "failure-room", name: "Failure review",
+      displayName: "Owner" })).room, "the failure room");
+    const currentRoom = async () => required((await api.getPartnerNetwork({ roomId: room.id })).snapshot?.room, "the current room");
+    const pending = async () => (await currentRoom()).pendingFailures;
+    expect(await pending()).toEqual([]);
+    const notes = required((await api.sendPartnerNetwork({ roomId: room.id, operationId: "notes", text: "Review the notes" })).message, "notes thread");
+    const report = required((await api.sendPartnerNetwork({ roomId: room.id, operationId: "report", text: "Review the report" })).message, "report thread");
+    const joined = required((await api.managePartnerNetwork({ roomId: room.id, operationId: "add-nova",
+      expectedRevision: (await currentRoom()).revision, action: "add-partner", actorId: partner.partnerId })).room, "the original room with its companion");
+    const host = required(node.application.partnerNetwork, "the conversation runtime").options.host;
+    const actor = required(joined.members.find(member => member.kind === "partner"), "the companion");
+    const failIn = (threadRootId: string, operationId: string, text: string, failureCode: string) => {
+      const source = host.send(create(SendPartnerNetworkRequestSchema, { roomId: room.id, operationId, threadRootId,
+        text, mentions: [actor.id] }), room.selfId);
+      const execution = required(host.claim(create(ClaimPartnerNetworkRequestSchema, { roomId: room.id, actorId: actor.id }), room.selfId).execution,
+        "the original request lease");
+      expect(execution.sourceMessageId).toBe(source.id);
+      host.settle(create(SettlePartnerNetworkRequestSchema, { roomId: room.id, executionId: execution.id, lease: execution.lease,
+        action: "fail", failureCode }), room.selfId);
+      return { executionId: execution.id, lease: execution.lease, sourceMessageId: source.id, threadRootId };
+    };
+    const first = failIn(notes.id, "notes-input", "Check the original notes", "NETWORK_ERROR");
+    const second = failIn(report.id, "report-input", "Check the original report", "RATE_LIMITED");
+    expect(await pending()).toEqual(expect.arrayContaining([expect.objectContaining(first), expect.objectContaining(second)]));
+
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "en-US", hasTouch: true,
+      colorScheme: "dark", reducedMotion: "reduce" });
+    await pairPartnerBrowser(page, node, "Failure review Web");
+    const group = page.locator(".partner-network-section").getByRole("button", { name: /^Failure review Owner/u });
+    await group.waitFor({ state: "visible" });
+    const closeNavigation = page.locator(".sidebar").getByRole("button", { name: "Close navigation", exact: true });
+    if (await closeNavigation.isVisible()) await closeNavigation.click();
+    await group.click();
+    const locate = page.getByRole("button", { name: "View 2 companion failures", exact: true });
+    await locate.click();
+    const dialog = page.getByRole("dialog", { name: "Companion failures" });
+    const noteFailure = dialog.getByRole("button", { name: /Nova.*could not connect to the model service/u });
+    const reportFailure = dialog.getByRole("button", { name: /Nova.*temporarily rate limited/u });
+    await noteFailure.waitFor({ state: "visible" });
+    await reportFailure.waitFor({ state: "visible" });
+    expect(await dialog.locator(".modal__body").evaluate(body => body.scrollWidth - body.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await pending()).toHaveLength(2);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    expect(await locate.evaluate(button => button === button.ownerDocument.activeElement)).toBe(true);
+    await page.keyboard.press("Enter");
+    await reportFailure.focus();
+    await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+
+    const topic = page.locator(".partner-network-thread");
+    await topic.getByText("Check the original report", { exact: true }).waitFor({ state: "visible" });
+    await topic.locator(`[data-network-execution-failure="${second.executionId}"][data-failure-lease="${second.lease}"]`).waitFor({ state: "visible" });
+    expect(await topic.getByText("Check the original notes", { exact: true }).count()).toBe(0);
+    await expect.poll(pending, { timeout: 10_000 }).toMatchObject([first]);
   });
 
   for (const lock of ["Web Locks", "IndexedDB"]) {
