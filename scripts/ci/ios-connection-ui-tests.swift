@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Vision
 import XCTest
@@ -1130,7 +1131,7 @@ final class JokoConnectionUITests: XCTestCase {
         let choosePhoto = app.buttons["Choose photo or video"].firstMatch
         for _ in 0..<4 where !choosePhoto.isHittable { app.swipeUp() }
         tapModelControl(choosePhoto, "the system photo library picker")
-        selectFixturePhoto()
+        try selectFixturePhoto()
 
         let visibility = app.descendants(matching: .any).matching(identifier: "settings.wallpaper.visibility").firstMatch
         wait(visibility, "exists == true AND enabled == true", timeout: 20)
@@ -1159,12 +1160,54 @@ final class JokoConnectionUITests: XCTestCase {
         }
     }
 
-    private func selectFixturePhoto() {
-        let libraryPhoto = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Image,'")).firstMatch
-        let photo = libraryPhoto.waitForExistence(timeout: 4) ? libraryPhoto : app.cells.firstMatch
-        wait(photo, "exists == true AND hittable == true", timeout: 20)
-        photo.tap()
+    private func selectFixturePhoto() throws {
+        // The private Photos picker can render thumbnails in a remote view
+        // without exposing its cells to this app's XCTest query. Locate the
+        // imported two-color image in the visible grid before tapping it.
+        var target: CGVector?
+        let photo = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let frame = XCUIScreen.main.screenshot().image.cgImage else { return false }
+            target = self.fixturePhotoPosition(in: frame)
+            return target != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [photo], timeout: 25), .completed,
+                       "The system picker must show the exact imported fixture photo.")
+        app.coordinate(withNormalizedOffset: try XCTUnwrap(target)).tap()
+    }
+
+    private func fixturePhotoPosition(in image: CGImage) -> CGVector? {
+        let width = 120
+        let height = image.height * width / image.width
+        let stride = width * 4
+        var pixels = [UInt8](repeating: 0, count: stride * height)
+        let drawn = pixels.withUnsafeMutableBytes { data -> Bool in
+            guard let color = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: data.baseAddress, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: stride, space: color,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+            else { return false }
+            context.interpolationQuality = .none
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        func matches(_ x: Int, _ y: Int, _ color: (Int, Int, Int)) -> Bool {
+            let offset = y * stride + x * 4
+            return abs(Int(pixels[offset]) - color.0) <= 24 && abs(Int(pixels[offset + 1]) - color.1) <= 24
+                && abs(Int(pixels[offset + 2]) - color.2) <= 24
+        }
+        // Same sRGB swatches as writeWallpaperTestImage. Require two solid
+        // halves at the same seam over multiple rows of one thumbnail.
+        let left = (242, 16, 222), right = (18, 232, 46)
+        let photos = (5..<(width - 5)).compactMap { x -> CGVector? in
+            let rows = (height / 5..<(height * 4 / 5)).filter { y in
+                matches(x - 5, y, left) && matches(x - 1, y, left) && matches(x, y, right) && matches(x + 4, y, right)
+            }
+            guard let top = rows.first, let bottom = rows.last, rows.count == bottom - top + 1,
+                  rows.count >= 10, rows.count <= height / 3 else { return nil }
+            return CGVector(dx: CGFloat(x) / CGFloat(width), dy: CGFloat(top + bottom) / CGFloat(2 * height))
+        }
+        return photos.count == 1 ? photos.first : nil
     }
 
     private func checkProtectedWorkspacePdf(returningTo title: XCUIElement) throws {
@@ -1263,7 +1306,7 @@ final class JokoConnectionUITests: XCTestCase {
             wait(app.staticTexts[name].firstMatch, "exists == true AND hittable == true", timeout: 25)
             tapModelControl(app.buttons["Group settings"].firstMatch, "Settings for the original \(kind) group")
             tapModelControl(app.buttons["Choose photo"].firstMatch, "the system picker for the original \(kind) group")
-            selectFixturePhoto()
+            try selectFixturePhoto()
             tapModelControl(app.buttons["Choose"].firstMatch, "confirm the native crop for the original \(kind) group")
             let saved = try XCTUnwrap(pdfFixtureInput("ci-group-photo/\(kind)-set", method: "POST", timeout: 40))
             XCTAssertEqual(saved["verified"], "true")
