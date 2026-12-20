@@ -442,6 +442,43 @@ describe("Shared conversation UI receipts", () => {
     });
     expect(f.api.joinPartnerNetwork).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invitation: second }), expect.anything());
   });
+  it("removes cached members from denied directory rows, searches and navigation without losing the original route", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, {
+      rooms: [{ ...room, availability: "denied", unread: true }]
+    }));
+    const { element } = await mount(<><PartnerNetworkNavigation controller={f.controller} onClose={() => {}} />
+      <PartnerNetworkSection controller={f.controller} partners={[]} /></>);
+    const rows = element.querySelectorAll<HTMLButtonElement>(".partner-group-directory-row");
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.textContent).toContain(room.name);
+      expect(row.textContent).toContain(m.denied);
+      expect(row.textContent).not.toContain("Nova");
+      expect(row.querySelector(".partner-group-unread")).toBeNull();
+    }
+    await fill(element.querySelector<HTMLInputElement>('input[aria-label="' + m.search + '"]')!, "Nova");
+    expect(element.querySelector(".partner-network-section .partner-group-directory-row")).toBeNull();
+    await act(async () => { rows[0]!.click(); await settle(); });
+    expect(f.controller.navigate).toHaveBeenCalledWith({ kind: "partners", groupId: "network:host:room" });
+  });
+  it("withdraws a denied network directory and only reloads it on explicit retry", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    const { element } = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+    expect(element.textContent).toContain("Nova");
+    f.api.listPartnerNetwork.mockRejectedValueOnce(new ConnectError("temporary", Code.Unavailable));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(element.textContent).toContain("Nova");
+    f.api.listPartnerNetwork.mockRejectedValueOnce(new ConnectError("revoked", Code.Unauthenticated));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(element.textContent).toContain(m.denied);
+    expect(element.textContent).not.toContain("Nova");
+    const attempts = f.api.listPartnerNetwork.mock.calls.length;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(f.api.listPartnerNetwork).toHaveBeenCalledTimes(attempts);
+    await act(async () => { button(m.refresh, element).click(); await settle(); });
+    expect(element.textContent).toContain("Nova");
+  });
   it("withdraws history and the composer on an explicit membership rejection", async () => {
     const f = setup(); f.api.getPartnerNetwork.mockRejectedValue(new ConnectError("revoked", Code.PermissionDenied));
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);

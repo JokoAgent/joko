@@ -88,7 +88,9 @@ export class PartnerNetworkHost {
     return this.storage.authenticate(roomId, networkDigest(match[1]!)).id;
   }
   assertActor(roomId: string, actorId: string): void { this.storage.assertJoined(roomId, actorId); }
-  list(): contract.PartnerNetworkRoom[] { return this.storage.list().map(room => this.#room(room, this.selfId)); }
+  list(): contract.PartnerNetworkRoom[] {
+    return this.storage.list().map(room => contract.partnerNetworkDirectoryRoom(this.#room(room, this.selfId)));
+  }
   create(request: contract.CreatePartnerNetworkRequest): contract.PartnerNetworkRoom {
     if (request.partnerIds.length > 6 || new Set(request.partnerIds).size !== request.partnerIds.length) throw new PartnerNetworkStoreError("invalid");
     return this.#room(this.storage.create({ operationId: request.operationId, name: request.name, displayName: request.displayName,

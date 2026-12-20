@@ -835,6 +835,42 @@ it("projects localized failures next to old loaded sources using complete bounde
   expect(query.mock.calls.map(call => call[0].sourceMessageIds?.length)).toEqual([100, 31]); expect(document.body.textContent).toContain("Sign in or update credentials on the companion's home computer");
 });
 
+it("keeps a failed network directory on a transient error but withdraws it on denial until manual refresh", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const f = fixture(), m = contract.partnerNetworkMessages("en");
+    const listPartnerNetwork = vi.fn(f.api.listPartnerNetwork);
+    const { container } = await mount(f, { ...f.api, listPartnerNetwork });
+    expect(container.textContent).toContain("Nova");
+    listPartnerNetwork.mockRejectedValueOnce(new ConnectError("temporary", Code.Unavailable));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(container.textContent).toContain("Nova");
+    listPartnerNetwork.mockRejectedValueOnce(new ConnectError("removed", Code.Unauthenticated));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(container.textContent).toContain(m.denied);
+    expect(container.textContent).not.toContain("Nova");
+    const attempts = listPartnerNetwork.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(listPartnerNetwork).toHaveBeenCalledTimes(attempts);
+    await click(m.refresh);
+    expect(container.textContent).toContain("Nova");
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps a denied room address for manual recovery without exposing cached members or unread badges", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  const listPartnerNetwork = async () => create(contract.ListPartnerNetworkResponseSchema, {
+    rooms: [{ ...f.room, availability: "denied", unread: true }]
+  });
+  const { container } = await mount(f, { ...f.api, listPartnerNetwork });
+  expect(container.textContent).toContain("Shared room");
+  expect(container.textContent).toContain(m.denied);
+  expect(container.textContent).not.toContain("Nova");
+  expect(container.textContent).not.toContain(m.unread);
+  await click("Shared room"); await click("Group settings");
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain("Nova");
+});
+
 it.each(["request", "snapshot"])("retires open network group settings and drafts on a denied %s until explicit refresh", async reason => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {

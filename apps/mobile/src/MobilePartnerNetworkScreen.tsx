@@ -235,7 +235,13 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     const flight = { signal };
     activeRead.current = flight;
     try {
-      if (!selected) { const response = await current.listPartnerNetwork({}, { signal }); if (!signal.aborted && activeRead.current === flight) { setRooms(response.rooms); setError(undefined); setDenied(false); } return; }
+      if (!selected) {
+        const response = await current.listPartnerNetwork({}, { signal });
+        if (!signal.aborted && activeRead.current === flight) {
+          setRooms(response.rooms.map(contract.partnerNetworkDirectoryRoom)); setError(undefined); setDenied(false);
+        }
+        return;
+      }
       const key = { roomId: selected.id, joinId: selected.joinId }, before = older ? messages.find(message => message.threadRootId === thread)?.sequence : undefined;
       const response = await current.getPartnerNetwork({ ...key, threadRootId: thread, ...(before ? { beforeSequence: before } : {}) }, { signal });
       if (signal.aborted || activeRead.current !== flight || !response.snapshot?.room) return;
@@ -530,7 +536,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
             onPress={() => selectRoom(item)} style={styles.roomRowMain}>
             {item.avatarSha256 && picture(item)}<View style={styles.roomRowText}>
             <Text style={[styles.title, { color: colors.ink }]}>{item.name}{pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}{item.unread ? ` · ${m.unread}` : ""}</Text>
-            <Text style={{ color: colors.muted }}>{item.state === "archived" ? m.archived : item.state === "dissolved" ? m.dissolved : item.members.filter(actor => actor.state === "joined").map(actor => contract.partnerNetworkActorName(actor, item)).join(" · ")}</Text></View>
+            <Text style={{ color: colors.muted }}>{item.availability === "denied" ? m.denied : item.state === "archived" ? m.archived : item.state === "dissolved" ? m.dissolved : item.members.filter(actor => actor.state === "joined").map(actor => contract.partnerNetworkActorName(actor, item)).join(" · ")}</Text></View>
           </Pressable>
           {(item.state === "active" || pinned) && button(mobileMessage(locale, pinned ? "common.unpin" : "common.pin"), () => {
             void setMobileGroupPinned(storage, recentScope, pinId, !pinned).catch(() => setError(m.unavailable));

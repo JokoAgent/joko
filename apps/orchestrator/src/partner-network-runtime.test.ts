@@ -696,6 +696,21 @@ describe("Built-in conversation authority and execution", () => {
     expect(failed.pendingFailures).toMatchObject([{ executionId: job.id, lease: job.lease, sourceMessageId: source.id,
       threadRootId: "", actorId: actor.id, failureCode: "NETWORK_ERROR" }]);
     expect(failed.unread).toBe(true);
+    for (const [code, availability] of [[Code.Unavailable, "unavailable"], [Code.PermissionDenied, "denied"]] as const) {
+      vi.spyOn(f.foreign, "snapshot").mockRejectedValueOnce(new ConnectError("Refresh failed", code));
+      const [cached] = await f.foreign.refresh(authority());
+      expect(cached).toMatchObject({ availability, pendingFailures: [], members: code === Code.Unavailable ? failed.members : [] });
+      const file = await readFile(join(f.foreignOptions.directory, "memberships.json"), "utf8");
+      expect(file).not.toContain(job.id);
+      const recovered = new PartnerNetworkHome(f.foreignOptions);
+      await recovered.initialize();
+      try {
+        expect(recovered.directory()).toEqual([cached]);
+        const fresh = await recovered.snapshot(create(contract.GetPartnerNetworkRequestSchema, guest), authority());
+        expect(fresh.room?.pendingFailures).toEqual(failed.pendingFailures);
+      } finally { await recovered.close(); }
+      expect((await readGuest()).pendingFailures).toEqual(failed.pendingFailures);
+    }
     const dismiss = (operationId: string, patch: Partial<contract.PartnerNetworkFailurePointer> = {}) =>
       f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...guest, action: "mark-failures-read", operationId,
         seenFailures: [{ ...failed.pendingFailures[0]!, ...patch }] }), authority());
@@ -1015,6 +1030,11 @@ describe("Built-in conversation authority and execution", () => {
       if (inactiveStatus === "denied") {
         parsedRoom["availability"] = "denied";
         parsedRoom["state"] = "active";
+        parsedRoom["avatarSha256"] = "b".repeat(64);
+        parsedRoom["unread"] = true;
+        parsedRoom["readSequence"] = "3";
+        parsedRoom["latestSequence"] = "5";
+        parsedRoom["pendingFailures"] = [{ executionId: "old-execution", sourceMessageId: "old-message", lease: "1" }];
       } else {
         parsedRoom["state"] = inactiveStatus;
         parsedRoom["availability"] = "available";
@@ -1026,8 +1046,15 @@ describe("Built-in conversation authority and execution", () => {
       await reloaded.initialize();
       cleanups.push(() => reloaded.close());
       const spy = vi.spyOn(reloaded, "snapshot");
-      await reloaded.refresh(authority());
+      const directory = await reloaded.refresh(authority());
       expect(spy).not.toHaveBeenCalled();
+      if (inactiveStatus === "denied") {
+        expect(directory[0]).toMatchObject({ id: f.joined.id, joinId: f.joined.joinId, name: f.joined.name,
+          availability: "denied", members: [], pendingFailures: [], unread: false, readSequence: 0n, latestSequence: 0n });
+        expect(directory[0]?.avatarSha256).toBeUndefined();
+      } else {
+        expect(directory[0]?.members).toEqual(f.joined.members);
+      }
     }
   });
 

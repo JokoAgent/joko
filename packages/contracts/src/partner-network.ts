@@ -1,6 +1,17 @@
-import type { PartnerNetworkActor, PartnerNetworkMessage, PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
+import { create } from "@bufbuild/protobuf";
+import { PartnerNetworkRoomSchema, type PartnerNetworkActor, type PartnerNetworkMessage, type PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
 import type { PartnerNetworkPlan } from "./gen/joko/v1/partner_network_plan_pb.js";
 import { partnerNetworkFailureMessage } from "./partner-network-failure.js";
+
+/** A rejected membership can still identify its original route for a manual
+ * retry. Never publish the old roster, reader state or failure pointers. */
+export function partnerNetworkDirectoryRoom(room: PartnerNetworkRoom): PartnerNetworkRoom {
+  if (room.availability !== "denied" && room.state !== "denied") return room;
+  const { id, name, hostServerId, hostOrigin, revision, state, joinId, removedFromList, updatedAtMs } = room;
+  return create(PartnerNetworkRoomSchema, {
+    id, name, hostServerId, hostOrigin, revision, state, joinId, removedFromList, updatedAtMs, availability: "denied"
+  });
+}
 
 export function orderPartnerNetworkMembers(members: readonly PartnerNetworkActor[], selfId: string): PartnerNetworkActor[] {
   const tier = (member: PartnerNetworkActor) => {

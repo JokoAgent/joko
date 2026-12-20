@@ -47,18 +47,35 @@ function routeKey(value: string): { roomId: string; joinId: string } {
   const parsed = /^network:(host|[A-Za-z0-9-]+):([A-Za-z0-9-]+)$/u.exec(value);
   if (!parsed) throw new Error("The conversation route is invalid."); return { roomId: parsed[2]!, joinId: parsed[1] === "host" ? "" : parsed[1]! };
 }
+function accessRejected(error: unknown): boolean {
+  return error instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(error.code);
+}
 function errorText(error: unknown, m: Copy): string {
-  return error instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(error.code) ? m.denied : m.unavailable;
+  return accessRejected(error) ? m.denied : m.unavailable;
 }
 function useDirectory(api: PartnerNetworkApi | undefined) {
   const [result, setResult] = useState<{ api: PartnerNetworkApi; rooms: wire.PartnerNetworkRoom[] }>(), [error, setError] = useState<unknown>(), [refresh, setRefresh] = useState(0);
   useEffect(() => {
     if (!api) return; const lifetime = new AbortController(); let reading = false;
+    setError(undefined);
     const read = async () => { if (reading || lifetime.signal.aborted || document.visibilityState === "hidden") return; reading = true;
-      try { const result = await api.listPartnerNetwork({}, { signal: lifetime.signal }); if (!lifetime.signal.aborted) { setResult({ api, rooms: result.rooms }); setError(undefined); } }
-      catch (reason) { if (!lifetime.signal.aborted) setError(reason); } finally { reading = false; } };
-    void read(); const timer = setInterval(() => { void read(); }, 5_000); document.addEventListener("visibilitychange", read);
-    return () => { lifetime.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", read); };
+      try {
+        const result = await api.listPartnerNetwork({}, { signal: lifetime.signal });
+        if (!lifetime.signal.aborted) { setResult({ api, rooms: result.rooms.map(wire.partnerNetworkDirectoryRoom) }); setError(undefined); }
+      } catch (reason) {
+        if (lifetime.signal.aborted) return;
+        if (accessRejected(reason)) {
+          setResult(undefined);
+          stop();
+        }
+        setError(reason);
+      } finally { reading = false; }
+    };
+    const timer = setInterval(() => { void read(); }, 5_000);
+    document.addEventListener("visibilitychange", read);
+    const stop = () => { lifetime.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", read); };
+    void read();
+    return stop;
   }, [api, refresh]);
   return { rooms: result?.api === api ? result?.rooms : undefined, error, refresh: () => setRefresh(value => value + 1) };
 }
@@ -66,6 +83,9 @@ export function PartnerNetworkNavigation({ controller, onClose }: { controller: 
   const api = controller.partnerNetwork, { rooms, refresh, error } = useDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
   const pins = useGroupPins(controller.state.activeProfile);
   const hidden = error === undefined && rooms?.some(wire.isHiddenPartnerNetworkGroup);
+  if (api && accessRejected(error)) return <section className="partner-groups-navigation" aria-label={m.title}>
+    <p role="alert">{m.denied} <Button onClick={refresh}>{m.refresh}</Button></p>
+  </section>;
   if (!api || !rooms || !hidden && !rooms.some(room => !room.removedFromList && room.state === "active")) return null;
   const profile = controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
   const dragHint = translate(controller.state.effectiveLocale, "session.openNewWindow");
@@ -75,7 +95,7 @@ export function PartnerNetworkNavigation({ controller, onClose }: { controller: 
     <div className="partner-group-pin-row" key={networkPinId(room)}><button type="button" className="partner-group-directory-row"
       {...partnerConversationDragProps(profile, "group", partnerNetworkRoute(room), room.name, dragHint)}
       onClick={() => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); onClose(); }}>
-      <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>
+      <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>
       {room.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
       <GroupPinButton profile={profile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} /></div>)}</section>;
 }
@@ -84,8 +104,12 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
   const pins = useGroupPins(controller.state.activeProfile);
   const owner = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId]);
   const [dialog, setDialog] = useState<{ kind: "create" | "join"; owner: string; api: PartnerNetworkApi }>(), [search, setSearch] = useState(""), [history, setHistory] = useState(false);
-  useLayoutEffect(() => { if (dialog && (dialog.api !== api || dialog.owner !== owner)) setDialog(undefined); }, [api, owner, dialog]);
+  const denied = accessRejected(directory.error);
+  useLayoutEffect(() => { if (dialog && (denied || dialog.api !== api || dialog.owner !== owner)) setDialog(undefined); }, [api, owner, dialog, denied]);
   if (!api) return null;
+  if (denied) return <section className="partner-groups-section partner-network-section" aria-label={m.title}>
+    <p role="alert">{m.denied} <Button onClick={directory.refresh}>{m.refresh}</Button></p>
+  </section>;
   const profile = controller.state.connectionState === "connected" && directory.error === undefined ? controller.state.activeProfile : undefined;
   const pinProfile = (controller.state.connectionState === "connected" || controller.state.connectionState === undefined) && directory.error === undefined
     ? controller.state.activeProfile
@@ -106,7 +130,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
       <button type="button" className="partner-group-directory-row"
         {...partnerConversationDragProps(room.state === "active" ? profile : undefined, "group", partnerNetworkRoute(room), room.name, dragHint)}
         onClick={() => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) })}>
-        <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>{room.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
+        <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>{room.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
       {(room.state === "active" || pins.has(networkPinId(room))) && (
         <GroupPinButton profile={pinProfile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} />
       )}
@@ -358,7 +382,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         (item.status !== "failed" || journal.has(item.request.operationId))));
     } catch (reason) {
       if (signal.aborted || activeRead.current !== flight) return;
-      if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) denyAccess();
+      if (accessRejected(reason)) denyAccess();
       else setError(errorText(reason, m));
     }
     finally { if (activeRead.current === flight) activeRead.current = undefined; }

@@ -46,7 +46,15 @@ export class PartnerNetworkHome {
       [row.id, row.operationId, row.serverId, row.roomId, row.memberId, row.deviceId].forEach(networkIdentity); partnerNetworkOrigin(row.origin, this.options.allowInsecureLan);
       contract.taskShareEndpointPublicKey(row.endpointPublicKey);
       if (this.#joined.has(row.id) || !/^[a-f0-9]{64}$/u.test(row.fingerprint) || !["prepared", "unknown", "joined", "left"].includes(row.status)) throw invalid();
-      this.#validateRoom(fromJsonString(contract.PartnerNetworkRoomSchema, row.room), row);
+      const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
+      if (row.status === "joined" && (room.availability === "denied" || room.availability === "unavailable") && room.pendingFailures.length) {
+        // Older refreshes changed only availability. Validate the original active
+        // snapshot before discarding pointers that now require a fresh read.
+        this.#validateRoom({ ...room, availability: "available" }, row);
+        row.room = toJsonString(contract.PartnerNetworkRoomSchema, { ...room, pendingFailures: [] });
+      } else {
+        this.#validateRoom(room, row);
+      }
       this.#joined.set(row.id, { ...row, status: row.status === "prepared" ? "unknown" : row.status });
     }
   }
@@ -129,7 +137,9 @@ export class PartnerNetworkHome {
     const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room); return create(contract.PartnerNetworkRoomSchema, { ...room, hostOrigin: row.origin, selfId: row.memberId, joinId: row.id,
       availability: row.status === "joined" ? room.availability : row.status === "left" ? "denied" : "joining" });
   }
-  directory(): contract.PartnerNetworkRoom[] { return [...this.#joined.values()].map(row => this.#public(row)); }
+  directory(): contract.PartnerNetworkRoom[] {
+    return [...this.#joined.values()].map(row => contract.partnerNetworkDirectoryRoom(this.#public(row)));
+  }
   async refresh(auth?: Pick<PartnerNetworkAuthority, "signal" | "assertCurrent">): Promise<contract.PartnerNetworkRoom[]> {
     this.#check(auth);
     const rows = [...this.#joined.values()].filter((row) => {
@@ -146,7 +156,8 @@ export class PartnerNetworkHome {
         catch (error) { this.#check(auth);
           if (row.status !== "joined" || row.room !== observed) continue;
           const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
-          row.room = toJsonString(contract.PartnerNetworkRoomSchema, { ...room, availability: error instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(error.code) ? "denied" : "unavailable" }); }
+          const rejected = error instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(error.code);
+          row.room = toJsonString(contract.PartnerNetworkRoomSchema, { ...room, pendingFailures: [], availability: rejected ? "denied" : "unavailable" }); }
       }
     }));
     await this.#save(); this.#check(auth); return this.directory();
