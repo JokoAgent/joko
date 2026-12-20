@@ -1164,6 +1164,7 @@ final class JokoConnectionUITests: XCTestCase {
         let choosePhoto = app.buttons["Choose photo or video"].firstMatch
         for _ in 0..<4 where !choosePhoto.isHittable { app.swipeUp() }
         tapModelControl(choosePhoto, "the system photo library picker")
+        reportCheckpoint("wallpaper-picker-requested")
         try selectFixturePhoto()
 
         // Wait for Photos to hand control back and for the imported file to
@@ -1209,7 +1210,10 @@ final class JokoConnectionUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [photo], timeout: 25), .completed,
                        "The system picker must show the exact imported fixture photo.")
-        app.coordinate(withNormalizedOffset: try XCTUnwrap(target)).tap()
+        let position = try XCTUnwrap(target)
+        reportCheckpoint("wallpaper-thumbnail-found")
+        app.coordinate(withNormalizedOffset: position).tap()
+        reportCheckpoint("wallpaper-thumbnail-tapped")
     }
 
     private func fixturePhotoPosition(in image: CGImage) -> CGVector? {
@@ -1436,6 +1440,11 @@ final class JokoConnectionUITests: XCTestCase {
                 offset = 0.30 * viewport.height
             } else if quote.exists && quote.isHittable {
                 offset = -0.30 * viewport.height
+            } else if earlier.contains(where: { $0.exists && $0.isHittable }) {
+                // A remount can leave an offscreen code frame in the query
+                // while the list shows the earlier PDF turn again.
+                reportCheckpoint("wallpaper-earlier-prompt-visible")
+                offset = -0.4 * viewport.height
             } else if code.exists && !code.frame.isEmpty {
                 offset = viewport.minY + viewport.height * 0.30 - code.frame.midY
             } else { break }
