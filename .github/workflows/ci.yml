@@ -1911,6 +1911,7 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
+          node --test apps/e2e/test/screen-reader.test.mjs
           xvfb-run --auto-servernum --server-args="-screen 0 1600x1100x24" bash scripts/ci/run-linux-gui.sh \
             dbus-run-session -- python3 scripts/ci/run-linux-screen-reader.py \
             pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose --no-file-parallelism \

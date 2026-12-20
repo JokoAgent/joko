@@ -22,6 +22,18 @@ const key = (name: "shift+Tab" | "Control_L" | "Insert+a" | "Tab" | "Right") => 
 
 const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/gu, " ").trim();
 
+export function announcementDeadline(pressedAt: number) {
+  let deadline = pressedAt + 45_000;
+  return (lastSpeech: number, missing: readonly string[], frames: number) => {
+    // Orca may queue another fragment during playback. Its frame count
+    // starts at zero, but the previous playback window is still valid.
+    if (!missing.length && frames >= 3) {
+      deadline = Math.min(pressedAt + 90_000, Math.max(deadline, lastSpeech + 45_000));
+    }
+    return deadline;
+  };
+}
+
 // Each action gets a new observation window. Never print the desktop transcript or the workspace path.
 export async function withAnnouncement(label: string, terms: string[], target: Locator, fromRadio?: Locator): Promise<void> {
   if (!directory) return fromRadio ? fromRadio.press("ArrowRight") : target.focus();
@@ -78,11 +90,10 @@ export async function withAnnouncement(label: string, terms: string[], target: L
     // text. Keep the deadline for missing words and give confirmed, audible
     // speech a bounded playback window measured from its final fragment.
     let lastEvent = pressedAt, lastSpeech = pressedAt;
+    const deadline = announcementDeadline(pressedAt);
     for (;;) {
-      const heardExpected = missing.length === 0 && frames >= 3;
-      const deadline = Math.min(pressedAt + 90_000, (heardExpected ? Math.max(lastSpeech, pressedAt) : pressedAt) + 45_000);
       const now = Date.now();
-      if (now >= deadline || now - lastEvent >= 20_000) break;
+      if (now >= deadline(lastSpeech, missing, frames) || now - lastEvent >= 20_000) break;
       await delay(100);
       const lines = (await readFile(events, "utf8")).split("\n").slice(0, -1);
       const records = lines.map(line => JSON.parse(line) as [number, string | null]);
