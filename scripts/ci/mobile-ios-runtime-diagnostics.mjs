@@ -343,9 +343,12 @@ const namespaces = new Set(["SIGNAL", "CODESIGNING", "DYLD", "FRONTBOARD", "RUNN
 const known = (values, value) => values.has(value) ? value : null;
 const code = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 
-export function assertNoNotificationStartupError(log) {
+export function assertNoNativeModuleError(log) {
   if (log.includes("[expo-notifications] Error reading persisted server registration info:")) {
     throw new Error("Native notification Keychain initialization failed; see metro.log.");
+  }
+  if (log.includes("`new NativeEventEmitter()` requires a non-null argument.")) {
+    throw new Error("Native event emitter initialized without a native module. See metro.log.");
   }
 }
 

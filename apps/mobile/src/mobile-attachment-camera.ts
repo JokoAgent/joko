@@ -162,7 +162,7 @@ export function isMobileIosCameraSimulator(platform: string, documentUri: string
 const expoMobileAttachmentCameraDriver: MobileAttachmentCameraDriver = {
   async isAvailable() {
     const [{ Platform }, { Paths }] = await Promise.all([
-      import("react-native"),
+      import("./mobile-photo-native"),
       import("expo-file-system")
     ]);
     return !isMobileIosCameraSimulator(Platform.OS, Paths.document.uri);

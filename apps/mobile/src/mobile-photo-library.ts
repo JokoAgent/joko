@@ -438,7 +438,7 @@ function normalizeNativeAsset(asset: MobilePhotoLibraryNativeAsset): MobilePhoto
 
 const expoMobilePhotoLibraryDriver: MobilePhotoLibraryDriver = {
   async platform() {
-    const { Platform } = await import("react-native");
+    const { Platform } = await import("./mobile-photo-native");
     return Platform.OS;
   },
   async isAvailable() {
@@ -500,7 +500,7 @@ const expoMobilePhotoLibraryDriver: MobilePhotoLibraryDriver = {
     await MediaLibrary.presentPermissionsPickerAsync(["photo"]);
   },
   async openSettings() {
-    const { Linking } = await import("react-native");
+    const { Linking } = await import("./mobile-photo-native");
     await Linking.openSettings();
   },
   async pickSystem(selectionLimit) {

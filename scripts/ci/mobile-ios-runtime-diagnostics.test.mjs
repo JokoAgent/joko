@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
-import { assertNoNotificationStartupError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
+import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
   groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
   parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
@@ -350,11 +350,14 @@ test("retries only the pre-test accessibility runner failure with no application
   assert.equal(isUiRunnerAccessibilityStartupFailure(summary, 0, 1), false);
 });
 
-test("rejects the observed native initialization error without rejecting intended local transport errors", () => {
-  assert.throws(() => assertNoNotificationStartupError("ERROR [expo-notifications] Error reading persisted server registration info: private-value"),
+test("rejects native initialization errors through the last GUI action without rejecting intended local transport errors", () => {
+  assert.throws(() => assertNoNativeModuleError("ERROR [expo-notifications] Error reading persisted server registration info: private-value"),
     { message: "Native notification Keychain initialization failed; see metro.log." });
-  assert.doesNotThrow(() => assertNoNotificationStartupError("CI local identity probe unavailable: 503"));
-  assert.doesNotThrow(() => assertNoNotificationStartupError("iOS Bundled apps/mobile/index.ts"));
+  assert.throws(() => assertNoNativeModuleError(
+    " ERROR  [Invariant Violation: `new NativeEventEmitter()` requires a non-null argument.]"),
+    { message: "Native event emitter initialized without a native module. See metro.log." });
+  assert.doesNotThrow(() => assertNoNativeModuleError("CI local identity probe unavailable: 503"));
+  assert.doesNotThrow(() => assertNoNativeModuleError("iOS Bundled apps/mobile/index.ts"));
 });
 
 test("aggregates numeric OS workload groups without retaining process identity or arbitrary text", () => {

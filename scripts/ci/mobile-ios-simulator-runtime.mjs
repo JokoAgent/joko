@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { observeWallpaperFrame, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
-import { assertNoNotificationStartupError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
+import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
   groupPhotoPhases, groupPhotoScreenshots, groupPhotoVerified, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess,
   pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
   readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
@@ -232,7 +232,7 @@ async function observe(phase, pid, ocr) {
   const captures = [];
   while (Date.now() < until) {
     abort.signal.throwIfAborted();
-    assertNoNotificationStartupError(readFileSync(join(evidence, "metro.log"), "utf8"));
+    assertNoNativeModuleError(readFileSync(join(evidence, "metro.log"), "utf8"));
     if (metroClosed || !await alive(pid)) throw new Error(`${phase}: the actual app or its Metro server exited.`);
     const image = join(evidence, `${phase}.png`);
     // Every accepted observation must come from a fresh successful capture.
@@ -1297,7 +1297,7 @@ async function main() {
     const identity = JSON.parse(readFileSync(join(evidence, "identity.json"), "utf8"));
     const gui = await runConnectionUiTests(app, metroLocation, identity.sourceCommit, identity.executableSha256, reopenedPid, info.MinimumOSVersion, workspacePdf);
     const postGuiFrame = await capturePostUiFrame(ocr, identity, reopenedPid);
-    assertNoNotificationStartupError(readFileSync(join(evidence, "metro.log"), "utf8"));
+    assertNoNativeModuleError(readFileSync(join(evidence, "metro.log"), "utf8"));
     result = { passed: true, sourceCommit: await command("git", ["rev-parse", "HEAD"]), bundleId, simulatorUdid: udid,
       observations: [first, reopened], firstProcessTerminated: true, gui, postGuiFrame,
       scope: gui.pdfTask ? "Actual iOS Simulator startup/reopen, connection-page checks and paired workspace PDF selection and clipboard paste on the same application bytes."
