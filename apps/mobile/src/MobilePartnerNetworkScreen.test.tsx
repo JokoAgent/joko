@@ -591,11 +591,11 @@ it("keeps offscreen failure alerts until their projected message is viewable in 
   f.rows.push(source);
   const pointer = create(contract.PartnerNetworkFailurePointerSchema, { executionId: "failed", lease: 1n, sourceMessageId: source.id });
   f.room.pendingFailures.push(pointer);
-  const manage = vi.fn(async (_input: Partial<contract.ManagePartnerNetworkRequest>) => create(contract.ManagePartnerNetworkResponseSchema,
+  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async () => create(contract.ManagePartnerNetworkResponseSchema,
     { room: { ...f.room, pendingFailures: [], revision: 2n } }));
   const readPartnerNetworkFailures = async () => create(contract.ReadPartnerNetworkFailuresResponseSchema,
     { executions: [{ id: "failed", actorId: "partner", sourceMessageId: source.id, status: "failed", lease: 1n, failureCode: "NETWORK_ERROR" }] });
-  await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures } as MobilePartnerNetworkApi);
+  await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures });
   await click("Shared room"); await act(async () => pause());
   const seen = () => manage.mock.calls.map(([request]) => request).filter(request => request.action === "mark-failures-read");
   await click("View 1 companion failure");
@@ -616,13 +616,13 @@ it("marks a newly visible failure while an earlier lease is still pending withou
     { executions: f.rows.map(({ id }) => ({ id, actorId: "partner", sourceMessageId: id, status: "failed", lease: 1n, failureCode: "NETWORK_ERROR" })) });
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
-  const manage = vi.fn(async (request: Partial<contract.ManagePartnerNetworkRequest>) => {
+  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async request => {
     const first = request.seenFailures?.[0]?.executionId === "one";
     if (first) await pending;
     return create(contract.ManagePartnerNetworkResponseSchema, { room: { ...f.room,
       revision: first ? 2n : 3n, pendingFailures: first ? f.room.pendingFailures.slice(1) : [] } });
   });
-  await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures } as MobilePartnerNetworkApi);
+  await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures });
   await click("Shared room"); await act(async () => pause());
   for (const count of [1, 2]) {
     await act(async () => native.viewable!({ viewableItems: f.rows.slice(0, count).map(item => ({ item, isViewable: true })) }));
@@ -646,7 +646,7 @@ it("keeps failures unread in the list and reads only the selected thread lease a
   f.room.pendingFailures = [first, second];
   const read = vi.fn(async (request: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema,
     { snapshot: { room: f.room, messages: request.threadRootId === root.id ? [reply] : [root] } }));
-  const manage = vi.fn(async (_request: Partial<contract.ManagePartnerNetworkRequest>) => create(contract.ManagePartnerNetworkResponseSchema,
+  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async () => create(contract.ManagePartnerNetworkResponseSchema,
     { room: { ...f.room, revision: 2n, pendingFailures: [first] } }));
   const failures = async (request: Partial<contract.ReadPartnerNetworkFailuresRequest>) => create(contract.ReadPartnerNetworkFailuresResponseSchema,
     { executions: [first, second].filter(row => request.sourceMessageIds?.includes(row.sourceMessageId)).map(row => ({
@@ -662,7 +662,7 @@ it("keeps failures unread in the list and reads only the selected thread lease a
   const reads = () => manage.mock.calls.map(([request]) => request).filter(request => request.action === "mark-failures-read");
   expect(reads()).toEqual([]);
   native.scrollToIndex.mockClear();
-  const selected = [...dialog.querySelectorAll("button")].find(row => row.textContent?.includes("temporarily rate limited"))!;
+  const selected = Array.from(dialog.querySelectorAll("button")).find(row => row.textContent?.includes("temporarily rate limited"))!;
   await act(async () => { selected.click(); await pause(); });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(read).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", threadRootId: root.id }), expect.anything());
