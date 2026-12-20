@@ -476,13 +476,43 @@ describe("Shared conversation UI receipts", () => {
     const attempts = f.api.listPartnerNetwork.mock.calls.length;
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
     expect(f.api.listPartnerNetwork).toHaveBeenCalledTimes(attempts);
+    let failRetry!: (error: Error) => void;
+    f.api.listPartnerNetwork.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRetry = reject; }));
+    await act(async () => { button(m.refresh, element).click(); await settle(); });
+    expect(element.textContent).not.toContain(m.create);
+    expect(element.textContent).not.toContain(m.join);
+    await act(async () => { failRetry(new ConnectError("offline", Code.Unavailable)); await settle(); });
+    expect(element.textContent).toContain(m.unavailable);
+    expect(element.textContent).not.toContain(m.create);
+    expect(element.textContent).not.toContain(m.join);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(f.api.listPartnerNetwork).toHaveBeenCalledTimes(attempts + 1);
     await act(async () => { button(m.refresh, element).click(); await settle(); });
     expect(element.textContent).toContain("Nova");
+    expect(element.textContent).toContain(m.create);
+    expect(element.textContent).toContain(m.join);
   });
   it("withdraws history and the composer on an explicit membership rejection", async () => {
     const f = setup(); f.api.getPartnerNetwork.mockRejectedValue(new ConnectError("revoked", Code.PermissionDenied));
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
     expect(view.element.textContent).toContain("You no longer have access"); expect(view.element.querySelector("textarea")!.disabled).toBe(true); expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
+  });
+  it("keeps a failed retry tied to the denied sidebar connection", async () => {
+    const first = setup(), replacement = setup(), m = wire.partnerNetworkMessages("en");
+    const sidebar = (controller: AppController) => <PartnerNetworkNavigation controller={controller} onClose={vi.fn()} />;
+    first.api.listPartnerNetwork.mockRejectedValueOnce(new ConnectError("revoked", Code.PermissionDenied));
+    const { element, root } = await mount(sidebar(first.controller));
+    expect(element.textContent).toContain(m.denied);
+    first.api.listPartnerNetwork.mockRejectedValueOnce(new ConnectError("offline", Code.Unavailable));
+    await act(async () => { button(m.refresh, element).click(); await settle(); });
+    expect(element.textContent).toContain(m.unavailable);
+    expect(element.textContent).not.toContain("Nova");
+    await act(async () => { root.render(sidebar(replacement.controller)); await settle(); });
+    expect(element.textContent).toContain("Nova");
+    expect(element.textContent).not.toContain(m.denied);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(first.api.listPartnerNetwork).toHaveBeenCalledTimes(2);
+    expect(replacement.api.listPartnerNetwork).toHaveBeenCalledTimes(2);
   });
   it.each(["request", "snapshot"])("withdraws both panes when the original thread reports a denied %s and restores each draft on refresh", async reason => {
     const f = setup(), m = wire.partnerNetworkMessages("en");

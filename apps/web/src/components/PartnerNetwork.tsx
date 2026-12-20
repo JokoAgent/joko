@@ -54,21 +54,30 @@ function errorText(error: unknown, m: Copy): string {
   return accessRejected(error) ? m.denied : m.unavailable;
 }
 function useDirectory(api: PartnerNetworkApi | undefined) {
-  const [result, setResult] = useState<{ api: PartnerNetworkApi; rooms: wire.PartnerNetworkRoom[] }>(), [error, setError] = useState<unknown>(), [refresh, setRefresh] = useState(0);
+  const [result, setResult] = useState<{ api: PartnerNetworkApi; rooms: wire.PartnerNetworkRoom[] }>();
+  const [failure, setFailure] = useState<{ api: PartnerNetworkApi; reason: unknown; denied: boolean }>();
+  const [refresh, setRefresh] = useState(0);
+  const rejected = useRef<PartnerNetworkApi | undefined>(undefined);
   useEffect(() => {
+    if (rejected.current !== api) rejected.current = undefined;
     if (!api) return; const lifetime = new AbortController(); let reading = false;
-    setError(undefined);
     const read = async () => { if (reading || lifetime.signal.aborted || document.visibilityState === "hidden") return; reading = true;
       try {
         const result = await api.listPartnerNetwork({}, { signal: lifetime.signal });
-        if (!lifetime.signal.aborted) { setResult({ api, rooms: result.rooms.map(wire.partnerNetworkDirectoryRoom) }); setError(undefined); }
+        if (lifetime.signal.aborted) return;
+        const rooms = result.rooms.map(wire.partnerNetworkDirectoryRoom);
+        rejected.current = undefined;
+        setResult({ api, rooms });
+        setFailure(undefined);
       } catch (reason) {
         if (lifetime.signal.aborted) return;
-        if (accessRejected(reason)) {
+        if (accessRejected(reason)) rejected.current = api;
+        // A transport failure during a manual retry cannot restore access.
+        if (rejected.current === api) {
           setResult(undefined);
           stop();
         }
-        setError(reason);
+        setFailure({ api, reason, denied: rejected.current === api });
       } finally { reading = false; }
     };
     const timer = setInterval(() => { void read(); }, 5_000);
@@ -77,14 +86,16 @@ function useDirectory(api: PartnerNetworkApi | undefined) {
     void read();
     return stop;
   }, [api, refresh]);
-  return { rooms: result?.api === api ? result?.rooms : undefined, error, refresh: () => setRefresh(value => value + 1) };
+  const current = failure?.api === api ? failure : undefined;
+  return { rooms: result?.api === api ? result?.rooms : undefined, error: current?.reason, denied: current?.denied,
+    refresh: () => setRefresh(value => value + 1) };
 }
 export function PartnerNetworkNavigation({ controller, onClose }: { controller: AppController; onClose(): void }): JSX.Element | null {
-  const api = controller.partnerNetwork, { rooms, refresh, error } = useDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
+  const api = controller.partnerNetwork, { rooms, refresh, error, denied } = useDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
   const pins = useGroupPins(controller.state.activeProfile);
   const hidden = error === undefined && rooms?.some(wire.isHiddenPartnerNetworkGroup);
-  if (api && accessRejected(error)) return <section className="partner-groups-navigation" aria-label={m.title}>
-    <p role="alert">{m.denied} <Button onClick={refresh}>{m.refresh}</Button></p>
+  if (api && denied) return <section className="partner-groups-navigation" aria-label={m.title}>
+    <p role="alert">{errorText(error, m)} <Button onClick={refresh}>{m.refresh}</Button></p>
   </section>;
   if (!api || !rooms || !hidden && !rooms.some(room => !room.removedFromList && room.state === "active")) return null;
   const profile = controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
@@ -104,11 +115,11 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
   const pins = useGroupPins(controller.state.activeProfile);
   const owner = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId]);
   const [dialog, setDialog] = useState<{ kind: "create" | "join"; owner: string; api: PartnerNetworkApi }>(), [search, setSearch] = useState(""), [history, setHistory] = useState(false);
-  const denied = accessRejected(directory.error);
+  const denied = directory.denied;
   useLayoutEffect(() => { if (dialog && (denied || dialog.api !== api || dialog.owner !== owner)) setDialog(undefined); }, [api, owner, dialog, denied]);
   if (!api) return null;
   if (denied) return <section className="partner-groups-section partner-network-section" aria-label={m.title}>
-    <p role="alert">{m.denied} <Button onClick={directory.refresh}>{m.refresh}</Button></p>
+    <p role="alert">{errorText(directory.error, m)} <Button onClick={directory.refresh}>{m.refresh}</Button></p>
   </section>;
   const profile = controller.state.connectionState === "connected" && directory.error === undefined ? controller.state.activeProfile : undefined;
   const pinProfile = (controller.state.connectionState === "connected" || controller.state.connectionState === undefined) && directory.error === undefined

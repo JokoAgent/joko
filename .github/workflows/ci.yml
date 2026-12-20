@@ -1789,7 +1789,7 @@ jobs:
       - name: Verify Partner catalog transport recovery and ownership
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.partner.test.ts src/components/PartnersPage.test.tsx
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.partner.test.ts src/components/PartnersPage.test.tsx src/components/PartnerNetwork.test.tsx
 
       - name: Verify confirmed native file open receipts in attachment previews
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
