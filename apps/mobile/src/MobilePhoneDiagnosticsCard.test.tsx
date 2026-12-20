@@ -10,6 +10,13 @@ import { MobileDiagnosticsStore } from "./mobile-diagnostics";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const nativePresses = new WeakMap<HTMLButtonElement, () => void>();
+function capturePress(host: HTMLDivElement, label: string) {
+  const press = nativePresses.get(host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!);
+  expect(press).toBeTypeOf("function");
+  return press!;
+}
+
 vi.mock("react-native", async () => {
   const { createElement: element } = await import("react");
   return {
@@ -20,6 +27,7 @@ vi.mock("react-native", async () => {
     Pressable: (props: { accessibilityLabel: string; accessibilityState?: { checked?: boolean };
       disabled?: boolean; onPress(): void; children: ReactNode }) =>
       element("button", { "aria-label": props.accessibilityLabel, "aria-checked": props.accessibilityState?.checked,
+        ref: (button: HTMLButtonElement | null) => { if (button && !props.disabled) nativePresses.set(button, props.onPress); },
         disabled: props.disabled, onClick: props.onPress }, props.children),
     StyleSheet: { create: <T,>(style: T) => style, hairlineWidth: 1 },
     Text: ({ children }: { children: ReactNode }) => element("span", {}, children),
@@ -155,6 +163,37 @@ it.each(["recording", "recent"] as const)("shows the first eligible %s event eve
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
+it("retires queued recording decisions when the automatic stop choice or the original task changes", async () => {
+  const diagnostics = new MobileDiagnosticsStore({ getItem: async () => null, setItem: async () => undefined });
+  const request = create(PhoneDiagnosticRequestSchema, { requestId: "task-recording", revision: 1n, sessionId: "native-task",
+    sessionGeneration: 3n, purpose: "Check the stall.", computerName: "Office", expiresAtMs: BigInt(Date.now() + 60_000) });
+  const finish = vi.fn<MobilePhoneDiagnosticsTransport["finish"]>(async () => undefined);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await diagnostics.hydrate();
+    const render = (ownerKey: string) => act(async () => root.render(createElement(MobilePhoneDiagnosticsCard, {
+      transport: { ownerKey, read: async () => request, finish }, diagnostics, locale: "en", colors,
+      metadata: { appVersion: "0.1.0", platform: "ios" }
+    })));
+    await render("original");
+    const toggle = host.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    await act(async () => toggle.click());
+    const withoutStop = capturePress(host, "Enable recording");
+    await act(async () => toggle.click());
+    expect(toggle.checked).toBe(true);
+    await act(async () => withoutStop());
+    expect(diagnostics.snapshot.enabled).toBe(false);
+    const original = capturePress(host, "Enable recording");
+    await render("second");
+    await act(async () => original());
+    expect(diagnostics.snapshot.enabled).toBe(false);
+    await act(async () => capturePress(host, "Enable recording")());
+    expect(diagnostics.snapshot.enabled).toBe(true);
+    expect(finish).not.toHaveBeenCalled();
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
 it("estimates only the selected journal and drops the previous attachment when narrowing a retry", async () => {
   const now = Date.now();
   const recent = now - 30 * 60_000;
@@ -185,12 +224,56 @@ it("estimates only the selected journal and drops the previous attachment when n
     await press("Share diagnostics");
     expect(finish).toHaveBeenCalledOnce();
     expect(JSON.parse(new TextDecoder().decode(finish.mock.calls[0]![1])).events).toEqual(events);
+    const retryAll = capturePress(host, "Share diagnostics");
+    await press("Last 30 minutes");
+    await act(async () => retryAll());
+    expect(finish).toHaveBeenCalledOnce();
+    await press("All retained logs");
+    await act(async () => retryAll());
+    expect(finish).toHaveBeenCalledOnce();
     await press("Last 30 minutes");
     await press("Share diagnostics");
     expect(finish).toHaveBeenCalledTimes(2);
     expect(JSON.parse(new TextDecoder().decode(finish.mock.calls[1]![1])).events).toEqual(events.slice(1));
     expect(host.textContent).toBe("");
   } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+it("drops a prepared attachment and its queued retry when a poll changes the stated purpose", async () => {
+  vi.useFakeTimers();
+  const now = Date.now();
+  const events = [now - 3_600_000, now].map(at => ({ at, name: "js.stall", fields: { elapsedMs: 1_234 } }));
+  const diagnostics = new MobileDiagnosticsStore({
+    getItem: async () => JSON.stringify({ version: 1, enabled: true, events }), setItem: async () => undefined
+  });
+  const original = create(PhoneDiagnosticRequestSchema, { requestId: "retry", revision: 1n, sessionId: "native-task",
+    sessionGeneration: 3n, purpose: "Check the stall.", computerName: "Office", expiresAtMs: BigInt(now + 60_000) });
+  const replacement = { ...original, purpose: "Inspect the connection." };
+  const read = vi.fn<MobilePhoneDiagnosticsTransport["read"]>().mockResolvedValueOnce(original).mockResolvedValue(replacement);
+  const finish = vi.fn<MobilePhoneDiagnosticsTransport["finish"]>()
+    .mockRejectedValueOnce(new Error("Disconnected")).mockResolvedValue(undefined);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await diagnostics.hydrate();
+    await act(async () => root.render(createElement(MobilePhoneDiagnosticsCard, {
+      transport: { ownerKey: "original", read, finish }, diagnostics, locale: "en", colors,
+      metadata: { appVersion: "0.1.0", platform: "android" }
+    })));
+    await act(async () => capturePress(host, "All retained logs")());
+    await act(async () => capturePress(host, "Share diagnostics")());
+    const retry = capturePress(host, "Share diagnostics");
+    expect(JSON.parse(new TextDecoder().decode(finish.mock.calls[0]![1])).events).toEqual(events);
+    await act(async () => vi.advanceTimersByTimeAsync(2_500));
+    expect(host.textContent).toContain(replacement.purpose);
+    expect(host.querySelector('[aria-label="Last 30 minutes"]')?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => retry());
+    expect(finish).toHaveBeenCalledOnce();
+    await act(async () => capturePress(host, "Share diagnostics")());
+    expect(finish).toHaveBeenCalledTimes(2);
+    expect(finish.mock.calls[1]![0]).toEqual(replacement);
+    expect(JSON.parse(new TextDecoder().decode(finish.mock.calls[1]![1])).events).toEqual(events.slice(1));
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); }
 });
 
 it("retries a failed local estimate separately from consent and refreshes it at most once in 30 seconds", async () => {

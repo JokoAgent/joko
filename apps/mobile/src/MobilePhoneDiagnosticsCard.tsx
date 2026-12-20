@@ -24,7 +24,8 @@ interface Props {
 }
 
 function requestKey(ownerKey: string, request: PhoneDiagnosticRequest): string {
-  return JSON.stringify([ownerKey, request.requestId, request.revision.toString()]);
+  return JSON.stringify([ownerKey, request.requestId, request.revision.toString(),
+    request.computerName, request.purpose, request.expiresAtMs.toString()]);
 }
 
 export function MobilePhoneDiagnosticsCard({ transport, ...props }: Props) {
@@ -79,6 +80,16 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
   const range = diagnostics.recordingFor(source) ? "recording" : selection;
   const [revision, setRevision] = useState(0);
   const { appVersion, platform } = metadata;
+  const disabled = busy || state.saving || state.status === "loading";
+  // A queued native press belongs to the displayed choices, even if the
+  // user later changes back to the same range or automatic stop setting.
+  const consent = useMemo(() => Symbol(), [diagnostics, autoStop, range, state.enabled, disabled]);
+  const currentConsent = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(() => {
+    currentConsent.current = consent;
+    return () => { currentConsent.current = undefined; };
+  }, [consent]);
+  const canDecide = () => currentConsent.current === consent && !disabled && !active.current;
   // A full journal can roll over without changing its count. The first
   // eligible event needs an estimate even during the refresh interval.
   const hasEvents = diagnostics.hasTaskEvents(range);
@@ -128,7 +139,7 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
   }, [request.expiresAtMs, onFinished]);
 
   const choose = async (choice: "record" | "share" | "decline") => {
-    if (active.current) return;
+    if (!canDecide()) return;
     if (request.expiresAtMs <= BigInt(Date.now())) { onFinished(); return; }
     const abort = new AbortController();
     active.current = { controller: abort, sharing: choice === "share" };
@@ -159,13 +170,13 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
       if (!abort.signal.aborted) setBusy(false);
     }
   };
-  const disabled = busy || state.saving || state.status === "loading";
   const rangeChoice = (value: "recent" | "all") => {
     const label = mobileMessage(locale, value === "recent" ? "phoneDiagnostics.recent" : "phoneDiagnostics.all");
     const checked = range === value;
     return <Pressable accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked, disabled }}
       disabled={disabled} onPress={() => {
-        if (active.current || checked) return;
+        if (!canDecide() || checked) return;
+        currentConsent.current = undefined;
         attachment.current = undefined;
         setPreparedSize(undefined);
         setNotice(undefined);
@@ -188,7 +199,11 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
     {!state.enabled && <View style={styles.option}>
       <Text style={{ color: colors.ink, flex: 1 }}>{mobileMessage(locale, "phoneDiagnostics.autoStop")}</Text>
       <Switch accessibilityLabel={mobileMessage(locale, "phoneDiagnostics.autoStop")} value={autoStop}
-        disabled={disabled} onValueChange={setAutoStop} trackColor={{ false: colors.border, true: colors.accent }}
+        disabled={disabled} onValueChange={value => {
+          if (!canDecide() || value === autoStop) return;
+          currentConsent.current = undefined;
+          setAutoStop(value);
+        }} trackColor={{ false: colors.border, true: colors.accent }}
         thumbColor={colors.surface} />
     </View>}
     {state.enabled && <View style={styles.actions}>
