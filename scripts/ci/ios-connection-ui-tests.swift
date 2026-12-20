@@ -1133,6 +1133,9 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(choosePhoto, "the system photo library picker")
         try selectFixturePhoto()
 
+        // Wait for Photos to hand control back and for the imported file to
+        // finish saving before resolving the newly mounted visibility track.
+        wait(app.buttons["Remove"].firstMatch, "exists == true AND enabled == true", timeout: 30)
         let visibility = app.descendants(matching: .any).matching(identifier: "settings.wallpaper.visibility").firstMatch
         wait(visibility, "exists == true AND enabled == true", timeout: 20)
         for (theme, value, suffix) in [("light", 12, "12"), ("light", 90, "90"), ("light", 0, "0"),
@@ -1152,6 +1155,7 @@ final class JokoConnectionUITests: XCTestCase {
             tapModelControl(app.buttons["Back to Joko"].firstMatch, "Back to Joko")
             tapModelControl(task, "the original wallpaper reading task")
             wait(code, "exists == true AND hittable == true", timeout: 25)
+            if value == 90 { positionWallpaperSample(code) }
             XCTAssertFalse(app.staticTexts["Showing source. Open again to retry rendering."].firstMatch.exists)
             try captureWallpaperFrame("wallpaper-\(theme)-\(suffix)", checkReading: value == 90)
             if theme == "dark" && value == 90 { break }
@@ -1356,6 +1360,25 @@ final class JokoConnectionUITests: XCTestCase {
         wait(view, "exists == true AND hittable == true")
         XCTAssertFalse(previewText.exists)
         screenshot("original-runtime-handoff-closed")
+    }
+
+    private func positionWallpaperSample(_ code: XCUIElement) {
+        // A restored reading position can expose CEDAR while the table
+        // and formula are below the composer. Drag the timeline margin,
+        // outside the Markdown controls, leaving space above for the quote.
+        let timeline = app.descendants(matching: .any).matching(identifier: "task.timeline").firstMatch
+        wait(timeline, "exists == true AND hittable == true")
+        for _ in 0..<4 {
+            let viewport = timeline.frame
+            guard !viewport.isEmpty, code.exists, !code.frame.isEmpty else { break }
+            let offset = viewport.minY + viewport.height * 0.30 - code.frame.midY
+            if abs(offset) < viewport.height * 0.05 { break }
+            let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: offset > 0 ? 0.3 : 0.7))
+            let distance = max(-0.4 * viewport.height, min(0.4 * viewport.height, offset))
+            let end = start.withOffset(CGVector(dx: 0, dy: distance))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        wait(code, "exists == true AND hittable == true")
     }
 
     private func captureWallpaperFrame(_ name: String, checkReading: Bool) throws {
