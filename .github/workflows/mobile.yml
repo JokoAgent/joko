@@ -152,7 +152,7 @@ jobs:
       - name: Verify saved connection removal and task-scoped reads and answers
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/App.home-navigation.test.tsx
-          -t 'forgets only the requested local profile|retires rich-answer callbacks|retires a completed rich answer binding|retains an unknown guest input|reads the original runtime handoff from the active task'
+          -t 'forgets only the requested local profile|retires rich-answer callbacks|retires a completed rich answer binding|retains an unknown guest input|reads the original runtime handoff from the active task|explicit saved-computer usage reads'
 
       - name: Verify linked Workspace files reach the current preview
         run: >-

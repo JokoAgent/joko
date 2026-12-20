@@ -891,7 +891,9 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(confirm, "Confirm")
         _ = try observe("withdrawn")
         wait(revoke, "exists == false")
-        _ = reveal(retained)
+        let remaining = reveal(retained)
+        wait(remaining, "exists == true AND enabled == true AND hittable == true")
+        XCTAssertFalse(revoke.exists)
         screenshot("account-withdrawn")
     }
 

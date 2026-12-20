@@ -70,7 +70,8 @@ const evidenceSteps = {
   "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details"] },
   "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-tool-purpose", "automatic-stop-selected",
     "recording-does-not-send", "current-recording-range", "journal-size-estimate", "one-verified-original-phone-journal"] },
-  "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "only-selected-invitation-revoked", "remaining-invitation-refreshed", "no-extra-run"] }
+  "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "only-selected-invitation-revoked",
+    "remaining-invitation-refreshed", "retained-control-in-same-view", "no-extra-run"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -1111,7 +1112,9 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<vo
     await interaction("tap", () => tapNode(confirm));
     await second.verifyInvitations();
     await scrollToNode(item => item.clickable && item.enabled && shows(item, retained), "untouched original invitation", "later", undefined, true);
-    await waitFor(nodes, items => !items.some(item => shows(item, selected)), "selected invitation retired after refresh");
+    await waitFor(nodes, items => !items.some(item => shows(item, selected))
+      && items.some(item => item.clickable && item.enabled && shows(item, retained)),
+    "selected invitation retired while the original remaining invitation is still available");
     await screenshot("account-withdrawn");
     await completeStep();
   } finally {
