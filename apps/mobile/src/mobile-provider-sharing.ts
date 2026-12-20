@@ -105,7 +105,30 @@ export async function applyShareAction(api: MobileProviderSharingApi, displayed:
     : action.kind === "member" ? await api.member({ operationId, shareId, memberId: action.memberId, generation: action.generation, action: action.action }, signal)
     : action.kind === "request" ? await api.decide(operationId, action.requestId, action.approve, signal)
     : await api.reshare(operationId, action.id, action.approve, signal);
-  if (!result.share || result.share.shareId !== shareId || !sameProvider(original, result.share)) changed();
-  if (action.kind === "revoke" && result.share.invitations.some(row => row.linkId === action.linkId)) changed();
-  return { share: result.share };
+  const { share } = result;
+  if (!share || share.shareId !== shareId || !sameProvider(original, share)) changed();
+  // The host returns the current account even on an operation replay. Only
+  // confirm an effect that is still reflected in that account's owner view.
+  switch (action.kind) {
+    case "revoke":
+      if (share.invitations.some(row => row.linkId === action.linkId)) changed();
+      break;
+    case "request":
+      if (share.requests.some(row => row.requestId === action.requestId)) changed();
+      break;
+    case "member":
+      if (action.action === "remove") {
+        if (share.members.some(row => row.memberId === action.memberId)) changed();
+      } else {
+        const member = unique(share.members, row => row.memberId === action.memberId);
+        if (member.generation <= action.generation || member.status !== (action.action === "pause" ? "paused" : "active")) changed();
+      }
+      break;
+    case "reshare": {
+      const row = unique(share.reshares, item => item.id === action.id);
+      if (row.shareId !== shareId || row.memberId !== action.memberId || row.state !== (action.approve ? "approved" : "rejected")) changed();
+      break;
+    }
+  }
+  return { share };
 }

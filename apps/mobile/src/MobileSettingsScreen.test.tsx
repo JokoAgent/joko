@@ -952,6 +952,8 @@ describe("MobileSettingsScreen", () => {
     expect(execute).not.toHaveBeenCalled();
     execute.mockRejectedValueOnce(new Error("lost receipt"));
     await press("Confirm");
+    expect(view.container.textContent).toContain("Result unconfirmed.");
+    expect(view.container.textContent).not.toContain("Change confirmed.");
     await press("Retry original change");
     expect(execute.mock.calls[0]![0]).toBe(execute.mock.calls[1]![0]);
     expect(execute.mock.calls[1]![1]).toEqual({ kind: "request", requestId: "request", shareId: "office-share", approve: true, pairingCode: "0041" });
@@ -961,7 +963,7 @@ describe("MobileSettingsScreen", () => {
     expect(execute.mock.calls[2]![1]).toEqual({ kind: "member", memberId: "member", shareId: "office-share", generation: 3n, action: "remove" });
     expect(view.container.textContent).not.toContain("Ava");
     expect(read.mock.calls.map(row => row[0])).toEqual([profile.profileId, "office", "office", "office", "office"]);
-    act(() => { expect(native.hardwareBack?.()).toBe(true); });
+    await act(async () => { expect(native.hardwareBack?.()).toBe(true); });
     expect(view.container.textContent).toContain("0 pending");
     expect(view.onBack).not.toHaveBeenCalled();
   });

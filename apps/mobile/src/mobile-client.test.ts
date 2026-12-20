@@ -5,7 +5,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { ModelSourceKind, ModelSourceDescriptorSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema, MessageBlockSchema } from "@joko/contracts";
 import { RemoteHostSchema } from "@joko/contracts";
 import { PhoneDiagnosticDecision, PhoneDiagnosticRequestSchema, ResolvePhoneDiagnosticRequestResponseSchema } from "@joko/contracts";
-import { GetHostedAgentCatalogResponseSchema, ListProviderSharesResponseSchema, DecideProviderShareRequestResponseSchema,
+import { GetHostedAgentCatalogResponseSchema, ListProviderSharesResponseSchema, DecideProviderShareRequestResponseSchema, DecideProviderReshareResponseSchema,
   RevokeProviderShareLinkResponseSchema, SetProviderShareMemberResponseSchema, CreateProviderShareLinkResponseSchema,
   buildProviderSharingLink } from "@joko/contracts";
 import type { MobileProviderSharingApi } from "./mobile-provider-sharing";
@@ -6161,7 +6161,8 @@ describe("explicit saved-computer usage reads", () => {
       shareId: "share-1", backendId: "native", providerId: "account", providerName: "Native · Plan",
       invitations: [{ linkId: "unused", expiresAtMs }],
       requests: [{ requestId: "apply", status: "pending", shareId: "share-1", pairingCode: "0123", expiresAtMs }],
-      members: [{ memberId: "member", generation: 4n, status: "active" }]
+      members: [{ memberId: "member", generation: 4n, status: "active" }],
+      reshares: [{ id: "onward", shareId: "share-1", memberId: "member", state: "pending" }]
     }], received: [{ providerName: "Other owner's account" }] });
     const share = directory.owned[0]!;
     const catalog = create(GetHostedAgentCatalogResponseSchema, { format: 1, remoteControlEnabled: true, backends: [{
@@ -6175,10 +6176,11 @@ describe("explicit saved-computer usage reads", () => {
     const link = buildProviderSharingLink("https://computer.example", "x".repeat(43), remote.endpointPublicKey);
     const api: MobileProviderSharingApi = {
       list: vi.fn(async () => directory), catalog: vi.fn(async () => catalog),
-      decide: vi.fn(async () => create(DecideProviderShareRequestResponseSchema, { share })),
+      decide: vi.fn(async () => create(DecideProviderShareRequestResponseSchema, { share: { ...share, requests: [] } })),
       createLink: vi.fn(async () => create(CreateProviderShareLinkResponseSchema, { link, linkId: "unused", expiresAtMs, share })),
       revokeLink: vi.fn(async () => create(RevokeProviderShareLinkResponseSchema, { share: { ...share, invitations: [] } })),
-      member: vi.fn(async () => create(SetProviderShareMemberResponseSchema, { share })), reshare: vi.fn()
+      member: vi.fn(async () => create(SetProviderShareMemberResponseSchema, { share: { ...share, members: [], reshares: [] } })),
+      reshare: vi.fn()
     };
     network.providerSharingOwner = vi.fn(value => {
       expect(value.origin).toBe(remote.origin);
@@ -6230,6 +6232,55 @@ describe("explicit saved-computer usage reads", () => {
       await expect(receipt.execute("withdraw", withdraw, signal)).rejects.toThrow();
     }
     expect(receipt.shares[0]!.invitations[0]!.linkId).toBe("unused");
+  });
+
+  it.each([true, false])("rejects a provider share decision that still lists the pending request (approve=%s)", async approve => {
+    const { api, receipt, signal, share } = await sharingFixture();
+    const action = { kind: "request" as const, shareId: share.shareId, requestId: "apply", pairingCode: "0123", approve };
+    vi.mocked(api.decide).mockResolvedValueOnce(create(DecideProviderShareRequestResponseSchema, { share }));
+    await expect(receipt.execute("decision", action, signal)).rejects.toThrow();
+    expect(receipt.shares[0]!.requests).toHaveLength(1);
+    const { updated } = await receipt.execute("decision", action, signal);
+    expect(updated.shares[0]!.requests).toHaveLength(0);
+    expect(vi.mocked(api.decide).mock.calls.map(([id]) => id)).toEqual(["decision", "decision"]);
+  });
+
+  it.each(["pause", "resume", "remove"] as const)("checks the original provider share member after %s", async action => {
+    const { api, receipt, signal, share } = await sharingFixture();
+    const member = share.members[0]!;
+    if (action === "resume") member.status = "paused";
+    const change = { kind: "member" as const, shareId: share.shareId, memberId: member.memberId, generation: member.generation, action };
+    const status = action === "pause" ? "paused" : "active";
+    const reply = (members: typeof share.members) => vi.mocked(api.member).mockResolvedValueOnce(
+      create(SetProviderShareMemberResponseSchema, { share: { ...share, members } }));
+    reply([member]);
+    await expect(receipt.execute("change", change, signal)).rejects.toThrow();
+    if (action !== "remove") {
+      reply([{ ...member, status }]);
+      await expect(receipt.execute("change", change, signal)).rejects.toThrow();
+      reply([{ ...member, status, generation: 5n, memberId: "other" }]);
+      await expect(receipt.execute("change", change, signal)).rejects.toThrow();
+      reply([{ ...member, status, generation: 5n }]);
+    }
+    const { updated } = await receipt.execute("change", change, signal);
+    expect(updated.shares[0]!.members).toEqual(action === "remove" ? [] : [{ ...member, status, generation: 5n }]);
+    expect(receipt.shares[0]!.members[0]!.generation).toBe(4n);
+  });
+
+  it.each([true, false])("checks the exact onward provider share decision (approve=%s)", async approve => {
+    const { api, receipt, signal, share } = await sharingFixture();
+    const row = share.reshares[0]!;
+    const action = { kind: "reshare" as const, shareId: share.shareId, memberId: row.memberId, id: row.id, state: row.state, approve };
+    const state = approve ? "approved" : "rejected";
+    const reply = (reshares: typeof share.reshares) => vi.mocked(api.reshare).mockResolvedValueOnce(
+      create(DecideProviderReshareResponseSchema, { share: { ...share, reshares } }));
+    for (const invalid of [row, { ...row, state, memberId: "other" }, { ...row, state, id: "other" }]) {
+      reply([invalid]);
+      await expect(receipt.execute("onward-decision", action, signal)).rejects.toThrow();
+    }
+    reply([{ ...row, state }]);
+    const { updated } = await receipt.execute("onward-decision", action, signal);
+    expect(updated.shares[0]!.reshares[0]!.state).toBe(state);
   });
 
   it("blocks changed provider share members, withdrawn requests, disabled accounts and replacement credentials before dispatch", async () => {
