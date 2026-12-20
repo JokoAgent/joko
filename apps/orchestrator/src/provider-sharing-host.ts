@@ -191,8 +191,15 @@ export class ProviderSharingHost {
       shareId: current.share.id, memberId: current.member.id, generation: current.member.generation, credentialDigest };
     this.records.registerDevice(proof, deviceId);
     const key = context.requestHeader.get(PROVIDER_SHARING_RECIPIENT_HEADER), provider = this.options.native.shareableProvider(current.share.backendId, current.share.providerId);
+    let consentId: string | undefined;
     const assertCurrent = () => { this.#assertOpen(); const { member } = this.records.authorize(proof); if (!member.devices.includes(deviceId)) throw denied();
-      provider.assertCurrent(); if (key !== null) this.records.assertReshare(proof, deviceId, opaque(key)); };
+      provider.assertCurrent();
+      if (key !== null) {
+        const approved = this.records.assertReshare(proof, deviceId, opaque(key));
+        if (consentId !== undefined && consentId !== approved) throw denied();
+        consentId = approved;
+      }
+    };
     assertCurrent();
     return { id: `provider-guest-${hash(JSON.stringify([this.options.serverId, proof.shareId, proof.memberId, deviceId, key])).slice(0, 48)}`,
       deviceId: `source-${hash(JSON.stringify([current.member.homeServerId, deviceId])).slice(0, 40)}`, trust: "guest", assertCurrent,

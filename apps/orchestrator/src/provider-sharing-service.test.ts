@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { create } from "@bufbuild/protobuf";
-import { Code, ConnectError, createClient, createRouterTransport, type Interceptor } from "@connectrpc/connect";
+import { Code, ConnectError, createClient, createContextValues, createHandlerContext, createRouterTransport, type Interceptor } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import type { AdapterContext, BackendAdapter, BackendDescriptor, CreateNativeSessionInput, EventPayload, NativeSessionBinding, PromptInput, ProviderModel } from "@joko/core";
 import { createPiAdapter } from "@joko/adapter-pi";
@@ -308,6 +308,40 @@ it("confines a real native guest to the issued Provider and leaves only terminal
     await f.home().refresh(f.authority); expect(f.home().listReceived()[0]!.state).toBe("removed");
     const disk = JSON.parse(await readFile(join(f.root, "received-home", "home.json"), "utf8")); expect(disk.joined[0][1].credential).toBeUndefined(); expect(disk.intents[0].memberCredential).toBeUndefined();
   } finally { f.unknownCleanup(false); await f.close(); }
+});
+it("does not revive either end of a relay when a withdrawn recipient is proposed and approved again", async () => {
+  const f = await fixture();
+  try {
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const recipient = { shareId: "onward-share", memberId: "third-person", generation: 1, name: "Third person", avatarUrl: null };
+    const sync = () => f.home().syncReshares(received, [recipient], signal());
+    const approve = (id: string) => f.sharing.decideReshare(create(contract.DecideProviderReshareRequestSchema, { operationId: crypto.randomUUID(), id, approve: true }));
+    await sync();
+    const original = f.sharing.list()[0]!.reshares[0]!;
+    approve(original.id);
+    await sync();
+    const source = f.home().captureNative(received, f.home().localSourceDeviceId, recipient);
+    const context = createHandlerContext({ service: contract.HostedAgentService, method: contract.HostedAgentService.method.openHostedAgent,
+      protocolName: "connect", requestMethod: "POST", url: "http://localhost", contextValues: createContextValues() });
+    context.requestHeader.set("authorization", f.secret());
+    context.requestHeader.set(PROVIDER_SHARING_SOURCE_DEVICE_HEADER, f.home().localSourceDeviceId);
+    context.requestHeader.set(PROVIDER_SHARING_RECIPIENT_HEADER, providerSharingReshareKey(recipient));
+    const host = f.sharing.authenticateNative(context);
+    await sync();
+    source.assertCurrent();
+    host.assertCurrent();
+    await f.home().syncReshares(received, [], signal());
+    await sync();
+    expect(() => approve(original.id)).toThrow();
+    const replacement = f.sharing.list()[0]!.reshares[0]!;
+    expect(replacement.state).toBe("pending");
+    approve(replacement.id);
+    await sync();
+    expect(() => source.assertCurrent()).toThrow();
+    expect(() => host.assertCurrent()).toThrow();
+    f.home().captureNative(received, f.home().localSourceDeviceId, recipient).assertCurrent();
+    f.sharing.authenticateNative(context).assertCurrent();
+  } finally { await f.close(); }
 });
 it("atomically replaces full reshare batches, keeps person consent across pause, and rechecks before native admission", async () => {
   const f = await fixture(); try {

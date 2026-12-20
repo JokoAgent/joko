@@ -39,7 +39,8 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   readonly localSourceDeviceId: string;
   readonly #intents = new Map<string, StoredIntent>(); readonly #joins = new Map<string, StoredJoin>();
   readonly #actions = new Map<string, HomeDisk["actions"][number]>(); readonly #listeners = new Set<() => void>();
-  readonly #flights = new Map<string, Promise<unknown>>(); readonly #reshareStates = new Map<string, ReadonlyMap<string, string>>();
+  readonly #flights = new Map<string, Promise<unknown>>();
+  readonly #reshareStates = new Map<string, ReadonlyMap<string, symbol>>();
   readonly #trustQueues = new Map<string, Promise<unknown>>();
   readonly #continuity: ProviderShareAuthorityContinuity;
   #saveFlight = Promise.resolve(); #closed = false;
@@ -203,9 +204,9 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
     });
   }
   canRelayToRecipient(identity: ProviderSharingReceivedIdentity, recipient: ProviderSharingRecipient) {
-    const opaqueReshareKey = providerSharingReshareKey(recipient), approved = this.#reshareStates.get(identity.joinId)?.get(opaqueReshareKey) === "approved";
-    return { approved, opaqueReshareKey, assertCurrent: () => {
-      this.assertReceived(identity); if (!approved || this.#reshareStates.get(identity.joinId)?.get(opaqueReshareKey) !== "approved") throw denied();
+    const opaqueReshareKey = providerSharingReshareKey(recipient), approval = this.#reshareStates.get(identity.joinId)?.get(opaqueReshareKey);
+    return { approved: approval !== undefined, opaqueReshareKey, assertCurrent: () => {
+      this.assertReceived(identity); if (!approval || this.#reshareStates.get(identity.joinId)?.get(opaqueReshareKey) !== approval) throw denied();
     } };
   }
   async syncReshares(identity: ProviderSharingReceivedIdentity, recipients: readonly ProviderSharingRecipient[], signal: AbortSignal): Promise<void> {
@@ -214,16 +215,20 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
     const assertCurrent = () => { signal.throwIfAborted(); this.assertReceived(identity); };
     const remote = this.remote({ origin: row.hostOrigin, endpointPublicKey: stored.endpointPublicKey, serverId: row.hostServerId, authorization: () => `ProviderShareGuest ${secret}`, sourceDeviceId: this.localSourceDeviceId, assertCurrent });
     const entries = recipients.map(recipient => ({ key: providerSharingReshareKey(recipient), person: { name: recipient.name, ...(recipient.avatarUrl ? { avatarUrl: recipient.avatarUrl } : {}) } }));
-    const states = new Map<string, string>(), count = Math.max(1, Math.ceil(entries.length / 256)), batchId = randomBytes(16).toString("base64url");
+    const approved = new Set<string>(), count = Math.max(1, Math.ceil(entries.length / 256)), batchId = randomBytes(16).toString("base64url");
     for (let index = 0; index < count; index++) {
       assertCurrent(); const chunk = entries.slice(index * 256, (index + 1) * 256), result = await remote.guest.syncProviderReshares({ entries: chunk,
         ...(count > 1 ? { batch: { id: batchId, index, count } } : {}) }, { signal }); assertCurrent();
       if (result.entries.length !== chunk.length || new Set(result.entries.map(entry => entry.key)).size !== chunk.length
         || result.entries.some(entry => !chunk.some(input => input.key === entry.key) || !["pending", "approved", "rejected"].includes(entry.state))
         || result.complete !== (index === count - 1)) throw invalid();
-      for (const entry of result.entries) states.set(entry.key, entry.state);
+      for (const entry of result.entries) if (entry.state === "approved") approved.add(entry.key);
     }
-    assertCurrent(); this.#reshareStates.set(identity.joinId, states); this.changed();
+    assertCurrent();
+    // Keep an existing relay live only across uninterrupted approval.
+    const previous = this.#reshareStates.get(identity.joinId);
+    this.#reshareStates.set(identity.joinId, new Map([...approved].map(key => [key, previous?.get(key) ?? Symbol()])));
+    this.changed();
   }
   captureNative(identity: ProviderSharingReceivedIdentity, sourceDeviceId: string, recipient?: ProviderSharingRecipient) {
     this.assertReceived(identity); const row = this.get(identity.joinId), stored = this.#joins.get(identity.joinId)!; if (!stored.credential) throw denied();

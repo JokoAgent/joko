@@ -105,6 +105,26 @@ it("expires unused links after five minutes and submitted requests after twenty 
     expect(() => s.store.decide(pending.id, "approve", "member")).toThrow(); expect(s.store.link(pending.linkDigest).state).toBe("expired");
   } finally { s.database.close(); }
 });
+it("keeps a continuous reshare but rejects a delayed decision after the same recipient is withdrawn and proposed again", () => {
+  const s = setup();
+  try {
+    const { share } = s.issue("first"), request = s.apply("first");
+    s.store.decide(request.id, "approve", "member");
+    const { member } = s.store.lookupCredential(request.credentialDigest);
+    const proof = { shareId: share.id, memberId: member.id, generation: member.generation, credentialDigest: member.credentialDigest };
+    const device = "group-computer", entry = { key: "recipient_person_key_1", person: { name: "Third person", avatarUrl: null } };
+    const original = s.store.syncReshares(proof, device, [entry])[0]!;
+    expect(s.store.syncReshares(proof, device, [entry])).toEqual([original]);
+    expect(s.store.syncReshares(proof, device, [])).toEqual([]);
+    const replacement = s.store.syncReshares(proof, device, [entry])[0]!;
+    expect(() => s.store.decideReshare(original.id, "approved")).toThrow();
+    expect(replacement.id).not.toBe(original.id);
+    expect(s.store.reshares()).toEqual([{ ...replacement, state: "pending" }]);
+    expect(() => s.store.assertReshare(proof, device, entry.key)).toThrow();
+    s.store.decideReshare(replacement.id, "approved");
+    s.store.assertReshare(proof, device, entry.key);
+  } finally { s.database.close(); }
+});
 it("fences every grant generation, retains pause consent, and never resurrects consent on readmission", () => {
   const s = setup(); try {
     const { share } = s.issue("first"), request = s.apply("first"); s.store.decide(request.id, "approve", "member");

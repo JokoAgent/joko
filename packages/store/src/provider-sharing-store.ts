@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { operationBodyHash } from "./serialization.js";
 import { StoreError } from "./errors.js";
 import type { OperationalStore } from "./operational-store.js";
@@ -231,7 +232,9 @@ export class ProviderSharingStore {
         if (!nextPerson || row.incarnation !== member.incarnation) this.store.deleteSetting("service", SCOPE, `reshare:${row.id}`);
         else this.put(`reshare:${row.id}`, { ...row, person: nextPerson });
       }
-      for (const [key, nextPerson] of wanted) { const id = `consent-${operationBodyHash([proof.shareId, proof.memberId, member.incarnation, deviceId, key])}`;
+      for (const [key, nextPerson] of wanted) {
+        // A withdrawal ends this request even when the same person is proposed again.
+        const id = `consent-${randomUUID()}`;
         this.put(`reshare:${id}`, { format: 1, id, shareId: proof.shareId, memberId: proof.memberId, incarnation: member.incarnation, deviceId,
           key, person: nextPerson, state: "pending", requestedAt: this.now() } satisfies ProviderSharingReshareRecord); }
       const result = this.reshares(); if (Buffer.byteLength(JSON.stringify(result)) > 4 * 1024 * 1024) throw new ProviderSharingStoreError("INVALID");
@@ -244,10 +247,12 @@ export class ProviderSharingStore {
       if (!member || !["active", "paused"].includes(member.status) || member.incarnation !== existing.incarnation) throw new ProviderSharingStoreError("DENIED");
       const next = { ...existing, state, decidedAt: this.now() }; this.put(`reshare:${identity(id)}`, next); return next; });
   }
-  assertReshare(proof: ProviderSharingProof, deviceId: string, key: string): void {
+  assertReshare(proof: ProviderSharingProof, deviceId: string, key: string): string {
     const { member } = this.authorize(proof);
-    if (!this.reshares().some(row => row.shareId === proof.shareId && row.memberId === proof.memberId && row.incarnation === member.incarnation
-      && row.deviceId === deviceId && row.key === opaque(key) && row.state === "approved")) throw new ProviderSharingStoreError("DENIED");
+    const approved = this.reshares().find(row => row.shareId === proof.shareId && row.memberId === proof.memberId && row.incarnation === member.incarnation
+      && row.deviceId === deviceId && row.key === opaque(key) && row.state === "approved");
+    if (!approved) throw new ProviderSharingStoreError("DENIED");
+    return approved.id;
   }
   expire(): void {
     this.store.transaction(() => {
