@@ -79,7 +79,7 @@ vi.mock("react-native", async () => {
     accessibilityActions: _accessibilityActions, onAccessibilityAction, onLayout,
     onStartShouldSetResponder: _onStartShouldSetResponder, onMoveShouldSetResponder: _onMoveShouldSetResponder,
     onResponderTerminationRequest: _onResponderTerminationRequest,
-    onResponderGrant, onResponderMove, onResponderRelease, onResponderTerminate: _onResponderTerminate,
+    onResponderGrant, onResponderMove, onResponderRelease, onResponderTerminate,
     accessible: _accessible, pointerEvents: _pointerEvents, testID,
     onPress, disabled,
     selectable: _selectable, contentContainerStyle: _contentContainerStyle, keyboardShouldPersistTaps: _keyboardShouldPersistTaps,
@@ -124,6 +124,7 @@ vi.mock("react-native", async () => {
               __rnResponderGrant: onResponderGrant,
               __rnResponderMove: onResponderMove,
               __rnResponderRelease: onResponderRelease,
+              __rnResponderTerminate: onResponderTerminate,
             });
           }
         },
@@ -650,7 +651,9 @@ describe("MobileSettingsScreen", () => {
     expect(choose.parentElement?.closest('[data-native-background="#222630"]')).toBeTruthy();
     await act(async () => { choose.click(); choose.click(); });
     expect(native.pickWallpaper).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="settings.wallpaper.saving"]')).not.toBeNull();
     await act(async () => first.resolve({ canceled: true, assets: null }));
+    expect(container.querySelector('[data-testid="settings.wallpaper.saving"]')).toBeNull();
     expect(files.prepareCustomWallpaper).not.toHaveBeenCalled(); expect(storage.setItem).not.toHaveBeenCalled();
     await act(async () => button(container, "Choose photo or video").click());
     expect(native.pickWallpaper).toHaveBeenCalledWith({ mediaTypes: ["images", "videos"], quality: 1 });
@@ -660,6 +663,49 @@ describe("MobileSettingsScreen", () => {
     await act(async () => button(container, "Remove").click());
     expect(wallpaper.snapshot.mode).toBe("off"); expect(files.discardCustomWallpaper).toHaveBeenCalledWith(file.id);
   });
+  it.each(["picker", "remove"])("keeps a replacement wallpaper when an earlier %s action arrives late", async kind => {
+    const asset = { uri: "file:///picker/owned.jpg", type: "image" as const, width: 120, height: 240 };
+    const file = (id: string) => ({ id, video: null, width: 120, height: 240, imageUri: "file:///" + id + ".jpg", videoUri: null });
+    const storage = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}) };
+    const files = { prepareCustomWallpaper: vi.fn(async () => file("old")).mockResolvedValueOnce(file("first")).mockResolvedValueOnce(file("second")),
+      discardCustomWallpaper: vi.fn(async () => {}), restoreCustomWallpaper: vi.fn(async () => null), cleanUnusedCustomWallpapers: vi.fn(async () => {}) };
+    const wallpaper = new MobileWallpaperStore(storage, true, async () => files);
+    await wallpaper.importAsset(asset);
+    const { container } = mount({ wallpaper });
+    const remove = (button(container, "Remove") as HTMLButtonElement & { __rnPress(): void }).__rnPress;
+    const picked = deferred<{ canceled: false; assets: typeof asset[] }>();
+    native.pickWallpaper.mockReset().mockReturnValueOnce(picked.promise);
+    if (kind === "picker") {
+      await act(async () => button(container, "Choose photo or video").click());
+      expect(native.pickWallpaper).toHaveBeenCalledOnce();
+    }
+    await act(async () => wallpaper.importAsset({ ...asset, uri: "file:///picker/second.jpg" }));
+    if (kind === "picker") await act(async () => picked.resolve({ canceled: false, assets: [asset] }));
+    else await act(async () => remove());
+    expect(wallpaper.snapshot.file?.id).toBe("second");
+    expect(files.prepareCustomWallpaper).toHaveBeenCalledTimes(2);
+    expect(files.discardCustomWallpaper).toHaveBeenCalledExactlyOnceWith("first");
+    expect(storage.removeItem).not.toHaveBeenCalled();
+    await act(async () => button(container, "Remove").click());
+    expect(wallpaper.snapshot.file).toBeUndefined();
+    expect(files.discardCustomWallpaper).toHaveBeenLastCalledWith("second");
+  });
+
+  it("drops the wallpaper picker result when the initiating settings page has closed", async () => {
+    const storage = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}) };
+    const loadFiles = vi.fn(async () => { throw new Error("A retired picker must not copy a file."); });
+    const wallpaper = new MobileWallpaperStore(storage, true, loadFiles);
+    const picked = deferred<{ canceled: false; assets: { uri: string; width: number; height: number }[] }>();
+    native.pickWallpaper.mockReset().mockReturnValueOnce(picked.promise);
+    const { container } = mount({ wallpaper });
+    await act(async () => button(container, "Choose photo or video").click());
+    expect(native.pickWallpaper).toHaveBeenCalledOnce();
+    await act(async () => root!.render(null));
+    await act(async () => picked.resolve({ canceled: false, assets: [{ uri: "file:///retired.jpg", width: 120, height: 240 }] }));
+    expect(loadFiles).not.toHaveBeenCalled();
+    expect(storage.setItem).not.toHaveBeenCalled();
+  });
+
   it("offers reply previews only on the supported task notification settings", async () => {
     const view = mount({ push: { status: "disabled", enabled: false, saving: false } });
     const preview = () => view.container.querySelector<HTMLInputElement>('input[aria-label="Show reply previews"]');
@@ -1786,6 +1832,7 @@ describe("MobileSettingsScreen", () => {
     expect(container.querySelector('button[aria-label="Blur +2"]')).toBeNull();
 
     type SliderEl = HTMLElement & {
+      __rnResponderTerminate?: () => void;
       __rnAccessibilityAction?: (e: { nativeEvent: { actionName: string } }) => void;
       __rnLayout?: (e: { nativeEvent: { layout: { width: number; height: number } } }) => void;
       __rnResponderGrant?: (e: { nativeEvent: { locationX: number; pageX?: number } }) => void;
@@ -1809,6 +1856,11 @@ describe("MobileSettingsScreen", () => {
     act(() => visSlider.__rnResponderMove?.({ nativeEvent: { locationX: 140, pageX: 140 } }));
     expect(visSlider.getAttribute("aria-valuenow")).toBe("65");
     await act(async () => visSlider.__rnResponderRelease?.({ nativeEvent: { locationX: 140, pageX: 140 } }));
+    expect(wallpaper.snapshot.appearance.visibility).toBe(65);
+    act(() => visSlider.__rnResponderGrant?.({ nativeEvent: { locationX: 25, pageX: 25 } }));
+    act(() => visSlider.__rnResponderTerminate?.());
+    await act(async () => visSlider.__rnResponderRelease?.({ nativeEvent: { locationX: 10, pageX: 10 } }));
+    expect(visSlider.getAttribute("aria-valuenow")).toBe("65");
     expect(wallpaper.snapshot.appearance.visibility).toBe(65);
 
     // Accessibility increment / decrement on blur slider (0..20)

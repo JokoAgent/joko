@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
+  ActivityIndicator,
   Alert,
   BackHandler,
   Platform,
@@ -160,6 +161,16 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     listener => props.wallpaper ? props.wallpaper.subscribe(listener) : () => {},
     () => props.wallpaper?.snapshot,
   );
+  // The system picker may return after another Settings page replaced the
+  // original file. Even an off → on → off transition retires its old controls.
+  const wallpaperOwner = useMemo(() => Symbol(), [props.wallpaper, wallpaperSnapshot]);
+  const activeWallpaperOwner = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(() => {
+    activeWallpaperOwner.current = wallpaperOwner;
+    setWallpaperDraft(null);
+    return () => { activeWallpaperOwner.current = undefined; };
+  }, [wallpaperOwner]);
+  const ownsWallpaper = () => activeWallpaperOwner.current === wallpaperOwner && props.wallpaper?.snapshot === wallpaperSnapshot;
   const wallpaperDark = colors.dark === true;
   const committedVisibility = wallpaperVisibility(
     wallpaperSnapshot?.appearance.visibility ?? null,
@@ -171,12 +182,13 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const appearanceCustomized = (wallpaperSnapshot?.appearance.visibility ?? null) !== null
     || committedBlur !== defaultWallpaperAppearance.blur;
   const changeWallpaper = async (operation: () => Promise<void>) => {
-    if (wallpaperInFlight.current) return;
+    if (wallpaperInFlight.current || savingWallpaper || !ownsWallpaper()) return;
     wallpaperInFlight.current = true;
+    setWallpaperDraft(null);
     setSavingWallpaper(true);
     setLocalError("");
     try { await operation(); }
-    catch (error) { setLocalError(t(error instanceof Error && error.message === "WALLPAPER_TOO_LARGE"
+    catch (error) { if (ownsWallpaper()) setLocalError(t(error instanceof Error && error.message === "WALLPAPER_TOO_LARGE"
       ? "settings.wallpaperSize" : "settings.wallpaperError")); }
     finally { wallpaperInFlight.current = false; setSavingWallpaper(false); }
   };
@@ -495,9 +507,12 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       <View style={styles.actionRow}>
         <Button label={t("settings.wallpaperPick")} colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(async () => {
           const picker = await import("expo-image-picker");
+          if (!ownsWallpaper()) return;
           const result = await picker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], quality: 1 });
-          if (!result.canceled && result.assets[0]) await props.wallpaper!.importAsset(result.assets[0]);
+          if (ownsWallpaper() && !result.canceled && result.assets[0]) await props.wallpaper!.importAsset(result.assets[0]);
         })} />
+        {savingWallpaper && <ActivityIndicator testID="settings.wallpaper.saving" accessibilityRole="progressbar"
+          accessibilityLabel={t("settings.wallpaperSaving")} color={colors.accent} />}
         {wallpaperSnapshot?.file && <>
           {(["off", "static", "dynamic"] as const).filter(mode => mode !== "dynamic" || wallpaperSnapshot.file?.videoUri).map(mode =>
             <Button key={mode} colors={colors} disabled={savingWallpaper || wallpaperSnapshot.mode === mode}
@@ -506,7 +521,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
           <Button label={t("common.remove")} colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(() => props.wallpaper!.remove())} />
         </>}
       </View>
-      {wallpaperSnapshot?.file && wallpaperSnapshot.mode !== "off" && <>
+      {wallpaperSnapshot?.file && wallpaperSnapshot.mode !== "off" && <Fragment key={wallpaperSnapshot.file.id}>
         <WallpaperSlider
           id="visibility"
           label={t("settings.wallpaperVisibility")}
@@ -515,10 +530,11 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
           valueText={`${effectiveVisibility}%`}
           colors={colors}
           disabled={savingWallpaper}
-          onPreview={next => setWallpaperDraft(prev => next === null
+          onPreview={next => ownsWallpaper() && setWallpaperDraft(prev => next === null
             ? (prev?.blur !== undefined ? { blur: prev.blur } : null)
             : { ...prev, visibility: next })}
           onCommit={next => {
+            if (!ownsWallpaper()) return;
             setWallpaperDraft(prev => prev?.blur !== undefined ? { blur: prev.blur } : null);
             void changeWallpaper(() => props.wallpaper!.setAppearance({ visibility: next }));
           }}
@@ -531,10 +547,11 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
           valueText={String(effectiveBlur)}
           colors={colors}
           disabled={savingWallpaper || effectiveVisibility === 0}
-          onPreview={next => setWallpaperDraft(prev => next === null
+          onPreview={next => ownsWallpaper() && setWallpaperDraft(prev => next === null
             ? (prev?.visibility !== undefined ? { visibility: prev.visibility } : null)
             : { ...prev, blur: next })}
           onCommit={next => {
+            if (!ownsWallpaper()) return;
             setWallpaperDraft(prev => prev?.visibility !== undefined ? { visibility: prev.visibility } : null);
             void changeWallpaper(() => props.wallpaper!.setAppearance({ blur: next }));
           }}
@@ -546,12 +563,13 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
             colors={colors}
             disabled={savingWallpaper || !appearanceCustomized}
             onPress={() => {
+              if (!ownsWallpaper()) return;
               setWallpaperDraft(null);
               void changeWallpaper(() => props.wallpaper!.resetAppearance());
             }}
           />
         </View>
-      </>}
+      </Fragment>}
     </View>}
 
     <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.language")}</Text>
@@ -1235,7 +1253,11 @@ function WallpaperSlider({ id, label, value, max, valueText, colors, disabled = 
   readonly onCommit: (next: number) => void;
 }) {
   const [measuredWidth, setMeasuredWidth] = useState(0);
-  const gestureOriginRef = useRef<{ readonly locationX: number; readonly pageX: number } | null>(null);
+  const gestureOriginRef = useRef<{ readonly locationX: number; readonly pageX: number | undefined } | null>(null);
+  useLayoutEffect(() => {
+    if (disabled) gestureOriginRef.current = null;
+    return () => { gestureOriginRef.current = null; };
+  }, [disabled]);
   const thumbSize = 20;
   const effectiveWidth = measuredWidth > thumbSize ? measuredWidth : 220;
   const trackSpan = Math.max(1, effectiveWidth - thumbSize);
@@ -1244,10 +1266,8 @@ function WallpaperSlider({ id, label, value, max, valueText, colors, disabled = 
   const resolveTouchValue = (event: GestureResponderEvent, isStart = false): number => {
     const locX = typeof event.nativeEvent.locationX === "number" ? event.nativeEvent.locationX : 0;
     const pageX = typeof event.nativeEvent.pageX === "number" ? event.nativeEvent.pageX : undefined;
-    if (isStart || !gestureOriginRef.current || pageX === undefined) {
-      if (pageX !== undefined) {
-        gestureOriginRef.current = { locationX: locX, pageX };
-      }
+    if (isStart) gestureOriginRef.current = { locationX: locX, pageX };
+    if (gestureOriginRef.current?.pageX === undefined || pageX === undefined) {
       return valueAtX(locX);
     }
     return valueAtX(gestureOriginRef.current.locationX + (pageX - gestureOriginRef.current.pageX));
@@ -1284,12 +1304,15 @@ function WallpaperSlider({ id, label, value, max, valueText, colors, disabled = 
       onMoveShouldSetResponder={() => !disabled}
       onResponderTerminationRequest={() => false}
       onResponderGrant={event => {
+        if (disabled) return;
         onPreview(resolveTouchValue(event, true));
       }}
       onResponderMove={event => {
+        if (disabled || !gestureOriginRef.current) return;
         onPreview(resolveTouchValue(event, false));
       }}
       onResponderRelease={event => {
+        if (disabled || !gestureOriginRef.current) return;
         const committed = resolveTouchValue(event, false);
         gestureOriginRef.current = null;
         onCommit(committed);

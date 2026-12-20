@@ -14,6 +14,7 @@ const mobileTaskMessageRows = [
   ["models.exact", "Use a specific model", "使用具体模型", "使用指定模型", "個別のモデルを使用", "특정 모델 사용"],
   ["settings.wallpaper", "Wallpaper", "壁纸", "桌布", "壁紙", "배경 화면"],
   ["settings.wallpaperPick", "Choose photo or video", "选择照片或视频", "選擇照片或影片", "写真または動画を選択", "사진 또는 동영상 선택"],
+  ["settings.wallpaperSaving", "Updating wallpaper…", "正在更新壁纸…", "正在更新桌布…", "壁紙を更新中…", "배경 화면 업데이트 중…"],
   ["settings.wallpaperStatic", "Static", "静态", "靜態", "静止画", "정지 화면"],
   ["settings.wallpaperDynamic", "Animated", "动态", "動態", "動画", "동영상"],
   ["settings.wallpaperSize", "Choose a photo up to 20 MiB or a video up to 100 MiB.", "请选择 20 MiB 以内的照片或 100 MiB 以内的视频。", "請選擇 20 MiB 以內的照片或 100 MiB 以內的影片。", "20 MiB 以下の写真または 100 MiB 以下の動画を選択してください。", "20 MiB 이하의 사진이나 100 MiB 이하의 동영상을 선택하세요."],
