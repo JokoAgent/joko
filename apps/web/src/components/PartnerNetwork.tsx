@@ -193,6 +193,7 @@ export function PartnerNetworkPage({ controller, route, t, onOpenNavigation }: {
 }
 interface NetworkConversationProps { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; controller: AppController; m: Copy; t: Translator; onOpenNavigation(): void; }
 function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
+  const [accessDenied, setAccessDenied] = useState(false);
   const [thread, setThread] = useState(""), [focusId, setFocusId] = useState<string>(), [width, setWidth] = useState(50), layout = useRef<HTMLDivElement>(null), drag = useRef<{ start: number; width: number } | undefined>(undefined);
   const [focusFailure, setFocusFailure] = useState<wire.PartnerNetworkFailurePointer>();
   const open = (id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer) => {
@@ -204,12 +205,23 @@ function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);
     return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end); };
   }, []);
+  // Both panes share the same membership. Retire both subscriptions and
+  // preserve their separate drafts until the owner explicitly retries.
+  const denyAccess = () => setAccessDenied(true);
+  if (accessDenied) return <section className="partner-group-page partner-network-page">
+    <header className="partner-group-header">
+      {props.controller.state.partnerWindowOwner === undefined && <IconButton label={props.m.back} onClick={props.onOpenNavigation}><ArrowLeft /></IconButton>}
+      <h1>{props.m.title}</h1>
+    </header>
+    <p className="partner-group-error" role="alert">{props.m.denied}<Button onClick={() => setAccessDenied(false)}>{props.m.refresh}</Button></p>
+    <div className="partner-network-composer"><textarea aria-label={props.m.message} disabled /></div>
+  </section>;
   return <div className={`partner-network-workspace${thread ? " has-thread" : ""}`} ref={layout}>
-    <div className="partner-network-main"><NetworkConversation {...props} thread="" openThread={thread} setThread={open} /></div>
+    <div className="partner-network-main"><NetworkConversation {...props} thread="" openThread={thread} setThread={open} denyAccess={denyAccess} /></div>
     {thread && <><div className="partner-network-thread-resize" role="separator" aria-label={props.m.resizeThread} aria-orientation="vertical" aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(width)} tabIndex={0}
       onPointerDown={event => { event.preventDefault(); drag.current = { start: event.clientX, width }; }} onDoubleClick={() => setWidth(50)}
       onKeyDown={event => { if (["ArrowLeft", "ArrowRight", "Home"].includes(event.key)) { event.preventDefault(); setWidth(value => event.key === "Home" ? 50 : Math.max(25, Math.min(75, value + (event.key === "ArrowLeft" ? 5 : -5)))); } }} />
-      <div className="partner-network-thread" style={{ flexBasis: `${width}%` }}><NetworkConversation key={thread} {...props} thread={thread} openThread={thread} focusId={focusId} focusFailure={focusFailure} setThread={open} /></div></>}
+      <div className="partner-network-thread" style={{ flexBasis: `${width}%` }}><NetworkConversation key={thread} {...props} thread={thread} openThread={thread} focusId={focusId} focusFailure={focusFailure} setThread={open} denyAccess={denyAccess} /></div></>}
   </div>;
 }
 // A narrow thread hides its mounted parent with display:none. Zero scroll
@@ -219,7 +231,8 @@ function hasTimelineViewport(element: HTMLElement | null): element is HTMLElemen
 }
 
 interface Pending extends wire.PartnerNetworkOutboxEntry { readonly status: "queued" | "sending" | "failed" }
-function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, thread, openThread, focusId, focusFailure, setThread }: NetworkConversationProps & {
+function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, thread, openThread, focusId, focusFailure, setThread, denyAccess }: NetworkConversationProps & {
+  denyAccess(): void;
   thread: string; openThread: string; focusId?: string; focusFailure?: wire.PartnerNetworkFailurePointer;
   setThread(id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer): void;
 }) {
@@ -248,10 +261,9 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     (key, update) => withLocalReceiptLock(window, key, update)), []);
   const lifetime = useRef(new AbortController()), list = useRef<HTMLDivElement>(null), requestTail = useRef(Promise.resolve()), attempt = useRef<wire.SendPartnerNetworkRequest | undefined>(undefined);
   const pendingActions = useRef(new Set<string>());
-  const [accessDenied, setAccessDenied] = useState(false);
   const [failureList, setFailureList] = useState(false);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
-  const pollingStopped = accessDenied || room?.state === "dissolved" || room?.state === "archived" || room?.availability === "denied";
+  const pollingStopped = room?.state === "dissolved" || room?.state === "archived";
   const allowedRef = useRef(allowed); allowedRef.current = allowed;
   const [, refreshReactions] = useState(0);
   const recentScope = JSON.stringify([profile?.serverId, profile?.id, profile?.deviceId]);
@@ -267,7 +279,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     return () => window.removeEventListener("storage", load);
   }, [reactionPicker, recents]);
   useEffect(() => reactions.reconcile(messages), [messages, reactions]);
-  const failures = usePartnerNetworkFailures(api, target, messages, () => { setAccessDenied(true); setMessages([]); setSnapshot(undefined); setError(m.denied); }, pollingStopped);
+  const failures = usePartnerNetworkFailures(api, target, messages, denyAccess, pollingStopped);
   const mentionMembers = room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: wire.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
   const editor = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState<number>();
@@ -327,8 +339,11 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       if (older && list.current) { following.current = false; olderAnchor.current = { top: list.current.scrollTop, height: list.current.scrollHeight }; }
       const result = await api.getPartnerNetwork({ ...target, threadRootId: thread, ...(beforeSequence ? { beforeSequence } : {}) }, { signal });
       if (signal.aborted || activeRead.current !== flight || !result.snapshot?.room) return;
+      if (result.snapshot.room.availability === "denied") return denyAccess();
       const pages = older ? [] : await Promise.all(loadedBefore.current.map(before => api.getPartnerNetwork({ ...target, threadRootId: thread, beforeSequence: before }, { signal })));
-      if (signal.aborted || activeRead.current !== flight || failureReads.supersedes(result.snapshot.room)) return;
+      if (signal.aborted || activeRead.current !== flight) return;
+      if (pages.some(page => page.snapshot?.room?.availability === "denied")) return denyAccess();
+      if (failureReads.supersedes(result.snapshot.room)) return;
       if (openedRead.current === undefined) openedRead.current = result.snapshot.threadReadSequence;
       if (beforeSequence && !loadedBefore.current.includes(beforeSequence)) loadedBefore.current.push(beforeSequence);
       const readMessages = [...result.snapshot.messages, ...pages.flatMap(page => page.snapshot?.messages ?? [])];
@@ -337,12 +352,15 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         ...(older ? snapshot?.plans ?? [] : []), ...result.snapshot.plans, ...pages.flatMap(page => page.snapshot?.plans ?? [])
       ]);
       setSnapshot(create(wire.PartnerNetworkSnapshotSchema, { ...result.snapshot, hasMore, plans }));
-      setAccessDenied(false);
       setMessages(previous => [...new Map([...older ? previous : [], ...readMessages].map(message => [message.id, message])).values()].sort((a, b) => a.sequence < b.sequence ? -1 : 1)); setError(undefined);
       const ids = new Set(readMessages.map(message => message.id)); await journal.displayed(ids); if (signal.aborted || activeRead.current !== flight) return;
       setPending(previous => previous.filter(item => (!item.messageId || !ids.has(item.messageId)) &&
         (item.status !== "failed" || journal.has(item.request.operationId))));
-    } catch (reason) { if (!signal.aborted && activeRead.current === flight) { setError(errorText(reason, m)); if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) { setAccessDenied(true); setMessages([]); setSnapshot(undefined); } } }
+    } catch (reason) {
+      if (signal.aborted || activeRead.current !== flight) return;
+      if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) denyAccess();
+      else setError(errorText(reason, m));
+    }
     finally { if (activeRead.current === flight) activeRead.current = undefined; }
   };
   useEffect(() => { const signal = lifetime.current.signal; void controller.listPartners(undefined, signal).then(result => { if (!signal.aborted) setPartners([...result.partners]); }).catch(() => {});
@@ -350,7 +368,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     return () => lifetime.current.abort(); }, []);
   const pollingScope = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
-    loadedBefore.current = []; setMessages([]); setSnapshot(undefined); setAccessDenied(false);
+    loadedBefore.current = []; setMessages([]); setSnapshot(undefined);
     const scope = new AbortController();
     pollingScope.current = scope;
     if (document.visibilityState !== "hidden") void read(false, scope.signal);
@@ -693,7 +711,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
             onClick={() => { void react(message, emoji); }}>{emoji}</Button>)}{fullPicker !== message.id && <Button tone="ghost" onClick={() => setFullPicker(message.id)}>{m.moreReactions}</Button>}</>}</details>
           {reactions.view(message).map(reaction => <span className="partner-network-reaction" key={reaction.emoji} aria-label={`${reaction.emoji} ${reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => room?.members.find(member => member.id === id)?.name || "?").join(", ") : reaction.actorIds.length}`}>{reaction.emoji} {reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => <span className="partner-network-initial" key={id} aria-hidden="true">{(room?.members.find(member => member.id === id)?.name || "?").slice(0, 1)}</span>) : reaction.actorIds.length}</span>)}</div>
       </div></article>)}
-      {pending.filter(item => item.request.threadRootId === thread && item.request.operationId !== editing?.request.operationId && (!item.messageId || !messages.some(message => message.id === item.messageId))).map(item =>
+      {room && pending.filter(item => item.request.threadRootId === thread && item.request.operationId !== editing?.request.operationId && (!item.messageId || !messages.some(message => message.id === item.messageId))).map(item =>
         <article className="partner-group-message is-user" key={item.request.operationId}><div className="partner-group-message-body">
           <p>{item.request.text}</p><small>{item.status === "failed" ? item.rejected ? m.sendRejected : m.failed : m.sending}</small>
           {item.status === "failed" && !item.messageId && <div className="partner-network-message-actions">
@@ -716,7 +734,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     {!thread && newestUnread > dismissedThreads && <div className="partner-network-thread-hint"><Button onClick={() => interestingThreads.length === 1 ? setThread(interestingThreads[0]!.rootId) : setThreadList(true)}>{m.threadUpdates} · {interestingThreads.length}</Button><IconButton label={m.close} onClick={() => setDismissedThreads(newestUnread)}>×</IconButton></div>}
     {!thread && threadList && <Modal open showClose closeLabel={m.close} title={m.threadList} onClose={() => setThreadList(false)}><div className="partner-group-form">{snapshot?.threads.map(value => <Button key={value.rootId} tone="ghost" onClick={() => { setThreadList(false); setThread(value.rootId); }}>{value.rootText || value.text} · {value.unreadCount > 0n ? m.newReplies.replace("{count}", value.unreadCount.toString()) : value.replyCount.toString()}{value.mentioned ? ` · ${m.mentionedYou}` : ""}</Button>)}</div></Modal>}
     {shareMode && <ShareSelectionBar ownerKey={`${journal.scope}:${thread}`} sessionId={timelineId} sessionName={room?.name ?? m.title} messages={shareable} selectedIds={shareIds} locale={controller.state.effectiveLocale} t={t} getTimelineRoot={() => list.current} onToggleAll={() => setSharing(previous => ({ ...previous, [thread]: shareIds.size === shareable.length ? [] : shareable.map(message => message.id) }))} onCancel={() => setSharing(previous => { const value = { ...previous }; delete value[thread]; return value; })} />}
-    <form className="partner-network-composer" onDrop={event => { event.preventDefault(); void upload(Array.from(event.dataTransfer.files)); }} onDragOver={event => event.preventDefault()} onSubmit={event => { event.preventDefault(); void send(); }}>
+    {room && <form className="partner-network-composer" onDrop={event => { event.preventDefault(); void upload(Array.from(event.dataTransfer.files)); }} onDragOver={event => event.preventDefault()} onSubmit={event => { event.preventDefault(); void send(); }}>
       {quote && <p>{m.quote}: {messages.find(message => message.id === quote)?.text.slice(0, 120)} <Button type="button" onClick={() => setQuote("")}>{m.clearQuote}</Button></p>}
       {division && <p>{planCopy.divisionTag}<Button type="button" onClick={() => setDivision(false)}>{planCopy.removeDivision}</Button></p>}
       <ComposerAttachmentTray ownerKey={`${journal.scope}:${thread}`} attachments={previews} t={t} removeDisabled={busy || !allowed} onRemove={item => { materializedUploads.current.delete(item.id); setAttachments(previous => previous.filter(value => value.id !== item.id)); setPicked(previous => previous.filter(value => value.id !== item.id)); }} onSaveImageAnnotations={(item, strokes) => {
@@ -729,7 +747,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         {room?.allowMentionAllPartners && <Button type="button" onClick={() => pickMention(undefined, m.allPartners)}>{m.allPartners}</Button>}</details>
       {!thread && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
       <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{m.send}</Button></div>
-    </form>
+    </form>}
     {settings && room && <NetworkSettings api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage}
       changeAvatar={(value, signal) => manage("group-avatar", "", "", undefined, { value, signal })} onClose={() => setSettings(false)} />}
   </section>;

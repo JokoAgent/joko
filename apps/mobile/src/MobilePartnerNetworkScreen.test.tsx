@@ -835,6 +835,38 @@ it("projects localized failures next to old loaded sources using complete bounde
   expect(query.mock.calls.map(call => call[0].sourceMessageIds?.length)).toEqual([100, 31]); expect(document.body.textContent).toContain("Sign in or update credentials on the companion's home computer");
 });
 
+it.each(["request", "snapshot"])("retires open network group settings and drafts on a denied %s until explicit refresh", async reason => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const f = fixture(), m = contract.partnerNetworkMessages("en");
+    let denied = false;
+    const read = vi.fn(async () => {
+      if (denied && reason === "request") throw new ConnectError("revoked", Code.PermissionDenied);
+      return create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
+        room: { ...f.room, availability: denied ? "denied" : "available" },
+        messages: [{ id: "original", sequence: 1n, authorId: "partner", text: "Original reply" }]
+      } });
+    });
+    const { container } = await mount(f, { ...f.api, ownerKey: `revoke-${reason}:1`, getPartnerNetwork: read });
+    await click("Shared room"); await fill("Unsent idea"); await click("Group settings");
+    expect(container.querySelector('[role="dialog"]')?.textContent).toContain("Nova");
+    denied = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.textContent).toContain(m.denied);
+    for (const text of ["Nova", "Shared room", "Original reply"]) expect(container.textContent).not.toContain(text);
+    expect(container.querySelector('input[aria-label="Message"]')).toBeNull();
+    const attempts = read.mock.calls.length;
+    denied = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+    expect(read).toHaveBeenCalledTimes(attempts);
+    await click(m.refresh);
+    expect(container.textContent).toContain("Original reply");
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Message"]')?.value).toBe("Unsent idea");
+    expect(f.send).not.toHaveBeenCalled(); expect(f.manage).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
 it.each(["dissolved", "archived", "denied"] as const)("stops 2s room polling when the room becomes %s", async reason => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {

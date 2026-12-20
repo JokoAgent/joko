@@ -130,7 +130,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   }, [foreground, roomSignal]);
   apiRef.current = api;
   const journal = useMemo(() => api ? new contract.PartnerNetworkSendJournal(storage, api.ownerKey.replace(/:\d+$/u, "")) : undefined, [api?.ownerKey]);
-  const room = snapshot?.room ?? selected, self = room?.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), canSend = self?.state === "joined" && room?.state === "active" && !!snapshot;
+  const room = denied ? undefined : snapshot?.room ?? selected, self = room?.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), canSend = self?.state === "joined" && room?.state === "active" && !!snapshot;
   const target = room ? { roomId: room.id, joinId: room.joinId } : undefined;
   const [, refreshReactions] = useState(0), [reactionPicker, setReactionPicker] = useState("");
   const recentScope = api?.ownerKey.replace(/:\d+$/u, "");
@@ -142,7 +142,21 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     [api?.ownerKey, room?.id, room?.joinId, room?.selfId, recents]);
   const reactionOwner = useRef({ api, foreground, canSend }); reactionOwner.current = { api, foreground, canSend };
   useEffect(() => reactions.reconcile(messages), [messages, reactions]);
-  const failures = useMobilePartnerNetworkFailures(api, target, messages, foreground, () => { setDenied(true); setMessages([]); setSnapshot(undefined); setError(m.denied); });
+  const denyAccess = () => {
+    if (roomSignal.aborted) return;
+    // Keep the original route and local draft for a verified retry. The
+    // directory copy of this room must not stand in for the rejected detail.
+    lifetime.abort();
+    activeRead.current = undefined;
+    pages.current = [];
+    openedRead.current = undefined;
+    lastRead.current.clear();
+    setVisit(previous => previous + 1);
+    setDenied(true); setError(m.denied); setRooms(undefined); setSnapshot(undefined); setMessages([]);
+    setMembers(false); setOwned([]); setNicknames({}); setImage(undefined); setThreadList(false); setReactionPicker("");
+    setFailureFocus(undefined); setVisibleNotices([]);
+  };
+  const failures = useMobilePartnerNetworkFailures(api, target, messages, foreground, denyAccess);
   const mentionMembers = room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: contract.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
   const mentionInput = { members: mentionMembers, allLabels: [m.everyone, "all", "everyone", "所有人"], allPartnerLabels: [m.allPartners, "All companions", "所有伙伴"], tracked: trackedMentions.current };
   const mentionQuery = caret === undefined ? null : contract.findNetworkMentionQuery(draft, caret, mentionMembers);
@@ -225,8 +239,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       const key = { roomId: selected.id, joinId: selected.joinId }, before = older ? messages.find(message => message.threadRootId === thread)?.sequence : undefined;
       const response = await current.getPartnerNetwork({ ...key, threadRootId: thread, ...(before ? { beforeSequence: before } : {}) }, { signal });
       if (signal.aborted || activeRead.current !== flight || !response.snapshot?.room) return;
+      if (response.snapshot.room.availability === "denied") return denyAccess();
       const prior = older ? [] : await Promise.all(pages.current.map(beforeSequence => current.getPartnerNetwork({ ...key, beforeSequence, threadRootId: thread }, { signal })));
-      if (signal.aborted || activeRead.current !== flight || failureReads.supersedes(response.snapshot.room)) return;
+      if (signal.aborted || activeRead.current !== flight) return;
+      if (prior.some(page => page.snapshot?.room?.availability === "denied")) return denyAccess();
+      if (failureReads.supersedes(response.snapshot.room)) return;
       if (openedRead.current === undefined) openedRead.current = response.snapshot.threadReadSequence;
       if (before && !pages.current.includes(before)) pages.current.push(before);
       const rows = [...response.snapshot.messages, ...prior.flatMap(page => page.snapshot?.messages ?? [])];
@@ -237,7 +254,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       setMessages(previous => [...new Map([...older ? previous : [], ...rows].map(row => [row.id, row])).values()].sort((a, b) => a.sequence < b.sequence ? -1 : 1));
       setError(undefined); setDenied(false); await journal?.displayed(new Set(rows.map(row => row.id)), key);
       if (!signal.aborted && !roomSignal.aborted && activeRead.current === flight) setRetained(journal?.list() ?? []);
-    } catch (reason) { if (!signal.aborted && activeRead.current === flight) { setError(failure(reason)); if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) { setDenied(true); setMessages([]); setSnapshot(undefined); } } }
+    } catch (reason) {
+      if (signal.aborted || activeRead.current !== flight) return;
+      if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) denyAccess();
+      else setError(failure(reason));
+    }
     finally { if (activeRead.current === flight) activeRead.current = undefined; }
   };
   useEffect(() => { let active = true; setJournalReady(false); void journal?.initialize().then(entries => { if (active) { setRetained(entries); setJournalReady(true); } }).catch(() => { if (active) setError(m.unavailable); });
@@ -245,9 +266,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   useEffect(() => { if (!members || !foreground || !directory) return; const scope = new AbortController();
     void directory.list(scope.signal).then(result => { if (!scope.signal.aborted) setOwned(result.partners); }).catch(() => { if (!scope.signal.aborted) setOwned([]); });
     return () => scope.abort(); }, [members, foreground, directory?.ownerKey]);
-  const selectedPollingStopped = !!selected && (
-    denied
-    || room?.state === "dissolved"
+  const selectedPollingStopped = denied || !!selected && (
+    room?.state === "dissolved"
     || room?.state === "archived"
     || (room?.state !== undefined && room.state !== "active")
     || (self?.state !== undefined && self.state !== "joined")
@@ -477,9 +497,18 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const picture = (room: contract.PartnerNetworkRoom, size?: number) => <MobilePartnerGroupAvatar owner={api && roomSignal} groupKey={federatedPartnerNetworkPinId(room)} size={size}
     digest={room.availability === "available" ? room.avatarSha256 : undefined}
     read={async signal => (await api!.readPartnerNetworkAvatar({ roomId: room.id, joinId: room.joinId, sha256: room.avatarSha256 }, { signal })).jpeg} />;
-  const backLabel = thread ? m.back : mobileMessage(locale, "common.backTo", {
+  const backLabel = thread && !denied ? m.back : mobileMessage(locale, "common.backTo", {
     label: selected ? m.title : mobileMessage(locale, "partnerDirectory.title")
   });
+  if (denied || (selected && !snapshot)) return <View style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}>
+    <View style={[styles.header, readingSurface]}>
+      {button(mobileMessage(locale, "common.back"), back, false, backLabel)}
+      <Text style={[styles.title, { color: colors.ink }]}>{m.title}</Text>
+      {button(m.refresh, () => { void load(); }, !foreground || !api)}
+    </View>
+    {error || !api ? <Text accessibilityRole="alert" style={[styles.notice, readingSurface, { color: colors.negative }]}>{error ?? m.unavailable}</Text>
+      : <ActivityIndicator color={colors.accent} />}
+  </View>;
   return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={[styles.header, readingSurface]}>
     {button(mobileMessage(locale, "common.back"), back, false, backLabel)}
     {room?.avatarSha256 && picture(room, 32)}<Text style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setName(room?.name ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>

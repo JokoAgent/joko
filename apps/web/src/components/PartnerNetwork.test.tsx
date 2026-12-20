@@ -447,6 +447,35 @@ describe("Shared conversation UI receipts", () => {
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
     expect(view.element.textContent).toContain("You no longer have access"); expect(view.element.querySelector("textarea")!.disabled).toBe(true); expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
   });
+  it.each(["request", "snapshot"])("withdraws both panes when the original thread reports a denied %s and restores each draft on refresh", async reason => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "root", text: "Private topic", authorId: "partner", authorName: "Nova", sequence: 1n }));
+    let denied = false;
+    f.api.getPartnerNetwork.mockImplementation(async request => {
+      const blocked = denied && !!request.threadRootId;
+      if (blocked && reason === "request") throw new ConnectError("revoked", Code.PermissionDenied);
+      return create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+        room: { ...room, availability: blocked ? "denied" : "available" }, messages: f.rows
+      } });
+    });
+    const { element } = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await fill(element.querySelector("textarea")!, "Main draft");
+    await act(async () => { button("Create thread", element).click(); await settle(); });
+    await fill(element.querySelector<HTMLTextAreaElement>(".partner-network-thread textarea")!, "Thread draft");
+    denied = true;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(element.textContent).toContain(m.denied);
+    for (const text of ["Nova", "Shared room", "Private topic"]) expect(element.textContent).not.toContain(text);
+    expect([...element.querySelectorAll("textarea")].every(input => input.disabled && !input.value)).toBe(true);
+    const attempts = f.api.getPartnerNetwork.mock.calls.length;
+    denied = false;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    expect(f.api.getPartnerNetwork).toHaveBeenCalledTimes(attempts);
+    await act(async () => { button(m.refresh, element).click(); await settle(); });
+    expect(element.querySelector<HTMLTextAreaElement>(".partner-network-main textarea")?.value).toBe("Main draft");
+    expect(element.querySelector<HTMLTextAreaElement>(".partner-network-thread textarea")?.value).toBe("Thread draft");
+    expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
+  });
   it("keeps separate main and thread drafts, quotes and division flags for the current owner across navigation", async () => {
     const f = setup(); f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "root", text: "Topic source", authorId: "partner", authorName: "Nova", sequence: 1n, createdAtMs: 1n }));
     const page = () => <PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />, first = await mount(page());
