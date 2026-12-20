@@ -22,6 +22,7 @@ const phoneDiagnosticsEnglish = {
   "phoneDiagnostics.empty": "There are no new diagnostic events to share yet.",
   "phoneDiagnostics.failed": "The original request could not be completed. Try again while viewing this task.",
   "phoneDiagnostics.record": "Enable recording",
+  "phoneDiagnostics.autoStop": "Stop recording automatically after 24 hours",
   "phoneDiagnostics.share": "Share diagnostics",
   "phoneDiagnostics.decline": "Decline"
 } as const;
@@ -33,6 +34,7 @@ const phoneDiagnosticsChinese: Readonly<Record<keyof typeof phoneDiagnosticsEngl
   "phoneDiagnostics.empty": "尚无可发送的新诊断事件。",
   "phoneDiagnostics.failed": "未能完成原请求。请留在此任务并重试。",
   "phoneDiagnostics.record": "开启记录",
+  "phoneDiagnostics.autoStop": "24 小时后自动停止记录",
   "phoneDiagnostics.share": "发送诊断日志",
   "phoneDiagnostics.decline": "拒绝"
 };

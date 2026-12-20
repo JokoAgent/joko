@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { Code } from "@connectrpc/connect";
 import type { PhoneDiagnosticRequest } from "@joko/contracts";
 
@@ -71,11 +71,14 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
   const active = useRef<{ controller: AbortController; sharing: boolean } | undefined>(undefined);
   const attachment = useRef<Uint8Array | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const [autoStop, setAutoStop] = useState(true);
+  const source = JSON.stringify([request.sessionId, request.sessionGeneration.toString(), request.requestId]);
   const [notice, setNotice] = useState<"empty" | "failed" | "recording">();
   useLayoutEffect(() => {
     const unsubscribe = diagnostics.subscribe(() => {
       if (diagnostics.snapshot.enabled && !diagnostics.snapshot.saving) return;
       attachment.current = undefined;
+      setNotice(undefined);
       if (active.current?.sharing) {
         active.current.controller.abort();
         active.current = undefined;
@@ -109,16 +112,16 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
     try {
       if (choice === "record") {
         attachment.current = undefined;
-        await diagnostics.setEnabled(true);
-        if (!abort.signal.aborted) setNotice("recording");
+        await diagnostics.setEnabled(true, { source, autoStop });
+        if (!abort.signal.aborted && diagnostics.recordingActive()) setNotice("recording");
         return;
       }
       if (choice === "share") {
-        if (!diagnostics.snapshot.enabled) return;
+        if (!diagnostics.recordingActive()) return;
         const prepared = attachment.current ?? await diagnostics.taskAttachment(metadata);
         abort.signal.throwIfAborted();
         if (request.expiresAtMs <= BigInt(Date.now())) { onFinished(); return; }
-        if (!diagnostics.snapshot.enabled || diagnostics.snapshot.saving) return;
+        if (!diagnostics.recordingActive() || diagnostics.snapshot.saving) return;
         if (!prepared) { setNotice("empty"); return; }
         attachment.current = prepared;
       }
@@ -143,6 +146,12 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
     <Text style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, "phoneDiagnostics.title", { computer: request.computerName })}</Text>
     <Text style={{ color: colors.ink }}>{request.purpose}</Text>
     <Text style={{ color: colors.muted }}>{mobileMessage(locale, state.enabled ? "phoneDiagnostics.shareBody" : "phoneDiagnostics.recordBody")}</Text>
+    {!state.enabled && <View style={styles.option}>
+      <Text style={{ color: colors.ink, flex: 1 }}>{mobileMessage(locale, "phoneDiagnostics.autoStop")}</Text>
+      <Switch accessibilityLabel={mobileMessage(locale, "phoneDiagnostics.autoStop")} value={autoStop}
+        disabled={disabled} onValueChange={setAutoStop} trackColor={{ false: colors.border, true: colors.accent }}
+        thumbColor={colors.surface} />
+    </View>}
     {notice && <Text accessibilityLiveRegion="polite" style={{ color: notice === "failed" ? colors.negative : colors.muted }}>
       {mobileMessage(locale, notice === "empty" ? "phoneDiagnostics.empty" : notice === "failed" ? "phoneDiagnostics.failed" : "phoneDiagnostics.recording")}
     </Text>}
@@ -158,6 +167,7 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
 const styles = StyleSheet.create({
   card: { marginHorizontal: 12, marginVertical: 6, padding: 12, gap: 6, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.panel },
   title: { fontWeight: "700" },
+  option: { flexDirection: "row", alignItems: "center", gap: 8 },
   actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
   button: { minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control },
   disabled: { opacity: 0.5 }

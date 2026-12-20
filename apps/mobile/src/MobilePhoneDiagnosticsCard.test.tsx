@@ -14,6 +14,9 @@ vi.mock("react-native", async () => {
   const { createElement: element } = await import("react");
   return {
     ActivityIndicator: () => element("span", { "aria-label": "Busy" }),
+    Switch: (props: { accessibilityLabel: string; value: boolean; disabled?: boolean; onValueChange(value: boolean): void }) =>
+      element("input", { type: "checkbox", "aria-label": props.accessibilityLabel, checked: props.value,
+        disabled: props.disabled, onChange: () => props.onValueChange(!props.value) }),
     Pressable: (props: { accessibilityLabel: string; disabled?: boolean; onPress(): void; children: ReactNode }) =>
       element("button", { "aria-label": props.accessibilityLabel, disabled: props.disabled, onClick: props.onPress }, props.children),
     StyleSheet: { create: <T,>(style: T) => style, hairlineWidth: 1 },
@@ -51,8 +54,10 @@ it("keeps enabling recording local until the original phone explicitly shares on
     });
     expect(host.textContent).toContain("Office requests phone diagnostics");
     expect(host.textContent).toContain(request.purpose);
+    expect(host.querySelector<HTMLInputElement>('[aria-label="Stop recording automatically after 24 hours"]')?.checked).toBe(true);
     await press("Enable recording");
     expect(diagnostics.snapshot.enabled).toBe(true);
+    expect(JSON.parse(stored!).task.autoStop).toBe(true);
     expect(finish).not.toHaveBeenCalled();
     await press("Share diagnostics");
     expect(finish).not.toHaveBeenCalled();
@@ -71,6 +76,42 @@ it("keeps enabling recording local until the original phone explicitly shares on
     ]);
     expect(host.textContent).toBe("");
   } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+it.each([true, false])("respects the phone's automatic stop choice during a diagnostic retry (%s)", async automatic => {
+  vi.useFakeTimers();
+  const now = Date.now();
+  const diagnostics = new MobileDiagnosticsStore({ getItem: async () => null, setItem: async () => undefined });
+  const request = create(PhoneDiagnosticRequestSchema, { requestId: "retry", revision: 1n, sessionId: "native-task",
+    sessionGeneration: 3n, purpose: "Check the stall.", computerName: "Office", expiresAtMs: BigInt(now + 60_000) });
+  const finish = vi.fn<MobilePhoneDiagnosticsTransport["finish"]>().mockRejectedValue(new Error("Disconnected"));
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const press = async (label: string) => act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  try {
+    await diagnostics.hydrate();
+    const render = () => act(async () => root.render(createElement(MobilePhoneDiagnosticsCard, {
+      transport: { ownerKey: "original", read: async () => request, finish }, diagnostics, locale: "en",
+      metadata: { appVersion: "0.1.0", platform: "ios" }, colors
+    })));
+    await render();
+    if (!automatic) await press("Stop recording automatically after 24 hours");
+    await press("Enable recording");
+    await act(async () => root.render(null));
+    vi.setSystemTime(now + 86_399_000);
+    request.requestId = "next-request";
+    request.expiresAtMs = BigInt(Date.now() + 60_000);
+    await render();
+    act(() => diagnostics.record("js.stall", { elapsedMs: 1_234 }));
+    await press("Share diagnostics");
+    expect(finish).toHaveBeenCalledOnce();
+    vi.setSystemTime(now + 86_400_000);
+    await press("Share diagnostics");
+    expect(diagnostics.snapshot.enabled).toBe(!automatic);
+    expect(finish).toHaveBeenCalledTimes(automatic ? 1 : 2);
+    if (automatic) expect(host.textContent).toContain("Enable recording");
+    else expect(finish.mock.calls[1]![1]).toBe(finish.mock.calls[0]![1]);
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); }
 });
 
 it.each(["idle", "pressed", "preparing"] as const)("retires an expired phone diagnostic request while %s", async phase => {

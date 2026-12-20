@@ -110,6 +110,49 @@ describe("MobileDiagnosticsStore", () => {
     expect(io.driver.share).not.toHaveBeenCalled();
   });
 
+  it.each(["awake", "restart", "flush", "share"])("stops a task recording after 24 hours on %s and keeps the local journal", async phase => {
+    let now = NOW;
+    const saved = storage();
+    const make = () => new MobileDiagnosticsStore(saved, exportDriver().driver, () => now);
+    let store = make();
+    await store.setEnabled(true, { source: "original-request", autoStop: true });
+    now += 86_400_000 - 1;
+    store.record("js.stall", { elapsedMs: 1_234 });
+    await store.flush();
+    expect(saved.read()).not.toContain("original-request");
+    store = make();
+    await store.hydrate();
+    expect(store.recordingFor("original-request")).toBe(true);
+    expect(store.recordingFor("other")).toBe(false);
+    now += 1;
+    if (phase === "restart") { store = make(); await store.hydrate(); }
+    if (phase === "flush") await store.flush();
+    if (phase === "share") expect(await store.taskAttachment({ appVersion: "1", platform: "ios" })).toBeUndefined();
+    if (phase === "awake") store.record("app.started", { state: "active" });
+    expect(store.snapshot).toMatchObject({ enabled: false, eventCount: 1 });
+    expect(store.recordingFor("original-request")).toBe(false);
+    await store.flush();
+    expect(JSON.parse(saved.read()!)).toEqual({ version: 1, enabled: false, events: store.eventsForTesting() });
+  });
+
+  it("honors opting out of automatic stop and forgets the task when recording is manually restarted", async () => {
+    let now = NOW;
+    const saved = storage();
+    const store = new MobileDiagnosticsStore(saved, exportDriver().driver, () => now);
+    await store.setEnabled(true, { source: "request", autoStop: false });
+    now += 86_400_001;
+    const resumed = new MobileDiagnosticsStore(saved, exportDriver().driver, () => now);
+    await resumed.hydrate();
+    expect(resumed.snapshot.enabled).toBe(true);
+    expect(resumed.recordingFor("request")).toBe(true);
+    await resumed.setEnabled(false);
+    await resumed.setEnabled(true);
+    expect(resumed.recordingFor("request")).toBe(false);
+    now += 86_400_001;
+    await resumed.flush();
+    expect(resumed.snapshot.enabled).toBe(true);
+  });
+
   it("hydrates only strict current-v1 state, prunes retention, and records nothing while disabled", async () => {
     const saved = storage(JSON.stringify({
       version: 1,
@@ -134,6 +177,9 @@ describe("MobileDiagnosticsStore", () => {
     "not-json",
     JSON.stringify({ version: 0, enabled: true, events: [] }),
     JSON.stringify({ version: 1, enabled: true, events: [], legacy: true }),
+    ...[
+      { startedAt: NOW, autoStop: "false" }, { startedAt: NOW + 1, autoStop: true }, { startedAt: NOW, autoStop: true, extra: true }
+    ].map(task => JSON.stringify({ version: 1, enabled: true, events: [], task: { digest: "e".repeat(64), ...task } })),
     JSON.stringify({ version: 1, enabled: true, events: [{
       at: NOW,
       name: "connection.state",

@@ -1,4 +1,6 @@
 import type { MobilePlainStorageDriver } from "./connection-storage";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   encodeMobileDiagnosticJournal, MOBILE_DIAGNOSTIC_EVENT_LIMIT, MOBILE_DIAGNOSTIC_RETENTION_MS, MOBILE_DIAGNOSTIC_STORAGE_BYTES,
   projectMobileDiagnosticEvent, restoreMobileDiagnosticEvents,
@@ -13,6 +15,17 @@ export {
 const STORAGE_KEY = "joko.mobile.diagnostics.v1";
 const EXPORT_ROOT = "joko-mobile-diagnostics";
 const EXPORT_FILE_NAME = "joko-mobile-diagnostics.json";
+const TASK_RECORDING_MS = 24 * 60 * 60_000;
+
+interface TaskRecording {
+  readonly digest: string;
+  readonly startedAt: number;
+  readonly autoStop: boolean;
+}
+
+function recordingDigest(source: string): string {
+  return bytesToHex(sha256(new TextEncoder().encode(source)));
+}
 
 export interface MobileDiagnosticsState {
   readonly status: "loading" | "ready" | "error";
@@ -51,6 +64,7 @@ export class MobileDiagnosticsStore {
   #hydrated = false;
   #enabled = false;
   #enabledAt?: number;
+  #task?: TaskRecording;
   #exporting = false;
   #persistenceError?: string;
   #actionError?: string;
@@ -91,16 +105,40 @@ export class MobileDiagnosticsStore {
     }
   }
 
-  async setEnabled(value: boolean): Promise<void> {
+  recordingFor(source: string): boolean {
+    return this.#enabled && !!this.#task && this.#task.digest === recordingDigest(source);
+  }
+
+  // Timers can be suspended in the background. Also check at the point of use,
+  // including retries with already prepared bytes.
+  recordingActive(): boolean {
+    if (this.#expireTaskRecording()) void this.#flushChanges().catch(() => undefined);
+    return this.#enabled;
+  }
+
+  #expireTaskRecording(): boolean {
+    if (this.#enabled && this.#task?.autoStop && this.now() >= this.#task.startedAt + TASK_RECORDING_MS) {
+      this.#enabled = false;
+      this.#task = undefined;
+      this.#enabledAt = undefined;
+      this.#revision += 1;
+      this.#publish({ ...this.#state, enabled: false });
+      return true;
+    }
+    return false;
+  }
+
+  async setEnabled(value: boolean, task?: { source: string; autoStop: boolean }): Promise<void> {
     if (!this.#hydrated) await this.hydrate();
     if (typeof value !== "boolean") throw new Error("The local diagnostics preference is invalid.");
     if (this.#state.saving) throw new Error("A local diagnostics preference is already being saved.");
     if (this.#exporting) throw new Error("Wait for the local diagnostics export to finish.");
-    if (this.#enabled === value && this.#state.status === "ready") return;
+    if (this.recordingActive() === value && this.#state.status === "ready") return;
 
     const now = this.now();
     this.#prune(now);
     this.#enabledAt = value && this.#events.length ? now + 1 : undefined;
+    this.#task = value && task ? { digest: recordingDigest(task.source), startedAt: now, autoStop: task.autoStop } : undefined;
 
     if (!value) this.#enabled = false;
     this.#publish({
@@ -114,9 +152,11 @@ export class MobileDiagnosticsStore {
     try {
       await this.#persist(revision, value);
       this.#enabled = value;
+      this.recordingActive();
       this.#publishReady(true);
     } catch (cause) {
       this.#enabled = false;
+      this.#task = undefined;
       const outcome = value
         ? "Recording remains off."
         : "Recording is off for this run, but the saved preference could not be confirmed.";
@@ -128,7 +168,7 @@ export class MobileDiagnosticsStore {
 
   record(name: MobileDiagnosticEventName, fields: Readonly<Record<string, unknown>>): void {
     try {
-      if (!this.#hydrated || !this.#enabled) return;
+      if (!this.#hydrated || !this.recordingActive()) return;
       const now = this.now();
       const event = projectMobileDiagnosticEvent({ at: now, name, fields }, now);
       if (!event) return;
@@ -146,8 +186,14 @@ export class MobileDiagnosticsStore {
 
   async flush(): Promise<void> {
     if (!this.#hydrated) await this.hydrate();
+    this.#expireTaskRecording();
+    return this.#flushChanges();
+  }
+
+  async #flushChanges(): Promise<void> {
     if (this.#state.saving) {
       await this.#writeTail;
+      if (!this.#state.saving && this.#revision > this.#persistedRevision) await this.flush();
       return;
     }
     if (this.#flushInFlight) {
@@ -234,7 +280,7 @@ export class MobileDiagnosticsStore {
 
   async taskAttachment(metadata: MobileDiagnosticsExportMetadata): Promise<Uint8Array | undefined> {
     if (!this.#hydrated) await this.hydrate();
-    if (!this.#enabled || this.#state.saving) return undefined;
+    if (!this.recordingActive() || this.#state.saving) return undefined;
     const now = this.now();
     const events = restoreMobileDiagnosticEvents(this.#events, now).filter(event => event.at >= (this.#enabledAt ?? 0));
     return events.length ? encodeMobileDiagnosticJournal(metadata, events, now) : undefined;
@@ -251,15 +297,18 @@ export class MobileDiagnosticsStore {
         const parsed = parseStoredDiagnostics(raw, this.now());
         this.#enabled = parsed.enabled;
         this.#enabledAt = parsed.enabledAt;
+        this.#task = parsed.task;
         this.#events = parsed.events;
         if (parsed.pruned) this.#revision += 1;
       }
       this.#hydrated = true;
+      this.recordingActive();
       this.#publishReady(true);
     } catch (cause) {
       this.#hydrated = true;
       this.#enabled = false;
       this.#enabledAt = undefined;
+      this.#task = undefined;
       this.#events = [];
       this.#revision = 0;
       this.#persistedRevision = 0;
@@ -279,8 +328,8 @@ export class MobileDiagnosticsStore {
 
   async #persist(revision: number, enabled: boolean): Promise<void> {
     const events = restoreMobileDiagnosticEvents(this.#events, this.now());
-    const serialized = JSON.stringify({ version: 1, enabled, events, ...(enabled && this.#enabledAt !== undefined
-      ? { enabledAt: this.#enabledAt } : {}) });
+    const serialized = JSON.stringify({ version: 1, enabled, events,
+      enabledAt: enabled ? this.#enabledAt : undefined, task: enabled ? this.#task : undefined });
     if (new TextEncoder().encode(serialized).byteLength > MOBILE_DIAGNOSTIC_STORAGE_BYTES) {
       throw new Error("the bounded current-v1 record exceeds its storage budget");
     }
@@ -345,6 +394,7 @@ export class MobileDiagnosticsStore {
 function parseStoredDiagnostics(raw: string, now: number): {
   readonly enabled: boolean;
   readonly enabledAt?: number;
+  readonly task?: TaskRecording;
   readonly events: MobileDiagnosticEvent[];
   readonly pruned: boolean;
 } {
@@ -352,11 +402,23 @@ function parseStoredDiagnostics(raw: string, now: number): {
     throw new Error("the record exceeds its storage budget");
   }
   const value: unknown = JSON.parse(raw);
-  if (!isRecord(value) || !exactKeys(value, "enabledAt" in value ? ["enabled", "enabledAt", "events", "version"] : ["enabled", "events", "version"])
+  if (!isRecord(value) || !exactKeys(value, ["enabled", ...("enabledAt" in value ? ["enabledAt"] : []),
+    "events", ...("task" in value ? ["task"] : []), "version"])
     || value.version !== 1 || typeof value.enabled !== "boolean" || !Array.isArray(value.events)
     || (value.enabledAt !== undefined && (!value.enabled || typeof value.enabledAt !== "number" || !Number.isSafeInteger(value.enabledAt) || value.enabledAt < 0))
     || value.events.length > MOBILE_DIAGNOSTIC_EVENT_LIMIT) {
     throw new Error("the record is not the strict current-v1 shape");
+  }
+  let task: TaskRecording | undefined;
+  if (value.task !== undefined) {
+    const saved = value.task;
+    if (!value.enabled || !isRecord(saved) || !exactKeys(saved, ["autoStop", "digest", "startedAt"])
+      || typeof saved.digest !== "string" || !/^[0-9a-f]{64}$/u.test(saved.digest)
+      || typeof saved.startedAt !== "number" || !Number.isSafeInteger(saved.startedAt) || saved.startedAt < 0 || saved.startedAt > now
+      || typeof saved.autoStop !== "boolean") {
+      throw new Error("the task recording preference is invalid");
+    }
+    task = { digest: saved.digest, startedAt: saved.startedAt, autoStop: saved.autoStop };
   }
   const events = restoreMobileDiagnosticEvents(value.events, now);
   if (events.length === 0 && value.events.length > 0) {
@@ -370,7 +432,7 @@ function parseStoredDiagnostics(raw: string, now: number): {
       if (!projectMobileDiagnosticEvent(row, now)) throw new Error("the event journal failed its privacy projection");
     }
   }
-  return { enabled: value.enabled, ...(value.enabledAt === undefined ? {} : { enabledAt: value.enabledAt }), events, pruned: events.length !== value.events.length };
+  return { enabled: value.enabled, enabledAt: value.enabledAt, task, events, pruned: events.length !== value.events.length };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -378,8 +440,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function exactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const keys = Object.keys(value).sort();
-  return keys.length === expected.length && keys.every((key, index) => key === expected[index]);
+  return Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
 }
 
 function safeOperationId(value: string): string {
