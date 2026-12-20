@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, forwardRef, useEffect, useImperativeHandle, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { act, createElement, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
@@ -131,6 +131,7 @@ const onBack = vi.fn(), onSearchFocus = vi.fn(), onNavigated = vi.fn();
 let dimensions = { width: 390, height: 844, scale: 1, fontScale: 1 };
 let safeAreaBottom = 0;
 let platformOS = "android";
+let platformVersion: string | number = 35;
 let taskWindowGeometry: MobileWindowGeometry | undefined;
 let observedHeaderRole: "ordinary" | "worker" = "ordinary";
 let pendingHeaderRole: Promise<"ordinary" | "worker"> | undefined;
@@ -259,10 +260,15 @@ beforeAll(async () => {
       return createElement("div", {}, data?.length && renderItem
         ? data.map(item => createElement("div", { key: item.id }, renderItem({ item }))) : ListEmptyComponent);
     }),
-    TextInput: forwardRef<HTMLInputElement, { value?: string; accessibilityLabel?: string; placeholder?: string;
-      onChangeText?: (value: string) => void }>((input, ref) => createElement("input", { ref, value: input.value ?? "",
-      "aria-label": input.accessibilityLabel, placeholder: input.placeholder, readOnly: !input.onChangeText,
-      onInput: event => input.onChangeText?.(event.currentTarget.value), onChange() {} })),
+    TextInput: forwardRef<HTMLInputElement, { value?: string; defaultValue?: string; accessibilityLabel?: string; placeholder?: string;
+      onChangeText?: (value: string) => void; onFocus?: () => void; onBlur?: () => void }>((input, ref) => {
+      const field = useRef<HTMLInputElement>(null);
+      useImperativeHandle(ref, () => Object.assign(field.current!, { clear() { field.current!.value = ""; } }), []);
+      useLayoutEffect(() => { if (input.value !== undefined) field.current!.value = input.value; });
+      return createElement("input", { ref: field, defaultValue: input.defaultValue ?? input.value ?? "",
+        "aria-label": input.accessibilityLabel, placeholder: input.placeholder, readOnly: !input.onChangeText,
+        onFocus: input.onFocus, onBlur: input.onBlur, onInput: event => input.onChangeText?.(event.currentTarget.value) });
+    }),
     Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => visible
       ? createElement("div", { "data-testid": "native-modal" }, children) : null,
     Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityHint, accessibilityState, accessibilityRole, style }: {
@@ -276,7 +282,8 @@ beforeAll(async () => {
       "aria-selected": accessibilityState?.selected, "aria-checked": accessibilityState?.checked, "aria-expanded": accessibilityState?.expanded },
       typeof children === "function" ? children({ pressed: false }) : children),
     StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1, absoluteFill: {} },
-    Platform: { get OS() { return platformOS; }, select: (value: Record<string, unknown>) => value[platformOS] ?? value.default },
+    Platform: { get OS() { return platformOS; }, get Version() { return platformVersion; },
+      select: (value: Record<string, unknown>) => value[platformOS] ?? value.default },
     AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
     BackHandler: { addEventListener: () => ({ remove() {} }) }, Keyboard: { dismiss() {}, addListener: () => ({ remove() {} }) },
     PanResponder: { create: (handlers: NativePanFixture) => ({ panHandlers: { mockPanResponder: panResponders.push(handlers) - 1 } }) },
@@ -422,6 +429,7 @@ beforeEach(async () => {
   cachedConnectingTaskId = undefined;
   taskWindowGeometry = undefined;
   platformOS = "android";
+  platformVersion = 35;
   safeAreaBottom = 0;
   themeSnapshot = { preference: "system", status: "ready", saving: false };
   setNativeColorScheme.mockClear();
@@ -1565,6 +1573,34 @@ describe("actual Home navigation hosts", () => {
     expect(host.querySelector<HTMLInputElement>(`input[aria-label="${message("home.search")}"]`)?.value).toBe("Beta");
     expect(button(message("home.filter.archived")).getAttribute("aria-selected")).toBe("true");
     expect(host.textContent).not.toContain("Alpha");
+  });
+
+  it("keeps the iOS bottom search caret through results, clears in place and resets on the next computer", async () => {
+    platformOS = "ios";
+    platformVersion = "26.2";
+    const searchLabel = message("home.search");
+    const field = () => host.querySelector<HTMLInputElement>(`input[aria-label="${searchLabel}"]`)!;
+    await render({ host: "home" });
+    const original = field();
+    await act(async () => original.focus());
+    await type(searchLabel, "no match");
+    // Native can receive the rest of the text before React renders the earlier result.
+    original.value = "no match for this fixture";
+    original.setSelectionRange(11, 11);
+    await render({ state: { ...state, homeSearchQuery: "no match", homeSearchStatus: "ready" } });
+    expect(field()).toBe(original);
+    expect(original.value).toBe("no match for this fixture");
+    expect(original.selectionStart).toBe(11);
+    await type(searchLabel, original.value);
+    await act(async () => vi.advanceTimersByTimeAsync(180));
+    expect(searchHome).toHaveBeenLastCalledWith("no match for this fixture", "active");
+    await press(message("conversationSearch.clear"));
+    expect(original.value).toBe("");
+    expect(document.activeElement).toBe(original);
+    await type(searchLabel, "workspace PDF");
+    await render({ state: { ...state, activeProfileId: "another-computer" }, viewState: { search: "", statusFilter: "active" } });
+    expect(field()).not.toBe(original);
+    expect(field().value).toBe("");
   });
 
   it("uses the current project or Dialogue for a moved task with the original execution Target", async () => {

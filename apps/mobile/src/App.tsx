@@ -1619,6 +1619,9 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const [taskTagSessionId, setTaskTagSessionId] = useState<string>();
   const [renameDraft, setRenameDraft] = useState("");
   const searchRef = useRef<TextInput>(null);
+  // The iOS bottom editor keeps its caret while the Home results and filters relayout.
+  const [focusedSearch, setFocusedSearch] = useState<{ scope: string; initial: string }>();
+  const nativeSearch = searchAtBottom && foreground && focusedSearch?.scope === homeScopeKey ? focusedSearch : undefined;
   const handledSearchFocus = useRef(0);
   const swipeRegistry = useMemo(() => createSwipeRowRegistry(), []);
   const normalizedSearch = projectView === undefined ? search.trim() : "";
@@ -2006,13 +2009,21 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   };
 
   const searchRow = <View style={styles.searchRow}>
-    <TextInput ref={searchRef} testID="home.search.input" accessibilityLabel={mobileMessage(locale, "home.search")}
+    <TextInput key={homeScopeKey} ref={searchRef} testID="home.search.input" accessibilityLabel={mobileMessage(locale, "home.search")}
       placeholder={mobileMessage(locale, "home.search")} autoCapitalize="none" autoCorrect={false} returnKeyType="search"
-      placeholderTextColor={colors.muted} value={search} onChangeText={setSearch}
+      placeholderTextColor={colors.muted} smartInsertDelete={false} spellCheck={false}
+      value={nativeSearch ? undefined : search} defaultValue={nativeSearch?.initial}
+      onFocus={searchAtBottom ? () => setFocusedSearch({ scope: homeScopeKey, initial: search }) : undefined}
+      onBlur={searchAtBottom ? () => setFocusedSearch(current => current?.scope === homeScopeKey ? undefined : current) : undefined}
+      onChangeText={value => { if (homeScopeRef.current === homeScopeKey) setSearch(value); }}
       style={[styles.input, styles.searchInput, { color: colors.ink, backgroundColor: colors.surface, borderColor: colors.border }]} />
     {search !== "" && <Pressable accessibilityRole="button"
       accessibilityLabel={mobileMessage(locale, "conversationSearch.clear")}
-      onPress={() => setSearch("")}
+      onPress={() => {
+        if (homeScopeRef.current !== homeScopeKey) return;
+        if (nativeSearch) searchRef.current?.clear();
+        setSearch("");
+      }}
       style={[styles.headerIconButton, { borderColor: colors.border, backgroundColor: colors.surface }]}>
       <Text style={[styles.headerIcon, { color: colors.muted }]}>×</Text>
     </Pressable>}
