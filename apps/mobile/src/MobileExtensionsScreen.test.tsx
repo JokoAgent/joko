@@ -9,6 +9,7 @@ import { MobileExtensionPackages } from "./MobileExtensionPackages";
 import type {
   MobileExtension,
   MobileExtensionCatalog,
+  MobileExtensionComputers,
   MobileExtensionTransport
 } from "./mobile-extensions";
 
@@ -239,6 +240,33 @@ afterEach(() => {
 });
 
 describe("MobileExtensionsScreen", () => {
+  it("keeps reading reachable Extension catalogs past a slow first computer and stops on directory retirement", async () => {
+    const sources = Array.from({ length: 7 }, (_, index) => ({ key: "key-" + index, profileId: "pc-" + index, name: "PC " + index }));
+    const finish = new Map<string, () => void>();
+    const read = vi.fn<MobileExtensionComputers["read"]>(async (source, signal) => {
+      if (source === sources[2]) throw new Error("offline");
+      if (source === sources[0] || source === sources[1] || source === sources[5]) {
+        await new Promise<void>(resolve => finish.set(source.key, resolve));
+      }
+      return { isCurrent: () => !signal.aborted, catalog: catalog([mail]) };
+    });
+    const active = transport(), computers = { revision: "online", sources, read, open: vi.fn() };
+    await render(active, computers);
+    const ids = () => read.mock.calls.map(([source]) => source.profileId);
+    const initial = ids();
+    await act(async () => finish.get("key-1")!());
+    expect(container.textContent).toContain("Unavailable: PC 2");
+    expect(container.querySelector('button[aria-label="View Mail on PC 4"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="View Mail on PC 0"]')).toBeNull();
+    expect(initial).toEqual(["pc-0", "pc-1"]);
+    expect(ids()).toEqual(["pc-0", "pc-1", "pc-2", "pc-3", "pc-4", "pc-5"]);
+    await render(active);
+    expect(read.mock.calls.every(([, signal]) => signal.aborted)).toBe(true);
+    await act(async () => { finish.get("key-0")!(); finish.get("key-5")!(); });
+    expect(read).toHaveBeenCalledTimes(6);
+    expect(container.textContent).not.toContain("PC 0");
+  });
+
   it("shows same-name Extensions by computer, preserves reachable results and removes only from the opened source", async () => {
     const home = { key: "home-key", profileId: "home", name: "Home" };
     const office = { key: "office-key", profileId: "office", name: "Office" };

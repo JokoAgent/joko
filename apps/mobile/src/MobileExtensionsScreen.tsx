@@ -186,15 +186,17 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
       try { return await captured.read(source, abort.signal) ?? "unsupported"; }
       catch { return "unavailable"; }
     };
-    void (async () => {
-      for (let offset = 0; offset < captured.sources.length && !abort.signal.aborted; offset += 4) {
-        await Promise.all(captured.sources.slice(offset, offset + 4).map(async source => {
-          const result = await loaded(source);
-          if (abort.signal.aborted) return;
-          setResults(previous => new Map(previous).set(source.key, result));
-        }));
+    // Keep the paired directory moving when one computer is slow or offline.
+    let next = 0;
+    const worker = async () => {
+      while (!abort.signal.aborted && next < captured.sources.length) {
+        const source = captured.sources[next++]!;
+        const result = await loaded(source);
+        if (abort.signal.aborted) return;
+        setResults(previous => new Map(previous).set(source.key, result));
       }
-    })();
+    };
+    void Promise.all([worker(), worker()]);
     return () => abort.abort();
   }, [attempt, computers.revision, sourcesKey, view]);
 
