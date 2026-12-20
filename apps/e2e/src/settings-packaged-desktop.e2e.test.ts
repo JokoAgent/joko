@@ -600,6 +600,15 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
   }
   await pressPreview(alternative);
   await expect.poll(() => observe.opened(join(projectPath, alternative)), { timeout: 15_000 }).toBe(true);
+  if (process.platform === "win32") {
+    // Each Alt+P starts a fresh hidden-console helper. Confirm the next
+    // owned preview also becomes visible after retiring the previous one.
+    await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
+    await row(original).focus();
+    await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
+    await pressPreview(alternative);
+    await expect.poll(() => observe.opened(join(projectPath, alternative)), { timeout: 15_000 }).toBe(true);
+  }
   await nativeWindow.evaluate(owner => { setTimeout(() => owner.close(), 0); });
   await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
   expect(providerRequests).toHaveLength(0);

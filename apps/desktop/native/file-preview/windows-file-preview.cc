@@ -199,12 +199,21 @@ int showPreview(HWND owner, DWORD ownerPid, PCWSTR path) {
     state.handler = nullptr;
     state.image = loadThumbnail(path);
   }
-  const bool ready = (rendering || state.image) && isOwnedWindow(owner, ownerPid);
-  if (ready) {
-    SetTimer(window, 1, 200, nullptr);
+  bool ready = false;
+  if ((rendering || state.image) && isOwnedWindow(owner, ownerPid) && SetTimer(window, 1, 200, nullptr)) {
     const HANDLE closeThread = CreateThread(nullptr, 0, closeOnInput, window, 0, nullptr);
-    if (closeThread) CloseHandle(closeThread);
-    ShowWindow(window, SW_SHOW);
+    if (closeThread) {
+      CloseHandle(closeThread);
+      // The helper starts hidden to suppress its console. Windows can use
+      // that startup setting instead of the first ShowWindow argument.
+      ShowWindow(window, SW_SHOW);
+      if (!IsWindowVisible(window) && isOwnedWindow(owner, ownerPid)) {
+        ShowWindow(window, SW_SHOW);
+      }
+      ready = IsWindowVisible(window) && GetWindow(window, GW_OWNER) == owner && isOwnedWindow(owner, ownerPid);
+    }
+  }
+  if (ready) {
     std::fputs("preview-ready\n", stdout);
     std::fflush(stdout);
     MSG message{};
