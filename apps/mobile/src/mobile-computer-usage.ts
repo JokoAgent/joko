@@ -118,10 +118,13 @@ export function mobileUsageGrantIdentity(grant: ProviderSharingReceived): string
     grant.generation.toString(), grant.accessRevision.toString(), grant.visibility?.quota]);
 }
 
+export type MobileQuotaAccess = ReadonlyMap<string, { readonly revision: bigint; readonly visible: boolean }>;
+
 // accessRevision is the host share's revision, unlike generation which belongs to one member.
 // A newer visibility decision on another computer also fences old cached grants in single-computer mode.
-function quotaAccess(computers: readonly MobileUsageComputer[], snapshots: ReadonlyMap<string, MobileComputerUsageSnapshot>, now: number) {
-  const access = new Map<string, { revision: bigint; visible: boolean }>();
+export function mobileQuotaAccess(computers: readonly MobileUsageComputer[], snapshots: ReadonlyMap<string, MobileComputerUsageSnapshot>,
+  now: number, known?: MobileQuotaAccess): MobileQuotaAccess {
+  const access = new Map(known);
   for (const computer of computers) {
     if (!computer.source?.key) continue;
     const snapshot = currentSnapshot(computer.source, snapshots.get(computer.profileId), now);
@@ -132,8 +135,9 @@ function quotaAccess(computers: readonly MobileUsageComputer[], snapshots: Reado
       // A host can already have disabled quota even if this home has not refreshed its join yet.
       const visible = grant.visibility?.quota === true && !snapshot?.shared?.some(read =>
         sameGrant(grant, read.grant) && read.insights.visibility?.quota === false);
-      if (!previous || grant.accessRevision > previous.revision) access.set(key, { revision: grant.accessRevision, visible });
-      else if (grant.accessRevision === previous.revision && !visible) previous.visible = false;
+      if (!previous || grant.accessRevision > previous.revision || grant.accessRevision === previous.revision && !visible) {
+        access.set(key, { revision: grant.accessRevision, visible });
+      }
     }
   }
   return access;
@@ -155,10 +159,10 @@ function preferQuota(next: QuotaCard, previous: QuotaCard): boolean {
 }
 
 export function mobileComputerUsage(computers: readonly MobileUsageComputer[], snapshots: ReadonlyMap<string, MobileComputerUsageSnapshot>,
-  now: number, selectedProfileId?: string) {
+  now: number, selectedProfileId?: string, known?: MobileQuotaAccess) {
   const history: { profileId: string; state: "offline" | "waiting" | "different-day" | "ready"; day?: string }[] = [];
   const cards: TokenCard[] = [];
-  const quotas: QuotaCard[] = [], shared = new Map<string, QuotaCard>(), access = quotaAccess(computers, snapshots, now);
+  const quotas: QuotaCard[] = [], shared = new Map<string, QuotaCard>(), access = mobileQuotaAccess(computers, snapshots, now, known);
   for (const { profileId, source, receivedShares } of computers) {
     if (!profileId || selectedProfileId !== undefined && profileId !== selectedProfileId) continue;
     if (!source?.key) { history.push({ profileId, state: "offline" }); continue; }

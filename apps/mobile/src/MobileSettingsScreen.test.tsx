@@ -1081,28 +1081,29 @@ describe("MobileSettingsScreen", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("shows one copy of each live shared quota across computers and suppresses a retired host revision", async () => {
+  it("shows one copy of each shared quota and keeps revoked revisions hidden through expiry and computer switches", async () => {
     const now = Date.parse("2026-03-16T13:00:00Z"), day = "2026-03-16";
     vi.useFakeTimers({ now });
     try {
       const computer = (id: string, name: string) => ({ ...profile, profileId: id, serverId: id, displayName: name, origin: `https://${id}.example` });
       const office = computer("office", "Office"), shop = computer("shop", "Workshop"), offline = computer("offline", "Offline");
-      let quotaDisabled = false;
+      let quotaDisabled = false, fieldRevision = 7n;
       const read = vi.fn<NonNullable<MobileSettingsClient["readComputerUsage"]>>(async (profileId, signal) => {
         if (profileId === offline.profileId) throw new ConnectError("Unreachable", Code.Unavailable);
         const fromOffice = profileId === office.profileId, independent = profileId === shop.profileId;
         const disabled = fromOffice && quotaDisabled;
+        const accessRevision = profileId === profile.profileId ? fieldRevision : disabled ? 8n : 7n;
         const key = "receipt:" + profileId;
         const grant = create(ProviderSharingReceivedSchema, { hostOrigin: "https://source.example", hostServerId: "source",
           shareId: independent ? "separate-plan" : "forwarded-plan", joinId: "join-" + profileId, memberId: "member-" + profileId,
-          generation: 1n, accessRevision: disabled ? 8n : 7n, state: "active", visibility: { quota: !disabled },
+          generation: 1n, accessRevision, state: "active", visibility: { quota: !disabled },
           backendId: "shared-" + profileId, nativeBackendId: "pi", providerId: "account", providerName: "Example plan" });
         const time = now - (fromOffice ? 1_000 : 3_000);
         const shared = disabled ? [] : [{ grant, insights: create(ProviderSharingInsightsSchema, { visibility: { quota: true }, quotaStatus: "ready",
           accounts: [{ state: "ready", usage: { providerId: "account", observedAt: { seconds: BigInt(time / 1000) },
             primaryWindow: { usedPercent: fromOffice ? 26 : independent ? 13 : 55 } } }] }) }];
         const tokenCard = independent ? undefined : { profileId, day, generatedAt: time, receivedAt: now, totalTokens: fromOffice ? 20n : 8n };
-        return { profileId, name: profileId, receivedAt: now, expiresAt: now + 60_000, partial: false, tokenCard, quotas: [],
+        return { profileId, name: profileId, receivedAt: now, expiresAt: now + (disabled ? 1_000 : 60_000), partial: false, tokenCard, quotas: [],
           isCurrent: () => !signal.aborted,
           sharedQuota: { computer: { profileId, source: { key, providers: [] }, receivedShares: [grant] },
             snapshot: { sourceKey: key, receivedAt: now, shared } } };
@@ -1123,6 +1124,20 @@ describe("MobileSettingsScreen", () => {
       expect(mounted.container.textContent).not.toContain("45% remaining");
       expect(mounted.container.textContent).not.toContain("74% remaining");
       expect(mounted.container.textContent).toContain("87% remaining");
+      // Office observed revision 8. Expiring its row or selecting a lagging
+      // computer must not make the revoked plan visible again.
+      await act(async () => { vi.advanceTimersByTime(1_000); });
+      expect(mounted.container.textContent).not.toContain("45% remaining");
+      expect(mounted.container.textContent).toContain("87% remaining");
+      const field = () => button(mounted.container, "Field phone · " + profile.origin).click();
+      await act(async () => field());
+      expect(mounted.container.textContent).not.toContain("45% remaining");
+      fieldRevision = 8n;
+      await act(async () => field());
+      expect(mounted.container.textContent).not.toContain("45% remaining");
+      fieldRevision = 9n;
+      await act(async () => field());
+      expect(mounted.container.textContent).toContain("45% remaining");
     } finally { vi.useRealTimers(); }
   });
 

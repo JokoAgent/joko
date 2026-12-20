@@ -16,7 +16,7 @@ import {
 import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
 import { Code } from "@connectrpc/connect";
-import { mobileComputerUsage, mobileUsageTokenCard } from "./mobile-computer-usage";
+import { mobileComputerUsage, mobileQuotaAccess, mobileUsageTokenCard, type MobileQuotaAccess } from "./mobile-computer-usage";
 import { MobileProviderSharingSettings } from "./MobileProviderSharingSettings";
 import { mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
 import { ConnectionState, DeviceKind, PiReleasePhase, type Device, type PiReleaseState } from "@joko/contracts";
@@ -886,6 +886,9 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
   const running = useRef(new Map<AbortController, string>());
   const started = useRef(new WeakSet<AbortController>());
   const [reads, setReads] = useState<Read[]>([]);
+  // Keep only host decisions for this foreground owner. Expiring or replacing
+  // a computer's receipt must never make an older grant visible again.
+  const [access, setAccess] = useState<{ client: MobileSettingsClient; decisions: MobileQuotaAccess }>();
   const profiles = state.saved.filter(row => row.profileId && !["missing", "unreadable", "identity-conflict", "unavailable"].includes(row.credentialState)
     && state.saved.filter(candidate => candidate.profileId === row.profileId).length === 1);
   const routes = new Map(profiles.map(profile => [usageRoute(profile), profile]));
@@ -902,7 +905,8 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
   const tokenSource = visible.find(row => row.result && row.profile.profileId === tokenCard?.profileId);
   const shareReceipts = visible.flatMap(({ result }) => result?.sharedQuota ? [result.sharedQuota] : []);
   const { quotas: sharedQuotas } = mobileComputerUsage(shareReceipts.map(row => row.computer),
-    new Map(shareReceipts.map(row => [row.computer.profileId, row.snapshot])), now);
+    new Map(shareReceipts.map(row => [row.computer.profileId, row.snapshot])), now, undefined,
+    access?.client === client ? access.decisions : undefined);
   const tokens = <>
     <InformationRow label={copy.tokens} value={tokenCard
       ? tokenCard.totalTokens.toString() + " · " + tokenCard.day + " UTC" : copy.unavailable} colors={colors} />
@@ -981,8 +985,17 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
         try {
           const value = await client.readComputerUsage!(profile.profileId, signal);
           if (signal.aborted) return;
+          const received = Date.now();
           if (value.profileId !== profile.profileId || value.tokenCard && value.tokenCard.profileId !== profile.profileId
-            || !value.isCurrent() || value.expiresAt <= Date.now()) throw new Error("Usage source changed.");
+            || !value.isCurrent() || value.expiresAt <= received) throw new Error("Usage source changed.");
+          if (value.sharedQuota) {
+            const { computer, snapshot } = value.sharedQuota;
+            if (computer.profileId !== profile.profileId || !computer.source?.key || computer.source.key !== snapshot.sourceKey) {
+              throw new Error("Usage source changed.");
+            }
+            setAccess(previous => ({ client, decisions: mobileQuotaAccess([computer], new Map([[profile.profileId, snapshot]]),
+              received, previous?.client === client ? previous.decisions : undefined) }));
+          }
           finish({ result: value });
           // Successful receipts still depend on this signal. Retire only this row at its own deadline.
           const timeout = setTimeout(() => finish({ result: undefined, error: "refresh" }), value.expiresAt - Date.now());

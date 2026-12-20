@@ -3,7 +3,7 @@ import { AuthenticationState, CapabilitySupport, ModelUsageHistoryDaySchema, Mod
   ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, ProviderSharingInsightsSchema, ProviderSharingReceivedSchema,
   UsageHistorySchema, capabilityNames, type ProviderSharingReceived } from "@joko/contracts";
 import { describe, expect, it } from "vitest";
-import { mobileComputerUsage, mobileUsageTokenCard, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
+import { mobileComputerUsage, mobileQuotaAccess, mobileUsageTokenCard, type MobileComputerUsageSnapshot, type MobileUsageComputer } from "./mobile-computer-usage";
 
 const now = Date.parse("2026-03-16T00:02:00Z");
 const timestamp = (ms: number) => ({ seconds: BigInt(Math.floor(ms / 1000)), nanos: ms % 1000 * 1_000_000 });
@@ -147,6 +147,19 @@ describe("Mobile computer usage snapshots", () => {
     expect(result.quotas[0]).not.toHaveProperty("insights");
     expect(result.tokenCard).toBeUndefined();
     expect(mobileComputerUsage(computers, cache, now, "a").quotas[0]).toMatchObject({ profileId: "a", stale: true });
+  });
+
+  it("keeps a host refusal at the same revision without retaining or modifying the previous receipt", () => {
+    const a = grant("a"), b = grant("b"), source = computer("a", a);
+    const cache = new Map([["a", snapshot("a", { shared: [shared(a, now, 25)] })]]);
+    const allowed = mobileQuotaAccess([source], cache, now);
+    const insights = create(ProviderSharingInsightsSchema, { visibility: { quota: false }, quotaStatus: "disabled" });
+    const denied = mobileQuotaAccess([computer("b", b)], new Map([
+      ["b", snapshot("b", { shared: [{ grant: b, insights }] })]
+    ]), now, allowed);
+    expect(mobileComputerUsage([source], cache, now, "a", denied).quotas).toEqual([]);
+    expect(mobileComputerUsage([source], cache, now, "a", allowed).quotas).toHaveLength(1);
+    expect(mobileComputerUsage([source], new Map(), now, "a", allowed).quotas).toEqual([]);
   });
 
   it("fences stale joins, revoked visibility and a newer host decision seen on another computer", () => {
