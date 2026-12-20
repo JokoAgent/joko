@@ -522,10 +522,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     {failures.error && !error && <Text style={[styles.notice, readingSurface, { color: colors.muted }]}>{m.unavailable}</Text>}
     {!api && <Text style={[styles.notice, readingSurface, { color: colors.muted }]}>{m.unavailable}</Text>}
     {!selected ? <><View style={[styles.header, styles.actions, readingSurface]}>{button(m.showArchived, () => setHistory(value => !value))}
-      {api && !denied && <MobileHiddenGroups key={api.ownerKey} api={api} colors={colors} m={m} foreground={foreground} refresh={() => void load()} />}
-      {api && !denied && button(m.join, () => setInviteOwner(api.ownerKey), !foreground)}
+      {api && rooms !== undefined && <MobileHiddenGroups key={api.ownerKey} api={api} colors={colors} m={m} foreground={foreground} refresh={() => void load()} />}
+      {api && rooms !== undefined && button(m.join, () => setInviteOwner(api.ownerKey), !foreground)}
     </View>
-    {api && !denied && foreground && inviteOwner === api.ownerKey && <MobilePartnerNetworkInvite api={api} storage={storage}
+    {api && rooms !== undefined && foreground && inviteOwner === api.ownerKey && <MobilePartnerNetworkInvite api={api} storage={storage}
       colors={colors} locale={locale} close={() => setInviteOwner(undefined)} open={room => { setInviteOwner(undefined); selectRoom(room); }} />}
     <FlatList<contract.PartnerNetworkRoom> data={visibleRooms} keyExtractor={federatedPartnerNetworkPinId} ListEmptyComponent={!rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={[readingSurface, { color: colors.muted }]}>{m.empty}</Text>}
       renderItem={({ item }) => {

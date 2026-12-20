@@ -871,6 +871,32 @@ it("keeps a denied room address for manual recovery without exposing cached memb
   expect(container.querySelector('[role="dialog"]')?.textContent).toContain("Nova");
 });
 
+it("keeps entry actions closed while the directory refreshes after leaving a denied room", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  const list = vi.fn(f.api.listPartnerNetwork), read = vi.fn(f.api.getPartnerNetwork);
+  const { container } = await mount(f, { ...f.api, listPartnerNetwork: list, getPartnerNetwork: read });
+  expect(container.textContent).toContain(m.join);
+  read.mockRejectedValueOnce(new ConnectError("revoked", Code.PermissionDenied));
+  await click(f.room.name);
+  expect(container.textContent).toContain(m.denied);
+
+  let failRead!: (error: Error) => void;
+  list.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRead = reject; }));
+  await click("Back to Group conversations");
+  expect(container.textContent).not.toContain(m.join);
+  expect(container.textContent).not.toContain(m.hiddenGroups);
+  await act(async () => { failRead(new ConnectError("offline", Code.Unavailable)); await pause(); });
+  expect(container.textContent).toContain(m.unavailable);
+  expect(container.textContent).not.toContain(m.join);
+  expect(container.textContent).not.toContain(m.hiddenGroups);
+
+  list.mockResolvedValueOnce(create(contract.ListPartnerNetworkResponseSchema));
+  await click(m.refresh);
+  expect(container.textContent).toContain(m.join);
+  expect(container.textContent).toContain(m.hiddenGroups);
+  expect(container.textContent).not.toContain(f.room.name);
+});
+
 it.each(["request", "snapshot"])("retires open network group settings and drafts on a denied %s until explicit refresh", async reason => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
