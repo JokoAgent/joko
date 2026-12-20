@@ -161,6 +161,76 @@ test("ignores a denied detail for a group the user already left", async () => {
     assert.equal(view.state.error, undefined);
   } finally { view.dispose(); }
 });
+test("reopening a group can load its new detail before the original read rejects", async () => {
+  const source = api(), view = new PartnerGroupViewController(source), get = source.get;
+  let deny, original;
+  source.get = async (id, cursor, signal) => {
+    if (!original) {
+      original = signal;
+      await new Promise((_, reject) => { deny = reject; });
+    }
+    return get(id, cursor);
+  };
+  try {
+    view.select(group.id); view.setActive(true); await settle();
+    view.select(undefined); view.select(group.id); await settle();
+    assert.equal(original.aborted, true);
+    assert.equal(view.group()?.id, group.id);
+    deny(Object.assign(new Error("Previous access expired."), { code: 7 })); await settle();
+    assert.equal(view.state.status, "ready");
+    assert.equal(view.group()?.id, group.id);
+    assert.equal(view.state.error, undefined);
+  } finally { view.dispose(); }
+});
+for (const outcome of ["messages", "denial"]) {
+  test(`reopening the same group retires a previous visit's older page and late ${outcome}`, async () => {
+    const source = api(), view = new PartnerGroupViewController(source);
+    try {
+      view.select(group.id); view.setActive(true); await ready(view);
+      const get = source.get;
+      source.setBefore([2n, 3n]);
+      let finish, original;
+      source.get = async (id, cursor, signal) => {
+        if (cursor !== undefined) {
+          original = signal;
+          await new Promise(resolve => { finish = resolve; });
+          if (outcome === "denial") throw Object.assign(new Error("Previous access expired."), { code: 7 });
+        }
+        return get(id, cursor);
+      };
+      const page = view.older();
+      view.select(undefined); view.select(group.id); await ready(view);
+      finish(); await page; await settle();
+      assert.equal(view.state.status, "ready");
+      assert.equal(view.state.error, undefined);
+      assert.deepEqual(view.state.detail.detail.messages.map(row => row.sequence), [4n, 5n]);
+      assert.equal(view.state.busy, false);
+      assert.deepEqual(source.reads, []);
+      assert.equal(original.aborted, true);
+    } finally { view.dispose(); }
+  });
+}
+test("a directory removal retires the older page without waiting for the old server or hiding the list", async () => {
+  const source = api(), view = new PartnerGroupViewController(source);
+  try {
+    view.select(group.id); view.setActive(true); await ready(view);
+    let original;
+    source.get = async (_id, _cursor, signal) => {
+      original = signal;
+      return new Promise(() => {});
+    };
+    const page = view.older();
+    source.list = async () => create(ListPartnerGroupsResponseSchema, { groups: [], changeSequence: 2n });
+    await view.refresh();
+    assert.equal(original.aborted, true);
+    await page;
+    assert.equal(view.state.status, "ready");
+    assert.deepEqual(view.state.catalog.groups, []);
+    assert.equal(view.state.selectedId, undefined);
+    assert.equal(view.state.detail, undefined);
+    assert.equal(view.state.busy, false);
+  } finally { view.dispose(); }
+});
 test("refreshes a changed group projection at a stable cursor and never orders digests as revisions", async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const source = api(), view = new PartnerGroupViewController(source);

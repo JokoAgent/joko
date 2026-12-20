@@ -25,6 +25,7 @@ export class PartnerGroupViewController {
   readonly #readThrough = new Map<string, { sequence: bigint; pending?: AbortSignal }>();
   #state: PartnerGroupViewState = { status: "loading", refreshing: false, busy: false };
   #abort: AbortController | undefined;
+  #selection = new AbortController();
   #epoch = 0;
   #catalogReadEpoch = 0;
   #readEpoch = 0;
@@ -102,7 +103,7 @@ export class PartnerGroupViewController {
             const selectedId = this.#state.selectedId;
             if (!selectedId) break;
             const listed = catalog.groups.find(group => group.id === selectedId);
-            if (!listed) { this.#update({ selectedId: undefined, detail: undefined }); break; }
+            if (!listed) { this.select(undefined); break; }
             const displayed = this.#state.detail?.detail?.group;
             if (!needsDetail && displayed?.id === selectedId && listed.projectionDigest === displayed.projectionDigest) break;
             await this.#detail(selectedId, signal);
@@ -128,6 +129,10 @@ export class PartnerGroupViewController {
     this.#update({ status: "error", error: errorText(error), catalog: undefined, detail: undefined, refreshing: false, busy: false });
   }
   select(id: string | undefined): void {
+    // A group can be reopened on the same connection while its old page is
+    // still pending. Retire only that visit's reads, leaving the list live.
+    this.#selection.abort();
+    this.#selection = new AbortController();
     // A denied read stopped the directory too. Keep its retry action on Back.
     this.#readEpoch++; this.#update({ selectedId: id, detail: undefined, error: this.#abort ? undefined : this.#state.error });
     const signal = this.#abort?.signal;
@@ -141,7 +146,8 @@ export class PartnerGroupViewController {
       this.#stopDenied(error);
     }
   }
-  async #detail(groupId: string, signal: AbortSignal): Promise<void> {
+  async #detail(groupId: string, connection: AbortSignal): Promise<void> {
+    const signal = AbortSignal.any([connection, this.#selection.signal]);
     const epoch = this.#epoch, read = ++this.#readEpoch, response = await this.#page(groupId, undefined, signal);
     if (!response || !this.#current(epoch, signal) || read !== this.#readEpoch || this.#state.selectedId !== groupId) return;
     if (this.#stale(response)) throw new Error("The group changed during refresh.");
@@ -156,8 +162,8 @@ export class PartnerGroupViewController {
   async older(): Promise<void> {
     const selectedId = this.#state.selectedId, previous = this.#state.detail, signal = this.#abort?.signal;
     const first = previous?.detail?.messages[0]; if (!selectedId || !first || !signal || signal.aborted || !previous.detail?.hasMoreBefore) return;
-    const epoch = this.#epoch;
-    await this.action(async current => {
+    const epoch = this.#epoch, current = AbortSignal.any([signal, this.#selection.signal]);
+    await this.action(async () => {
       const response = await this.#page(selectedId, first.sequence, current);
       if (!response || !this.#current(epoch, current) || this.#state.selectedId !== selectedId || this.#stale(response)) return;
       const latest = this.#state.detail;
