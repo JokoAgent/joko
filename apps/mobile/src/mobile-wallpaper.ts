@@ -93,11 +93,13 @@ export class MobileWallpaperStore {
   #listeners = new Set<() => void>();
   #hydration?: Promise<void>;
   #writes = Promise.resolve();
+  #pendingWrites = 0;
 
   constructor(private readonly storage: MobilePlainStorageDriver, readonly supported: boolean,
     private readonly files: () => Promise<FileManager> = () => import("./mobile-wallpaper-files")) {}
 
   get snapshot(): WallpaperChoice { return this.#current; }
+  get saving(): boolean { return this.#pendingWrites > 0; }
   subscribe = (listener: () => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; };
 
   hydrate(): Promise<void> {
@@ -124,6 +126,10 @@ export class MobileWallpaperStore {
 
   #publish(value: WallpaperChoice) {
     this.#current = value;
+    this.#notify();
+  }
+
+  #notify() {
     for (const listener of this.#listeners) listener();
   }
 
@@ -151,8 +157,13 @@ export class MobileWallpaperStore {
       }
       this.#publish(next);
       if (previous.file && previous.file.id !== next.file?.id) await files.discardCustomWallpaper(previous.file.id).catch(() => undefined);
+    }).finally(() => {
+      if (--this.#pendingWrites === 0) this.#notify();
     });
     this.#writes = change.catch(() => undefined);
+    // Saving can outlive Settings. Keep the controls for the previous file
+    // unavailable until every queued write has settled, including failures.
+    if (++this.#pendingWrites === 1) this.#notify();
     return change;
   }
 

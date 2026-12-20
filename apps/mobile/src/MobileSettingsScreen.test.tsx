@@ -691,6 +691,40 @@ describe("MobileSettingsScreen", () => {
     expect(files.discardCustomWallpaper).toHaveBeenLastCalledWith("second");
   });
 
+  it.each(["success", "failure"])("does not queue removal when Settings reopens during a wallpaper save (%s)", async result => {
+    const asset = { uri: "file:///picker/new.jpg", type: "image" as const, width: 120, height: 240 };
+    const file = (id: string) => ({ id, video: null, width: 120, height: 240, imageUri: "file:///" + id + ".jpg", videoUri: null });
+    const storage = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}) };
+    const prepared = deferred<ReturnType<typeof file>>();
+    const files = { prepareCustomWallpaper: vi.fn(() => prepared.promise).mockResolvedValueOnce(file("first")),
+      discardCustomWallpaper: vi.fn(async () => {}), restoreCustomWallpaper: vi.fn(async () => null), cleanUnusedCustomWallpapers: vi.fn(async () => {}) };
+    const wallpaper = new MobileWallpaperStore(storage, true, async () => files);
+    await wallpaper.importAsset({ ...asset, uri: "file:///picker/first.jpg" });
+    if (result === "failure") storage.setItem.mockRejectedValueOnce(new Error("storage full"));
+    native.pickWallpaper.mockReset().mockResolvedValueOnce({ canceled: false, assets: [asset] });
+    const original = mount({ wallpaper });
+    await act(async () => button(original.container, "Choose photo or video").click());
+    expect(files.prepareCustomWallpaper).toHaveBeenLastCalledWith(asset);
+    act(() => root!.unmount());
+    const { container } = mount({ wallpaper });
+    const remove = button(container, "Remove");
+    expect(wallpaper.snapshot.file?.id).toBe("first");
+    expect(container.querySelector('[data-testid="settings.wallpaper.saving"]')).not.toBeNull();
+    expect(remove.disabled).toBe(true);
+    expect(button(container, "Choose photo or video").disabled).toBe(true);
+    await act(async () => remove.click());
+    await act(async () => prepared.resolve(file("second")));
+    const saved = result === "success" ? "second" : "first";
+    expect(wallpaper.snapshot.file?.id).toBe(saved);
+    expect(files.discardCustomWallpaper).toHaveBeenCalledExactlyOnceWith(result === "success" ? "first" : "second");
+    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="settings.wallpaper.saving"]')).toBeNull();
+    expect(button(container, "Remove").disabled).toBe(false);
+    await act(async () => button(container, "Remove").click());
+    expect(files.discardCustomWallpaper).toHaveBeenLastCalledWith(saved);
+    expect(storage.removeItem).toHaveBeenCalledOnce();
+  });
+
   it("drops the wallpaper picker result when the initiating settings page has closed", async () => {
     const storage = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}) };
     const loadFiles = vi.fn(async () => { throw new Error("A retired picker must not copy a file."); });

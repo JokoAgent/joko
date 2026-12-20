@@ -154,13 +154,13 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const resolvedAppVersion = appVersion || Constants.expoConfig?.version || t("common.unknown");
   const [editor, setEditor] = useState<{ readonly ownerKey: string; readonly original: string; readonly draft: string }>();
   const [savingName, setSavingName] = useState(false);
-  const [savingWallpaper, setSavingWallpaper] = useState(false);
+  const [editingWallpaper, setEditingWallpaper] = useState(false);
   const [wallpaperDraft, setWallpaperDraft] = useState<Partial<WallpaperAppearance> | null>(null);
   const wallpaperInFlight = useRef(false);
-  const wallpaperSnapshot = useSyncExternalStore(
-    listener => props.wallpaper ? props.wallpaper.subscribe(listener) : () => {},
-    () => props.wallpaper?.snapshot,
-  );
+  const subscribeWallpaper = props.wallpaper?.subscribe ?? (() => () => {});
+  const wallpaperSnapshot = useSyncExternalStore(subscribeWallpaper, () => props.wallpaper?.snapshot);
+  const writingWallpaper = useSyncExternalStore(subscribeWallpaper, () => props.wallpaper?.saving ?? false);
+  const savingWallpaper = editingWallpaper || writingWallpaper;
   // The system picker may return after another Settings page replaced the
   // original file. Even an off → on → off transition retires its old controls.
   const wallpaperOwner = useMemo(() => Symbol(), [props.wallpaper, wallpaperSnapshot]);
@@ -170,7 +170,8 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     setWallpaperDraft(null);
     return () => { activeWallpaperOwner.current = undefined; };
   }, [wallpaperOwner]);
-  const ownsWallpaper = () => activeWallpaperOwner.current === wallpaperOwner && props.wallpaper?.snapshot === wallpaperSnapshot;
+  const ownsWallpaper = () => activeWallpaperOwner.current === wallpaperOwner
+    && props.wallpaper?.snapshot === wallpaperSnapshot && !props.wallpaper?.saving;
   const wallpaperDark = colors.dark === true;
   const committedVisibility = wallpaperVisibility(
     wallpaperSnapshot?.appearance.visibility ?? null,
@@ -185,12 +186,12 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     if (wallpaperInFlight.current || savingWallpaper || !ownsWallpaper()) return;
     wallpaperInFlight.current = true;
     setWallpaperDraft(null);
-    setSavingWallpaper(true);
+    setEditingWallpaper(true);
     setLocalError("");
     try { await operation(); }
     catch (error) { if (ownsWallpaper()) setLocalError(t(error instanceof Error && error.message === "WALLPAPER_TOO_LARGE"
       ? "settings.wallpaperSize" : "settings.wallpaperError")); }
-    finally { wallpaperInFlight.current = false; setSavingWallpaper(false); }
+    finally { wallpaperInFlight.current = false; setEditingWallpaper(false); }
   };
   const [renameUnknown, setRenameUnknown] = useState<"rename" | "reset">();
   const [localError, setLocalError] = useState("");
