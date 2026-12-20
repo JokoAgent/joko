@@ -955,7 +955,7 @@ it.each(["connection", "around window", "foreground cycle"] as const)("retires t
   expect(timelineLatestButton()).toBeUndefined();
 });
 
-it.each(["unmeasured input", "fast answer", "manual drag", "newer input", "unconfirmed send"] as const)(
+it.each(["unmeasured input", "fast answer", "drag after seek", "manual drag", "newer input", "unconfirmed send"] as const)(
   "hands an accepted ordinary send to the actual task list once with %s", async (arrival) => {
     vi.useFakeTimers();
     sendFollowSourceKey = "task-source";
@@ -1021,7 +1021,8 @@ it.each(["unmeasured input", "fast answer", "manual drag", "newer input", "uncon
       expect(scrollTimelineToIndex).not.toHaveBeenCalled();
       await act(async () => finish(true));
     }
-    if (arrival === "fast answer" || arrival === "unmeasured input") {
+    const seek = arrival === "fast answer" || arrival === "unmeasured input" || arrival === "drag after seek";
+    if (seek) {
       expect(scrollTimelineToIndex).toHaveBeenCalledExactlyOnceWith({ index, animated: false, viewPosition: 0.2 });
     } else {
       expect(scrollTimelineToIndex).not.toHaveBeenCalled();
@@ -1030,11 +1031,31 @@ it.each(["unmeasured input", "fast answer", "manual drag", "newer input", "uncon
       timelineList?.onContentSizeChange?.(400, 800);
       timelineList?.onContentSizeChange?.(400, 900);
     });
-    expect(scrollTimelineToIndex).toHaveBeenCalledTimes(arrival === "unmeasured input" ? 2 : arrival === "fast answer" ? 1 : 0);
+    expect(scrollTimelineToIndex).toHaveBeenCalledTimes(arrival === "unmeasured input" ? 2 : seek ? 1 : 0);
     if (arrival === "unmeasured input") {
       expect(scrollTimelineToIndex).toHaveBeenLastCalledWith({ index, animated: false, viewPosition: 0.2 });
     }
     expect(scrollTimelineToEnd).not.toHaveBeenCalled();
+    // The accepted prompt is near the end. Native scrollToIndex clamps to
+    // the bottom without an additional drag from the reader.
+    if (arrival === "drag after seek") {
+      await act(async () => {
+        timelineList!.onScrollBeginDrag!(timelineScrollSample(450, 900));
+        timelineList!.onScrollEndDrag!(timelineScrollSample(220, 900));
+      });
+    }
+    if (arrival === "manual drag") return;
+    await act(async () => timelineList!.onScroll!(timelineScrollSample(500, 900)));
+    await act(async () => timelineList!.onContentSizeChange!(400, 980));
+    if (arrival === "fast answer" || arrival === "unmeasured input") {
+      expect(scrollTimelineToEnd).toHaveBeenCalledExactlyOnceWith({ animated: false });
+      scrollTimelineToIndex.mockClear();
+      await act(async () => {
+        timelineList!.measureRow(index + 1, 620);
+        timelineList!.onContentSizeChange!(400, 1_500);
+      });
+      expect(scrollTimelineToIndex).toHaveBeenCalledExactlyOnceWith({ index: index + 1, animated: false, viewPosition: 0, viewOffset: 16 });
+    } else expect(scrollTimelineToEnd).not.toHaveBeenCalled();
   });
 
 it.each(["own refresh", "reader drag", "other refresh", "replaced list"] as const)(

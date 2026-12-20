@@ -4958,6 +4958,7 @@ interface MobileTaskTimelineFollow {
   viewportHeight?: number;
   earlierRequested?: string;
   streamingWhenUnpinned?: ReadonlySet<string>;
+  pendingTailOperation?: string;
   reply?: MobileReplyFollow;
   measurement?: { readonly width: number; readonly height: number; readonly older: MobileClient["state"]["older"] };
   tail?: { readonly row: TimelineRow; readonly older: MobileClient["state"]["older"] };
@@ -5574,6 +5575,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const retireSendFollowForTimeline = (): void => {
     const request = latestSendFollowRef.current;
     if (request && request.list === timelineListRef.current && request.listKey === timelineListKey) latestSendFollowRef.current = undefined;
+    const follow = currentTimelineFollow();
+    if (follow) follow.pendingTailOperation = undefined;
   };
   useLayoutEffect(() => {
     if (!hasAcceptedFollow || !currentSendFollow(acceptedFollow)) return;
@@ -5583,6 +5586,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       }
       return;
     }
+    // Native scrollToIndex can land at the bottom without a drag. Wait for
+    // that measurement before resuming the stream for this accepted send.
+    const follow = latestTimelineFollowRef.current;
+    if (follow && !acceptedFollow.consumedAnchor && follow.sourceKey === acceptedFollow.owner.sourceKey
+      && follow.position !== "latest") follow.pendingTailOperation = acceptedFollow.operationId;
     if (sendFollowVisible) {
       latestSendFollowRef.current = undefined;
       return;
@@ -5952,6 +5960,14 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         follow.streamingWhenUnpinned = undefined;
         setNewTimelineMessages(undefined);
       }
+    } else if (follow.pendingTailOperation && distance <= 1 && latestSendFollowRef.current === undefined) {
+      const lastInput = displayRows.findLast(row => !isWorkGroup(row) && row.kind === "user" && !row.internalInput);
+      if (lastInput && !isWorkGroup(lastInput) && lastInput.operationId === follow.pendingTailOperation) {
+        follow.position = "latest";
+        follow.streamingWhenUnpinned = undefined;
+        setNewTimelineMessages(undefined);
+      }
+      follow.pendingTailOperation = undefined;
     } else if (follow.position === "unmeasured" && follow.motion === "idle" && follow.initialRequested && distance <= 1) {
       follow.position = "latest";
     }
@@ -8105,6 +8121,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           sendFollow = { owner: sendFollowOwner, operationId, list, listKey: timelineListKey, draftKey: draftIdentityKey,
             window: state.window, messageFocusId: activeMessageFocusId };
         }
+        retireSendFollowForTimeline();
         latestSendFollowRef.current = sendFollow;
         const accepted = await client.send(sourceDraft, {
           operationId,
