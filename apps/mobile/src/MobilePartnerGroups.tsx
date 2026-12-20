@@ -40,20 +40,15 @@ export function useMobilePartnerGroups(api: wire.PartnerGroupApi | undefined, sc
   const retained = previous.current?.api;
   const view = useMemo(() => retained ? new wire.PartnerGroupViewController(retained) : undefined, [retained?.ownerKey]);
   const state = useSyncExternalStore(view?.subscribe ?? subscribeOffline, () => view?.state ?? offline);
-  const active = useMemo(() => {
-    if (!api) return false;
-    if (state.status === "error" && /\b(permission|denied|unauthenticated)\b/iu.test(state.error ?? "")) return false;
-    return true;
-  }, [api, state.status, state.error]);
   useEffect(() => {
     if (!view) return;
-    const resume = (foreground: boolean) => view.setActive(active && foreground && !api?.connectionSignal?.aborted, api);
+    const resume = (foreground: boolean) => view.setActive(!!api && foreground && !api.connectionSignal?.aborted, api);
     const retire = () => view.setActive(false);
     resume(AppState.currentState === "active");
     api?.connectionSignal?.addEventListener("abort", retire);
     const subscription = AppState.addEventListener("change", value => resume(value === "active"));
     return () => { subscription.remove(); api?.connectionSignal?.removeEventListener("abort", retire); retire(); };
-  }, [view, api?.ownerKey, api?.connectionSignal, active]);
+  }, [view, api?.ownerKey, api?.connectionSignal]);
   useEffect(() => { view?.select(selectedId); }, [view, selectedId]);
   return { view, state };
 }

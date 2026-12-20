@@ -624,6 +624,20 @@ it.each(["picker", "transport"])("rebinds visible group receipts to the same pai
   expect(restored.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 5n, expect.any(AbortSignal));
 });
 
+it("keeps a denied group read stopped until the user refreshes the same connection", async () => {
+  const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
+  vi.mocked(f.api.get).mockRejectedValueOnce(new Error("Permission denied for this group"));
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  expect(f.api.get).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain("Permission denied for this group");
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  await press(m.refresh);
+  expect(f.api.get).toHaveBeenCalledTimes(2);
+  expect(container.textContent).not.toContain("Permission denied for this group");
+  expect(container.textContent).toContain(f.group.name);
+});
+
 it("keeps an unread group behind settings until its own message is visible again", async () => {
   const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
   await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);

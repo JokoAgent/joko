@@ -41,7 +41,9 @@ export class PartnerGroupViewController {
   setActive(active: boolean, connection = this.#api): void {
     if (connection.ownerKey !== this.#api.ownerKey) throw new Error("The group owner changed.");
     this.#abort?.abort(); this.#abort = undefined; this.#epoch++;
-    if (!active || this.#disposed) { this.#update({ status: "offline", refreshing: false, busy: false }); return; }
+    if (!active || this.#disposed || connection.connectionSignal?.aborted) {
+      this.#update({ status: "offline", refreshing: false, busy: false }); return;
+    }
     // Keep the selected group and its pending picker for this authority, but
     // retire every callback that was bound to the previous connection.
     const reconnected = connection !== this.#api;
@@ -105,7 +107,12 @@ export class PartnerGroupViewController {
           }
         } while (refresh.again && this.#current(epoch, signal));
       } catch (error) {
-        if (this.#current(epoch, signal)) this.#update({ status: "error", error: errorText(error) });
+        if (!this.#current(epoch, signal)) return;
+        if (groupReadDenied(error)) {
+          this.#abort?.abort();
+          this.#abort = undefined;
+          this.#update({ status: "error", error: errorText(error), catalog: undefined, detail: undefined, refreshing: false, busy: false });
+        } else this.#update({ status: "error", error: errorText(error) });
       } finally {
         if (this.#refresh === refresh) this.#refresh = undefined;
         if (this.#current(epoch, signal)) this.#update({ refreshing: false });
@@ -207,5 +214,10 @@ function mergeDetail(previous: PartnerGroupDetail | undefined, incoming: Partner
   const last = previous.messages.at(-1), first = incoming.messages[0]!;
   if (last && last.sequence + 1n < first.sequence) return incoming;
   return { ...incoming, messages: mergeMessages(previous.messages, incoming.messages), plans: mergePlans(previous.plans, incoming.plans), hasMoreBefore: previous.hasMoreBefore };
+}
+function groupReadDenied(error: unknown): boolean {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  // Connect PermissionDenied / Unauthenticated, including adapters that only preserve the message.
+  return code === 7 || code === 16 || /\b(permission|denied|permission_denied|unauthenticated)\b/iu.test(errorText(error));
 }
 function errorText(error: unknown): string { return error instanceof Error ? error.message : "The group action could not be confirmed. Refresh before retrying."; }

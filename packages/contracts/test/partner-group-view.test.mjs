@@ -54,9 +54,14 @@ test("background retirement rejects late effects and the same current view can r
 async function settle() { for (let index = 0; index < 20; index++) await Promise.resolve(); }
 test("reconnects the original group to fresh reads and actions without accepting a different authority", async () => {
   const first = api(), next = api(), view = new PartnerGroupViewController(first);
+  const connection = new AbortController();
+  first.connectionSignal = connection.signal;
   try {
     view.select(group.id); view.setActive(true); await ready(view);
     view.setActive(false);
+    connection.abort();
+    view.setActive(true);
+    assert.equal(view.state.status, "offline");
     assert.throws(() => view.setActive(true, { ...next, ownerKey: "node-two" }), /owner changed/);
     assert.equal(view.api, first);
     let finish;
@@ -88,6 +93,29 @@ test("retries a visible cursor on the new connection even when its old acknowled
     fail(new Error("Connection retired")); await settle();
     view.markVisible(5n);
     assert.deepEqual(next.reads, [[group.id, 5n]]);
+  } finally { view.dispose(); }
+});
+for (const code of [7, 16]) test(`stops polling and retires group content on Connect code ${code} until reactivated`, async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = api(), view = new PartnerGroupViewController(first);
+  try {
+    view.select(group.id); view.setActive(true); await settle();
+    assert.equal(view.group().id, group.id);
+    let attempts = 0;
+    first.list = async () => { attempts++; throw Object.assign(new Error("Group access changed."), { code }); };
+    await view.refresh();
+    assert.equal(view.state.status, "error");
+    assert.equal(view.state.catalog, undefined);
+    assert.equal(view.state.detail, undefined);
+    assert.equal(view.state.refreshing, false);
+    view.markVisible(5n);
+    context.mock.timers.tick(2_000); await settle();
+    assert.equal(attempts, 1);
+    assert.deepEqual(first.reads, []);
+    const restored = api();
+    view.setActive(true, restored); await settle();
+    assert.equal(view.group().id, group.id);
+    assert.equal(view.state.error, undefined);
   } finally { view.dispose(); }
 });
 test("refreshes a changed group projection at a stable cursor and never orders digests as revisions", async context => {
