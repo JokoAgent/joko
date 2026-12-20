@@ -27,6 +27,21 @@ import { federatedPartnerNetworkPinId, orderMobilePinnedGroups, setMobileGroupPi
 import { mobileRadius } from "./mobile-surface-style";
 type MobileNetworkDraft = { text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
 const mobileNetworkDrafts = new Map<string, MobileNetworkDraft>();
+type TimelineRow = contract.PartnerNetworkMessage | {
+  id: string; sequence: bigint; failure: contract.PartnerNetworkExecution;
+};
+
+function failureRowId(executionId: string, lease: bigint, source: string, thread: string) {
+  return JSON.stringify([executionId, String(lease), source, thread]);
+}
+function alertRowId(row: contract.PartnerNetworkFailurePointer) {
+  return failureRowId(row.executionId, row.lease, row.sourceMessageId, row.threadRootId);
+}
+function failureNotice(job: contract.PartnerNetworkExecution, room: contract.PartnerNetworkRoom | undefined, locale: string) {
+  const member = room?.members.find(actor => actor.id === job.actorId);
+  const actor = room && member ? contract.partnerNetworkActorName(member, room) : undefined;
+  return [actor, contract.partnerNetworkFailureMessage(job.failureCode, locale)].filter(Boolean).join(" · ");
+}
 
 function MobileHiddenGroups({ api, colors, m, refresh, foreground }: {
   api: MobilePartnerNetworkApi; colors: MobilePartnersColors; m: ReturnType<typeof contract.partnerNetworkMessages>;
@@ -92,7 +107,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [caret, setCaret] = useState<number>();
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number }>();
   const [memberQuery, setMemberQuery] = useState("");
-  const apiRef = useRef(api), following = useRef(true), list = useRef<FlatList<contract.PartnerNetworkMessage>>(null), request = useRef<{ body: string; id: string } | undefined>(undefined), lastRead = useRef(new Map<string, bigint>()), pages = useRef<bigint[]>([]), draftVersion = useRef(0);
+  const apiRef = useRef(api), following = useRef(true), list = useRef<FlatList<TimelineRow>>(null), request = useRef<{ body: string; id: string } | undefined>(undefined), lastRead = useRef(new Map<string, bigint>()), pages = useRef<bigint[]>([]), draftVersion = useRef(0);
   const activeRead = useRef<{ signal: AbortSignal } | undefined>(undefined);
   const [visit, setVisit] = useState(0);
   const lifetime = useMemo(() => new AbortController(), [visit, api?.ownerKey]);
@@ -103,7 +118,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     return () => lifetime.abort();
   }, [lifetime]);
   const [failureFocus, setFailureFocus] = useState<contract.PartnerNetworkFailurePointer>();
-  const [visibleSources, setVisibleSources] = useState<readonly string[]>([]);
+  const [visibleNotices, setVisibleNotices] = useState<readonly string[]>([]);
   const focusRetries = useRef(0);
   const mediaRequest = useRef<AbortController | undefined>(undefined);
   useLayoutEffect(() => {
@@ -181,7 +196,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     openedRead.current = undefined; followAttempt.current = undefined; setThread(rootId); setThreadList(false); setFailureList(false);
     lastRead.current.clear();
     following.current = !focus;
-    setVisibleSources([]); setFailureFocus(focus); focusRetries.current = 0;
+    setVisibleNotices([]); setFailureFocus(focus); focusRetries.current = 0;
     setBusy(false); setError(undefined); setDenied(false); setMembers(false); setImage(undefined); setNicknames({}); setOwned([]);
     setCaret(undefined); setForcedSelection(undefined); setMemberQuery("");
     setReactionPicker("");
@@ -356,13 +371,27 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const exposed = timelineAvailable && !failureListVisible;
   const failureSurface = useRef({ exposed, failureListVisible });
   failureSurface.current = { exposed, failureListVisible };
-  const viewable = useMobileGroupVisibility(roomSignal, room?.id, exposed, messages, rows => {
+  // A message may be taller than the viewport. Each notice needs its own
+  // native visibility and scroll target, including siblings on one message.
+  const timeline = useMemo(() => {
+    const rows: TimelineRow[] = [];
+    for (const message of messages) {
+      rows.push(message);
+      if (message.deleted) continue;
+      for (const failure of failures.bySource.get(message.id) ?? []) {
+        rows.push({ id: failureRowId(failure.id, failure.lease, message.id, message.threadRootId),
+          sequence: message.sequence, failure });
+      }
+    }
+    return rows;
+  }, [messages, failures.bySource]);
+  const viewable = useMobileGroupVisibility(roomSignal, room?.id, exposed, timeline, rows => {
     if (roomSignal.aborted) return;
-    const visible = rows.filter(row => !row.deleted && row.threadRootId === thread);
-    setVisibleSources(visible.map(row => row.id));
-    markVisible(visible.reduce((latest, row) => row.sequence > latest ? row.sequence : latest, 0n));
+    setVisibleNotices(rows.filter(row => "failure" in row).map(row => row.id));
+    markVisible(rows.reduce((latest, row) => !("failure" in row) && !row.deleted && row.threadRootId === thread
+      && row.sequence > latest ? row.sequence : latest, 0n));
   });
-  useLayoutEffect(() => { setVisibleSources([]); }, [roomSignal, exposed]);
+  useLayoutEffect(() => { setVisibleNotices([]); }, [roomSignal, exposed]);
   const viewability = useRef({ itemVisiblePercentThreshold: 65, minimumViewTime: 250 }).current;
   const singleFailure = alerts.length === 1 ? alerts[0] : undefined;
   const singleEntry = singleFailure ? contract.partnerFailureEntry(singleFailure, room, locale, failures.bySource) : undefined;
@@ -386,8 +415,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     finally { release(); }
   };
   const visibleFailures = contract.projectedPartnerFailures(!exposed || failures.error ? [] : alerts, thread, failures.bySource)
-    .filter(row => visibleSources.includes(row.sourceMessageId));
-  const visibleKey = JSON.stringify(visibleFailures.map(row => [row.executionId, String(row.lease), row.sourceMessageId]));
+    .filter(row => visibleNotices.includes(alertRowId(row)));
+  const visibleKey = JSON.stringify(visibleFailures.map(alertRowId));
   useEffect(() => {
     if (!visibleFailures.length) return;
     const timer = setTimeout(() => { if (!roomSignal.aborted) void markFailures(visibleFailures); }, 250);
@@ -402,18 +431,19 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (!alerts.some(row => row.executionId === failureFocus.executionId && row.lease === failureFocus.lease)) {
       setFailureFocus(undefined); return;
     }
-    const index = messages.findIndex(row => row.id === failureFocus.sourceMessageId && row.threadRootId === thread);
-    if (index < 0) {
+    if (!messages.some(row => row.id === failureFocus.sourceMessageId && row.threadRootId === thread)) {
       const before = messages.find(row => row.threadRootId === thread)?.sequence;
       if (!snapshot.hasMore || !before || pages.current.includes(before)) { setFailureFocus(undefined); setError(m.sourceUnavailable); }
       else if (!activeRead.current) void load(true);
       return;
     }
-    if (!failures.bySource.get(failureFocus.sourceMessageId)?.some(job => job.id === failureFocus.executionId && job.lease === failureFocus.lease)) return;
+    const noticeId = alertRowId(failureFocus);
+    const index = timeline.findIndex(row => row.id === noticeId);
+    if (index < 0) return;
     following.current = false;
-    list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.9 });
-    if (visibleSources.includes(failureFocus.sourceMessageId)) setFailureFocus(undefined);
-  }, [roomSignal, foreground, failureFocus, snapshot, messages, visibleSources, failures.bySource]);
+    list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+    if (visibleNotices.includes(noticeId)) setFailureFocus(undefined);
+  }, [roomSignal, foreground, failureFocus, snapshot, messages, visibleNotices, timeline]);
   const button = (label: string, onPress: () => void, disabled = false, accessibilityLabel?: string) =>
     label === m.continue && !snapshot?.canContinue ? null : <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
@@ -474,9 +504,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {button(failureLabel.locate, () => { if (singleFailure) jumpFailure(singleFailure); else setFailureList(true); })}
           {button(failureLabel.dismiss, () => void markFailures(alerts))}
         </View>}
-        <FlatList key={JSON.stringify([selected.id, selected.joinId, thread])} ref={list} data={messages} keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline} onScroll={event => { const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent; following.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 48; }}
+        <FlatList key={JSON.stringify([selected.id, selected.joinId, thread])} ref={list} data={timeline} keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline} onScroll={event => { const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent; following.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 48; }}
         onScrollToIndexFailed={({ index, averageItemLength }) => {
-          if (roomSignal.aborted || !failureFocus || messages[index]?.id !== failureFocus.sourceMessageId) return;
+          if (roomSignal.aborted || !failureFocus || timeline[index]?.id !== alertRowId(failureFocus)) return;
           if (++focusRetries.current > 3) { setFailureFocus(undefined); setError(m.sourceUnavailable); return; }
           list.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
           setTimeout(() => { if (!roomSignal.aborted) setFailureFocus(current => current === failureFocus
@@ -485,7 +515,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         onContentSizeChange={() => { if (following.current) list.current?.scrollToEnd({ animated: false }); }} onViewableItemsChanged={viewable} viewabilityConfig={viewability}
         ListHeaderComponent={snapshot?.hasMore ? button(m.older, () => { following.current = false; void load(true); }) : undefined}
         ListFooterComponent={<>{retained.filter(entry => entry.request.roomId === selected.id && entry.request.joinId === selected.joinId && entry.request.threadRootId === thread && (!entry.messageId || !messages.some(message => message.id === entry.messageId))).map(entry => <View key={entry.request.operationId} style={styles.row}><Text style={{ color: colors.ink }}>{entry.request.text}</Text><Text style={{ color: colors.negative }}>{m.failed}</Text>{button(m.retry, () => { void send(entry); }, busy)}</View>)}{snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <Text key={job.id} style={{ color: colors.muted }}>{room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</Text>)}</>}
-        renderItem={({ item, index }) => <View style={[styles.row, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{index === unreadIndex && unreadIndex > firstReply && <Text accessibilityRole="header" style={{ color: colors.muted }}>{m.newRepliesDivider}</Text>}{!(item.kind === "plan" && snapshot?.plans.some(plan => plan.id === item.planId && plan.kind === "talk")) && (canSend && !busy && foreground && room?.members.some(actor => actor.id === item.authorId && actor.state === "joined" && actor.kind === "partner")
+        renderItem={({ item }) => "failure" in item
+          ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: colors.negative, backgroundColor: colors.surface }]}>
+              {failureNotice(item.failure, room, locale)}
+            </Text>
+          : <View style={[styles.row, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && unreadIndex > firstReply && <Text accessibilityRole="header" style={{ color: colors.muted }}>{m.newRepliesDivider}</Text>}{!(item.kind === "plan" && snapshot?.plans.some(plan => plan.id === item.planId && plan.kind === "talk")) && (canSend && !busy && foreground && room?.members.some(actor => actor.id === item.authorId && actor.state === "joined" && actor.kind === "partner")
           ? <Pressable accessibilityRole="button" accessibilityLabel={`@${item.authorName}`} style={styles.touchTarget} onLongPress={() => pickMention(item.authorId, m.everyone, true)}
               accessibilityActions={[{ name: "activate", label: `@${item.authorName}` }]} onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") pickMention(item.authorId, m.everyone, true); }}>
               <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text></Pressable> : <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text>)}
@@ -508,7 +542,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               <Pressable key={emoji} accessibilityRole="button" onPress={() => { setReactionPicker(""); void react(item, emoji); }}
                 style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{emoji}</Text></Pressable>)}{!fullPicker && button(m.moreReactions, () => setFullPicker(true))}</View>}
           </View>}
-          {failures.bySource.get(item.id)?.map(job => <Text accessibilityLiveRegion="polite" key={`${job.id}:${job.lease}`} style={{ color: colors.negative }}>{room?.members.find(actor => actor.id === job.actorId)?.name}: {contract.partnerNetworkFailureMessage(job.failureCode, locale)}</Text>)}</View>} />
+        </View>} />
         <View style={[styles.composer, { borderColor: colors.border }]}>
           {!!quoteId && <View><Text style={{ color: colors.muted }}>{messages.find(row => row.id === quoteId && !row.deleted)?.text.slice(0, 120) || m.quote}</Text>
             {button(m.clearQuote, () => { draftVersion.current++; setQuoteId(""); }, busy)}</View>}

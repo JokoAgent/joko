@@ -10,9 +10,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
 import { pickMobilePartnerPhoto } from "./mobile-partner-avatar";
-type Viewable = (input: { viewableItems: { item: contract.PartnerNetworkMessage; isViewable: boolean }[] }) => void;
+type ViewItem = Pick<contract.PartnerNetworkMessage, "id" | "sequence">;
+type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }[] }) => void;
 const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn(),
-  scrollToIndex: vi.fn(), viewable: undefined as Viewable | undefined }));
+  scrollToIndex: vi.fn(), viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
 vi.mock("./mobile-partner-avatar", () => ({ pickMobilePartnerPhoto: vi.fn() }));
 vi.mock("./MobileImageLightbox", () => ({ MobileImageLightbox: () => null }));
@@ -44,6 +45,7 @@ vi.mock("react-native", async () => {
     Modal: ({ visible, children }: { visible: boolean; children?: ReactNode }) => visible ? createElement("div", { role: "dialog" }, children) : null,
     FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListFooterComponent, ListHeaderComponent, onViewableItemsChanged }: { data?: readonly unknown[]; renderItem(value: { item: unknown; index: number }): ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode; ListHeaderComponent?: ReactNode; onViewableItemsChanged?: Viewable }, ref) => {
       native.viewable = onViewableItemsChanged;
+      if (onViewableItemsChanged) native.timeline = (data ?? []) as ViewItem[];
       React.useImperativeHandle(ref, () => ({ scrollToEnd() {}, scrollToIndex: native.scrollToIndex }));
       return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => createElement(React.Fragment, { key: index }, renderItem({ item, index }))) : ListEmptyComponent, ListFooterComponent); }) };
 });
@@ -585,27 +587,79 @@ it("does not mark an obscured network message after it leaves the viewport or th
   expect(f.manage).not.toHaveBeenCalled();
 });
 
-it("keeps offscreen failure alerts until their projected message is viewable in the foreground", async () => {
+async function exposeTimelineRows(...indices: number[]) {
+  const viewableItems = indices.map(index => {
+    const item = native.timeline[index];
+    expect(item).toBeDefined();
+    return { item: item!, isViewable: true };
+  });
+  await act(async () => native.viewable!({ viewableItems }));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+}
+
+it("keeps an offscreen failure unread while only its long source message is visible", async () => {
   const f = fixture();
-  const source = create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Check", authorId: "owner", sequence: 1n });
+  const source = create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Check\n".repeat(200), authorId: "owner", sequence: 1n });
   f.rows.push(source);
   const pointer = create(contract.PartnerNetworkFailurePointerSchema, { executionId: "failed", lease: 1n, sourceMessageId: source.id });
   f.room.pendingFailures.push(pointer);
-  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async () => create(contract.ManagePartnerNetworkResponseSchema,
-    { room: { ...f.room, pendingFailures: [], revision: 2n } }));
+  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async request => create(contract.ManagePartnerNetworkResponseSchema,
+    { room: request.action === "mark-failures-read" ? { ...f.room, pendingFailures: [], revision: 2n } : f.room }));
   const readPartnerNetworkFailures = async () => create(contract.ReadPartnerNetworkFailuresResponseSchema,
     { executions: [{ id: "failed", actorId: "partner", sourceMessageId: source.id, status: "failed", lease: 1n, failureCode: "NETWORK_ERROR" }] });
   await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures });
   await click("Shared room"); await act(async () => pause());
   const seen = () => manage.mock.calls.map(([request]) => request).filter(request => request.action === "mark-failures-read");
-  await click("View 1 companion failure");
-  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 0 }));
+  expect(document.body.textContent).toContain(`Nova (Owner) · ${contract.partnerNetworkFailureMessage("NETWORK_ERROR", "en")}`);
+  await exposeTimelineRows(0);
   expect(seen()).toEqual([]);
-  await act(async () => { native.viewable!({ viewableItems: [{ item: source, isViewable: true }] }); });
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+  native.scrollToIndex.mockClear();
+  await click("View 1 companion failure");
+  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
+  expect(seen()).toEqual([]);
+  await exposeTimelineRows(1);
   expect(seen()).toMatchObject([{ seenFailures: [pointer] }]);
   expect(document.body.textContent).not.toContain("View 1 companion failure");
 });
+it("reads only the exposed notice when two companions fail on one source and the second lease changes", async () => {
+  const f = fixture();
+  const source = create(contract.PartnerNetworkMessageSchema, { id: "shared", text: "Check both", authorId: "owner", sequence: 4n });
+  f.rows.push(source);
+  const pointer = (executionId: string, lease: bigint) => create(contract.PartnerNetworkFailurePointerSchema, {
+    executionId, lease, sourceMessageId: source.id
+  });
+  const first = pointer("a", 1n), second = pointer("b", 1n), replacement = pointer("b", 2n);
+  f.room.pendingFailures = [first, second];
+  const readPartnerNetworkFailures = async () => create(contract.ReadPartnerNetworkFailuresResponseSchema,
+    { executions: [first, f.room.revision === 1n ? second : replacement].map(row => ({
+      id: row.executionId, actorId: row.executionId, sourceMessageId: source.id, status: "failed", lease: row.lease,
+      failureCode: row.lease === 2n ? "RATE_LIMITED" : "NETWORK_ERROR"
+    })) });
+  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async request => {
+    if (request.action === "mark-failures-read") {
+      f.room = create(contract.PartnerNetworkRoomSchema, { ...f.room, revision: f.room.revision + 1n,
+        pendingFailures: request.seenFailures?.[0]?.executionId === "a" ? [replacement] : [] });
+    }
+    return create(contract.ManagePartnerNetworkResponseSchema, { room: f.room });
+  });
+  const { setForeground } = await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures,
+    getPartnerNetwork: async () => create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room, messages: f.rows } }) });
+  await click("Shared room"); await act(async () => pause());
+  const reads = () => manage.mock.calls.map(([r]) => r).filter(r => r.action === "mark-failures-read").map(r => r.seenFailures);
+  const old = native.timeline[2]!;
+  await exposeTimelineRows(1);
+  expect(reads()).toEqual([[first]]);
+  await setForeground(false);
+  await setForeground(true);
+  expect(document.body.textContent).toContain("temporarily rate limited");
+  await act(async () => native.viewable!({ viewableItems: [{ item: old, isViewable: true }] }));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+  expect(reads()).toEqual([[first]]);
+  await exposeTimelineRows(2);
+  expect(reads()).toEqual([[first], [replacement]]);
+  expect(manage.mock.calls.some(([request]) => request.action === "mark-read")).toBe(false);
+});
+
 it("marks a newly visible failure while an earlier lease is still pending without replaying it", async () => {
   const f = fixture();
   for (const id of ["one", "two"]) {
@@ -624,10 +678,8 @@ it("marks a newly visible failure while an earlier lease is still pending withou
   });
   await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures });
   await click("Shared room"); await act(async () => pause());
-  for (const count of [1, 2]) {
-    await act(async () => native.viewable!({ viewableItems: f.rows.slice(0, count).map(item => ({ item, isViewable: true })) }));
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
-  }
+  await exposeTimelineRows(0, 1);
+  await exposeTimelineRows(0, 1, 2, 3);
   await act(async () => { release(); await pause(); });
   const reads = manage.mock.calls.map(([r]) => r).filter(r => r.action === "mark-failures-read");
   expect(reads.map(r => r.seenFailures)).toEqual(f.room.pendingFailures.map(row => [row]));
@@ -657,8 +709,7 @@ it("keeps failures unread in the list and reads only the selected thread lease a
   await click("View 2 companion failures");
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect(dialog.textContent).toContain("Nova (Owner) · Shared room");
-  await act(async () => { native.viewable!({ viewableItems: [{ item: root, isViewable: true }] }); });
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+  await exposeTimelineRows(0, 1);
   const reads = () => manage.mock.calls.map(([request]) => request).filter(request => request.action === "mark-failures-read");
   expect(reads()).toEqual([]);
   native.scrollToIndex.mockClear();
@@ -666,10 +717,9 @@ it("keeps failures unread in the list and reads only the selected thread lease a
   await act(async () => { selected.click(); await pause(); });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(read).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", threadRootId: root.id }), expect.anything());
-  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 0 }));
+  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
   expect(reads()).toEqual([]);
-  await act(async () => { native.viewable!({ viewableItems: [{ item: reply, isViewable: true }] }); });
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
+  await exposeTimelineRows(0, 1);
   expect(reads().map(request => request.seenFailures)).toEqual([[create(contract.PartnerNetworkFailurePointerSchema,
     { executionId: second.executionId, lease: second.lease, sourceMessageId: reply.id, threadRootId: root.id })]]);
 });
