@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, BackHandler, FlatList, Keyboard, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import { AppState } from "./mobile-app-state";
@@ -202,6 +202,20 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     setReactionPicker("");
     setSnapshot(undefined); setMessages([]); setSelected(next);
   };
+  const back = () => {
+    if (thread && room) selectRoom(room);
+    else if (selected) selectRoom();
+    else onBack();
+  };
+  useEffect(() => {
+    if (!foreground || !selected) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (Keyboard.isVisible()) Keyboard.dismiss();
+      else back();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [foreground, selected, thread, room, lifetime]);
   const load = async (older = false, signal = roomSignal) => {
     const current = apiRef.current; if (!current || signal.aborted || roomSignal.aborted) return;
     const flight = { signal };
@@ -465,11 +479,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     label: selected ? m.title : mobileMessage(locale, "partnerDirectory.title")
   });
   return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={[styles.header, readingSurface]}>
-    {button(mobileMessage(locale, "common.back"), () => {
-      if (thread && room) selectRoom(room);
-      else if (selected) selectRoom();
-      else onBack();
-    }, false, backLabel)}
+    {button(mobileMessage(locale, "common.back"), back, false, backLabel)}
     {room?.avatarSha256 && picture(room, 32)}<Text style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setName(room?.name ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>
     {error && <Text accessibilityRole="alert" style={[styles.notice, readingSurface, { color: colors.negative }]}>{error}</Text>}
     {failures.error && !error && <Text style={[styles.notice, readingSurface, { color: colors.muted }]}>{m.unavailable}</Text>}

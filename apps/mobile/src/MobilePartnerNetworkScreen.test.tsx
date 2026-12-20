@@ -13,6 +13,7 @@ import { pickMobilePartnerPhoto } from "./mobile-partner-avatar";
 import { wallpaperReadingFill } from "./mobile-wallpaper";
 type ViewItem = Pick<contract.PartnerNetworkMessage, "id" | "sequence">;
 type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }[] }) => void;
+const hardware = vi.hoisted(() => ({ back: undefined as (() => boolean) | undefined, keyboardVisible: false }));
 const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn(),
   scrollToIndex: vi.fn(), viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
@@ -30,7 +31,11 @@ vi.mock("react-native", async () => {
   const React = await import("react");
   const box = ({ children, style }: { children?: ReactNode; style?: { backgroundColor?: string } | unknown[] }) =>
     createElement("div", { "data-surface": (Array.isArray(style) ? Object.assign({}, ...style) : style)?.backgroundColor }, children);
-  return { AppState: { currentState: "active" }, View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
+  return { BackHandler: { addEventListener(event: string, handler: () => boolean) {
+    if (event === "hardwareBackPress") hardware.back = handler;
+    return { remove() { if (hardware.back === handler) hardware.back = undefined; } };
+  } }, Keyboard: { isVisible: () => hardware.keyboardVisible, dismiss: () => { hardware.keyboardVisible = false; } },
+    AppState: { currentState: "active" }, View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
     Image: ({ source }: { source: { uri: string } }) => createElement("img", { src: source.uri }),
     ActivityIndicator: () => createElement("span", {}, "Loading"), StyleSheet: { create: (styles: unknown) => styles }, Linking: { openURL: native.openURL }, Alert: { alert: (...args: unknown[]) => native.alert(...args) },
     Pressable: ({ children, testID, accessibilityRole, accessibilityLabel, accessibilityState, disabled, onPress, onLongPress, style }: {
@@ -102,6 +107,32 @@ it("identifies the original hosted photo group separately from a same-name joine
   expect(original[0]!.textContent).toContain("Owner · Nova");
   await act(async () => { original[0]!.click(); await pause(); });
   expect(get).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", joinId: "" }), expect.anything());
+});
+
+it("unwinds keyboard, thread and room on Android back and leaves directory navigation to the frame", async () => {
+  const f = fixture();
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "discussion", sequence: 1n, authorId: "owner", text: "Planning", kind: "message" }));
+  const { container, setForeground } = await mount(f, { ...f.api, ownerKey: "authority:android-back:1" });
+  const back = () => act(async () => { expect(hardware.back?.()).toBe(true); await pause(); });
+  const draft = () => container.querySelector<HTMLInputElement>('[aria-label="Message"]')?.value;
+  expect(hardware.back).toBeUndefined();
+  await click("Shared room"); await fill("Group response");
+  await click("Create thread"); await fill("Reply to thread");
+  await setForeground(false);
+  expect(hardware.back).toBeUndefined();
+  await setForeground(true);
+  hardware.keyboardVisible = true;
+  await back();
+  expect(hardware.keyboardVisible).toBe(false);
+  expect(draft()).toBe("Reply to thread");
+  await back();
+  expect(draft()).toBe("Group response");
+  await back();
+  expect(container.textContent).toContain("Show archived and past groups");
+  expect(hardware.back).toBeUndefined();
+  await click("Shared room"); await click("Create thread");
+  expect(draft()).toBe("Reply to thread");
+  expect(f.send).not.toHaveBeenCalled();
 });
 
 it("names the actual destination at every step back from network settings to the Partner directory", async () => {

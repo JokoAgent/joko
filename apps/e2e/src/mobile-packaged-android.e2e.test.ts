@@ -64,7 +64,7 @@ const evidenceSteps = {
   "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text"] },
   "share-protected-workspace-pdf": { action: "system-share", assertions: ["original-file-in-android-chooser", "cancel-returns-to-original-task", "no-extra-run"] },
   "update-local-group-photo": { action: "group-photo", assertions: ["original-paired-group", "system-image-picker-and-crop", "original-avatar-bytes-and-reset"] },
-  "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "no-extra-run"] },
+  "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "system-back-through-original-room-and-directory", "no-extra-run"] },
   "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
   "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger"] },
   "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details"] },
@@ -1644,6 +1644,20 @@ async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager
     await waitFor(group.summary, row => row !== undefined && row.avatarSha256 === undefined, "the original group's reset avatar");
     await waitFor(nodes, items => !items.some(item => shows(item, m.resetAvatar)), "the removal of the native reset action");
     await expect(group.photo(digest)).rejects.toMatchObject({ code: Code.NotFound });
+    if (kind === "network") {
+      const back = () => interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+      await waitNode(item => item.enabled && item.clickable && shows(item, "Back to group"), "the group settings modal");
+      await back();
+      await waitFor(nodes, items => items.some(item => shows(item, group.name))
+        && items.some(item => item.enabled && item.clickable && shows(item, "Back to Group conversations")),
+        "the original room after dismissing its settings", 25_000);
+      await back();
+      await waitFor(nodes, items => items.some(item => item.resourceId === `partnerNetwork.hosted.${group.id}` && item.enabled && item.clickable)
+        && items.some(item => item.enabled && item.clickable && shows(item, "Back to Partners")),
+        "the hosted group in the conversation list after Android back", 25_000);
+      await back();
+      await waitNode(item => item.enabled && item.clickable && item.resourceId === "partnerDirectory.back", "the Partner directory");
+    }
     expect(runs()).toEqual(before);
     await completeStep();
   }
