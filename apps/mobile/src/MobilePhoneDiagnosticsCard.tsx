@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { Code } from "@connectrpc/connect";
 import type { PhoneDiagnosticRequest } from "@joko/contracts";
@@ -70,15 +70,35 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
   const state = useSyncExternalStore(listener => diagnostics.subscribe(listener), () => diagnostics.snapshot);
   const active = useRef<{ controller: AbortController; sharing: boolean } | undefined>(undefined);
   const attachment = useRef<Uint8Array | undefined>(undefined);
+  const [preparedSize, setPreparedSize] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [autoStop, setAutoStop] = useState(true);
   const source = JSON.stringify([request.sessionId, request.sessionGeneration.toString(), request.requestId]);
   const [notice, setNotice] = useState<"empty" | "failed" | "recording">();
+  const [selection, setSelection] = useState<"recent" | "all">("recent");
+  const range = diagnostics.recordingFor(source) ? "recording" : selection;
+  const [revision, setRevision] = useState(0);
+  const { appVersion, platform } = metadata;
+  const hasEvents = state.eventCount > 0;
+  const estimate = useMemo(() => {
+    if (!state.enabled || state.saving) return;
+    if (preparedSize !== undefined) return preparedSize;
+    if (!hasEvents) return 0;
+    try { return diagnostics.estimateTaskAttachment({ appVersion, platform }, range); }
+    catch { return null; }
+  }, [diagnostics, appVersion, platform, state.enabled, state.saving, range, revision, hasEvents, preparedSize]);
+  useEffect(() => {
+    if (!state.enabled || state.saving || busy || estimate === null || preparedSize !== undefined || !hasEvents) return;
+    const timer = setInterval(() => setRevision(value => value + 1), 30_000);
+    return () => clearInterval(timer);
+  }, [state.enabled, state.saving, busy, estimate, preparedSize, hasEvents]);
   useLayoutEffect(() => {
     const unsubscribe = diagnostics.subscribe(() => {
       if (diagnostics.snapshot.enabled && !diagnostics.snapshot.saving) return;
       attachment.current = undefined;
+      setPreparedSize(undefined);
       setNotice(undefined);
+      setSelection("recent");
       if (active.current?.sharing) {
         active.current.controller.abort();
         active.current = undefined;
@@ -111,19 +131,19 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
     setNotice(undefined);
     try {
       if (choice === "record") {
-        attachment.current = undefined;
         await diagnostics.setEnabled(true, { source, autoStop });
         if (!abort.signal.aborted && diagnostics.recordingActive()) setNotice("recording");
         return;
       }
       if (choice === "share") {
-        if (!diagnostics.recordingActive()) return;
-        const prepared = attachment.current ?? await diagnostics.taskAttachment(metadata);
+        if (!diagnostics.recordingActive() || estimate == null) return;
+        const prepared = attachment.current ?? await diagnostics.taskAttachment(metadata, range);
         abort.signal.throwIfAborted();
         if (request.expiresAtMs <= BigInt(Date.now())) { onFinished(); return; }
         if (!diagnostics.recordingActive() || diagnostics.snapshot.saving) return;
         if (!prepared) { setNotice("empty"); return; }
         attachment.current = prepared;
+        setPreparedSize(prepared.byteLength);
       }
       abort.signal.throwIfAborted();
       await transport.finish(request, choice === "share" ? attachment.current : undefined, abort.signal);
@@ -135,6 +155,20 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
     }
   };
   const disabled = busy || state.saving || state.status === "loading";
+  const rangeChoice = (value: "recent" | "all") => {
+    const label = mobileMessage(locale, value === "recent" ? "phoneDiagnostics.recent" : "phoneDiagnostics.all");
+    const checked = range === value;
+    return <Pressable accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked, disabled }}
+      disabled={disabled} onPress={() => {
+        if (active.current || checked) return;
+        attachment.current = undefined;
+        setPreparedSize(undefined);
+        setNotice(undefined);
+        setSelection(value);
+      }} style={[styles.button, { borderColor: checked ? colors.accent : colors.border }]}>
+      <Text style={{ color: colors.ink, fontWeight: checked ? "700" : "400" }}>{label}</Text>
+    </Pressable>;
+  };
   const action = (choice: "record" | "share" | "decline", label: string) => <Pressable
     accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled}
     onPress={() => void choose(choice)} testID={`task.phoneDiagnostics.${choice}`}
@@ -152,12 +186,24 @@ function PhoneDiagnosticDecisionCard({ transport, request, diagnostics, metadata
         disabled={disabled} onValueChange={setAutoStop} trackColor={{ false: colors.border, true: colors.accent }}
         thumbColor={colors.surface} />
     </View>}
+    {state.enabled && <View style={styles.actions}>
+      {range === "recording"
+        ? <Text style={{ color: colors.ink }}>{mobileMessage(locale, "phoneDiagnostics.since")}</Text>
+        : <>{rangeChoice("recent")}{rangeChoice("all")}</>}
+      {estimate != null && <Text style={{ color: colors.muted }}>
+        {mobileMessage(locale, "phoneDiagnostics.size", { size: Math.ceil(estimate / 1024) })}
+      </Text>}
+    </View>}
     {notice && <Text accessibilityLiveRegion="polite" style={{ color: notice === "failed" ? colors.negative : colors.muted }}>
       {mobileMessage(locale, notice === "empty" ? "phoneDiagnostics.empty" : notice === "failed" ? "phoneDiagnostics.failed" : "phoneDiagnostics.recording")}
     </Text>}
     <View style={styles.actions}>
       {action("decline", mobileMessage(locale, "phoneDiagnostics.decline"))}
-      {state.enabled ? action("share", mobileMessage(locale, "phoneDiagnostics.share"))
+      {state.enabled && estimate === null ? <Pressable accessibilityRole="button"
+        accessibilityLabel={mobileMessage(locale, "phoneDiagnostics.retrySize")} disabled={disabled}
+        onPress={() => setRevision(value => value + 1)} style={[styles.button, { borderColor: colors.border }]}>
+        <Text style={{ color: colors.ink }}>{mobileMessage(locale, "phoneDiagnostics.retrySize")}</Text>
+      </Pressable> : state.enabled ? action("share", mobileMessage(locale, "phoneDiagnostics.share"))
         : action("record", mobileMessage(locale, "phoneDiagnostics.record"))}
       {busy && <ActivityIndicator color={colors.accent} />}
     </View>

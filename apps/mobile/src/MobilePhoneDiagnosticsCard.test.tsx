@@ -17,8 +17,10 @@ vi.mock("react-native", async () => {
     Switch: (props: { accessibilityLabel: string; value: boolean; disabled?: boolean; onValueChange(value: boolean): void }) =>
       element("input", { type: "checkbox", "aria-label": props.accessibilityLabel, checked: props.value,
         disabled: props.disabled, onChange: () => props.onValueChange(!props.value) }),
-    Pressable: (props: { accessibilityLabel: string; disabled?: boolean; onPress(): void; children: ReactNode }) =>
-      element("button", { "aria-label": props.accessibilityLabel, disabled: props.disabled, onClick: props.onPress }, props.children),
+    Pressable: (props: { accessibilityLabel: string; accessibilityState?: { checked?: boolean };
+      disabled?: boolean; onPress(): void; children: ReactNode }) =>
+      element("button", { "aria-label": props.accessibilityLabel, "aria-checked": props.accessibilityState?.checked,
+        disabled: props.disabled, onClick: props.onPress }, props.children),
     StyleSheet: { create: <T,>(style: T) => style, hairlineWidth: 1 },
     Text: ({ children }: { children: ReactNode }) => element("span", {}, children),
     View: ({ children }: { children: ReactNode }) => element("div", {}, children)
@@ -58,6 +60,8 @@ it("keeps enabling recording local until the original phone explicitly shares on
     await press("Enable recording");
     expect(diagnostics.snapshot.enabled).toBe(true);
     expect(JSON.parse(stored!).task.autoStop).toBe(true);
+    expect(host.textContent).toContain("Since recording started");
+    expect(host.textContent).not.toContain("All retained logs");
     expect(finish).not.toHaveBeenCalled();
     await press("Share diagnostics");
     expect(finish).not.toHaveBeenCalled();
@@ -111,6 +115,76 @@ it.each([true, false])("respects the phone's automatic stop choice during a diag
     expect(finish).toHaveBeenCalledTimes(automatic ? 1 : 2);
     if (automatic) expect(host.textContent).toContain("Enable recording");
     else expect(finish.mock.calls[1]![1]).toBe(finish.mock.calls[0]![1]);
+  } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); }
+});
+
+it("estimates only the selected journal and drops the previous attachment when narrowing a retry", async () => {
+  const now = Date.now();
+  const recent = now - 30 * 60_000;
+  const events = [recent - 1, recent, now].map(at => ({ at, name: "js.stall", fields: { elapsedMs: 1_234 } }));
+  const diagnostics = new MobileDiagnosticsStore({
+    getItem: async () => JSON.stringify({ version: 1, enabled: true, events }), setItem: async () => undefined
+  }, undefined, () => now);
+  const request = create(PhoneDiagnosticRequestSchema, { requestId: "ranges", revision: 1n, sessionId: "native-task",
+    sessionGeneration: 3n, purpose: "Check the stall.", computerName: "Office", expiresAtMs: BigInt(now + 60_000) });
+  const finish = vi.fn<MobilePhoneDiagnosticsTransport["finish"]>()
+    .mockRejectedValueOnce(new Error("Disconnected")).mockResolvedValue(undefined);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const press = async (label: string) => act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+  try {
+    await diagnostics.hydrate();
+    const prepare = vi.spyOn(diagnostics, "taskAttachment");
+    await act(async () => root.render(createElement(MobilePhoneDiagnosticsCard, {
+      transport: { ownerKey: "original", read: async () => request, finish }, diagnostics, locale: "en",
+      metadata: { appVersion: "0.1.0", platform: "android" }, colors
+    })));
+    expect(host.textContent).toContain("Last 30 minutes");
+    expect(host.textContent).toContain("About 1 KB");
+    expect(host.querySelector('[aria-label="Last 30 minutes"]')?.getAttribute("aria-checked")).toBe("true");
+    await press("All retained logs");
+    expect(prepare).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+    await press("Share diagnostics");
+    expect(finish).toHaveBeenCalledOnce();
+    expect(JSON.parse(new TextDecoder().decode(finish.mock.calls[0]![1])).events).toEqual(events);
+    await press("Last 30 minutes");
+    await press("Share diagnostics");
+    expect(finish).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(new TextDecoder().decode(finish.mock.calls[1]![1])).events).toEqual(events.slice(1));
+    expect(host.textContent).toBe("");
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+it("retries a failed local estimate separately from consent and refreshes it at most once in 30 seconds", async () => {
+  vi.useFakeTimers();
+  const diagnostics = new MobileDiagnosticsStore({ getItem: async () => null, setItem: async () => undefined });
+  const request = create(PhoneDiagnosticRequestSchema, { requestId: "size", revision: 1n, sessionId: "native-task",
+    sessionGeneration: 3n, purpose: "Check the stall.", computerName: "Office", expiresAtMs: BigInt(Date.now() + 60_000) });
+  const finish = vi.fn<MobilePhoneDiagnosticsTransport["finish"]>().mockResolvedValue(undefined);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await diagnostics.setEnabled(true);
+    diagnostics.record("js.stall", { elapsedMs: 1_234 });
+    const estimate = vi.spyOn(diagnostics, "estimateTaskAttachment").mockImplementationOnce(() => { throw new Error("Unavailable"); });
+    const prepare = vi.spyOn(diagnostics, "taskAttachment");
+    await act(async () => root.render(createElement(MobilePhoneDiagnosticsCard, {
+      transport: { ownerKey: "original", read: async () => request, finish }, diagnostics, locale: "zh-CN",
+      metadata: { appVersion: "0.1.0", platform: "ios" }, colors
+    })));
+    expect(host.querySelector('[aria-label="发送诊断日志"]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="重新估算大小"]')!.click());
+    expect(host.textContent).toContain("约 1 KB");
+    expect(host.querySelector('[aria-label="发送诊断日志"]')).toBeTruthy();
+    await act(async () => vi.advanceTimersByTimeAsync(29_999));
+    expect(estimate).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(estimate).toHaveBeenCalledTimes(3);
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="拒绝"]')!.click());
+    expect(prepare).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledExactlyOnceWith(request, undefined, expect.any(AbortSignal));
+    expect(host.textContent).toBe("");
   } finally { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); }
 });
 

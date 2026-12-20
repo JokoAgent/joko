@@ -110,6 +110,26 @@ describe("MobileDiagnosticsStore", () => {
     expect(io.driver.share).not.toHaveBeenCalled();
   });
 
+  it("uses the actual redacted size and never expands either range beyond the last recording boundary", async () => {
+    let now = NOW;
+    const saved = storage(JSON.stringify({ version: 1, enabled: false, events: [event()] }));
+    const store = new MobileDiagnosticsStore(saved, exportDriver().driver, () => now);
+    await store.setEnabled(true, { source: "original", autoStop: true });
+    now += 1;
+    store.record("js.stall", { elapsedMs: 42 });
+    now += 31 * 60_000;
+    store.record("app.started", { state: "active" });
+    const metadata = { appVersion: "1", platform: "ios" as const };
+    for (const range of ["recording", "recent", "all"] as const) {
+      const estimate = store.estimateTaskAttachment(metadata, range);
+      const bytes = await store.taskAttachment(metadata, range);
+      expect(bytes?.byteLength).toBe(estimate);
+      const journal = JSON.parse(new TextDecoder().decode(bytes));
+      expect(journal.events).toEqual(store.eventsForTesting().slice(range === "recent" ? 2 : 1));
+      expect(journal).not.toHaveProperty("task");
+    }
+  });
+
   it.each(["awake", "restart", "flush", "share"])("stops a task recording after 24 hours on %s and keeps the local journal", async phase => {
     let now = NOW;
     const saved = storage();

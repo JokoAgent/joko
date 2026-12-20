@@ -16,6 +16,7 @@ const STORAGE_KEY = "joko.mobile.diagnostics.v1";
 const EXPORT_ROOT = "joko-mobile-diagnostics";
 const EXPORT_FILE_NAME = "joko-mobile-diagnostics.json";
 const TASK_RECORDING_MS = 24 * 60 * 60_000;
+export type DiagnosticRange = "recent" | "all" | "recording";
 
 interface TaskRecording {
   readonly digest: string;
@@ -278,11 +279,21 @@ export class MobileDiagnosticsStore {
     }
   }
 
-  async taskAttachment(metadata: MobileDiagnosticsExportMetadata): Promise<Uint8Array | undefined> {
+  estimateTaskAttachment(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange): number {
+    return this.#journal(metadata, range)?.byteLength ?? 0;
+  }
+
+  async taskAttachment(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange = "recent"): Promise<Uint8Array | undefined> {
     if (!this.#hydrated) await this.hydrate();
     if (!this.recordingActive() || this.#state.saving) return undefined;
+    return this.#journal(metadata, range);
+  }
+
+  #journal(metadata: MobileDiagnosticsExportMetadata, range: DiagnosticRange): Uint8Array | undefined {
     const now = this.now();
-    const events = restoreMobileDiagnosticEvents(this.#events, now).filter(event => event.at >= (this.#enabledAt ?? 0));
+    if (!this.#enabled || this.#state.saving || (this.#task?.autoStop && now >= this.#task.startedAt + TASK_RECORDING_MS)) return;
+    const since = Math.max(this.#enabledAt ?? 0, this.#task?.startedAt ?? 0, range === "recent" ? now - 30 * 60_000 : 0);
+    const events = restoreMobileDiagnosticEvents(this.#events, now).filter(event => event.at >= since);
     return events.length ? encodeMobileDiagnosticJournal(metadata, events, now) : undefined;
   }
 
