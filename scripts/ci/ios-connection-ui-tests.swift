@@ -1270,7 +1270,14 @@ final class JokoConnectionUITests: XCTestCase {
             let top = window.coordinate(withNormalizedOffset: .zero)
             let start = top.withOffset(CGVector(dx: header.midX - bounds.minX, dy: header.midY - bounds.minY))
             let end = top.withOffset(CGVector(dx: header.midX - bounds.minX, dy: bounds.height - 32))
-            start.press(forDuration: 0.1, thenDragTo: end)
+            // A slow pull can settle back into the compact sheet. Release
+            // with downward velocity, and only repeat on the same PDF sheet.
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: files)
+            if XCTWaiter.wait(for: [dismissed], timeout: 3) == .timedOut,
+               sharedFile.exists, sharedFile.isHittable, files.exists, files.isHittable, bounds.contains(sharedFile.frame) {
+                sharedFile.swipeDown(velocity: .fast)
+            }
         }
         wait(files, "exists == false", timeout: 15)
         tapModelControl(app.buttons["Back to Files"].firstMatch, "Back to Files after closing the system sheet")
