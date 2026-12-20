@@ -867,6 +867,69 @@ describe("MobileSettingsScreen", () => {
     return { remote, view, read, execute, invitation, verifyInvitation, press, share, state };
   }
 
+  it("lets a slow provider share directory finish across polls while other computers refresh independently", async () => {
+    vi.useFakeTimers();
+    try {
+      const { read, remote, view, press } = sharing();
+      const original = read.getMockImplementation()!;
+      read.mockImplementation(async (id, signal) => {
+        if (id === remote.profileId) await new Promise(resolve => setTimeout(resolve, 11_000));
+        return original(id, signal);
+      });
+      await press("Account sharing");
+      await act(async () => vi.advanceTimersByTimeAsync(11_000));
+      expect(view.container.textContent).toContain("Original plan");
+      expect(read.mock.calls.map(([id]) => id)).toEqual([profile.profileId, remote.profileId, profile.profileId]);
+      await press("Original plan");
+      await act(async () => vi.advanceTimersByTimeAsync(9_000));
+      await press("Refresh");
+      expect(read.mock.calls.filter(([id]) => id === remote.profileId)).toHaveLength(2);
+      await act(async () => vi.advanceTimersByTimeAsync(11_000));
+      expect(view.container.textContent).toContain("Morgan");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("limits provider share directory reads to four and drops waiting computers when the page closes", async () => {
+    const saved = Array.from({ length: 6 }, (_, index) => ({ ...profile, profileId: "pc-" + index,
+      serverId: "node-" + index, origin: "https://pc-" + index + ".example" }));
+    const pending = saved.map(() => deferred<MobileShareReceipt>());
+    const read = vi.fn<NonNullable<MobileSettingsClient["readProviderShares"]>>(
+      id => pending[saved.findIndex(row => row.profileId === id)]!.promise);
+    const view = mount({ state: mobileState({ saved }), client: mobileClient({ readProviderShares: read }) });
+    await act(async () => button(view.container, "Account sharing").click());
+    const ids = () => read.mock.calls.map(([id]) => id);
+    expect(ids()).toEqual(["pc-0", "pc-1", "pc-2", "pc-3"]);
+    const finish = (index: number) => pending[index]!.resolve({ providers: [], shares: [], ownerKey: saved[index]!.profileId,
+      isCurrent: () => true, execute: vi.fn(), verifyInvitation: vi.fn() });
+    await act(async () => finish(2));
+    expect(ids()).toEqual(["pc-0", "pc-1", "pc-2", "pc-3", "pc-4"]);
+    await act(async () => button(view.container, "Back").click());
+    expect(read.mock.calls.every(([, signal]) => signal.aborted)).toBe(true);
+    await act(async () => pending.forEach((_, index) => finish(index)));
+    expect(read).toHaveBeenCalledTimes(5);
+  });
+
+  it("retires a pending provider share refresh before a write without invalidating the selected receipt", async () => {
+    const { read, view, press, share, execute } = sharing();
+    await press("Account sharing");
+    await press("Original plan");
+    const selected = await read.mock.results[1]!.value as MobileShareReceipt;
+    const stale = { ...selected, shares: [{ ...share }] };
+    const pending = deferred<MobileShareReceipt>();
+    read.mockImplementationOnce(() => pending.promise);
+    await press("Refresh");
+    const signal = read.mock.calls[2]![1];
+    expect(signal.aborted).toBe(false);
+    await press("Remove Ava");
+    await press("Confirm");
+    expect(signal.aborted).toBe(true);
+    expect(selected.isCurrent()).toBe(true);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledTimes(4);
+    await act(async () => pending.resolve(stale));
+    expect(view.container.textContent).not.toContain("Ava");
+  });
+
   it("checks a provider share code on the selected same-name computer and reuses an unknown decision before removing a member", async () => {
     const { view, read, press, execute } = sharing();
     expect(read).not.toHaveBeenCalled();

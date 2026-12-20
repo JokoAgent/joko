@@ -30,8 +30,26 @@ function Action({ label, press, colors, disabled = false, primary = false, descr
   </Pressable>;
 }
 
+// A slow paired computer should occupy just one slot. Hand the slot to the
+// next waiting computer as soon as any request settles.
+function createDirectoryReader() {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async (read: () => Promise<void>) => {
+    if (active < 4) active++;
+    else await new Promise<void>(resolve => waiting.push(resolve));
+    try { await read(); }
+    finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
+
 export function MobileProviderSharingSettings({ profiles, client, colors, zh, onBack }: Props) {
   const [selection, select] = useState<Selection>();
+  const [readDirectory] = useState(createDirectoryReader);
   const back = () => { if (selection) select(undefined); else onBack(); };
   useEffect(() => {
     const listener = BackHandler.addEventListener("hardwareBackPress", () => { back(); return true; });
@@ -43,35 +61,43 @@ export function MobileProviderSharingSettings({ profiles, client, colors, zh, on
     <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{zh ? "账号共享" : "Account sharing"}</Text>
     {!profiles.length && <Text style={{ color: colors.muted }}>{zh ? "暂无可用的配对电脑。" : "No paired computers available."}</Text>}
     {profiles.filter(profile => !selection || selection.profileId === profile.profileId).map(profile =>
-      <Computer key={profile.profileId} {...{ profile, client, colors, zh, selection, select }} />)}
+      <Computer key={profile.profileId} {...{ profile, client, colors, zh, selection, select, readDirectory }} />)}
   </ScrollView>;
 }
 
-function Computer({ profile, client, colors, zh, selection, select }: Pick<Props, "client" | "colors" | "zh"> & {
+function Computer({ profile, client, colors, zh, selection, select, readDirectory }: Pick<Props, "client" | "colors" | "zh"> & {
   profile: SavedMobileConnection; selection: Selection | undefined; select: (next: Selection) => void;
+  readDirectory: ReturnType<typeof createDirectoryReader>;
 }) {
   const [value, setValue] = useState<MobileShareReceipt>();
   const [loading, setLoading] = useState(true);
   const scope = useRef<AbortController | null>(null);
-  const reading = useRef(0);
+  const reading = useRef<AbortController | null>(null);
   const writing = useRef(false);
   const refresh = useCallback(async () => {
     const controller = scope.current;
-    if (!controller || controller.signal.aborted || writing.current || !client.readProviderShares) return;
-    const id = ++reading.current;
-    const live = () => !controller.signal.aborted && id === reading.current;
-    try {
-      const row = await client.readProviderShares(profile.profileId, controller.signal);
-      if (live()) setValue(row.isCurrent() ? row : undefined);
-    } catch { if (live()) setValue(undefined); }
-    finally { if (live()) setLoading(false); }
-  }, [client, profile.profileId]);
+    if (!controller || controller.signal.aborted || writing.current || reading.current || !client.readProviderShares) return;
+    const request = new AbortController();
+    reading.current = request;
+    const signal = AbortSignal.any([controller.signal, request.signal]);
+    await readDirectory(async () => {
+      if (signal.aborted) return;
+      try {
+        const row = await client.readProviderShares!(profile.profileId, signal);
+        if (!signal.aborted) setValue(row.isCurrent() ? row : undefined);
+      } catch { if (!signal.aborted) setValue(undefined); }
+      finally {
+        if (reading.current === request) reading.current = null;
+        if (!signal.aborted) setLoading(false);
+      }
+    });
+  }, [client, profile.profileId, readDirectory]);
   useEffect(() => {
     const controller = new AbortController();
     scope.current = controller;
     void refresh();
     const timer = setInterval(() => { void refresh(); }, 10_000);
-    return () => { controller.abort(); clearInterval(timer); };
+    return () => { controller.abort(); reading.current = null; clearInterval(timer); };
   }, [refresh]);
   const receipt = value?.isCurrent() ? value : undefined;
   const title = profile.displayName + " · " + profile.origin;
@@ -100,7 +126,10 @@ function Computer({ profile, client, colors, zh, selection, select }: Pick<Props
         const owner = scope.current;
         if (!owner || writing.current || owner.signal.aborted || !receipt.isCurrent()) return;
         writing.current = true;
-        reading.current++;
+        // Only retire an unfinished refresh. The displayed receipt still
+        // belongs to the page and must be revalidated for this exact write.
+        reading.current?.abort();
+        reading.current = null;
         try { await work(owner.signal); }
         finally { writing.current = false; if (!owner.signal.aborted) await refresh(); }
       }} />}
