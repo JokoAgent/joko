@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BackHandler, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { randomUUID } from "expo-crypto";
 import * as Clipboard from "expo-clipboard";
@@ -15,7 +15,7 @@ interface Props {
   onBack: () => void;
 }
 type Selection = { profileId: string; account?: { backendId: string; providerId: string } };
-type Pending = { action: MobileShareAction; id: string; label: string };
+type Pending = { action: MobileShareAction; id: string; label: string; retry: boolean };
 const keyOf = (row: { providerId: string; backendId: string }) => JSON.stringify([row.backendId, row.providerId]);
 
 function Action({ label, press, colors, disabled = false, primary = false, description }: {
@@ -145,21 +145,30 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
   const share = receipt.shares.find(row => sameProvider(row, account));
   const [name, setName] = useState(share?.owner?.name ?? "");
   const [checked, setChecked] = useState("");
-  const [pending, setPending] = useState<Pending>();
-  const [unknown, setUnknown] = useState<Pending>();
+  const [confirm, setConfirm] = useState<Pending>();
   const [invitation, setInvitation] = useState<MobilePrivateInvitation>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [tick, refreshClock] = useState(0);
   const now = Date.now();
   const lifetime = useRef<AbortController | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const owner = new AbortController();
     lifetime.current = owner;
     return () => owner.abort();
   }, []);
   const available = !!invitation && invitation.expiresAt > now && share?.shareId === invitation.shareId
     && share.invitations.some(row => row.linkId === invitation.linkId && Number(row.expiresAtMs) === invitation.expiresAt) && !!provider;
+  // Keep the countdown independent. A confirmation, retry, or private link
+  // belongs to the account controls that were visible when it was pressed.
+  const controls = useMemo(() => Symbol(), [receipt, confirm, busy, invitation, available, checked, name]);
+  const activeControls = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(() => {
+    activeControls.current = controls;
+    return () => { activeControls.current = undefined; };
+  }, [controls]);
+  const locked = busy || !!confirm;
+  const canChoose = () => activeControls.current === controls && !locked;
   // Only the private link created here needs a ticking countdown. Keep the
   // other rows stable for accessibility, but retire every action at expiry.
   let nextChange = available ? now + ((invitation.expiresAt - now) % 1_000 || 1_000) : Infinity;
@@ -179,19 +188,21 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
   const execute = (intent: Pending) => void run(async active => {
     const signal = AbortSignal.any([active, lifetime.current!.signal]);
     if (!valid(intent) || signal.aborted) return;
-    setBusy(true); setNotice(""); setPending(undefined);
+    setConfirm(undefined);
+    setBusy(true); setNotice("");
     try {
       const { updated, invitation } = await receipt.execute(intent.id, intent.action, signal);
       if (!signal.aborted && receipt.isCurrent()) {
         if (updated.ownerKey !== receipt.ownerKey || !updated.isCurrent()) throw new Error();
         onChanged(updated);
         if (invitation) setInvitation(invitation);
-        setChecked(""); setUnknown(undefined);
+        setChecked("");
         setNotice(zh ? "操作已确认。" : "Change confirmed.");
       }
     } catch {
       if (!signal.aborted) {
-        setUnknown(intent);
+        // Keep the operation ID, but only a new press may retry this write.
+        setConfirm({ ...intent, retry: true });
         setNotice(zh ? "未能确认结果，请核对这台电脑的最新状态。" : "Result unconfirmed. Check the latest state on this computer.");
       }
     } finally { if (!signal.aborted) setBusy(false); }
@@ -211,14 +222,14 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
       if (!signal.aborted) setNotice(zh ? "无法分享，请检查邀请与原连接。" : "Check the invitation and original connection.");
     } finally { if (!signal.aborted) setBusy(false); }
   });
-  const locked = busy || !!pending || !!unknown;
   const ask = (label: string, action: MobileShareAction, disabled = false) =>
     <Action label={label} colors={colors} disabled={disabled || locked} press={() => {
+      if (disabled || !canChoose()) return;
+      activeControls.current = undefined;
       setNotice("");
-      setPending({ action, label, id: randomUUID() });
+      setConfirm({ action, label, id: randomUUID(), retry: false });
     }} />;
   const ink = { color: colors.ink }, muted = { color: colors.muted };
-  const confirm = pending ?? unknown;
   return <View style={styles.section}>
     <Text accessibilityRole="header" style={[styles.heading, ink]}>{share?.providerName ?? provider?.name ?? account.providerId}</Text>
     <Text style={muted}>{account.backendId} · {account.providerId}</Text>
@@ -226,11 +237,13 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
     {confirm && <View style={[styles.card, { borderColor: colors.border }]}>
       <Text style={ink}>{confirm.label}</Text>
       {valid(confirm) ? <Action colors={colors} primary disabled={busy}
-        label={unknown ? (zh ? "重试原操作" : "Retry original change") : (zh ? "确认" : "Confirm")}
-        press={() => execute(confirm)} /> :
+        label={confirm.retry ? (zh ? "重试原操作" : "Retry original change") : (zh ? "确认" : "Confirm")}
+        press={() => { if (!busy && activeControls.current === controls) execute(confirm); }} /> :
         <Text style={muted}>{zh ? "原记录已变更。" : "The original record has changed."}</Text>}
       <Action colors={colors} disabled={busy} label={zh ? "关闭" : "Dismiss"} press={() => {
-        setPending(undefined); setUnknown(undefined); setNotice("");
+        if (busy || activeControls.current !== controls) return;
+        activeControls.current = undefined;
+        setConfirm(undefined); setNotice("");
       }} />
     </View>}
     {!provider ? <Text style={muted}>{zh ? "此账号当前无法接受新成员。" : "This account cannot accept new members right now."}</Text> :
@@ -252,8 +265,8 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
       return <View key={row.linkId} style={styles.section}>
         <Text style={ink}>{id} · {expiry}</Text>
         {current && <>
-          <Action colors={colors} label={zh ? "复制邀请链接" : "Copy invitation link"} disabled={locked} press={() => send(true)} />
-          <Action colors={colors} label={zh ? "分享邀请" : "Share invitation"} disabled={locked} press={() => send(false)} />
+          <Action colors={colors} label={zh ? "复制邀请链接" : "Copy invitation link"} disabled={locked} press={() => { if (canChoose()) send(true); }} />
+          <Action colors={colors} label={zh ? "分享邀请" : "Share invitation"} disabled={locked} press={() => { if (canChoose()) send(false); }} />
         </>}
         {ask((zh ? "撤回邀请 " : "Revoke invitation ") + id, { kind: "revoke", shareId: share.shareId, linkId: row.linkId })}
       </View>;
@@ -265,7 +278,7 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
       return <View key={row.requestId} style={styles.section}>
         <Text style={ink}>{person} · {zh ? "配对码 " : "Pairing code "}{row.pairingCode}</Text>
         <Action colors={colors} label={(zh ? "已核对配对码 " : "I compared the code ") + row.pairingCode}
-          disabled={locked || checked === key} press={() => setChecked(key)} />
+          disabled={locked || checked === key} press={() => { if (canChoose()) setChecked(key); }} />
         {ask((zh ? "批准 " : "Approve ") + person, { ...action, approve: true }, checked !== key || !provider)}
         {ask((zh ? "拒绝 " : "Reject ") + person, { ...action, approve: false })}
       </View>;

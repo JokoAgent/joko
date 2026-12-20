@@ -119,6 +119,7 @@ vi.mock("react-native", async () => {
           if (node) {
             Object.assign(node, {
               __rnAccessibilityAction: onAccessibilityAction,
+              __rnPress: disabled ? undefined : onPress,
               __rnLayout: onLayout,
               __rnResponderGrant: onResponderGrant,
               __rnResponderMove: onResponderMove,
@@ -994,6 +995,46 @@ describe("MobileSettingsScreen", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
+  const captureAccountPress = (container: HTMLElement, label: string) =>
+    (button(container, label) as HTMLButtonElement & { __rnPress(): void }).__rnPress;
+
+  it.each(["Confirm", "Dismiss"])("ignores an old %s while confirming another provider share invitation on the same account", async oldAction => {
+    const { view, press, share, execute } = sharing();
+    share.invitations = ["123abcde-first", "789fedcb-second"].map(linkId => ({
+      $typeName: "joko.v1.ProviderSharingInvitation", linkId, expiresAtMs: BigInt(Date.now() + 180_000)
+    }));
+    await press("Account sharing");
+    await press("Original plan");
+    await press("Revoke invitation 123abcde");
+    const queued = captureAccountPress(view.container, oldAction);
+    await press("Dismiss");
+    await press("Revoke invitation 789fedcb");
+    await act(async () => queued());
+    expect(execute).not.toHaveBeenCalled();
+    await press("Confirm");
+    expect(execute).toHaveBeenCalledOnce();
+    expect(execute.mock.calls[0]![1]).toEqual({ kind: "revoke", shareId: "office-share", linkId: "789fedcb-second" });
+  });
+
+  it("requires a fresh retry press after each unconfirmed provider share change", async () => {
+    const { view, press, execute } = sharing();
+    await press("Account sharing");
+    await press("Original plan");
+    await press("Remove Ava");
+    execute.mockRejectedValueOnce(new Error("lost receipt")).mockRejectedValueOnce(new Error("lost retry"));
+    for (const [index, label] of ["Confirm", "Retry original change"].entries()) {
+      const queued = captureAccountPress(view.container, label);
+      await press(label);
+      expect(view.container.textContent).toContain("Result unconfirmed.");
+      await act(async () => queued());
+      expect(execute).toHaveBeenCalledTimes(index + 1);
+    }
+    await press("Retry original change");
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(new Set(execute.mock.calls.map(([id]) => id)).size).toBe(1);
+    expect(view.container.textContent).toContain("Change confirmed.");
+  });
+
   it("keeps existing provider share invitations stable and retires each at its exact deadline", async () => {
     vi.useFakeTimers();
     try {
@@ -1072,6 +1113,14 @@ describe("MobileSettingsScreen", () => {
     await press("Confirm");
     expect(execute.mock.calls[0]![1]).toMatchObject({ kind: "issue", name: "Name", provider: { backendId: "node", providerId: "plan" } });
     expect(view.container.textContent).not.toContain(invitation.link);
+    const copy = captureAccountPress(view.container, "Copy invitation link");
+    const send = captureAccountPress(view.container, "Share invitation");
+    await press("Revoke invitation 123abcde");
+    await act(async () => copy());
+    await press("Dismiss");
+    await act(async () => send());
+    expect(verifyInvitation).not.toHaveBeenCalled();
+    expect(native.copied).not.toHaveBeenCalled();
     verifyInvitation.mockRejectedValueOnce(new Error());
     await press("Copy invitation link");
     expect(native.copied).not.toHaveBeenCalled();
@@ -1082,7 +1131,7 @@ describe("MobileSettingsScreen", () => {
     expect(execute.mock.calls[1]![1]).toEqual({ kind: "revoke", shareId: "office-share", linkId: "123abcde" });
     expect(view.container.textContent).not.toContain("Copy invitation link");
     const signal = read.mock.calls.at(-1)![1];
-    view.rerender({ state: mobileState({ saved: [profile, { ...remote, credentialState: "missing" }] }) });
+    await act(async () => view.rerender({ state: mobileState({ saved: [profile, { ...remote, credentialState: "missing" }] }) }));
     expect(signal.aborted).toBe(true);
     expect(view.container.textContent).not.toContain("Original plan");
   });
