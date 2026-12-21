@@ -1459,6 +1459,7 @@ final class JokoConnectionUITests: XCTestCase {
             start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         let earlier = ["Show the original Workspace PDF.", "Show the wallpaper reading sample"].map { app.staticTexts[$0].firstMatch }
+        let history = app.buttons["Load earlier history"].firstMatch
         // WebKit can retain an offscreen code node while the native table is
         // visible. Asking XCTest for that node's activation point fails the
         // test before the next drag. Locate rows geometrically first.
@@ -1468,14 +1469,21 @@ final class JokoConnectionUITests: XCTestCase {
             guard !frame.isEmpty, viewport.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
             return frame
         }
+        func advanceFromEarlierTurn(in viewport: CGRect) -> Bool {
+            // A margin drag can leave the list pinned at the PDF prompt.
+            // Use the native list gesture while the earlier turn is on screen.
+            guard ([history] + earlier).contains(where: { visibleFrame($0, in: viewport) != nil && $0.isHittable }) else { return false }
+            reportCheckpoint("wallpaper-earlier-prompt-visible")
+            timeline.swipeUp(velocity: .slow)
+            return true
+        }
         let sampleLoaded = {
             let viewport = timeline.frame
             return (code.exists && !code.frame.isEmpty) || visibleFrame(table, in: viewport) != nil || visibleFrame(quote, in: viewport) != nil
         }
         for _ in 0..<4 {
             let viewport = timeline.frame
-            guard !viewport.isEmpty, !sampleLoaded(), earlier.contains(where: { visibleFrame($0, in: viewport) != nil && $0.isHittable }) else { break }
-            dragMargin(-0.4 * viewport.height, in: viewport)
+            guard !viewport.isEmpty, !sampleLoaded(), advanceFromEarlierTurn(in: viewport) else { break }
         }
         let sample = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in sampleLoaded() }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [sample], timeout: 25), .completed,
@@ -1488,15 +1496,15 @@ final class JokoConnectionUITests: XCTestCase {
                 if !centerForReading { break }
                 offset = viewport.minY + viewport.height * 0.30 - frame.midY
                 if abs(offset) < viewport.height * 0.05 { break }
+            } else if let frame = visibleFrame(quote, in: viewport), quote.isHittable {
+                // The code follows the quote. A visible table below it does
+                // not mean we have scrolled past the code while WebKit paints.
+                offset = viewport.minY + viewport.height * 0.15 - frame.midY
+                if abs(offset) < viewport.height * 0.05 { break }
+            } else if advanceFromEarlierTurn(in: viewport) {
+                continue
             } else if visibleFrame(table, in: viewport) != nil && table.isHittable {
                 offset = 0.30 * viewport.height
-            } else if visibleFrame(quote, in: viewport) != nil && quote.isHittable {
-                offset = -0.30 * viewport.height
-            } else if earlier.contains(where: { visibleFrame($0, in: viewport) != nil && $0.isHittable }) {
-                // A remount can leave an offscreen code frame in the query
-                // while the list shows the earlier PDF turn again.
-                reportCheckpoint("wallpaper-earlier-prompt-visible")
-                offset = -0.4 * viewport.height
             } else if code.exists && !code.frame.isEmpty {
                 offset = viewport.minY + viewport.height * 0.30 - code.frame.midY
             } else { break }
