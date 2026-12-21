@@ -10,6 +10,9 @@ export interface ProviderGroupUsageAttribution {
   readonly partyId: string; readonly partyName: string; readonly agentKind: string;
   readonly backendId: string; readonly providerId: string; readonly modelId: string;
 }
+/** Only the local settlement needs the outer selection. Reports retain the
+ * native Backend model, even when two selections route to the same member. */
+type LocalAttribution = ProviderGroupUsageAttribution & { readonly sharedModelId?: string };
 export interface ProviderGroupUsageRow extends ProviderGroupUsageAttribution {
   readonly day: string; readonly turns: number; readonly inputTokens: number; readonly outputTokens: number;
   readonly cacheReadTokens: number; readonly cacheWriteTokens: number; readonly totalTokens: number;
@@ -21,8 +24,9 @@ export interface ProviderGroupUsageQuery {
   readonly partyId?: string; readonly nodeId?: string; readonly modelId?: string;
   /** Restrict to local settlements in the host's calendar, before UTC rollup. */
   readonly memberWindow?: { readonly start: string; readonly end: string };
+  readonly sharedModels?: boolean;
 }
-interface RunRoute { readonly format: 1; readonly runId: string; readonly attributions: readonly ProviderGroupUsageAttribution[]; readonly completed: boolean; }
+interface RunRoute { readonly format: 1; readonly runId: string; readonly attributions: readonly LocalAttribution[]; readonly completed: boolean; }
 const SCOPE = "provider-group-usage.v1";
 const COUNTS = ["turns", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens", "costMicros"] as const;
 
@@ -31,7 +35,7 @@ const COUNTS = ["turns", "inputTokens", "outputTokens", "cacheReadTokens", "cach
 export class ProviderGroupUsageStore {
   readonly #prefix: string;
   constructor(readonly store: OperationalStore, readonly ownerKey: string) { text(ownerKey); this.#prefix = hash(ownerKey) + ":"; }
-  capture(runId: string, attributions: readonly ProviderGroupUsageAttribution[]): void {
+  capture(runId: string, attributions: readonly LocalAttribution[]): void {
     text(runId); attributions.forEach(assertAttribution); if (attributions.length > 512) throw invalid();
     const key = this.#prefix + "run:" + hash(runId), previous = this.store.findSetting("service", SCOPE, key)?.value;
     if (previous !== undefined) {
@@ -43,7 +47,7 @@ export class ProviderGroupUsageStore {
   }
   /** Native relays have no product Session on this computer. Capture only
    * numeric SDK accounting, never a prompt, native history or credential. */
-  captureNative(runId: string, attributions: readonly ProviderGroupUsageAttribution[], baseline: UsageSnapshot | undefined, estimated: boolean): void {
+  captureNative(runId: string, attributions: readonly LocalAttribution[], baseline: UsageSnapshot | undefined, estimated: boolean): void {
     this.store.transaction(() => {
       this.capture(runId, attributions); const key = this.#prefix + "native:" + hash(runId);
       if (this.store.findSetting("service", SCOPE, key)) return;
@@ -77,7 +81,7 @@ export class ProviderGroupUsageStore {
     groupKey(query.group); if (query.fromDay !== undefined) day(query.fromDay); if (query.throughDay !== undefined) day(query.throughDay);
     if (query.fromDay && query.throughDay && query.fromDay > query.throughDay) throw invalid();
     if (query.memberWindow) { day(query.memberWindow.start); day(query.memberWindow.end); }
-    return this.#read(query.memberWindow ? "row:local:" : "row:", query.memberWindow).filter(row => groupKey(row.group) === groupKey(query.group)
+    return this.#read(query.memberWindow ? "row:local:" : "row:", query.memberWindow, query.sharedModels).filter(row => groupKey(row.group) === groupKey(query.group)
       && (!query.fromDay || row.day >= query.fromDay) && (!query.throughDay || row.day <= query.throughDay)
       && (!query.partyId || row.partyId === query.partyId) && (!query.nodeId || row.nodeId === query.nodeId) && (!query.modelId || row.modelId === query.modelId));
   }
@@ -99,12 +103,14 @@ export class ProviderGroupUsageStore {
   localRows(sinceDay: string): readonly ProviderGroupUsageRow[] {
     day(sinceDay); return this.#read("row:local:").filter(row => row.day >= sinceDay);
   }
-  #read(prefix: string, window?: ProviderGroupUsageQuery["memberWindow"]): ProviderGroupUsageRow[] {
+  #read(prefix: string, window?: ProviderGroupUsageQuery["memberWindow"], sharedModels = false): ProviderGroupUsageRow[] {
     const rows = new Map<string, ProviderGroupUsageRow>();
     for (const setting of this.store.listSettingsByKeyPrefix("service", SCOPE, this.#prefix + prefix)) {
-      const row = parseUsageRow(setting.value);
+      const local = setting.key.startsWith(this.#prefix + "row:local:");
+      const { sharedModelId, ...physical } = local ? parseLocalRow(setting.value) : { ...parseUsageRow(setting.value), sharedModelId: undefined };
+      const row = (sharedModels || window) && sharedModelId ? { ...physical, modelId: sharedModelId } : physical;
       const suffix = /:(\d{4}-\d{2}-\d{2})$/u.exec(setting.key);
-      const key = suffix ? setting.key.slice(0, -suffix[0].length) : setting.key;
+      const key = local ? usageKey(row) : setting.key;
       if (window) {
         const date = suffix?.[1] ?? usageLocalDay(row.lastAt);
         day(date);
@@ -128,12 +134,24 @@ export class ProviderGroupUsageStore {
       this.store.setSetting("service", SCOPE, key, { format: 1, sequence: next.toString() }); return next;
     });
   }
-  #add(row: ProviderGroupUsageRow, prefix = this.#prefix + "row:local:"): void {
-    parseUsageRow(row); const key = prefix + hash(JSON.stringify([groupKey(row.group), row.memberKey, row.day, row.nodeId, row.partyId, row.agentKind, row.backendId, row.providerId, row.modelId, row.currencyCode]))
+  #add({ sharedModelId, ...row }: ProviderGroupUsageRow & LocalAttribution, prefix = this.#prefix + "row:local:"): void {
+    parseUsageRow(row);
+    if (sharedModelId !== undefined) text(sharedModelId);
+    const key = prefix + usageKey(row) + (sharedModelId === undefined ? "" : ":shared:" + hash(sharedModelId))
       + (prefix === this.#prefix + "row:local:" ? ":" + usageLocalDay(row.lastAt) : "");
-    const value = this.store.findSetting("service", SCOPE, key)?.value, previous = value === undefined ? undefined : parseUsageRow(value);
-    this.store.setSetting("service", SCOPE, key, previous ? mergeUsage(previous, row) : row);
+    const value = this.store.findSetting("service", SCOPE, key)?.value, previous = value === undefined ? undefined : parseLocalRow(value);
+    const merged = previous ? mergeUsage(previous, row) : row;
+    this.store.setSetting("service", SCOPE, key, sharedModelId === undefined ? merged : { ...merged, sharedModelId });
   }
+}
+function usageKey(row: ProviderGroupUsageRow): string {
+  return hash(JSON.stringify([groupKey(row.group), row.memberKey, row.day, row.nodeId, row.partyId, row.agentKind, row.backendId, row.providerId, row.modelId, row.currencyCode]));
+}
+function parseLocalRow(value: unknown): ProviderGroupUsageRow & LocalAttribution {
+  if (!object(value) || !("sharedModelId" in value)) return parseUsageRow(value);
+  const { sharedModelId, ...physical } = value;
+  text(sharedModelId);
+  return { ...parseUsageRow(physical), sharedModelId };
 }
 export function usageLocalDay(at: number): string {
   const date = new Date(at);
@@ -159,6 +177,7 @@ function parseUsageRow(value: unknown): ProviderGroupUsageRow {
 function assertAttribution(value: unknown): asserts value is ProviderGroupUsageAttribution {
   if (!object(value) || !object(value["group"]) || Object.keys(value["group"]).some(key => !["backendId", "providerId"].includes(key))) throw invalid();
   text(value["group"]["backendId"]); text(value["group"]["providerId"]);
+  if (value["sharedModelId"] !== undefined) text(value["sharedModelId"]);
   ["memberKey", "nodeId", "nodeName", "partyId", "partyName", "agentKind", "backendId", "providerId", "modelId"].forEach(key => text(value[key]));
 }
 interface NativeNumbers extends Record<typeof COUNTS[number], number> { readonly sourceId: string; readonly tokensComplete: boolean; readonly costComplete: boolean; readonly estimated: boolean; }

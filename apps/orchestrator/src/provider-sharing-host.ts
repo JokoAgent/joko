@@ -287,7 +287,7 @@ export class ProviderSharingHost {
   }
   close(): void { this.#closed = true; this.#listeners.clear(); this.#batches.clear(); this.#completed.clear(); this.#issued.clear(); }
   #usage(share: ProviderSharingShareRecord, filter: Omit<ProviderGroupUsageQuery, "group">) {
-    const query = { group: { backendId: share.backendId, providerId: share.providerId }, ...filter };
+    const query = { group: { backendId: share.backendId, providerId: share.providerId }, sharedModels: true, ...filter };
     return [...this.options.native.sharingUsage(query), ...(this.options.readGroupUsage?.(query) ?? [])];
   }
   #budgets(share: ProviderSharingShareRecord) {

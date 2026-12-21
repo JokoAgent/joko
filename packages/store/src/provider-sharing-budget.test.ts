@@ -3,6 +3,39 @@ import { OperationalStore } from "./operational-store.js";
 import { ProviderGroupUsageStore, usageLocalDay } from "./provider-group-usage-store.js";
 import { validateProviderSharingBudget, type ProviderSharingBudget } from "./provider-sharing-store.js";
 
+it("keeps the physical model in owner reports while charging each shared selection once across restart", () => {
+  const database = new OperationalStore(":memory:");
+  try {
+    const ledger = new ProviderGroupUsageStore(database, "node");
+    const group = { backendId: "anchor", providerId: "logical" };
+    const attribution = { group, backendId: "actual", providerId: "actual", partyId: "member", memberKey: "remote", partyName: "Member",
+      nodeId: "host", nodeName: "Host", agentKind: "native", modelId: "physical" };
+    const at = Date.UTC(2026, 6, 1, 12);
+    for (const [sharedModelId, inputTokens] of [["first", 30], ["second", 70]] as const) {
+      for (let index = 0; index < 2; index++) {
+        const run = sharedModelId + index;
+        ledger.capture(run, [{ ...attribution, sharedModelId }]);
+        const summary = { inputTokens, outputTokens: 0, totalTokens: inputTokens, cacheReadTokens: 0, cacheWriteTokens: 0,
+          costMicros: 0, estimated: false, tokensComplete: true, costComplete: false };
+        expect(ledger.finish(run, summary, at)).toBe(true);
+        expect(ledger.finish(run, summary, at)).toBe(false);
+      }
+    }
+    const reloaded = new ProviderGroupUsageStore(database, "node");
+    const day = usageLocalDay(at);
+    const charged = reloaded.rows({ group, memberWindow: { start: day, end: day } });
+    expect(charged).toHaveLength(2);
+    expect(charged).toEqual(expect.arrayContaining([expect.objectContaining({ modelId: "first", inputTokens: 60, turns: 2 }),
+      expect.objectContaining({ modelId: "second", inputTokens: 140, turns: 2 })]));
+    expect(reloaded.rows({ group, sharedModels: true, modelId: "first" })).toMatchObject([{ inputTokens: 60 }]);
+    expect(reloaded.rows({ group, modelId: "first" })).toEqual([]);
+    const reports = reloaded.localRows("2026-07-01");
+    expect(reports).toMatchObject([{ modelId: "physical", turns: 4, inputTokens: 200 }]);
+    expect(reports[0]).not.toHaveProperty("sharedModelId");
+    expect(() => reloaded.replaceReported("peer", 1n, "2026-07-01", [{ ...reports[0]!, ...{ sharedModelId: "fake" } }])).toThrow();
+  } finally { database.close(); }
+});
+
 it("keeps local midnight distinct from UTC rollup across the DST change and settlement replay", () => {
   const database = new OperationalStore(":memory:");
   try {

@@ -111,7 +111,7 @@ function fixture(localMember = false, readRemote: ProviderGroupQuotaReaderOption
   };
   const command: HostedWorkflowProgressCommand = { kind: "workflow_progress", backendId: input.backendId, providerId: input.providerId,
     sessionId: input.sessionId, targetId: input.targetId, nativeSessionId: input.nativeSessionId, taskId: `claude-task-${"b".repeat(32)}`, maximumBytes: 16_384 };
-  return { endpoint, leases, principal, input, opened, called, close, start, groups, sources, router: runtime.router, capture, command, workflow, localPrincipals, nativeAlive: () => nativeAlive, nativeClosures: () => nativeClosures,
+  return { endpoint, leases, principal, input, opened, called, close, start, groups, sources, usage: runtime.usage.usage, router: runtime.router, capture, command, workflow, localPrincipals, nativeAlive: () => nativeAlive, nativeClosures: () => nativeClosures,
     restart() { const cold = new ProviderGroupHostedEndpoint(options); cleanups.push(() => cold.dispose()); return cold; },
     read(current = principal, target = endpoint, change: Partial<HostedWorkflowProgressCommand> = {}, signal = new AbortController().signal) {
       const connection = new HostedAgentConnectClient(createClient(HostedAgentService, createRouterTransport(router => router.service(HostedAgentService,
@@ -126,6 +126,23 @@ function application(id: string, assertCurrent = () => {}): HostedAgentPrincipal
   return { id, deviceId: id, trust: "guest", localApplication: true, localApplicationController: "paired-desktop", assertCurrent };
 }
 const tools = { policy: "client-only", tools: [] } as const;
+
+it("settles the shared selection and the actual group model against one native turn", async () => {
+  const f = fixture();
+  const remote = f.sources[1]!;
+  f.sources[1] = { ...remote, models: [{ ...remote.models[0]!, logicalId: "model", modelId: "native-id" }] };
+  const recipient = { shareId: "group-share", memberId: "original-person", generation: 1, name: "Original", avatarUrl: null };
+  const principal = { ...f.principal, providerGrant: { ...f.principal.providerGrant!, recipient } };
+  await f.endpoint.begin(principal, f.input);
+  await f.endpoint.call(principal, f.input.runId, "ready", { kind: "state" });
+  expect(f.opened.mock.calls[0]?.[0]).toMatchObject({ modelId: "native-id" });
+  await f.endpoint.call(principal, f.input.runId, "allowed", { kind: "send", durableFence: false,
+    input: { text: "Group message", images: [], files: [], mentions: [], disposition: "prompt" } });
+  f.completePoll();
+  const query = { group: { backendId: "anchor", providerId: "provider" }, partyId: "original-person" };
+  await vi.waitFor(() => expect(f.usage.rows(query)).toMatchObject([{ modelId: "native-id", turns: 1 }]));
+  expect(f.usage.rows({ ...query, sharedModels: true })).toMatchObject([{ modelId: "model", turns: 1 }]);
+});
 
 it("rechecks the original guest's model limit before the selected group member receives a new turn", async () => {
   const f = fixture();

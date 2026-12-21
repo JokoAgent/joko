@@ -610,7 +610,8 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
   #attribution(entry: Entry) {
     const member = entry.binding!.member, recipient = entry.principal.providerGrant?.recipient;
     return { group: entry.binding!.group, memberKey: member.key, backendId: member.backendId, providerId: member.providerId,
-      modelId: recipient ? entry.binding!.outerModelId : entry.binding!.modelId,
+      modelId: entry.binding!.modelId,
+      ...(recipient && entry.binding!.modelId !== entry.binding!.outerModelId ? { sharedModelId: entry.binding!.outerModelId } : {}),
       nodeId: member.nodeId, nodeName: member.displayName, partyId: entry.principal.trust === "guest" ? recipient?.memberId ?? entry.principal.id : this.options.runtime.store.ownerKey,
       partyName: entry.principal.trust === "guest" ? recipient?.name || "Guest" : this.options.runtime.nodeName(),
       agentKind: this.options.runtime.directory.sources().find(source => source.backendId === member.backendId && source.providerId === member.providerId)?.agentKind ?? "native" };
