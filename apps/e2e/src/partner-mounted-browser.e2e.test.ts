@@ -17,6 +17,7 @@ import {
   CancelPartnerDelegationRequestSchema,
   CancelPartnerDelegationResponseSchema,
   CreatePartnerNetworkRequestSchema,
+  JoinPartnerNetworkRequestSchema,
   JoinPartnerNetworkResponseSchema,
   ManagePartnerNetworkRequestSchema,
   PreviewPartnerNetworkResponseSchema,
@@ -454,6 +455,51 @@ describe("mounted Partner collaboration product chain", () => {
       expect([first, second].map(page => new URL(page.url()).hash)).toEqual([groupHash, groupHash]);
       expect(await rooms()).toEqual([created]);
     } finally { release(); }
+  });
+
+  mountedIt("keeps a recovered invitation read-only until the guest explicitly retries the lost join", { timeout: 120_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true, taskSharing: true });
+    const host = await RealPiSystemFixture.start({ taskSharing: true });
+    try {
+      const owner = (await host.pair("Group owner")).clients.partnerNetwork;
+      const room = required((await owner.createPartnerNetwork({ operationId: crypto.randomUUID(),
+        name: "Original invitation", displayName: "Host" })).room, "group");
+      const { invitation } = await owner.invitePartnerNetwork({ roomId: room.id, expectedRevision: room.revision, operationId: crypto.randomUUID() });
+      browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+      const page = await browser.newPage({ locale: "en-US" });
+      await pairPartnerBrowser(page, fixture, "Returning guest");
+      const dialog = page.getByRole("dialog", { name: "Enter invitation link…" });
+      const read = async () => {
+        await page.locator(".partner-network-section").getByRole("button", { name: "Enter invitation link…" }).click();
+        await dialog.getByLabel("Invitation link", { exact: true }).fill(invitation);
+        await dialog.getByLabel("Your display name").fill("Visitor");
+        await dialog.getByRole("button", { name: "Read invitation" }).click();
+      };
+      const ids: string[] = [];
+      let originalJoin: string | undefined;
+      await page.route("**/joko.v1.PartnerNetworkService/JoinPartnerNetwork", async route => {
+        ids.push(fromBinary(JoinPartnerNetworkRequestSchema, route.request().postDataBuffer()!).operationId);
+        if (ids.length > 1) return route.continue();
+        const reply = await route.fetch();
+        originalJoin = fromBinary(JoinPartnerNetworkResponseSchema, await reply.body()).room?.joinId;
+        await route.abort("failed");
+      });
+      await read();
+      await dialog.getByRole("button", { name: "Accept and join" }).click();
+      await dialog.getByRole("button", { name: "Retry joining" }).waitFor();
+      expect(originalJoin).toBeTruthy();
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await read();
+      const retry = dialog.getByRole("button", { name: "Retry joining" });
+      await retry.waitFor();
+      expect(ids).toHaveLength(1);
+      await retry.click();
+      await page.locator(".partner-group-header h1").filter({ hasText: room.name }).waitFor();
+      expect(ids).toEqual([expect.any(String), ids[0]]);
+      expect(new URL(page.url()).hash).toBe(`#/partners/groups/${encodeURIComponent(`network:${originalJoin}:${room.id}`)}`);
+      const current = required((await owner.getPartnerNetwork({ roomId: room.id })).snapshot?.room, "original room");
+      expect(current.members.filter(row => row.kind === "human" && row.state === "joined").map(row => row.name).sort()).toEqual(["Host", "Visitor"]);
+    } finally { await host.close({ removeRoot: true }); }
   });
 
   mountedIt("joins the previewed replacement group on the other node and opens it over a slow connection", { timeout: 120_000 }, async () => {

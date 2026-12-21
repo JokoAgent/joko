@@ -180,8 +180,9 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
   const [name, setName] = useState(""), [displayName, setDisplayName] = useState(""), [selected, setSelected] = useState<string[]>([]), [invitation, setInvitation] = useState(""), [preview, setPreview] = useState<wire.PreviewPartnerNetworkResponse>(), [error, setError] = useState<string>(), [busy, setBusy] = useState(false);
   const lifetime = useRef(new AbortController());
   const invitationVersion = useRef(0);
+  const [retryJoin, setRetryJoin] = useState<string>();
   const journal = useMemo(() => new PartnerNetworkEntryJournal(window.localStorage, owner), [owner]);
-  const expiresAt = preview?.link?.expiresAtMs ?? 0n;
+  const expiresAt = retryJoin ? 0n : preview?.link?.expiresAtMs ?? 0n;
   useEffect(() => {
     if (busy || !expiresAt) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -209,7 +210,13 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
     try {
       const body = JSON.stringify([kind, name, displayName, selected, invitation]), retained = await journal.read(body);
       if (!current()) return;
-      if (kind === "join" && !preview && !retained) {
+      if (retryJoin && retained !== retryJoin) {
+        setRetryJoin(undefined); setPreview(undefined); setError(m.unavailable); return;
+      }
+      if (kind === "join" && !preview && !retryJoin) {
+        // Reading an invitation must never replay a write from a previous
+        // dialog. Only the explicit retry can submit that operation again.
+        if (retained) { setRetryJoin(retained); setError(m.joining); return; }
         const result = await api.previewPartnerNetwork({ invitation }, { signal });
         if (!current()) return;
         if (!result.room?.id || !result.room.hostServerId || result.room.state !== "active"
@@ -230,17 +237,27 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
         setPreview(undefined); setError(m.inviteExpired); return;
       }
       const operationId = retained ?? await journal.prepare(body); if (!current()) return;
-      const result = kind === "create" ? await api.createPartnerNetwork({ operationId, name, displayName, partnerIds: selected }, { signal })
-        : await api.joinPartnerNetwork({ operationId, invitation, displayName }, { signal });
-      const room = result.room;
+      let room: wire.PartnerNetworkRoom | undefined;
+      try {
+        const result = kind === "create" ? await api.createPartnerNetwork({ operationId, name, displayName, partnerIds: selected }, { signal })
+          : await api.joinPartnerNetwork({ operationId, invitation, displayName }, { signal });
+        room = result.room;
+      } catch (reason) {
+        if (kind === "join" && wire.partnerMutationWasRejected(reason)) {
+          await journal.confirm(body, operationId);
+          if (current()) { setRetryJoin(undefined); setPreview(undefined); }
+        } else if (kind === "join" && current()) setRetryJoin(operationId);
+        throw reason;
+      }
       if (kind === "join" && (!room?.joinId || !room.selfId || !room.id || !room.hostServerId
         || preview?.room && (room.hostServerId !== preview.room.hostServerId || room.id !== preview.room.id))) {
         // The outcome is still uncertain. A retry must reuse this operation.
-        if (current()) setError(m.unavailable);
+        if (current()) { setRetryJoin(operationId); setError(m.joining); }
         return;
       }
       await journal.confirm(body, operationId);
       if (!current() || !room) return;
+      setRetryJoin(undefined);
       // Home can replay a confirmed join after this membership was left.
       if (kind === "join" && !wire.isJoinedPartnerNetworkGroup(room)) {
         setPreview(undefined); setError(m.denied); return;
@@ -252,10 +269,13 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
   return <Modal open showClose closeLabel={m.close} title={kind === "create" ? m.create : m.join} onClose={() => { if (!busy) onClose(); }}><form className="partner-group-form" onSubmit={event => { event.preventDefault(); void act(); }}>
     {kind === "create" ? <><label>{m.name}<input autoFocus value={name} maxLength={120} onChange={event => setName(event.target.value)} /></label><fieldset><legend>{m.addPartner}</legend>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready").map(partner =>
       <label className="partner-group-check" key={partner.id}><input type="checkbox" checked={selected.includes(partner.id)} disabled={selected.length >= 6 && !selected.includes(partner.id)} onChange={event => setSelected(value => event.target.checked ? [...value, partner.id] : value.filter(id => id !== partner.id))} />{partner.displayName}</label>)}</fieldset></>
-      : <label>{m.invitation}<input autoFocus value={invitation} onChange={event => { invitationVersion.current++; setInvitation(event.target.value); setPreview(undefined); setError(undefined); }} /></label>}
-    <label>{m.yourName}<input value={displayName} maxLength={128} onChange={event => setDisplayName(event.target.value)} /></label>
+      : <label>{m.invitation}<input autoFocus value={invitation} onChange={event => { invitationVersion.current++; setInvitation(event.target.value); setPreview(undefined); setRetryJoin(undefined); setError(undefined); }} /></label>}
+    <label>{m.yourName}<input value={displayName} maxLength={128} onChange={event => {
+      if (kind === "join") { invitationVersion.current++; setRetryJoin(undefined); setError(undefined); }
+      setDisplayName(event.target.value);
+    }} /></label>
     {preview?.room && <p>{preview.room.name} · {preview.room.members.map(member => member.name).join(" · ")}</p>}
-    {error && <p role="alert">{error}</p>}<Button type="submit" tone="primary" disabled={busy || kind === "create" && (!name.trim() || !displayName.trim()) || kind === "join" && (!invitation.trim() || !!preview && !displayName.trim())}>{busy ? <Spinner /> : kind === "create" ? m.create : preview ? m.accept : m.preview}</Button>
+    {error && <p role="alert">{error}</p>}<Button type="submit" tone="primary" disabled={busy || kind === "create" && (!name.trim() || !displayName.trim()) || kind === "join" && (!invitation.trim() || (!!preview || !!retryJoin) && !displayName.trim())}>{busy ? <Spinner /> : kind === "create" ? m.create : retryJoin ? m.retryJoin : preview ? m.accept : m.preview}</Button>
   </form></Modal>;
 }
 export function PartnerNetworkPage({ controller, route, t, onOpenNavigation }: { controller: AppController; route: string; t: Translator; onOpenNavigation(): void }): JSX.Element {

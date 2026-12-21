@@ -366,14 +366,71 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.joinPartnerNetwork).toHaveBeenCalledTimes(1); const original = f.api.joinPartnerNetwork.mock.calls[0]; expect(JSON.stringify(Object.values(localStorage))).not.toContain("private-invitation-secret");
     const close = document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]');
     await act(async () => { close!.click(); await settle(); }); await open();
+    await act(async () => { button("Read invitation").click(); await settle(); });
+    await vi.waitFor(() => expect(button("Retry joining").disabled).toBe(false));
+    expect(f.api.joinPartnerNetwork).toHaveBeenCalledOnce();
+    expect(f.controller.navigate).not.toHaveBeenCalled();
     await act(async () => {
-      button("Read invitation").click();
+      button("Retry joining").click();
       // Joining is followed by an asynchronous journal confirmation before
       // navigation. A request count alone does not prove that receipt settled.
       await vi.waitFor(() => expect(f.controller.navigate).toHaveBeenCalledWith({ kind: "partners", groupId: "network:joined:room" }));
     });
     expect(f.api.previewPartnerNetwork).toHaveBeenCalledTimes(1); expect(f.api.joinPartnerNetwork).toHaveBeenCalledTimes(2); expect(f.api.joinPartnerNetwork.mock.calls[1]?.[0]).toEqual(original?.[0]);
     expect(f.controller.navigate).toHaveBeenCalledTimes(1);
+  });
+  it("retires an explicitly rejected invitation operation and requires a new preview before joining again", async () => {
+    const f = setup();
+    f.api.joinPartnerNetwork.mockRejectedValueOnce(new ConnectError("invitation retired", Code.FailedPrecondition));
+    const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+    await act(async () => button("Enter invitation link…", view.element).click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const inputs = dialog.querySelectorAll<HTMLInputElement>("input");
+    await fill(inputs[0]!, "joko://conversation/join#original"); await fill(inputs[1]!, "Guest");
+    const preview = async () => {
+      await act(async () => { button("Read invitation", dialog).click(); await settle(); });
+      await vi.waitFor(() => expect(button("Accept and join", dialog).disabled).toBe(false));
+    };
+    await preview();
+    await act(async () => { button("Accept and join", dialog).click(); await settle(); });
+    await vi.waitFor(() => expect(dialog.querySelector('[role="alert"]')).not.toBeNull());
+    expect(f.controller.navigate).not.toHaveBeenCalled();
+    expect(dialog.textContent).not.toContain("Accept and join");
+    await preview();
+    expect(f.api.previewPartnerNetwork).toHaveBeenCalledTimes(2);
+    expect(f.api.joinPartnerNetwork).toHaveBeenCalledOnce();
+    await act(async () => {
+      button("Accept and join", dialog).click();
+      await vi.waitFor(() => expect(f.controller.navigate).toHaveBeenCalledOnce());
+    });
+    expect(f.api.joinPartnerNetwork).toHaveBeenCalledTimes(2);
+    const [first, second] = f.api.joinPartnerNetwork.mock.calls;
+    expect(second![0].operationId).not.toBe(first![0].operationId);
+  });
+  it("does not turn a retry into a fresh join after another window confirms the original invitation", async () => {
+    const f = setup();
+    f.api.joinPartnerNetwork.mockRejectedValueOnce(new ConnectError("reply lost", Code.Unavailable));
+    const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+    await act(async () => button("Enter invitation link…", view.element).click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const [link, guest] = dialog.querySelectorAll<HTMLInputElement>("input");
+    await fill(link!, "joko://conversation/join#first"); await fill(guest!, "Guest");
+    await act(async () => {
+      button("Read invitation", dialog).click();
+      await vi.waitFor(() => expect(f.api.previewPartnerNetwork).toHaveBeenCalledOnce());
+    });
+    await act(async () => {
+      button("Accept and join", dialog).click();
+      await vi.waitFor(() => expect(f.api.joinPartnerNetwork).toHaveBeenCalledOnce());
+    });
+    const key = Object.keys(localStorage).find(key => key.startsWith("joko.conversation-entry.v1:"))!;
+    const row = JSON.parse(localStorage.getItem(key)!);
+    expect(row.operationId).toBe(f.api.joinPartnerNetwork.mock.calls[0]![0].operationId);
+    localStorage.setItem(key, JSON.stringify({ ...row, confirmed: true }));
+    await act(async () => { button("Retry joining", dialog).click(); await settle(); });
+    await vi.waitFor(() => expect(button("Read invitation", dialog).disabled).toBe(false));
+    expect(f.api.joinPartnerNetwork).toHaveBeenCalledOnce();
+    expect(f.controller.navigate).not.toHaveBeenCalled();
   });
   it("opens a current member's own invitation route without accepting, restoring or asking for a new name", async () => {
     const f = setup();
@@ -506,7 +563,7 @@ describe("Shared conversation UI receipts", () => {
         expect(f.api.joinPartnerNetwork).toHaveBeenCalledOnce();
       } else {
         await act(async () => {
-          button("Accept and join", dialog).click();
+          button("Retry joining", dialog).click();
           await vi.waitFor(() => expect(f.controller.navigate).toHaveBeenCalledWith({ kind: "partners", groupId: "network:joined:room" }));
         });
         expect(f.api.joinPartnerNetwork.mock.calls[1]?.[0]).toEqual(f.api.joinPartnerNetwork.mock.calls[0]?.[0]);
