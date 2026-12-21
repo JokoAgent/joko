@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { chromium, type Browser, type Locator, type Page } from "playwright-core";
@@ -159,6 +159,39 @@ describe("mounted Provider configuration", () => {
         const details = await home.getReceivedProviderShareInsights({ joinId: received.joinId, includeUsage: false });
         expect(details.insights).toMatchObject({ usageStatus: "disabled", days: [], memberBudget: { state: "empty", enabled: true,
           rules: [{ rule: { modelId: limited, maxPercent: 35 }, blocked: false }] } });
+        await page.evaluate(() => { location.hash = "#/settings/connections"; });
+        const toggle = page.getByRole("switch", { name: "Clean up inactive guest data", exact: true });
+        const retention = page.locator("form").filter({ has: toggle });
+        const captureRetention = async (name: string) => {
+          expect(await retention.evaluate(form => form.scrollWidth <= form.clientWidth + 1
+            && form.getBoundingClientRect().left >= -1 && form.getBoundingClientRect().right <= window.innerWidth + 1)).toBe(true);
+          if (!process.env.RUNNER_TEMP) return;
+          const directory = join(process.env.RUNNER_TEMP, "joko-web-evidence", "guest-retention");
+          await mkdir(directory, { recursive: true });
+          await retention.screenshot({ animations: "disabled", path: join(directory, name + ".png") });
+        };
+        await toggle.waitFor();
+        expect(await toggle.getAttribute("aria-checked")).toBe("false");
+        await toggle.press("Space");
+        const days = retention.getByRole("spinbutton");
+        await days.fill("0");
+        const saveRetention = retention.getByRole("button", { name: "Save", exact: true });
+        expect(await saveRetention.isDisabled()).toBe(true);
+        await days.fill("14");
+        await captureRetention("before-save");
+        await saveRetention.click();
+        const readRetention = async () => (await hostedAgent.getHostedAgentSettings({})).settings?.guestHomeRetention;
+        await waitFor(readRetention, value => value?.enabled === true && value.days === 14, "the current computer's guest retention");
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.emulateMedia({ colorScheme: "dark" });
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await days.waitFor();
+        expect(await days.inputValue()).toBe("14");
+        expect(await toggle.getAttribute("aria-checked")).toBe("true");
+        await captureRetention("reloaded-390");
+        await retention.getByRole("button", { name: "Turn off cleanup", exact: true }).click();
+        await waitFor(readRetention, value => value?.enabled === false && value.days === -1, "disabling guest cleanup on the original host");
+        await days.waitFor({ state: "detached" });
       } finally { await recipient.close({ removeRoot: true }); }
     } finally { await node.close({ removeRoot: true }); }
   });

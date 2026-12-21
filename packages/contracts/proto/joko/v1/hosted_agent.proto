@@ -130,6 +130,8 @@ message HostedAgentProviderModelAccess {
   string backend_id = 1; string provider_id = 2; HostedAgentModelAccess access = 3;
 }
 message HostedAgentLimits { uint32 per_device = 1; uint32 total = 2; }
+// Optional on older hosts. Disabled by default (-1). Enabled days are 1..3650.
+message HostedAgentGuestHomeRetention { bool enabled = 1; sint32 days = 2; }
 message HostedAgentLimitUsage { uint32 total = 1; uint32 devices = 2; uint32 maximum_device = 3; }
 message HostedAgentSettings {
   uint64 revision = 1;
@@ -143,6 +145,7 @@ message HostedAgentSettings {
   // Provider-computer setting: zero disables proactive idle reclamation.
   // The default is 30 minutes; the allowed range is 0 through 1440.
   uint32 provider_idle_minutes = 8;
+  HostedAgentGuestHomeRetention guest_home_retention = 9;
 }
 message GetHostedAgentSettingsRequest {}
 message GetHostedAgentSettingsResponse { HostedAgentSettings settings = 1; }
@@ -158,6 +161,7 @@ message UpdateHostedAgentSettingsRequest {
     HostedAgentProviderModelAccess model_access = 6;
     uint32 idle_release_minutes = 7;
     uint32 provider_idle_minutes = 8;
+    HostedAgentGuestHomeRetention guest_home_retention = 9;
   }
 }
 message UpdateHostedAgentSettingsResponse { HostedAgentSettings settings = 1; }

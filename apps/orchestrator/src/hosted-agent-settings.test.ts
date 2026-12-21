@@ -85,6 +85,26 @@ it("persists the controller's explicit idle release opt-in without revoking nati
   } finally { store.close(); }
 });
 
+it("validates guest home retention after restart without changing model grants or accepting stale revisions", () => {
+  const store = new OperationalStore(":memory:");
+  try {
+    const settings = new HostedAgentSettings(store);
+    expect(settings.guestHomeRetention()).toEqual({ enabled: false, days: -1 });
+    const enabled = settings.update({ kind: "remote_control", enabled: true }, 0n);
+    const initial = settings.update({ kind: "provider", backendId: "pi", providerId: "account", enabled: true }, enabled.revision);
+    const grant = settings.captureProvider("pi", "account");
+    for (const days of [-1, 0, 0.3, 3651, Number.NaN]) {
+      expect(() => settings.update({ kind: "guest_home_retention", enabled: true, days }, initial.revision)).toThrow();
+    }
+    const saved = settings.update({ kind: "guest_home_retention", enabled: true, days: 3650 }, initial.revision);
+    expect(new HostedAgentSettings(store).guestHomeRetention()).toEqual({ enabled: true, days: 3650 });
+    expect(() => settings.update({ kind: "guest_home_retention", enabled: false, days: -1 }, initial.revision)).toThrow();
+    settings.update({ kind: "guest_home_retention", enabled: false, days: -1 }, saved.revision);
+    expect(new HostedAgentSettings(store).guestHomeRetention()).toEqual({ enabled: false, days: -1 });
+    expect(grant).not.toThrow();
+  } finally { store.close(); }
+});
+
 it("persists Provider idle reclamation independently of controller pressure and permission generations", () => {
   const store = new OperationalStore(":memory:");
   try {

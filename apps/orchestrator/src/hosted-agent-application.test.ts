@@ -91,6 +91,20 @@ it("serves authenticated native hosting from the actual application with node-ow
     let settings = (await generated.getHostedAgentSettings({})).settings!;
     expect(settings.remoteControlEnabled).toBe(false); expect(settings.limits).toMatchObject({ perDevice: 16, total: 64 });
     expect(settings.providerIdleMinutes).toBe(30); expect(settings.idleReleaseMinutes).toBe(0);
+    expect(settings.guestHomeRetention).toMatchObject({ enabled: false, days: -1 });
+    const originalRevision = settings.revision;
+    for (const days of [-1, 0, 3651]) {
+      await expect(generated.updateHostedAgentSettings({ expectedRevision: settings.revision, update: {
+        case: "guestHomeRetention", value: { enabled: true, days } } })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    }
+    const enable = { case: "guestHomeRetention" as const, value: { enabled: true, days: 3650 } };
+    await expect(anonymous.updateHostedAgentSettings({ expectedRevision: settings.revision, update: enable })).rejects.toMatchObject({ code: Code.Unauthenticated });
+    settings = (await generated.updateHostedAgentSettings({ expectedRevision: settings.revision, update: enable })).settings!;
+    expect(settings.guestHomeRetention).toMatchObject(enable.value);
+    await expect(generated.updateHostedAgentSettings({ expectedRevision: originalRevision, update: enable })).rejects.toMatchObject({ code: Code.Aborted });
+    settings = (await generated.updateHostedAgentSettings({ expectedRevision: settings.revision, update: {
+      case: "guestHomeRetention", value: { enabled: false, days: -1 } } })).settings!;
+    expect(settings.guestHomeRetention).toMatchObject({ enabled: false, days: -1 });
     for (const minutes of [0, 1440, 30]) {
       settings = (await generated.updateHostedAgentSettings({ expectedRevision: settings.revision,
         update: { case: "providerIdleMinutes", value: minutes } })).settings!;

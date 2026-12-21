@@ -28,7 +28,8 @@ export interface HostedAgentConnectOptions {
   readonly catalog?: (principal: HostedAgentPrincipal) => contract.GetHostedAgentCatalogResponse;
   readonly captureSubscriptionFingerprint?: import("./paired-subscription-catalog.js").CaptureSubscriptionFingerprint;
   readonly management?: { readonly settings: HostedAgentSettings; readonly slots: HostedAgentSessionSlots;
-    readonly assertProviderExists: (backendId: string, providerId: string) => void; readonly onChanged?: () => Promise<void> };
+    readonly assertProviderExists: (backendId: string, providerId: string) => void;
+    readonly onChanged?: (kind: HostedAgentSettingsUpdate["kind"]) => Promise<void> };
 }
 export function createHostedAgentConnectService(options: HostedAgentConnectOptions): ServiceImpl<typeof contract.HostedAgentService> {
   const invoke = async <T>(format: number, context: HandlerContext, action: (principal: HostedAgentPrincipal) => Promise<T>): Promise<T> => {
@@ -61,6 +62,7 @@ export function createHostedAgentConnectService(options: HostedAgentConnectOptio
       providers: snapshot.value.providers.map(provider => ({ backendId: provider.backendId, providerId: provider.providerId, enabled: provider.enabled,
         modelAccess: contract.toRemoteModelAccess(provider.modelIds) })),
       limits: owner.settings.limits(), limitsOverridden: snapshot.value.limits !== undefined, usage: owner.slots.summary(),
+      guestHomeRetention: owner.settings.guestHomeRetention(),
       idleReleaseMinutes: owner.settings.idleReleaseMinutes(), providerIdleMinutes: owner.settings.providerIdleMinutes() });
   };
   return {
@@ -96,10 +98,15 @@ export function createHostedAgentConnectService(options: HostedAgentConnectOptio
           update = { kind: "model_access", backendId: provider.backendId, providerId: provider.providerId,
             modelIds: contract.readRemoteModelAccess(provider.access) }; break;
         }
+        case "guestHomeRetention": {
+          const { enabled, days } = request.update.value;
+          if (!Number.isInteger(days) || days > 3650 || days < 1 && (enabled || days !== -1)) throw new HostedAgentWireError();
+          update = { kind: "guest_home_retention", enabled, days }; break;
+        }
         case "resetLimits": update = { kind: "reset_limits" }; break;
         default: throw new HostedAgentWireError();
       }
-      owner.settings.update(update, request.expectedRevision); await owner.onChanged?.();
+      owner.settings.update(update, request.expectedRevision); await owner.onChanged?.(update.kind);
       return create(contract.UpdateHostedAgentSettingsResponseSchema, { settings: settings(principal) });
     }),
     openHostedAgent: (request, context) => invoke(request.format, context, async principal => {

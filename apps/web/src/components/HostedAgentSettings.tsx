@@ -137,10 +137,43 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
       </div>
       <HostedAgentIdleRelease minutes={settings.providerIdleMinutes ?? 30} provider busy={busy} t={t}
         save={minutes => change({ kind: "providerIdle", minutes })} />
+      {settings.guestHomeRetention && <GuestHomeRetention key={`${settings.guestHomeRetention.enabled}:${settings.guestHomeRetention.days}`}
+        current={settings.guestHomeRetention} busy={busy} t={t} save={(enabled, days) => change({ kind: "guestHomeRetention", enabled, days })} />}
       <HostedAgentIdleRelease minutes={settings.idleReleaseMinutes ?? 0} busy={busy} t={t}
         save={minutes => change({ kind: "idleRelease", minutes })} />
     </div>}
   </section>;
+}
+function GuestHomeRetention({ current, busy, t, save }: {
+  readonly current: { readonly enabled: boolean; readonly days: number }; readonly busy: boolean; readonly t: Translator;
+  readonly save: (enabled: boolean, days: number) => Promise<void>;
+}): JSX.Element {
+  const [enabled, setEnabled] = useState(current.enabled);
+  const [draft, setDraft] = useState(current.days > 0 ? String(current.days) : "");
+  const days = enabled ? Number(draft) : -1;
+  const valid = !enabled || /^\d+$/u.test(draft) && Number.isInteger(days) && days >= 1 && days <= 3650;
+  const edited = enabled !== current.enabled || days !== current.days;
+  return <form className="settings-card" onSubmit={event => {
+    event.preventDefault();
+    if (!busy && valid && edited) void save(enabled, days);
+  }}>
+    <div className="setting-row hosted-agent-settings__toggle">
+      <div><strong>{t("settings.hostedAgents.retention")}</strong><span>{t("settings.hostedAgents.retentionBody")}</span></div>
+      <SwitchControl aria-label={t("settings.hostedAgents.retention")} disabled={busy} checked={enabled}
+        onChange={event => { setEnabled(event.target.checked); if (!event.target.checked) setDraft(""); }} />
+    </div>
+    {enabled && <label className="setting-row"><div><strong>{t("settings.hostedAgents.retentionDays")}</strong></div>
+      <input type="number" min={1} max={3650} step={1} inputMode="numeric" required aria-invalid={!valid}
+        value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
+    </label>}
+    {!valid && <p role="alert" className="hosted-agent-settings__error">{t("settings.hostedAgents.invalidRetention")}</p>}
+    <div className="hosted-agent-settings__actions">
+      <Button type="submit" disabled={busy || !valid || !edited}>{t("common.save")}</Button>
+      <Button type="button" disabled={busy || !current.enabled && current.days === -1} onClick={() => { void save(false, -1); }}>
+        {t("settings.hostedAgents.resetRetention")}
+      </Button>
+    </div>
+  </form>;
 }
 function parseLimit(value: string): number | undefined { const number = Number(value); return /^\d+$/u.test(value) && Number.isSafeInteger(number) && number >= 1 && number <= 1000 ? number : undefined; }
 

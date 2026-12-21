@@ -9,6 +9,7 @@ import type { ConnectionManager } from "./connection-manager.js";
 import { HostedAgentHost, HostedAgentHostError, type HostedAgentHostOptions, type HostedAgentPrincipal, type HostedAgentOpen } from "./hosted-agent-host.js";
 import { HostedAgentSessionSlots } from "./hosted-agent-limits.js";
 import { HostedAgentSettings } from "./hosted-agent-settings.js";
+import { HostedGuestRetention } from "./hosted-agent-guest-retention.js";
 import type { HostedAgentConnectOptions, HostedAgentLifecycleEndpointPort } from "./hosted-agent-connect-service.js";
 import { toProtoCapability, toProtoModelDescriptor } from "./proto-mapper.js";
 import { HOSTED_AGENT_WIRE_FORMAT } from "./hosted-agent-wire.js";
@@ -75,6 +76,7 @@ export class HostedAgentRuntime {
   readonly #factories: Map<string, HostedAgentBackendFactory>;
   readonly #options: HostedAgentRuntimeOptions;
   readonly #derivations: HostedAgentDerivations;
+  readonly #retention: HostedGuestRetention;
   #endpoint?: HostedAgentLifecycleEndpointPort;
   #extensionSync?: {
     invoke(peerScope: string, bytes: Uint8Array, signal: AbortSignal, assertCurrent: () => void): Promise<Uint8Array>;
@@ -131,6 +133,9 @@ export class HostedAgentRuntime {
       readWorkflowProgress: (principal, command, signal) => workflow.read(principal, command, signal),
       readEngineAccount: (principal, command, signal) => this.#readEngineAccount(principal, command, signal),
       manageDerivation: (principal, command) => derivations.manage(principal, command, AbortSignal.timeout(25_000)) });
+    const sessions = new HostedAgentStore(options.store);
+    this.#retention = new HostedGuestRetention({ root: options.root, sessions, settings: this.settings,
+      safeToRetire: record => this.#canPurgeNativeRecord(sessions, record) });
   }
   connectOptions(): HostedAgentConnectOptions {
     const runtime = this;
@@ -175,7 +180,10 @@ export class HostedAgentRuntime {
     },
       management: { settings: this.settings, slots: this.slots, assertProviderExists: (backendId, providerId) => {
         if (!this.#factories.get(backendId)?.providerIds().includes(providerId)) throw new HostedAgentHostError("UNAVAILABLE");
-      }, onChanged: () => this.endpoint.sweep() } };
+      }, onChanged: kind => {
+        if (kind === "guest_home_retention") void this.#retention.trigger();
+        return this.endpoint.sweep();
+      } } };
   }
   localApplicationOptions(authenticate: HostedAgentConnectOptions["authenticate"]): HostedAgentConnectOptions {
     return {
@@ -222,6 +230,7 @@ export class HostedAgentRuntime {
     // The facade owns onward native cleanups; base retains the actual local
     // processes. An uncertain onward close must not skip local cleanup.
     const errors: unknown[] = [];
+    await this.#retention.close();
     if (this.#endpoint && this.#endpoint !== this.host) { try { await this.#endpoint.dispose(); } catch (error) { errors.push(error); } }
     try { await this.host.dispose(); } catch (error) { errors.push(error); }
     try { await this.#derivations.dispose(); } catch (error) { errors.push(error); }

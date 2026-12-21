@@ -147,6 +147,17 @@ export class HostedAgentStore {
   list(): readonly HostedNativeSessionRecord[] {
     return this.store.listSettingsByKeyPrefix("service", SCOPE, "session:").map(row => this.find(row.key.slice("session:".length))!);
   }
+  retentionReady(key: string, cutoff: number): boolean {
+    assertDigest(key);
+    const row = this.store.findSetting<HostedNativeSessionRecord>("service", SCOPE, `session:${key}`);
+    if (!row || row.value.owner.trust !== "guest" || row.value.state !== "purging" && (row.value.state !== "closed" || row.updatedAt >= cutoff)) return false;
+    // Unknown native outcomes fence re-execution even if the SDK later closed.
+    for (const receipt of this.store.listSettingsByKeyPrefix("service", SCOPE, `call:${key}:`)) {
+      const { sessionKey, state } = record(receipt.value);
+      if (sessionKey !== key || state !== "completed" && state !== "failed" || receipt.updatedAt >= cutoff) return false;
+    }
+    return true;
+  }
   prepareDerivation(sourceKey: string, sourceLease: string, owner: HostedNativeSessionOwner,
     input: Pick<HostedNativeDerivationRecord, "operationId" | "kind" | "providerId" | "modelId" | "completedSnapshot">): HostedNativeSessionRecord {
     return this.store.transaction(() => {

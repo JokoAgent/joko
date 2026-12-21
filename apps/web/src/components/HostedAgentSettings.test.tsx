@@ -21,6 +21,7 @@ function fixture(name = "测试节点") {
     expect(expected).toBe(settings.revision);
     settings = { ...settings, revision: settings.revision + 1n,
       ...(update.kind === "remoteControl" ? { remoteControlEnabled: update.enabled } : update.kind === "provider" ? { providers: [{ backendId: update.backendId, providerId: update.providerId, enabled: update.enabled }] }
+        : update.kind === "guestHomeRetention" ? { guestHomeRetention: { enabled: update.enabled, days: update.days } }
         : update.kind === "providerIdle" ? { providerIdleMinutes: update.minutes } : update.kind === "idleRelease" ? { idleReleaseMinutes: update.minutes }
         : update.kind === "limits" ? { limits: { perDevice: update.perDevice, total: update.total }, limitsOverridden: true }
           : { limits: { perDevice: 16, total: 64 }, limitsOverridden: false }) };
@@ -65,6 +66,34 @@ it("rejects invalid quotas and reloads a CAS conflict without replaying the upda
   expect(f.updateHostedAgentSettings).toHaveBeenCalledTimes(1); expect(f.getHostedAgentSettings).toHaveBeenCalledTimes(2);
   expect(container.textContent).toContain("当前状态已刷新"); expect(container.textContent).toContain("当前：8"); expect(inputs[0]!.value).toBe("1"); expect(inputs[1]!.value).toBe("2");
   await act(async () => button(container, "保存").click()); expect(f.updateHostedAgentSettings.mock.calls[1]?.[1]).toBe(7n);
+});
+
+it("keeps guest retention opt-in, validates whole days, and restores the disabled setting on the same host", async () => {
+  const legacy = fixture();
+  expect((await mount(legacy.controller)).container.textContent).not.toContain("清理闲置访客数据");
+  const f = fixture();
+  f.set({ guestHomeRetention: { enabled: false, days: -1 } });
+  const { container } = await mount(f.controller);
+  const toggle = () => container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="清理闲置访客数据"]')!;
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle().click());
+  expect(f.updateHostedAgentSettings).not.toHaveBeenCalled();
+  const input = container.querySelector<HTMLInputElement>('input[max="3650"]')!, form = input.closest("form")!;
+  expect(input.value).toBe("");
+  expect(form.textContent).toContain("永久删除");
+  for (const invalid of ["0", "1.5", "3651", ""]) {
+    await change(input, invalid);
+    expect(button(form, "保存").disabled).toBe(true);
+  }
+  await change(input, "1");
+  await act(async () => button(form, "保存").click());
+  expect(f.value()).toMatchObject({ guestHomeRetention: { enabled: true, days: 1 }, providerIdleMinutes: 30, idleReleaseMinutes: 0 });
+  await act(async () => button(toggle().closest("form")!, "关闭自动清理").click());
+  expect(f.updateHostedAgentSettings.mock.calls.map(([update, revision]) => [update, revision])).toEqual([
+    [{ kind: "guestHomeRetention", enabled: true, days: 1 }, 1n], [{ kind: "guestHomeRetention", enabled: false, days: -1 }, 2n]
+  ]);
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(container.querySelector('input[max="3650"]')).toBeNull();
 });
 
 it("edits and restores the Provider's idle setting while retaining independent controller pressure and quotas", async () => {
