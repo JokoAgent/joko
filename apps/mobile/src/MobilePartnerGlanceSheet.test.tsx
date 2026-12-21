@@ -5,7 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { MessagingChannel, MessagingConnectionRuntimeStatus, PartnerMemoryEditor, GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, ListPartnerRoutinesResponseSchema,
   PartnerGlancePhase, PartnerGlanceRowSchema, PartnerRoutineSchema, RevisionSchema,
-  PartnerTaskOutputReadiness, PartnerTaskOutputSchema, SnapshotSchema, type PartnerAutonomyApi, type PartnerHomeApi,
+  PartnerTaskOutputReadiness, PartnerTaskOutputSchema, PartnerTaskOutputSourceKind, SnapshotSchema, type PartnerAutonomyApi, type PartnerHomeApi,
   type PartnerRoutineApi, type PartnerTaskOutput, type Snapshot } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobilePartnerGlanceSheet } from "./MobilePartnerGlanceSheet";
@@ -54,8 +54,30 @@ function section(title: string) {
 describe("native Partner glance", () => {
   const report = create(PartnerTaskOutputSchema, {
     sourceId: "report", sessionId: "report-source", title: "Report", execution: 1n, sourceRevision: { value: 3n },
+    sourceKind: PartnerTaskOutputSourceKind.DELEGATION, sessionGeneration: 7n, completedAt: timestampFromMs(1000),
     readiness: PartnerTaskOutputReadiness.READY, runIds: ["run-1"], files: [{ path: "out/result.pdf" }]
   });
+  it("counts only the latest thirty completed deliverables and previews the first three", async () => {
+    const older = create(PartnerTaskOutputSchema, { ...report, sourceId: "older", completedAt: timestampFromMs(900),
+      files: Array.from({ length: 32 }, (_, id) => ({ path: "batch/" + id + ".XLSX" })) });
+    const newest = create(PartnerTaskOutputSchema, { ...report, sourceId: "newest", completedAt: timestampFromMs(1001),
+      files: ["Previews/a.pdf", "work\\.tmp\\b.png", "work/script.js", "preview.html", "index.xhtml", "site/report.HTML"].map(path => ({ path })) });
+    const unverified = create(PartnerTaskOutputSchema, { ...report, sourceId: "legacy", completedAt: undefined, files: [{ path: "unverified.pdf" }] });
+    await fixture(undefined, [older, unverified, report, newest]);
+    expect(section("Outputs")).toEqual(["report.HTML · Report", "result.pdf · Report", "0.XLSX · Report", "Show more (30)"]);
+    await act(async () => button("Show more (30)").click());
+    expect(section("Outputs")).toHaveLength(31);
+    expect(section("Outputs").slice(-2)).toEqual(["27.XLSX · Report", "Show less (30)"]);
+  });
+  it.each([{ sessionGeneration: 8n }, { completedAt: undefined }, { readiness: PartnerTaskOutputReadiness.PENDING },
+    { sourceRevision: { value: 5n } }, { runIds: ["other"] }, { parentSessionId: "other" }])(
+    "keeps the sheet open if the original output changes on recheck (%#)", async change => {
+      const f = await fixture(undefined, [report]);
+      vi.mocked(f.api.outputs).mockResolvedValue([create(PartnerTaskOutputSchema, { ...report, ...change })]);
+      await act(async () => button("result.pdf · Report").click());
+      expect(f.close).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain("could not refresh");
+    });
   it.each(["close and reopen", "open a task", "open another output"])("retires output verification on %s", async change => {
     const other = create(PartnerTaskOutputSchema, { ...report, sourceId: "next", sessionId: "next-source", title: "Next" });
     const f = await fixture(undefined, [report, other]);
@@ -350,6 +372,7 @@ describe("native Partner glance", () => {
       }))
     } as unknown as PartnerHomeApi;
     const outputs = [create(PartnerTaskOutputSchema, {
+      ...report,
       sourceId: "out-1",
       sessionId: "task-1",
       title: "Build report",

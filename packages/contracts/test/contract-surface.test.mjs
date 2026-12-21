@@ -883,10 +883,15 @@ test("Partner task output metadata preserves execution, ordered Runs, typed stat
   const value = create(contract.ListPartnerTaskOutputsResponseSchema, { partnerId: "partner-a", truncated: true, outputs: [{
     sourceKind: contract.PartnerTaskOutputSourceKind.DELEGATION, sourceId: "delegation", parentSessionId: "parent", sessionId: "child",
     execution: 2n, runIds: ["run-one", "run-two"], sourceRevision: { value: 7n }, title: "Task output",
+    completedAt: { seconds: 123n, nanos: 456000000 }, sessionGeneration: 3n,
     readiness: contract.PartnerTaskOutputReadiness.READY, files: [{ path: "report.md", status: contract.PartnerTaskOutputFileStatus.ADDED }], truncated: true
   }] });
   assert.deepEqual(fromBinary(contract.ListPartnerTaskOutputsResponseSchema, toBinary(contract.ListPartnerTaskOutputsResponseSchema, value)), value);
-  assert.deepEqual([...fieldNames(contract.ListPartnerTaskOutputsRequestSchema)], ["partner_id"]);
+  const request = contract.ListPartnerTaskOutputsRequestSchema;
+  assert.deepEqual([...fieldNames(request)], ["partner_id", "for_glance"]);
+  assert.equal(fromBinary(request, Uint8Array.of(10, 1, 97)).forGlance, false);
+  const glance = create(request, { partnerId: "partner-a", forGlance: true });
+  assert.deepEqual(fromBinary(request, toBinary(request, glance)), glance);
   assertNoFields([contract.PartnerTaskOutputSchema, contract.PartnerTaskOutputFileSchema], ["blob", "content", "download_url", "navigation_action"]);
 });
 

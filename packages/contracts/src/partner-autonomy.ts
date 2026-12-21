@@ -13,7 +13,7 @@ export interface PartnerAutonomyApi {
 }
 interface AutonomyRpc {
   getPartnerGlance(request: { partnerId: string; snapshotToken: string; offset: number; includeWorkspace: boolean }, options: { signal: AbortSignal }): Promise<GetPartnerGlanceResponse>;
-  listPartnerTaskOutputs(request: { partnerId: string }, options: { signal: AbortSignal }): Promise<ListPartnerTaskOutputsResponse>;
+  listPartnerTaskOutputs(request: { partnerId: string; forGlance: boolean }, options: { signal: AbortSignal }): Promise<ListPartnerTaskOutputsResponse>;
 }
 /** Web and Mobile share generated payloads and the same connection retirement fence. */
 export function createPartnerAutonomyApi(input: { readonly rpc: AutonomyRpc; readonly ownerKey: string;
@@ -37,7 +37,7 @@ export function createPartnerAutonomyApi(input: { readonly rpc: AutonomyRpc; rea
       return value;
     }),
     outputs: (partnerId, signal) => invoke(signal, async () => {
-      const value = await input.rpc.listPartnerTaskOutputs({ partnerId }, { signal });
+      const value = await input.rpc.listPartnerTaskOutputs({ partnerId, forGlance: true }, { signal });
       if (value.partnerId !== partnerId || value.outputs.some(item => !item.sessionId || !item.sourceId || !item.sourceRevision)) throw new Error("The output owner is invalid.");
       return value.outputs;
     }) };

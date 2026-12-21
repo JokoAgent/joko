@@ -144,17 +144,18 @@ describe("PartnerService", () => {
 
   it("maps bounded task output metadata and authenticates again after the asynchronous projection", async () => {
     const row: PartnerTaskOutputRow = { kind: "task", id: "task-output", partnerId: "requester", parentSessionId: "parent",
-      sessionId: "source", title: "Deliverables", execution: 2, revision: 7n, runIds: ["run-a", "run-b"],
+      sessionId: "source", sessionGeneration: 3, completedAt: 1234, title: "Deliverables", execution: 2, revision: 7n, runIds: ["run-a", "run-b"],
       readiness: "ready", files: [{ path: "reports/result.txt", status: "added" }], truncated: true };
     const outputs = { list: vi.fn(async () => Array.from({ length: 201 }, (_, index) => ({ ...row, id: `task-${index}` }))) };
     const authenticate = vi.fn();
     const service = createPartnerConnectService(undefined, authenticate, undefined, undefined, undefined, undefined, undefined, undefined,
       outputs as unknown as PartnerTaskOutputProjection);
     const response = await service.listPartnerTaskOutputs(create(contract.ListPartnerTaskOutputsRequestSchema, { partnerId: row.partnerId }), context());
-    expect(outputs.list).toHaveBeenCalledWith(row.partnerId); expect(authenticate).toHaveBeenCalledTimes(2);
+    expect(outputs.list).toHaveBeenCalledWith(row.partnerId, false); expect(authenticate).toHaveBeenCalledTimes(2);
     expect(response.outputs).toHaveLength(200); expect(response.truncated).toBe(true);
     expect(response.outputs?.[0]).toMatchObject({ sourceKind: contract.PartnerTaskOutputSourceKind.SESSION_TASK, sourceId: "task-0",
       parentSessionId: "parent", sessionId: "source", execution: 2n, runIds: ["run-a", "run-b"], sourceRevision: { value: 7n },
+      sessionGeneration: 3n, completedAt: { seconds: 1n, nanos: 234_000_000 },
       readiness: contract.PartnerTaskOutputReadiness.READY, files: [{ path: "reports/result.txt", status: contract.PartnerTaskOutputFileStatus.ADDED }], truncated: true });
     const drift = createPartnerConnectService(undefined, authenticate, undefined, undefined, undefined, undefined, undefined, undefined,
       { list: async () => { throw new PartnerTaskOutputChangedError(); } } as unknown as PartnerTaskOutputProjection);
@@ -214,7 +215,8 @@ describe("PartnerService", () => {
       boundary.outputCount = rows.length;
       boundary.outputReadiness = output?.readiness ?? "missing";
       boundary.hasExpectedFile = output?.files.some(file => file.path === "task-report.txt" && file.status === "added") ?? false;
-      expect(output).toMatchObject({ readiness: "ready", files: [{ path: "task-report.txt", status: "added" }] });
+      const expectedFiles = ["task-report.txt", "team-report.html"].map(path => ({ path, status: "added" }));
+      expect(output).toMatchObject({ readiness: "ready", files: expectedFiles });
       boundary.phase = "pair-reader";
       const connections = new ConnectionManager(f.operationalStore), challenge = connections.issuePairing("Output reader");
       const paired = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Output reader" });
@@ -234,11 +236,17 @@ describe("PartnerService", () => {
         boundary.phase = "assert-http-output";
         expect(response.partnerId).toBe(partner.id);
         expect(response.outputs).toMatchObject([{ sourceId: task.id, sessionId: task.sessionId, execution: 1n,
-          readiness: contract.PartnerTaskOutputReadiness.READY, files: [{ path: "task-report.txt", status: contract.PartnerTaskOutputFileStatus.ADDED }] }]);
+          readiness: contract.PartnerTaskOutputReadiness.READY, files: expectedFiles.map(({ path }) => ({ path, status: contract.PartnerTaskOutputFileStatus.ADDED })) }]);
         expect(JSON.stringify(response, (_, value) => typeof value === "bigint" ? value.toString() : value)).not.toContain("Private report contents");
+        const glance = await client.listPartnerTaskOutputs({ partnerId: partner.id, forGlance: true });
+        expect(glance.outputs).toMatchObject([{ sourceId: task.id, sessionId: task.sessionId, execution: 1n,
+          sessionGeneration: BigInt(output!.sessionGeneration), completedAt: expect.anything(),
+          readiness: contract.PartnerTaskOutputReadiness.READY, files: [{ path: "team-report.html", status: contract.PartnerTaskOutputFileStatus.ADDED }] }]);
+        expect(JSON.stringify(glance, (_, value) => typeof value === "bigint" ? value.toString() : value)).not.toContain("Private report contents");
         const unauthenticated = createClient(contract.PartnerService, createConnectTransport({ baseUrl, httpVersion: "1.1" }));
         boundary.phase = "assert-unauthenticated-rejection";
         await expect(unauthenticated.listPartnerTaskOutputs({ partnerId: partner.id })).rejects.toMatchObject({ code: Code.Unauthenticated });
+        await expect(unauthenticated.listPartnerTaskOutputs({ partnerId: partner.id, forGlance: true })).rejects.toMatchObject({ code: Code.Unauthenticated });
       } finally {
         const precedingPhase = boundary.phase;
         boundary.phase = "close-http";
@@ -257,7 +265,9 @@ describe("PartnerService", () => {
         const restored = new PartnerTaskOutputProjection(reopened, { list: () => [stored] }, reopenedPartners, capture);
         boundary.phase = "assert-reopened-output";
         expect((await restored.list(partner.id))[0]).toMatchObject({ id: task.id, readiness: "ready", runIds: stored.executionRunIds,
-          files: [{ path: "task-report.txt", status: "added" }] });
+          files: expectedFiles });
+        expect(await restored.list(partner.id, true)).toMatchObject([{ id: task.id, completedAt: stored.updatedAt,
+          sessionGeneration: output!.sessionGeneration, files: [{ path: "team-report.html", status: "added" }] }]);
       } finally {
         const precedingPhase = boundary.phase;
         boundary.phase = "close-reopened-stores";
@@ -1475,8 +1485,10 @@ async function createFixture(streamDelayMs = 0, skillResources = false, addition
   class OutputAdapter extends FakeBackendAdapter {
     readonly gates = new Map<string, { release(): void; retired: boolean }>();
     override async send(input: PromptInput, adapterContext: AdapterContext): Promise<void> {
-      if (captureRuns && adapterContext.target.id.startsWith("partner-task-target:"))
+      if (captureRuns && adapterContext.target.id.startsWith("partner-task-target:")) {
         await writeFile(join(adapterContext.target.workspaceRoot, "task-report.txt"), "Private report contents");
+        await writeFile(join(adapterContext.target.workspaceRoot, "team-report.html"), "<h1>Private report contents</h1>");
+      }
       if (holdDelegationReply && partnerStore.getSessionLink(adapterContext.sessionId)?.role === "delegation") {
         let release!: () => void;
         const settled = new Promise<void>(resolve => { release = resolve; });

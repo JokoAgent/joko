@@ -584,9 +584,17 @@ message PartnerTaskOutput {
   PartnerTaskOutputReadiness readiness = 9;
   repeated PartnerTaskOutputFile files = 10;
   bool truncated = 11;
+  // Present only for a successfully completed execution. Readiness alone
+  // describes the availability of the file capture, including failed Runs.
+  google.protobuf.Timestamp completed_at = 12;
+  uint64 session_generation = 13;
 }
 
-message ListPartnerTaskOutputsRequest { string partner_id = 1; }
+message ListPartnerTaskOutputsRequest {
+  string partner_id = 1;
+  // Select recent completed deliverables before the general inventory limits.
+  bool for_glance = 2;
+}
 message ListPartnerTaskOutputsResponse {
   string partner_id = 1;
   repeated PartnerTaskOutput outputs = 2;

@@ -2,15 +2,75 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerGlanceResponseSchema, PartnerGlancePhase, readPartnerGlance, type PartnerAutonomyApi } from "@joko/contracts";
+import { createPartnerAutonomyApi, GetPartnerGlanceResponseSchema, ListPartnerTaskOutputsResponseSchema, PartnerGlancePhase,
+  PartnerTaskOutputReadiness, PartnerTaskOutputSourceKind, readPartnerGlance, type PartnerAutonomyApi } from "@joko/contracts";
 import type { SessionView } from "../model.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PartnerAutonomyPanel } from "./PartnerAutonomyPanel.js";
 
+const openOutputFile = vi.hoisted(() => vi.fn());
+vi.mock("./PartnerConversation.js", () => ({ usePartnerConversation: () => ({ openOutputFile }) }));
+
 let root: Root | undefined;
-beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" }); });
+beforeEach(() => { openOutputFile.mockClear(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" }); });
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("Partner glance", () => {
+  it("requests completed deliverables, rejects a rebound file and opens only the reverified original", async () => {
+    const outputs = (sessionGeneration: bigint) => create(ListPartnerTaskOutputsResponseSchema, { partnerId: "partner", outputs: [{
+      sourceId: "id", sourceKind: PartnerTaskOutputSourceKind.SESSION_TASK, sourceRevision: { value: 9n },
+      sessionId: "child", execution: 2n, sessionGeneration, completedAt: { seconds: 123n }, runIds: ["run"],
+      readiness: PartnerTaskOutputReadiness.READY, files: [{ path: "work/tmp/no.png" }, { path: "docs/team.pdf" }]
+    }] });
+    const listPartnerTaskOutputs = vi.fn().mockResolvedValueOnce(outputs(7n)).mockResolvedValueOnce(outputs(8n)).mockResolvedValue(outputs(7n));
+    const getPartnerGlance = vi.fn(async () => create(GetPartnerGlanceResponseSchema,
+      { partnerId: "partner", snapshotToken: "observed", partnerRevision: { value: 4n } }));
+    const api = createPartnerAutonomyApi({ rpc: { getPartnerGlance, listPartnerTaskOutputs }, ownerKey: "original", assertCurrent: () => {} });
+    const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => root!.render(<PartnerAutonomyPanel api={api} partnerId="partner" t={key => key} onOpenTask={vi.fn()} />));
+    const details = host.querySelector("details")!;
+    await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+    expect(listPartnerTaskOutputs).toHaveBeenCalledWith({ partnerId: "partner", forGlance: true }, expect.anything());
+    expect(host.textContent).not.toContain("no.png");
+    const report = [...host.querySelectorAll("button")].find(button => button.textContent === "team.pdf")!;
+    await act(async () => report.click());
+    expect(details.open).toBe(true);
+    expect(openOutputFile).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("could not refresh");
+    await act(async () => report.click());
+    expect(openOutputFile).toHaveBeenCalledExactlyOnceWith("child", "docs/team.pdf");
+    expect(details.open).toBe(false);
+  });
+
+  it("retires a pending file when a task is selected and rejects a replaced Partner revision", async () => {
+    const files = create(ListPartnerTaskOutputsResponseSchema, { outputs: [{
+      sourceId: "file", sourceKind: PartnerTaskOutputSourceKind.DELEGATION, sourceRevision: { value: 1n },
+      sessionId: "child", execution: 1n, sessionGeneration: 7n, completedAt: { seconds: 123n }, runIds: ["run"],
+      readiness: PartnerTaskOutputReadiness.READY, files: [{ path: "test.pdf" }]
+    }] }).outputs;
+    const page = (value: bigint) => create(GetPartnerGlanceResponseSchema, { partnerId: "partner", partnerRevision: { value },
+      rows: [{ sessionId: "task", title: "Review", targetId: "original", generation: 1n, online: true }] });
+    const outputs = vi.fn<PartnerAutonomyApi["outputs"]>().mockResolvedValue(files);
+    const glance = vi.fn<PartnerAutonomyApi["glance"]>().mockResolvedValue(page(4n));
+    const api: PartnerAutonomyApi = { ownerKey: "original", outputs, glance };
+    const select = vi.fn(), host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => root!.render(<PartnerAutonomyPanel api={api} partnerId="partner" t={key => key} onOpenTask={select} />));
+    const details = host.querySelector("details")!;
+    await act(async () => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+    let release!: () => void;
+    outputs.mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); return files; });
+    glance.mockResolvedValue(page(5n));
+    const click = (name: string) => act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === name)!.click());
+    await click("test.pdf");
+    const request = outputs.mock.calls.at(-1)![1];
+    await click("Review");
+    await act(async () => release());
+    expect(request.aborted).toBe(true);
+    expect(select).not.toHaveBeenCalled();
+    expect(openOutputFile).not.toHaveBeenCalled();
+    expect(details.open).toBe(true);
+    expect(host.querySelector("[role=alert]")).toBeTruthy();
+  });
+
   it("reads every task page from one owner and rejects a replaced or overlapping page", async () => {
     const first = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", snapshotToken: "original", nextOffset: 50,
       partnerRevision: { value: 4n }, rows: Array.from({ length: 50 }, (_, index) => ({ sessionId: String(index) })) });

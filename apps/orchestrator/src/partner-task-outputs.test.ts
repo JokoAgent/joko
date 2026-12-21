@@ -11,6 +11,34 @@ const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
 
 describe("Partner task output projection", () => {
+  it("orders the requester's successful deliverables before the inventory limits without changing the full inventory", async () => {
+    const f = fixture();
+    for (const id of ["ordinary", "latest", "failed", "partial"]) f.addRun(id);
+    f.saveTask({ updatedAt: 10, executionRunIds: ["ordinary"], runId: "ordinary" });
+    f.delegations.push(
+      { ...f.delegation("failed", "requester", "failed"), status: "failed", completedAt: 50 },
+      { ...f.delegation("partial", "requester", "partial"), completedAt: 40 },
+      { ...f.delegation("latest", "requester", "latest"), completedAt: 30, updatedAt: 5 },
+      f.delegation("other", "other", "latest"));
+    f.outputs.set("ordinary", { readiness: "ready", changes: [
+      ...Array.from({ length: 65 }, (_, i) => ({ path: "temp/" + i + ".pdf", status: "added" as const })),
+      { path: "out/brief.PDF", status: "modified" }, { path: "index.html", status: "added" },
+      { path: "out/removed.pdf", status: "deleted" }, { path: "out/notes.ts", status: "added" }
+    ] });
+    f.outputs.set("latest", { readiness: "ready", changes: [{ path: "report.xhtml", status: "added" }] });
+    f.outputs.set("failed", { readiness: "ready", changes: [{ path: "unfinished.pdf", status: "added" }] });
+    f.outputs.set("partial", { readiness: "pending", changes: [{ path: "partial.pdf", status: "added" }] });
+    const glance = await f.projection.list("requester", true);
+    expect(glance.map(row => [row.id, row.completedAt, row.sessionGeneration, row.files.map(file => file.path)])).toEqual([
+      ["latest", 30, 1, ["report.xhtml"]], ["task-one", 10, 1, ["out/brief.PDF"]]
+    ]);
+    const full = await f.projection.list("requester");
+    expect(full.map(row => row.id)).toEqual(["task-one", "failed", "partial", "latest"]);
+    expect(full[0]!.files).toHaveLength(64);
+    expect(full[1]).toMatchObject({ readiness: "ready", files: [{ path: "unfinished.pdf" }] });
+    expect(full[1]!.completedAt).toBeUndefined();
+  });
+
   it("aggregates the exact current execution in Run order, removes final deletions and bounds metadata to 64 paths", async () => {
     const f = fixture(); f.addRun("first"); f.addRun("second"); f.addRun("previous");
     f.saveTask({ execution: 2, executionRunIds: ["first", "second"], runId: "second" });

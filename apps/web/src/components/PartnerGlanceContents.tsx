@@ -1,39 +1,34 @@
-import { useEffect, useRef, useState, type JSX } from "react";
-import { PartnerTaskOutputReadiness, partnerAutonomyMessages, type PartnerAutonomyApi, type PartnerTaskOutput,
+import { useEffect, useState, type JSX } from "react";
+import { confirmPartnerGlanceFile, partnerGlanceFiles, partnerAutonomyMessages, type PartnerAutonomyApi, type PartnerTaskOutput,
   type PartnerHomeApi, type PartnerHomeDestination, type ListPartnerHomeTargetsResponse } from "@joko/contracts";
 import { usePartnerConversation } from "./PartnerConversation.js";
 import { Button } from "./ui.js";
 
-export function PartnerGlanceContents({ api, partnerId, locale, enabled, close }: { readonly api: PartnerAutonomyApi;
-  readonly partnerId: string; readonly locale?: string; readonly enabled: boolean; readonly close: () => void }): JSX.Element {
+export function PartnerGlanceContents({ api, partnerId, locale, enabled, close, openVerified }: { readonly api: PartnerAutonomyApi;
+  readonly partnerId: string; readonly locale?: string; readonly enabled: boolean; readonly close: () => void;
+  readonly openVerified: (verify: (signal: AbortSignal) => Promise<() => void>, onFailure: () => void) => Promise<void> }): JSX.Element {
   const m = partnerAutonomyMessages(locale), conversation = usePartnerConversation();
   const [all, setAll] = useState(false);
   const [outputs, setOutputs] = useState<readonly PartnerTaskOutput[]>([]), [outputFailed, setOutputFailed] = useState(false), [outputRefresh, setOutputRefresh] = useState(0);
-  const alive = useRef(true), outputFlight = useRef<AbortController | undefined>(undefined);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; outputFlight.current?.abort(); }; }, []);
   useEffect(() => {
-    if (!enabled) return; const abort = new AbortController(); outputFlight.current?.abort(); outputFlight.current = abort;
+    setOutputs([]); setOutputFailed(false); setAll(false);
+    if (!enabled) return;
+    const abort = new AbortController();
     void api.outputs(partnerId, abort.signal).then(value => { if (!abort.signal.aborted) { setOutputs(value); setOutputFailed(false); } })
       .catch(() => { if (!abort.signal.aborted) setOutputFailed(true); });
-    return () => { abort.abort(); outputFlight.current?.abort(); };
+    return () => abort.abort();
   }, [api, partnerId, enabled, outputRefresh]);
-  const openOutput = async (source: PartnerTaskOutput, path: string) => {
-    const abort = new AbortController(); outputFlight.current?.abort(); outputFlight.current = abort;
-    try {
-      const latest = (await api.outputs(partnerId, abort.signal)).find(row => row.sourceId === source.sourceId && row.sourceKind === source.sourceKind);
-      if (!alive.current || abort.signal.aborted) return;
-      if (!latest || latest.sessionId !== source.sessionId || latest.execution !== source.execution || latest.sourceRevision?.value !== source.sourceRevision?.value
-        || latest.runIds.join("\0") !== source.runIds.join("\0") || !latest.files.some(file => file.path === path)) throw new Error("The output source changed.");
-      close(); conversation?.openOutputFile?.(source.sessionId, path);
-    } catch { if (alive.current && !abort.signal.aborted) setOutputFailed(true); }
-  };
-  const files = outputs.filter(output => output.readiness === PartnerTaskOutputReadiness.READY).flatMap(output => output.files.map(file => ({ output, file })));
+  const openOutput = (source: PartnerTaskOutput, path: string) => openVerified(async signal => {
+    confirmPartnerGlanceFile(await api.outputs(partnerId, signal), source, path);
+    return () => conversation?.openOutputFile?.(source.sessionId, path);
+  }, () => setOutputFailed(true));
+  const files = partnerGlanceFiles(outputs);
   return <>
     {conversation?.homeApi && conversation.openHomeSettings ? <PartnerGlanceComputers key={`${conversation.homeApi.ownerKey}:${partnerId}`} api={conversation.homeApi} partnerId={partnerId} locale={locale} enabled={enabled}
       onSelect={destination => { close(); conversation.openHomeSettings?.(destination); }} /> : <section><h3>{m.computers}</h3><span>{conversation?.homeLabel || m.here}</span></section>}
     {(files.length > 0 || outputFailed) && <section><h3>{m.outputs}</h3>{outputFailed && <Button onClick={() => setOutputRefresh(value => value + 1)}>{m.failed} {m.refresh}</Button>}
-      <ul>{files.slice(0, all ? 30 : 3).map(({ output, file }) => <li key={`${output.sourceKind}:${output.sourceId}:${file.path}`}>
-        <button type="button" onClick={() => void openOutput(output, file.path)}><span>{file.path.split('/').at(-1)}</span><small>{output.title}</small></button>
+      <ul>{(all ? files : files.slice(0, 3)).map(({ output, file }) => <li key={JSON.stringify([output.sourceKind, output.sourceId, file.path])}>
+        <button type="button" onClick={() => void openOutput(output, file.path)}><span>{file.path.split(/[\\/]/u).at(-1)}</span><small>{output.title}</small></button>
       </li>)}</ul>{files.length > 3 && <Button aria-expanded={all} onClick={() => setAll(value => !value)}>{all ? m.less : m.more} ({files.length})</Button>}
     </section>}
   </>;

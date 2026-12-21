@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { PartnerTaskOutputReadiness,
+import { confirmPartnerGlanceFile, partnerGlanceFiles,
   partnerMemoryMessages, partnerWorkspaceChannelLabel, partnerWorkspaceMessages, type PartnerMemoryEditor,
   confirmPartnerGlanceTask, isValidCodeHostPullRequestReference, partnerAutonomyMessages, partnerGlanceSections, readPartnerGlance,
   partnerGlanceWorkspace, setPartnerGlanceRoutineEnabled, type GetPartnerGlanceResponse, type PartnerAutonomyApi, type PartnerGlanceOwner, type PartnerGlanceRoutine,
@@ -149,11 +149,9 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   };
   const openTask = (row: PartnerGlanceRow) => openVerifiedTask(
     signal => confirmPartnerGlanceTask(api, partnerId, row, signal, observation?.partnerRevision?.value), () => setFailed(true));
-  const files = outputs.filter(output => output.readiness === PartnerTaskOutputReadiness.READY).flatMap(output => output.files.map(file => ({ output, file })));
+  const files = partnerGlanceFiles(outputs);
   const openOutput = (source: PartnerTaskOutput, path: string) => openVerifiedTask(async signal => {
-    const latest = (await api.outputs(partnerId, signal)).find(item => item.sourceId === source.sourceId && item.sourceKind === source.sourceKind);
-    if (!latest || latest.sessionId !== source.sessionId || latest.execution !== source.execution || latest.sourceRevision?.value !== source.sourceRevision?.value
-      || latest.runIds.join("\0") !== source.runIds.join("\0") || !latest.files.some(file => file.path === path)) throw new Error("Output source changed.");
+    confirmPartnerGlanceFile(await api.outputs(partnerId, signal), source, path);
     return source.sessionId;
   }, () => setOutputFailed(true));
   return <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onDismiss={deliver} onRequestClose={close}>
@@ -226,9 +224,9 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
             {linkFailed && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.openFailed}</Text>}</View>}
           {(files.length > 0 || outputFailed) && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.outputs}</Text>
             {outputFailed && action(`${m.failed} ${m.refresh}`, () => setRefresh(value => value + 1))}
-            {files.slice(0, all ? 30 : 3).map(({ output, file }) => {
+            {(all ? files : files.slice(0, 3)).map(({ output, file }) => {
               const fileName = file.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? file.path;
-              return <View key={`${output.sourceId}:${file.path}`}>{action(`${fileName} · ${output.title}`, () => void openOutput(output, file.path))}</View>;
+              return <View key={JSON.stringify([output.sourceKind, output.sourceId, file.path])}>{action(`${fileName} · ${output.title}`, () => void openOutput(output, file.path))}</View>;
             })}
             {files.length > 3 && action(`${all ? m.less : m.more} (${files.length})`, () => setAll(value => !value))}</View>}
         </ScrollView>

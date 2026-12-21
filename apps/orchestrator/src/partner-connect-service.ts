@@ -86,7 +86,7 @@ export function createPartnerConnectService(
         if (!outputs) throw new ConnectError("Partner task outputs are unavailable.", Code.Unimplemented);
         if (!request.partnerId.trim()) throw new ConnectError("partner_id is required.", Code.InvalidArgument);
         if (context.signal.aborted) throw new ConnectError("The task output read was canceled.", Code.Canceled);
-        const rows = await outputs.list(request.partnerId);
+        const rows = await outputs.list(request.partnerId, request.forGlance);
         authenticate(context);
         if (context.signal.aborted) throw new ConnectError("The task output read was canceled.", Code.Canceled);
         return create(contract.ListPartnerTaskOutputsResponseSchema, {
@@ -773,6 +773,8 @@ function toProtoTaskOutput(row: PartnerTaskOutputRow): contract.PartnerTaskOutpu
     sourceId: row.id,
     parentSessionId: row.parentSessionId,
     sessionId: row.sessionId,
+    sessionGeneration: BigInt(row.sessionGeneration),
+    ...(row.completedAt === undefined ? {} : { completedAt: toProtoTimestamp(row.completedAt) }),
     execution: BigInt(row.execution),
     runIds: [...row.runIds],
     sourceRevision: toProtoRevision(row.revision),

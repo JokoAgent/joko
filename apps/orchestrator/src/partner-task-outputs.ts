@@ -1,3 +1,4 @@
+import { isPartnerGlanceFile } from "@joko/contracts";
 import type { OperationalStore, PartnerStore } from "@joko/store";
 import type { PartnerSessionTaskManager } from "./partner-session-tasks.js";
 import type { DurableWorkspaceRunCapture, WorkspaceRunOutput } from "./workspace-run-capture.js";
@@ -8,6 +9,8 @@ export interface PartnerTaskOutputRow {
   readonly partnerId: string;
   readonly parentSessionId: string;
   readonly sessionId: string;
+  readonly sessionGeneration: number;
+  readonly completedAt?: number;
   readonly title: string;
   readonly execution: number;
   readonly revision: bigint;
@@ -19,7 +22,6 @@ export interface PartnerTaskOutputRow {
 
 interface OutputSource extends Omit<PartnerTaskOutputRow, "readiness" | "files" | "truncated"> {
   readonly active: boolean;
-  readonly sessionGeneration: number;
 }
 
 export class PartnerTaskOutputChangedError extends Error {
@@ -35,10 +37,11 @@ export class PartnerTaskOutputProjection {
     readonly capture: Pick<DurableWorkspaceRunCapture, "readRunOutput">
   ) {}
 
-  async list(partnerId: string): Promise<readonly PartnerTaskOutputRow[]> {
+  async list(partnerId: string, forGlance = false): Promise<readonly PartnerTaskOutputRow[]> {
     const partner = this.partners.getPartner(partnerId);
     const sources = this.sources(partnerId);
-    const rows = await Promise.all(sources.map(async source => {
+    const selected = forGlance ? sources.filter(source => source.completedAt !== undefined) : sources;
+    const rows = await Promise.all(selected.map(async source => {
       const captures = await Promise.all(source.runIds.map(async runId => {
         try {
           const run = this.store.getRun(runId).descriptor;
@@ -61,14 +64,16 @@ export class PartnerTaskOutputProjection {
         }
       }
       if (invalid || (!source.active && captures.every(result => result === undefined))) readiness = "unavailable";
-      const files = [...byPath].flatMap(([path, status]) => status === "deleted" ? [] : [{ path, status }]);
-      const { active: _active, sessionGeneration: _generation, ...identity } = source;
+      const files = [...byPath].flatMap(([path, status]) =>
+        status === "deleted" || forGlance && !isPartnerGlanceFile(path) ? [] : [{ path, status }]);
+      const { active: _active, ...identity } = source;
       return { ...identity, readiness, files: files.slice(0, 64), truncated: files.length > 64 } satisfies PartnerTaskOutputRow;
     }));
     const current = this.partners.getPartner(partnerId);
     if (current.revision !== partner.revision || current.canonicalSessionId !== partner.canonicalSessionId
       || current.lifecycle !== partner.lifecycle || !sameSources(sources, this.sources(partnerId))) throw new PartnerTaskOutputChangedError();
-    return rows;
+    return forGlance ? rows.filter(row => row.readiness === "ready" && row.files.length > 0)
+      .sort((a, b) => b.completedAt! - a.completedAt!) : rows;
   }
 
   private sources(partnerId: string): readonly OutputSource[] {
@@ -76,11 +81,13 @@ export class PartnerTaskOutputProjection {
       kind: "task" as const, id: task.id, partnerId, parentSessionId: task.parentSessionId, sessionId: task.sessionId!, title: task.title,
       execution: task.execution, runIds: [...task.executionRunIds],
       revision: this.store.getSetting("service", "partner.session-tasks", task.id).revision,
+      ...(task.status === "completed" ? { completedAt: task.updatedAt } : {}),
       active: ["preparing", "queued", "running", "waiting", "unknown"].includes(task.status)
     }));
     const delegations = this.partners.listDelegations(partnerId).filter(row => row.requesterPartnerId === partnerId && row.childSessionId !== undefined).map(row => ({
       kind: "delegation" as const, id: row.id, partnerId, parentSessionId: row.parentSessionId, sessionId: row.childSessionId!, title: row.title,
       execution: 1, revision: row.revision, runIds: row.runId === undefined ? [] : [row.runId],
+      ...(row.status === "completed" ? { completedAt: row.completedAt ?? row.updatedAt } : {}),
       active: ["preparing", "queued", "running", "waiting", "unknown"].includes(row.status)
     }));
     return [...tasks, ...delegations].flatMap(source => {

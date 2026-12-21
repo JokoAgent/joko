@@ -43,13 +43,19 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, workspaceOwner,
   const rows = observation?.rows ?? [];
   const workspace = partnerGlanceWorkspace(observation, workspaceOwner, locale);
   const { grouped, matched } = webPartnerTasks(rows, snapshot, now);
-  const openTask = async (row: PartnerGlanceRow) => {
+  const openVerified = async (verify: (signal: AbortSignal) => Promise<() => void>, onFailure: () => void) => {
     const request = new AbortController(); opening.current?.abort(); opening.current = request;
+    const active = () => !request.signal.aborted && element.current?.open && !element.current.ownerDocument.hidden;
     try {
-      const sessionId = await confirmPartnerGlanceTask(api, partnerId, row, request.signal);
-      if (!request.signal.aborted && element.current?.open && !element.current.ownerDocument.hidden) { close(); onOpenTask(sessionId); }
-    } catch { if (!request.signal.aborted) setFailed(true); }
+      const navigate = await verify(request.signal);
+      if (active()) { close(); navigate(); }
+    } catch { if (active()) onFailure(); }
+    finally { if (opening.current === request) opening.current = undefined; }
   };
+  const openTask = (row: PartnerGlanceRow) => openVerified(async signal => {
+    const sessionId = await confirmPartnerGlanceTask(api, partnerId, row, signal, observation?.partnerRevision?.value);
+    return () => onOpenTask(sessionId);
+  }, () => setFailed(true));
   const references = rows.flatMap(row => {
     return (matched.get(row)?.codeHostPullRequests ?? []).map(ref => ({ ref, sessionId: row.sessionId }));
   });
@@ -59,7 +65,7 @@ export function PartnerAutonomyPanel({ api, partnerId, snapshot, workspaceOwner,
     if (!event.currentTarget.open) { opening.current?.abort(); setExpanded({}); setPage(undefined); setFailed(false); setLinkFailed(false); }
   }}><summary>{m.glance}</summary>
     <div className="partner-glance__content" aria-label={m.glance}>
-      <PartnerGlanceContents api={api} partnerId={partnerId} locale={locale} enabled={open} close={close} />
+      <PartnerGlanceContents api={api} partnerId={partnerId} locale={locale} enabled={open} close={close} openVerified={openVerified} />
       {failed && <p role="alert">{m.failed} <Button onClick={() => setRefresh(value => value + 1)}>{m.refresh}</Button></p>}
       {workspaceOwner && (observation?.workspaceUnavailable || observation?.workspace && !workspace) && <p role="alert">{m.workspaceFailed}
         <Button onClick={() => setRefresh(value => value + 1)}>{m.refresh}</Button></p>}
