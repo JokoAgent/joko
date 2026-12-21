@@ -26,6 +26,7 @@ import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom,
 import { createPackagedDesktopStartupEvidence, readLaunchedWindowsDesktopProcess, type OwnedWindowsDesktopProcess } from "./packaged-desktop-startup.js";
 import { observeNativeWorkspacePreview } from "./packaged-workspace-preview-native.js";
 import { verifyPackagedCredentialNotification } from "./packaged-credential-notification.js";
+import { verifyPackagedProviderSharing } from "./packaged-provider-sharing.js";
 
 const packagedIt = process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE?.trim() ? it : it.skip;
 const windowsPackagedIt = process.platform === "win32" ? packagedIt : it.skip;
@@ -139,6 +140,15 @@ async function managedOwner(page: Page) {
   if (!connectionId) throw new Error("The managed connection has no original owner.");
   return { connection, authKey, transport, connectionId };
 }
+
+packagedIt("keeps local Provider notes separate and exports only the original managed roster after picker confirmation",
+  { timeout: 170_000 }, async () => {
+    const { application, profilePath } = await launchSettingsDesktop(undefined, undefined, true);
+    const page = await application.firstWindow();
+    const { connection, transport, connectionId } = await managedOwner(page);
+    await connectManagedDesktop(page, connection.profileId);
+    await verifyPackagedProviderSharing(application, page, profilePath, transport, connectionId);
+  });
 
 if (process.platform === "linux" && process.env.GITHUB_ACTIONS === "true" && process.env.JOKO_TEST_NOTIFICATION_DAEMON) {
   packagedIt("opens the paired credential review from the original system notification without granting it",
