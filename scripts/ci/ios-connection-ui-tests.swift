@@ -1078,7 +1078,17 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(newTask, "New task")
         let project = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Project Pi-like Fake target")).firstMatch
         tapModelControl(project, "the original project on the new-task form")
-        tapModelControl(app.buttons["Model"].firstMatch, "Model on the new-task form")
+        wait(project, "exists == true AND selected == true", timeout: 15)
+        // Selecting a project inserts its native-session controls above Model.
+        // Finish that layout and expose the button before the single open tap.
+        let picker = app.buttons["Model"].firstMatch
+        let window = app.windows.firstMatch
+        for _ in 0..<4 {
+            if picker.exists && picker.isHittable && window.frame.contains(picker.frame) { break }
+            app.swipeUp()
+        }
+        wait(picker, "exists == true AND enabled == true AND hittable == true", timeout: 15)
+        picker.tap()
         _ = inspectModelFavorites()
         screenshot("15-new-task-model-favorites")
         try requireModelPickerReceipt("new-task")
