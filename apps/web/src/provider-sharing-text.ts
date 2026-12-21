@@ -8,6 +8,8 @@ export function providerSharingText(language = "en") {
     enableRemote: zh ? "先在远端 Agent 设置开启整机与对应供应商。" : "Enable this computer and Provider in the remote Agent settings first.",
     privateLink: zh ? "私有邀请链接" : "Private invitation link", linkRule: zh ? "5 分钟内有效，首次提交申请后锁定。请私下发给一人。" : "Valid for five minutes and locked by the first submitted application. Send it privately to one person.",
     expired: zh ? "邀请已过期" : "Invitation expired", copy: zh ? "复制链接" : "Copy link", applying: zh ? "申请使用" : "Applying for access",
+    copied: zh ? "邀请链接已复制。" : "Invitation copied.", copyFailed: zh ? "无法复制邀请链接，请重试。" : "Could not copy the invitation. Try again.",
+    changed: zh ? "邀请或原账号已变更，请刷新后再试。" : "The invitation or account changed. Refresh and try again.",
     compare: zh ? "通过其他渠道与对方核对四位码一致。" : "Compare these four digits with the other person through another channel.", code: zh ? "核对码" : "Comparison code",
     compared: zh ? "我已与申请人核对一致" : "I compared the digits with the applicant", approve: zh ? "同意" : "Approve", reject: zh ? "拒绝" : "Reject",
     pause: zh ? "暂停" : "Pause", resume: zh ? "恢复" : "Resume", remove: zh ? "撤销并删除成员" : "Revoke and remove member", noMembers: zh ? "尚无申请或成员。" : "No applications or members yet.",

@@ -1,6 +1,6 @@
-import { randomUuid } from "../web-crypto.js";
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type JSX } from "react";
-import { readRemoteModelAccess, toRemoteModelAccess, type ProviderSharingApi, type GetHostedAgentCatalogResponse, type ListProviderSharesResponse, type ProviderSharingPreview, type ProviderSharingRequest,
+import { randomUuid, sha256HexSync } from "../web-crypto.js";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type JSX } from "react";
+import { parseProviderSharingLink, readRemoteModelAccess, toRemoteModelAccess, type ProviderSharingApi, type GetHostedAgentCatalogResponse, type ListProviderSharesResponse, type ProviderSharingPreview, type ProviderSharingRequest,
   type ProviderSharingOwned, type ProviderSharingMember } from "@joko/contracts";
 import { Button, Pill } from "./ui.js";
 import { providerSharingText } from "../provider-sharing-text.js";
@@ -12,6 +12,28 @@ import "./provider-sharing.css";
 export interface ProviderSharingSettingsProps {
   readonly api: ProviderSharingApi; readonly nodeKey: string; readonly nodeName: string;
   readonly catalog: GetHostedAgentCatalogResponse | undefined; readonly language?: string; readonly initialLink?: string;
+  readonly readCatalog?: ((signal: AbortSignal) => Promise<GetHostedAgentCatalogResponse>) | undefined;
+  readonly endpointPublicKey?: string | undefined;
+}
+interface IssuedLink {
+  link: string; linkId: string; shareId: string; backendId: string; providerId: string; expiresAtMs: bigint;
+}
+function availableProviders(catalog?: GetHostedAgentCatalogResponse) {
+  const rows = (catalog?.remoteControlEnabled ? catalog.backends : []).flatMap(backend => backend.providers
+    .filter(provider => provider.connected && provider.remoteInvocationEnabled && provider.models.length && backend.backendId && provider.providerId)
+    .map(provider => {
+      const key = JSON.stringify([backend.backendId, provider.providerId]);
+      const displayName = `${backend.displayName} · ${provider.displayName}`;
+      const instance = JSON.stringify([key, backend.nodeId, backend.instanceGeneration.toString(), displayName]);
+      return { key, instance, displayName, backendId: backend.backendId, providerId: provider.providerId };
+    }));
+  return rows.filter(row => rows.filter(other => other.key === row.key).length === 1);
+}
+function stillIssued(owned: readonly ProviderSharingOwned[], link: IssuedLink): boolean {
+  const shares = owned.filter(share => share.shareId === link.shareId);
+  return shares.length === 1 && shares[0]!.backendId === link.backendId && shares[0]!.providerId === link.providerId
+    && shares[0]!.invitations.filter(row => row.linkId === link.linkId && row.expiresAtMs === link.expiresAtMs).length === 1
+    && link.expiresAtMs > BigInt(Date.now());
 }
 interface Owner { readonly api: ProviderSharingApi; readonly nodeKey: string; readonly lifetime: AbortController; reading: boolean; writing: boolean; readId: number; }
 /** An ordinary Home page. Invitation fragments never enter the route history,
@@ -19,23 +41,39 @@ interface Owner { readonly api: ProviderSharingApi; readonly nodeKey: string; re
 export function ProviderSharingSettings(props: ProviderSharingSettingsProps): JSX.Element {
   return <ProviderSharingPanel key={props.nodeKey} {...props} />;
 }
-function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, language, initialLink }: ProviderSharingSettingsProps): JSX.Element {
+function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, endpointPublicKey, language, initialLink }: ProviderSharingSettingsProps): JSX.Element {
   const text = providerSharingText(language), current = useRef<Owner | undefined>(undefined);
   const tabId = useId();
   const [value, setValue] = useState<Omit<ListProviderSharesResponse, "$typeName">>(), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(false);
   const [tab, setTab] = useState<"owned" | "received">(initialLink ? "received" : "owned");
   const [name, setName] = useState(nodeName), [providerKey, setProviderKey] = useState("");
   const [link, setLink] = useState(initialLink ?? ""), [preview, setPreview] = useState<ProviderSharingPreview>();
-  const [issued, setIssued] = useState<{ readonly link: string; readonly expiresAtMs: bigint }>(), [now, setNow] = useState(Date.now());
+  const [issued, setIssued] = useState<IssuedLink>(), [now, setNow] = useState(Date.now());
+  const [notice, setNotice] = useState<"copied" | "copyFailed" | "changed" | "expired">();
   const [compared, setCompared] = useState<ReadonlySet<string>>(new Set());
-  const providers = (catalog?.remoteControlEnabled ? catalog.backends : []).flatMap(backend => backend.providers.filter(provider => provider.connected && provider.remoteInvocationEnabled && provider.models.length)
-    .map(provider => ({ backendId: backend.backendId, providerId: provider.providerId, displayName: `${backend.displayName} · ${provider.displayName}` })));
-  const selected = providers.find(provider => JSON.stringify([provider.backendId, provider.providerId]) === providerKey) ?? providers[0];
+  const providers = availableProviders(catalog);
+  const selected = providers.find(provider => provider.key === providerKey) ?? providers[0];
+  const selection = useRef<AbortController | undefined>(undefined);
+  useLayoutEffect(() => {
+    const active = new AbortController();
+    selection.current = active;
+    setIssued(undefined); setNotice(undefined);
+    return () => active.abort();
+  }, [api, nodeKey, selected?.instance, endpointPublicKey, name, tab]);
+  useEffect(() => {
+    if (issued && issued.expiresAtMs <= BigInt(now)) { setIssued(undefined); setNotice("expired"); }
+  }, [issued, now]);
   const live = (owner: Owner) => current.current === owner && !owner.lifetime.signal.aborted;
   const read = useCallback(async (refresh: boolean) => {
     const owner = current.current; if (!owner || owner.api !== api || owner.nodeKey !== nodeKey || owner.reading || owner.writing) return;
     owner.reading = true; const readId = ++owner.readId;
-    try { const result = await (refresh ? api.refresh(owner.lifetime.signal) : api.list(owner.lifetime.signal)); if (live(owner) && owner.readId === readId) { setValue(result); setError(false); } }
+    try {
+      const result = await (refresh ? api.refresh(owner.lifetime.signal) : api.list(owner.lifetime.signal));
+      if (live(owner) && owner.readId === readId) {
+        setValue(result); setError(false);
+        setIssued(previous => previous && stillIssued(result.owned, previous) ? previous : undefined);
+      }
+    }
     catch { if (live(owner) && owner.readId === readId) setError(true); }
     finally { owner.reading = false; if (live(owner)) setLoading(false); }
   }, [api, nodeKey]);
@@ -51,9 +89,45 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, language, initi
     catch { if (live(owner)) setError(true); }
     finally { owner.writing = false; if (live(owner)) { setBusy(false); void read(true); } }
   };
-  const createLink = (event: FormEvent) => { event.preventDefault(); if (!selected || !name.trim()) return;
-    void action(async signal => { const result = await api.createLink({ operationId: randomUuid(), backendId: selected.backendId, providerId: selected.providerId,
-      providerName: selected.displayName, owner: { name: name.trim() } }, signal); if (current.current?.lifetime.signal === signal) setIssued(result); }); };
+  const withProvider = (work: (signal: AbortSignal, provider: typeof providers[number]) => Promise<void>) => {
+    const active = selection.current;
+    if (!active || active.signal.aborted || !selected || !readCatalog) return;
+    void action(async lifetime => {
+      const signal = AbortSignal.any([lifetime, active.signal]);
+      setNotice(undefined);
+      try {
+        const latest = availableProviders(await readCatalog(signal));
+        if (signal.aborted) return;
+        if (!latest.some(row => row.instance === selected.instance)) { setIssued(undefined); setNotice("changed"); return; }
+        await work(signal, selected);
+      } catch (reason) { if (!signal.aborted) throw reason; }
+    });
+  };
+  const createLink = (event: FormEvent) => {
+    event.preventDefault();
+    if (!name.trim()) return;
+    withProvider(async (signal, provider) => {
+      setIssued(undefined);
+      const { backendId, providerId, displayName } = provider;
+      const result = await api.createLink({ operationId: randomUuid(), backendId, providerId, providerName: displayName, owner: { name: name.trim() } }, signal);
+      if (signal.aborted) return;
+      const parsed = parseProviderSharingLink(result.link);
+      const next = { backendId, providerId, shareId: result.share?.shareId ?? "", link: result.link, linkId: result.linkId, expiresAtMs: result.expiresAtMs };
+      if (!result.share || !next.shareId || !stillIssued([result.share], next)
+        || sha256HexSync(new TextEncoder().encode(parsed.secret)) !== next.linkId
+        || endpointPublicKey && parsed.endpointPublicKey !== endpointPublicKey) { setNotice("changed"); return; }
+      setIssued(next);
+    });
+  };
+  const copy = (original: IssuedLink) => withProvider(async signal => {
+    const latest = await api.list(signal);
+    if (signal.aborted) return;
+    if (!stillIssued(latest.owned, original)) { setIssued(undefined); setNotice("changed"); return; }
+    try {
+      await navigator.clipboard.writeText(original.link);
+      if (!signal.aborted) setNotice("copied");
+    } catch { if (!signal.aborted) setNotice("copyFailed"); }
+  });
   const inspect = (event: FormEvent) => { event.preventDefault(); setPreview(undefined); void action(async signal => {
     const result = await api.preview(link.trim(), signal); if (current.current?.lifetime.signal === signal) setPreview(result.preview); }); };
   const approve = (request: ProviderSharingRequest, allowed: boolean) => { if (allowed && !compared.has(request.requestId)) return;
@@ -73,13 +147,14 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, language, initi
     {tab === "owned" ? <div role="tabpanel" id={`${tabId}-panel`} aria-labelledby={`${tabId}-owned`} tabIndex={0}>
       <form onSubmit={createLink} className="settings-card">
         <label>{text.name}<input value={name} maxLength={200} onChange={event => setName(event.target.value)} disabled={busy} autoComplete="name" /></label>
-        <label>{text.provider}<select value={selected ? JSON.stringify([selected.backendId, selected.providerId]) : ""} onChange={event => setProviderKey(event.target.value)} disabled={busy || !providers.length}>
-          {providers.map(provider => <option key={JSON.stringify([provider.backendId, provider.providerId])} value={JSON.stringify([provider.backendId, provider.providerId])}>{provider.displayName}</option>)}
+        <label>{text.provider}<select value={selected?.key ?? ""} onChange={event => setProviderKey(event.target.value)} disabled={busy || !providers.length}>
+          {providers.map(provider => <option key={provider.key} value={provider.key}>{provider.displayName}</option>)}
         </select></label>
         {!providers.length && <p>{text.enableRemote}</p>}
-        <Button type="submit" tone="primary" disabled={disabled || !selected || !name.trim()}>{text.createLink}</Button>
+        <Button type="submit" tone="primary" disabled={disabled || !selected || !readCatalog || !name.trim()}>{text.createLink}</Button>
         {issued && <div className="provider-sharing-invitation"><label>{Number(issued.expiresAtMs) > now ? text.privateLink : text.expired}<input readOnly value={issued.link} onFocus={event => event.currentTarget.select()} aria-label={text.privateLink} /></label>
-          <p>{text.linkRule}</p><Button disabled={Number(issued.expiresAtMs) <= now} onClick={() => { void navigator.clipboard?.writeText(issued.link).catch(() => setError(true)); }}>{text.copy}</Button></div>}
+          <p>{text.linkRule}</p><Button disabled={disabled || Number(issued.expiresAtMs) <= now} onClick={() => copy(issued)}>{text.copy}</Button></div>}
+        {notice && (issued || notice === "changed" || notice === "expired") && <p role={notice === "copied" ? "status" : "alert"}>{text[notice]}</p>}
       </form>
       {value?.owned.map(share => <article className="settings-card" key={share.shareId}>
         <h4>{share.providerName}</h4>

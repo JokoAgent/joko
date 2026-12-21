@@ -5,9 +5,10 @@ import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProviderSharingSettings } from "./ProviderSharingSettings.js";
+import { sha256HexSync } from "../web-crypto.js";
 const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); });
-afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
+afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
 function fixture() {
   let value = create(contract.ListProviderSharesResponseSchema, { owned: [{ shareId: "share", providerName: "Shared Provider", members: [{ memberId: "member", generation: 1n, person: { name: "Member" }, status: "active" }],
     requests: [{ requestId: "request", pairingCode: "0123", person: { name: "Applicant" }, status: "pending" }],
@@ -29,6 +30,119 @@ async function mount(f: ReturnType<typeof fixture>, nodeKey = "home") {
   await act(async () => root.render(<ProviderSharingSettings api={f.api} nodeKey={nodeKey} nodeName="Owner" catalog={f.catalog} language="en" />)); return { container, root };
 }
 function button(container: HTMLElement, label: string) { const result = [...container.querySelectorAll("button")].find(row => row.textContent === label); if (!result) throw new Error(`Missing ${label}`); return result; }
+async function privateLinkForm() {
+  const f = fixture(), secret = "a".repeat(43), endpointPublicKey = `ed25519:${"a".repeat(64)}`;
+  const linkId = sha256HexSync(new TextEncoder().encode(secret)), expiresAtMs = BigInt(Date.now() + 300_000);
+  const link = contract.buildProviderSharingLink("http://127.0.0.1:4000", secret, endpointPublicKey);
+  const original = f.catalog.backends[0]!;
+  original.nodeId = "original";
+  original.instanceGeneration = 3n;
+  original.providers.push({ ...original.providers[0]!, providerId: "other", displayName: "Other" });
+  const directory = create(contract.ListProviderSharesResponseSchema, { owned: [{ shareId: "share", backendId: "native",
+    providerId: "provider", invitations: [{ linkId, expiresAtMs }] }] });
+  const issued = create(contract.CreateProviderShareLinkResponseSchema, { link, linkId, expiresAtMs, share: directory.owned[0]! });
+  f.createLink.mockResolvedValue(issued);
+  f.refresh.mockResolvedValue(directory);
+  f.list.mockResolvedValue(directory);
+  const readCatalog = vi.fn(async () => f.catalog), writeText = vi.fn(async (_value: string) => {});
+  vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const render = async () => act(async () => root.render(<ProviderSharingSettings api={f.api} nodeKey="home" nodeName="Owner"
+    catalog={f.catalog} readCatalog={readCatalog} endpointPublicKey={endpointPublicKey} language="en" />));
+  await render();
+  const generate = async () => act(async () => button(container, "Generate invitation link").click());
+  const copy = async () => act(async () => button(container, "Copy link").click());
+  const field = () => container.querySelector<HTMLInputElement>('input[aria-label="Private invitation link"]');
+  return { ...f, container, original, issued, link, readCatalog, writeText, render, generate, copy, field };
+}
+it.each(["selection", "instance", "computer", "disabled", "withdrawn"])("retires the Web private link on %s and never restores it from the old receipt", async change => {
+  const f = await privateLinkForm();
+  await f.generate();
+  expect(f.field()?.value).toBe(f.link);
+  if (change === "selection") {
+    const select = f.container.querySelector("select")!;
+    for (const index of [1, 0]) await act(async () => {
+      select.selectedIndex = index; select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  } else if (change === "withdrawn") {
+    f.refresh.mockResolvedValueOnce(create(contract.ListProviderSharesResponseSchema));
+    await act(async () => button(f.container, "Refresh").click());
+  } else {
+    if (change === "instance") f.original.instanceGeneration++;
+    if (change === "computer") f.original.nodeId = "other";
+    if (change === "disabled") f.original.providers[0]!.remoteInvocationEnabled = false;
+    await f.render();
+    f.original.instanceGeneration = 3n; f.original.nodeId = "original"; f.original.providers[0]!.remoteInvocationEnabled = true;
+    await f.render();
+  }
+  expect(f.field()).toBeNull();
+  expect(f.writeText).not.toHaveBeenCalled();
+});
+it.each(["expired", "withdrawn", "replacement"])("rechecks the original Web private link before copying (%s)", async problem => {
+  const f = await privateLinkForm();
+  await f.generate();
+  if (problem === "expired") vi.spyOn(Date, "now").mockReturnValue(Number(f.issued.expiresAtMs));
+  if (problem === "withdrawn") f.list.mockResolvedValueOnce(create(contract.ListProviderSharesResponseSchema));
+  if (problem === "replacement") f.readCatalog.mockResolvedValueOnce(create(contract.GetHostedAgentCatalogResponseSchema,
+    { ...f.catalog, backends: [{ ...f.original, instanceGeneration: 4n }] }));
+  await f.copy();
+  expect(f.writeText).not.toHaveBeenCalled();
+  expect(f.field()).toBeNull();
+});
+it.each(["secret", "provider", "other endpoint", "missing link"])("rejects a mismatched Web private link receipt (%s)", async problem => {
+  const f = await privateLinkForm();
+  if (problem === "secret") f.issued.link = contract.buildProviderSharingLink("http://127.0.0.1:4000", "b".repeat(43), `ed25519:${"a".repeat(64)}`);
+  if (problem === "provider") f.issued.share!.providerId = "other";
+  if (problem === "other endpoint") f.issued.link = contract.buildProviderSharingLink("http://127.0.0.1:4000", "a".repeat(43), `ed25519:${"b".repeat(64)}`);
+  if (problem === "missing link") f.issued.share!.invitations = [];
+  await f.generate();
+  expect(f.field()).toBeNull();
+  expect(f.writeText).not.toHaveBeenCalled();
+});
+it("keeps a failed Web private link copy retryable and reports only a successful clipboard write", async () => {
+  const f = await privateLinkForm();
+  await f.generate();
+  f.writeText.mockRejectedValueOnce(new Error("blocked"));
+  await f.copy();
+  expect(f.container.textContent).toContain("Could not copy the invitation");
+  await f.copy();
+  expect(f.writeText.mock.calls).toEqual([[f.link], [f.link]]);
+  expect(f.container.textContent).toContain("Invitation copied");
+  expect(f.container.textContent).not.toContain("Could not copy the invitation");
+});
+it("blocks Web private link creation when the original instance changed before the catalog refreshed", async () => {
+  const f = await privateLinkForm();
+  f.readCatalog.mockResolvedValueOnce(create(contract.GetHostedAgentCatalogResponseSchema,
+    { ...f.catalog, backends: [{ ...f.original, instanceGeneration: 4n }] }));
+  await f.generate();
+  expect(f.createLink).not.toHaveBeenCalled();
+  expect(f.field()).toBeNull();
+  expect(f.container.textContent).toContain("The invitation or account changed");
+});
+it.each(["create", "copy"])("retires a late Web private link %s after the user leaves the issuing page", async step => {
+  const f = await privateLinkForm();
+  let release!: () => void;
+  if (step === "create") {
+    f.createLink.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(f.issued); }));
+    await f.generate();
+  } else {
+    await f.generate();
+    f.list.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(create(contract.ListProviderSharesResponseSchema, { owned: [f.issued.share!] }));
+    }));
+    await f.copy();
+  }
+  await act(async () => button(f.container, "Received").click());
+  await act(async () => button(f.container, "Shared by me").click());
+  await act(async () => release());
+  expect(f.writeText).not.toHaveBeenCalled();
+  expect(f.field()).toBeNull();
+  await f.generate();
+  expect(f.field()?.value).toBe(f.link);
+});
 it("requires the human comparison before approval and keeps member and original issuer reshare decisions separate", async () => {
   const f = fixture(), { container } = await mount(f);
   expect(container.querySelector("output")?.textContent).toBe("0123");
