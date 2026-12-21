@@ -6188,13 +6188,14 @@ describe("explicit saved-computer usage reads", () => {
     return { app, saved, network, remote, owner, history };
   }
 
+  const unusedLinkId = createHash("sha256").update("x".repeat(43)).digest("hex");
   async function sharingFixture() {
     const setup = await fixture();
     const { network, remote } = setup;
     const expiresAtMs = BigInt(Date.parse("2026-03-16T13:04:00Z"));
     const directory = create(ListProviderSharesResponseSchema, { owned: [{
       shareId: "share-1", backendId: "native", providerId: "account", providerName: "Native · Plan",
-      invitations: [{ linkId: "unused", expiresAtMs }],
+      invitations: [{ linkId: unusedLinkId, expiresAtMs }],
       requests: [{ requestId: "apply", status: "pending", shareId: "share-1", pairingCode: "0123", expiresAtMs }],
       members: [{ memberId: "member", generation: 4n, status: "active" }],
       reshares: [{ id: "onward", shareId: "share-1", memberId: "member", state: "pending" }]
@@ -6212,7 +6213,7 @@ describe("explicit saved-computer usage reads", () => {
     const api: MobileProviderSharingApi = {
       list: vi.fn(async () => directory), catalog: vi.fn(async () => catalog),
       decide: vi.fn(async () => create(DecideProviderShareRequestResponseSchema, { share: { ...share, requests: [] } })),
-      createLink: vi.fn(async () => create(CreateProviderShareLinkResponseSchema, { link, linkId: "unused", expiresAtMs, share })),
+      createLink: vi.fn(async () => create(CreateProviderShareLinkResponseSchema, { link, linkId: unusedLinkId, expiresAtMs, share })),
       revokeLink: vi.fn(async () => create(RevokeProviderShareLinkResponseSchema, { share: { ...share, invitations: [] } })),
       member: vi.fn(async () => create(SetProviderShareMemberResponseSchema, { share: { ...share, members: [], reshares: [] } })),
       reshare: vi.fn()
@@ -6243,12 +6244,12 @@ describe("explicit saved-computer usage reads", () => {
     }
     await receipt.execute("remove", { kind: "member", shareId: "share-1", memberId: "member", generation: 4n, action: "remove" }, signal);
     expect(api.member).toHaveBeenCalledWith({ operationId: "remove", shareId: "share-1", memberId: "member", generation: 4n, action: "remove" }, expect.any(AbortSignal));
-    const { updated } = await receipt.execute("withdraw", { kind: "revoke", shareId: "share-1", linkId: "unused" }, signal);
+    const { updated } = await receipt.execute("withdraw", { kind: "revoke", shareId: "share-1", linkId: unusedLinkId }, signal);
     expect(updated.shares[0]!.invitations).toEqual([]);
-    expect(receipt.shares[0]!.invitations[0]!.linkId).toBe("unused");
+    expect(receipt.shares[0]!.invitations[0]!.linkId).toBe(unusedLinkId);
     expect(updated.ownerKey).toBe(receipt.ownerKey);
     expect(updated.isCurrent()).toBe(true);
-    expect(api.revokeLink).toHaveBeenCalledWith({ operationId: "withdraw", shareId: "share-1", linkId: "unused" }, expect.any(AbortSignal));
+    expect(api.revokeLink).toHaveBeenCalledWith({ operationId: "withdraw", shareId: "share-1", linkId: unusedLinkId }, expect.any(AbortSignal));
     share.invitations = [];
     await expect(receipt.verifyInvitation(invitation!, signal)).rejects.toThrow();
     expect(app.state.selectedId).toBe(selected);
@@ -6258,7 +6259,7 @@ describe("explicit saved-computer usage reads", () => {
 
   it("rejects a provider share withdrawal receipt that keeps the selected invitation or swaps accounts", async () => {
     const { api, receipt, signal, share } = await sharingFixture();
-    const withdraw = { kind: "revoke" as const, shareId: share.shareId, linkId: "unused" };
+    const withdraw = { kind: "revoke" as const, shareId: share.shareId, linkId: unusedLinkId };
     vi.mocked(api.list).mockResolvedValueOnce(create(ListProviderSharesResponseSchema, { owned: [{ ...share, providerId: "unrelated" }] }));
     await expect(receipt.execute("withdraw", withdraw, signal)).rejects.toThrow();
     expect(api.revokeLink).not.toHaveBeenCalled();
@@ -6266,7 +6267,7 @@ describe("explicit saved-computer usage reads", () => {
       vi.mocked(api.revokeLink).mockResolvedValueOnce(create(RevokeProviderShareLinkResponseSchema, { share: invalid }));
       await expect(receipt.execute("withdraw", withdraw, signal)).rejects.toThrow();
     }
-    expect(receipt.shares[0]!.invitations[0]!.linkId).toBe("unused");
+    expect(receipt.shares[0]!.invitations[0]!.linkId).toBe(unusedLinkId);
   });
 
   it.each([true, false])("rejects a provider share decision that still lists the pending request (approve=%s)", async approve => {
@@ -6355,7 +6356,7 @@ describe("explicit saved-computer usage reads", () => {
     expect(api.reshare).not.toHaveBeenCalled();
     expect(api.member).not.toHaveBeenCalled();
     await receipt.execute("reject", { ...decision, approve: false }, signal);
-    await receipt.execute("revoke", { kind: "revoke", shareId: share.shareId, linkId: "unused" }, signal);
+    await receipt.execute("revoke", { kind: "revoke", shareId: share.shareId, linkId: unusedLinkId }, signal);
     expect(api.decide).toHaveBeenCalledExactlyOnceWith("reject", "apply", false, expect.any(AbortSignal));
     expect(api.revokeLink).toHaveBeenCalledOnce();
   });
@@ -6364,11 +6365,25 @@ describe("explicit saved-computer usage reads", () => {
     const { app, api, receipt, signal, share, link } = await sharingFixture();
     vi.mocked(api.createLink).mockImplementationOnce(async () => {
       app.setForeground(false);
-      return create(CreateProviderShareLinkResponseSchema, { link, linkId: "unused", expiresAtMs: share.invitations[0]!.expiresAtMs, share });
+      return create(CreateProviderShareLinkResponseSchema, { link, linkId: unusedLinkId, expiresAtMs: share.invitations[0]!.expiresAtMs, share });
     });
     await expect(receipt.execute("invite", { kind: "issue", name: "Me", provider: receipt.providers[0]! }, signal)).rejects.toThrow();
     expect(api.createLink).toHaveBeenCalledTimes(1);
     expect(receipt.isCurrent()).toBe(false);
+  });
+
+  it.each(["secret", "endpoint"])("rejects a provider share invitation whose private %s differs on issue or copy", async changed => {
+    const { remote, api, receipt, share, signal } = await sharingFixture();
+    const substitute = buildProviderSharingLink("https://computer.example", (changed === "secret" ? "y" : "x").repeat(43),
+      changed === "endpoint" ? `ed25519:${"f".repeat(64)}` : remote.endpointPublicKey);
+    const action = { kind: "issue" as const, name: "Me", provider: receipt.providers[0]! };
+    vi.mocked(api.createLink).mockResolvedValueOnce(create(CreateProviderShareLinkResponseSchema, {
+      share, linkId: unusedLinkId, expiresAtMs: share.invitations[0]!.expiresAtMs, link: substitute
+    }));
+    await expect.soft(receipt.execute("substituted", action, signal)).rejects.toThrow();
+    const { invitation } = await receipt.execute("original", action, signal);
+    await receipt.verifyInvitation(invitation!, signal);
+    await expect(receipt.verifyInvitation({ ...invitation!, link: substitute }, signal)).rejects.toThrow();
   });
 
   it("only inspects the chosen profile, checks it twice and leaves the active task and automatic pairing alone", async () => {

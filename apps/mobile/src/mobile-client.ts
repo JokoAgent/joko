@@ -4675,7 +4675,8 @@ export class MobileClient {
           if (shares.filter(row => sameProvider(row, share)).length !== 1) throw new CredentialIdentityError();
           return { updated: receiptFor({ providers: latest.providers, shares }), invitation };
         }),
-        verifyInvitation: (invitation, active) => verified(active, async (_api, latest) => checkInvitation(latest, invitation, this.now()))
+        verifyInvitation: (invitation, active) => verified(active, async (_api, latest) =>
+          checkInvitation(latest, invitation, this.now(), original.credential.endpointPublicKey))
       });
       return receiptFor(directory);
     });

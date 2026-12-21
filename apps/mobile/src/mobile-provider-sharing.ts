@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { parseProviderSharingLink, type GetHostedAgentCatalogResponse, type ProviderSharingApi,
   type ProviderSharingOwned } from "@joko/contracts";
 
@@ -63,7 +65,11 @@ export async function readShareDirectory(api: MobileProviderSharingApi, signal: 
   return { providers: providers.filter(provider => providers.filter(row => sameProvider(row, provider)).length === 1), shares: owned };
 }
 
-export function checkInvitation(directory: MobileShareDirectory, invitation: MobilePrivateInvitation, now: number) {
+export function checkInvitation(directory: MobileShareDirectory, invitation: MobilePrivateInvitation, now: number, endpointPublicKey: string | undefined) {
+  const parsed = parseProviderSharingLink(invitation.link);
+  // The host identifies the unused invitation by the SHA-256 digest of its private secret.
+  if (bytesToHex(sha256(new TextEncoder().encode(parsed.secret))) !== invitation.linkId
+    || endpointPublicKey && parsed.endpointPublicKey !== endpointPublicKey) changed();
   const share = unique(directory.shares, row => row.shareId === invitation.shareId);
   const provider = unique(directory.providers, row => sameProvider(row, share));
   if (!sameProviderInstance(provider, invitation.provider)) changed();
@@ -109,12 +115,10 @@ export async function applyShareAction(api: MobileProviderSharingApi, displayed:
   if (action.kind === "issue") {
     const { backendId, providerId, name: providerName } = action.provider;
     const result = await api.createLink({ operationId, backendId, providerId, providerName, owner: { name: action.name.trim() } }, signal);
-    const parsed = parseProviderSharingLink(result.link);
-    if (!result.share || !sameProvider(result.share, action.provider) || !result.linkId || !result.share.shareId
-      || endpointPublicKey && parsed.endpointPublicKey !== endpointPublicKey) changed();
+    if (!result.share || !sameProvider(result.share, action.provider) || !result.linkId || !result.share.shareId) changed();
     const invitation = { provider: action.provider, linkId: result.linkId, link: result.link,
       expiresAt: Number(result.expiresAtMs), shareId: result.share.shareId };
-    checkInvitation({ providers: [action.provider], shares: [result.share] }, invitation, now());
+    checkInvitation({ providers: [action.provider], shares: [result.share] }, invitation, now(), endpointPublicKey);
     return { share: result.share, invitation };
   }
   const { shareId } = action;
