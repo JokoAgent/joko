@@ -5,6 +5,8 @@ import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProviderSharingSettings } from "./ProviderSharingSettings.js";
+import { ProviderSharingOwnerSettings } from "./ProviderSharingOwnerSettings.js";
+import type { AppController } from "../controller.js";
 import { sha256HexSync } from "../web-crypto.js";
 const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); });
@@ -32,6 +34,33 @@ async function mount(f: ReturnType<typeof fixture>, nodeKey = "home") {
   await render(); return { container, root, render };
 }
 function button(container: HTMLElement, label: string) { const result = [...container.querySelectorAll("button")].find(row => row.textContent === label); if (!result) throw new Error(`Missing ${label}`); return result; }
+it("retries the original owner catalog from Refresh without granting against a failed or disconnected directory", async () => {
+  const f = fixture();
+  const state = { activeProfile: { id: "profile", serverId: "source", origin: "https://owner.test", name: "Owner" },
+    connectionState: "connected", connectionGeneration: 1, effectiveLocale: "en" };
+  const controller = { state, providerSharing: f.api, readProviderSharingCatalog: f.readCatalog } as unknown as AppController;
+  const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+  roots.push(root);
+  const render = async () => act(async () => root.render(<ProviderSharingOwnerSettings controller={controller} />));
+  f.readCatalog.mockRejectedValueOnce(new Error("offline"));
+  await render();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Could not load the Provider list");
+  expect(container.textContent).not.toContain("Enable this computer");
+  expect(button(container, "Generate invitation link").disabled).toBe(true);
+  await act(async () => button(container, "Refresh").click());
+  expect(f.readCatalog).toHaveBeenCalledTimes(2);
+  expect(button(container, "Generate invitation link").disabled).toBe(false);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  state.connectionState = "disconnected";
+  await render();
+  expect(container.childElementCount).toBe(0);
+  expect(f.readCatalog).toHaveBeenCalledTimes(2);
+  f.readCatalog.mockResolvedValueOnce(create(contract.GetHostedAgentCatalogResponseSchema, { ...f.catalog, format: 2 }));
+  state.connectionState = "connected";
+  await render();
+  expect(button(container, "Generate invitation link").disabled).toBe(true);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Could not load the Provider list");
+});
 async function privateLinkForm() {
   const f = fixture(), secret = "a".repeat(43), endpointPublicKey = `ed25519:${"a".repeat(64)}`;
   const linkId = sha256HexSync(new TextEncoder().encode(secret)), expiresAtMs = BigInt(Date.now() + 300_000);

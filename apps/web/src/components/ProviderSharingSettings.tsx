@@ -15,6 +15,8 @@ export interface ProviderSharingSettingsProps {
   readonly api: ProviderSharingApi; readonly nodeKey: string; readonly nodeName: string;
   readonly catalog: GetHostedAgentCatalogResponse | undefined; readonly language?: string; readonly initialLink?: string;
   readonly readCatalog?: ((signal: AbortSignal) => Promise<GetHostedAgentCatalogResponse>) | undefined;
+  readonly refreshCatalog?: (() => Promise<void>) | undefined;
+  readonly catalogFailed?: boolean;
   readonly endpointPublicKey?: string | undefined;
 }
 interface IssuedLink {
@@ -63,7 +65,7 @@ interface Owner { readonly api: ProviderSharingApi; readonly nodeKey: string; re
 export function ProviderSharingSettings(props: ProviderSharingSettingsProps): JSX.Element {
   return <ProviderSharingPanel key={props.nodeKey} {...props} />;
 }
-function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, endpointPublicKey, language, initialLink }: ProviderSharingSettingsProps): JSX.Element {
+function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, refreshCatalog, catalogFailed, endpointPublicKey, language, initialLink }: ProviderSharingSettingsProps): JSX.Element {
   const text = providerSharingText(language), current = useRef<Owner | undefined>(undefined);
   const tabId = useId();
   const [value, setValue] = useState<Omit<ListProviderSharesResponse, "$typeName">>(), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(false);
@@ -194,7 +196,7 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, en
     <div className="settings-actions"><div role="tablist" aria-label={text.title} className="settings-actions">
       {(["owned", "received"] as const).map(value => <Button key={value} id={`${tabId}-${value}`} role="tab" aria-selected={tab === value} aria-controls={`${tabId}-panel`} tabIndex={tab === value ? 0 : -1} tone={tab === value ? "primary" : "secondary"} onKeyDown={event => { moveTablistSelection(event, "horizontal"); }} onClick={() => setTab(value)}>{text[value]}</Button>)}
       </div>
-      <Button disabled={disabled} onClick={() => { void read(true); }}>{text.refresh}</Button>
+      <Button disabled={disabled} onClick={() => { void read(true); void refreshCatalog?.(); }}>{text.refresh}</Button>
     </div>
     {error && <p role="alert">{text.unknown}</p>}
     {loading && <p role="status">{text.loading}</p>}
@@ -204,7 +206,7 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, en
         <label>{text.provider}<select value={selected?.key ?? ""} onChange={event => setProviderKey(event.target.value)} disabled={busy || !providers.length}>
           {providers.map(provider => <option key={provider.key} value={provider.key}>{provider.displayName}</option>)}
         </select></label>
-        {!providers.length && <p>{text.enableRemote}</p>}
+        {catalogFailed ? <p role="alert">{text.catalogFailed}</p> : catalog && !providers.length && <p>{text.enableRemote}</p>}
         <Button type="submit" tone="primary" disabled={disabled || !selected || !readCatalog || !name.trim()}>{text.createLink}</Button>
         {issued && <div className="provider-sharing-invitation"><label>{Number(issued.expiresAtMs) > now ? text.privateLink : text.expired}<input readOnly value={issued.link} onFocus={event => event.currentTarget.select()} aria-label={text.privateLink} /></label>
           <p>{text.linkRule}</p><Button disabled={disabled || Number(issued.expiresAtMs) <= now} onClick={() => copy(issued)}>{text.copy}</Button></div>}

@@ -6,6 +6,7 @@ export function providerSharingText(language = "en") {
     loading: zh ? "正在读取分享…" : "Loading shares…", unknown: zh ? "尚未确认结果。刷新查询原操作后再继续。" : "The outcome is unconfirmed. Refresh the original operation before continuing.",
     name: zh ? "对方看到的姓名" : "Name shown to the other person", provider: zh ? "供应商" : "Provider", createLink: zh ? "生成邀请链接" : "Generate invitation link",
     enableRemote: zh ? "先在远端 Agent 设置开启整机与对应供应商。" : "Enable this computer and Provider in the remote Agent settings first.",
+    catalogFailed: zh ? "未能读取供应商列表。请点“刷新”重试。" : "Could not load the Provider list. Select Refresh to try again.",
     privateLink: zh ? "私有邀请链接" : "Private invitation link", linkRule: zh ? "5 分钟内有效，首次提交申请后锁定。请私下发给一人。" : "Valid for five minutes and locked by the first submitted application. Send it privately to one person.",
     expired: zh ? "邀请已过期" : "Invitation expired", copy: zh ? "复制链接" : "Copy link", applying: zh ? "申请使用" : "Applying for access",
     copied: zh ? "邀请链接已复制。" : "Invitation copied.", copyFailed: zh ? "无法复制邀请链接，请重试。" : "Could not copy the invitation. Try again.",
