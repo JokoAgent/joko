@@ -62,6 +62,7 @@ export interface DesktopAwayGuardService {
   readonly preview: () => Promise<AwayGuardPreviewResult>;
   readonly activateNow: () => Promise<void>;
   readonly coverRemoteExit: () => Promise<void>;
+  readonly coverLockFailure: (current: () => boolean) => Promise<void>;
   readonly isEnabled: () => boolean;
   readonly isCoverUp: () => boolean;
   readonly configureShortcut: (accelerator: string | null) => boolean;
@@ -156,7 +157,7 @@ export async function createDesktopAwayGuardService(
 
   // The input helper can confirm the lock before Electron delivers its event.
   // Until the old windows retire, the same overlay cannot own a new cover.
-  const lockBlocksCover = (): boolean => screenLocked || settleTimer !== null;
+  const lockBlocksCover = (): boolean => screenLocked || settleTimer !== null || heldUntilLocked;
   const stopMasksUnderLockScreen = (): void => {
     if (settleTimer) return;
     lockTransition++;
@@ -316,7 +317,7 @@ export async function createDesktopAwayGuardService(
     },
     awayAfterMs: currentAwayAfterMs,
     keepDisplayAwake: setDisplayAwake,
-    showMasks: async () => {
+    showMasks: async (ownerCurrent) => {
       if (heldUntilLocked) {
         if (!screenLocked) throw new Error("DESKTOP_LOCK_PENDING");
         releaseHeld();
@@ -325,7 +326,7 @@ export async function createDesktopAwayGuardService(
       coverLockTransition = lockTransition;
       restoreWindow = BrowserWindow.getFocusedWindow();
       try {
-        await overlay.show(() => !stopped && current === showGeneration);
+        await overlay.show(() => !stopped && current === showGeneration && (!ownerCurrent || ownerCurrent()));
       } catch (error) {
         restoreFront();
         throw error;
@@ -679,8 +680,23 @@ export async function createDesktopAwayGuardService(
     preview,
     activateNow,
     coverRemoteExit: async () => {
-      if (!controller) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+      if (!controller || stopped) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
       await controller.coverRemoteExit();
+    },
+    coverLockFailure: async current => {
+      if (!controller || stopped) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+      if (!current()) throw new Error("DESKTOP_LEASE_EXPIRED");
+      if (lockBlocksCover()) return;
+      const transition = lockTransition;
+      const valid = () => !stopped && lockTransition === transition && current();
+      await controller.coverRemoteExit(valid);
+      if (!valid()) throw new Error("DESKTOP_LEASE_EXPIRED");
+      if (heldUntilLocked) return;
+      if (!controller.inputShielded) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+      // Once shown, local verification owns the masks independently of the lease.
+      controller.masksEnded();
+      setDisplayAwake(false);
+      holdUntilLocked();
     },
     isEnabled: () => supported && settings.enabled,
     isCoverUp: () => !stopped && (heldUntilLocked || controller?.inputShielded === true),

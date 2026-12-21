@@ -1209,6 +1209,32 @@ describe("remote desktop finite authority controller", () => {
     await fixture.controller.stopAndRestore();
   });
 
+  it("holds the original privacy masks until a local fallback covers a failed terminal lock", async () => {
+    const fixture = controllerFixture(), lease = await start(fixture);
+    const control = await fixture.controller.request(AUTHORITY, { op: "control", lease: lease.lease, enabled: true }) as { controlGeneration: number };
+    await fixture.controller.request(AUTHORITY, { op: "privacyScreen", lease: lease.lease, controlGeneration: control.controlGeneration, enabled: true, lockOnExit: true });
+    const owner = vi.mocked(fixture.dependencies.privacyScreen!).mock.calls[0]![0];
+    vi.mocked(fixture.dependencies.lockScreen!).mockRejectedValueOnce(new Error("REMOTE_DESKTOP_LOCK_FAILED"));
+    let covered!: () => void;
+    const fallback = vi.fn((_current: () => boolean) => new Promise<void>(resolve => { covered = resolve; }));
+    const exiting = fixture.controller.stopPrivacyByUser(owner, fallback);
+    await vi.waitFor(() => expect(fixture.dependencies.lockScreen).toHaveBeenCalledOnce());
+    expect(fallback).toHaveBeenCalledOnce();
+    const current = fallback.mock.calls[0]![0];
+    expect(current()).toBe(true);
+    expect(fixture.dependencies.stopPrivacyScreen).not.toHaveBeenCalled();
+    expect(fixture.dependencies.releaseInput).toHaveBeenCalledOnce();
+    expect(fixture.dependencies.stopVideo).toHaveBeenCalled();
+    await expect(fixture.controller.request(OTHER_AUTHORITY, { op: "start", displayId: "display-1", takeover: true })).rejects.toThrow("REMOTE_DESKTOP_BUSY");
+    covered();
+    await exiting;
+    expect(current()).toBe(false);
+    expect(fixture.dependencies.stopPrivacyScreen).toHaveBeenCalledExactlyOnceWith(owner);
+    expect(fixture.controller.state).toBeUndefined();
+    await expect(fixture.controller.stopPrivacyByUser(owner, fallback)).rejects.toThrow("REMOTE_DESKTOP_PRIVACY_EXPIRED");
+    expect(fallback).toHaveBeenCalledOnce();
+  });
+
   it.each(["control", "revoked"])("privacy %s retirement restores without acquiring terminal lock authority", async (cause) => {
     const fixture = controllerFixture(); const lease = await start(fixture);
     const control = await fixture.controller.request(AUTHORITY, { op: "control", lease: lease.lease, enabled: true }) as { controlGeneration: number };

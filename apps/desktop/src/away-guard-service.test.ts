@@ -268,6 +268,32 @@ async function cover() {
   return { guard: service, overlay: state.overlay! };
 }
 
+it("keeps local protection after a failed remote privacy lock until verified or locked", async () => {
+  state.verify.mockResolvedValueOnce("denied");
+  state.rearm.mockResolvedValue(undefined);
+  state.extend.mockResolvedValue(undefined);
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  let current = true;
+  await guard.coverLockFailure(() => current);
+  current = false;
+  await vi.waitFor(() => expect(state.rearm).toHaveBeenCalledOnce());
+  expect(state.verify).toHaveBeenCalledOnce();
+  expect(state.lock).not.toHaveBeenCalled();
+  expect(guard.isEnabled()).toBe(false);
+  expect(guard.isCoverUp()).toBe(true);
+  screen.emit("display-added");
+  expect(state.extend).toHaveBeenCalledOnce();
+  expect(state.stop).not.toHaveBeenCalled();
+  powerMonitor.emit("lock-screen");
+  powerMonitor.emit("unlock-screen");
+  expect(state.stop).toHaveBeenCalledOnce();
+  expect(guard.isCoverUp()).toBe(false);
+  await expect(guard.coverLockFailure(() => false)).rejects.toThrow("DESKTOP_LEASE_EXPIRED");
+  expect(state.verify).toHaveBeenCalledOnce();
+  expect(guard.isCoverUp()).toBe(false);
+});
+
 it("accepts a confirmed system lock from the current input helper without starting another lock or owner prompt", async () => {
   const { guard, overlay } = await cover();
   await overlay.onEnded(true);

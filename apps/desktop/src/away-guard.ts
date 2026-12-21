@@ -59,7 +59,7 @@ export interface AwayGuardDeps {
   msSinceOwnerInput(): number | null;
   awayAfterMs(): number;
   keepDisplayAwake(awake: boolean): void;
-  showMasks(): Promise<void>;
+  showMasks(current?: () => boolean): Promise<void>;
   coverNewDisplays(): Promise<void>;
   lockAndHideMasks(): Promise<void>;
   hideMasks(): void;
@@ -130,13 +130,13 @@ export class AwayGuardController {
     }
   }
 
-  async coverRemoteExit(): Promise<void> {
+  async coverRemoteExit(current?: () => boolean): Promise<void> {
     if (this.deps.screenLocked()) return;
     if (this.#mask === "ending") throw new Error("DESKTOP_LOCK_PENDING");
     this.#persistent = true;
     this.#previewUntil = 0;
     try {
-      if (this.#mask !== "shown") await this.#show();
+      if (this.#mask !== "shown") await this.#show(current);
       if (!this.inputShielded && !this.deps.screenLocked()) {
         throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
       }
@@ -174,13 +174,13 @@ export class AwayGuardController {
     await this.#coverAddedDisplays("display added");
   }
 
-  #show(): Promise<boolean> {
+  #show(current?: () => boolean): Promise<boolean> {
     if (this.#showing) return this.#showing;
     this.#beginShowing();
     this.#showing = Promise.resolve().then(async () => {
       try {
         if (this.#mask !== "showing") return false;
-        await this.deps.showMasks();
+        await this.deps.showMasks(current);
         return await this.#finishShowing();
       } catch (error) {
         if (this.#mask === "showing") this.#mask = "none";

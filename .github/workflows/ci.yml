@@ -558,6 +558,7 @@ jobs:
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-clipboard.test.ts test/remote-desktop-host.test.ts src/away-guard.test.ts src/away-guard-service.test.ts src/credential-decrypt-cache.test.ts test/keep-awake-controller.test.ts test/keep-awake-settings-coordinator.test.ts test/remote-desktop-privacy-screen.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-windows.test.ts test/remote-desktop-privacy-input.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SettingsPage.keep-awake.test.tsx
+          pnpm --filter @joko/device-peer exec vitest run --reporter=verbose src/remote-desktop.test.ts -t 'privacy|terminal lock'
       - name: Verify Mobile draft recovery, retirement and joined attachment reads
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

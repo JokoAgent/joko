@@ -520,14 +520,14 @@ export class RemoteDesktopController {
   }
 
   /** Called only by the exact mask's native physical-input confirmation. */
-  async stopPrivacyByUser(owner: object): Promise<void> {
+  async stopPrivacyByUser(owner: object, coverLockFailure?: (current: () => boolean) => Promise<void>): Promise<void> {
     this.tick();
     const active = this.#active;
     if (active === undefined || active.privacyOwner !== owner
       || !this.#authorityCurrent(active.authority)) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
     this.#locallyStopped.set(peerKey(active.authority), active.lease);
     if (active.privacyLockOnExit && active.lockOnExit) {
-      const operation = this.#lockStop(active.authority, active, active.controlGeneration);
+      const operation = this.#lockStop(active.authority, active, active.controlGeneration, coverLockFailure);
       this.#lockPending = operation.then(() => undefined, () => undefined);
       await operation;
     } else {
@@ -1136,7 +1136,7 @@ export class RemoteDesktopController {
   }
 
   async #lockStop(authority: RemoteDesktopAuthority, active: ActiveRemoteDesktopLease,
-    controlGeneration: number): Promise<{ readonly ok: true }> {
+    controlGeneration: number, coverLockFailure?: (current: () => boolean) => Promise<void>): Promise<{ readonly ok: true }> {
     if (active.controlGeneration !== controlGeneration) throw new Error("REMOTE_DESKTOP_LOCK_EXPIRED");
     if (!active.lockOnExit || this.#dependencies.lockScreen === undefined
       || this.#dependencies.releaseInput === undefined) throw new Error("REMOTE_DESKTOP_LOCK_UNAVAILABLE");
@@ -1165,7 +1165,16 @@ export class RemoteDesktopController {
       this.#dependencies.stopVideo();
       await this.#restoreStoppedDisplay(current);
       check();
-      await this.#dependencies.lockScreen(current, ending.cancellation.signal, authority);
+      try {
+        await this.#dependencies.lockScreen(current, ending.cancellation.signal, authority);
+      } catch (error) {
+        check();
+        // Only a physical privacy exit can hand off to a local cover. An
+        // explicit remote lock always requires the original native receipt.
+        if (!coverLockFailure || !(error instanceof Error) || error.message !== "REMOTE_DESKTOP_LOCK_FAILED") throw error;
+        try { await coverLockFailure(current); }
+        catch { throw error; }
+      }
       check();
       return Object.freeze({ ok: true });
     } catch (error) {

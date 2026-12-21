@@ -1505,6 +1505,28 @@ describe("Desktop Remote Desktop host", () => {
     expect(value.media.stop).not.toHaveBeenCalled();
   });
 
+  it.each(["covered", "unavailable", "expired"] as const)("limits a %s lock fallback to the current local privacy exit", async result => {
+    const value = fixture({ enabled: true, platform: "darwin" });
+    hosts.push(value.host);
+    const request = await controlledRequest(value);
+    await value.host.setPrivacyScreen({ ...request, enabled: true, lockOnExit: true });
+    const owner = value.privacyScreen.set.mock.calls[0]![0];
+    value.lockScreen.mockRejectedValueOnce(new Error(result === "expired" ? "REMOTE_DESKTOP_LOCK_EXPIRED" : "REMOTE_DESKTOP_LOCK_FAILED"));
+    let active: boolean | undefined;
+    const fallback = vi.fn(async (current: () => boolean) => {
+      active = current();
+      if (result === "unavailable") throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+    });
+    const exit = value.host.stopPrivacyByUser(owner, fallback);
+    if (result === "covered") await exit;
+    else await expect(exit).rejects.toThrow(result === "expired" ? "REMOTE_DESKTOP_LOCK_EXPIRED" : "REMOTE_DESKTOP_LOCK_FAILED");
+    expect(active).toBe(result === "expired" ? undefined : true);
+    expect(fallback).toHaveBeenCalledTimes(result === "expired" ? 0 : 1);
+    if (result !== "expired") expect(fallback.mock.calls[0]![0]()).toBe(false);
+    expect(value.privacyScreen.release).toHaveBeenCalledExactlyOnceWith(owner);
+    expect(value.host.state).toBeUndefined();
+  });
+
   it("reports failed native lock while ending its captured lease and rejects stale generation", async () => {
     const value = fixture({ enabled: true, platform: "darwin" });
     hosts.push(value.host);

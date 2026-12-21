@@ -605,9 +605,13 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
     await Promise.all([this.#controller.stopAndRestore(), this.#dependencies.input.release(), this.#dependencies.media.release?.()]);
   }
 
-  async stopPrivacyByUser(owner: object): Promise<void> {
+  async stopPrivacyByUser(owner: object, coverLockFailure?: (current: () => boolean) => Promise<void>): Promise<void> {
     if (this.#retired) throw new Error("REMOTE_DESKTOP_PRIVACY_EXPIRED");
-    await this.#controller.stopPrivacyByUser(owner);
+    const generation = this.#sessionGeneration;
+    await this.#controller.stopPrivacyByUser(owner, this.#dependencies.platform !== "darwin" || !coverLockFailure
+      ? undefined
+      : current => coverLockFailure(() => !this.#retired && this.#sessionState === "unlocked"
+        && generation === this.#sessionGeneration && this.#sessionTransitionGeneration === undefined && current()));
   }
 
   displayCoverageChanged(): void {

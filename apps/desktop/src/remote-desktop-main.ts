@@ -93,6 +93,7 @@ export interface DesktopRemoteDesktopMainOptions {
   readonly getMainWindow: () => BrowserWindow | undefined;
   readonly changed: (state: DesktopRemoteDesktopState | undefined) => void;
   readonly hidePrivateNotices?: () => void;
+  readonly coverPrivacyLockFailure?: (current: () => boolean) => Promise<void>;
   readonly retired?: () => void;
   readonly controllerDirectory?: DesktopRemoteDesktopControllerDirectory;
   readonly appearance?: () => { readonly dark: boolean; readonly locale: DesktopLocale };
@@ -159,7 +160,7 @@ export function createDesktopRemoteDesktopMainHost(
     prepare: async (owner, displayId, current, signal) => {
       if (process.platform === "darwin") await media.preparePrivacy(owner, displayId, current, signal);
     },
-    stopped: async (owner) => { await host!.stopPrivacyByUser(owner); },
+    stopped: async (owner) => { await host!.stopPrivacyByUser(owner, options.coverPrivacyLockFailure); },
     suspendInput: (current, signal) => input.pauseForPrivacy(current, signal)
   }) : undefined;
   const clipboard = process.platform === "darwin" || process.platform === "win32"

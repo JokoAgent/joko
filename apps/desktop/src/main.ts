@@ -8748,6 +8748,7 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
       });
       remoteDesktop = createDesktopRemoteDesktopMainHost({
         hidePrivateNotices: () => setupNoticeWatch?.notices.hide(),
+        ...(desktopAwayGuard === undefined ? {} : { coverPrivacyLockFailure: desktopAwayGuard.coverLockFailure }),
         ...(beforeCaptureClose === undefined ? {} : { beforeCaptureClose }),
         connectionsAllowed: () => !desktopRemoteDesktopWindowsSetupBusy,
         sourceDirectory,
