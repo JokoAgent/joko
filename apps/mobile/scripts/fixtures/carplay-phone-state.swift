@@ -7,19 +7,21 @@ import Foundation
 @main struct PhoneStateTest {
   @MainActor static func main() {
     let phone = JokoCarPlayPhoneState()
+    let owner = ObjectIdentifier(phone)
     let receipts = Receipts()
     let observer = NotificationCenter.default.addObserver(
       forName: JokoCarPlayPhoneState.didChange, object: phone, queue: nil
     ) { notification in
-      guard let state = notification.userInfo?["state"] as? String else { preconditionFailure("Missing phone state") }
-      MainActor.assumeIsolated {
-        precondition(phone.current.rawValue == state)
-        receipts.states.append(state)
-      }
+      guard let source = notification.object as? JokoCarPlayPhoneState,
+            let state = notification.userInfo?["state"] as? String else { preconditionFailure("Missing phone state") }
+      precondition(ObjectIdentifier(source) == owner && source.current.rawValue == state)
+      MainActor.assumeIsolated { receipts.states.append(state) }
     }
     defer { NotificationCenter.default.removeObserver(observer) }
 
     precondition(phone.current == .background)
+    JokoCarPlayPhoneState().update(.active, for: "unrelated-phone")
+    precondition(receipts.states.isEmpty)
     phone.update(.background, for: "original-phone")
     phone.update(.active, for: "original-phone")
     phone.update(.inactive, for: "original-phone")
