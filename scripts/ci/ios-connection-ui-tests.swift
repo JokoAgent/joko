@@ -840,7 +840,7 @@ final class JokoConnectionUITests: XCTestCase {
 
         tapModelControl(task, "the second computer's task")
         let composer = app.webViews.textViews["Task message"].firstMatch
-        wait(composer, "exists == true AND enabled == true", timeout: 25)
+        waitForTaskRead(title, composer: composer, timeout: 25)
         _ = try observe("view")
         tap(composer, atCenter: true)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
@@ -1397,9 +1397,27 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("original-runtime-handoff-closed")
     }
 
-    private func positionWallpaperSample(_ code: XCUIElement, centerForReading: Bool) {
+    private func waitForTaskRead(_ title: String, composer: XCUIElement? = nil, timeout: TimeInterval,
+                                 file: StaticString = #filePath, line: UInt = #line) {
         let header = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
-        wait(header, "exists == true AND label == 'Original workspace PDF task'", timeout: 30)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard header.exists, header.label == title else { return false }
+            guard let composer else { return true }
+            return composer.exists && composer.isEnabled
+        }, object: nil)
+        if XCTWaiter.wait(for: [ready], timeout: timeout) != .completed {
+            // Report only control states. Do not copy the title or draft into the log.
+            let matched = header.exists && header.label == title
+            let loading = header.exists && header.label == "Loading…"
+            let identityRetry = app.buttons["task.partner-read.retry"].firstMatch.exists
+            let roleRetry = app.buttons["task.header-role.retry"].firstMatch.exists
+            let editorReady = composer.map { $0.exists && $0.isEnabled } ?? true
+            XCTFail("Task did not open. titleMatched=\(matched), loading=\(loading), identityRetry=\(identityRetry), roleRetry=\(roleRetry), editorReady=\(editorReady)", file: file, line: line)
+        }
+    }
+
+    private func positionWallpaperSample(_ code: XCUIElement, centerForReading: Bool) {
+        waitForTaskRead("Original workspace PDF task", timeout: 30)
         let timeline = app.descendants(matching: .any).matching(identifier: "task.timeline").firstMatch
         wait(timeline, "exists == true AND hittable == true", timeout: 25)
         let table = app.staticTexts["GRANITE"].firstMatch
