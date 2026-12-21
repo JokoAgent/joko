@@ -120,6 +120,7 @@ export async function createDesktopAwayGuardService(
   let shortcutRecording = false;
   type ManualCover = { shortcut: boolean; controller: AbortController; timer?: ReturnType<typeof setTimeout> };
   let manualCover: ManualCover | undefined;
+  let pendingPermission: AbortController | undefined;
   let writeTail = Promise.resolve();
 
   const zh = (): boolean => options.locale().toLowerCase().startsWith("zh");
@@ -130,6 +131,7 @@ export async function createDesktopAwayGuardService(
     lockFailedStatus: "无法自动锁定此 Mac，隐私屏将继续遮挡屏幕。",
     lockFailedHint: "请通过触控 ID 或密码验证身份，或使用系统快捷键手动锁屏。",
     verifyReason: "验证身份以关闭 Joko 隐私屏",
+    saveFailure: "无法保存离座保护设置，请重试。",
     permissionFailure: "需要 macOS 辅助功能权限才能启用离座隐私屏。",
     unavailableFailure: "离座隐私屏暂时不可用，请检查辅助功能权限与系统锁屏设置。"
   } : {
@@ -138,6 +140,7 @@ export async function createDesktopAwayGuardService(
     lockFailedStatus: "Could not lock this Mac automatically; keeping the screen covered.",
     lockFailedHint: "Verify with Touch ID or password, or lock the screen manually.",
     verifyReason: "Verify your identity to dismiss the Joko privacy screen",
+    saveFailure: "Could not save Away Guard settings. Try again.",
     permissionFailure: "macOS Accessibility permission is required for the Away Guard privacy screen.",
     unavailableFailure: "Away Guard privacy screen is currently unavailable."
   };
@@ -409,15 +412,25 @@ export async function createDesktopAwayGuardService(
     return readDesktopRemoteDesktopInputPermission();
   };
 
-  const persistSettings = (next: AwayGuardStoredSettings): Promise<void> => {
-    writeTail = writeTail.then(async () => {
-      if (stopped) return;
-      await writeDesktopSettingsJson(options.settingsPath, {
-        enabled: next.enabled,
-        delaySeconds: next.delaySeconds
+  const persistSettings = (change: Partial<AwayGuardStoredSettings>): Promise<void> => {
+    const pending = writeTail.then(async () => {
+      // Merge inside the queue so a rejected edit cannot leak into a later save.
+      const next = { ...settings, ...change };
+      const requireActive = () => {
+        if (stopped) throw new Error("DESKTOP_AWAY_GUARD_SAVE_FAILED");
+      };
+      requireActive();
+      await writeDesktopSettingsJson(options.settingsPath, next, requireActive).catch(() => {
+        throw new Error("DESKTOP_AWAY_GUARD_SAVE_FAILED");
       });
-    }).catch(() => undefined);
-    return writeTail;
+      settings = next;
+      if (!stopped && change.enabled !== undefined) {
+        options.setPrivacyKeepAwake(next.enabled);
+        void controller?.tick();
+      }
+    });
+    writeTail = pending.catch(() => undefined);
+    return pending;
   };
 
   const cancelManualCover = (): void => {
@@ -555,18 +568,28 @@ export async function createDesktopAwayGuardService(
 
   const setEnabled = async (enabled: boolean): Promise<AwayGuardState> => {
     if (!supported || stopped) return readState();
-    const permission = enabled ? await preparePermission() : undefined;
-    settings = { ...settings, enabled };
-    await persistSettings(settings);
-    options.setPrivacyKeepAwake(enabled);
-    void controller?.tick();
+    pendingPermission?.abort();
+    let permission: Awaited<ReturnType<typeof preparePermission>> | undefined;
+    if (enabled) {
+      const request = new AbortController();
+      pendingPermission = request;
+      try {
+        permission = await preparePermission(request.signal);
+        if (request.signal.aborted) return readState();
+      } catch (error) {
+        if (request.signal.aborted) return readState();
+        throw error;
+      } finally {
+        if (pendingPermission === request) pendingPermission = undefined;
+      }
+    }
+    await persistSettings({ enabled });
     return emitState(permission);
   };
 
   const setDelay = async (delaySeconds: AwayGuardDelaySeconds | null): Promise<AwayGuardState> => {
     if (!supported || stopped) return readState();
-    settings = { ...settings, delaySeconds };
-    await persistSettings(settings);
+    await persistSettings({ delaySeconds });
     return emitState();
   };
 
@@ -584,6 +607,12 @@ export async function createDesktopAwayGuardService(
     } catch (error) {
       return { ok: false, reason: awayGuardFailure(error) };
     }
+  };
+
+  const menuSaveFailed = (): void => {
+    if (stopped) return;
+    options.onMenuChanged();
+    void dialog.showMessageBox({ type: "warning", title: "Joko", message: copy().saveFailure }).catch(() => undefined);
   };
 
   const menuItem = (): MenuItemConstructorOptions => {
@@ -608,7 +637,7 @@ export async function createDesktopAwayGuardService(
           type: "checkbox",
           label: chinese ? "闲置时用隐私屏代替锁屏" : "Use Privacy Screen When Away",
           checked: settings.enabled,
-          click: () => { void setEnabled(!settings.enabled); }
+          click: () => { void setEnabled(!settings.enabled).catch(menuSaveFailed); }
         },
         {
           label: chinese ? "离座延时" : "Away Delay",
@@ -616,7 +645,7 @@ export async function createDesktopAwayGuardService(
             type: "radio" as const,
             label: delayLabel(value),
             checked: settings.delaySeconds === value,
-            click: () => { void setDelay(value); }
+            click: () => { void setDelay(value).catch(menuSaveFailed); }
           }))
         }
       ]
@@ -626,6 +655,7 @@ export async function createDesktopAwayGuardService(
   const dispose = (): void => {
     if (stopped) return;
     stopped = true;
+    pendingPermission?.abort();
     verification?.abort();
     verification = undefined;
     heldUntilLocked = false;

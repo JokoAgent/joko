@@ -158,6 +158,88 @@ it("converges two mounted renderers on confirmed Main broadcasts", async () => {
   expect(secondToggle.getAttribute("aria-checked")).toBe("false");
 });
 
+type AwayState = Awaited<ReturnType<NonNullable<JokoDesktopApi["awayGuard"]>["get"]>>;
+const awayOff: AwayState = { available: true, enabled: false, delaySeconds: null, permission: "granted" };
+const awayOn: AwayState = { ...awayOff, enabled: true, delaySeconds: 30 };
+
+function installAwayGuard(initial: Promise<AwayState>) {
+  const power = keepAwakePower({ initial: async () => ({ enabled: false }) });
+  let emit!: (state: AwayState) => void;
+  const unsubscribe = vi.fn();
+  const api = {
+    get: vi.fn(async () => awayOff).mockReturnValueOnce(initial),
+    setEnabled: vi.fn(async () => awayOn),
+    setDelay: vi.fn(async () => awayOn),
+    preview: vi.fn(async () => ({ ok: true as const })),
+    configureShortcut: vi.fn(async () => true),
+    onChanged: vi.fn((listener: (next: AwayState) => void) => {
+      emit = listener;
+      return unsubscribe;
+    })
+  } satisfies NonNullable<JokoDesktopApi["awayGuard"]>;
+  Object.defineProperty(window, "jokoDesktop", {
+    configurable: true,
+    value: { capabilities: ["power.keepAwake", "away.guard"], platform: "darwin", power: power.power, awayGuard: api }
+  });
+  return { api, emit: (next: AwayState) => emit(next), unsubscribe };
+}
+
+function awayToggle(container: ParentNode): HTMLButtonElement {
+  const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Use privacy screen when away"]');
+  if (!toggle) throw new Error("Missing Away Guard toggle.");
+  return toggle;
+}
+
+it("keeps newer Away Guard broadcasts across late reads, confirmations and desktop replacement", async () => {
+  const initial = deferred<AwayState>(), pending = deferred<AwayState>();
+  const first = installAwayGuard(initial.promise);
+  const { root, container } = await mount(general());
+  expect(first.api.onChanged.mock.invocationCallOrder[0]).toBeLessThan(first.api.get.mock.invocationCallOrder[0]!);
+  await act(async () => first.emit(awayOn));
+  await act(async () => initial.resolve(awayOff));
+  expect(awayToggle(container).getAttribute("aria-checked")).toBe("true");
+  expect(keepAwakeToggle(container).disabled).toBe(true);
+  first.api.setEnabled.mockReturnValueOnce(pending.promise);
+  await act(async () => awayToggle(container).click());
+  await act(async () => first.emit(awayOn));
+  await act(async () => pending.resolve(awayOff));
+  expect(awayToggle(container).getAttribute("aria-checked")).toBe("true");
+  const old = deferred<AwayState>();
+  first.api.setEnabled.mockReturnValueOnce(old.promise);
+  await act(async () => awayToggle(container).click());
+  installAwayGuard(Promise.resolve(awayOff));
+  await act(async () => root.render(general()));
+  expect(first.unsubscribe).toHaveBeenCalledOnce();
+  expect(awayToggle(container).disabled).toBe(false);
+  await act(async () => { first.emit(awayOn); old.resolve(awayOn); });
+  expect(awayToggle(container).getAttribute("aria-checked")).toBe("false");
+  expect(keepAwakeToggle(container).disabled).toBe(false);
+});
+
+it("recovers Away Guard and keep-awake from Main after failed saves without blaming Accessibility", async () => {
+  const { api } = installAwayGuard(Promise.resolve(awayOff));
+  const { container } = await mount(general());
+  api.setEnabled.mockRejectedValueOnce(new Error("private path"));
+  await act(async () => awayToggle(container).click());
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(keepAwakeToggle(container).disabled).toBe(false);
+  expect(container.textContent).toContain("Could not save Away Guard settings.");
+  expect(container.textContent).not.toContain("Could not verify macOS Accessibility permission.");
+  expect(container.textContent).not.toContain("private path");
+  await act(async () => awayToggle(container).click());
+  expect(container.textContent).not.toContain("Could not save Away Guard settings.");
+  expect(keepAwakeToggle(container).disabled).toBe(true);
+  api.setDelay.mockRejectedValueOnce(new Error("private path"));
+  api.get.mockResolvedValueOnce({ ...awayOn, delaySeconds: 60 });
+  const select = container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Away delay"]')!;
+  await act(async () => select.click());
+  const choice = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent === "2 minutes");
+  await act(async () => choice!.click());
+  expect(api.setDelay).toHaveBeenCalledExactlyOnceWith(120);
+  expect(select.textContent).toContain("1 minute");
+  expect(container.textContent).toContain("Could not save Away Guard settings.");
+});
+
 function general(): JSX.Element {
   return <GeneralSettings
     controller={controllerFixture()}

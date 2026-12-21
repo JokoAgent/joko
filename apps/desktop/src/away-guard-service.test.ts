@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { powerMonitor, screen } from "electron";
 import { AWAY_GUARD_PREVIEW_DELAY_MS } from "./away-guard.js";
 import type { DesktopAwayGuardOverlayOptions } from "./away-guard-overlay.js";
@@ -6,6 +6,7 @@ import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./a
 
 const state = vi.hoisted(() => ({
   overlay: undefined as DesktopAwayGuardOverlayOptions | undefined,
+  write: vi.fn<(path: string, value: unknown, beforePublish?: () => void) => Promise<void>>(),
   readLock: vi.fn<(done: (error: Error | null, result?: { stdout: string }) => void) => void>(),
   register: vi.fn<(accelerator: string, handler: () => void) => boolean>(),
   unregister: vi.fn<(accelerator: string) => void>(),
@@ -34,7 +35,7 @@ vi.mock("./away-guard.js", async importOriginal => {
   return { ...actual, isAwayGuardSupportedPlatform: () => true,
     consoleSessionLocked: (output: string) => actual.consoleSessionLocked(output, 501) };
 });
-vi.mock("./desktop-setup-files.js", () => ({ readDesktopSettingsJson: async () => undefined, writeDesktopSettingsJson: vi.fn() }));
+vi.mock("./desktop-setup-files.js", () => ({ readDesktopSettingsJson: async () => undefined, writeDesktopSettingsJson: state.write }));
 vi.mock("./remote-desktop-privacy-input.js", () => ({ watchDesktopAwayGuardInput: vi.fn() }));
 vi.mock("./remote-desktop-input.js", () => ({
   readDesktopRemoteDesktopInputPermission: state.permission.mockResolvedValue("granted"),
@@ -58,12 +59,75 @@ vi.mock("./away-guard-overlay.js", () => ({
 }));
 
 let service: DesktopAwayGuardService | undefined;
+beforeEach(() => {
+  state.write.mockResolvedValue(undefined);
+});
 afterEach(() => {
   service?.dispose();
   service = undefined;
   vi.resetAllMocks();
   state.permission.mockResolvedValue("granted");
   vi.useRealTimers();
+});
+
+it("publishes only durable settings and merges queued changes against the last successful write", async () => {
+  const onStateChanged = vi.fn(), setPrivacyKeepAwake = vi.fn();
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged, setPrivacyKeepAwake });
+  let reject!: () => void;
+  state.write.mockImplementationOnce(() => new Promise((_, fail) => { reject = () => fail(new Error("private path")); }));
+  const enabling = guard.setEnabled(true);
+  await vi.waitFor(() => expect(state.write).toHaveBeenCalledOnce());
+  const delay = guard.setDelay(60);
+  expect(guard.isEnabled()).toBe(false);
+  expect((await guard.getState()).delaySeconds).toBeNull();
+  reject();
+  await expect(enabling).rejects.toThrow("DESKTOP_AWAY_GUARD_SAVE_FAILED");
+  expect(await delay).toMatchObject({ enabled: false, delaySeconds: 60 });
+  expect(state.write.mock.calls[1]![1]).toEqual({ enabled: false, delaySeconds: 60 });
+  expect(setPrivacyKeepAwake).toHaveBeenCalledExactlyOnceWith(false);
+  expect(onStateChanged).toHaveBeenCalledOnce();
+  await guard.setEnabled(true);
+  expect(setPrivacyKeepAwake).toHaveBeenLastCalledWith(true);
+  state.write.mockRejectedValueOnce(new Error("private path"));
+  await expect(guard.setDelay(120)).rejects.toThrow("DESKTOP_AWAY_GUARD_SAVE_FAILED");
+  expect(await guard.getState()).toMatchObject({ enabled: true, delaySeconds: 60 });
+  expect(onStateChanged).toHaveBeenCalledTimes(2);
+});
+
+it.each(["disable", "dispose"])("retires a permission request on %s before it can enable keep-awake", async action => {
+  const setPrivacyKeepAwake = vi.fn();
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake });
+  let grant!: () => void;
+  state.permission.mockImplementationOnce(() => new Promise(resolve => { grant = () => resolve("granted"); }));
+  const pending = guard.setEnabled(true);
+  if (action === "disable") await guard.setEnabled(false);
+  else guard.dispose();
+  grant();
+  expect((await pending).enabled).toBe(false);
+  expect(state.write.mock.calls.map(call => call[1])).toEqual(action === "disable" ? [{ enabled: false, delaySeconds: null }] : []);
+  expect(setPrivacyKeepAwake).not.toHaveBeenCalledWith(true);
+});
+
+it("rejects unpublished changes on shutdown and restores the menu after a failed save", async () => {
+  const onMenuChanged = vi.fn(), onStateChanged = vi.fn();
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "zh-CN",
+    onMenuChanged, onStateChanged, setPrivacyKeepAwake: vi.fn() });
+  state.write.mockRejectedValueOnce(new Error("private path"));
+  const menu = guard.menuItem().submenu;
+  if (!Array.isArray(menu)) throw new Error("Missing Away Guard commands.");
+  (menu[3]!.click as () => void)();
+  await vi.waitFor(() => expect(state.notify).toHaveBeenCalledWith(expect.objectContaining({ message: "无法保存离座保护设置，请重试。" })));
+  expect(onMenuChanged).toHaveBeenCalledOnce();
+  expect(guard.isEnabled()).toBe(false);
+  state.write.mockImplementationOnce(async (_path, _value, beforePublish) => {
+    guard.dispose();
+    beforePublish!();
+  });
+  await expect(guard.setDelay(30)).rejects.toThrow("DESKTOP_AWAY_GUARD_SAVE_FAILED");
+  expect((await guard.getState()).delaySeconds).toBeNull();
+  expect(onStateChanged).not.toHaveBeenCalled();
 });
 
 it.each([

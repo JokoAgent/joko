@@ -1152,94 +1152,112 @@ function useDesktopActivationClickSetting(
 
 type AwayGuardUiPreviewState = "idle" | "starting" | "permission" | "unavailable" | "checkFailed";
 
+type DesktopAwayGuardApi = NonNullable<JokoDesktopApi["awayGuard"]>;
+type DesktopAwayGuardState = Awaited<ReturnType<DesktopAwayGuardApi["get"]>>;
+
 function useDesktopAwayGuardSetting(desktop: JokoDesktopApi | undefined, available: boolean) {
   const api = available ? desktop?.awayGuard : undefined;
-  const [state, setState] = useState<Awaited<ReturnType<NonNullable<JokoDesktopApi["awayGuard"]>["get"]>> | undefined>(undefined);
+  const [state, setState] = useState<DesktopAwayGuardState>();
   const [busy, setBusy] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [preview, setPreview] = useState<AwayGuardUiPreviewState>("idle");
-  const activeRef = useRef(true);
+  const ownerRef = useRef<{
+    api: DesktopAwayGuardApi;
+    revision: number;
+    reading: number;
+    saving: boolean;
+    previewing: boolean;
+  } | undefined>(undefined);
 
   const refresh = useCallback(async () => {
-    if (!api) return;
+    const owner = ownerRef.current;
+    if (!owner) return;
+    const revision = owner.revision;
+    const read = ++owner.reading;
+    const current = () => ownerRef.current === owner && owner.revision === revision && owner.reading === read;
     try {
-      const next = await api.get();
-      if (!activeRef.current) return;
+      const next = await owner.api.get();
+      if (!current()) return;
       setState(next);
       setReadFailed(false);
     } catch {
-      if (activeRef.current) setReadFailed(true);
+      if (current()) setReadFailed(true);
     }
-  }, [api]);
+  }, []);
 
   useEffect(() => {
-    activeRef.current = true;
-    if (!api) {
-      setState(undefined);
-      setReadFailed(false);
-      setPreview("idle");
-      return;
-    }
-    void refresh();
+    setState(undefined);
+    setBusy(false);
+    setReadFailed(false);
+    setSaveFailed(false);
+    setPreview("idle");
+    if (!api) return;
+    const owner = { api, revision: 0, reading: 0, saving: false, previewing: false };
+    ownerRef.current = owner;
     const unsubscribe = api.onChanged((next) => {
-      if (!activeRef.current) return;
+      if (ownerRef.current !== owner) return;
+      owner.revision++;
       setState(next);
       setReadFailed(false);
     });
+    if (owner.revision === 0) void refresh();
     return () => {
-      activeRef.current = false;
+      ownerRef.current = undefined;
       unsubscribe();
     };
   }, [api, refresh]);
 
-  const setEnabled = useCallback(async (enabled: boolean) => {
-    if (!api || busy) return;
+  const save = async (write: (api: DesktopAwayGuardApi) => Promise<DesktopAwayGuardState>) => {
+    const owner = ownerRef.current;
+    if (!owner || owner.saving) return;
+    owner.saving = true;
+    const revision = ++owner.revision;
     setBusy(true);
-    setPreview("idle");
+    setSaveFailed(false);
     try {
-      const next = await api.setEnabled(enabled);
-      if (activeRef.current) {
+      const next = await write(owner.api);
+      if (ownerRef.current === owner && owner.revision === revision) {
+        owner.revision++;
         setState(next);
         setReadFailed(false);
       }
     } catch {
-      if (activeRef.current) setReadFailed(true);
+      if (ownerRef.current !== owner) return;
+      setSaveFailed(true);
+      if (owner.revision === revision) await refresh();
     } finally {
-      if (activeRef.current) setBusy(false);
-    }
-  }, [api, busy]);
-
-  const setDelay = useCallback(async (delaySeconds: 30 | 60 | 120 | 300 | null) => {
-    if (!api || busy) return;
-    setBusy(true);
-    try {
-      const next = await api.setDelay(delaySeconds);
-      if (activeRef.current) {
-        setState(next);
-        setReadFailed(false);
+      if (ownerRef.current === owner) {
+        owner.saving = false;
+        setBusy(false);
       }
-    } catch {
-      if (activeRef.current) setReadFailed(true);
-    } finally {
-      if (activeRef.current) setBusy(false);
     }
-  }, [api, busy]);
+  };
 
-  const startPreview = useCallback(async () => {
-    if (!api || preview === "starting") return;
+  const setEnabled = (enabled: boolean) => {
+    if (!ownerRef.current?.previewing) setPreview("idle");
+    return save(api => api.setEnabled(enabled));
+  };
+  const setDelay = (delay: DesktopAwayGuardState["delaySeconds"]) => save(api => api.setDelay(delay));
+
+  const startPreview = async () => {
+    const owner = ownerRef.current;
+    if (!owner || owner.previewing) return;
+    owner.previewing = true;
     setPreview("starting");
     try {
-      const result = await api.preview();
-      if (!activeRef.current) return;
-      if (result.ok) setPreview("idle");
-      else setPreview(result.reason);
+      const result = await owner.api.preview();
+      if (ownerRef.current !== owner) return;
+      setPreview(result.ok ? "idle" : result.reason);
       await refresh();
     } catch {
-      if (activeRef.current) setPreview("unavailable");
+      if (ownerRef.current === owner) setPreview("unavailable");
+    } finally {
+      owner.previewing = false;
     }
-  }, [api, preview, refresh]);
+  };
 
-  return { state, busy, readFailed, preview, refresh, setEnabled, setDelay, startPreview };
+  return { state, busy, readFailed, saveFailed, preview, refresh, setEnabled, setDelay, startPreview };
 }
 
 export function GeneralSettings({ controller, snapshot, runAction, onSuccess, showHeading = true, t }: {
@@ -1544,6 +1562,7 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
             <div>
               <strong><Shield aria-hidden="true" />{t("settings.awayGuard.title")}</strong>
               <span>{t("settings.awayGuard.body")}</span>
+              {awayGuard.saveFailed && <span role="alert">{t("settings.awayGuard.saveFailed")}</span>}
               {(awayGuard.preview === "permission" || (awayGuard.preview === "idle" && !awayGuard.readFailed && awayGuardActive && awayGuard.state?.permission === "missing")) && (
                 <div className="setting-row-actions" role="alert">
                   <span>{t("settings.awayGuard.permissionMissing")}</span>
