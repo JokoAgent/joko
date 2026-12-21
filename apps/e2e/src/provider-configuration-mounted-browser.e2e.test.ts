@@ -90,6 +90,49 @@ describe("mounted Provider configuration", () => {
       expect(await panel.getByText("Invitation copied.", { exact: true }).count()).toBe(0);
       const remaining = (await providerSharing.listProviderShares({})).owned.find(row => row.shareId === share!.shareId);
       expect(remaining?.invitations.map(row => row.linkId)).toEqual([retained.linkId]);
+      const recipient = await RealPiSystemFixture.start({ taskSharing: true });
+      try {
+        const home = (await recipient.pair("Recipient")).clients.providerSharing;
+        const { intent } = await home.applyProviderShare({ operationId: randomUUID(), link: retained.link, person: { name: "Original recipient" } });
+        await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+        const digits = panel.locator(".provider-sharing-code");
+        expect(await digits.textContent()).toBe(intent!.request!.pairingCode);
+        const approve = panel.getByRole("button", { name: "Approve", exact: true });
+        expect(await approve.isDisabled()).toBe(true);
+        await panel.getByRole("checkbox", { name: "I compared the digits with the applicant" }).check();
+        await approve.click();
+        const add = panel.getByRole("button", { name: "Add note", exact: true });
+        await add.waitFor();
+        const received = (await home.refreshProviderSharing({})).received[0]!;
+        expect(received).toMatchObject({ shareId: share!.shareId, state: "active" });
+        expect(await panel.getByRole("button", { name: /Export member roster/u }).count()).toBe(0);
+        const read = async () => (await providerSharing.listProviderShares({})).owned.find(row => row.shareId === share!.shareId)!;
+        const before = await read();
+        const label = "Internal billing team";
+        const dialog = page.getByRole("dialog");
+        const save = async (text: string) => {
+          await dialog.getByLabel("Private note", { exact: true }).fill(text);
+          await dialog.getByRole("button", { name: "Save note", exact: true }).click();
+          await dialog.waitFor({ state: "detached" });
+        };
+        await add.click();
+        await save(label);
+        const heading = panel.locator(".provider-sharing-person-heading");
+        await heading.getByText(label, { exact: true }).waitFor();
+        await heading.getByText("Original recipient", { exact: true }).waitFor();
+        const updated = await read();
+        expect(updated.revision).toBe(before.revision);
+        expect(updated.members).toEqual(before.members);
+        expect(updated.memberNotes).toMatchObject([{ memberId: received.memberId, text: label, revision: 1n }]);
+        const guestView = await home.refreshProviderSharing({});
+        expect(guestView.received[0]).toMatchObject({ memberId: received.memberId, generation: received.generation, state: "active" });
+        expect(JSON.stringify(guestView, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(label);
+        await panel.getByRole("button", { name: "Edit note", exact: true }).click();
+        expect(await dialog.getByLabel("Private note", { exact: true }).inputValue()).toBe(label);
+        await save("");
+        await add.waitFor();
+        expect((await read()).memberNotes).toMatchObject([{ memberId: received.memberId, text: "", revision: 2n }]);
+      } finally { await recipient.close({ removeRoot: true }); }
     } finally { await node.close({ removeRoot: true }); }
   });
 
