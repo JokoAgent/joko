@@ -62,14 +62,16 @@ function bindSessionSwipe(bridge: NonNullable<JokoDesktopApi["sessionSwipe"]>, v
       visit(prior.direction);
     }
   });
-  const interrupts = ["blur", "mousedown", "keydown", "hashchange", "resize"] as const;
+  const interrupts = ["blur", "mousedown", "keydown", "copy", "cut", "paste", "compositionstart", "hashchange", "resize"] as const;
   for (const event of interrupts) window.addEventListener(event, cancel, true);
+  document.addEventListener("visibilitychange", cancel);
   window.addEventListener("wheel", wheel, { passive: true });
   return () => {
     active = false;
     cancel();
     unsubscribe();
     for (const event of interrupts) window.removeEventListener(event, cancel, true);
+    document.removeEventListener("visibilitychange", cancel);
     window.removeEventListener("wheel", wheel);
   };
 }
@@ -95,14 +97,20 @@ export function useSessionHistoryInput(owner: string | undefined, navigate: (dir
     const blocked = () => !active || inputBlocked();
     const cancel = () => { pressed = undefined; };
     const trigger = (direction: Direction, source: Source) => {
-      if (pressed === direction) cancel();
-      if (blocked()) return;
+      if (blocked()) { cancel(); return; }
       const at = performance.now();
-      // Pair each representation once per press, including late native echoes of two fast clicks.
-      recent = recent.filter(item => item.direction === direction && at - item.at < SIDE_BUTTON_DEDUP_MS);
-      const echo = recent.find(item => !item.sources.has(source));
+      // An echo of an earlier click can arrive during the next press, even
+      // after a change of direction. It must not consume that new release.
+      recent = recent.filter(item => at - item.at < SIDE_BUTTON_DEDUP_MS);
+      const echo = recent.find(item => item.direction === direction && !item.sources.has(source));
       if (echo) { echo.sources.add(source); return; }
-      recent.push({ direction, at, sources: new Set([source]) });
+      const sources = new Set([source]);
+      if (pressed === direction) {
+        // The native command already performed this held button's visit.
+        sources.add("mouse");
+        cancel();
+      }
+      recent.push({ direction, at, sources });
       visit.current(direction);
     };
     const mouse = (event: MouseEvent) => {
@@ -125,6 +133,7 @@ export function useSessionHistoryInput(owner: string | undefined, navigate: (dir
     };
     const unsubscribe = bridge.onNavigate(direction => trigger(direction, "native"));
     window.addEventListener("blur", cancel);
+    document.addEventListener("visibilitychange", cancel);
     window.addEventListener("keydown", key, true);
     window.addEventListener("mousedown", mouse, true);
     window.addEventListener("mouseup", mouse, true);
@@ -133,6 +142,7 @@ export function useSessionHistoryInput(owner: string | undefined, navigate: (dir
       active = false;
       unsubscribe();
       window.removeEventListener("blur", cancel);
+      document.removeEventListener("visibilitychange", cancel);
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("mousedown", mouse, true);
       window.removeEventListener("mouseup", mouse, true);

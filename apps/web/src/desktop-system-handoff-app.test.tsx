@@ -512,6 +512,11 @@ describe("Desktop system handoff App boundary", () => {
     phase("begin"); wheel(); phase("cancel"); phase("end");
     phase("begin"); wheel(); window.dispatchEvent(new KeyboardEvent("keydown", { key: "F19", metaKey: true })); phase("end");
     phase("begin"); wheel(); window.dispatchEvent(new Event("blur")); phase("end");
+    for (const type of ["copy", "cut", "paste", "compositionstart", "visibilitychange"]) {
+      phase("begin"); wheel();
+      expect(document.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }))).toBe(true);
+      phase("end");
+    }
     const overlay = document.body.appendChild(document.createElement("div"));
     overlay.setAttribute("data-joko-trackpad", "contacts");
     phase("begin"); wheel({}, overlay); phase("end");
@@ -538,6 +543,54 @@ describe("Desktop system handoff App boundary", () => {
     retired("end");
     expect(navigate).toHaveBeenCalledTimes(2);
   });
+
+  it.each(["reverse", "early command", "late command", "hidden"])(
+    "keeps session history side buttons paired across mixed input (%s)", async mode => {
+      let native!: (direction: -1 | 1) => void;
+      Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+        ...desktopDeepLinkApi(vi.fn(), async () => true), capabilities: ["navigation.sessionHistory"],
+        sessionHistory: { onNavigate(listener: typeof native) { native = listener; return () => {}; } }
+      } });
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+      const sessions = [session("first"), session("middle"), session("last")];
+      const at = (sessionId: string) => connectedState({ route: { kind: "session", sessionId }, sessions });
+      const navigate = vi.fn<AppController["navigate"]>(), app = renderApp(at("first"), { navigate });
+      const show = async (id: string) => {
+        await app.render(at(id));
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      };
+      await app.render(); await show("middle"); await show("last");
+      navigate.mockClear();
+      const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+      const mouse = (type: string, button = 3) =>
+        document.body.dispatchEvent(new MouseEvent(type, { button, bubbles: true, cancelable: true }));
+      await act(async () => {
+        mouse("mousedown");
+        if (mode === "early command") native(-1);
+        if (mode === "hidden") document.dispatchEvent(new Event("visibilitychange"));
+        mouse("mouseup");
+      });
+      if (mode === "hidden") { expect(navigate).not.toHaveBeenCalled(); return; }
+      expect(navigate).toHaveBeenCalledExactlyOnceWith(at("middle").route);
+      await show("middle");
+      clock.mockReturnValue(140);
+      const button = mode === "reverse" ? 4 : 3;
+      await act(async () => {
+        mouse("mousedown", button);
+        if (mode === "late command") native(-1);
+        mouse("mouseup", button);
+      });
+      expect(navigate).toHaveBeenCalledTimes(2);
+      const destination = mode === "reverse" ? "last" : "first";
+      expect(navigate).toHaveBeenLastCalledWith(at(destination).route);
+      await show(destination);
+      if (mode === "reverse") {
+        clock.mockReturnValue(170);
+        await act(async () => native(-1));
+        expect(navigate).toHaveBeenCalledTimes(2);
+      }
+    });
 
   it("routes session history side buttons, browser keys and native commands through the same task cursor", async () => {
     let native!: (direction: -1 | 1) => void;
