@@ -44,6 +44,14 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
   const body = JSON.stringify(["join", "", displayName, [], invitation]);
   const room = preview?.room, member = !!room?.joinId;
   const until = member || retry ? 0 : Number(preview?.link?.expiresAtMs ?? 0n);
+  const disabled = !!busy || !invitation || expired || (!!room || !!retry) && !member && !displayName;
+  // A native press can arrive after editing, even if the user restored the same text.
+  const action = useMemo(() => Symbol(), [journal, link, name, preview, retry, busy, expired]);
+  const activeAction = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(() => {
+    activeAction.current = action;
+    return () => { activeAction.current = undefined; };
+  }, [action]);
   useLayoutEffect(() => () => flight.current?.abort(), [api.ownerKey]);
   useEffect(() => {
     setExpired(false);
@@ -63,7 +71,7 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
     setBusy(undefined); setPreview(undefined); setRetry(undefined); setError(undefined); setExpired(false); setLink(value);
   };
   const act = async () => {
-    if (flight.current || !invitation) return;
+    if (activeAction.current !== action || flight.current || disabled) return;
     if (member && room) { open(room); return; }
     if (until && until <= Date.now()) { setExpired(true); return; }
     const next = new AbortController(), { signal } = next;
@@ -119,7 +127,6 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
       if (flight.current === next && !signal.aborted) { flight.current = undefined; setBusy(undefined); }
     }
   };
-  const disabled = !!busy || !invitation || expired || (!!room || !!retry) && !member && !displayName;
   const inputStyle = [styles.field, { borderColor: colors.border, color: colors.ink }];
   const label = retry ? m.retryJoin : member ? m.openGroup : room ? m.accept : m.preview;
   return <Modal visible animationType="slide" onRequestClose={close}>

@@ -43,6 +43,7 @@ vi.mock("react-native", async () => {
       disabled?: boolean; onPress?(): void; onLongPress?(): void; style?: { minHeight?: number } | { minHeight?: number }[];
     }) => createElement("button", { "data-testid": testID, role: accessibilityRole, "aria-label": accessibilityLabel, "aria-checked": accessibilityState?.checked,
       style: { minHeight: (Array.isArray(style) ? Object.assign({}, ...style) : style)?.minHeight },
+      ref: (node: HTMLButtonElement | null) => { if (node) Object.assign(node, { __rnPress: onPress }); },
       disabled, onClick: onPress, onContextMenu: onLongPress }, children),
     TextInput: ({ value, onChangeText, onSelectionChange, editable, accessibilityLabel }: { value: string; onChangeText(value: string): void;
       onSelectionChange?(event: { nativeEvent: { selection: { start: number; end: number } } }): void; editable?: boolean; accessibilityLabel?: string }) =>
@@ -313,6 +314,41 @@ it("reuses an uncertain join across a new mobile connection without persisting t
   expect(join.mock.calls.map(call => call[0])).toEqual([original, original]);
   expect(reopened.container.querySelector('[role="dialog"]')).toBeNull();
   await vi.waitFor(() => expect(read).toHaveBeenCalled());
+});
+
+it.each(["link", "name", "background"])("retires a queued invitation acceptance after changing the %s", async change => {
+  const f = fixture();
+  const preview = vi.fn(async () => create(contract.PreviewPartnerNetworkResponseSchema, {
+    room: { ...f.room, selfId: "" }, link: { roomId: f.room.id, state: "active" }
+  }));
+  const join = vi.fn(async () => create(contract.JoinPartnerNetworkResponseSchema, {
+    room: { ...f.room, joinId: "original", availability: "available" }
+  }));
+  const view = await mount(f, { ...f.api, previewPartnerNetwork: preview, joinPartnerNetwork: join });
+  await click("Enter invitation link…");
+  await fill("joko://conversation/join#original", "Invitation link");
+  await fill("Guest", "Your display name");
+  await click("Read invitation");
+  const queued = view.container.querySelector<HTMLButtonElement & { __rnPress(): void }>('button[aria-label="Accept and join"]')!.__rnPress;
+  if (change === "background") {
+    await view.setForeground(false);
+    await view.setForeground(true);
+  } else if (change === "link") {
+    await fill("joko://conversation/join#replacement", "Invitation link");
+    await click("Read invitation");
+  } else {
+    await fill("New guest", "Your display name");
+    await fill("Guest", "Your display name");
+  }
+  await act(async () => { queued(); await pause(); });
+  expect(join).not.toHaveBeenCalled();
+  expect([...f.disk.keys()].some(key => key.startsWith("joko.conversation-entry.v1:"))).toBe(false);
+  if (change !== "background") {
+    await click("Accept and join");
+    expect(join).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      displayName: "Guest", invitation: "joko://conversation/join#" + (change === "link" ? "replacement" : "original")
+    }), expect.anything());
+  }
 });
 
 it("drops a late preview on link edits and on backgrounding, and refuses an expired invitation", async () => {
