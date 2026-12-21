@@ -61,7 +61,7 @@ export interface DesktopUpdateAutoRelaunchPolicyOptions {
   }>;
   readonly readIdleTimeSeconds: () => number;
   readonly readIdleState: () => DesktopUpdateIdleState;
-  readonly requestRelaunch: () => Promise<DesktopUpdateRelaunchResult>;
+  readonly requestRelaunch: (stillIdle: () => boolean) => Promise<DesktopUpdateRelaunchResult>;
   readonly powerEvents: DesktopUpdatePowerEvents;
   readonly clock?: DesktopUpdateAutoRelaunchClock;
   readonly pollIntervalMs?: number;
@@ -143,11 +143,11 @@ export function createDesktopUpdateAutoRelaunchPolicy(
     if (busy) {
       lastBusyAtMs = nowMs;
     }
-    const block = getDesktopUpdateAutoRelaunchBlockReason({
+    const blockReason = (nowMs: number, relaunching: boolean) => getDesktopUpdateAutoRelaunchBlockReason({
       enabled: options.getEnabled(),
       isPackaged: options.isPackaged,
       status: options.getStatus(),
-      relaunching: relaunchCommitted || options.isRelaunching(),
+      relaunching,
       busy,
       idleTimeSeconds: safeIdleTime(options.readIdleTimeSeconds),
       idleState: safeIdleState(options.readIdleState),
@@ -155,10 +155,14 @@ export function createDesktopUpdateAutoRelaunchPolicy(
       lastBusyAtMs,
       lastResumeAtMs
     });
+    const block = blockReason(nowMs, relaunchCommitted || options.isRelaunching());
     if (block !== null) return block;
 
     relaunchCommitted = true;
-    const result = await options.requestRelaunch().catch((): DesktopUpdateRelaunchResult => ({
+    // The final activity probe and managed shutdown can both outlive an unlock.
+    // Recheck local gates without treating this very handoff as a competing one.
+    const stillIdle = () => !disposed && blockReason(clock.now(), false) === null;
+    const result = await options.requestRelaunch(stillIdle).catch((): DesktopUpdateRelaunchResult => ({
       accepted: false,
       reason: "apply-failed"
     }));

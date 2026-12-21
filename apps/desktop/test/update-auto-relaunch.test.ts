@@ -224,6 +224,27 @@ describe("desktop idle auto-relaunch policy", () => {
     expect(fixture.request).not.toHaveBeenCalled();
   });
 
+  it.each(["unlock", "input", "unknown", "disabled", "disposed", "busy", "locked"])(
+    "rechecks %s during the final automatic apply handoff", async event => {
+      const fixture = policyFixture();
+      const dispatch = vi.fn();
+      fixture.request.mockImplementationOnce(async stillIdle => {
+        await Promise.resolve();
+        if (event === "unlock") fixture.events.emit("unlock-screen");
+        if (event === "input") fixture.idleTimeSeconds = 1;
+        if (event === "unknown") fixture.idleState = "unknown";
+        if (event === "disabled") fixture.enabled = false;
+        if (event === "disposed") fixture.policy.dispose();
+        if (event === "busy") fixture.policy.notifyBusyStateChanged();
+        if (event === "locked") fixture.idleState = "locked";
+        if (!stillIdle()) return { accepted: false, reason: "busy" };
+        dispatch();
+        return { accepted: true };
+      });
+      await expect(fixture.policy.evaluate("poll")).resolves.toBe(event === "locked" ? "accepted" : "busy");
+      expect(dispatch).toHaveBeenCalledTimes(event === "locked" ? 1 : 0);
+    });
+
   it("fails unknown activity and screen state closed while allowing a locked idle screen", async () => {
     const fixture = policyFixture();
     fixture.probe.mockRejectedValueOnce(new Error("authority unavailable"));
@@ -296,7 +317,7 @@ function policyFixture() {
     blocksShutdown: false,
     lastBlockingActivityAtMs: 0
   }));
-  const request = vi.fn<() => Promise<DesktopUpdateRelaunchResult>>(async () => ({ accepted: true }));
+  const request = vi.fn<(stillIdle: () => boolean) => Promise<DesktopUpdateRelaunchResult>>(async () => ({ accepted: true }));
   const fixture = {
     status: { status: "ready", version: "2.0.0" } as DesktopUpdateStatus,
     enabled: true,

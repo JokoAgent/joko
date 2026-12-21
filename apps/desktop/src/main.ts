@@ -8358,7 +8358,7 @@ function ensureDesktopUpdateAutoRelaunchPolicy(): Promise<void> {
       probeActivity: probeCurrentManagedRuntimeActivity,
       readIdleTimeSeconds: () => powerMonitor.getSystemIdleTime(),
       readIdleState: () => powerMonitor.getSystemIdleState(10 * 60),
-      requestRelaunch: () => requestDesktopUpdateRelaunch({ allowBusy: false, requireQuietActivity: true }),
+      requestRelaunch: stillIdle => requestDesktopUpdateRelaunch({ allowBusy: false, stillIdle }),
       powerEvents: {
         on: (event, listener) => {
           if (event === "resume") return powerMonitor.on("resume", listener);
@@ -8384,10 +8384,10 @@ function ensureDesktopUpdateAutoRelaunchPolicy(): Promise<void> {
   return operation;
 }
 
-async function requestDesktopUpdateRelaunch({ allowBusy, expectedVersion, requireQuietActivity = false }: {
+async function requestDesktopUpdateRelaunch({ allowBusy, expectedVersion, stillIdle }: {
   readonly allowBusy: boolean;
   readonly expectedVersion?: string;
-  readonly requireQuietActivity?: boolean;
+  readonly stillIdle?: () => boolean;
 }): Promise<DesktopUpdateRelaunchResult> {
   if (desktopUpdateStartupPhase !== undefined || desktopUpdateChannelChangePending ||
     desktopUpdateChannelRelaunch !== undefined || quitting) return { accepted: false, reason: "not-ready" };
@@ -8402,7 +8402,7 @@ async function requestDesktopUpdateRelaunch({ allowBusy, expectedVersion, requir
   if (!allowBusy) {
     const activity = await probeCurrentManagedRuntimeActivity().catch(() => undefined);
     if (activity === undefined || activity.blocksShutdown) return { accepted: false, reason: "busy" };
-    if (requireQuietActivity && !isDesktopUpdateActivityQuietForAutoRelaunch(activity, Date.now())) {
+    if (stillIdle && !isDesktopUpdateActivityQuietForAutoRelaunch(activity, Date.now())) {
       return { accepted: false, reason: "busy" };
     }
     const current = service.getStatus();
@@ -8412,7 +8412,7 @@ async function requestDesktopUpdateRelaunch({ allowBusy, expectedVersion, requir
       return { accepted: false, reason: "not-ready" };
     }
   }
-  return service.relaunch(snapshot.version);
+  return service.relaunch(snapshot.version, stillIdle);
 }
 
 async function requestDesktopStartupRelaunch(): Promise<DesktopUpdateRelaunchResult> {

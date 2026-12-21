@@ -978,6 +978,29 @@ describe("desktop update service", () => {
     await expect(restarted.relaunch()).resolves.toEqual({ accepted: false, reason: "not-ready" });
   });
 
+  it.each(["before", "during", "unknown"])("cancels automatic installation when idle eligibility changes %s preparation", async phase => {
+    const driver = fakeDriver({ available: true, version: "2.0.0" });
+    const recover = vi.fn(async () => undefined);
+    let active = phase === "before";
+    const prepare = vi.fn(async () => { active = true; });
+    const service = createDesktopUpdateService({
+      driver, isPackaged: true, platform: "darwin", currentVersion: "1.0.0",
+      feedUrl: "https://updates.example.com/joko", prepareToApply: prepare, recoverAfterApplyFailure: recover
+    });
+    await service.check();
+    const idle = () => {
+      if (active && phase === "unknown") throw new Error("idle query failed");
+      return !active;
+    };
+    await expect(service.relaunch("2.0.0", idle)).resolves.toEqual({ accepted: false, reason: "busy" });
+    expect(prepare).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
+    expect(recover).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
+    expect(driver.relaunchToInstall).not.toHaveBeenCalled();
+    expect(service.getStatus()).toMatchObject({ status: "ready", version: "2.0.0" });
+    await expect(service.relaunch("2.0.0")).resolves.toEqual({ accepted: true });
+    expect(driver.relaunchToInstall).toHaveBeenCalledExactlyOnceWith("2.0.0");
+  });
+
   it("rechecks feed and ready eligibility after asynchronous apply preparation", async () => {
     const preparation = deferred<void>();
     const driver = fakeDriver({ available: true, version: "2.0.0" });

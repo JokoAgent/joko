@@ -121,7 +121,7 @@ export interface DesktopUpdateService {
   readonly check: () => Promise<DesktopUpdateCheckResult>;
   /** Cold-start check pinned to the already fetched bounded manifest version. */
   readonly checkForExpectedVersion: (expectedVersion: string) => Promise<DesktopUpdateCheckResult>;
-  readonly relaunch: (expectedVersion?: string) => Promise<DesktopUpdateRelaunchResult>;
+  readonly relaunch: (expectedVersion?: string, stillIdle?: () => boolean) => Promise<DesktopUpdateRelaunchResult>;
   readonly dispose: () => void;
 }
 
@@ -573,15 +573,20 @@ export function createDesktopUpdateService(options: DesktopUpdateServiceOptions)
   };
   const check = (): Promise<DesktopUpdateCheckResult> => checkWithExpectedVersion();
 
-  const performRelaunch = async (): Promise<DesktopUpdateRelaunchResult> => {
+  const performRelaunch = async (stillIdle?: () => boolean): Promise<DesktopUpdateRelaunchResult> => {
     const feedGenerationAtStart = feedGeneration;
     const feedUrlAtStart = configuredFeedUrl;
     const version = readyVersion;
-    if (version === undefined || currentStatus.status !== "ready" || currentStatus.version !== version ||
+    if (disposed || version === undefined || currentStatus.status !== "ready" || currentStatus.version !== version ||
       readyQuarantined || configurationFailed || inFlightCheck !== undefined ||
       inFlightQuarantine !== undefined || inFlightFeedChange !== undefined) {
       return { accepted: false, reason: "not-ready" };
     }
+    const canApply = (): boolean => {
+      if (!stillIdle) return true;
+      try { return stillIdle(); } catch { return false; }
+    };
+    if (!canApply()) return { accepted: false, reason: "busy" };
     try {
       await options.prepareToApply(version);
     } catch {
@@ -589,10 +594,11 @@ export function createDesktopUpdateService(options: DesktopUpdateServiceOptions)
       // the renderer can surface the command result and the user can retry.
       return { accepted: false, reason: "orchestrator-shutdown-failed" };
     }
-    if (disposed || feedGenerationAtStart !== feedGeneration || feedUrlAtStart !== configuredFeedUrl ||
+    const unavailable = disposed || feedGenerationAtStart !== feedGeneration || feedUrlAtStart !== configuredFeedUrl ||
       readyVersion !== version || readyQuarantined || configurationFailed ||
       currentStatus.status !== "ready" || currentStatus.version !== version ||
-      inFlightCheck !== undefined || inFlightQuarantine !== undefined || inFlightFeedChange !== undefined) {
+      inFlightCheck !== undefined || inFlightQuarantine !== undefined || inFlightFeedChange !== undefined;
+    if (unavailable || !canApply()) {
       if (!disposed) {
         try {
           await options.recoverAfterApplyFailure?.();
@@ -600,7 +606,7 @@ export function createDesktopUpdateService(options: DesktopUpdateServiceOptions)
           // The feed/apply fence remains fail-closed even if recovery fails.
         }
       }
-      return { accepted: false, reason: "not-ready" };
+      return { accepted: false, reason: unavailable ? "not-ready" : "busy" };
     }
     try {
       activePhase = "apply";
@@ -625,13 +631,13 @@ export function createDesktopUpdateService(options: DesktopUpdateServiceOptions)
     }
   };
 
-  const relaunch = (expectedVersion?: string): Promise<DesktopUpdateRelaunchResult> => {
+  const relaunch = (expectedVersion?: string, stillIdle?: () => boolean): Promise<DesktopUpdateRelaunchResult> => {
     if (expectedVersion !== undefined && (currentStatus.status !== "ready" || currentStatus.version !== expectedVersion)) {
       return Promise.resolve({ accepted: false, reason: "not-ready" });
     }
     if (inFlightRelaunch !== undefined) return inFlightRelaunch;
     if (inFlightFeedChange !== undefined) return Promise.resolve({ accepted: false, reason: "not-ready" });
-    const operation = performRelaunch().finally(() => {
+    const operation = performRelaunch(stillIdle).finally(() => {
       if (inFlightRelaunch === operation) inFlightRelaunch = undefined;
     });
     inFlightRelaunch = operation;
