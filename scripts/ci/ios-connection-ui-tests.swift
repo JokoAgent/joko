@@ -1432,13 +1432,22 @@ final class JokoConnectionUITests: XCTestCase {
             start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         let earlier = ["Show the original Workspace PDF.", "Show the wallpaper reading sample"].map { app.staticTexts[$0].firstMatch }
+        // WebKit can retain an offscreen code node while the native table is
+        // visible. Asking XCTest for that node's activation point fails the
+        // test before the next drag. Locate rows geometrically first.
+        func visibleFrame(_ element: XCUIElement, in viewport: CGRect) -> CGRect? {
+            guard element.exists else { return nil }
+            let frame = element.frame
+            guard !frame.isEmpty, viewport.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
+            return frame
+        }
         let sampleLoaded = {
-            (code.exists && !code.frame.isEmpty) || (table.exists && table.isHittable) || (quote.exists && quote.isHittable)
+            let viewport = timeline.frame
+            return (code.exists && !code.frame.isEmpty) || visibleFrame(table, in: viewport) != nil || visibleFrame(quote, in: viewport) != nil
         }
         for _ in 0..<4 {
-            guard !sampleLoaded(), earlier.contains(where: { $0.exists && $0.isHittable }) else { break }
             let viewport = timeline.frame
-            guard !viewport.isEmpty else { break }
+            guard !viewport.isEmpty, !sampleLoaded(), earlier.contains(where: { visibleFrame($0, in: viewport) != nil && $0.isHittable }) else { break }
             dragMargin(-0.4 * viewport.height, in: viewport)
         }
         let sample = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in sampleLoaded() }, object: nil)
@@ -1448,15 +1457,15 @@ final class JokoConnectionUITests: XCTestCase {
             let viewport = timeline.frame
             guard !viewport.isEmpty else { break }
             let offset: CGFloat
-            if code.exists && code.isHittable {
+            if let frame = visibleFrame(code, in: viewport), code.isHittable {
                 if !centerForReading { break }
-                offset = viewport.minY + viewport.height * 0.30 - code.frame.midY
+                offset = viewport.minY + viewport.height * 0.30 - frame.midY
                 if abs(offset) < viewport.height * 0.05 { break }
-            } else if table.exists && table.isHittable {
+            } else if visibleFrame(table, in: viewport) != nil && table.isHittable {
                 offset = 0.30 * viewport.height
-            } else if quote.exists && quote.isHittable {
+            } else if visibleFrame(quote, in: viewport) != nil && quote.isHittable {
                 offset = -0.30 * viewport.height
-            } else if earlier.contains(where: { $0.exists && $0.isHittable }) {
+            } else if earlier.contains(where: { visibleFrame($0, in: viewport) != nil && $0.isHittable }) {
                 // A remount can leave an offscreen code frame in the query
                 // while the list shows the earlier PDF turn again.
                 reportCheckpoint("wallpaper-earlier-prompt-visible")
@@ -1466,7 +1475,11 @@ final class JokoConnectionUITests: XCTestCase {
             } else { break }
             dragMargin(offset, in: viewport)
         }
-        wait(code, "exists == true AND hittable == true", timeout: 25)
+        let positioned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            visibleFrame(code, in: timeline.frame) != nil && code.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [positioned], timeout: 25), .completed,
+                       "The original CEDAR code must be inside the paired timeline and hittable.")
     }
 
     private func captureWallpaperFrame(_ name: String, checkReading: Bool) throws {
