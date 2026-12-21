@@ -266,6 +266,69 @@ it("discards a late grant preflight even after returning to the Web owner page",
   expect(f.decide).not.toHaveBeenCalled();
   expect(button(container, "Approve").disabled).toBe(true);
 });
+async function memberNoteForm() {
+  const f = fixture(), share = f.value.owned[0]!;
+  share.memberNotes = create(contract.ProviderSharingOwnedSchema, {
+    memberNotes: [{ memberId: "member", text: "", revision: 0n }]
+  }).memberNotes;
+  const memberNote = vi.fn<contract.ProviderSharingApi["memberNote"]>(async input => {
+    const saved = structuredClone(f.value.owned[0]!);
+    saved.memberNotes[0]!.text = input.note!;
+    saved.memberNotes[0]!.revision++;
+    f.value.owned[0] = saved;
+    return create(contract.SetProviderShareMemberNoteResponseSchema, { share: saved });
+  });
+  Object.assign(f.api, { memberNote });
+  const { container } = await mount(f);
+  const edit = async (label: string, value: string) => {
+    await act(async () => button(container, label).click());
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+    expect(input.maxLength).toBe(80);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const save = async () => act(async () => button(document.body, "Save note").click());
+  return { ...f, container, memberNote, edit, save };
+}
+it("edits and clears the private note without replacing the original member name or granting access", async () => {
+  const f = await memberNoteForm();
+  await f.edit("Add note", "  Operations\u2028team  ");
+  await f.save();
+  expect(f.memberNote).toHaveBeenCalledWith(expect.objectContaining({ shareId: "share", memberId: "member",
+    memberGeneration: 1n, expectedNoteRevision: 0n, note: "Operations team" }), expect.any(AbortSignal));
+  expect(f.container.querySelector(".provider-sharing-person-heading strong")?.textContent).toBe("Operations team");
+  expect(f.container.querySelector(".provider-sharing-person-heading small")?.textContent).toBe("Member");
+  await f.edit("Edit note", "  ");
+  await f.save();
+  expect(f.memberNote).toHaveBeenLastCalledWith(expect.objectContaining({ expectedNoteRevision: 1n, note: "" }), expect.any(AbortSignal));
+  expect(f.container.querySelector(".provider-sharing-person-heading strong")?.textContent).toBe("Member");
+  expect(f.member).not.toHaveBeenCalled();
+  expect(f.decide).not.toHaveBeenCalled();
+});
+it("discards the private note draft after another owner changes the member and hides editing on older hosts", async () => {
+  const f = await memberNoteForm();
+  await f.edit("Add note", "old draft");
+  const latest = structuredClone(f.value);
+  latest.owned[0]!.members[0]!.generation++;
+  f.refresh.mockResolvedValueOnce(latest);
+  await act(async () => button(f.container, "Refresh").click());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(f.memberNote).not.toHaveBeenCalled();
+  f.refresh.mockResolvedValueOnce(fixture().value);
+  await act(async () => button(f.container, "Refresh").click());
+  expect(f.container.textContent).not.toContain("Add note");
+});
+it("does not confirm a private note from another account and lets the owner retry", async () => {
+  const f = await memberNoteForm();
+  f.memberNote.mockResolvedValueOnce(create(contract.SetProviderShareMemberNoteResponseSchema, { share: { shareId: "wrong" } }));
+  await f.edit("Add note", "Design");
+  await f.save();
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("Could not confirm");
+  await f.save();
+  expect(f.container.querySelector(".provider-sharing-person-heading strong")?.textContent).toBe("Design");
+});
 it("previews an invitation without submitting and only submits once after the explicit application", async () => {
   const f = fixture(), { container } = await mount(f); await act(async () => button(container, "Received").click());
   const textarea = container.querySelector("textarea")!;

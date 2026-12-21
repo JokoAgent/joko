@@ -12,6 +12,7 @@ export interface ProviderSharingMemberRecord {
   readonly person: ProviderSharingPerson; readonly status: "active" | "paused" | "removed" | "left";
   readonly credentialDigest: string; readonly devices: readonly string[]; readonly joinedAt: number;
   readonly modelIds?: readonly string[];
+  readonly ownerNote?: { readonly text: string; readonly revision: number };
 }
 export interface ProviderSharingShareRecord {
   readonly format: 1; readonly id: string; readonly generation: number; readonly backendId: string; readonly providerId: string;
@@ -196,7 +197,24 @@ export class ProviderSharingStore {
         const index = this.store.findSetting<{ shareId: string; memberId: string }>("service", SCOPE, key)?.value;
         if (index?.shareId === share.id && index.memberId === member.id) this.store.deleteSetting("service", SCOPE, key);
       }
-      return this.save({ ...share, members: share.members.map(row => row.id === member.id ? { ...row, generation: row.generation + 1, status } : row) });
+      const { ownerNote: _note, ...withoutNote } = member;
+      const next = { ...(["removed", "left"].includes(status) ? withoutNote : member), generation: member.generation + 1, status };
+      return this.save({ ...share, members: share.members.map(row => row.id === member.id ? next : row) });
+    });
+  }
+  setMemberNote(shareId: string, memberId: string, generation: number, expectedRevision: number, text: string): ProviderSharingShareRecord {
+    return this.store.transaction(() => {
+      const share = this.get(shareId), member = share.members.find(row => row.id === memberId);
+      if (!member || member.generation !== generation || (member.ownerNote?.revision ?? 0) !== expectedRevision) throw new ProviderSharingStoreError("STALE");
+      if (member.status !== "active" && member.status !== "paused") throw new ProviderSharingStoreError("DENIED");
+      if ((member.ownerNote?.text ?? "") === text) return share;
+      const note = { text, revision: expectedRevision + 1 };
+      validateOwnerNote(note);
+      // Private annotations are not changes to model access or guest credentials.
+      // Keep an empty revision on clear so an older edit cannot restore its text.
+      this.put(`share:${share.id}`, { ...share, members: share.members.map(row =>
+        row.id === memberId ? { ...row, ownerNote: note } : row) });
+      return this.get(share.id);
     });
   }
   reshares(): readonly ProviderSharingReshareRecord[] {
@@ -291,9 +309,14 @@ function parseShare(value: unknown): ProviderSharingShareRecord {
     || Object.keys(row.visibility).some(key => !["quota", "usage"].includes(key)))) throw new ProviderSharingStoreError("INVALID");
   for (const member of row.members) { identity(member.id); identity(member.homeServerId); validatedDigest(member.credentialDigest); person(member.person);
     validateModelIds(member.modelIds);
+    if (member.ownerNote !== undefined) validateOwnerNote(member.ownerNote);
     if (!Number.isSafeInteger(member.generation) || member.generation < 1 || !Number.isSafeInteger(member.incarnation) || member.incarnation < 1
       || !["active", "paused", "removed", "left"].includes(member.status) || !Array.isArray(member.devices) || member.devices.length > 64) throw new ProviderSharingStoreError("INVALID"); }
   return row;
+}
+function validateOwnerNote(value: NonNullable<ProviderSharingMemberRecord["ownerNote"]>): void {
+  if (!value || !Number.isSafeInteger(value.revision) || value.revision < 1 || typeof value.text !== "string"
+    || value.text.length > 80 || value.text !== value.text.trim() || /[\p{Cc}\u2028\u2029]/u.test(value.text)) throw new ProviderSharingStoreError("INVALID");
 }
 function validateModelIds(value: readonly string[] | undefined): void {
   if (value !== undefined && (!Array.isArray(value) || value.length > 4096 || new Set(value).size !== value.length

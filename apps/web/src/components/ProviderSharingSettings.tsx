@@ -9,6 +9,7 @@ import { providerSharingText } from "../provider-sharing-text.js";
 import { moveTablistSelection } from "./tablist-navigation.js";
 import { RemoteModelAccessEditor } from "./RemoteModelAccessEditor.js";
 import { ProviderSharingInsights } from "./ProviderSharingInsights.js";
+import { ProviderShareNoteEditor } from "./ProviderShareNoteEditor.js";
 import "./provider-sharing.css";
 
 export interface ProviderSharingSettingsProps {
@@ -190,6 +191,19 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
   };
   const member = (share: ProviderSharingOwned, row: ProviderSharingMember, kind: string) => decide(share, row, kind === "resume", signal =>
     api.member({ operationId: randomUuid(), shareId: share.shareId, memberId: row.memberId, generation: row.generation, action: kind }, signal));
+  const saveNote = async (share: ProviderSharingOwned, member: ProviderSharingMember, revision: bigint, text: string) => {
+    let confirmed = false;
+    await action(async signal => {
+      const { share: saved } = await api.memberNote({ operationId: randomUuid(), shareId: share.shareId, memberId: member.memberId,
+        memberGeneration: member.generation, expectedNoteRevision: revision, note: text }, signal);
+      if (signal.aborted || !saved || saved.shareId !== share.shareId || saved.backendId !== share.backendId || saved.providerId !== share.providerId
+        || !saved.members.some(row => row.memberId === member.memberId && row.generation === member.generation)
+        || !saved.memberNotes.some(row => row.memberId === member.memberId && row.revision === revision + 1n && row.text === text)) return;
+      confirmed = true;
+      setValue(previous => previous && { ...previous, owned: previous.owned.map(row => row.shareId === saved.shareId ? saved : row) });
+    });
+    return confirmed;
+  };
   const disabled = busy || loading;
   return <section className="provider-sharing-settings" aria-labelledby="provider-sharing-heading">
     <div className="settings-section-heading"><h3 id="provider-sharing-heading">{text.title}</h3><p>{text.body}</p></div>
@@ -219,18 +233,23 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
           <label className="provider-sharing-compare"><input type="checkbox" checked={compared.has(request.requestId)} onChange={event => setCompared(previous => { const next = new Set(previous); if (event.target.checked) next.add(request.requestId); else next.delete(request.requestId); return next; })} disabled={disabled || !canGrant(share) || !pending(share, request, now)} />{text.compared}</label>
           <div className="settings-actions"><Button tone="primary" disabled={disabled || !canGrant(share) || !pending(share, request, now) || !compared.has(request.requestId)} onClick={() => approve(share, request, true)}>{text.approve}</Button><Button disabled={disabled} onClick={() => approve(share, request, false)}>{text.reject}</Button></div>
         </div>)}
-        {share.members.map(row => <div className="provider-sharing-person" key={row.memberId}>
-          <div className="provider-sharing-person-heading"><strong>{row.person?.name}</strong><Pill>{text.state(row.status)}</Pill></div>
+        {share.members.map(row => {
+          const note = share.memberNotes.find(item => item.memberId === row.memberId);
+          const originalName = row.person?.name ?? row.memberId;
+          return <div className="provider-sharing-person" key={row.memberId}>
+          <div className="provider-sharing-person-heading"><strong>{note?.text || originalName}</strong>{note?.text && <small>{originalName}</small>}<Pill>{text.state(row.status)}</Pill></div>
           <div className="settings-actions"><Button disabled={disabled || (row.status === "paused" && !canGrant(share))} onClick={() => member(share, row, row.status === "paused" ? "resume" : "pause")}>{row.status === "paused" ? text.resume : text.pause}</Button>
+            {note && <ProviderShareNoteEditor key={`${row.generation}:${note.revision}`} name={originalName} note={note.text}
+              disabled={disabled || error} language={language} onSave={value => saveNote(share, row, note.revision, value)} />}
             <Button disabled={disabled} onClick={() => member(share, row, "remove")}>{text.remove}</Button></div>
           <RemoteModelAccessEditor key={`${row.memberId}:${row.generation}`} member disabled={disabled} language={language}
             models={share.availableModels.flatMap(model => model.key ? [{ id: model.key.modelId, name: model.displayName || model.key.modelId }] : [])}
             selected={readRemoteModelAccess(row.modelAccess)} providerSelected={readRemoteModelAccess(share.providerModelAccess)}
             onSave={models => action(async signal => { await api.modelAccess({ operationId: randomUuid(), shareId: share.shareId, memberId: row.memberId,
               expectedRevision: share.revision, memberGeneration: row.generation, access: toRemoteModelAccess(models) }, signal); })} />
-        </div>)}
+        </div>; })}
         {share.reshares.map(row => <div className="provider-sharing-person" key={row.id}>
-          <p>{text.reshare(share.members.find(member => member.memberId === row.memberId)?.person?.name ?? "", row.person?.name ?? "")}</p><Pill>{text.state(row.state)}</Pill>
+          <p>{text.reshare(share.memberNotes.find(item => item.memberId === row.memberId)?.text || share.members.find(member => member.memberId === row.memberId)?.person?.name || "", row.person?.name ?? "")}</p><Pill>{text.state(row.state)}</Pill>
           <div className="settings-actions"><Button tone="primary" disabled={disabled || !canGrant(share) || row.state === "approved"} onClick={() => decide(share, row, true, signal => api.reshare(randomUuid(), row.id, true, signal))}>{text.approve}</Button>
             <Button disabled={disabled || row.state === "rejected"} onClick={() => void action(async signal => { await api.reshare(randomUuid(), row.id, false, signal); })}>{text.reject}</Button></div>
         </div>)}

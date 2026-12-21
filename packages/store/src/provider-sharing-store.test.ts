@@ -12,6 +12,37 @@ function setup() {
   return { database, store, issue, apply, advance: (ms: number) => { now += ms; } };
 }
 
+it("keeps a private Provider member note through pause and reload, discards it on departure and never carries it to a new membership", () => {
+  const s = setup();
+  try {
+    const { share } = s.issue("one");
+    s.store.decide(s.apply("one").id, "approve", "original");
+    const before = s.store.get(share.id);
+    const saved = s.store.setMemberNote(share.id, "original", 1, 0, "Design");
+    expect(saved.revision).toBe(before.revision);
+    expect(saved.members[0]).toMatchObject({ generation: 1, ownerNote: { text: "Design", revision: 1 } });
+    const again = new ProviderSharingStore(s.database, () => 1_000_000);
+    expect(again.get(share.id)).toEqual(saved);
+    expect(() => again.setMemberNote(share.id, "original", 1, 0, "stale")).toThrow();
+    for (const bad of ["a".repeat(81), "bad\nnote", " not trimmed"]) {
+      expect(() => again.setMemberNote(share.id, "original", 1, 1, bad)).toThrow();
+    }
+    const paused = again.setMember(share.id, "original", 1, "paused");
+    expect(paused.members[0]!.ownerNote).toEqual({ text: "Design", revision: 1 });
+    expect(() => again.setMemberNote(share.id, "original", 1, 1, "stale")).toThrow();
+    const cleared = again.setMemberNote(share.id, "original", 2, 1, "");
+    expect(cleared.members[0]!.ownerNote).toEqual({ text: "", revision: 2 });
+    expect(() => again.setMemberNote(share.id, "original", 2, 0, "stale")).toThrow();
+    again.setMemberNote(share.id, "original", 2, 2, "Design");
+    again.setMember(share.id, "original", 2, "removed");
+    expect(again.get(share.id).members[0]!.ownerNote).toBeUndefined();
+    expect(() => again.setMemberNote(share.id, "original", 3, 0, "removed")).toThrow();
+    s.issue("two");
+    again.decide(s.apply("two").id, "approve", "new-member");
+    expect(again.get(share.id).members[1]!.ownerNote).toBeUndefined();
+  } finally { s.database.close(); }
+});
+
 it("withdraws only the original unused Provider invitation and preserves a racing application", () => {
   const s = setup();
   try {

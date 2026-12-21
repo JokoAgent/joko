@@ -1054,6 +1054,21 @@ describe("MobileSettingsScreen", () => {
     expect(view.container.textContent).not.toContain("Ava");
   });
 
+  it("shows a private provider share member note alongside the original identity and targets only that member", async () => {
+    const { view, press, execute, share } = sharing();
+    share.memberNotes = create(ProviderSharingOwnedSchema, { memberNotes: [
+      { memberId: "other", text: "Wrong member", revision: 1n }, { memberId: "member", text: "Design", revision: 4n }
+    ] }).memberNotes;
+    await press("Account sharing");
+    await press("Original plan");
+    expect(view.container.textContent).toContain("Design · Ava · home");
+    expect(view.container.textContent).not.toContain("Wrong member");
+    await press("Pause Design");
+    expect(execute).not.toHaveBeenCalled();
+    await press("Confirm");
+    expect(execute.mock.calls[0]![1]).toEqual({ kind: "member", memberId: "member", shareId: "office-share", generation: 3n, action: "pause" });
+  });
+
   it("checks a provider share code on the selected same-name computer and reuses an unknown decision before removing a member", async () => {
     const { view, read, press, execute } = sharing();
     expect(read).not.toHaveBeenCalled();

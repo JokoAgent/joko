@@ -22,6 +22,7 @@ service ProviderSharingService {
   rpc SetProviderShareVisibility(SetProviderShareVisibilityRequest) returns (SetProviderShareVisibilityResponse);
   rpc GetReceivedProviderShareInsights(GetReceivedProviderShareInsightsRequest) returns (GetReceivedProviderShareInsightsResponse);
   rpc SetReceivedProviderShareTrust(SetReceivedProviderShareTrustRequest) returns (SetReceivedProviderShareTrustResponse);
+  rpc SetProviderShareMemberNote(SetProviderShareMemberNoteRequest) returns (SetProviderShareMemberNoteResponse);
 }
 service ProviderSharingGuestService {
   rpc InspectProviderShare(InspectProviderShareRequest) returns (InspectProviderShareResponse);
@@ -54,6 +55,13 @@ message ProviderSharingReshare {
 }
 // Owner-only receipts. The secret is returned only to the issuing operation.
 message ProviderSharingInvitation { string link_id = 1; uint64 expires_at_ms = 2; }
+// Private to the issuing Home. Guest membership and grant generations are
+// deliberately independent of the owner's labels.
+message ProviderSharingMemberNote {
+  string member_id = 1;
+  uint64 revision = 2;
+  string text = 3;
+}
 message ProviderSharingOwned {
   string share_id = 1; uint64 generation = 2; string backend_id = 3; string provider_id = 4;
   string provider_name = 5; ProviderSharingPerson owner = 6; uint64 revision = 7;
@@ -63,6 +71,8 @@ message ProviderSharingOwned {
   repeated ModelDescriptor available_models = 12;
   ProviderSharingVisibility visibility = 13;
   repeated ProviderSharingInvitation invitations = 14;
+  // One entry per visible member, including blank notes. Absent on older hosts.
+  repeated ProviderSharingMemberNote member_notes = 15;
 }
 message ProviderSharingPreview {
   string host_origin = 1; string host_server_id = 2; string share_id = 3; string backend_id = 4;
@@ -96,6 +106,15 @@ message RevokeProviderShareLinkRequest { string operation_id = 1; string share_i
 message RevokeProviderShareLinkResponse { ProviderSharingOwned share = 1; }
 message DecideProviderShareRequestRequest { string operation_id = 1; string request_id = 2; bool approve = 3; }
 message SetProviderShareMemberRequest { string operation_id = 1; string share_id = 2; string member_id = 3; uint64 generation = 4; string action = 5; }
+message SetProviderShareMemberNoteRequest {
+  string operation_id = 1;
+  string share_id = 2;
+  string member_id = 3;
+  uint64 member_generation = 4;
+  uint64 expected_note_revision = 5;
+  string note = 6;
+}
+message SetProviderShareMemberNoteResponse { ProviderSharingOwned share = 1; }
 message DecideProviderReshareRequest { string operation_id = 1; string id = 2; bool approve = 3; }
 message DecideProviderShareRequestResponse { ProviderSharingOwned share = 1; }
 message SetProviderShareMemberResponse { ProviderSharingOwned share = 1; }

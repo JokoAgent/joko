@@ -90,6 +90,15 @@ export class ProviderSharingHost {
       this.records.setMember(input.shareId, input.memberId, generation, input.action === "pause" ? "paused" : input.action === "resume" ? "active" : "removed").id);
     this.#changed(); return this.owned(this.records.get(result.value));
   }
+  setMemberNote(input: contract.SetProviderShareMemberNoteRequest): contract.ProviderSharingOwned {
+    this.#assertOpen();
+    if (input.note.length > contract.MAX_PROVIDER_SHARE_NOTE_LENGTH) throw invalid();
+    const body = { shareId: id(input.shareId), memberId: id(input.memberId), generation: integer(input.memberGeneration),
+      revision: input.expectedNoteRevision === 0n ? 0 : integer(input.expectedNoteRevision), note: contract.normalizeProviderShareNote(input.note) };
+    const result = this.options.store.runOperation({ id: id(input.operationId), kind: "provider_share_member_note", body }, () =>
+      this.records.setMemberNote(body.shareId, body.memberId, body.generation, body.revision, body.note).id);
+    return this.owned(this.records.get(result.value));
+  }
   setModelAccess(input: contract.SetProviderShareModelAccessRequest): contract.ProviderSharingOwned {
     this.#assertOpen(); if (!input.access) throw invalid();
     const modelIds = contract.readRemoteModelAccess(input.access);
@@ -260,8 +269,10 @@ export class ProviderSharingHost {
   }
   close(): void { this.#closed = true; this.#listeners.clear(); this.#batches.clear(); this.#completed.clear(); this.#issued.clear(); }
   owned(share: ProviderSharingShareRecord): contract.ProviderSharingOwned {
+    const members = share.members.filter(member => member.status === "active" || member.status === "paused");
     return create(contract.ProviderSharingOwnedSchema, { shareId: share.id, generation: BigInt(share.generation), backendId: share.backendId, providerId: share.providerId,
-      providerName: share.providerName, owner: toPerson(share.owner), revision: BigInt(share.revision), members: share.members.filter(member => ["active", "paused"].includes(member.status)).map(publicMember),
+      providerName: share.providerName, owner: toPerson(share.owner), revision: BigInt(share.revision), members: members.map(publicMember),
+      memberNotes: members.map(member => ({ memberId: member.id, text: member.ownerNote?.text ?? "", revision: BigInt(member.ownerNote?.revision ?? 0) })),
       requests: this.records.requests(share.id).filter(row => row.status === "pending").map(publicRequest),
       invitations: this.records.invitations(share.id).map(row => ({ linkId: row.digest, expiresAtMs: BigInt(row.expiresAt) })),
       reshares: this.records.reshares().filter(row => row.shareId === share.id).map(publicReshare),

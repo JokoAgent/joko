@@ -30,6 +30,7 @@ export function createProviderSharingConnectService(options: ProviderSharingConn
     revokeProviderShareLink: (request, context) => owner(context, () => create(contract.RevokeProviderShareLinkResponseSchema, { share: options.host.revokeLink(request) })),
     decideProviderShareRequest: (request, context) => owner(context, () => create(contract.DecideProviderShareRequestResponseSchema, { share: options.host.decide(request) })),
     setProviderShareMember: (request, context) => owner(context, () => create(contract.SetProviderShareMemberResponseSchema, { share: options.host.member(request) })),
+    setProviderShareMemberNote: (request, context) => owner(context, () => create(contract.SetProviderShareMemberNoteResponseSchema, { share: options.host.setMemberNote(request) })),
     setProviderShareModelAccess: (request, context) => owner(context, () => create(contract.SetProviderShareModelAccessResponseSchema, { share: options.host.setModelAccess(request) })),
     setProviderShareVisibility: (request, context) => owner(context, () => create(contract.SetProviderShareVisibilityResponseSchema, { share: options.host.setVisibility(request) })),
     getReceivedProviderShareInsights: (request, context) => owner(context, async authority => create(contract.GetReceivedProviderShareInsightsResponseSchema, {

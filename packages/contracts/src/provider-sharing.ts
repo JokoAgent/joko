@@ -3,6 +3,10 @@ import { ProviderSharingService } from "./gen/joko/v1/provider_sharing_pb.js";
 import { taskShareEndpointPublicKey, taskShareOrigin } from "./task-sharing.js";
 
 export const PROVIDER_SHARING_LINK_PATH = "/provider-share/join";
+export const MAX_PROVIDER_SHARE_NOTE_LENGTH = 80;
+export function normalizeProviderShareNote(value: string): string {
+  return value.replace(/[\p{Cc}\u2028\u2029]/gu, " ").trim();
+}
 export function buildProviderSharingLink(origin: string, secret: string, endpointPublicKey: string): string {
   if (!/^[A-Za-z0-9_-]{43}$/u.test(secret)) throw new Error("The Provider invitation is invalid.");
   return `${taskShareOrigin(origin)}${PROVIDER_SHARING_LINK_PATH}#${encodeURIComponent(JSON.stringify({ format: 1, secret, endpointPublicKey: taskShareEndpointPublicKey(endpointPublicKey) }))}`;
@@ -34,6 +38,7 @@ export function createProviderSharingApi(rpc: ProviderSharingRpc, assertCurrent:
     revokeLink: (input: Parameters<typeof rpc.revokeProviderShareLink>[0], signal: AbortSignal) => call(signal, active => rpc.revokeProviderShareLink(input, { signal: active })),
     decide: (operationId: string, requestId: string, approve: boolean, signal: AbortSignal) => call(signal, active => rpc.decideProviderShareRequest({ operationId, requestId, approve }, { signal: active })),
     member: (input: Parameters<typeof rpc.setProviderShareMember>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareMember(input, { signal: active })),
+    memberNote: (input: Parameters<typeof rpc.setProviderShareMemberNote>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareMemberNote(input, { signal: active })),
     modelAccess: (input: Parameters<typeof rpc.setProviderShareModelAccess>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareModelAccess(input, { signal: active })),
     visibility: (input: Parameters<typeof rpc.setProviderShareVisibility>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareVisibility(input, { signal: active })),
     insights: (joinId: string, includeUsage: boolean, signal: AbortSignal) => call(signal, active => rpc.getReceivedProviderShareInsights({ joinId, includeUsage }, { signal: active })),

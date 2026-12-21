@@ -97,16 +97,54 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
     close: async () => { await home.close(); sharing.close(); await native.close(); database.close(); if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe fixture cleanup."); await rm(root, { recursive: true, force: true }); } };
 }
 
-it("fences an owner's invitation withdrawal, replay and the applicant's competing withdrawal", async () => {
-  const f = await fixture();
-  try {
-    const owner = (auth: string) => createClient(contract.ProviderSharingService,
+function ownerClient(f: Awaited<ReturnType<typeof fixture>>, auth: string) {
+  return createClient(contract.ProviderSharingService,
       createRouterTransport(router => router.service(contract.ProviderSharingService, createProviderSharingConnectService({
         host: f.sharing, home: f.home(), connections: f.connections
       })), { transport: { interceptors: [next => async request => {
         request.header.set("authorization", auth);
         return next(request);
       }] } }));
+}
+
+it("allows only the original owner to edit a private Provider member note without exposing it through the guest service", async () => {
+  const f = await fixture();
+  try {
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const rpc = ownerClient(f, "Bearer private-owner-key");
+    const { memberId, shareId } = received;
+    const input = { operationId: "note", shareId, memberId, memberGeneration: BigInt(received.generation), expectedNoteRevision: 0n,
+      note: "  Owner-only\nlabel\u2028one\u0007 " };
+    const original = (await rpc.listProviderShares({})).owned[0]!;
+    expect(original.memberNotes).toMatchObject([{ memberId, revision: 0n, text: "" }]);
+    await expect(ownerClient(f, "ProviderShareGuest foreign").setProviderShareMemberNote(input)).rejects.toBeDefined();
+    await expect(rpc.setProviderShareMemberNote({ ...input, note: "a".repeat(81) })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const saved = (await rpc.setProviderShareMemberNote(input)).share!;
+    expect(saved.memberNotes).toMatchObject([{ memberId, revision: 1n, text: "Owner-only label one" }]);
+    expect(saved.members).toEqual(original.members);
+    expect(saved.revision).toBe(original.revision);
+    expect((await rpc.setProviderShareMemberNote(input)).share).toEqual(saved);
+    await expect(rpc.setProviderShareMemberNote({ ...input, operationId: "stale" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(rpc.setProviderShareMemberNote({ ...input, note: "different" })).rejects.toBeDefined();
+    await f.home().refresh(f.authority);
+    const guest = f.connect({ origin: "http://127.0.0.1:43210", endpointPublicKey: `ed25519:${"a".repeat(64)}`,
+      authorization: f.secret, sourceDeviceId: "original-computer", assertCurrent: () => {} });
+    const external = await guest.guest.readProviderShare({ shareId });
+    expect(external.member?.person?.name).toBe("Recipient");
+    expect(JSON.stringify([external, f.home().received(), f.home().intents()], (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain("Owner-only");
+    const cleared = await rpc.setProviderShareMemberNote({ ...input, operationId: "clear-note", expectedNoteRevision: 1n, note: "  " });
+    expect(cleared.share!.memberNotes).toMatchObject([{ memberId, revision: 2n, text: "" }]);
+    expect((await rpc.setProviderShareMemberNote(input)).share).toEqual(cleared.share);
+    await rpc.setProviderShareMember({ operationId: "remove", shareId, memberId, generation: input.memberGeneration, action: "remove" });
+    expect((await rpc.listProviderShares({})).owned[0]!.memberNotes).toEqual([]);
+    await expect(rpc.setProviderShareMemberNote({ ...input, expectedNoteRevision: 2n, operationId: "after-remove" })).rejects.toBeDefined();
+  } finally { await f.close(); }
+});
+
+it("fences an owner's invitation withdrawal, replay and the applicant's competing withdrawal", async () => {
+  const f = await fixture();
+  try {
+    const owner = (auth: string) => ownerClient(f, auth);
     const rpc = owner("Bearer private-owner-key");
     const input = { operationId: "issue-private", backendId: "native", providerId: "provider", providerName: "Shared", owner: { name: "Owner" } };
     const invitation = await rpc.createProviderShareLink(input);

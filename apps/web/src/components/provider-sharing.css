@@ -8,6 +8,10 @@
 .provider-sharing-settings h4, .provider-sharing-settings p { margin: 0; overflow-wrap: anywhere; }
 .provider-sharing-person, .provider-sharing-invitation { display: grid; gap: var(--settings-row-gap); border-top: 1px solid var(--line); padding-top: var(--settings-card-padding); min-width: 0; }
 .provider-sharing-person-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--settings-row-gap); }
+.provider-sharing-person-heading strong, .provider-sharing-person-heading small { overflow-wrap: anywhere; min-width: 0; }
+.provider-share-note, .provider-share-note label { display: grid; gap: 8px; min-width: 0; }
+.provider-share-note input { min-width: 0; width: 100%; }
+.provider-share-note > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .provider-sharing-code { display: block; font-family: var(--font-mono); font-size: var(--text-28); font-weight: 600; letter-spacing: .25em; font-variant-numeric: tabular-nums; }
 .provider-sharing-settings .provider-sharing-compare { display: flex; align-items: center; gap: var(--settings-row-gap); }
 @media (max-width: 640px) { .provider-sharing-settings .settings-actions > button { max-width: 100%; white-space: normal; } }

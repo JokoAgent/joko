@@ -295,11 +295,12 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
       </View>;
     })}
     {share?.members.map(row => {
-      const person = row.person?.name ?? row.memberId;
+      const originalName = row.person?.name ?? row.memberId;
+      const person = share.memberNotes.find(note => note.memberId === row.memberId)?.text || originalName;
       const action = { kind: "member" as const, shareId: share.shareId, memberId: row.memberId, generation: row.generation };
       const paused = row.status === "paused";
       return <View key={row.memberId} style={styles.section}>
-        <Text style={ink}>{person} · {row.homeServerId}</Text>
+        <Text style={ink}>{person}{person !== originalName ? " · " + originalName : ""} · {row.homeServerId}</Text>
         {ask((paused ? (zh ? "恢复 " : "Resume ") : (zh ? "暂停 " : "Pause ")) + person, { ...action, action: paused ? "resume" : "pause" }, paused && !provider)}
         {ask((zh ? "移除 " : "Remove ") + person, { ...action, action: "remove" })}
       </View>;
@@ -308,7 +309,7 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
       const person = row.person?.name ?? row.id;
       const action = { kind: "reshare" as const, shareId: share.shareId, memberId: row.memberId, id: row.id, state: row.state };
       return <View key={row.id} style={styles.section}>
-        <Text style={ink}>{share.members.find(member => member.memberId === row.memberId)?.person?.name} → {person}</Text>
+        <Text style={ink}>{share.memberNotes.find(note => note.memberId === row.memberId)?.text || share.members.find(member => member.memberId === row.memberId)?.person?.name} → {person}</Text>
         {ask((zh ? "允许转授给 " : "Allow sharing with ") + person, { ...action, approve: true }, !provider || row.state === "approved")}
         {ask((zh ? "拒绝转授给 " : "Deny sharing with ") + person, { ...action, approve: false }, row.state === "rejected")}
       </View>;
