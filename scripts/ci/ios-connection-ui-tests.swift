@@ -914,6 +914,18 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertTrue(visibleAction(remaining) && confirmation.isHittable)
         XCTAssertFalse(revoke.exists)
         screenshot("account-withdrawn")
+
+        let memberLabel = try XCTUnwrap(try observe("member-note", timeout: 120)["memberLabel"])
+        let refresh = app.buttons["Refresh"].firstMatch
+        for _ in 0..<4 where !refresh.isHittable { app.swipeDown() }
+        tapModelControl(refresh, "original account refresh")
+        let remove = app.buttons["Remove Team A"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 25))
+        _ = reveal("Remove Team A")
+        let member = app.staticTexts[memberLabel].firstMatch
+        XCTAssertTrue(member.exists && member.isHittable && bounds.contains(member.frame))
+        XCTAssertTrue(visibleAction(remove) && visibleAction(app.buttons["Pause Team A"].firstMatch))
+        screenshot("account-member-note")
     }
 
     private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {

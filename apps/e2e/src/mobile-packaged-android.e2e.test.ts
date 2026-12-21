@@ -72,7 +72,9 @@ const evidenceSteps = {
     "original-pi-turn-completed", "original-tool-purpose", "automatic-stop-selected",
     "recording-does-not-send", "current-recording-range", "journal-size-estimate", "one-verified-original-phone-journal"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "both-invitations-actionable-together",
-    "only-selected-invitation-revoked", "remaining-invitation-refreshed", "retained-control-in-same-view", "change-confirmed", "no-extra-run"] }
+    "only-selected-invitation-revoked", "remaining-invitation-refreshed", "retained-control-in-same-view", "change-confirmed", "no-extra-run"] },
+  "read-account-member-note": { action: "account-sharing", assertions: ["original-member-and-generation", "retained-invitation",
+    "private-note-original-name-and-home", "enabled-member-actions", "no-extra-run"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -96,7 +98,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "extensions-all" | "extension-source"
-  | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn"
+  | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
@@ -980,7 +982,8 @@ async function runNativeScenario(): Promise<void> {
       if (failedStep === "settle-restored-input") await screenshot("settled-input-error").catch(() => undefined);
       if (failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo")
         await screenshot("group-settings-error").catch(() => undefined);
-      if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation")
+      if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation"
+        || failedStep === "read-account-member-note")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1146,6 +1149,16 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<vo
         && items.some(item => shows(item, "Change confirmed."));
     }, Boolean, "selected invitation retired with confirmation and the original remaining action together");
     await screenshot("account-withdrawn");
+    await completeStep();
+
+    await beginStep("read-account-member-note");
+    const { memberLabel } = await second.addNotedMember();
+    const refresh = await scrollToNode(actionable("Refresh"), "the original account refresh", "earlier");
+    await interaction("tap", () => tapNode(refresh));
+    await scrollToNode(actionable("Remove Team A"), "original member removal control", "later");
+    await waitFor(nodes, items => items.some(item => shows(item, memberLabel)) && items.some(actionable("Pause Team A"))
+      && items.some(actionable("Remove Team A")), "the private note and original name next to both member actions");
+    await screenshot("account-member-note");
     await completeStep();
   } finally {
     try { if (reversed) await adb("reverse", "--remove", port); }

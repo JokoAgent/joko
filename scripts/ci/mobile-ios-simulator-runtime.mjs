@@ -491,7 +491,7 @@ async function exportPreInputSetupFailure(screenshots, attachments, { expectedSh
 const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
 const protectedPdfRunPhases = ["before", "after"];
-const computerPhases = ["prepare", "pair", "view", "prompt", "request", "record", "share", "invitations", "withdrawn"];
+const computerPhases = ["prepare", "pair", "view", "prompt", "request", "record", "share", "invitations", "withdrawn", "member-note"];
 
 function startWorkspacePdfFixture() {
   const child = fork(join(root, "apps/e2e/src/ios-workspace-pdf-fixture.ts"), [], {
@@ -574,7 +574,8 @@ function startWorkspacePdfFixture() {
       if (phase === "view" && verified === "true") pdfPairingFormActive = false;
       computerReceipts.set(phase, { verified, ...(phase === "prepare" ? { origin, publicKey, serverId, original, ledger, title, extension }
         : phase === "pair" ? { code } : phase === "share" ? { digest }
-        : phase === "invitations" ? { selected: message.selected, retained: message.retained } : {}) });
+        : phase === "invitations" ? { selected: message.selected, retained: message.retained }
+        : phase === "member-note" ? { memberLabel: message.memberLabel } : {}) });
     }
   });
   return {
@@ -732,7 +733,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
     "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
   const computerScreenshots = verifyWorkspacePdf ? ["usage-all", "usage-source", "extensions-all", "extension-source",
-    "diagnostics-recording", "diagnostics-shared", "account-invitations", "account-withdrawn"] : [];
+    "diagnostics-recording", "diagnostics-shared", "account-invitations", "account-withdrawn", "account-member-note"] : [];
   const protectedPdfScreenshots = ["protected-pdf-rejected-password", "protected-pdf-open", "protected-pdf-system-share"];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",

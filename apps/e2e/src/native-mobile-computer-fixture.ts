@@ -64,6 +64,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     };
     const rows = () => store.listQueueItems({ sessionId: task });
     let invitations: { shareId: string; selected: string; retained: string } | undefined;
+    let recipient: RealPiSystemFixture | undefined;
     return {
       inputs,
       async pairingCode() {
@@ -144,7 +145,38 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         links => links?.length === 1 && links[0]!.linkId === expected.retained, "only the second unused invitation", 15_000);
         if (store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3) throw new Error("Managing invitations dispatched a task.");
       },
-      async close() { stop(); await fixture.close(); }
+      async addNotedMember() {
+        phone();
+        if (!invitations || recipient) throw new Error("Missing the original account for the private note.");
+        const { providerSharing } = owner.clients;
+        const { shareId, retained } = invitations;
+        recipient = await RealPiSystemFixture.start({ taskSharing: true });
+        const home = (await recipient.pair("Member computer")).clients.providerSharing;
+        const invitation = await providerSharing.createProviderShareLink({ operationId: randomUUID(), backendId: "pi",
+          providerId: REAL_PI_PROVIDER_ID, providerName: "Original phone account", owner: { name: "Office" } });
+        if (invitation.share?.shareId !== shareId) throw new Error("The new membership belongs to another account.");
+        const { intent } = await home.applyProviderShare({ operationId: randomUUID(), link: invitation.link, person: { name: "Original name" } });
+        const request = (await providerSharing.listProviderShares({})).owned.find(share => share.shareId === shareId)?.requests[0];
+        if (!request || request.requestId !== intent?.request?.requestId || request.pairingCode !== intent.request.pairingCode) {
+          throw new Error("The original recipient did not confirm the same application.");
+        }
+        const { share } = await providerSharing.decideProviderShareRequest({ operationId: randomUUID(), requestId: request.requestId, approve: true });
+        const member = share?.members[0], guest = (await home.refreshProviderSharing({})).received[0];
+        if (!member || !guest || guest.shareId !== shareId || guest.memberId !== member.memberId || guest.state !== "active"
+          || member.person?.name !== "Original name") throw new Error("Missing original account member.");
+        const { share: saved } = await providerSharing.setProviderShareMemberNote({ operationId: randomUUID(), shareId, memberId: member.memberId,
+          memberGeneration: member.generation, expectedNoteRevision: 0n, note: "Team A" });
+        const note = saved?.memberNotes[0];
+        if (!saved || saved.members.length !== 1 || note?.memberId !== member.memberId || note.text !== "Team A" || note.revision !== 1n
+          || saved.members[0]?.generation !== member.generation || saved.members[0].person?.name !== "Original name"
+          || saved.invitations.length !== 1 || saved.invitations[0]?.linkId !== retained
+          || store.listRuns({ sessionId: task }).length !== 3 || rows().length !== 3) throw new Error("The note changed the original account.");
+        return { memberLabel: "Team A · Original name · " + member.homeServerId };
+      },
+      async close() {
+        stop();
+        try { await recipient?.close({ removeRoot: true }); } finally { await fixture.close(); }
+      }
     };
   } catch (error) {
     await fixture.close();
