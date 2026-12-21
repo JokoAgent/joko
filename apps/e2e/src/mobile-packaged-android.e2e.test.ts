@@ -68,7 +68,8 @@ const evidenceSteps = {
   "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
   "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger"] },
   "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details"] },
-  "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-tool-purpose", "automatic-stop-selected",
+  "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-phone-viewing-task", "one-text-only-prompt",
+    "original-pi-turn-completed", "original-tool-purpose", "automatic-stop-selected",
     "recording-does-not-send", "current-recording-range", "journal-size-estimate", "one-verified-original-phone-journal"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "only-selected-invitation-revoked",
     "remaining-invitation-refreshed", "retained-control-in-same-view", "no-extra-run"] }
@@ -1093,6 +1094,8 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<vo
     await waitNode(item => editable(item) && shows(item, diagnosticsPrompt), "the exact diagnostic prompt in the native editor");
     if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
     await tap("Send");
+    await second.verifyPrompt();
+    await second.verifyRequest();
     await waitNode(item => shows(item, diagnosticsPurpose), "the original Pi diagnostic request", 45_000);
     await waitNode(item => item.checked === true && shows(item, "Stop recording automatically after 24 hours"),
       "automatic stop selected on the original request");
