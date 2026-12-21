@@ -67,6 +67,56 @@ describe("macOS update relaunch presentation", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("keeps a lock event authoritative across ready and activation with a stale idle sample", () => {
+    vi.useFakeTimers();
+    try {
+      const present = vi.fn(), settled = vi.fn();
+      const recovery = createUpdateRelaunchPresentation({ readScreen: () => "idle", current: () => true,
+        focused: () => false, present, settled });
+      recovery.locked();
+      recovery.ready();
+      expect(recovery.canPresent()).toBe(false);
+      vi.advanceTimersByTime(3_000);
+      expect(present).not.toHaveBeenCalled();
+      recovery.unlocked();
+      vi.advanceTimersByTime(750);
+      expect(present).toHaveBeenCalledOnce();
+      recovery.locked();
+      expect(recovery.canPresent()).toBe(false);
+      vi.advanceTimersByTime(3_000);
+      expect(present).toHaveBeenCalledOnce();
+      recovery.unlocked();
+      vi.advanceTimersByTime(3_000);
+      expect(present).toHaveBeenCalledTimes(4);
+      expect(settled).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("does not steal focus back after a genuine focus before ready or before the next retry", () => {
+    vi.useFakeTimers();
+    try {
+      for (const beforeReady of [true, false]) {
+        let focused = false;
+        const present = vi.fn(), settled = vi.fn();
+        const recovery = createUpdateRelaunchPresentation({ readScreen: () => "active", current: () => true,
+          focused: () => focused, present, settled });
+        if (!beforeReady) recovery.ready();
+        focused = true;
+        recovery.focused();
+        focused = false;
+        if (beforeReady) {
+          expect(settled).not.toHaveBeenCalled();
+          recovery.ready();
+        }
+        vi.advanceTimersByTime(3_000);
+        expect(present).not.toHaveBeenCalled();
+        expect(settled).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it("pauses on an unknown lock state and bounds presentation retries after unlock", () => {
     vi.useFakeTimers();
     try {

@@ -40,9 +40,12 @@ export function createUpdateRelaunchPresentation(options: {
 }) {
   let screen: DesktopUpdateIdleState = "unknown";
   let ready = false, disposed = false, attempts = 0, unknownSamples = 0;
+  let lockObserved = false, focusObserved = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const readScreen = (): DesktopUpdateIdleState => {
+    // macOS can still report the last idle sample after lock-screen.
+    if (lockObserved) return "locked";
     const observed = options.readScreen();
     if (observed !== "unknown") screen = observed;
     return screen;
@@ -71,19 +74,29 @@ export function createUpdateRelaunchPresentation(options: {
       if (++unknownSamples < 2) schedule();
       return;
     }
-    if (options.focused()) { settle(); return; }
+    if (focusObserved || options.focused()) { settle(); return; }
     attempts += 1;
     options.present();
     if (options.focused() || attempts >= MAXIMUM_PRESENTATION_ATTEMPTS) settle();
     else schedule();
   }
-  const canPresent = (): boolean => ready && !disposed && options.current() && ["active", "idle"].includes(readScreen());
+  const screenAvailable = (): boolean => ["active", "idle"].includes(readScreen());
+  const canPresent = (): boolean => ready && !disposed && options.current() && screenAvailable();
 
   return {
-    ready: () => { ready = true; readScreen(); schedule(); },
-    locked: () => { screen = "locked"; attempts = 0; cancel(); },
-    unlocked: () => { screen = "active"; unknownSamples = 0; schedule(); },
-    focused: () => { if (canPresent() && options.focused()) settle(); },
+    ready: () => {
+      if (disposed || !options.current()) return;
+      ready = true;
+      if (screenAvailable() && focusObserved) { settle(); return; }
+      schedule();
+    },
+    locked: () => { lockObserved = true; screen = "locked"; attempts = 0; cancel(); },
+    unlocked: () => { lockObserved = false; screen = "active"; unknownSamples = 0; schedule(); },
+    focused: () => {
+      if (disposed || !options.current() || !options.focused() || !screenAvailable()) return;
+      focusObserved = true;
+      if (ready) settle();
+    },
     canPresent,
     dispose: () => { disposed = true; cancel(); }
   };
