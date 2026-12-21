@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -14,6 +15,7 @@ import { PI_LIKE_PROFILE } from "@joko/testkit";
 
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
+import { REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim()
   ? it : it.skip;
@@ -43,6 +45,52 @@ describe("mounted Provider configuration", () => {
     await fixture?.close();
     fixture = undefined;
     vi.restoreAllMocks();
+  });
+
+  mountedIt("copies an unused Provider invitation and retires only that link after another owner connection withdraws it", { timeout: 90_000 }, async () => {
+    const node = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true, taskSharing: true,
+      webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!) });
+    try {
+      const { hostedAgent, providerSharing } = (await node.pair("Sharing owner")).clients;
+      const settings = await hostedAgent.getHostedAgentSettings({});
+      const computer = await hostedAgent.updateHostedAgentSettings({ expectedRevision: settings.settings!.revision,
+        update: { case: "remoteControl", value: { enabled: true } } });
+      const provider = { backendId: "pi", providerId: REAL_PI_PROVIDER_ID };
+      await hostedAgent.updateHostedAgentSettings({ expectedRevision: computer.settings!.revision,
+        update: { case: "provider", value: { ...provider, enabled: true } } });
+      browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+      const context = await browser.newContext({ locale: "en-US" });
+      await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: node.baseUrl });
+      await routeFixtureDiscovery(context, node.baseUrl);
+      const page = await context.newPage();
+      await page.goto(`${node.baseUrl}/#/settings/sharing`, { waitUntil: "domcontentloaded" });
+      await pairMountedNode(page, node, "Sharing Web");
+      const panel = page.locator(".provider-sharing-settings");
+      const field = panel.getByLabel("Private invitation link", { exact: true });
+      const copy = panel.getByRole("button", { name: "Copy link", exact: true });
+      await page.evaluate(() => navigator.clipboard.writeText("before sharing"));
+      await panel.getByRole("button", { name: "Generate invitation link" }).click();
+      const original = await field.inputValue();
+      expect(original.length).toBeGreaterThan(0);
+      expect(await page.evaluate(async () => (await navigator.clipboard.readText()) === "before sharing")).toBe(true);
+      const [share] = (await providerSharing.listProviderShares({})).owned;
+      expect(share).toMatchObject(provider);
+      expect(share!.invitations).toHaveLength(1);
+      const retained = await providerSharing.createProviderShareLink({ operationId: randomUUID(), ...provider,
+        providerName: share!.providerName, owner: { name: "Sharing owner" } });
+      expect(retained.share!.shareId).toBe(share!.shareId);
+      expect(retained.share!.invitations).toHaveLength(2);
+      await copy.click();
+      await panel.getByText("Invitation copied.", { exact: true }).waitFor();
+      expect(await page.evaluate(() => navigator.clipboard.readText()) === original).toBe(true);
+      await providerSharing.revokeProviderShareLink({ operationId: randomUUID(), shareId: share!.shareId, linkId: share!.invitations[0]!.linkId });
+      await panel.getByRole("button", { name: "Refresh", exact: true }).click();
+      await field.waitFor({ state: "detached" });
+      expect(await copy.count()).toBe(0);
+      expect(await panel.getByText("Invitation copied.", { exact: true }).count()).toBe(0);
+      const remaining = (await providerSharing.listProviderShares({})).owned.find(row => row.shareId === share!.shareId);
+      expect(remaining?.invitations.map(row => row.linkId)).toEqual([retained.linkId]);
+    } finally { await node.close({ removeRoot: true }); }
   });
 
   function openClaudePresets(label: string, seed?: (providers: ProviderCatalogManager) => Promise<void>) {
