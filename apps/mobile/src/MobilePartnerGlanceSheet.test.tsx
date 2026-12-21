@@ -52,17 +52,18 @@ function section(title: string) {
   return Array.from(heading!.parentElement!.querySelectorAll("button")).map(item => item.textContent);
 }
 describe("native Partner glance", () => {
-  const report = create(PartnerTaskOutputSchema, {
+  const reportInput = {
     sourceId: "report", sessionId: "report-source", title: "Report", execution: 1n, sourceRevision: { value: 3n },
     sourceKind: PartnerTaskOutputSourceKind.DELEGATION, sessionGeneration: 7n, completedAt: timestampFromMs(1000),
     readiness: PartnerTaskOutputReadiness.READY, runIds: ["run-1"], files: [{ path: "out/result.pdf" }]
-  });
+  };
+  const report = create(PartnerTaskOutputSchema, reportInput);
   it("counts only the latest thirty completed deliverables and previews the first three", async () => {
-    const older = create(PartnerTaskOutputSchema, { ...report, sourceId: "older", completedAt: timestampFromMs(900),
+    const older = create(PartnerTaskOutputSchema, { ...reportInput, sourceId: "older", completedAt: timestampFromMs(900),
       files: Array.from({ length: 32 }, (_, id) => ({ path: "batch/" + id + ".XLSX" })) });
-    const newest = create(PartnerTaskOutputSchema, { ...report, sourceId: "newest", completedAt: timestampFromMs(1001),
+    const newest = create(PartnerTaskOutputSchema, { ...reportInput, sourceId: "newest", completedAt: timestampFromMs(1001),
       files: ["Previews/a.pdf", "work\\.tmp\\b.png", "work/script.js", "preview.html", "index.xhtml", "site/report.HTML"].map(path => ({ path })) });
-    const unverified = create(PartnerTaskOutputSchema, { ...report, sourceId: "legacy", completedAt: undefined, files: [{ path: "unverified.pdf" }] });
+    const unverified = create(PartnerTaskOutputSchema, { ...reportInput, sourceId: "legacy", completedAt: undefined, files: [{ path: "unverified.pdf" }] });
     await fixture(undefined, [older, unverified, report, newest]);
     expect(section("Outputs")).toEqual(["report.HTML · Report", "result.pdf · Report", "0.XLSX · Report", "Show more (30)"]);
     await act(async () => button("Show more (30)").click());
@@ -73,13 +74,13 @@ describe("native Partner glance", () => {
     { sourceRevision: { value: 5n } }, { runIds: ["other"] }, { parentSessionId: "other" }])(
     "keeps the sheet open if the original output changes on recheck (%#)", async change => {
       const f = await fixture(undefined, [report]);
-      vi.mocked(f.api.outputs).mockResolvedValue([create(PartnerTaskOutputSchema, { ...report, ...change })]);
+      vi.mocked(f.api.outputs).mockResolvedValue([create(PartnerTaskOutputSchema, { ...reportInput, ...change })]);
       await act(async () => button("result.pdf · Report").click());
       expect(f.close).not.toHaveBeenCalled();
       expect(document.body.textContent).toContain("could not refresh");
     });
   it.each(["close and reopen", "open a task", "open another output"])("retires output verification on %s", async change => {
-    const other = create(PartnerTaskOutputSchema, { ...report, sourceId: "next", sessionId: "next-source", title: "Next" });
+    const other = create(PartnerTaskOutputSchema, { ...reportInput, sourceId: "next", sessionId: "next-source", title: "Next" });
     const f = await fixture(undefined, [report, other]);
     let release!: () => void;
     vi.mocked(f.api.outputs).mockImplementationOnce(async () => {
@@ -314,7 +315,7 @@ describe("native Partner glance", () => {
     const page = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", partnerRevision: { value: 4n },
       rows: [observed("source", PartnerGlancePhase.RUNNING)] });
     const f = await fixture(undefined, [], page);
-    vi.mocked(f.api.glance).mockResolvedValue(create(GetPartnerGlanceResponseSchema, { ...page, partnerRevision: { value: 5n } }));
+    vi.mocked(f.api.glance).mockResolvedValue(create(GetPartnerGlanceResponseSchema, { ...page, partnerRevision: create(RevisionSchema, { value: 5n }) }));
     await act(async () => button("Observed source").click());
     expect(f.close).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("could not refresh");
@@ -372,7 +373,7 @@ describe("native Partner glance", () => {
       }))
     } as unknown as PartnerHomeApi;
     const outputs = [create(PartnerTaskOutputSchema, {
-      ...report,
+      ...reportInput,
       sourceId: "out-1",
       sessionId: "task-1",
       title: "Build report",
