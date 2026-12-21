@@ -17,6 +17,8 @@ import {
   CancelPartnerDelegationRequestSchema,
   CancelPartnerDelegationResponseSchema,
   CreatePartnerNetworkRequestSchema,
+  InvitePartnerNetworkRequestSchema,
+  InvitePartnerNetworkResponseSchema,
   JoinPartnerNetworkRequestSchema,
   JoinPartnerNetworkResponseSchema,
   ManagePartnerNetworkRequestSchema,
@@ -455,6 +457,42 @@ describe("mounted Partner collaboration product chain", () => {
       expect([first, second].map(page => new URL(page.url()).hash)).toEqual([groupHash, groupHash]);
       expect(await rooms()).toEqual([created]);
     } finally { release(); }
+  });
+
+  mountedIt("copies and revokes the exact one-day group invitation and refuses its stale issuance receipt", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true, taskSharing: true });
+    const owner = (await fixture.pair("Invitation owner")).clients.partnerNetwork;
+    const room = required((await owner.createPartnerNetwork({ operationId: crypto.randomUUID(),
+      name: "Invitation controls", displayName: "Owner" })).room, "group");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US" });
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: fixture.baseUrl });
+    await pairPartnerBrowser(page, fixture, "Invitation settings");
+    await page.locator(".partner-network-section .partner-group-directory-row").filter({ hasText: room.name }).click();
+    await page.getByRole("button", { name: "Group settings", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Group settings", exact: true });
+    await dialog.getByLabel("Allow repeated joins").uncheck();
+    expect(await dialog.getByRole("combobox", { name: "Expires" }).inputValue()).toBe("86400000");
+    const [issued] = await Promise.all([page.waitForResponse(response => response.url().endsWith("/InvitePartnerNetwork")),
+      dialog.getByRole("button", { name: "Invite people", exact: true }).click()]);
+    const request = fromBinary(InvitePartnerNetworkRequestSchema, issued.request().postDataBuffer()!);
+    expect(request).toMatchObject({ roomId: room.id, reusable: false, lifetimeMs: 86_400_000n });
+    const reply = fromBinary(InvitePartnerNetworkResponseSchema, await issued.body());
+    const link = required(reply.link, "one-day invitation");
+    expect(link).toMatchObject({ roomId: room.id, reusable: false, state: "active" });
+    expect(link.expiresAtMs).toBeGreaterThan(BigInt(Date.now()));
+    const copy = dialog.getByRole("button", { name: "Copy", exact: true });
+    await copy.click();
+    await dialog.getByText("Invitation copied", { exact: true }).waitFor();
+    expect(await page.evaluate(() => navigator.clipboard.readText()) === reply.invitation).toBe(true);
+    page.once("dialog", confirmation => confirmation.accept());
+    const [revoked] = await Promise.all([page.waitForResponse(response => response.url().endsWith("/ManagePartnerNetwork")
+      && fromBinary(ManagePartnerNetworkRequestSchema, response.request().postDataBuffer()!).action === "revoke-link"),
+      dialog.getByRole("button", { name: "Revoke this link", exact: true }).click()]);
+    expect(fromBinary(ManagePartnerNetworkRequestSchema, revoked.request().postDataBuffer()!)).toMatchObject({ roomId: room.id, value: link.id });
+    await dialog.getByText("Invitation revoked", { exact: true }).waitFor();
+    expect(await copy.isDisabled()).toBe(true);
+    await expect(owner.invitePartnerNetwork(request)).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
 
   mountedIt("keeps a recovered invitation read-only until the guest explicitly retries the lost join", { timeout: 120_000 }, async () => {

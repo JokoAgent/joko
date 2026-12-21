@@ -824,12 +824,134 @@ describe("Shared conversation UI receipts", () => {
     expect(document.querySelector('[role="dialog"]')!.textContent?.includes("Allow mentioning all companions")).toBe(supported);
     expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
   });
+  const issuedLink = (expiresAtMs = 0n) => create(wire.InvitePartnerNetworkResponseSchema, {
+    invitation: "joko://conversation/join#issued", link: { id: "original", roomId: room.id, state: "active", reusable: true, expiresAtMs }
+  });
+  const openInvitations = async (f: ReturnType<typeof setup>) => {
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    return async () => { await act(async () => { button("Invite people").click(); await settle(); }); };
+  };
+  it.each(["copy", "revoke"])("rechecks an issued invitation on %s after the clock advances without a render", async action => {
+    const f = setup(), now = Date.now(), writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    f.api.invitePartnerNetwork.mockResolvedValue(issuedLink(BigInt(now + 60_000)));
+    const invite = await openInvitations(f);
+    await invite();
+    expect(button("Copy").disabled).toBe(false);
+    if (action === "copy") clock.mockReturnValue(now + 60_000);
+    else vi.spyOn(window, "confirm").mockImplementation(() => { clock.mockReturnValue(now + 60_000); return true; });
+    await act(async () => { button(action === "copy" ? "Copy" : "Revoke this link").click(); await settle(); });
+    expect(writeText).not.toHaveBeenCalled();
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+    expect(button("Copy").disabled).toBe(true);
+    expect(button("Revoke this link").disabled).toBe(true);
+    expect(document.body.textContent).toContain("Invitation expired");
+  });
+  it("expires the issued invitation in an idle dialog and uses the visible one-day limit for a single use", async () => {
+    const f = setup();
+    await openInvitations(f);
+    const toggle = [...document.querySelectorAll("label")].find(label => label.textContent === "Allow repeated joins")!;
+    await act(async () => toggle.querySelector("input")!.click());
+    const expiry = [...document.querySelectorAll("select")].find(select => select.textContent?.includes("One day"))!;
+    expect(expiry.value).toBe("86400000");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const result = issuedLink(BigInt(Date.now() + 86_400_000));
+      result.link!.reusable = false;
+      f.api.invitePartnerNetwork.mockResolvedValueOnce(result);
+      await act(async () => button("Invite people").click());
+      expect(f.api.invitePartnerNetwork.mock.calls[0]![0]).toMatchObject({ reusable: false, lifetimeMs: 86_400_000n });
+      expect(button("Copy").disabled).toBe(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(86_400_000); });
+      expect(button("Copy").disabled).toBe(true);
+      expect(button("Revoke this link").disabled).toBe(true);
+      expect(document.body.textContent).toContain("Invitation expired");
+    } finally { vi.useRealTimers(); }
+  });
+  it("reports issued invitation clipboard failure and confirms the next real write", async () => {
+    const f = setup(), writeText = vi.fn(async () => {}).mockRejectedValueOnce(new Error("blocked"));
+    vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+    f.api.invitePartnerNetwork.mockResolvedValue(issuedLink());
+    const invite = await openInvitations(f);
+    await invite();
+    const copy = async () => { await act(async () => { button("Copy").click(); await settle(); }); };
+    await copy();
+    expect(document.body.textContent).toContain("Could not copy the invitation");
+    await copy();
+    expect(writeText.mock.calls).toEqual([[issuedLink().invitation], [issuedLink().invitation]]);
+    expect(document.body.textContent).toContain("Invitation copied");
+    expect(document.body.textContent).not.toContain("Could not copy the invitation");
+  });
+  it.each(["missing", "different room", "revoked"])("rejects an issued invitation with a %s link", async problem => {
+    const f = setup(), result = issuedLink();
+    if (problem === "missing") result.link = undefined;
+    else if (problem === "different room") result.link!.roomId = "other";
+    else result.link!.state = "revoked";
+    f.api.invitePartnerNetwork.mockResolvedValueOnce(result);
+    const invite = await openInvitations(f);
+    await invite();
+    expect(document.querySelector('input[readonly]')).toBeNull();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("invalid");
+    await invite();
+    expect(button("Copy").disabled).toBe(false);
+  });
+  it("renews an issued invitation operation after the host can no longer recover the original secret", async () => {
+    const f = setup();
+    f.api.invitePartnerNetwork.mockRejectedValueOnce(new ConnectError("original no longer available", Code.FailedPrecondition));
+    const invite = await openInvitations(f);
+    await invite();
+    await invite();
+    const [first, second] = f.api.invitePartnerNetwork.mock.calls;
+    expect(second![0].operationId).not.toBe(first![0].operationId);
+    expect(button("Copy").disabled).toBe(false);
+  });
+  it.each([false, true])("retires an issued invitation across a loss and restoration of admin rights (pending %s)", async pending => {
+    const f = setup();
+    let resolve!: (value: wire.InvitePartnerNetworkResponse) => void;
+    if (pending) f.api.invitePartnerNetwork.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const invite = await openInvitations(f);
+    await invite();
+    const changeRole = async (role: string, revision: bigint) => {
+      f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, {
+        snapshot: { room: { ...room, revision, members: [{ ...room.members[0]!, role }, room.members[1]!] } }
+      }));
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    };
+    await changeRole("member", 2n);
+    expect(document.body.textContent).not.toContain("Invite people");
+    expect(document.querySelector('input[readonly]')).toBeNull();
+    await changeRole("owner", 3n);
+    if (pending) await act(async () => { resolve(issuedLink()); await settle(); });
+    expect(document.querySelector('input[readonly]')).toBeNull();
+    await invite();
+    expect(f.api.invitePartnerNetwork.mock.calls[1]![0].expectedRevision).toBe(3n);
+    expect(button("Copy").disabled).toBe(false);
+  });
+  it.each(["missing", "different room", "stale"])("rejects a %s revocation receipt and retries the original operation", async problem => {
+    const f = setup(), invite = await openInvitations(f);
+    await invite();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    f.api.managePartnerNetwork.mockResolvedValueOnce(create(wire.ManagePartnerNetworkResponseSchema,
+      problem === "missing" ? {} : { room: { ...room, id: problem === "different room" ? "other" : room.id,
+        revision: problem === "stale" ? 1n : 2n } }))
+      .mockResolvedValueOnce(create(wire.ManagePartnerNetworkResponseSchema, { room: { ...room, revision: 2n } }));
+    const revoke = async () => { await act(async () => { button("Revoke this link").click(); await settle(); }); };
+    await revoke();
+    expect(document.body.textContent).not.toContain("Invitation revoked");
+    expect(button("Revoke this link").disabled).toBe(false);
+    await revoke();
+    expect(f.api.managePartnerNetwork.mock.calls[1]![0]).toEqual(f.api.managePartnerNetwork.mock.calls[0]![0]);
+    expect(document.body.textContent).toContain("Invitation revoked");
+  });
   it("retains invitations on cancelled or failed revocation and invalidates copy only after acknowledgement", async () => {
     const f = setup(), view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
     await act(async () => { button("Group settings", view.element).click(); await settle(); button("Invite people").click(); await settle(); });
     expect(f.api.invitePartnerNetwork.mock.calls[0]![0]).toMatchObject({ reusable: true, lifetimeMs: 0n });
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false); await act(async () => { button("Revoke this link").click(); await settle(); }); expect(f.api.managePartnerNetwork).not.toHaveBeenCalled(); expect(button("Copy").disabled).toBe(false);
-    confirm.mockReturnValue(true); f.api.managePartnerNetwork.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable));
+    confirm.mockReturnValue(true); f.api.managePartnerNetwork.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable))
+      .mockResolvedValueOnce(create(wire.ManagePartnerNetworkResponseSchema, { room: { ...room, revision: 2n } }));
     await act(async () => { button("Revoke this link").click(); await settle(); }); expect(button("Copy").disabled).toBe(false);
     await act(async () => { button("Revoke this link").click(); await settle(); }); expect(f.api.managePartnerNetwork.mock.calls[1]).toEqual(f.api.managePartnerNetwork.mock.calls[0]); expect(button("Copy").disabled).toBe(true); expect(document.body.textContent).toContain("Invitation revoked");
   });

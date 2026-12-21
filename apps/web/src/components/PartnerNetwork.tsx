@@ -905,34 +905,122 @@ function NetworkMedia({ api, target, attachment, owner, previewAllowed, m, t, do
       labels={{ close: m.close, copy: m.copy, copied: t("workspace.imageCopied"), copyFailed: t("workspace.imageCopyFailed"), saveAs: t("workspace.imageSaveAs"), saveFailed: t("workspace.imageSaveFailed"), annotate: t("workspace.imageAnnotate"), discardAnnotation: t("workspace.imageDiscardAnnotation"), undoAnnotation: t("workspace.imageUndoAnnotation"), sendToChat: t("workspace.imageSendToChat"), sendFailed: t("workspace.imageSendFailed"), zoomIn: t("timeline.zoomIn"), zoomOut: t("timeline.zoomOut"), fitImage: t("timeline.fitImage"), actualSize: t("timeline.actualSize"), loading: m.loading, unavailable: m.unavailable }} />}
   </div>;
 }
+function NetworkInvitations({ api, target, room, m, busy }: {
+  api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; m: Copy; busy: boolean;
+}) {
+  const [invitation, setInvitation] = useState<wire.InvitePartnerNetworkResponse>();
+  const [reusable, setReusable] = useState(true), [expiry, setExpiry] = useState("0");
+  const [error, setError] = useState<string>(), [copied, setCopied] = useState(false);
+  const [expired, setExpired] = useState(false), [pending, setPending] = useState(false);
+  const inviteAttempt = useRef<wire.InvitePartnerNetworkRequest | undefined>(undefined);
+  const revokeAttempt = useRef<wire.ManagePartnerNetworkRequest | undefined>(undefined);
+  const lifetime = useRef<AbortController | undefined>(undefined), flight = useRef(false);
+  useLayoutEffect(() => {
+    const active = new AbortController();
+    lifetime.current = active;
+    return () => active.abort();
+  }, []);
+  const link = invitation?.link;
+  const revoked = link?.state === "revoked";
+  const until = revoked ? 0n : link?.expiresAtMs ?? 0n;
+  useEffect(() => {
+    if (!until) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const remaining = until - BigInt(Date.now());
+      if (remaining <= 0n) setExpired(true);
+      else timer = setTimeout(check, Math.min(Number(remaining), 2_147_483_647));
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [until]);
+  const disabled = busy || pending;
+  const usable = () => {
+    if (!link || revoked || expired) return false;
+    if (until && until <= BigInt(Date.now())) { setExpired(true); return false; }
+    return true;
+  };
+  const act = async (action: "invite" | "copy" | "revoke") => {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || disabled || flight.current || (action !== "invite" && !usable())) return;
+    if (action === "revoke" && (!window.confirm(m.destructive) || !usable())) return;
+    flight.current = true;
+    setPending(true); setError(undefined); setCopied(false);
+    try {
+      if (action === "invite") {
+        const lifetimeMs = BigInt(expiry);
+        if (!inviteAttempt.current || inviteAttempt.current.reusable !== reusable || inviteAttempt.current.lifetimeMs !== lifetimeMs) {
+          inviteAttempt.current = create(wire.InvitePartnerNetworkRequestSchema,
+            { ...target, operationId: randomUuid(), expectedRevision: room.revision, reusable, lifetimeMs });
+        }
+        const result = await api.invitePartnerNetwork(inviteAttempt.current, { signal });
+        if (signal.aborted) return;
+        const issued = result.link;
+        if (!issued?.id || !result.invitation.trim() || issued.roomId !== target.roomId || issued.state !== "active"
+          || issued.reusable !== reusable || (lifetimeMs > 0n && !issued.expiresAtMs)) {
+          setError(m.inviteInvalid); return;
+        }
+        inviteAttempt.current = undefined; revokeAttempt.current = undefined;
+        setExpired(issued.expiresAtMs !== 0n && issued.expiresAtMs <= BigInt(Date.now()));
+        setInvitation(result);
+      } else if (action === "copy" && invitation) {
+        await navigator.clipboard.writeText(invitation.invitation);
+        if (!signal.aborted && usable()) setCopied(true);
+      } else if (action === "revoke" && link) {
+        if (revokeAttempt.current?.value !== link.id) {
+          revokeAttempt.current = create(wire.ManagePartnerNetworkRequestSchema,
+            { ...target, operationId: randomUuid(), expectedRevision: room.revision, action: "revoke-link", value: link.id });
+        }
+        const request = revokeAttempt.current;
+        const { room: updated } = await api.managePartnerNetwork(request, { signal });
+        if (signal.aborted) return;
+        if (!updated || updated.id !== target.roomId || updated.hostServerId !== room.hostServerId || updated.joinId !== target.joinId
+          || updated.selfId !== room.selfId || updated.revision <= request.expectedRevision) {
+          setError(m.unavailable); return;
+        }
+        revokeAttempt.current = undefined;
+        setInvitation(create(wire.InvitePartnerNetworkResponseSchema, { ...invitation, link: { ...link, state: "revoked" } }));
+      }
+    } catch (reason) {
+      if (signal.aborted) return;
+      if (wire.partnerMutationWasRejected(reason)) {
+        if (action === "invite") inviteAttempt.current = undefined;
+        if (action === "revoke") revokeAttempt.current = undefined;
+      }
+      setError(action === "copy" ? m.inviteCopyFailed : errorText(reason, m));
+    } finally {
+      if (!signal.aborted) { flight.current = false; setPending(false); }
+    }
+  };
+  return <>
+    <label className="partner-group-check"><input type="checkbox" checked={reusable} disabled={disabled} onChange={event => {
+      setReusable(event.target.checked);
+      if (!event.target.checked && expiry === "0") setExpiry("86400000");
+    }} />{m.reusable}</label>
+    <label>{m.expires}<select value={expiry} disabled={disabled} onChange={event => setExpiry(event.target.value)}>
+      <option value="0" disabled={!reusable}>{m.permanent}</option><option value="86400000">{m.oneDay}</option><option value="2592000000">{m.thirtyDays}</option>
+    </select></label>
+    <Button disabled={disabled} onClick={() => { void act("invite"); }}>{m.invite}</Button>
+    {invitation && link && <div>
+      <label>{m.invitation}<input readOnly disabled={revoked || expired} value={invitation.invitation} /></label>
+      <p role="status">{revoked ? m.linkRevoked : expired ? m.issuedExpired : until ? m.inviteUntil.replace("{date}", new Date(Number(until)).toLocaleString()) : m.permanent}</p>
+      <Button disabled={disabled || revoked || expired} onClick={() => { void act("copy"); }}>{m.copy}</Button>
+      <Button disabled={disabled || revoked || expired} onClick={() => { void act("revoke"); }}>{m.revoke}</Button>
+      {copied && !revoked && !expired && <p role="status">{m.inviteCopied}</p>}
+    </div>}
+    {error && <p role="alert">{error}</p>}
+  </>;
+}
+
 function NetworkSettings({ api, target, room, partners, m, locale, busy, manage, changeAvatar, onClose }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>;
   changeAvatar(value: wire.PartnerGroupAvatarSelection["value"], signal: AbortSignal): Promise<void>; onClose(): void }) {
   const self = room.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), owner = self?.role === "owner";
-  const [name, setName] = useState(room.name), [invitation, setInvitation] = useState<wire.InvitePartnerNetworkResponse>(), [reusable, setReusable] = useState(true), [expiry, setExpiry] = useState("0"), [error, setError] = useState<string>(), [inviting, setInviting] = useState(false);
+  const [name, setName] = useState(room.name);
   const [memberQuery, setMemberQuery] = useState("");
   const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, room.members.filter(actor => actor.state === "joined"),
     actor => wire.partnerNetworkActorName(actor, room)), [room]);
   const visibleMembers = wire.orderPartnerNetworkMembers(searchMembers(memberQuery), room.selfId);
-  const inviteAttempt = useRef<wire.InvitePartnerNetworkRequest | undefined>(undefined), revokeAttempt = useRef<wire.ManagePartnerNetworkRequest | undefined>(undefined);
   const [nicknames, setNicknames] = useState<Record<string, string>>({});
-  const lifetime = useRef(new AbortController()); useEffect(() => () => lifetime.current.abort(), []);
-  const invite = async () => { if (inviting) return; const lifetimeMs = BigInt(expiry === "0" && !reusable ? "86400000" : expiry);
-    if (!inviteAttempt.current || inviteAttempt.current.reusable !== reusable || inviteAttempt.current.lifetimeMs !== lifetimeMs) inviteAttempt.current = create(wire.InvitePartnerNetworkRequestSchema, { ...target, operationId: randomUuid(), expectedRevision: room.revision, reusable, lifetimeMs });
-    setInviting(true); setError(undefined); try { const result = await api.invitePartnerNetwork(inviteAttempt.current, { signal: lifetime.current.signal });
-      if (!lifetime.current.signal.aborted) { setInvitation(result); inviteAttempt.current = undefined; revokeAttempt.current = undefined; } }
-    catch (reason) { if (!lifetime.current.signal.aborted) {
-      if (reason instanceof ConnectError && reason.code === Code.Aborted) inviteAttempt.current = undefined;
-      setError(errorText(reason, m));
-    } } finally { if (!lifetime.current.signal.aborted) setInviting(false); } };
-  const revoke = async () => { if (inviting || !invitation?.link || !window.confirm(m.destructive)) return;
-    if (revokeAttempt.current?.value !== invitation.link.id) revokeAttempt.current = create(wire.ManagePartnerNetworkRequestSchema, { ...target, operationId: randomUuid(), expectedRevision: room.revision, action: "revoke-link", value: invitation.link.id });
-    setInviting(true); setError(undefined); try { await api.managePartnerNetwork(revokeAttempt.current, { signal: lifetime.current.signal });
-      if (!lifetime.current.signal.aborted) { setInvitation(previous => previous?.link ? create(wire.InvitePartnerNetworkResponseSchema, { ...previous, link: { ...previous.link, state: "revoked" } }) : previous); revokeAttempt.current = undefined; } }
-    catch (reason) { if (!lifetime.current.signal.aborted) {
-      if (reason instanceof ConnectError && reason.code === Code.Aborted) revokeAttempt.current = undefined;
-      setError(errorText(reason, m));
-    } } finally { if (!lifetime.current.signal.aborted) setInviting(false); } };
-  const validLink = invitation?.link?.state === "active" && (invitation.link.expiresAtMs === 0n || invitation.link.expiresAtMs > BigInt(Date.now()));
   const confirm = (action: string, actorId = "", value = "", warning = m.destructive) => { if (window.confirm(warning)) void manage(action, actorId, value); };
   return <Modal open showClose closeLabel={m.close} title={m.settings} onClose={onClose}><div className="partner-group-form">
     {admin && room.state === "active" && room.supportsGroupAvatar && <PartnerGroupAvatarSettings m={wire.partnerGroupMessages(locale)} busy={busy} avatar={room.avatarSha256}
@@ -957,9 +1045,8 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
       {actor.kind === "human" && admin && actor.id !== room.selfId && actor.role !== "owner" && <Button disabled={busy} onClick={() => confirm("remove-member", actor.id)}>{m.remove}</Button>}
     </div>)}
     {self?.state === "joined" && room.state === "active" && <label>{m.addPartner}<select value="" disabled={busy} onChange={event => { if (event.target.value) void manage("add-partner", event.target.value); }}><option value="">—</option>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready" && !room.members.some(actor => actor.ownerId === room.selfId && actor.partnerId === partner.id && actor.state === "joined")).map(partner => <option key={partner.id} value={partner.id}>{partner.displayName}</option>)}</select></label>}
-    {admin && room.state === "active" && <><label className="partner-group-check"><input type="checkbox" checked={reusable} onChange={event => setReusable(event.target.checked)} />{m.reusable}</label><label>{m.expires}<select value={expiry} onChange={event => setExpiry(event.target.value)}><option value="0" disabled={!reusable}>{m.permanent}</option><option value="86400000">{m.oneDay}</option><option value="2592000000">{m.thirtyDays}</option></select></label><Button disabled={busy || inviting} onClick={() => { void invite(); }}>{m.invite}</Button></>}
-    {invitation && <div><label>{m.invitation}<input readOnly value={invitation.invitation} /></label><p>{invitation.link?.state === "revoked" ? m.linkRevoked : `${m.expires}: ${invitation.link?.expiresAtMs === 0n ? m.permanent : new Date(Number(invitation.link?.expiresAtMs)).toLocaleString()}`}</p><Button disabled={!validLink || inviting} onClick={() => { void navigator.clipboard.writeText(invitation.invitation); }}>{m.copy}</Button><Button disabled={!validLink || inviting} onClick={() => { void revoke(); }}>{m.revoke}</Button></div>}
-    {error && <p role="alert">{error}</p>}
+    {admin && room.state === "active" && room.availability === "available" &&
+      <NetworkInvitations key={room.selfId} api={api} target={target} room={room} m={m} busy={busy} />}
     {admin && room.state !== "dissolved" && <Button disabled={busy} onClick={() => confirm(room.state === "archived" ? "restore" : "archive")}>{room.state === "archived" ? m.restore : m.archive}</Button>}
     {owner && room.state !== "dissolved" && <Button disabled={busy} onClick={() => confirm("dissolve")}>{m.dissolve}</Button>}
     {self?.state === "joined" && (self.role !== "owner" || room.members.filter(actor => actor.kind === "human" && actor.role === "owner" && actor.state === "joined").length > 1 || room.state === "dissolved") && <Button disabled={busy} onClick={() => confirm("leave")}>{m.leave}</Button>}
