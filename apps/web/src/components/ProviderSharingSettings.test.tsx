@@ -157,6 +157,33 @@ async function privateLinkForm() {
   const field = () => container.querySelector<HTMLInputElement>('input[aria-label="Private invitation link"]');
   return { ...f, container, original, issued, link, readCatalog, writeText, render, generate, copy, field };
 }
+it.each(["deadline", "focus", "visibilitychange"])("counts down the original invitation and retires it at expiry on %s", async change => {
+  vi.useFakeTimers();
+  try {
+    const f = await privateLinkForm();
+    const timer = () => f.container.querySelector('[role="timer"]')?.textContent;
+    const end = Number(f.issued.expiresAtMs);
+    vi.setSystemTime(end - 60_501);
+    await f.generate();
+    expect(timer()).toBe("Expires in 1:01");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(timer()).toBe("Expires in 1:00");
+    await act(async () => { await vi.advanceTimersByTimeAsync(59_500); });
+    expect(timer()).toBe("Expires in 0:01");
+    expect(f.field()?.value).toBe(f.link);
+    await act(async () => {
+      if (change === "deadline") await vi.advanceTimersByTimeAsync(1);
+      else {
+        vi.setSystemTime(end);
+        (change === "focus" ? window : document).dispatchEvent(new Event(change));
+      }
+    });
+    expect(timer()).toBeUndefined();
+    expect(f.field()).toBeNull();
+    expect(f.container.textContent).toContain("Invitation expired");
+    expect(f.writeText).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
 it.each(["selection", "instance", "computer", "disabled", "withdrawn"])("retires the Web private link on %s and never restores it from the old receipt", async change => {
   const f = await privateLinkForm();
   await f.generate();
@@ -178,6 +205,7 @@ it.each(["selection", "instance", "computer", "disabled", "withdrawn"])("retires
     await f.render();
   }
   expect(f.field()).toBeNull();
+  expect(f.container.querySelector('[role="timer"]')).toBeNull();
   expect(f.writeText).not.toHaveBeenCalled();
 });
 it.each(["expired", "withdrawn", "replacement"])("rechecks the original Web private link before copying (%s)", async problem => {

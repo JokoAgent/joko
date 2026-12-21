@@ -13,7 +13,7 @@ import type { BackendDescriptor, ProviderRuntimeProtocol } from "@joko/core";
 import { CredentialManager, CredentialVault, ProviderCatalogManager, ProviderAccountBalanceProvider } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -72,6 +72,11 @@ describe("mounted Provider configuration", () => {
       await panel.getByRole("button", { name: "Generate invitation link" }).click();
       const original = await field.inputValue();
       expect(original.length).toBeGreaterThan(0);
+      const countdown = panel.getByRole("timer");
+      const firstTick = await countdown.innerText();
+      expect(firstTick).toMatch(/^Expires in (?:5:00|[0-4]:[0-5]\d)$/u);
+      await waitFor(() => countdown.innerText(), value => /^Expires in [0-4]:[0-5]\d$/u.test(value) && value < firstTick,
+        "original invitation countdown");
       expect(await page.evaluate(async () => (await navigator.clipboard.readText()) === "before sharing")).toBe(true);
       const [share] = (await providerSharing.listProviderShares({})).owned;
       expect(share).toMatchObject(provider);
@@ -87,6 +92,7 @@ describe("mounted Provider configuration", () => {
       await panel.getByRole("button", { name: "Refresh", exact: true }).click();
       await field.waitFor({ state: "detached" });
       expect(await copy.count()).toBe(0);
+      expect(await countdown.count()).toBe(0);
       expect(await panel.getByText("Invitation copied.", { exact: true }).count()).toBe(0);
       const remaining = (await providerSharing.listProviderShares({})).owned.find(row => row.shareId === share!.shareId);
       expect(remaining?.invitations.map(row => row.linkId)).toEqual([retained.linkId]);

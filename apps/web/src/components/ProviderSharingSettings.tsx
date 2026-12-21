@@ -99,6 +99,18 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
     return () => active.abort();
   }, [api, nodeKey, selected?.instance, endpointPublicKey, name, tab]);
   useEffect(() => {
+    if (!issued) return;
+    const update = () => setNow(Date.now());
+    const timeout = window.setTimeout(update, Math.max(0, Number(issued.expiresAtMs) - Date.now()));
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearTimeout(timeout);
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [issued]);
+  useEffect(() => {
     if (issued && issued.expiresAtMs <= BigInt(now)) { setIssued(undefined); setNotice("expired"); }
   }, [issued, now]);
   const live = (owner: Owner) => current.current === owner && !owner.lifetime.signal.aborted;
@@ -154,7 +166,7 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
       if (!result.share || !next.shareId || !stillIssued([result.share], next)
         || sha256HexSync(new TextEncoder().encode(parsed.secret)) !== next.linkId
         || endpointPublicKey && parsed.endpointPublicKey !== endpointPublicKey) { setNotice("changed"); return; }
-      setIssued(next);
+      setNow(Date.now()); setIssued(next);
     });
   };
   const copy = (original: IssuedLink) => withProvider(async signal => {
@@ -209,6 +221,7 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
     return confirmed;
   };
   const disabled = busy || loading;
+  const remaining = issued ? Math.ceil((Number(issued.expiresAtMs) - now) / 1000) : 0;
   const localSharing = localOwner && window.jokoDesktop?.providerSharing;
   return <section className="provider-sharing-settings" aria-labelledby="provider-sharing-heading">
     <div className="settings-section-heading"><h3 id="provider-sharing-heading">{text.title}</h3><p>{text.body}</p></div>
@@ -227,8 +240,9 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
         </select></label>
         {catalogFailed ? <p role="alert">{text.catalogFailed}</p> : catalog && !providers.length && <p>{text.enableRemote}</p>}
         <Button type="submit" tone="primary" disabled={disabled || !selected || !readCatalog || !name.trim()}>{text.createLink}</Button>
-        {issued && <div className="provider-sharing-invitation"><label>{Number(issued.expiresAtMs) > now ? text.privateLink : text.expired}<input readOnly value={issued.link} onFocus={event => event.currentTarget.select()} aria-label={text.privateLink} /></label>
-          <p>{text.linkRule}</p><Button disabled={disabled || Number(issued.expiresAtMs) <= now} onClick={() => copy(issued)}>{text.copy}</Button></div>}
+        {issued && remaining > 0 && <div className="provider-sharing-invitation"><label>{text.privateLink}<input readOnly value={issued.link} onFocus={event => event.currentTarget.select()} aria-label={text.privateLink} /></label>
+          <p><span role="timer">{text.expiresIn(remaining)}</span> · {text.linkRule}</p>
+          <Button disabled={disabled} onClick={() => copy(issued)}>{text.copy}</Button></div>}
         {notice && (issued || notice === "changed" || notice === "expired") && <p role={notice === "copied" ? "status" : "alert"}>{text[notice]}</p>}
       </form>
       {value?.owned.map(share => <article className="settings-card" key={share.shareId}>

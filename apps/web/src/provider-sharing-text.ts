@@ -7,7 +7,11 @@ export function providerSharingText(language = "en") {
     name: zh ? "对方看到的姓名" : "Name shown to the other person", provider: zh ? "供应商" : "Provider", createLink: zh ? "生成邀请链接" : "Generate invitation link",
     enableRemote: zh ? "先在远端 Agent 设置开启整机与对应供应商。" : "Enable this computer and Provider in the remote Agent settings first.",
     catalogFailed: zh ? "未能读取供应商列表。请点“刷新”重试。" : "Could not load the Provider list. Select Refresh to try again.",
-    privateLink: zh ? "私有邀请链接" : "Private invitation link", linkRule: zh ? "5 分钟内有效，首次提交申请后锁定。请私下发给一人。" : "Valid for five minutes and locked by the first submitted application. Send it privately to one person.",
+    privateLink: zh ? "私有邀请链接" : "Private invitation link", linkRule: zh ? "首次提交申请后锁定。请私下发给一人。" : "The first application locks this link. Send it privately to one person.",
+    expiresIn: (seconds: number) => {
+      const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+      return zh ? `${time} 后失效` : `Expires in ${time}`;
+    },
     expired: zh ? "邀请已过期" : "Invitation expired", copy: zh ? "复制链接" : "Copy link", applying: zh ? "申请使用" : "Applying for access",
     copied: zh ? "邀请链接已复制。" : "Invitation copied.", copyFailed: zh ? "无法复制邀请链接，请重试。" : "Could not copy the invitation. Try again.",
     changed: zh ? "邀请或原账号已变更，请刷新后再试。" : "The invitation or account changed. Refresh and try again.",
