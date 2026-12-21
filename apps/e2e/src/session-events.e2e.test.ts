@@ -1650,6 +1650,9 @@ describe("session host, durable events, and reconnect semantics", () => {
     const after = await waitFor(readAttention, attention => attention?.unread === false && attention.readThroughCursor?.sequence === cursor,
       "the visible task panel to acknowledge the original completion cursor");
     expect(after?.attentionCursor?.sequence).toBe(cursor);
+    // The manager reads the host directly. Chromium reports the matching
+    // outgoing request on a separate connection that may deliver it later.
+    await waitFor(async () => viewed.includes(cursor), Boolean, "the browser's acknowledgement of the expanded task cursor");
     expect(viewed).toContain(cursor);
   });
 
