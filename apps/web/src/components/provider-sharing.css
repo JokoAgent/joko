@@ -24,4 +24,9 @@
 .remote-model-access__models { max-height: 18rem; overflow: auto; display: grid; gap: 8px; }
 .remote-model-access__models span, .remote-model-access__models small { overflow-wrap: anywhere; }
 .remote-model-access__models small { display: block; }
+.provider-member-budget, .provider-member-rule { display: grid; min-width: 0; gap: var(--settings-row-gap); margin: 0; padding: 0; border: 0; }
+.provider-member-budget legend { padding: 0 0 4px; font-weight: 600; }
+.provider-member-budget label:has(select), .provider-member-budget label:has(input[type="number"]) { display: grid; gap: 4px; min-width: 0; }
+.provider-member-rule { padding: 12px 0; border-block-start: 1px solid var(--line); }
+.provider-member-rule input, .provider-budget-reading { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .provider-sharing-insights { display: grid; gap: 12px; overflow-wrap: anywhere; }

@@ -9,6 +9,7 @@ export function assertClaudeHostedModel(hosted: HostedExecution | undefined, pro
   if (hosted.trust === "guest" && (providerId !== hosted.providerId || !modelId || !hosted.modelIds.includes(modelId))) {
     throw new Error("The shared Provider does not allow this model.");
   }
+  if (hosted.trust === "guest" && modelId) hosted.assertModelBudget?.(modelId);
 }
 
 export async function prepareClaudeHostedExecution(context: AdapterContext): Promise<void> {

@@ -19,6 +19,8 @@ export interface ProviderGroupUsageRow extends ProviderGroupUsageAttribution {
 export interface ProviderGroupUsageQuery {
   readonly group: ProviderGroupKey; readonly fromDay?: string; readonly throughDay?: string;
   readonly partyId?: string; readonly nodeId?: string; readonly modelId?: string;
+  /** Restrict to local settlements in the host's calendar, before UTC rollup. */
+  readonly memberWindow?: { readonly start: string; readonly end: string };
 }
 interface RunRoute { readonly format: 1; readonly runId: string; readonly attributions: readonly ProviderGroupUsageAttribution[]; readonly completed: boolean; }
 const SCOPE = "provider-group-usage.v1";
@@ -74,7 +76,8 @@ export class ProviderGroupUsageStore {
   rows(query: ProviderGroupUsageQuery): readonly ProviderGroupUsageRow[] {
     groupKey(query.group); if (query.fromDay !== undefined) day(query.fromDay); if (query.throughDay !== undefined) day(query.throughDay);
     if (query.fromDay && query.throughDay && query.fromDay > query.throughDay) throw invalid();
-    return this.store.listSettingsByKeyPrefix("service", SCOPE, this.#prefix + "row:").map(row => parseUsageRow(row.value)).filter(row => groupKey(row.group) === groupKey(query.group)
+    if (query.memberWindow) { day(query.memberWindow.start); day(query.memberWindow.end); }
+    return this.#read(query.memberWindow ? "row:local:" : "row:", query.memberWindow).filter(row => groupKey(row.group) === groupKey(query.group)
       && (!query.fromDay || row.day >= query.fromDay) && (!query.throughDay || row.day <= query.throughDay)
       && (!query.partyId || row.partyId === query.partyId) && (!query.nodeId || row.nodeId === query.nodeId) && (!query.modelId || row.modelId === query.modelId));
   }
@@ -94,7 +97,28 @@ export class ProviderGroupUsageStore {
     });
   }
   localRows(sinceDay: string): readonly ProviderGroupUsageRow[] {
-    day(sinceDay); return this.store.listSettingsByKeyPrefix("service", SCOPE, this.#prefix + "row:local:").map(row => parseUsageRow(row.value)).filter(row => row.day >= sinceDay);
+    day(sinceDay); return this.#read("row:local:").filter(row => row.day >= sinceDay);
+  }
+  #read(prefix: string, window?: ProviderGroupUsageQuery["memberWindow"]): ProviderGroupUsageRow[] {
+    const rows = new Map<string, ProviderGroupUsageRow>();
+    for (const setting of this.store.listSettingsByKeyPrefix("service", SCOPE, this.#prefix + prefix)) {
+      const row = parseUsageRow(setting.value);
+      const suffix = /:(\d{4}-\d{2}-\d{2})$/u.exec(setting.key);
+      const key = suffix ? setting.key.slice(0, -suffix[0].length) : setting.key;
+      if (window) {
+        const date = suffix?.[1] ?? usageLocalDay(row.lastAt);
+        day(date);
+        if (date < window.start || date > window.end) continue;
+        // Older versions only retained the last timestamp per UTC day. If
+        // several turns might straddle the lower boundary, don't guess.
+        const uncertain = !suffix && row.turns > 1 && usageLocalDay(Date.parse(row.day + "T00:00:00Z")) < window.start;
+        rows.set(setting.key, uncertain ? { ...row, tokensComplete: false } : row);
+      } else {
+        const prior = rows.get(key);
+        rows.set(key, prior ? mergeUsage(prior, row) : row);
+      }
+    }
+    return [...rows.values()];
   }
   nextSequence(channel: string, now: number): bigint {
     text(channel); return this.store.transaction(() => {
@@ -105,13 +129,20 @@ export class ProviderGroupUsageStore {
     });
   }
   #add(row: ProviderGroupUsageRow, prefix = this.#prefix + "row:local:"): void {
-    parseUsageRow(row); const key = prefix + hash(JSON.stringify([groupKey(row.group), row.memberKey, row.day, row.nodeId, row.partyId, row.agentKind, row.backendId, row.providerId, row.modelId, row.currencyCode]));
+    parseUsageRow(row); const key = prefix + hash(JSON.stringify([groupKey(row.group), row.memberKey, row.day, row.nodeId, row.partyId, row.agentKind, row.backendId, row.providerId, row.modelId, row.currencyCode]))
+      + (prefix === this.#prefix + "row:local:" ? ":" + usageLocalDay(row.lastAt) : "");
     const value = this.store.findSetting("service", SCOPE, key)?.value, previous = value === undefined ? undefined : parseUsageRow(value);
-    if (!previous) { this.store.setSetting("service", SCOPE, key, row); return; }
-    const sums = Object.fromEntries(COUNTS.map(key => { const sum = previous[key] + row[key]; count(sum); return [key, sum]; }));
-    this.store.setSetting("service", SCOPE, key, { ...row, ...sums, estimated: previous.estimated || row.estimated,
-      tokensComplete: previous.tokensComplete && row.tokensComplete, costComplete: previous.costComplete && row.costComplete, lastAt: Math.max(previous.lastAt, row.lastAt) });
+    this.store.setSetting("service", SCOPE, key, previous ? mergeUsage(previous, row) : row);
   }
+}
+export function usageLocalDay(at: number): string {
+  const date = new Date(at);
+  return utcDay(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+}
+function mergeUsage(previous: ProviderGroupUsageRow, row: ProviderGroupUsageRow): ProviderGroupUsageRow {
+  const sums = Object.fromEntries(COUNTS.map(key => { const sum = previous[key] + row[key]; count(sum); return [key, sum]; }));
+  return { ...(previous.lastAt > row.lastAt ? previous : row), ...sums, estimated: previous.estimated || row.estimated,
+    tokensComplete: previous.tokensComplete && row.tokensComplete, costComplete: previous.costComplete && row.costComplete };
 }
 export function parseProviderGroupUsageRow(value: unknown): ProviderGroupUsageRow { return parseUsageRow(value); }
 function parseUsageRow(value: unknown): ProviderGroupUsageRow {

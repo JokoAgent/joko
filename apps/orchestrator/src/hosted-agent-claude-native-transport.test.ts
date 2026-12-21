@@ -17,7 +17,8 @@ describe("hosted native subscription transport", () => {
   });
   it("resolves only SDK-attested model aliases, retains native OAuth, and rejects foreign models before dispatch", async () => {
     let allowed = true;
-    const creation = fixture((providerId, modelId) => { if (!allowed || providerId !== "claude-code" || modelId !== "sonnet") throw new Error("Not allowed."); });
+    const budget = vi.fn((_modelId: string) => {});
+    const creation = fixture((providerId, modelId) => { if (!allowed || providerId !== "claude-code" || modelId !== "sonnet") throw new Error("Not allowed."); }, budget);
     const forward = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response("data: approved\n\n", { headers: { "content-type": "text/event-stream" } }));
     const transport = await createHostedAgentClaudeNativeTransport({ creation, credentials: credentials(), fetch: forward });
     transport.registerModels([{ value: "sonnet", resolvedModel: "canonical-model" }, { value: "host-only-alias", resolvedModel: "host-only-model" }]);
@@ -26,6 +27,9 @@ describe("hosted native subscription transport", () => {
         cookie: "host-cookie=must-not-leave" }, body: JSON.stringify({ model, stream: true, messages: [] }) });
     try {
       const accepted = await request("canonical-model"); expect(accepted.status).toBe(200); expect(await accepted.text()).toContain("approved");
+      expect(budget).toHaveBeenCalledExactlyOnceWith("sonnet");
+      budget.mockImplementationOnce(() => { throw new Error("Model paused"); });
+      const paused = await request("canonical-model"); expect(paused.status).toBe(403); await paused.text();
       expect(forward).toHaveBeenCalledOnce();
       const [, init] = forward.mock.calls[0]!, headers = new Headers(init?.headers);
       expect(headers.get("authorization")).toBe("Bearer controlled-subscription-token"); expect(headers.has("cookie")).toBe(false); expect(headers.has("x-joko-hosted-native-scope")).toBe(false);
@@ -39,11 +43,12 @@ describe("hosted native subscription transport", () => {
   });
 });
 
-function fixture(assertModelAllowed: Parameters<HostedAgentBackendFactory["create"]>[0]["assertModelAllowed"]): Parameters<HostedAgentBackendFactory["create"]>[0] {
+function fixture(assertModelAllowed: Parameters<HostedAgentBackendFactory["create"]>[0]["assertModelAllowed"],
+  assertModelBudget?: (modelId: string) => void): Parameters<HostedAgentBackendFactory["create"]>[0] {
   return { home: process.cwd(), nativeOwner: { sessionId: "native-session", targetId: "native-target", generation: 1, backendInstanceGeneration: 1 },
     trust: "guest", providerId: "claude-code", providerIds: ["claude-code"], modelIds: ["sonnet"], signal: new AbortController().signal, assertModelAllowed,
     readBlob: async () => { throw new Error("No Blob expected."); },
-    execution: { trust: "guest", guestHome: process.cwd(), providerId: "claude-code", modelIds: ["sonnet"],
+    execution: { trust: "guest", guestHome: process.cwd(), providerId: "claude-code", modelIds: ["sonnet"], assertModelBudget,
       workspace: { root: process.cwd(), additionalRoots: [], platform: process.platform as "win32" | "darwin" | "linux", shell: "bash", isGitRepository: false },
       source: { sessionId: "source-task", targetId: "source-target", generation: 1 }, channel: { endpoint: "http://127.0.0.1:1/private", bearer: "private_test_bearer_0123456789abcdef" }, assertCurrent: () => {} } };
 }

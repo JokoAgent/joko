@@ -18,6 +18,10 @@ import { hostedDirectoryPath } from "./hosted-agent-directories.js";
 import { HostedAgentNavigation } from "./hosted-agent-navigation.js";
 
 export type HostedAgentCall = HostedNativeCommand | { readonly kind: "application_instructions"; readonly instructions?: string };
+export function usesHostedModel(command: HostedAgentCall): boolean {
+  return command.kind === "send" || command.kind === "set_model" || command.kind === "compact" || command.kind === "derive"
+    || command.kind === "navigate" && command.summarize === true || command.kind === "control_subagent" && command.input.action === "resume";
+}
 
 export interface HostedAgentRunOptions {
   readonly localApplication?: true;
@@ -46,6 +50,7 @@ export interface HostedAgentRunOptions {
   readonly slots: HostedAgentSessionSlots;
   readonly assertCurrent: () => void;
   readonly assertModelAllowed: (providerId: string, modelId: string) => void;
+  readonly assertBudget?: (modelId: string) => void;
   readonly usage?: {
     begin(callId: string, modelId: string, baseline: UsageSnapshot | undefined): void;
     finish(callId: string, observation: UsageSnapshot | undefined): void;
@@ -256,6 +261,7 @@ export class HostedAgentRun {
         channel: this.#channel, source: { sessionId: this.#options.source.sessionId, targetId: this.#options.source.targetId, generation: this.#options.source.generation },
         assertCurrent: () => this.#assertAuthority(),
         ...(this.#options.trust === "owner" ? { trust: "owner" as const } : { trust: "guest" as const, guestHome: root,
+          ...(this.#options.assertBudget ? { assertModelBudget: this.#options.assertBudget } : {}),
           providerId: this.#options.providerId, modelIds: [...this.#options.modelIds] })
       };
       const pendingNavigation = this.#navigation.read();
@@ -572,6 +578,7 @@ export class HostedAgentRun {
     if (this.#navigating) throw new Error("Native history navigation is in progress.");
     const adapter = this.#adapter!, observation = READ_ONLY_HOSTED_CALLS.has(command.kind) || command.kind === "dispatch_during_compaction";
     const context = this.#operationContext(observation ? this.#options.runId : id);
+    if (usesHostedModel(command)) this.#options.assertBudget?.(command.kind === "set_model" ? command.modelId : context.modelSelection!.modelId);
     switch (command.kind) {
       case "derive": return this.#derive(id, command, context);
       case "derivation_lifecycle": throw new Error("Native derivation lifecycle requires the authenticated service owner.");
@@ -806,6 +813,7 @@ export class HostedAgentRun {
       if (this.#context?.generation !== context.generation || this.#navigating) throw new Error("The original native input owner changed.");
       if (disposition === "prompt" && (this.#inputOperationId || this.#activeProvider)) throw new Error("A native input is still active.");
       this.#options.assertModelAllowed(selection.providerId, selection.modelId);
+      this.#options.assertBudget?.(selection.modelId);
     };
     if (command.durableFence && !adapter.sendWithDurableNativeDispatchFence) throw new Error("Hosted native dispatch fencing is unsupported.");
     assertDispatchCurrent();

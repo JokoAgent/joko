@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { HostedExecution } from "@joko/core";
 import { expect, it } from "vitest";
-import { claudeHostedSettings } from "./hosted-execution.js";
+import { assertClaudeHostedModel, claudeHostedSettings } from "./hosted-execution.js";
 import { createClaudeHostedTools } from "./hosted-tools.js";
 
 it("adopts only Source-owned native permission lists and retains the isolated host settings", () => {
@@ -15,6 +15,11 @@ it("adopts only Source-owned native permission lists and retains the isolated ho
     trust: "owner", assertCurrent: () => {}
   };
   const settings = claudeHostedSettings(hosted);
+  const guest: HostedExecution = { ...hosted, trust: "guest", guestHome: root, providerId: "shared", modelIds: ["selected", "other"],
+    assertModelBudget: model => { if (model === "selected") throw new Error("Model paused"); } };
+  expect(() => assertClaudeHostedModel(guest, "shared", "selected")).toThrow("Model paused");
+  expect(() => assertClaudeHostedModel(guest, "shared", "other")).not.toThrow();
+  expect(() => assertClaudeHostedModel(guest, "foreign", "other")).toThrow("does not allow");
   expect(settings).toMatchObject({ disableAllHooks: true, autoMemoryEnabled: false, autoDreamEnabled: false,
     permissions: { allow: ["Read(src/**)", "WebSearch"], deny: ["Agent", "WebFetch"], ask: ["Write"] } });
   expect(JSON.stringify(settings)).not.toMatch(/never-adopt|WRONG_SCOPE/u);

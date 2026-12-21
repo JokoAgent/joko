@@ -2338,8 +2338,7 @@ export async function createOrchestratorApplication(
       if (!providerGroups) throw new Error("Provider groups are unavailable.");
       return providerGroups.sharedQuota({ backendId, providerId }, signal);
     },
-    readGroupUsage: (backendId, providerId, memberId, fromDay) => providerGroups?.usage.usage.rows({
-      group: { backendId, providerId }, partyId: memberId, fromDay }) ?? [] });
+    readGroupUsage: query => providerGroups?.usage.usage.rows(query) ?? [] });
   const resolveSessionContextDefaults = composeSessionContextDefaultsResolver([{
     adapter: { id: piBackendId },
     resolve: () => {

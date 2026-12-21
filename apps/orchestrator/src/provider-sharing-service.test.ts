@@ -52,6 +52,7 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
         return { id: backendId, hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
           createSession: async (_input: CreateNativeSessionInput, context: AdapterContext) => { captured = context; return { opaqueRef: `private-native-${++created}`, nativeSessionId: `sdk-${created}`, generation: 1 }; },
           send: async (_input: PromptInput, context: AdapterContext) => { captured = context; await context.emit({ type: "run_state", state: "running" }); },
+          setModel: async (providerId: string, modelId: string) => ({ providerId, modelId }),
           inspectSession: async (binding: NativeSessionBinding) => ({ binding, streaming: false, compacting: false, pendingMessages: 0, permissionMode: "ask", fastMode: false }),
           resumeSession: async (binding: NativeSessionBinding) => ({ binding, providerId: "provider", modelId: "model", streaming: false, compacting: false, pendingMessages: 0, permissionMode: "ask", fastMode: false }),
           dispose: async () => { disposed++; if (cleanupUnknown) throw new Error("Exact process closure is unconfirmed."); }
@@ -255,6 +256,98 @@ it("intersects Provider and member selections at catalogs, native dispatch and r
     f.native.settings.update({ kind: "model_access", backendId: "native", providerId: "provider", modelIds: ["other-model"] }, settings.revision);
     expect((await captured.client.catalog(signal())).backends[0]!.providers[0]!.models).toEqual([]);
     await f.home().refresh(f.authority); expect(f.home().received()[0]!.models).toEqual([]);
+  } finally { await f.close(); }
+});
+
+it("enforces the original shared member limit on another send, a switch and onward opens while keeping receipts readable", async () => {
+  const f = await fixture();
+  try {
+    f.models.push({ ...f.models[0]!, modelId: "small" });
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const rpc = ownerClient(f, "Bearer private-owner-key");
+    const original = (await rpc.listProviderShares({})).owned[0]!;
+    const request = { operationId: "budget", shareId: received.shareId, memberId: received.memberId,
+      expectedRevision: original.revision, memberGeneration: original.members[0]!.generation, access: contract.toRemoteModelAccess(undefined),
+      budget: { basis: "member-input-output-7d", enabled: true, recommendedModel: "small",
+        rules: [{ id: "limit", modelId: "model", maxPercent: 50 }] } };
+    await expect(ownerClient(f, "Bearer invalid").setProviderShareModelAccess(request)).rejects.toBeDefined();
+    const saved = (await rpc.setProviderShareModelAccess(request)).share!;
+    expect(saved.memberBudgets[0]?.status).toMatchObject({ state: "empty", totalTokens: 0n, recommendedModel: "small",
+      rules: [{ blocked: false, wouldBlock: false, tokens: 0n }] });
+    expect((await rpc.setProviderShareModelAccess(request)).share).toEqual(saved);
+    await expect(rpc.setProviderShareModelAccess({ ...request, budget: { ...request.budget, enabled: false } })).rejects.toBeDefined();
+    await f.home().refresh(f.authority);
+    const current = f.home().listReceived()[0]!;
+    const recipient = { shareId: "onward", memberId: "onward-member", generation: 1, name: "Third person", avatarUrl: null };
+    await f.home().syncReshares(current, [recipient], signal());
+    const consent = f.sharing.list()[0]!.reshares[0]!;
+    f.sharing.decideReshare(create(contract.DecideProviderReshareRequestSchema, { operationId: "approve-budget-reshare", id: consent.id, approve: true }));
+    await f.home().syncReshares(current, [recipient], signal());
+    const { client } = f.home().captureNative(current, f.home().localSourceDeviceId);
+    const input = { kind: "send", durableFence: false, input: { text: "Work", images: [], files: [], mentions: [], disposition: "prompt" } } as const;
+    await client.open(f.open("limited"), signal());
+    const settle = async (id: string, count: number) => {
+      await client.call("limited", id, input, signal());
+      await f.captured()!.emit({ type: "usage", usage: { inputTokens: count - 2, outputTokens: 2, cacheReadTokens: 500, cacheWriteTokens: 100,
+        totalTokens: count + 600, cost: 0.0001, nativeAccounting: { sourceId: id, tokensComplete: true, costComplete: true, costEstimated: false } } });
+      await f.captured()!.emit({ type: "done", outcome: "completed" });
+    };
+    await settle("first", 10);
+    const details = await f.home().insights(current.joinId, false, f.authority);
+    expect(details).toMatchObject({ usageStatus: "disabled", days: [], memberBudget: { state: "recorded", totalTokens: 10n,
+      rules: [{ blocked: true, usedPercent: 100 }], recommendedModel: "small" } });
+    expect(details.memberBudget).not.toHaveProperty("modelUsage");
+    await expect(client.call("limited", "first", input, signal())).resolves.toBeNull();
+    expect(await client.call("limited", "after-limit", { kind: "state" }, signal())).toMatchObject({ streaming: false });
+    await expect(client.call("limited", "next", input, signal())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const onward = f.home().captureNative(current, f.home().localSourceDeviceId, recipient);
+    await expect(onward.client.open(f.open("onward"), signal())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(f.created()).toBe(1);
+    const switchTo = (id: string, modelId: string) => client.call("limited", id, { kind: "set_model", providerId: "provider", modelId }, signal());
+    await switchTo("switch-small", "small");
+    await settle("second", 10);
+    expect(f.sharing.list()[0]!.memberBudgets[0]!.status).toMatchObject({ totalTokens: 20n, rules: [{ usedPercent: 50, blocked: true }] });
+    await expect(switchTo("still-at-limit", "model")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await settle("third", 20);
+    await switchTo("restored", "model");
+    expect(f.sharing.list()[0]!.memberBudgets[0]!.status).toMatchObject({ totalTokens: 40n, rules: [{ usedPercent: 25, blocked: false }] });
+  } finally { await f.close(); }
+});
+
+it("keeps unavailable model drafts private and limits only matching models when the ledger cannot be read", async () => {
+  const f = await fixture();
+  try {
+    f.models.push({ ...f.models[0]!, modelId: "small" });
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const change = (modelId: string, enabled: boolean, recommendedModel: string, maxPercent = 30) => {
+      const current = f.sharing.list()[0]!;
+      return f.sharing.setModelAccess(create(contract.SetProviderShareModelAccessRequestSchema, { operationId: crypto.randomUUID(),
+        shareId: received.shareId, memberId: received.memberId, expectedRevision: current.revision, memberGeneration: current.members[0]!.generation,
+        access: contract.toRemoteModelAccess(["model", "small"]), budget: { basis: "member-input-output-7d", enabled, recommendedModel,
+          rules: [{ id: "rule", modelId, maxPercent }] } }));
+    };
+    expect(() => change("foreign-model", true, "")).toThrow();
+    expect(() => change("model", true, "foreign-model")).toThrow();
+    change("small", false, "small");
+    await f.home().refresh(f.authority);
+    expect((await f.home().insights(received.joinId, false, f.authority)).memberBudget).toBeUndefined();
+    f.models.pop();
+    expect(change("small", true, "small").memberBudgets[0]?.status?.recommendedModel).toBe("");
+    const read = vi.spyOn(f.native, "sharingUsage").mockImplementation(() => { throw new Error("ledger closed"); });
+    const unavailable = change("model", true, "model");
+    expect(unavailable.memberBudgets[0]?.status).toMatchObject({ state: "unavailable", recommendedModel: "", rules: [{ blocked: true }] });
+    f.sharing.setVisibility(create(contract.SetProviderShareVisibilityRequestSchema, { operationId: "read-unavailable", shareId: received.shareId,
+      expectedRevision: unavailable.revision, visibility: { usage: true } }));
+    await f.home().refresh(f.authority);
+    expect(await f.home().insights(received.joinId, true, f.authority)).toMatchObject({ usageStatus: "unavailable", days: [],
+      memberBudget: { state: "unavailable", rules: [{ blocked: true }] } });
+    await expect(f.home().captureNative(f.home().listReceived()[0]!, f.home().localSourceDeviceId).client.open(f.open("unavailable"), signal()))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(change("model", true, "model", 100).memberBudgets[0]?.status).toMatchObject({ state: "unavailable", recommendedModel: "model", rules: [{ blocked: false }] });
+    await f.home().refresh(f.authority);
+    await f.home().captureNative(f.home().listReceived()[0]!, f.home().localSourceDeviceId).client.open(f.open("unlimited"), signal());
+    read.mockRestore();
+    expect(f.sharing.list()[0]!.memberBudgets[0]?.status?.state).toBe("empty");
   } finally { await f.close(); }
 });
 

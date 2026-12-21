@@ -1097,7 +1097,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/native-auth-recovery.test.ts -t 'recovers a signed runner without an OS process API'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/transport.test.ts
-          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'waits for the original hosted execution lease|releases the staged MCP lease when session configuration retires|forks, verifies Side Chat history'
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'waits for the original hosted execution lease|releases the staged MCP lease when session configuration retires|forks, verifies Side Chat history|rechecks the shared member limit'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts src/sdk-runtime.process-owner.test.ts src/claude-session-store.test.ts src/portable-transcript.test.ts src/session-catalog.test.ts
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/model-estimates.test.ts
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'starts hosted subscription discovery|settles a completed workflow|globally stops an awaiting workflow|unconfirmed working context Query exit|retires the exact working context replacement|original text inference directory|accounts for explicit compaction|keeps the explicit compact command'
@@ -1107,13 +1107,14 @@ jobs:
           pnpm --filter @joko/outbound-network test
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/authenticated-provider.test.ts src/gh-cli-token-source.test.ts src/coordinator.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-store.test.ts
+          TZ=America/New_York pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-budget.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/provider-share-roster.test.ts
       - name: Verify the original hosted tool scope is released after cancellation
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-codex-mcp-bridge.test.ts -t 'serves a standard private route'
-          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/hosted-executor.test.ts -t 'releases the original tool scope'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/hosted-executor.test.ts -t 'releases the original tool scope|rechecks the shared member limit'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/hosted-execution.test.ts
           pnpm --filter @joko/adapter-hosted exec vitest run --reporter=verbose src/adapter.test.ts -t 'original workspace retirement|handled deletion after an idle reopen'
       - name: Verify Pi child retirement and observed thinking
@@ -1263,6 +1264,7 @@ jobs:
           src/extension-package-lifecycle.test.ts src/extension-package-publisher.test.ts src/extension-ui-state.test.ts src/help-connect-service.test.ts
           src/resource-manager.test.ts src/resource-manager.skill-market.test.ts
           src/hosted-agent-executor.test.ts src/hosted-agent-host.test.ts src/hosted-agent-auto-review.test.ts src/hosted-agent-claude-provider.test.ts src/hosted-agent-peer-port.test.ts src/hosted-agent-peer-workspace.test.ts src/hosted-agent-sources.test.ts
+          src/hosted-agent-claude-native-transport.test.ts
           src/hosted-agent-codex-mapping.test.ts src/hosted-agent-codex-http.test.ts src/hosted-agent-source-instructions.test.ts
           src/model-favorite-settings.test.ts src/credential-manager.test.ts src/pi-provider-auth-supervisor.test.ts src/provider-account-usage.test.ts
           src/mcp-apps/interop.test.ts src/android-automation-settings.test.ts

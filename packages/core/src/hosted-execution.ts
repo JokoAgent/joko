@@ -27,7 +27,9 @@ export interface HostedExecutionBase {
 
 export type HostedExecution = HostedExecutionBase & (
   | { readonly trust: "owner" }
-  | { readonly trust: "guest"; readonly guestHome: string; readonly providerId: string; readonly modelIds: readonly string[] }
+  | { readonly trust: "guest"; readonly guestHome: string; readonly providerId: string; readonly modelIds: readonly string[];
+      /** Local admission only. Never serialize this capability to the guest. */
+      readonly assertModelBudget?: (modelId: string) => void }
 );
 
 export function assertHostedExecution(hosted: HostedExecution): void {

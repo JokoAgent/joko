@@ -11,9 +11,22 @@ import { afterEach, expect, it } from "vitest";
 import { createPiHostedExecutor, type PiHostedExecutorConfiguration } from "./hosted-executor.js";
 import { MANAGED_HOSTED_EXECUTOR_RUNTIME_SOURCE } from "./hosted-executor-runtime.js";
 import { createPiAdapter } from "./adapter.js";
+import { assertPiHostedModel } from "./hosted-execution.js";
 import type { AdapterContext, EventPayload, TargetDescriptor } from "@joko/core";
 
 const cleanups: (() => Promise<void>)[] = [];
+it("rechecks the shared member limit before a guest model selection", () => {
+  const guest = {
+    trust: "guest", guestHome: process.cwd(), providerId: "shared", modelIds: ["selected", "other"],
+    assertModelBudget: (model: string) => { if (model === "selected") throw new Error("Model paused"); },
+    workspace: { root: process.cwd(), additionalRoots: [], platform: "linux", shell: "bash", isGitRepository: false },
+    channel: { endpoint: "http://127.0.0.1:8123", bearer: "a".repeat(32) },
+    source: { sessionId: "task", targetId: "project", generation: 1 }, assertCurrent: () => {}
+  } as const;
+  expect(() => assertPiHostedModel(guest, "shared", "selected")).toThrow("Model paused");
+  expect(() => assertPiHostedModel(guest, "shared", "other")).not.toThrow();
+  expect(() => assertPiHostedModel(guest, "foreign", "other")).toThrow("does not allow");
+});
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "joko-hosted-pi-tools-")), origin = join(root, "task-node"), agent = join(root, "agent-node");

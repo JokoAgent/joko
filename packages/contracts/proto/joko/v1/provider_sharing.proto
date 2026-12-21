@@ -76,6 +76,46 @@ message ProviderSharingOwned {
   repeated ProviderSharingInvitation invitations = 14;
   // One entry per visible member, including blank notes. Absent on older hosts.
   repeated ProviderSharingMemberNote member_notes = 15;
+  // Owner-only policy and preview. Absent on hosts without member limits.
+  repeated ProviderSharingMemberBudget member_budgets = 16;
+}
+message ProviderSharingBudgetRule {
+  string id = 1;
+  string model_id = 2;
+  uint32 max_percent = 3;
+}
+message ProviderSharingBudgetPolicy {
+  string basis = 1; // member-input-output-7d
+  bool enabled = 2;
+  string recommended_model = 3;
+  repeated ProviderSharingBudgetRule rules = 4;
+}
+message ProviderSharingBudgetProgress {
+  ProviderSharingBudgetRule rule = 1;
+  optional uint64 tokens = 2;
+  optional double used_percent = 3;
+  bool would_block = 4;
+  bool blocked = 5;
+}
+message ProviderSharingBudgetStatus {
+  string state = 1; // recorded, empty, unavailable
+  string window_start = 2;
+  string window_end = 3;
+  uint64 next_window_at_ms = 4;
+  optional uint64 total_tokens = 5;
+  repeated ProviderSharingBudgetProgress rules = 6;
+  string recommended_model = 7;
+  bool enabled = 8;
+}
+message ProviderSharingBudgetUsage {
+  string model_id = 1;
+  uint64 tokens = 2;
+}
+message ProviderSharingMemberBudget {
+  string member_id = 1;
+  ProviderSharingBudgetPolicy policy = 2;
+  ProviderSharingBudgetStatus status = 3;
+  repeated ProviderSharingBudgetUsage model_usage = 4;
 }
 message ProviderSharingPreview {
   string host_origin = 1; string host_server_id = 2; string share_id = 3; string backend_id = 4;
@@ -186,6 +226,8 @@ message SetProviderShareModelAccessRequest {
   string operation_id = 1; string share_id = 2; string member_id = 3;
   uint64 expected_revision = 4; uint64 member_generation = 5;
   HostedAgentModelAccess access = 6;
+  // Omission preserves the policy. An empty disabled policy clears it.
+  ProviderSharingBudgetPolicy budget = 7;
 }
 message SetProviderShareModelAccessResponse { ProviderSharingOwned share = 1; }
 message ProviderSharingVisibility { bool quota = 1; bool usage = 2; }
@@ -214,6 +256,8 @@ message ProviderSharingInsights {
   repeated ProviderSharingUsageDay days = 6;
   bool usage_partial = 7;
   string coverage_start = 8;
+  // Only the authenticated member's own active limits. No per-model ledger.
+  ProviderSharingBudgetStatus member_budget = 9;
 }
 message ReadProviderShareInsightsRequest { string share_id = 1; bool include_usage = 2; }
 message ReadProviderShareInsightsResponse { ProviderSharingInsights insights = 1; }

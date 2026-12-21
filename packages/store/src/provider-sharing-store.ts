@@ -7,11 +7,18 @@ const SCOPE = "provider-sharing.host.v1";
 export const PROVIDER_SHARING_LINK_TTL = 5 * 60_000;
 export const PROVIDER_SHARING_REQUEST_TTL = 24 * 60 * 60_000;
 export interface ProviderSharingPerson { readonly name: string; readonly avatarUrl: string | null; }
+export interface ProviderSharingBudget {
+  readonly basis: "member-input-output-7d";
+  readonly enabled: boolean;
+  readonly recommendedModel: string;
+  readonly rules: readonly { readonly id: string; readonly modelId: string; readonly maxPercent: number }[];
+}
 export interface ProviderSharingMemberRecord {
   readonly id: string; readonly generation: number; readonly incarnation: number; readonly homeServerId: string;
   readonly person: ProviderSharingPerson; readonly status: "active" | "paused" | "removed" | "left";
   readonly credentialDigest: string; readonly devices: readonly string[]; readonly joinedAt: number;
   readonly modelIds?: readonly string[];
+  readonly budget?: ProviderSharingBudget;
   readonly ownerNote?: { readonly text: string; readonly revision: number };
 }
 export interface ProviderSharingShareRecord {
@@ -197,8 +204,8 @@ export class ProviderSharingStore {
         const index = this.store.findSetting<{ shareId: string; memberId: string }>("service", SCOPE, key)?.value;
         if (index?.shareId === share.id && index.memberId === member.id) this.store.deleteSetting("service", SCOPE, key);
       }
-      const { ownerNote: _note, ...withoutNote } = member;
-      const next = { ...(["removed", "left"].includes(status) ? withoutNote : member), generation: member.generation + 1, status };
+      const { ownerNote: _note, budget: _budget, ...retired } = member;
+      const next = { ...(["removed", "left"].includes(status) ? retired : member), generation: member.generation + 1, status };
       return this.save({ ...share, members: share.members.map(row => row.id === member.id ? next : row) });
     });
   }
@@ -220,16 +227,19 @@ export class ProviderSharingStore {
   reshares(): readonly ProviderSharingReshareRecord[] {
     return this.store.listSettingsByKeyPrefix("service", SCOPE, "reshare:").map(row => parseReshare(row.value));
   }
-  setModelAccess(shareId: string, memberId: string, expectedRevision: number, generation: number, modelIds: readonly string[] | undefined): ProviderSharingShareRecord {
+  setModelAccess(shareId: string, memberId: string, expectedRevision: number, generation: number, modelIds: readonly string[] | undefined,
+    policy?: ProviderSharingBudget): ProviderSharingShareRecord {
     return this.store.transaction(() => {
       const share = this.get(shareId), member = share.members.find(row => row.id === memberId);
       if (share.revision !== expectedRevision || !member || member.generation !== generation) throw new ProviderSharingStoreError("STALE");
       if (!["active", "paused"].includes(member.status)) throw new ProviderSharingStoreError("DENIED");
       validateModelIds(modelIds);
-      if (JSON.stringify(member.modelIds) === JSON.stringify(modelIds)) return share;
+      if (policy !== undefined) validateProviderSharingBudget(policy);
+      const budget = policy === undefined ? member.budget : policy.enabled || policy.recommendedModel || policy.rules.length ? policy : undefined;
+      if (operationBodyHash([member.modelIds ?? null, member.budget ?? null]) === operationBodyHash([modelIds ?? null, budget ?? null])) return share;
       if (!Number.isSafeInteger(member.generation + 1)) throw new ProviderSharingStoreError("INVALID");
-      const { modelIds: _old, ...base } = member;
-      const next = { ...base, generation: member.generation + 1, ...(modelIds === undefined ? {} : { modelIds: [...modelIds] }) };
+      const { modelIds: _old, budget: _previous, ...base } = member;
+      const next = { ...base, generation: member.generation + 1, ...(budget ? { budget } : {}), ...(modelIds === undefined ? {} : { modelIds: [...modelIds] }) };
       return this.save({ ...share, members: share.members.map(row => row.id === memberId ? next : row) });
     });
   }
@@ -309,10 +319,28 @@ function parseShare(value: unknown): ProviderSharingShareRecord {
     || Object.keys(row.visibility).some(key => !["quota", "usage"].includes(key)))) throw new ProviderSharingStoreError("INVALID");
   for (const member of row.members) { identity(member.id); identity(member.homeServerId); validatedDigest(member.credentialDigest); person(member.person);
     validateModelIds(member.modelIds);
+    if (member.budget !== undefined) validateProviderSharingBudget(member.budget);
     if (member.ownerNote !== undefined) validateOwnerNote(member.ownerNote);
     if (!Number.isSafeInteger(member.generation) || member.generation < 1 || !Number.isSafeInteger(member.incarnation) || member.incarnation < 1
       || !["active", "paused", "removed", "left"].includes(member.status) || !Array.isArray(member.devices) || member.devices.length > 64) throw new ProviderSharingStoreError("INVALID"); }
   return row;
+}
+export function sharingBudgetModelKey(id: string): string {
+  return id.replace(/^(?:chatgpt|xai)\//u, "");
+}
+export function validateProviderSharingBudget(value: ProviderSharingBudget): void {
+  const identifier = (id: string) => typeof id === "string" && id.length > 0 && id.length <= 512 && id.trim() === id && !/[\0\r\n]/u.test(id);
+  if (!value || value.basis !== "member-input-output-7d" || typeof value.enabled !== "boolean"
+    || value.recommendedModel !== "" && !identifier(value.recommendedModel) || !Array.isArray(value.rules) || value.rules.length > 32
+    || Object.keys(value).some(key => !["basis", "enabled", "recommendedModel", "rules"].includes(key))) throw new ProviderSharingStoreError("INVALID");
+  const ids = new Set<string>(), models = new Set<string>();
+  for (const rule of value.rules) {
+    if (!rule || !identifier(rule.id) || ids.has(rule.id) || !identifier(rule.modelId) || !sharingBudgetModelKey(rule.modelId)
+      || models.has(sharingBudgetModelKey(rule.modelId)) || !Number.isInteger(rule.maxPercent) || rule.maxPercent < 1 || rule.maxPercent > 100
+      || Object.keys(rule).some(key => !["id", "modelId", "maxPercent"].includes(key))) throw new ProviderSharingStoreError("INVALID");
+    ids.add(rule.id);
+    models.add(sharingBudgetModelKey(rule.modelId));
+  }
 }
 function validateOwnerNote(value: NonNullable<ProviderSharingMemberRecord["ownerNote"]>): void {
   if (!value || !Number.isSafeInteger(value.revision) || value.revision < 1 || typeof value.text !== "string"

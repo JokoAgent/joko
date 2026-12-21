@@ -121,6 +121,25 @@ describe("CodexBackendAdapter", () => {
     }
   );
 
+  it("rechecks the shared member limit before a guest model selection", async () => {
+    const budget = vi.fn(() => { throw new Error("Model paused"); });
+    const guest = new CodexHostedExecution({
+      execution: {
+        trust: "guest", guestHome: process.cwd(), providerId: "shared", modelIds: ["selected"], assertModelBudget: budget,
+        workspace: { root: process.cwd(), additionalRoots: [], platform: "linux", shell: "bash", isGitRepository: false },
+        channel: { endpoint: "http://127.0.0.1:8123", bearer: "a".repeat(32) },
+        source: { sessionId: "original-session", targetId: "project", generation: 1 }, assertCurrent: () => undefined
+      },
+      openExecServer: async () => { throw new Error("Unexpected native launch"); }
+    });
+    try {
+      expect(() => guest.assertModel("other", "selected")).toThrow("not shared");
+      expect(() => guest.assertModel("shared", "selected")).toThrow("Model paused");
+      expect(budget).toHaveBeenCalledExactlyOnceWith("selected");
+      expect(() => guest.assertCurrent()).not.toThrow();
+    } finally { await guest.close(); }
+  });
+
   it("waits for the original hosted execution lease acquired during close", async () => {
     const setup = await createSetup();
     let finish!: (lease: CodexHostedExecServerLease) => void;

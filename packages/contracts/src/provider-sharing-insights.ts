@@ -1,5 +1,5 @@
 import { create, toBinary } from "@bufbuild/protobuf";
-import { ProviderSharingInsightsSchema, type ProviderSharingInsights } from "./gen/joko/v1/provider_sharing_pb.js";
+import { ProviderSharingInsightsSchema, type ProviderSharingInsights, type ProviderSharingBudgetStatus } from "./gen/joko/v1/provider_sharing_pb.js";
 import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow } from "./gen/joko/v1/model_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 
@@ -13,6 +13,33 @@ const window = (value: ProviderAccountUsageWindow | undefined) => value === unde
   && (value.windowMinutes === undefined || value.windowMinutes > 0);
 const day = (value: string) => /^\d{4}-\d{2}-\d{2}$/u.test(value) && Number.isFinite(Date.parse(`${value}T00:00:00Z`))
   && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+export function providerBudgetModelKey(id: string): string {
+  return id.replace(/^(?:chatgpt|xai)\//u, "");
+}
+function validMemberBudget(value: ProviderSharingBudgetStatus): boolean {
+  const identifier = (id: string) => !!id && id.length <= 512 && id.trim() === id && !/[\0\r\n]/u.test(id);
+  const total = value.totalTokens;
+  if (!value.enabled || !day(value.windowStart) || !day(value.windowEnd) || Date.parse(value.windowEnd) - Date.parse(value.windowStart) !== 6 * 86400000
+    || value.nextWindowAtMs <= 0n || value.nextWindowAtMs > 8640000000000000n || value.rules.length > 32
+    || total !== undefined && (total < 0n || total > MAX_COUNT)
+    || value.state !== (total === undefined ? "unavailable" : total ? "recorded" : "empty")
+    || value.recommendedModel && !identifier(value.recommendedModel)) return false;
+  const ids = new Set<string>(), models = new Set<string>();
+  let charged = 0n;
+  for (const { rule, tokens, usedPercent, blocked, wouldBlock } of value.rules) {
+    if (!rule || !identifier(rule.id) || !identifier(rule.modelId) || !Number.isInteger(rule.maxPercent) || rule.maxPercent < 1 || rule.maxPercent > 100) return false;
+    const key = providerBudgetModelKey(rule.modelId);
+    if (!key || ids.has(rule.id) || models.has(key) || (tokens === undefined) !== (total === undefined)
+      || tokens !== undefined && tokens < 0n || blocked !== wouldBlock
+      || blocked !== (rule.maxPercent < 100 && (total === undefined || total > 0n && tokens! * 100n >= total * BigInt(rule.maxPercent)))
+      || blocked && providerBudgetModelKey(value.recommendedModel) === key) return false;
+    if (total ? usedPercent === undefined || !Number.isFinite(usedPercent) || Math.abs(usedPercent - Number(tokens) / Number(total) * 100) > 1e-8 : usedPercent !== undefined) return false;
+    charged += tokens ?? 0n;
+    ids.add(rule.id);
+    models.add(key);
+  }
+  return charged <= (total ?? 0n);
+}
 function account(value: ProviderAccountUsageSnapshot): boolean {
   return value.providerId.length <= 512 && value.observedAt !== undefined && timestamp(value.observedAt)
     && window(value.primaryWindow) && window(value.secondaryWindow) && value.buckets.length <= 32 && value.modelWindows.length <= 32
@@ -31,6 +58,7 @@ function account(value: ProviderAccountUsageSnapshot): boolean {
 export function projectProviderSharingInsights(input: ProviderSharingInsights): ProviderSharingInsights {
   const value = create(ProviderSharingInsightsSchema, input);
   if (!value.visibility) throw new Error("Provider sharing visibility is missing.");
+  if (value.memberBudget && !validMemberBudget(value.memberBudget)) throw new Error("Provider sharing member limits are invalid.");
   if (!value.visibility.quota) { value.accounts = []; value.quotaPartial = false; value.quotaStatus = "disabled"; }
   if (!value.visibility.usage) { value.days = []; value.usagePartial = false; value.coverageStart = ""; value.usageStatus = "disabled"; }
   if (!["disabled", "ready", "unavailable", "offline", "unsupported"].includes(value.quotaStatus)

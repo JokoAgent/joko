@@ -1,4 +1,6 @@
 import { useId, useState, type JSX } from "react";
+import type { ProviderSharingMemberBudget } from "@joko/contracts";
+import { budgetDraft, ProviderMemberBudget, validBudgetDraft, type BudgetDraft } from "./ProviderMemberBudget.js";
 import { Button } from "./ui.js";
 import "./provider-sharing.css";
 
@@ -9,20 +11,24 @@ export interface RemoteModelAccessEditorProps {
   readonly member?: boolean;
   readonly disabled?: boolean;
   readonly language?: string;
-  readonly onSave: (models: readonly string[] | undefined) => Promise<void>;
+  readonly budget?: ProviderSharingMemberBudget;
+  readonly onSave: (models: readonly string[] | undefined, budget?: BudgetDraft) => Promise<void>;
 }
 
-export function RemoteModelAccessEditor({ models, selected, providerSelected, member, disabled, language, onSave }: RemoteModelAccessEditorProps): JSX.Element {
+export function RemoteModelAccessEditor({ models, selected, providerSelected, member, budget, disabled, language, onSave }: RemoteModelAccessEditorProps): JSX.Element {
   const zh = language?.startsWith("zh"), id = useId();
   const [draft, setDraft] = useState<readonly string[] | undefined>(selected), [search, setSearch] = useState("");
   const available = [...models, ...(draft ?? []).filter(id => !models.some(model => model.id === id)).map(id => ({ id, name: id }))];
   const allowed = (id: string) => !member || providerSelected === undefined || providerSelected.includes(id);
   const rows = available.filter(model => `${model.name} ${model.id}`.toLowerCase().includes(search.toLowerCase()));
-  const changed = JSON.stringify(draft) !== JSON.stringify(selected);
+  const [policy, setPolicy] = useState<BudgetDraft>();
+  const initial = member && budget ? budgetDraft(budget) : undefined;
+  const change = initial && policy && JSON.stringify(initial) !== JSON.stringify(policy) ? policy : undefined;
+  const canSave = !disabled && (!change || validBudgetDraft(change)) && (!!change || JSON.stringify(draft) !== JSON.stringify(selected));
   return <details className="remote-model-access"><summary>{zh ? "模型访问权限" : "Model access"}</summary>
     <p>{member ? zh ? "此成员可用的模型还受供应方的选择限制。" : "This member can use the intersection with the Provider's selection."
       : zh ? "限制所有远端调用及分享成员可用的模型。" : "Choose models available to remote calls and shared members."}</p>
-    <form onSubmit={event => { event.preventDefault(); if (!disabled && changed) void onSave(draft); }}>
+    <form onSubmit={event => { event.preventDefault(); if (canSave) void (change ? onSave(draft, change) : onSave(draft)); }}>
       <label><input type="checkbox" checked={draft === undefined} disabled={disabled} onChange={event => setDraft(event.target.checked ? undefined : [])} />
         {member ? zh ? "继承供应方选择" : "Inherit Provider selection" : zh ? "所有当前及未来模型" : "All current and future models"}</label>
       <label htmlFor={`${id}-search`}>{zh ? "搜索模型" : "Search models"}</label>
@@ -38,7 +44,8 @@ export function RemoteModelAccessEditor({ models, selected, providerSelected, me
         {!rows.length && <p role="status">{zh ? "没有匹配的模型" : "No matching models"}</p>}
       </div>
       {draft?.length === 0 && <p>{zh ? "当前选择不允许使用任何模型。" : "The current selection allows no models."}</p>}
-      <Button type="submit" disabled={disabled || !changed}>{zh ? "保存模型权限" : "Save model access"}</Button>
+      {initial && budget && <ProviderMemberBudget view={budget} value={policy ?? initial} models={models} zh={!!zh} disabled={disabled} onChange={setPolicy} />}
+      <Button type="submit" disabled={!canSave}>{zh ? "保存模型权限" : "Save model access"}</Button>
     </form>
   </details>;
 }

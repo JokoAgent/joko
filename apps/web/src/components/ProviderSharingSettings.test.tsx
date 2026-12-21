@@ -500,6 +500,72 @@ it("navigates sharing tabs with the keyboard and identifies the active panel", a
   expect(tabs.map(tab => tab.tabIndex)).toEqual([0, -1]);
 });
 
+it("previews the member's seven-day model limits and saves only the current member's draft with access", async () => {
+  const f = fixture(), share = f.value.owned[0]!;
+  const modelAccess = vi.fn<contract.ProviderSharingApi["modelAccess"]>(async () => create(contract.SetProviderShareModelAccessResponseSchema));
+  Object.assign(f.api, { modelAccess });
+  share.revision = 8n;
+  share.availableModels = ["large", "chatgpt/large", "small"].map(modelId => create(contract.ModelDescriptorSchema, { key: { modelId }, displayName: modelId }));
+  share.memberBudgets = [create(contract.ProviderSharingMemberBudgetSchema, {
+    memberId: "member", status: { state: "recorded", totalTokens: 100n, windowStart: "2026-03-08", windowEnd: "2026-03-14" },
+    modelUsage: [{ modelId: "large", tokens: 80n }, { modelId: "small", tokens: 20n }]
+  })];
+  const { container, render } = await mount(f);
+  const editor = container.querySelector("details.remote-model-access")!;
+  await act(async () => button(container, "Add model limit").click());
+  expect(editor.textContent).toContain("2026-03-08 – 2026-03-14");
+  expect(editor.textContent).toContain("Current share 80.00% · Would pause if enabled");
+  const picker = editor.querySelector<HTMLSelectElement>(".provider-member-rule select")!;
+  expect([...picker.options].map(option => option.value)).toEqual(["large", "small"]);
+  const field = editor.querySelector<HTMLInputElement>('input[type="number"]')!;
+  const edit = async (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  for (const invalid of ["", "0", "50.5", "101"]) {
+    await edit(invalid);
+    expect(button(container, "Save model access").disabled).toBe(true);
+  }
+  await edit("80");
+  await act(async () => {
+    const select = editor.querySelector("select")!;
+    select.value = "small";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => editor.querySelector<HTMLInputElement>('.provider-member-budget input[type="checkbox"]')!.click());
+  expect(editor.textContent).toContain("Paused when saved");
+  await act(async () => button(container, "Save model access").click());
+  expect(modelAccess).toHaveBeenCalledWith(expect.objectContaining({ shareId: "share", memberId: "member", expectedRevision: 8n, memberGeneration: 1n,
+    budget: { basis: "member-input-output-7d", enabled: true, recommendedModel: "small", rules: [{ id: expect.any(String), modelId: "large", maxPercent: 80 }] }
+  }), expect.any(AbortSignal));
+  share.members[0]!.generation++;
+  share.memberBudgets = [];
+  await render();
+  expect(container.textContent).not.toContain("Add model limit");
+});
+
+it("shows only the active member's limits without requesting their optional usage history and rejects forged progress", async () => {
+  const f = fixture();
+  f.list.mockResolvedValue(create(contract.ListProviderSharesResponseSchema, { received: [{ joinId: "accepted", providerName: "Shared engine", state: "active" }] }));
+  const reply = create(contract.GetReceivedProviderShareInsightsResponseSchema, { insights: {
+    visibility: {}, usageStatus: "disabled", quotaStatus: "disabled",
+    memberBudget: { state: "recorded", enabled: true, totalTokens: 100n, windowStart: "2026-03-08", windowEnd: "2026-03-14",
+      nextWindowAtMs: BigInt(Date.parse("2026-03-15T04:00:00Z")), recommendedModel: "small",
+      rules: [{ rule: { id: "original", modelId: "large", maxPercent: 50 }, tokens: 80n, usedPercent: 80, wouldBlock: true, blocked: true }] }
+  } });
+  f.insights.mockResolvedValue(reply);
+  const { container } = await mount(f);
+  await act(async () => button(container, "Received").click());
+  await act(async () => button(container, "Quota and usage details").click());
+  expect(f.insights).toHaveBeenCalledWith("accepted", false, expect.any(AbortSignal));
+  expect(container.textContent).toContain("large · 80.0% / 50% · Paused");
+  expect(container.textContent).toContain("Recommended model · small");
+  reply.insights!.memberBudget!.rules[0]!.blocked = false;
+  await act(async () => button(container, "Refresh details").click());
+  expect(container.textContent).toContain("Details could not be loaded");
+  expect(container.textContent).not.toContain("Recommended model · small");
+});
+
 it("shows each anonymous quota window and its balance in the accepted Provider's details", async () => {
   const f = fixture();
   f.list.mockResolvedValue(create(contract.ListProviderSharesResponseSchema, { received: [{ joinId: "accepted", providerName: "Shared engine", state: "active" }] }));

@@ -138,6 +138,27 @@ describe("mounted Provider configuration", () => {
         await save("");
         await add.waitFor();
         expect((await read()).memberNotes).toMatchObject([{ memberId: received.memberId, text: "", revision: 2n }]);
+        const editor = panel.locator("details.remote-model-access");
+        await editor.locator("summary").click();
+        await editor.getByRole("button", { name: "Add model limit", exact: true }).click();
+        const rule = editor.locator(".provider-member-rule");
+        const limited = await rule.getByRole("combobox").inputValue();
+        expect(limited).toBeTruthy();
+        await rule.getByRole("spinbutton").fill("35");
+        await editor.getByRole("checkbox", { name: "Enforce model limits", exact: true }).check();
+        await editor.getByRole("button", { name: "Save model access", exact: true }).click();
+        const current = await waitFor(read, row => row.memberBudgets.some(item => item.memberId === received.memberId && item.policy?.enabled === true),
+          "the original Provider member's limit");
+        expect(current.members[0]!.generation).toBe(received.generation + 1n);
+        expect(current.memberBudgets).toMatchObject([{ memberId: received.memberId, policy: { enabled: true,
+          rules: [{ modelId: limited, maxPercent: 35 }] }, status: { state: "empty" } }]);
+        await panel.locator("details.remote-model-access:not([open]) summary").click();
+        await rule.getByRole("spinbutton").waitFor();
+        expect(await rule.getByRole("spinbutton").inputValue()).toBe("35");
+        await home.refreshProviderSharing({});
+        const details = await home.getReceivedProviderShareInsights({ joinId: received.joinId, includeUsage: false });
+        expect(details.insights).toMatchObject({ usageStatus: "disabled", days: [], memberBudget: { state: "empty", enabled: true,
+          rules: [{ rule: { modelId: limited, maxPercent: 35 }, blocked: false }] } });
       } finally { await recipient.close({ removeRoot: true }); }
     } finally { await node.close({ removeRoot: true }); }
   });

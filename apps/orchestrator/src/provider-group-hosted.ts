@@ -4,7 +4,7 @@ import { JokoError, type NativeSessionState, type UsageSnapshot } from "@joko/co
 import type { ProviderGroupHostedBinding, ProviderGroupMember } from "@joko/store";
 import type { HostedAgentEndpointPort, HostedAgentLifecycleEndpointPort } from "./hosted-agent-connect-service.js";
 import { HostedAgentHostError, type HostedAgentOpen, type HostedAgentPrincipal, type HostedAgentPollCursor, type HostedAgentPollRun } from "./hosted-agent-host.js";
-import type { HostedAgentCall } from "./hosted-agent-run.js";
+import { usesHostedModel, type HostedAgentCall } from "./hosted-agent-run.js";
 import { HostedAgentExchange, HOSTED_AGENT_UNREAD_LIMIT, type HostedAgentFrame } from "./hosted-agent-exchange.js";
 import { HostedAgentPoller, type HostedAgentTransport } from "./hosted-agent-poller.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
@@ -84,6 +84,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     const journal = runtime.store.store, old = journal.findSetting<{ format: number; digest: string }>("service", "native-group-inference.v1", key)?.value;
     if (old) throw new HostedAgentHostError(old.format !== 1 || old.digest !== digest ? "CONFLICT" : "UNAVAILABLE");
     const selection = this.options.assertSelection(principal, request), abort = new AbortController();
+    principal.providerGrant?.assertBudget?.(request.modelId);
     const active = AbortSignal.any([signal, abort.signal, AbortSignal.timeout(request.timeoutMs)]);
     const assertCurrent = () => { this.#assert(principal); active.throwIfAborted(); if (typeof selection === "function") selection(); };
     assertCurrent(); journal.setSetting("service", "native-group-inference.v1", key, { format: 1, digest, state: "started" });
@@ -163,6 +164,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     if (principal.trust === "guest" && !application) {
       const grant = principal.providerGrant;
       if (!grant || grant.backendId !== input.backendId || grant.providerId !== input.providerId || !grant.modelIds.includes(input.modelId)) throw new HostedAgentHostError("ACCESS_DENIED");
+      grant.assertBudget?.(input.modelId);
     }
     // The handle is available before SDK startup; reverse startup tools may
     // already need C's controller while the first state call awaits readiness.
@@ -189,6 +191,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       await entry.opening; this.#assertEntry(entry, principal); entry.touched = this.#now();
       if (entry.modelChanging && (command.kind === "send" || command.kind === "set_model" || command.kind === "derive")) throw new HostedAgentHostError("CONFLICT");
       let dispatchedTurn: string | undefined;
+      if (usesHostedModel(command)) entry.principal.providerGrant?.assertBudget?.(command.kind === "set_model" ? command.modelId : entry.binding!.outerModelId);
       if (command.kind === "send" && command.input.disposition === "steer" && entry.input.localApplicationTools) {
         if (!entry.turn || entry.acceptedTurn !== entry.turn) throw new HostedAgentHostError("CONFLICT");
         this.#liveMember(entry);
@@ -201,6 +204,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         const attribution = this.#attribution(entry);
         const state = await entry.capture!.client.call(runId, randomUUID(), { kind: "state" }, entry.lifetime.signal) as NativeSessionState;
         this.#assertEntry(entry); this.#liveMember(entry); entry.lastUsage = state.usage;
+        entry.principal.providerGrant?.assertBudget?.(entry.binding!.outerModelId);
         dispatchedTurn = entry.turn = entry.input.localApplicationTools ? hash([principal.id, entry.input.runId, callId]) : hash([entry.input.runId, callId]);
         this.options.runtime.usage.usage.captureNative(entry.turn, [attribution], state.usage, entry.principal.trust === "guest" || entry.binding!.member.kind === "share");
         const member = entry.binding!.member;
@@ -448,6 +452,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
           outerModelId: entry.input.modelId, phase: "opening" };
       }
       const binding = entry.binding!; const member = binding.member;
+      entry.principal.providerGrant?.assertBudget?.(binding.outerModelId);
       const assertCurrent = () => { this.#assertEntry(entry); entry.principal.providerGrant?.assertCurrent(); };
       let staged = false, opening = false;
       try {
@@ -604,7 +609,8 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
   }
   #attribution(entry: Entry) {
     const member = entry.binding!.member, recipient = entry.principal.providerGrant?.recipient;
-    return { group: entry.binding!.group, memberKey: member.key, backendId: member.backendId, providerId: member.providerId, modelId: entry.binding!.modelId,
+    return { group: entry.binding!.group, memberKey: member.key, backendId: member.backendId, providerId: member.providerId,
+      modelId: recipient ? entry.binding!.outerModelId : entry.binding!.modelId,
       nodeId: member.nodeId, nodeName: member.displayName, partyId: entry.principal.trust === "guest" ? recipient?.memberId ?? entry.principal.id : this.options.runtime.store.ownerKey,
       partyName: entry.principal.trust === "guest" ? recipient?.name || "Guest" : this.options.runtime.nodeName(),
       agentKind: this.options.runtime.directory.sources().find(source => source.backendId === member.backendId && source.providerId === member.providerId)?.agentKind ?? "native" };

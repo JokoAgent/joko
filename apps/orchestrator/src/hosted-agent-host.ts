@@ -27,6 +27,8 @@ export interface HostedAgentPrincipal {
 }
 export interface HostedAgentProviderGrant {
   readonly backendId: string; readonly providerId: string; readonly modelIds: readonly string[];
+  /** Re-evaluate only on a new dispatch, never while draining a settled turn. */
+  readonly assertBudget?: (modelId: string) => void;
   readonly cleanupKey?: string;
   readonly cleanupOwner?: HostedNativeProviderGrantOwner;
   readonly purgeRequested?: () => boolean;

@@ -12,6 +12,31 @@ function setup() {
   return { database, store, issue, apply, advance: (ms: number) => { now += ms; } };
 }
 
+it("saves member limits atomically with model access, fences stale writers and preserves drafts for older clients", () => {
+  const s = setup();
+  try {
+    const { share } = s.issue("limits"), request = s.apply("limits");
+    const before = s.store.decide(request.id, "approve", "member");
+    const current = s.store.get(before.shareId), member = current.members[0]!;
+    const policy = { basis: "member-input-output-7d", enabled: false, recommendedModel: "small",
+      rules: [{ id: "original", modelId: "model", maxPercent: 50 }] } as const;
+    const saved = s.store.setModelAccess(share.id, member.id, current.revision, member.generation, ["model"], policy);
+    const changed = saved.members[0]!;
+    expect(changed.generation).toBe(member.generation + 1);
+    expect(() => s.store.setModelAccess(share.id, member.id, current.revision, member.generation, [], policy)).toThrow();
+    expect(s.store.setModelAccess(share.id, member.id, saved.revision, changed.generation, ["model"], policy)).toEqual(saved);
+    const inherited = new ProviderSharingStore(s.database).setModelAccess(share.id, member.id, saved.revision, changed.generation, undefined);
+    expect(inherited.members[0]?.budget).toEqual(policy);
+    const paused = s.store.setMember(share.id, member.id, inherited.members[0]!.generation, "paused");
+    expect(paused.members[0]?.budget).toEqual(policy);
+    const removed = s.store.setMember(share.id, member.id, paused.members[0]!.generation, "removed");
+    expect(removed.members[0]?.budget).toBeUndefined();
+    s.database.setSetting("service", "provider-sharing.host.v1", `share:${share.id}`,
+      { ...saved, members: [{ ...changed, budget: { ...policy, rules: [policy.rules[0], policy.rules[0]] } }] });
+    expect(() => s.store.get(share.id)).toThrow();
+  } finally { s.database.close(); }
+});
+
 it("keeps a private Provider member note through pause and reload, discards it on departure and never carries it to a new membership", () => {
   const s = setup();
   try {

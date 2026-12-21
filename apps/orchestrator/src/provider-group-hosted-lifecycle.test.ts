@@ -127,6 +127,29 @@ function application(id: string, assertCurrent = () => {}): HostedAgentPrincipal
 }
 const tools = { policy: "client-only", tools: [] } as const;
 
+it("rechecks the original guest's model limit before the selected group member receives a new turn", async () => {
+  const f = fixture();
+  let blocked = true;
+  const assertBudget = vi.fn((modelId: string) => {
+    if (blocked && modelId === "model") throw new Error("Member model paused");
+  });
+  const principal = { ...f.principal, providerGrant: { ...f.principal.providerGrant!, assertBudget } };
+  await expect(f.endpoint.begin(principal, f.input)).rejects.toThrow("Member model paused");
+  expect(assertBudget).toHaveBeenCalledWith("model");
+  expect(f.opened).not.toHaveBeenCalled();
+  blocked = false;
+  await f.endpoint.begin(principal, f.input);
+  await f.endpoint.call(principal, f.input.runId, "ready", { kind: "state" });
+  blocked = true;
+  const send = { kind: "send", durableFence: false, input: { text: "Group message", images: [], files: [], mentions: [], disposition: "prompt" } } as const;
+  await expect(f.endpoint.call(principal, f.input.runId, "blocked", send)).rejects.toThrow("Member model paused");
+  expect(f.called.mock.calls.some(([, , command]) => command.kind === "send")).toBe(false);
+  await f.endpoint.call(principal, f.input.runId, "observe", { kind: "state" });
+  blocked = false;
+  await f.endpoint.call(principal, f.input.runId, "allowed", send);
+  expect(f.called.mock.calls.filter(([, , command]) => command.kind === "send")).toHaveLength(1);
+});
+
 it.each(["group", "paired"] as const)("binds the approved application to its %s source and resumes only its original native member", async kind => {
   const f = fixture();
   const principal = application("local-application:one", f.principal.assertCurrent);

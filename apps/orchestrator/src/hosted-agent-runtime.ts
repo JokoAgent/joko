@@ -294,9 +294,9 @@ export class HostedAgentRuntime {
     if (factory) return factory.models().filter(model => model.providerId === providerId).map(model => toProtoModelDescriptor(backendId, model));
     return this.#options.resolveSharedProvider?.(backendId, providerId)?.catalog.providers.flatMap(provider => provider.models) ?? [];
   }
-  sharingUsage(backendId: string, providerId: string, memberId: string, fromDay: string) {
+  sharingUsage(query: import("@joko/store").ProviderGroupUsageQuery) {
     return new ProviderGroupUsageStore(this.#options.store, `provider-sharing:${this.#options.nodeId ?? "node"}`)
-      .rows({ group: { backendId, providerId }, partyId: memberId, fromDay });
+      .rows(query);
   }
   async #readEngineAccount(principal: HostedAgentPrincipal, command: HostedEngineAccountCommand, signal: AbortSignal): Promise<HostedEngineAccountState | null> {
     const factory = this.#factories.get(command.backendId);
@@ -382,6 +382,7 @@ export class HostedAgentRuntime {
       assertCurrent();
     };
     assertCurrent();
+    if (!principal.providerGrant?.groupMember) principal.providerGrant?.assertBudget?.(request.modelId);
     const timer = setInterval(() => { try { assertCurrent(); } catch (error) { owner.abort(error); } }, 100); timer.unref();
     try {
       const result = await infer(request.backendId, { system: request.system, user: request.user, providerId: request.providerId, modelId: request.modelId,
@@ -417,6 +418,8 @@ export class HostedAgentRuntime {
       if (!factory.models().some(model => model.providerId === providerId && model.modelId === modelId)) throw new HostedAgentHostError("UNAVAILABLE");
     };
     assertModelAllowed(input.providerId, input.modelId);
+    const assertBudget = principal.providerGrant?.groupMember ? undefined : principal.providerGrant?.assertBudget;
+    assertBudget?.(input.modelId);
     const applicationEfforts = () => factory.models().find(model => model.providerId === input.providerId && model.modelId === input.modelId)?.thinkingLevels ?? [];
     if (input.localApplicationTools && input.effort && !applicationEfforts().includes(input.effort)) throw new HostedAgentHostError("ACCESS_DENIED");
     const modelIds = factory.models().filter(model => model.providerId === input.providerId
@@ -435,7 +438,9 @@ export class HostedAgentRuntime {
         finish: (callId: string, observation: import("@joko/core").UsageSnapshot | undefined) => { ledger.finishNative(turnId(callId), observation, Date.now()); }
       } } : {}),
       modelIds, applicationEfforts, assertCurrent: () => { principal.assertCurrent(); assertComputer(); }, assertModelAllowed,
+      ...(assertBudget ? { assertBudget } : {}),
       createAdapter: creation => { principal.assertCurrent(); assertModelAllowed(creation.providerId, input.modelId);
+        assertBudget?.(input.modelId);
         return factory.create({ ...creation, providerIds, assertModelAllowed }); } };
   };
 

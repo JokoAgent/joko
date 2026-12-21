@@ -28,7 +28,9 @@ describe("hosted native Provider scope", () => {
         credentialBindings: { NATIVE_TEST_KEY: "scope-provider-key" }, credentialOrigin: endpoint }] });
     const home = join(directory, "native"), workspace = join(directory, "workspace"); await Promise.all([mkdir(home), mkdir(workspace)]);
     const lifetime = new AbortController(), active = new Set(["selected", "allowed-child"]);
+    const paused = new Set<string>();
     const execution: HostedExecution = { trust: "guest", guestHome: directory, providerId: "shared-provider", modelIds: ["selected", "allowed-child"],
+      assertModelBudget: modelId => { if (paused.has(modelId)) throw new Error("Paused by member limit"); },
       workspace: { root: workspace, additionalRoots: [], platform: process.platform as "win32" | "darwin" | "linux", shell: "bash", isGitRepository: false },
       source: { sessionId: "source-task", targetId: "source-target", generation: 7 }, channel: { endpoint: "http://127.0.0.1:1/private", bearer: "private_test_bearer_0123456789abcdef" }, assertCurrent: () => lifetime.signal.throwIfAborted() };
     const nativeOwner = { sessionId: "native-task", targetId: "native-target", generation: 1, backendInstanceGeneration: 1 };
@@ -44,7 +46,14 @@ describe("hosted native Provider scope", () => {
       await expect(scoped.runtime.prepare({ ...owner, providerId: "host-other-provider", modelId: "selected" })).rejects.toThrow();
       await expect(scoped.runtime.prepare({ ...owner, providerId: "shared-provider", modelId: "host-other-model" })).rejects.toThrow();
       const binding = await scoped.runtime.prepare({ ...owner, providerId: "shared-provider", modelId: "selected" });
+      paused.add("selected");
+      await expect(Promise.resolve().then(() => binding.activate({ operationId: "paused", signal: lifetime.signal, assertCurrent: () => {} }))).rejects.toThrow("Paused by member limit");
+      paused.delete("selected");
       const parent = await binding.activate({ operationId: "original-input", signal: lifetime.signal, assertCurrent: () => {} });
+      paused.add("allowed-child");
+      await expect(Promise.resolve().then(() => binding.authorizeSubtask!({ operationId: "original-input", requestId: "paused-child", modelId: "allowed-child",
+        signal: lifetime.signal, assertCurrent: () => {} }))).rejects.toThrow("Paused by member limit");
+      paused.delete("allowed-child");
       const child = await binding.authorizeSubtask!({ operationId: "original-input", requestId: "child-one", modelId: "allowed-child", signal: lifetime.signal, assertCurrent: () => {} });
       const request = (model: string) => fetch(binding.baseUrl + "/v1/messages", { method: "POST", headers: { "content-type": "application/json",
         authorization: `Bearer ${scoped.runtime.environment[binding.apiKeyEnvironment]}` }, body: JSON.stringify({ model, max_tokens: 40, messages: [{ role: "user", content: "Hello" }] }) });

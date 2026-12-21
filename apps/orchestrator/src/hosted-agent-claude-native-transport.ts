@@ -80,12 +80,14 @@ export async function createHostedAgentClaudeNativeTransport(options: {
         if (authorization && !authorization.isCurrent()) throw new Error("The native subscription authorization changed.");
         for (const identity of allowedIdentities) {
           if (creation.trust === "guest" && (creation.providerId !== "claude-code" || !creation.modelIds.includes(identity))) continue;
-          try { creation.assertModelAllowed("claude-code", identity); return; } catch { /* Other exact native aliases may name the same catalog model. */ }
+          try { creation.assertModelAllowed("claude-code", identity); return identity; } catch { /* Other exact native aliases may name the same catalog model. */ }
         }
         throw new Error("The native model is outside this hosted scope.");
       };
       assertModel();
-      authorization = await account.runtimeAuthorization(); assertModel();
+      authorization = await account.runtimeAuthorization();
+      const selected = assertModel();
+      if (creation.execution.trust === "guest") creation.execution.assertModelBudget?.(selected);
       const oauthToken = authorization?.environment["CLAUDE_CODE_OAUTH_TOKEN"];
       if (!authorization || !authorization.isCurrent() || !oauthToken) throw new Error("The pinned native subscription is unavailable.");
       const headers = new Headers();

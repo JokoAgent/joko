@@ -7,6 +7,8 @@ import { ProviderSharingStore, ProviderSharingStoreError, type OperationalStore,
 import type { HostedAgentPrincipal } from "./hosted-agent-host.js";
 import type { HostedAgentRuntime } from "./hosted-agent-runtime.js";
 import type { ProviderSharingRecipient } from "./provider-sharing-ports.js";
+import { assertMemberBudget, budgetSnapshot, checkBudgetModels, readBudget } from "./provider-sharing-budget.js";
+import type { ProviderGroupUsageQuery, ProviderGroupUsageRow } from "@joko/store";
 
 export const PROVIDER_SHARING_SOURCE_DEVICE_HEADER = "x-joko-provider-source-device";
 export const PROVIDER_SHARING_RECIPIENT_HEADER = "x-joko-provider-reshare-key";
@@ -21,7 +23,7 @@ export class ProviderSharingHost {
   constructor(readonly options: { readonly store: OperationalStore; readonly serverId: string; readonly origin: string | (() => string); readonly endpointPublicKey: string;
     readonly native: HostedAgentRuntime; readonly now?: () => number; readonly closeNative?: (credentialDigest: string, runId: string) => Promise<void>;
     readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
-    readonly readGroupUsage?: (backendId: string, providerId: string, memberId: string, fromDay: string) => readonly import("@joko/store").ProviderGroupUsageRow[] }) {
+    readonly readGroupUsage?: (query: ProviderGroupUsageQuery) => readonly ProviderGroupUsageRow[] }) {
     this.records = new ProviderSharingStore(options.store, options.now);
   }
   subscribe(listener: () => void): () => void { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
@@ -102,10 +104,17 @@ export class ProviderSharingHost {
   setModelAccess(input: contract.SetProviderShareModelAccessRequest): contract.ProviderSharingOwned {
     this.#assertOpen(); if (!input.access) throw invalid();
     const modelIds = contract.readRemoteModelAccess(input.access);
+    const budget = input.budget && readBudget(input.budget);
     const body = { shareId: id(input.shareId), memberId: id(input.memberId), revision: integer(input.expectedRevision),
-      generation: integer(input.memberGeneration), modelIds: modelIds ?? null };
-    const result = this.options.store.runOperation({ id: id(input.operationId), kind: "provider_share_model_access", body }, () =>
-      this.records.setModelAccess(body.shareId, body.memberId, body.revision, body.generation, modelIds).id);
+      generation: integer(input.memberGeneration), modelIds: modelIds ?? null, ...(budget ? { budget } : {}) };
+    const result = this.options.store.runOperation({ id: id(input.operationId), kind: "provider_share_model_access", body }, () => {
+      if (budget) {
+        const share = this.records.get(body.shareId), previous = share.members.find(row => row.id === body.memberId)?.budget;
+        const models = this.options.native.availableRemoteModels(share.backendId, share.providerId);
+        checkBudgetModels(budget, previous, models.flatMap(model => model.key ? [model.key.modelId] : []));
+      }
+      return this.records.setModelAccess(body.shareId, body.memberId, body.revision, body.generation, modelIds, budget).id;
+    });
     this.#changed(); return this.owned(this.records.get(result.value));
   }
   setVisibility(input: contract.SetProviderShareVisibilityRequest): contract.ProviderSharingOwned {
@@ -149,12 +158,17 @@ export class ProviderSharingHost {
       } catch { value.quotaStatus = "unavailable"; }
     }
     assertCurrent();
+    if (member.budget?.enabled) {
+      const allowed = this.options.native.shareableProvider(share.backendId, share.providerId).models.map(model => model.modelId);
+      value.memberBudget = this.#budgets(share)(member, allowed).status;
+    }
     if (visibility.usage && input.includeUsage) {
       const fromDay = new Date(this.now() - 30 * 24 * 60 * 60_000).toISOString().slice(0, 10);
-      const rows = [...this.options.native.sharingUsage(share.backendId, share.providerId, member.id, fromDay),
-        ...(this.options.readGroupUsage?.(share.backendId, share.providerId, member.id, fromDay) ?? [])];
+      let rows: readonly ProviderGroupUsageRow[] | undefined;
+      try { rows = this.#usage(share, { partyId: member.id, fromDay }); }
+      catch { value.usageStatus = "unavailable"; }
       const merged = new Map<string, contract.ProviderSharingUsageDay>();
-      for (const row of rows) {
+      for (const row of rows ?? []) {
         const key = JSON.stringify([row.day, row.modelId, row.currencyCode]);
         const day = merged.get(key) ?? create(contract.ProviderSharingUsageDaySchema, { day: row.day, modelId: row.modelId, currencyCode: row.currencyCode, tokensComplete: true, costComplete: true });
         for (const key of ["turns", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "costMicros"] as const) day[key] += BigInt(row[key]);
@@ -162,7 +176,7 @@ export class ProviderSharingHost {
       }
       const days = [...merged.values()].sort((a, b) => b.day.localeCompare(a.day));
       value.days = days.slice(0, 5000); value.usagePartial = days.length > value.days.length;
-      value.coverageStart = value.usagePartial ? value.days.at(-1)?.day ?? "" : fromDay; value.usageStatus = "ready";
+      if (rows) { value.coverageStart = value.usagePartial ? value.days.at(-1)?.day ?? "" : fromDay; value.usageStatus = "ready"; }
     }
     if (toBinary(contract.ProviderSharingInsightsSchema, { ...value, days: [] }).byteLength > contract.PROVIDER_SHARING_INSIGHTS_MAX_BYTES) { value.accounts = []; value.quotaStatus = "unavailable"; value.quotaPartial = true; }
     while (value.days.length && toBinary(contract.ProviderSharingInsightsSchema, value).byteLength > contract.PROVIDER_SHARING_INSIGHTS_MAX_BYTES) {
@@ -213,6 +227,10 @@ export class ProviderSharingHost {
     return { id: `provider-guest-${hash(JSON.stringify([this.options.serverId, proof.shareId, proof.memberId, deviceId, key])).slice(0, 48)}`,
       deviceId: `source-${hash(JSON.stringify([current.member.homeServerId, deviceId])).slice(0, 40)}`, trust: "guest", assertCurrent,
       providerGrant: { backendId: current.share.backendId, providerId: current.share.providerId,
+        ...(current.member.budget?.enabled ? { assertBudget: (modelId: string) => {
+          assertCurrent();
+          assertMemberBudget(current.member, modelId, () => this.#budgets(current.share));
+        } } : {}),
         modelIds: provider.models.filter(model => current.member.modelIds === undefined || current.member.modelIds.includes(model.modelId)).map(model => model.modelId), cleanupKey: credentialDigest, assertCurrent,
         ...(key === null ? {} : { reshare: true as const }),
         cleanupOwner: { shareId: current.share.id, memberId: current.member.id, incarnation: current.member.incarnation, cleanupKey: credentialDigest },
@@ -268,16 +286,27 @@ export class ProviderSharingHost {
     return !member || member.incarnation !== owner.incarnation || member.credentialDigest !== owner.cleanupKey || ["removed", "left"].includes(member.status);
   }
   close(): void { this.#closed = true; this.#listeners.clear(); this.#batches.clear(); this.#completed.clear(); this.#issued.clear(); }
+  #usage(share: ProviderSharingShareRecord, filter: Omit<ProviderGroupUsageQuery, "group">) {
+    const query = { group: { backendId: share.backendId, providerId: share.providerId }, ...filter };
+    return [...this.options.native.sharingUsage(query), ...(this.options.readGroupUsage?.(query) ?? [])];
+  }
+  #budgets(share: ProviderSharingShareRecord) {
+    return budgetSnapshot(this.now(), memberWindow => this.#usage(share, { memberWindow }));
+  }
   owned(share: ProviderSharingShareRecord): contract.ProviderSharingOwned {
     const members = share.members.filter(member => member.status === "active" || member.status === "paused");
+    const availableModels = [...this.options.native.availableRemoteModels(share.backendId, share.providerId)];
+    const selected = this.options.native.settings.modelIds(share.backendId, share.providerId);
+    const allowed = availableModels.flatMap(model => model.key && (!selected || selected.includes(model.key.modelId)) ? [model.key.modelId] : []);
+    const preview = members.length ? this.#budgets(share) : undefined;
     return create(contract.ProviderSharingOwnedSchema, { shareId: share.id, generation: BigInt(share.generation), backendId: share.backendId, providerId: share.providerId,
       providerName: share.providerName, owner: toPerson(share.owner), revision: BigInt(share.revision), members: members.map(publicMember),
       memberNotes: members.map(member => ({ memberId: member.id, text: member.ownerNote?.text ?? "", revision: BigInt(member.ownerNote?.revision ?? 0) })),
       requests: this.records.requests(share.id).filter(row => row.status === "pending").map(publicRequest),
       invitations: this.records.invitations(share.id).map(row => ({ linkId: row.digest, expiresAtMs: BigInt(row.expiresAt) })),
       reshares: this.records.reshares().filter(row => row.shareId === share.id).map(publicReshare),
-      providerModelAccess: contract.toRemoteModelAccess(this.options.native.settings.modelIds(share.backendId, share.providerId)),
-      availableModels: [...this.options.native.availableRemoteModels(share.backendId, share.providerId)],
+      providerModelAccess: contract.toRemoteModelAccess(selected), availableModels,
+      memberBudgets: preview ? members.map(member => preview(member, allowed)) : [],
       visibility: share.visibility ?? { quota: false, usage: false } });
   }
   preview(share: ProviderSharingShareRecord, state: string, expiresAt = 0): contract.ProviderSharingPreview {

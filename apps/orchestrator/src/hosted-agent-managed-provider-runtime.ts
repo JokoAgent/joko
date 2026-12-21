@@ -16,6 +16,7 @@ export async function createHostedAgentManagedProviderRuntime(options: {
 }): Promise<{ readonly runtime: ManagedProviderRuntimePort; close(): Promise<void> }> {
   const { creation } = options, allowed = new Set(creation.providerIds);
   const assertCurrent = () => { creation.signal.throwIfAborted(); creation.execution.assertCurrent(); };
+  const checkBudget = creation.execution.trust === "guest" ? creation.execution.assertModelBudget : undefined;
   const assertModel = (providerId: string, modelId: string) => {
     assertCurrent();
     if (!allowed.has(providerId) || creation.trust === "guest" && (providerId !== creation.providerId || !creation.modelIds.includes(modelId))) {
@@ -42,10 +43,11 @@ export async function createHostedAgentManagedProviderRuntime(options: {
     const wrap = (binding: ManagedProviderRouteBinding): ManagedProviderRouteBinding => ({
       ...binding,
       assertCurrent() { assertModel(binding.providerId, binding.model.modelId); binding.assertCurrent(); },
-      activate(input) { assertModel(binding.providerId, binding.model.modelId); return binding.activate({ ...input,
+      activate(input) { assertModel(binding.providerId, binding.model.modelId); checkBudget?.(binding.model.modelId); return binding.activate({ ...input,
         assertCurrent() { assertModel(binding.providerId, binding.model.modelId); input.assertCurrent(); } }); },
       ...(binding.authorizeSubtask ? { authorizeSubtask(input: Parameters<NonNullable<ManagedProviderRouteBinding["authorizeSubtask"]>>[0]) {
         assertModel(binding.providerId, input.modelId);
+        checkBudget?.(input.modelId);
         return binding.authorizeSubtask!({ ...input, assertCurrent() { assertModel(binding.providerId, input.modelId); input.assertCurrent(); } });
       } } : {})
     });

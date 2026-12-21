@@ -1,0 +1,78 @@
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import * as contract from "@joko/contracts";
+import { sharingBudgetModelKey, usageLocalDay, validateProviderSharingBudget,
+  type ProviderGroupUsageRow, type ProviderSharingBudget, type ProviderSharingMemberRecord } from "@joko/store";
+
+export function readBudget(input: contract.ProviderSharingBudgetPolicy): ProviderSharingBudget {
+  if (input.basis !== "member-input-output-7d") throw new ConnectError("Unknown member limit basis.", Code.InvalidArgument);
+  const policy = { basis: input.basis, enabled: input.enabled, recommendedModel: input.recommendedModel,
+    rules: input.rules.map(({ id, modelId, maxPercent }) => ({ id, modelId, maxPercent })) } satisfies ProviderSharingBudget;
+  validateProviderSharingBudget(policy);
+  return policy;
+}
+
+export function checkBudgetModels(policy: ProviderSharingBudget, previous: ProviderSharingBudget | undefined, catalog: readonly string[]): void {
+  const retained = new Set(previous?.rules.map(rule => rule.modelId));
+  const models = new Set(catalog);
+  for (const { modelId } of policy.rules) {
+    const key = sharingBudgetModelKey(modelId);
+    if (!retained.has(modelId) && (!models.has(modelId) || key !== modelId && models.has(key))) {
+      throw new ConnectError("Choose an available model for the limit.", Code.InvalidArgument);
+    }
+  }
+  if (policy.recommendedModel && policy.recommendedModel !== previous?.recommendedModel && !models.has(policy.recommendedModel)) {
+    throw new ConnectError("Choose an available recommended model.", Code.InvalidArgument);
+  }
+}
+
+// Take one snapshot per share. Disabled drafts still have a live preview, but
+// the private model breakdown and the draft never enter the guest response.
+export function budgetSnapshot(at: number, read: (window: { start: string; end: string }) => readonly ProviderGroupUsageRow[]) {
+  const date = new Date(at);
+  const midnight = (offset: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset).getTime();
+  const window = { start: usageLocalDay(midnight(-6)), end: usageLocalDay(at) };
+  const totals = new Map<string, Map<string, number>>(), incomplete = new Set<string>();
+  let available = true;
+  try {
+    for (const row of read(window)) {
+      const key = sharingBudgetModelKey(row.modelId);
+      if (!key || !row.tokensComplete || !Number.isSafeInteger(row.inputTokens) || !Number.isSafeInteger(row.outputTokens)
+        || row.inputTokens < 0 || row.outputTokens < 0) { incomplete.add(row.partyId); continue; }
+      const models = totals.get(row.partyId) ?? new Map<string, number>();
+      models.set(key, (models.get(key) ?? 0) + row.inputTokens + row.outputTokens);
+      totals.set(row.partyId, models);
+    }
+  } catch { available = false; }
+
+  return (member: ProviderSharingMemberRecord, allowed: readonly string[]) => {
+    const policy = member.budget, models = totals.get(member.id) ?? new Map<string, number>();
+    const sum = [...models.values()].reduce((sum, value) => sum + value, 0);
+    const valid = available && !incomplete.has(member.id) && Number.isSafeInteger(sum);
+    const rules = (policy?.rules ?? []).map(rule => {
+      const tokens = models.get(sharingBudgetModelKey(rule.modelId)) ?? 0;
+      const wouldBlock = rule.maxPercent < 100 && (!valid || sum > 0 && BigInt(tokens) * 100n >= BigInt(sum) * BigInt(rule.maxPercent));
+      return { rule, ...(valid ? { tokens: BigInt(tokens) } : {}), ...(valid && sum > 0 ? { usedPercent: tokens / sum * 100 } : {}),
+        wouldBlock, blocked: policy?.enabled === true && wouldBlock };
+    });
+    const recommended = policy?.recommendedModel;
+    const recommendedModel = recommended && allowed.includes(recommended) && (!member.modelIds || member.modelIds.includes(recommended))
+      && !rules.some(row => row.wouldBlock && sharingBudgetModelKey(row.rule.modelId) === sharingBudgetModelKey(recommended)) ? recommended : "";
+    return create(contract.ProviderSharingMemberBudgetSchema, {
+      memberId: member.id, ...(policy ? { policy: { ...policy, rules: [...policy.rules] } } : {}),
+      modelUsage: valid ? [...models].map(([modelId, tokens]) => ({ modelId, tokens: BigInt(tokens) })) : [],
+      status: { state: !valid ? "unavailable" : sum ? "recorded" : "empty", enabled: policy?.enabled === true, rules,
+        windowStart: window.start, windowEnd: window.end, nextWindowAtMs: BigInt(midnight(1)), ...(valid ? { totalTokens: BigInt(sum) } : {}), recommendedModel }
+    });
+  };
+}
+
+export function assertMemberBudget(member: ProviderSharingMemberRecord, modelId: string, snapshot: () => ReturnType<typeof budgetSnapshot>): void {
+  const key = sharingBudgetModelKey(modelId);
+  const rule = member.budget?.enabled && member.budget.rules.find(item => sharingBudgetModelKey(item.modelId) === key);
+  if (!rule || rule.maxPercent === 100) return;
+  if (snapshot()(member, []).status?.rules.find(item => item.rule?.id === rule.id)?.blocked !== false) {
+    throw new ConnectError("This model is paused by your shared account limit. Choose another model and check your usage in Account sharing.",
+      Code.PermissionDenied, { "x-joko-share-limit": "member-input-output-7d" });
+  }
+}

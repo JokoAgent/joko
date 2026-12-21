@@ -10,6 +10,7 @@ export function assertPiHostedModel(hosted: HostedExecution | undefined, provide
   if (hosted.trust === "guest" && (providerId !== hosted.providerId || !modelId || !hosted.modelIds.includes(modelId))) {
     throw new Error("The shared Provider does not allow this model.");
   }
+  if (hosted.trust === "guest" && modelId) hosted.assertModelBudget?.(modelId);
 }
 
 /** Written only below a generation's private runtime directory, never in its

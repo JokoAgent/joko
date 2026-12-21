@@ -50,6 +50,7 @@ export class CodexHostedExecution {
     if (own.trust === "guest" && (providerId !== own.providerId || !modelId || !own.modelIds.includes(modelId))) {
       throw new Error("The selected Provider or model is not shared with this task.");
     }
+    if (own.trust === "guest" && modelId) own.assertModelBudget?.(modelId);
   }
   environments(): JsonObject {
     this.assertCurrent(); const workspace = this.execution.workspace;
