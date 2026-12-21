@@ -1,4 +1,5 @@
 import { Code, ConnectError } from "@connectrpc/connect";
+import { readMobileWithDeadline } from "./mobile-read-deadline";
 
 export const MOBILE_DIRECTORY_STARTUP_TIMEOUT_MS = 10_000;
 
@@ -10,17 +11,7 @@ export function isRecoverableMobileDirectoryRead(error: unknown): boolean {
 
 /** A cold or stalled source must release its directory slot without replaying a mutation. */
 export function readMobileDirectory<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const cleanup = (): void => { if (timer !== undefined) clearTimeout(timer); signal.removeEventListener("abort", cancel); };
-    const fail = (error: unknown): void => { cleanup(); reject(error); };
-    const cancel = (): void => fail(signal.reason ?? new Error("The directory read was cancelled."));
-    if (signal.aborted) { cancel(); return; }
-    timer = setTimeout(() => fail(new ConnectError("The directory read timed out.", Code.DeadlineExceeded)), MOBILE_DIRECTORY_STARTUP_TIMEOUT_MS);
-    signal.addEventListener("abort", cancel, { once: true });
-    void Promise.resolve().then(() => { signal.throwIfAborted(); return read(); })
-      .then(value => { cleanup(); resolve(value); }, fail);
-  });
+  return readMobileWithDeadline(signal, MOBILE_DIRECTORY_STARTUP_TIMEOUT_MS, read);
 }
 
 /** Only failed reads retry, within the same foreground page and exact source identity. */

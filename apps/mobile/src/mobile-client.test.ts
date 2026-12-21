@@ -1846,6 +1846,41 @@ describe("mobile current task delegated reads", () => {
     expect(resolve).toHaveBeenCalledOnce();
   });
 
+  it("retires stalled phone diagnostic polls and consent checks without replaying the share", async () => {
+    const { network } = delegatedNetwork();
+    const request = create(PhoneDiagnosticRequestSchema, { requestId: "diagnostics-1", revision: 1n, sessionId: "session",
+      sessionGeneration: 8n, expiresAtMs: BigInt(Date.now() + 60_000), computerName: "Office", purpose: "Check the stall." });
+    const get = network.getPhoneDiagnosticRequest = vi.fn<NonNullable<MobileNetwork["getPhoneDiagnosticRequest"]>>()
+      .mockResolvedValue(request);
+    const resolve = network.resolvePhoneDiagnosticRequest = vi.fn<NonNullable<MobileNetwork["resolvePhoneDiagnosticRequest"]>>()
+      .mockResolvedValue(create(ResolvePhoneDiagnosticRequestResponseSchema, { requestId: request.requestId, revision: 1n,
+        decision: PhoneDiagnosticDecision.SHARE, queueItemId: "queue" }));
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    const transport = app.phoneDiagnosticsTransport()!;
+    const owner = new AbortController();
+    const bytes = new Uint8Array([1, 2]);
+    vi.useFakeTimers();
+    try {
+      for (const phase of ["poll", "consent"]) {
+        let complete!: () => void;
+        get.mockImplementationOnce(() => new Promise(done => { complete = () => done(request); }));
+        const pending = phase === "poll" ? transport.read(owner.signal) : transport.finish(request, bytes, owner.signal);
+        const rejected = expect(pending).rejects.toThrow("timed out");
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(get.mock.calls.at(-1)![3].aborted).toBe(true);
+        await rejected;
+        expect(owner.signal.aborted).toBe(false);
+        complete();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await transport.read(owner.signal)).toEqual(request);
+        expect(resolve).not.toHaveBeenCalled();
+      }
+      await transport.finish(request, bytes, owner.signal);
+      expect(resolve).toHaveBeenCalledOnce();
+    } finally { owner.abort(); vi.useRealTimers(); }
+  });
+
   it("reads header role only for the exact current task source without granting backend controls", async () => {
     const { network } = delegatedNetwork(); network.readTaskHeaderRole = vi.fn(async () => "worker" as const);
     const app = client(network, memoryStorage(credential).storage); await app.start();

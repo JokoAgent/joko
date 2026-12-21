@@ -62,6 +62,7 @@ import { createMobileGroupMedia } from "./mobile-partner-group-media";
 import type { MobilePartnerAvatarTransport } from "./mobile-partner-avatar";
 import { mobilePartnerRosterSourceKey, observedMobilePartnerTask, type MobilePartnerRosterSource, type MobilePartnerRosterSourceTransport } from "./mobile-partner-roster";
 import { readMobilePartnerOfflineConversation } from "./mobile-partner-offline-conversation";
+import { readMobileWithDeadline } from "./mobile-read-deadline";
 import type { MobilePartnerGroupSourceTransport, MobilePartnerGroupSelection } from "./mobile-partner-group-roster";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -2942,12 +2943,16 @@ export class MobileClient {
     };
     const matches = (request: PhoneDiagnosticRequest) => request.sessionId === task.sessionId && request.sessionGeneration === generation
       && request.revision > 0n && /^[a-z0-9-]{1,128}$/iu.test(request.requestId);
+    const readRequest = (signal: AbortSignal) => readMobileWithDeadline(signal, 10_000, bounded => {
+      assertCurrent(bounded);
+      return get.call(this.network, credential, task.sessionId, generation, bounded);
+    });
     return {
       ownerKey: JSON.stringify([ownerKey, generation.toString()]),
       read: async caller => {
         const signal = AbortSignal.any([caller, ownerSignal]);
         assertCurrent(signal);
-        const request = await get.call(this.network, credential, task.sessionId, generation, signal);
+        const request = await readRequest(signal);
         assertCurrent(signal);
         if (request && !matches(request)) throw new Error("The phone diagnostic request belongs to a different task.");
         return request && request.expiresAtMs > BigInt(Date.now()) ? request : undefined;
@@ -2958,7 +2963,7 @@ export class MobileClient {
         if (!matches(request) || request.expiresAtMs <= BigInt(Date.now())) throw new Error("The phone diagnostic request is unavailable.");
         if (bytes) {
           // A poll can lag behind a changed purpose. Recheck without sending the journal.
-          const current = await get.call(this.network, credential, task.sessionId, generation, signal);
+          const current = await readRequest(signal);
           assertCurrent(signal);
           if (!current || !matches(current) || current.requestId !== request.requestId || current.revision !== request.revision
             || current.purpose !== request.purpose || current.computerName !== request.computerName
