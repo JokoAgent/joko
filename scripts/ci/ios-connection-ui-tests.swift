@@ -1362,6 +1362,21 @@ final class JokoConnectionUITests: XCTestCase {
             screenshot("\(kind)-group-photo")
             tapModelControl(reset, "reset the original \(kind) group photo")
             wait(reset, "exists == false")
+            if kind == "network" {
+                func press(_ label: String) {
+                    tapModelControl(app.buttons[label].firstMatch, label)
+                }
+                press("Invite people")
+                let validity = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Single use, valid until ")).firstMatch
+                wait(validity, "exists == true AND hittable == true")
+                press("Copy")
+                wait(app.staticTexts["Invitation copied"].firstMatch, "exists == true")
+                press("Revoke this link")
+                press("Cancel")
+                press("Revoke this link")
+                press("Confirm")
+                wait(app.staticTexts["Invitation revoked"].firstMatch, "exists == true AND hittable == true")
+            }
             let cleared = try XCTUnwrap(pdfFixtureInput("ci-group-photo/\(kind)-reset", method: "POST"))
             XCTAssertEqual(cleared["verified"], "true")
         }

@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
-import { PartnerNetworkRoomSchema, type PartnerNetworkActor, type PartnerNetworkMessage, type PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
+import { PartnerNetworkRoomSchema, type InvitePartnerNetworkRequest, type InvitePartnerNetworkResponse,
+  type ManagePartnerNetworkRequest, type PartnerNetworkActor, type PartnerNetworkMessage, type PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
 import type { PartnerNetworkPlan } from "./gen/joko/v1/partner_network_plan_pb.js";
 import { partnerNetworkFailureMessage } from "./partner-network-failure.js";
 
@@ -9,6 +10,19 @@ export function isJoinedPartnerNetworkGroup(room: PartnerNetworkRoom): boolean {
     || room.state !== "active" || room.availability !== "available") return false;
   const self = room.members.filter(actor => actor.id === room.selfId);
   return self.length === 1 && self[0]?.kind === "human" && self[0].state === "joined";
+}
+
+export function matchesPartnerNetworkInvitation(request: InvitePartnerNetworkRequest, result: InvitePartnerNetworkResponse): boolean {
+  const link = result.link;
+  return !!link?.id && link.roomId === request.roomId && link.state === "active" && link.reusable === request.reusable
+    && (link.expiresAtMs > 0n && link.expiresAtMs <= 8_640_000_000_000_000n || link.expiresAtMs === 0n && request.reusable && !request.lifetimeMs)
+    && result.invitation.length <= 2048 && /^joko:\/\/conversation\/join#[A-Za-z0-9_-]+$/u.test(result.invitation);
+}
+
+export function confirmsPartnerNetworkRevocation(request: ManagePartnerNetworkRequest, room: PartnerNetworkRoom, updated?: PartnerNetworkRoom): boolean {
+  return request.action === "revoke-link" && !!request.value && !!updated && updated.id === request.roomId
+    && updated.joinId === request.joinId && updated.hostServerId === room.hostServerId && updated.selfId === room.selfId
+    && updated.revision > request.expectedRevision;
 }
 
 /** A rejected membership can still identify its original route for a manual
@@ -83,6 +97,7 @@ export function partnerNetworkMessages(locale: string) {
     openGroup: "打开群聊", alreadyJoined: "你已加入这个群。", inviteExpired: "邀请已过期，请索取新链接。",
     inviteInvalid: "邀请链接无效或已失效。", inviteUntil: "有效期至 {date}", retryJoin: "重试加入",
     issuedExpired: "邀请已过期，请重新生成链接。", inviteCopied: "邀请链接已复制", inviteCopyFailed: "无法复制邀请链接，请重试。",
+    singleUseInvite: "仅可使用一次，有效期至 {date}", revokeInvitePrompt: "撤销后，其他人将无法再通过此链接加入群聊。",
     restoreChanged: "群聊已变更，请核对后重试。", restoreUnknown: "尚未确认恢复结果，请刷新群聊列表。",
     sendRejected: "发送被拒绝", discardSend: "丢弃", discardUnknownSend: "发送结果尚未确认。丢弃本机记录后，将无法从这里重试这条消息。确定丢弃？",
     searchMembers: "搜索成员姓名或拼音", noMatchingMembers: "没有匹配的成员", moreReactions: "更多表情",
@@ -101,6 +116,7 @@ export function partnerNetworkMessages(locale: string) {
     openGroup: "Open group", alreadyJoined: "You already belong to this group.", inviteExpired: "This invitation expired. Ask for a new link.",
     inviteInvalid: "This invitation is invalid or no longer available.", inviteUntil: "Valid until {date}", retryJoin: "Retry joining",
     issuedExpired: "Invitation expired. Create a new link.", inviteCopied: "Invitation copied", inviteCopyFailed: "Could not copy the invitation. Try again.",
+    singleUseInvite: "Single use, valid until {date}", revokeInvitePrompt: "Revoking this link prevents anyone else from using it to join the group.",
     restoreChanged: "The group changed. Review it before retrying.", restoreUnknown: "Restore unconfirmed. Refresh the group list.",
     sendRejected: "Send rejected", discardSend: "Discard", discardUnknownSend: "Delivery is unconfirmed. Discarding the local record removes the option to retry this send here. Discard it?",
     searchMembers: "Search members by name or pinyin", noMatchingMembers: "No matching members", moreReactions: "More reactions",

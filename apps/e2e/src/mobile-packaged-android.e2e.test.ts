@@ -64,7 +64,7 @@ const evidenceSteps = {
   "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text"] },
   "share-protected-workspace-pdf": { action: "system-share", assertions: ["original-file-in-android-chooser", "cancel-returns-to-original-task", "no-extra-run"] },
   "update-local-group-photo": { action: "group-photo", assertions: ["original-paired-group", "system-image-picker-and-crop", "original-avatar-bytes-and-reset"] },
-  "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "system-back-through-original-room-and-directory", "no-extra-run"] },
+  "update-network-group-photo": { action: "group-photo", assertions: ["original-network-room", "system-image-picker-and-crop", "original-avatar-bytes-and-reset", "single-use-invitation-copy-and-revocation", "system-back-through-original-room-and-directory", "no-extra-run"] },
   "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
   "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger"] },
   "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details"] },
@@ -1687,6 +1687,23 @@ async function verifyAndroidGroupPhotos(current: OrchestratorE2eFixture, manager
     await waitFor(nodes, items => !items.some(item => shows(item, m.resetAvatar)), "the removal of the native reset action");
     await expect(group.photo(digest)).rejects.toMatchObject({ code: Code.NotFound });
     if (kind === "network") {
+      const readRoom = async () => (await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: group.id })).snapshot?.room;
+      const revision = (await readRoom())!.revision;
+      const press = async (label: string) => {
+        const control = await waitNode(item => item.enabled && item.clickable && shows(item, label), label);
+        await interaction("tap", () => tapNode(control));
+      };
+      await press("Invite people");
+      await waitNode(item => item.text?.startsWith("Single use, valid until ") === true, "single-use group invitation");
+      await press("Copy");
+      await waitNode(item => shows(item, "Invitation copied"), "explicit invitation clipboard write");
+      await press("Revoke this link");
+      await press("Cancel");
+      expect((await readRoom())?.revision).toBe(revision);
+      await press("Revoke this link");
+      await press("Confirm");
+      await waitNode(item => shows(item, "Invitation revoked"), "the original invitation revocation receipt");
+      expect((await readRoom())?.revision).toBe(revision + 1n);
       const back = () => interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
       await waitNode(item => item.enabled && item.clickable && shows(item, "Back to group"), "the group settings modal");
       await back();

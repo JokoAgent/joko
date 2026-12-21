@@ -15,7 +15,7 @@ import { MobilePartnerGroupAvatar, MobilePartnerGroupAvatarSettings } from "./Mo
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { MobileImageLightbox } from "./MobileImageLightbox";
-import { MobilePartnerNetworkInvite } from "./MobilePartnerNetworkInvite";
+import { MobilePartnerNetworkInvite, MobilePartnerNetworkInviteSettings } from "./MobilePartnerNetworkInvite";
 import { inspectMobileImageGalleryBytes, mobileImageGalleryPreviewUri } from "./mobile-image-gallery";
 import { encodeMobileBase64 } from "./mobile-image-annotation";
 import type { MobileComposerImageEditorSession } from "./mobile-composer-image-editor";
@@ -624,6 +624,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       {members && admin && !denied && room?.state === "active" && room.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={JSON.stringify([federatedPartnerNetworkPinId(room), room.selfId])}
         m={contract.partnerGroupMessages(locale)} colors={colors} busy={busy || !foreground || !api} revision={room.revision} avatar={room.avatarSha256} picture={picture(room)}
         update={(value, signal) => action("group-avatar", "", "", undefined, { value, signal })} />}
+      {members && api && foreground && admin && room && snapshot?.room && contract.isJoinedPartnerNetworkGroup(room) &&
+        <MobilePartnerNetworkInviteSettings key={JSON.stringify([api.ownerKey, federatedPartnerNetworkPinId(room), room.selfId])}
+          api={api} room={room} colors={colors} locale={locale} busy={busy} refresh={() => { void load(); }} />}
       <TextInput accessibilityLabel={m.name} value={name} maxLength={120} onChangeText={setName} editable={admin && !busy && room?.state !== "dissolved"} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{admin && button(m.save, () => { void action("rename", "", name); }, busy || !name.trim() || name === room?.name)}
       {self?.role === "owner" && self.state === "joined" && room?.state === "active" && contract.supportsNetworkMentionAudiences(room) && <Pressable accessibilityRole="switch" accessibilityState={{ checked: room.allowMentionAllPartners, disabled: busy }} disabled={busy}
         style={[styles.button, { borderColor: room.allowMentionAllPartners ? colors.accent : colors.border }]}

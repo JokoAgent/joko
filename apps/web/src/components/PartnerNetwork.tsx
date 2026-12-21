@@ -943,7 +943,7 @@ function NetworkInvitations({ api, target, room, m, busy }: {
   const act = async (action: "invite" | "copy" | "revoke") => {
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted || disabled || flight.current || (action !== "invite" && !usable())) return;
-    if (action === "revoke" && (!window.confirm(m.destructive) || !usable())) return;
+    if (action === "revoke" && (!window.confirm(m.revokeInvitePrompt) || !usable())) return;
     flight.current = true;
     setPending(true); setError(undefined); setCopied(false);
     try {
@@ -953,11 +953,11 @@ function NetworkInvitations({ api, target, room, m, busy }: {
           inviteAttempt.current = create(wire.InvitePartnerNetworkRequestSchema,
             { ...target, operationId: randomUuid(), expectedRevision: room.revision, reusable, lifetimeMs });
         }
-        const result = await api.invitePartnerNetwork(inviteAttempt.current, { signal });
+        const request = inviteAttempt.current;
+        const result = await api.invitePartnerNetwork(request, { signal });
         if (signal.aborted) return;
         const issued = result.link;
-        if (!issued?.id || !result.invitation.trim() || issued.roomId !== target.roomId || issued.state !== "active"
-          || issued.reusable !== reusable || (lifetimeMs > 0n && !issued.expiresAtMs)) {
+        if (!issued || !wire.matchesPartnerNetworkInvitation(request, result)) {
           setError(m.inviteInvalid); return;
         }
         inviteAttempt.current = undefined; revokeAttempt.current = undefined;
@@ -974,8 +974,7 @@ function NetworkInvitations({ api, target, room, m, busy }: {
         const request = revokeAttempt.current;
         const { room: updated } = await api.managePartnerNetwork(request, { signal });
         if (signal.aborted) return;
-        if (!updated || updated.id !== target.roomId || updated.hostServerId !== room.hostServerId || updated.joinId !== target.joinId
-          || updated.selfId !== room.selfId || updated.revision <= request.expectedRevision) {
+        if (!wire.confirmsPartnerNetworkRevocation(request, room, updated)) {
           setError(m.unavailable); return;
         }
         revokeAttempt.current = undefined;

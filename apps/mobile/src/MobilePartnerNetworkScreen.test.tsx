@@ -17,6 +17,8 @@ const hardware = vi.hoisted(() => ({ back: undefined as (() => boolean) | undefi
 const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn(),
   scrollToIndex: vi.fn(), viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
+const copyInvitation = vi.hoisted(() => vi.fn(async (_link: string) => true));
+vi.mock("expo-clipboard", () => ({ setStringAsync: copyInvitation }));
 vi.mock("./mobile-partner-avatar", () => ({ pickMobilePartnerPhoto: vi.fn() }));
 vi.mock("./MobileImageLightbox", () => ({ MobileImageLightbox: () => null }));
 vi.mock("./MobileMarkdownMessage", () => ({ MobileMarkdownMessage: ({ text, answerStateKey, messageId }: { text: string; answerStateKey?: string; messageId?: string }) =>
@@ -238,6 +240,112 @@ it.each([["owner", false], ["member", true]] as const)("keeps room avatar action
   expect(container.textContent).not.toContain(m.resetAvatar);
   expect(f.manage).not.toHaveBeenCalled();
 });
+function invitationOwner() {
+  const f = fixture();
+  copyInvitation.mockClear();
+  f.room.availability = "available";
+  f.room.joinId = "original-join";
+  f.room.members[0]!.role = "admin";
+  const issued = create(contract.InvitePartnerNetworkResponseSchema, { invitation: "joko://conversation/join#private",
+    link: { roomId: f.room.id, id: "original-link", state: "active", expiresAtMs: BigInt(Date.now() + 86_400_000) } });
+  const invite = vi.fn<MobilePartnerNetworkApi["invitePartnerNetwork"]>(async () => issued);
+  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async () =>
+    create(contract.ManagePartnerNetworkResponseSchema, { room: { ...f.room, revision: 2n } }));
+  const open = async () => {
+    const view = await mount(f, { ...f.api, invitePartnerNetwork: invite, managePartnerNetwork: manage });
+    if (f.room.state === "archived") await click("Show archived and past groups");
+    await click(f.room.name);
+    await click("Group settings");
+    return view;
+  };
+  return { ...f, invite, manage, issued, open };
+}
+it("issues a phone group invitation on the original node, copies only on request, and confirms the exact revocation", async () => {
+  const f = invitationOwner(), { container } = await f.open();
+  f.invite.mockRejectedValueOnce(new ConnectError("reply lost", Code.Unavailable));
+  await click("Invite people");
+  expect(container.textContent).not.toContain(f.issued.invitation);
+  await click("Invite people");
+  const request = f.invite.mock.calls[0]![0];
+  expect(request).toMatchObject({ roomId: f.room.id, joinId: "original-join", expectedRevision: 1n,
+    lifetimeMs: 86_400_000n, reusable: false, operationId: expect.any(String) });
+  expect(f.invite.mock.calls.map(call => call[0])).toEqual([request, request]);
+  expect(container.textContent).toContain(f.issued.invitation);
+  expect(container.textContent).toContain("Single use");
+  expect(copyInvitation).not.toHaveBeenCalled();
+  copyInvitation.mockResolvedValueOnce(false);
+  await click("Copy");
+  expect(container.textContent).toContain("Could not copy the invitation");
+  await click("Copy");
+  expect(copyInvitation.mock.calls).toEqual([[f.issued.invitation], [f.issued.invitation]]);
+  expect(container.textContent).toContain("Invitation copied");
+  expect(JSON.stringify([...f.disk])).not.toContain("private");
+  await click("Revoke this link"); await click("Cancel");
+  expect(f.manage).not.toHaveBeenCalled();
+  f.manage.mockResolvedValueOnce(create(contract.ManagePartnerNetworkResponseSchema, {
+    room: { ...f.room, joinId: "other", revision: 2n }
+  }));
+  const revoke = async () => { await click("Revoke this link"); await click("Confirm"); };
+  await revoke();
+  expect(container.textContent).not.toContain("Invitation revoked");
+  await revoke();
+  expect(f.manage.mock.calls[0]![0]).toMatchObject({ action: "revoke-link", value: "original-link",
+    expectedRevision: 1n, roomId: f.room.id, joinId: "original-join" });
+  expect(f.manage.mock.calls[1]![0]).toEqual(f.manage.mock.calls[0]![0]);
+  expect(container.textContent).toContain("Invitation revoked");
+  expect(container.textContent).not.toContain(f.issued.invitation);
+});
+it.each(["member", "archived", "unavailable", "duplicate"])("hides phone group invitation issuance for %s", async state => {
+  const f = invitationOwner();
+  if (state === "member") f.room.members[0]!.role = "member";
+  if (state === "archived") f.room.state = "archived";
+  if (state === "unavailable") f.room.availability = "joining";
+  if (state === "duplicate") f.room.members.push(f.room.members[0]!);
+  const { container } = await f.open();
+  expect(container.textContent).not.toContain("Invite people");
+  expect(f.invite).not.toHaveBeenCalled();
+});
+it.each(["different room", "reusable", "missing expiry", "expired", "invalid link"])("refuses a phone group invitation with %s", async problem => {
+  const f = invitationOwner(), { container } = await f.open();
+  const link = f.issued.link!;
+  if (problem === "different room") link.roomId = "other";
+  if (problem === "reusable") link.reusable = true;
+  if (problem === "missing expiry") link.expiresAtMs = 0n;
+  if (problem === "expired") link.expiresAtMs = 1n;
+  if (problem === "invalid link") f.issued.invitation = "https://example.test/unrelated";
+  await click("Invite people");
+  expect(container.textContent).not.toContain(f.issued.invitation);
+  expect(container.textContent).toMatch(/invalid|expired/u);
+  expect(copyInvitation).not.toHaveBeenCalled();
+});
+it("retires the original phone group invitation request and queued actions on background and expiry", async () => {
+  const f = invitationOwner(), view = await f.open();
+  let release!: () => void;
+  f.invite.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(f.issued); }));
+  await click("Invite people");
+  await view.setForeground(false);
+  expect(f.invite.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+  await view.setForeground(true);
+  await act(async () => { release(); await pause(); });
+  expect(view.container.textContent).not.toContain(f.issued.invitation);
+  await click("Invite people");
+  const queued = (name: string) => view.container.querySelector<HTMLButtonElement & { __rnPress(): void }>(`button[aria-label="${name}"]`)!.__rnPress;
+  const copy = queued("Copy");
+  await click("Revoke this link");
+  const revoke = queued("Confirm");
+  await view.setForeground(false);
+  await view.setForeground(true);
+  await act(async () => { copy(); revoke(); await pause(); });
+  expect(copyInvitation).not.toHaveBeenCalled();
+  expect(f.manage).not.toHaveBeenCalled();
+  await click("Invite people");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Number(f.issued.link!.expiresAtMs));
+  try { await click("Copy"); } finally { clock.mockRestore(); }
+  expect(copyInvitation).not.toHaveBeenCalled();
+  expect(view.container.textContent).toContain("Invitation expired");
+  expect(view.container.textContent).not.toContain(f.issued.invitation);
+});
+
 it("previews a hidden membership and opens only its original join after a separate tap", async () => {
   const f = fixture();
   const group = create(contract.PartnerNetworkRoomSchema, { ...f.room, joinId: "original", availability: "available", removedFromList: true });

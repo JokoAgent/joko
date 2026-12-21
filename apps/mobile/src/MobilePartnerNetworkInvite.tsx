@@ -5,6 +5,8 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { randomUUID } from "expo-crypto";
+import * as Clipboard from "expo-clipboard";
+import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
@@ -158,7 +160,109 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
   </Modal>;
 }
 
+/** Keep the private link and any uncertain operations within this visit to the original group's settings. */
+export function MobilePartnerNetworkInviteSettings({ api, colors, locale, room, busy, refresh }: Pick<InviteProps, "api" | "colors" | "locale"> & {
+  room: contract.PartnerNetworkRoom; busy: boolean; refresh(): void;
+}) {
+  const m = contract.partnerNetworkMessages(locale);
+  const [issued, setIssued] = useState<contract.InvitePartnerNetworkResponse>();
+  const [pending, setPending] = useState(false), [confirming, setConfirming] = useState(false);
+  const [notice, setNotice] = useState<string>(), [error, setError] = useState<string>();
+  const issuing = useRef<contract.InvitePartnerNetworkRequest | undefined>(undefined);
+  const revoking = useRef<contract.ManagePartnerNetworkRequest | undefined>(undefined);
+  const flight = useRef<AbortController | undefined>(undefined);
+  const link = issued?.link, disabled = busy || pending;
+  const action = useMemo(() => Symbol(), [issued, confirming, disabled, room.revision]);
+  const current = useRef<symbol | undefined>(undefined);
+  useLayoutEffect(() => {
+    current.current = action;
+    return () => { current.current = undefined; };
+  }, [action]);
+  useLayoutEffect(() => () => flight.current?.abort(), []);
+  const retire = (message?: string) => {
+    revoking.current = undefined;
+    setIssued(undefined); setConfirming(false); setError(undefined); setNotice(message);
+  };
+  useEffect(() => {
+    if (!link) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const remaining = link.expiresAtMs - BigInt(Date.now());
+      if (remaining <= 0n) retire(m.issuedExpired);
+      else timer = setTimeout(check, Math.min(Number(remaining), 2_147_483_647));
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [link, m.issuedExpired]);
+  const act = async (choice: "invite" | "copy" | "close" | "revoke" | "cancel" | "confirm") => {
+    if (disabled || flight.current || current.current !== action) return;
+    if (link && link.expiresAtMs <= BigInt(Date.now())) { retire(m.issuedExpired); return; }
+    if (choice === "close") { retire(); return; }
+    setNotice(undefined); setError(undefined);
+    if (choice === "revoke" || choice === "cancel") { setConfirming(choice === "revoke"); return; }
+    const controller = new AbortController(), { signal } = controller;
+    flight.current = controller;
+    setPending(true);
+    const target = { roomId: room.id, joinId: room.joinId, expectedRevision: room.revision };
+    try {
+      if (choice === "invite") {
+        const request = issuing.current ??= create(contract.InvitePartnerNetworkRequestSchema,
+          { ...target, operationId: randomUUID(), reusable: false, lifetimeMs: 86_400_000n });
+        const result = await api.invitePartnerNetwork(request, { signal });
+        if (signal.aborted) return;
+        if (!result.link || !contract.matchesPartnerNetworkInvitation(request, result)) { setError(m.inviteInvalid); return; }
+        issuing.current = undefined;
+        if (result.link.expiresAtMs <= BigInt(Date.now())) { retire(m.issuedExpired); return; }
+        setIssued(result);
+      } else if (choice === "copy" && issued && link) {
+        const copied = await Clipboard.setStringAsync(issued.invitation);
+        if (signal.aborted || link.expiresAtMs <= BigInt(Date.now())) return;
+        if (copied) setNotice(m.inviteCopied);
+        else setError(m.inviteCopyFailed);
+      } else if (choice === "confirm" && confirming && link) {
+        const request = revoking.current ??= create(contract.ManagePartnerNetworkRequestSchema,
+          { ...target, operationId: randomUUID(), action: "revoke-link", value: link.id });
+        const response = await api.managePartnerNetwork(request, { signal });
+        if (signal.aborted) return;
+        if (!contract.confirmsPartnerNetworkRevocation(request, room, response.room)) { setError(m.unavailable); return; }
+        retire(m.linkRevoked);
+        refresh();
+      }
+    } catch (reason) {
+      if (signal.aborted) return;
+      if (choice === "copy") { setError(m.inviteCopyFailed); return; }
+      if (contract.partnerMutationWasRejected(reason)) {
+        issuing.current = undefined; revoking.current = undefined;
+        if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) retire();
+        refresh();
+      }
+      setError(errorText(reason, m));
+    } finally {
+      if (!signal.aborted) { flight.current = undefined; setPending(false); setConfirming(false); }
+    }
+  };
+  const button = (label: string, choice: Parameters<typeof act>[0]) =>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }} disabled={disabled}
+      style={[styles.action, styles.submit, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]} onPress={() => void act(choice)}>
+      <Text style={{ color: colors.ink }}>{label}</Text>
+    </Pressable>;
+  return <View style={styles.invitation}>
+    {issued && link ? <>
+      <Text style={{ color: colors.ink }}>{m.singleUseInvite.replace("{date}", new Date(Number(link.expiresAtMs)).toLocaleString(locale))}</Text>
+      <Text style={{ color: colors.muted }} numberOfLines={2} ellipsizeMode="middle">{issued.invitation}</Text>
+      {confirming ? <>
+        <Text style={{ color: colors.ink }}>{m.revokeInvitePrompt}</Text>
+        {button(m.cancel, "cancel")}{button(m.confirm, "confirm")}
+      </> : <>{button(m.copy, "copy")}{button(m.revoke, "revoke")}{button(m.close, "close")}</>}
+    </> : button(m.invite, "invite")}
+    {pending && <ActivityIndicator color={colors.accent} />}
+    {notice && <Text accessibilityLiveRegion="polite" style={{ color: colors.ink }}>{notice}</Text>}
+    {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
+  </View>;
+}
+
 const styles = StyleSheet.create({
+  invitation: { gap: 8 },
   screen: { flex: 1 },
   header: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, minHeight: 54 },
   title: { flex: 1, fontWeight: "600", fontSize: 16 },
