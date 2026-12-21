@@ -68,11 +68,33 @@ it("rejects invalid quotas and reloads a CAS conflict without replaying the upda
   await act(async () => button(container, "保存").click()); expect(f.updateHostedAgentSettings.mock.calls[1]?.[1]).toBe(7n);
 });
 
-it("keeps guest retention opt-in, validates whole days, and restores the disabled setting on the same host", async () => {
-  const legacy = fixture();
-  expect((await mount(legacy.controller)).container.textContent).not.toContain("清理闲置访客数据");
+it("offers cleanup only on an enabled host and account but lets the owner turn an existing policy off after revocation", async () => {
   const f = fixture();
   f.set({ guestHomeRetention: { enabled: false, days: -1 } });
+  const { container } = await mount(f.controller);
+  const toggle = () => container.querySelector('[role="switch"][aria-label="清理闲置访客数据"]');
+  const [master, provider] = container.querySelectorAll<HTMLButtonElement>('[role="switch"]');
+  expect(toggle()).toBeNull();
+  await act(async () => master!.click());
+  expect(toggle()).not.toBeNull();
+  await act(async () => provider!.click());
+  expect(toggle()).toBeNull();
+  const active = fixture();
+  active.set({ guestHomeRetention: { enabled: true, days: 7 } });
+  const revoked = (await mount({ ...active.controller, getHostedAgentCatalog: async () => ({ backends: [] }) } as AppController)).container;
+  expect(revoked.querySelector('[role="switch"]')).toBeNull();
+  expect(revoked.querySelector('input[max="3650"]')).toBeNull();
+  await act(async () => button(revoked, "关闭自动清理").click());
+  expect(active.value()).toMatchObject({ remoteControlEnabled: false, guestHomeRetention: { enabled: false, days: -1 } });
+  expect(revoked.textContent).not.toContain("清理闲置访客数据");
+});
+
+it("keeps guest retention opt-in, validates whole days, and restores the disabled setting on the same host", async () => {
+  const legacy = fixture();
+  legacy.set({ remoteControlEnabled: true });
+  expect((await mount(legacy.controller)).container.textContent).not.toContain("清理闲置访客数据");
+  const f = fixture();
+  f.set({ remoteControlEnabled: true, guestHomeRetention: { enabled: false, days: -1 } });
   const { container } = await mount(f.controller);
   const toggle = () => container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="清理闲置访客数据"]')!;
   expect(toggle().getAttribute("aria-checked")).toBe("false");

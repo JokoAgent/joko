@@ -79,8 +79,18 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
     }
     return [{ ...backend, providers }];
   }), [active.catalog, controller.state.snapshot]);
-  if (visibleBackends?.length === 0) return null;
   const busy = active.pending || active.loading;
+  const canConfigureRetention = settings?.remoteControlEnabled && visibleBackends?.some(backend =>
+    backend.providers.some(provider => settings.providers.some(permission =>
+      permission.enabled && permission.backendId === backend.backendId && permission.providerId === provider.providerId)));
+  // Revoking remote access does not reset a persisted policy on this Host.
+  const stopCleanup = settings?.guestHomeRetention?.enabled ? <div className="settings-card"><div className="setting-row">
+    <div><strong>{t("settings.hostedAgents.retention")}</strong><span>{t("settings.hostedAgents.retentionDays")} · {settings.guestHomeRetention.days}</span></div>
+    <Button type="button" disabled={busy} onClick={() => { void change({ kind: "guestHomeRetention", enabled: false, days: -1 }); }}>
+      {t("settings.hostedAgents.resetRetention")}
+    </Button>
+  </div></div> : null;
+  if (visibleBackends?.length === 0 && !stopCleanup && !active.feedback) return null;
   const perDevice = parseLimit(fields.perDevice), total = parseLimit(fields.total);
   const invalid = perDevice === undefined || total === undefined;
   const edited = settings && (perDevice !== settings.limits.perDevice || total !== settings.limits.total);
@@ -97,7 +107,7 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
     {active.loading && !settings && <p role="status">{t("settings.hostedAgents.loading")}</p>}
     {active.feedback && <p role={active.feedback === "saved" ? "status" : "alert"} className={active.feedback === "saved" ? "muted" : "hosted-agent-settings__error"}>
       {t(`settings.hostedAgents.${active.feedback}`)}</p>}
-    {settings && <div className="settings-card-stack">
+    {visibleBackends?.length === 0 ? stopCleanup : settings && <div className="settings-card-stack">
       <div className="settings-card"><div className="setting-row hosted-agent-settings__toggle">
         <div><strong>{t("settings.hostedAgents.allow")}</strong><span>{t("settings.hostedAgents.allowBody")}</span></div>
         <SwitchControl checked={settings.remoteControlEnabled} disabled={busy} aria-label={t("settings.hostedAgents.allow")}
@@ -137,8 +147,10 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
       </div>
       <HostedAgentIdleRelease minutes={settings.providerIdleMinutes ?? 30} provider busy={busy} t={t}
         save={minutes => change({ kind: "providerIdle", minutes })} />
-      {settings.guestHomeRetention && <GuestHomeRetention key={`${settings.guestHomeRetention.enabled}:${settings.guestHomeRetention.days}`}
-        current={settings.guestHomeRetention} busy={busy} t={t} save={(enabled, days) => change({ kind: "guestHomeRetention", enabled, days })} />}
+      {settings.guestHomeRetention && canConfigureRetention
+        ? <GuestHomeRetention key={`${settings.guestHomeRetention.enabled}:${settings.guestHomeRetention.days}`}
+          current={settings.guestHomeRetention} busy={busy} t={t} save={(enabled, days) => change({ kind: "guestHomeRetention", enabled, days })} />
+        : stopCleanup}
       <HostedAgentIdleRelease minutes={settings.idleReleaseMinutes ?? 0} busy={busy} t={t}
         save={minutes => change({ kind: "idleRelease", minutes })} />
     </div>}
