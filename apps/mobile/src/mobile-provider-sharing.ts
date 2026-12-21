@@ -8,6 +8,7 @@ export interface MobileShareProvider {
   readonly backendId: string;
   readonly providerId: string;
   readonly name: string;
+  readonly nodeId: string;
   readonly generation: bigint;
 }
 export interface MobileShareDirectory {
@@ -22,6 +23,7 @@ export type MobileShareAction =
   | { kind: "reshare"; shareId: string; id: string; memberId: string; state: string; approve: boolean };
 
 export interface MobilePrivateInvitation {
+  readonly provider: MobileShareProvider;
   readonly linkId: string;
   readonly shareId: string;
   readonly expiresAt: number;
@@ -38,6 +40,13 @@ export interface MobileShareReceipt extends MobileShareDirectory {
 export function sameProvider(a: Pick<MobileShareProvider, "backendId" | "providerId">, b: Pick<MobileShareProvider, "backendId" | "providerId">) {
   return a.backendId === b.backendId && a.providerId === b.providerId;
 }
+export function sameProviderInstance(a: MobileShareProvider, b: MobileShareProvider) {
+  return sameProvider(a, b) && a.nodeId === b.nodeId && a.generation === b.generation && a.name === b.name;
+}
+export function grantsAccess(action: MobileShareAction) {
+  return action.kind === "issue" || (action.kind === "member" && action.action === "resume")
+    || ((action.kind === "request" || action.kind === "reshare") && action.approve);
+}
 function changed(): never { throw new Error("Refresh the original shared account."); }
 function unique<T>(items: readonly T[], match: (item: T) => boolean): T {
   const values = items.filter(match);
@@ -50,13 +59,14 @@ export async function readShareDirectory(api: MobileProviderSharingApi, signal: 
   const providers = (catalog.format === 1 && catalog.remoteControlEnabled ? catalog.backends : []).flatMap(backend =>
     backend.providers.filter(row => row.connected && row.remoteInvocationEnabled && row.models.length && row.providerId && backend.backendId)
       .map(row => ({ backendId: backend.backendId, providerId: row.providerId, name: [backend.displayName, row.displayName].filter(Boolean).join(" · ") || row.providerId,
-        generation: backend.instanceGeneration })));
+        nodeId: backend.nodeId, generation: backend.instanceGeneration })));
   return { providers: providers.filter(provider => providers.filter(row => sameProvider(row, provider)).length === 1), shares: owned };
 }
 
 export function checkInvitation(directory: MobileShareDirectory, invitation: MobilePrivateInvitation, now: number) {
   const share = unique(directory.shares, row => row.shareId === invitation.shareId);
-  unique(directory.providers, row => sameProvider(row, share));
+  const provider = unique(directory.providers, row => sameProvider(row, share));
+  if (!sameProviderInstance(provider, invitation.provider)) changed();
   unique(share.invitations, row => row.linkId === invitation.linkId && Number(row.expiresAtMs) === invitation.expiresAt && invitation.expiresAt > now);
 }
 
@@ -64,7 +74,7 @@ export function checkInvitation(directory: MobileShareDirectory, invitation: Mob
 export function checkShareAction(directory: MobileShareDirectory, action: MobileShareAction, now: number) {
   if (action.kind === "issue") {
     if (!action.name.trim() || action.name.trim().length > 200) changed();
-    return unique(directory.providers, row => sameProvider(row, action.provider) && row.generation === action.provider.generation && row.name === action.provider.name);
+    return unique(directory.providers, row => sameProviderInstance(row, action.provider));
   }
   const share = unique(directory.shares, row => row.shareId === action.shareId);
   if (action.kind === "revoke") {
@@ -90,13 +100,20 @@ export async function applyShareAction(api: MobileProviderSharingApi, displayed:
   signal: AbortSignal, endpointPublicKey: string | undefined, now: () => number): Promise<{ share: ProviderSharingOwned; invitation?: MobilePrivateInvitation }> {
   const original = checkShareAction(displayed, action, now());
   if (!sameProvider(original, checkShareAction(latest, action, now()))) changed();
+  // The same provider ID can now route to a replacement execution service.
+  // Revocations and denials still belong to the original sharing record.
+  if (grantsAccess(action)) {
+    const source = unique(displayed.providers, row => sameProvider(row, original));
+    if (!sameProviderInstance(source, unique(latest.providers, row => sameProvider(row, original)))) changed();
+  }
   if (action.kind === "issue") {
     const { backendId, providerId, name: providerName } = action.provider;
     const result = await api.createLink({ operationId, backendId, providerId, providerName, owner: { name: action.name.trim() } }, signal);
     const parsed = parseProviderSharingLink(result.link);
     if (!result.share || !sameProvider(result.share, action.provider) || !result.linkId || !result.share.shareId
       || endpointPublicKey && parsed.endpointPublicKey !== endpointPublicKey) changed();
-    const invitation = { linkId: result.linkId, link: result.link, expiresAt: Number(result.expiresAtMs), shareId: result.share.shareId };
+    const invitation = { provider: action.provider, linkId: result.linkId, link: result.link,
+      expiresAt: Number(result.expiresAtMs), shareId: result.share.shareId };
     checkInvitation({ providers: [action.provider], shares: [result.share] }, invitation, now());
     return { share: result.share, invitation };
   }

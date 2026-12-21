@@ -6336,6 +6336,30 @@ describe("explicit saved-computer usage reads", () => {
     expect(api.createLink).not.toHaveBeenCalled();
   });
 
+  it.each(["instance", "node"] as const)("retires provider share grants and private links when the same account changes %s", async change => {
+    const { api, receipt, signal, catalog, share } = await sharingFixture();
+    const { invitation } = await receipt.execute("invite", { kind: "issue", name: "Me", provider: receipt.providers[0]! }, signal);
+    share.members[0]!.status = "paused";
+    if (change === "instance") catalog.backends[0]!.instanceGeneration++;
+    else catalog.backends[0]!.nodeId = "replacement";
+    await expect(receipt.verifyInvitation(invitation!, signal)).rejects.toThrow();
+    await expect(receipt.execute("invite-again", { kind: "issue", name: "Me", provider: receipt.providers[0]! }, signal)).rejects.toThrow();
+    const decision = { kind: "request" as const, shareId: share.shareId, requestId: "apply", pairingCode: "0123" };
+    await expect(receipt.execute("approve", { ...decision, approve: true }, signal)).rejects.toThrow();
+    await expect(receipt.execute("approve-onward", { kind: "reshare", shareId: share.shareId, memberId: "member",
+      id: "onward", state: "pending", approve: true }, signal)).rejects.toThrow();
+    await expect(receipt.execute("resume", { kind: "member", shareId: share.shareId, memberId: "member",
+      generation: 4n, action: "resume" }, signal)).rejects.toThrow();
+    expect(api.createLink).toHaveBeenCalledOnce();
+    expect(api.decide).not.toHaveBeenCalled();
+    expect(api.reshare).not.toHaveBeenCalled();
+    expect(api.member).not.toHaveBeenCalled();
+    await receipt.execute("reject", { ...decision, approve: false }, signal);
+    await receipt.execute("revoke", { kind: "revoke", shareId: share.shareId, linkId: "unused" }, signal);
+    expect(api.decide).toHaveBeenCalledExactlyOnceWith("reject", "apply", false, expect.any(AbortSignal));
+    expect(api.revokeLink).toHaveBeenCalledOnce();
+  });
+
   it("drops the private provider share reply when the original phone leaves the foreground", async () => {
     const { app, api, receipt, signal, share, link } = await sharingFixture();
     vi.mocked(api.createLink).mockImplementationOnce(async () => {

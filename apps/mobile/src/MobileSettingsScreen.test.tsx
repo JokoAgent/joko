@@ -928,14 +928,14 @@ describe("MobileSettingsScreen", () => {
   function sharing(ttl = 180_000) {
     const remote = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example" };
     const expiresAt = Date.now() + ttl;
-    const provider = { name: "Native · Plan", backendId: "node", providerId: "plan", generation: 1n };
+    const provider = { name: "Native · Plan", backendId: "node", providerId: "plan", nodeId: "office", generation: 1n };
     const share = create(ProviderSharingOwnedSchema, {
       shareId: "office-share", backendId: "node", providerId: "plan", providerName: "Original plan", owner: { name: "Owner" },
       members: [{ memberId: "member", generation: 3n, status: "active", person: { name: "Ava" }, homeServerId: "home" }],
       requests: [{ requestId: "request", shareId: "office-share", status: "pending", pairingCode: "0041",
         person: { name: "Morgan" }, expiresAtMs: BigInt(expiresAt) }]
     });
-    const invitation = { linkId: "123abcde", shareId: share.shareId, expiresAt, link: "private-invitation" };
+    const invitation = { provider, linkId: "123abcde", shareId: share.shareId, expiresAt, link: "private-invitation" };
     const execute = vi.fn<MobileShareReceipt["execute"]>(async (_id, action) => {
       if (action.kind === "issue") {
         share.invitations = [{ $typeName: "joko.v1.ProviderSharingInvitation", linkId: invitation.linkId, expiresAtMs: BigInt(expiresAt) }];
@@ -1081,6 +1081,44 @@ describe("MobileSettingsScreen", () => {
     await act(async () => { expect(native.hardwareBack?.()).toBe(true); });
     expect(view.container.textContent).toContain("0 pending");
     expect(view.onBack).not.toHaveBeenCalled();
+  });
+
+  it("retires provider share approval and code comparison when the selected account changes instance", async () => {
+    const { view, read, press, execute } = sharing();
+    await press("Account sharing");
+    await press("Original plan");
+    await press("I compared the code 0041");
+    await press("Approve Morgan");
+    const original = await read.mock.results[1]!.value as MobileShareReceipt;
+    await press("Refresh");
+    expect(button(view.container, "Confirm").disabled).toBe(false);
+    read.mockResolvedValue({ ...original, providers: [{ ...original.providers[0]!, generation: 2n }] });
+    await press("Refresh");
+    expect(view.container.textContent).not.toContain("Confirm");
+    expect(button(view.container, "Approve Morgan").disabled).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+    await press("I compared the code 0041");
+    await press("Approve Morgan");
+    await press("Confirm");
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("discards a private provider share link on replacement without losing the owner's withdrawal action", async () => {
+    const { view, read, press, execute } = sharing();
+    await press("Account sharing");
+    await press("Original plan");
+    await press("Create invitation");
+    await press("Confirm");
+    const current = await read.mock.results[1]!.value as MobileShareReceipt;
+    expect(view.container.textContent).toContain("Copy invitation link");
+    read.mockResolvedValueOnce({ ...current, providers: [{ ...current.providers[0]!, nodeId: "another-office" }] });
+    await press("Refresh");
+    expect(view.container.textContent).not.toContain("Copy invitation link");
+    await press("Refresh");
+    expect(view.container.textContent).not.toContain("Share invitation");
+    await press("Revoke invitation 123abcde");
+    await press("Confirm");
+    expect(execute.mock.calls[1]![1]).toEqual({ kind: "revoke", shareId: "office-share", linkId: "123abcde" });
   });
 
   it("shows the verified account from the provider share withdrawal while the directory refresh is pending", async () => {

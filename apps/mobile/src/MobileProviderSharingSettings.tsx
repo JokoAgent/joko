@@ -4,7 +4,8 @@ import { randomUUID } from "expo-crypto";
 import * as Clipboard from "expo-clipboard";
 import type { MobileSettingsClient, MobileSettingsColors } from "./MobileSettingsScreen";
 import type { SavedMobileConnection } from "./mobile-client";
-import { checkShareAction, sameProvider, type MobileShareAction, type MobilePrivateInvitation, type MobileShareReceipt } from "./mobile-provider-sharing";
+import { checkShareAction, grantsAccess, sameProvider, sameProviderInstance, type MobileShareAction,
+  type MobilePrivateInvitation, type MobileShareReceipt } from "./mobile-provider-sharing";
 import { mobileRadius, mobileAccentInk, mobileReadingSurface } from "./mobile-surface-style";
 import { readMobileWithDeadline } from "./mobile-read-deadline";
 
@@ -163,7 +164,12 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
     return () => owner.abort();
   }, []);
   const available = !!invitation && invitation.expiresAt > now && share?.shareId === invitation.shareId
-    && share.invitations.some(row => row.linkId === invitation.linkId && Number(row.expiresAtMs) === invitation.expiresAt) && !!provider;
+    && share.invitations.some(row => row.linkId === invitation.linkId && Number(row.expiresAtMs) === invitation.expiresAt)
+    && !!provider && sameProviderInstance(provider, invitation.provider);
+  useLayoutEffect(() => {
+    setChecked("");
+    setConfirm(intent => intent && grantsAccess(intent.action) ? undefined : intent);
+  }, [provider?.nodeId, provider?.generation, provider?.name]);
   // Keep the countdown independent. A confirmation, retry, or private link
   // belongs to the account controls that were visible when it was pressed.
   const controls = useMemo(() => Symbol(), [receipt, confirm, busy, invitation, available, checked, name]);
@@ -277,7 +283,7 @@ function Account({ receipt, account, zh, colors, run, onChanged }: Pick<Props, "
       </View>;
     })}
     {share?.requests.filter(row => Number(row.expiresAtMs) > now).map(row => {
-      const key = JSON.stringify([row.requestId, row.pairingCode]);
+      const key = JSON.stringify([share.shareId, row.requestId, row.pairingCode]);
       const person = row.person?.name ?? row.requestId;
       const action = { kind: "request" as const, shareId: share.shareId, requestId: row.requestId, pairingCode: row.pairingCode };
       return <View key={row.requestId} style={styles.section}>
