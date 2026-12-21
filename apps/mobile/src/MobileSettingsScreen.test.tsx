@@ -979,6 +979,40 @@ describe("MobileSettingsScreen", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("releases four stalled provider share reads without accepting their late accounts", async () => {
+    vi.useFakeTimers();
+    try {
+      const saved = Array.from({ length: 5 }, (_, index) => ({ ...profile, profileId: "pc-" + index,
+        serverId: "node-" + index, origin: "https://pc-" + index + ".example" }));
+      const pending = deferred<MobileShareReceipt>();
+      const old = create(ProviderSharingOwnedSchema, { shareId: "old", providerName: "Late plan" });
+      const fresh = create(ProviderSharingOwnedSchema, { shareId: "live", providerName: "Available plan" });
+      const receipt = (id: string, late: boolean): MobileShareReceipt => ({
+        providers: [], shares: [late ? old : fresh], ownerKey: id, isCurrent: () => true, execute: vi.fn(), verifyInvitation: vi.fn()
+      });
+      const started = new Set<string>();
+      const read = vi.fn<NonNullable<MobileSettingsClient["readProviderShares"]>>(async id => {
+        // The second poll can run at the same instant as the first deadline.
+        // Its response must be independent of the four retired operations.
+        if (id === "pc-4") return receipt(id, false);
+        if (started.has(id)) return { ...receipt(id, false), shares: [] };
+        started.add(id);
+        return pending.promise;
+      });
+      const view = mount({ state: mobileState({ saved }), client: mobileClient({ readProviderShares: read }) });
+      await act(async () => button(view.container, "Account sharing").click());
+      await act(async () => vi.advanceTimersByTimeAsync(19_999));
+      expect(read).toHaveBeenCalledTimes(4);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(read.mock.calls.slice(0, 5).map(([id]) => id)).toEqual(["pc-0", "pc-1", "pc-2", "pc-3", "pc-4"]);
+      expect(view.container.textContent).toContain("Available plan");
+      expect(read.mock.calls.slice(0, 4).every(([, signal]) => signal.aborted)).toBe(true);
+      await act(async () => pending.resolve(receipt("pc-0", true)));
+      expect(view.container.textContent).not.toContain("Late plan");
+      expect(view.container.textContent).toContain("Available plan");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("limits provider share directory reads to four and drops waiting computers when the page closes", async () => {
     const saved = Array.from({ length: 6 }, (_, index) => ({ ...profile, profileId: "pc-" + index,
       serverId: "node-" + index, origin: "https://pc-" + index + ".example" }));

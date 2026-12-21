@@ -6,6 +6,7 @@ import type { MobileSettingsClient, MobileSettingsColors } from "./MobileSetting
 import type { SavedMobileConnection } from "./mobile-client";
 import { checkShareAction, sameProvider, type MobileShareAction, type MobilePrivateInvitation, type MobileShareReceipt } from "./mobile-provider-sharing";
 import { mobileRadius, mobileAccentInk, mobileReadingSurface } from "./mobile-surface-style";
+import { readMobileWithDeadline } from "./mobile-read-deadline";
 
 interface Props {
   profiles: readonly SavedMobileConnection[];
@@ -76,14 +77,18 @@ function Computer({ profile, client, colors, zh, selection, select, readDirector
   const writing = useRef(false);
   const refresh = useCallback(async () => {
     const controller = scope.current;
-    if (!controller || controller.signal.aborted || writing.current || reading.current || !client.readProviderShares) return;
+    if (!controller || controller.signal.aborted || writing.current || reading.current) return;
+    if (!client.readProviderShares) { setLoading(false); return; }
     const request = new AbortController();
     reading.current = request;
     const signal = AbortSignal.any([controller.signal, request.signal]);
     await readDirectory(async () => {
       if (signal.aborted) return;
       try {
-        const row = await client.readProviderShares!(profile.profileId, signal);
+        // Start the saved-computer budget only after acquiring a slot. A stalled
+        // credential store or transport must not strand the other computers.
+        const row = await readMobileWithDeadline(signal, 20_000,
+          bounded => client.readProviderShares!(profile.profileId, bounded));
         if (!signal.aborted) setValue(row.isCurrent() ? row : undefined);
       } catch { if (!signal.aborted) setValue(undefined); }
       finally {
