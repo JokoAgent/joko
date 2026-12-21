@@ -600,6 +600,48 @@ describe("macOS native task-status host", () => {
     expect(newTasks).toBe(1);
   });
 
+  it("keeps the expanded scroll document through visibility and identical task updates until a row changes", async () => {
+    const windows: FakeWindow[] = [], actions: DesktopNativeTaskStatusAction[] = [];
+    const host = createMacNativeTaskStatusHost({
+      supported: true,
+      getDisplays: () => [{ id: 1, name: "Primary", primary: true, bounds: { x: 0, y: 0, width: 1200, height: 800 } }],
+      createWindow: bounds => { const window = new FakeWindow(bounds); windows.push(window); return window; },
+      onAction: action => actions.push(action), onNewTask: () => undefined, onOpenSettings: () => undefined,
+      onToggleSounds: () => undefined, playSound: () => undefined
+    });
+    host.setSettings({ enabled: true, display: { mode: "all" }, layout: "normal", sounds: SOUND_SETTINGS });
+    const sessions = Array.from({ length: 30 }, (_, index) => ({
+      sessionId: `task-${index}`, title: `Task ${index}`, detail: "", phase: "running",
+      activityLines: [], updatedAt: 30 - index
+    }));
+    const publish = (revision: string, rows = sessions) =>
+      host.publish(parseDesktopNativeTaskStatusSnapshot({ ownerId: "owner", revision, locale: "en", sessions: rows }));
+    publish("1", []);
+    const window = windows[0]!;
+    window.navigate!("joko-task-status://toggle");
+    publish("2");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const loaded = window.documents.length;
+    const last = window.documents.at(-1)!.split("<article").at(-1)!;
+    const focus = last.match(/class="focus-action" href="([^"]+)"/u)?.[1];
+    expect(focus).toBe("joko-task-status://focus?sessionId=task-29");
+    host.refreshVisibility();
+    host.setApplicationFocused(true);
+    publish("3");
+    expect(window.documents).toHaveLength(loaded);
+    window.navigate!(focus!);
+    expect(actions).toEqual([{ kind: "focus", sessionId: "task-29" }]);
+    publish("4", sessions.slice(0, -1));
+    expect(window.documents).toHaveLength(loaded + 1);
+    expect(window.documents.at(-1)).not.toContain(focus!);
+    window.navigate!(focus!);
+    expect(actions).toHaveLength(1);
+    publish("5");
+    expect(window.documents).toHaveLength(loaded + 2);
+    expect(window.documents.at(-1)).toContain(focus!);
+    host.dispose();
+  });
+
   it.each([1, 5, 6, 500])("renders all %i tasks and dispatches only current actions from the last row", (count) => {
     const windows: FakeWindow[] = [], actions: DesktopNativeTaskStatusAction[] = [];
     const host = createMacNativeTaskStatusHost({

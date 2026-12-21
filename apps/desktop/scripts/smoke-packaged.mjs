@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { release, tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { preservePackagedSmokeEvidence } from "./smoke-packaged-evidence.mjs";
@@ -233,7 +233,10 @@ async function runSmokeJourney() {
   process.stdout.write(`${JSON.stringify({ event: "JOKO_DESKTOP_NATIVE_RUNTIME_SMOKE_OK", dedicatedHardwareUtilityEntry, sqliteVec: sqliteVecSmoke, extensionLibrary: extensionLibrarySmoke, terminal: terminalSmoke, claudeSession: claudeSessionSmoke, frontmostInput: frontmostInputSmoke })}\n`);
 
   const connectSmoke = await createConnectSmokeServer();
-  const requiredSmokeProgress = ["dedicated_hardware_main_snapshot_verified", ...(smokeScope === "full" ? [
+  const taskStatusExpected = smokeScope !== "draft" && process.platform === "darwin" && Number.parseInt(release(), 10) >= 23;
+  const requiredSmokeProgress = ["dedicated_hardware_main_snapshot_verified",
+    ...(taskStatusExpected ? ["native_task_status_scroll_retained", "native_task_status_preview_verified"] : []),
+    ...(smokeScope === "full" ? [
     "system_handoff_cold_argv_ingress",
     ...(process.platform === "win32" || process.platform === "darwin" ? ["region_capture_primary_document_preserved"] : []),
     "system_handoff_cancelled_navigation_preserved",

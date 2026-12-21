@@ -116,6 +116,7 @@ interface HostedWindow {
   displayIndex: number;
   bounds: NativeTaskStatusWindowBounds;
   renderToken: number;
+  loadedManualDocument?: string;
   loadFailure?: { readonly timer: unknown };
   retiring: boolean;
 }
@@ -767,13 +768,20 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
         entry.bounds = bounds;
         entry.window.setBounds(bounds);
       }
+      // Reloading an unchanged manual list resets the user's scroll position.
+      // A replacement in flight must invalidate the previous document immediately.
+      const manualList = displaySurface.policy === "manual" && displaySurface.sessions.length > 0;
+      if (manualList && entry.loadedManualDocument === document) continue;
+      entry.loadedManualDocument = undefined;
       cancelLoadFailure(entry);
       entry.renderToken += 1;
       const renderToken = entry.renderToken;
       const target = entry;
       void entry.window.loadDocument(document).then(() => {
-        if (!disposed && hosted.get(display.id) === target && target.renderToken === renderToken &&
-          !target.window.isDestroyed()) target.window.showInactive();
+        if (disposed || hosted.get(display.id) !== target || target.renderToken !== renderToken ||
+          target.window.isDestroyed()) return;
+        if (manualList) target.loadedManualDocument = document;
+        target.window.showInactive();
       }).catch((error: unknown) => {
         const current = (): boolean => !disposed && hosted.get(display.id) === target &&
           target.renderToken === renderToken && !target.window.isDestroyed();

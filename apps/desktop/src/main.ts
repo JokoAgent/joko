@@ -2334,23 +2334,42 @@ async function verifyPackagedSmokeNativeTaskStatus(owner: BrowserWindow): Promis
         ownerId: "desktop-smoke-task-status", revision: "2", locale: "en", sessions
       });
     })()`, true);
-    const scrollDeadline = Date.now() + 5_000;
-    let lastTaskReachable = false;
-    while (!ambient.isDestroyed() && Date.now() < scrollDeadline) {
-      try {
-        lastTaskReachable = await ambient.webContents.executeJavaScript(`(() => {
-          const list = document.querySelector('.task-list');
-          if (!list || list.children.length !== 30 || list.scrollHeight <= list.clientHeight) return false;
-          list.scrollTop = list.scrollHeight;
-          const last = list.lastElementChild?.querySelector('.focus-action');
-          return last?.getAttribute('href') === 'joko-task-status://focus?sessionId=smoke-task-29' &&
-            last.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom;
-        })()`, true) === true;
-      } catch { /* The current document can be navigating after the publication. */ }
-      if (lastTaskReachable) break;
-      await waitForPackagedSmokePoll();
-    }
-    if (!lastTaskReachable) throw new Error("Native Task Status did not make the last task reachable in its scrollable list.");
+    const statusWindow = ambient;
+    const verifyLastTask = async (scroll: boolean): Promise<void> => {
+      const deadline = Date.now() + 5_000;
+      let observation: { readonly reachable: boolean } | undefined;
+      while (!statusWindow.isDestroyed() && Date.now() < deadline) {
+        try {
+          observation = await statusWindow.webContents.executeJavaScript(`(() => {
+            const list = document.querySelector('.task-list');
+            if (!list) return { reachable: false, list: false, expanded: !!document.querySelector('.expanded-shell') };
+            const rows = list.children.length;
+            const { scrollHeight, clientHeight } = list;
+            if (${scroll} && rows === 30 && scrollHeight > clientHeight) list.scrollTop = scrollHeight;
+            const last = list.lastElementChild?.querySelector('.focus-action');
+            const matches = last?.getAttribute('href') === 'joko-task-status://focus?sessionId=smoke-task-29';
+            const viewport = list.getBoundingClientRect();
+            const rect = last?.getBoundingClientRect();
+            const visible = !!rect && rect.height > 0 && rect.top >= viewport.top && rect.bottom <= viewport.bottom;
+            return { rows, matches, visible, scrollHeight, clientHeight, scrollTop: list.scrollTop,
+              reachable: rows === 30 && matches && visible && scrollHeight > clientHeight && list.scrollTop > 0 };
+          })()`, true) as { readonly reachable: boolean };
+          if (observation.reachable) return;
+        } catch { /* The current document can be navigating after the publication. */ }
+        await waitForPackagedSmokePoll();
+      }
+      const surface = macNativeTaskStatusHost?.surface();
+      const state = { scroll, observation, destroyed: statusWindow.isDestroyed(),
+        policy: surface?.policy, sessions: surface?.sessions.length };
+      process.stdout.write(`JOKO_DESKTOP_SMOKE_TASK_STATUS_SCROLL ${JSON.stringify({
+        ...state, lifecycle: packagedSmokeNativeTaskStatusLifecycle.get(statusWindow) ?? []
+      })}\n`);
+      throw new Error(`Native Task Status did not keep the last task reachable in its scrollable list (${JSON.stringify(state)}).`);
+    };
+    await verifyLastTask(true);
+    await owner.webContents.executeJavaScript("window.jokoDesktop.nativeTaskStatus.setVisibleSessions([])", true);
+    await verifyLastTask(false);
+    recordPackagedSmokeProgress("native_task_status_scroll_retained");
     if (BrowserWindow.getFocusedWindow() !== focusedBefore) throw new Error("Native Task Status changed application focus during scrolling.");
   } catch (error) {
     checkFailed = true;
