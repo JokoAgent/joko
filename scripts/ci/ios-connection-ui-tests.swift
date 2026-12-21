@@ -660,17 +660,15 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertEqual(openFind.count, 1, "The PDF toolbar must expose one Find action before opening search.")
         let closeFind = app.webViews.buttons["Close"].firstMatch
         wait(openFind.element, "enabled == true AND hittable == true")
+        // Find is a toggle. A late WebView accessibility update does not mean
+        // that the first tap was lost. A second tap would close the same form.
         tap(openFind.element, atCenter: true)
-        if !closeFind.waitForExistence(timeout: 4), !closeFind.exists {
-            // Retry the same toolbar action only while the PDF search form is closed.
-            tap(openFind.firstMatch, atCenter: true)
-        }
-        XCTAssertTrue(closeFind.waitForExistence(timeout: 10), "The native Find action must open the PDF reader search form.")
+        XCTAssertTrue(closeFind.waitForExistence(timeout: 14), "The native Find action must open the PDF reader search form.")
         reportCheckpoint("11-pdf-find-opened")
         let findField = app.webViews.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ AND (elementType == %d OR elementType == %d)", "Find in PDF",
             XCUIElement.ElementType.searchField.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
-        XCTAssertTrue(findField.waitForExistence(timeout: 10), "The PDF reader must expose its Find field to iOS accessibility.")
+        wait(findField, "exists == true AND enabled == true AND hittable == true")
         findField.tap()
         findField.typeText("quartz")
         wait(findField, "value ==[c] 'quartz'")
