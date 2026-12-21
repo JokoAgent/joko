@@ -10,9 +10,9 @@ const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); });
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
 function fixture() {
-  let value = create(contract.ListProviderSharesResponseSchema, { owned: [{ shareId: "share", providerName: "Shared Provider", members: [{ memberId: "member", generation: 1n, person: { name: "Member" }, status: "active" }],
-    requests: [{ requestId: "request", pairingCode: "0123", person: { name: "Applicant" }, status: "pending" }],
-    reshares: [{ id: "consent", memberId: "member", person: { name: "Third person" }, state: "pending" }] }] });
+  let value = create(contract.ListProviderSharesResponseSchema, { owned: [{ shareId: "share", backendId: "native", providerId: "provider", providerName: "Shared Provider", members: [{ memberId: "member", generation: 1n, person: { name: "Member" }, status: "active" }],
+    requests: [{ shareId: "share", requestId: "request", pairingCode: "0123", person: { name: "Applicant" }, status: "pending", expiresAtMs: BigInt(Date.now() + 300_000) }],
+    reshares: [{ shareId: "share", id: "consent", memberId: "member", person: { name: "Third person" }, state: "pending" }] }] });
   const list = vi.fn(async (_signal: AbortSignal) => value), refresh = vi.fn(async (_signal: AbortSignal) => value);
   const createLink = vi.fn(async () => create(contract.CreateProviderShareLinkResponseSchema, { link: contract.buildProviderSharingLink("http://127.0.0.1:4000", "a".repeat(43), `ed25519:${"a".repeat(64)}`), expiresAtMs: BigInt(Date.now() + 300_000) }));
   const decide = vi.fn(async () => { value = create(contract.ListProviderSharesResponseSchema, { owned: value.owned.map(row => ({ ...row, requests: [] })) }); return create(contract.DecideProviderShareRequestResponseSchema); });
@@ -22,12 +22,14 @@ function fixture() {
   const insights = vi.fn(async () => create(contract.GetReceivedProviderShareInsightsResponseSchema));
   const setTrust = vi.fn(async () => create(contract.SetReceivedProviderShareTrustResponseSchema));
   const api = { list, refresh, createLink, decide, member, reshare, preview, apply, insights, setTrust, withdraw: vi.fn(), leave: vi.fn() } as unknown as contract.ProviderSharingApi;
-  const catalog = create(contract.GetHostedAgentCatalogResponseSchema, { remoteControlEnabled: true, backends: [{ backendId: "native", displayName: "Native", providers: [{ providerId: "provider", displayName: "Provider", connected: true, remoteInvocationEnabled: true, models: [{ key: { providerId: "provider", modelId: "model" } }] }] }] });
-  return { api, catalog, list, refresh, createLink, decide, member, reshare, preview, apply, insights, setTrust };
+  const catalog = create(contract.GetHostedAgentCatalogResponseSchema, { format: 1, remoteControlEnabled: true, backends: [{ backendId: "native", nodeId: "original", instanceGeneration: 3n, displayName: "Native", providers: [{ providerId: "provider", displayName: "Provider", connected: true, remoteInvocationEnabled: true, models: [{ key: { providerId: "provider", modelId: "model" } }] }] }] });
+  const readCatalog = vi.fn(async () => catalog);
+  return { api, catalog, readCatalog, value, list, refresh, createLink, decide, member, reshare, preview, apply, insights, setTrust };
 }
 async function mount(f: ReturnType<typeof fixture>, nodeKey = "home") {
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
-  await act(async () => root.render(<ProviderSharingSettings api={f.api} nodeKey={nodeKey} nodeName="Owner" catalog={f.catalog} language="en" />)); return { container, root };
+  const render = async () => act(async () => root.render(<ProviderSharingSettings api={f.api} nodeKey={nodeKey} nodeName="Owner" catalog={f.catalog} readCatalog={f.readCatalog} language="en" />));
+  await render(); return { container, root, render };
 }
 function button(container: HTMLElement, label: string) { const result = [...container.querySelectorAll("button")].find(row => row.textContent === label); if (!result) throw new Error(`Missing ${label}`); return result; }
 async function privateLinkForm() {
@@ -151,6 +153,89 @@ it("requires the human comparison before approval and keeps member and original 
   await act(async () => approvals[0]!.click()); expect(f.decide).toHaveBeenCalledWith(expect.any(String), "request", true, expect.any(AbortSignal)); expect(f.reshare).not.toHaveBeenCalled();
   await act(async () => button(container, "Approve").click()); expect(f.reshare).toHaveBeenCalledWith(expect.any(String), "consent", true, expect.any(AbortSignal));
   await act(async () => button(container, "Pause").click()); expect(f.member).toHaveBeenCalledWith(expect.objectContaining({ shareId: "share", memberId: "member", generation: 1n, action: "pause" }), expect.any(AbortSignal));
+});
+it.each(["request", "resume", "reshare"])("blocks a Web %s grant after a silent provider replacement", async kind => {
+  const f = fixture();
+  if (kind === "resume") f.value.owned[0]!.members[0]!.status = "paused";
+  const { container } = await mount(f);
+  await act(async () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  f.readCatalog.mockResolvedValueOnce(create(contract.GetHostedAgentCatalogResponseSchema,
+    { ...f.catalog, backends: [{ ...f.catalog.backends[0]!, instanceGeneration: 4n }] }));
+  const controls = [...container.querySelectorAll("button")].filter(row => row.textContent === "Approve");
+  await act(async () => (kind === "resume" ? button(container, "Resume") : controls[kind === "request" ? 0 : 1]!).click());
+  expect(f.decide).not.toHaveBeenCalled();
+  expect(f.member).not.toHaveBeenCalled();
+  expect(f.reshare).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("The invitation or account changed");
+});
+it.each(["code", "withdrawn", "expired", "different account"])("rechecks the original pending Web request immediately before approval (%s)", async change => {
+  const f = fixture(), { container } = await mount(f);
+  await act(async () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  const share = f.value.owned[0]!, request = share.requests[0]!;
+  const requests = change === "withdrawn" ? [] : [{ ...request, pairingCode: change === "code" ? "4567" : request.pairingCode }];
+  if (change === "expired") vi.spyOn(Date, "now").mockReturnValue(Number(request.expiresAtMs));
+  f.list.mockResolvedValueOnce(create(contract.ListProviderSharesResponseSchema, { owned: [{ ...share, requests,
+    providerId: change === "different account" ? "replacement" : share.providerId }] }));
+  await act(async () => button(container, "Approve").click());
+  expect(f.decide).not.toHaveBeenCalled();
+  expect(container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
+});
+it.each(["instance", "code", "tab", "failed read"])("discards the Web pairing comparison after a change to the original %s", async change => {
+  const f = fixture(), { container, render } = await mount(f);
+  const compared = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  await act(async () => compared().click());
+  expect(button(container, "Approve").disabled).toBe(false);
+  if (change === "instance") {
+    f.catalog.backends[0]!.instanceGeneration++; await render();
+  } else if (change === "tab") {
+    for (const label of ["Received", "Shared by me"]) await act(async () => button(container, label).click());
+  } else {
+    if (change === "code") {
+      const original = f.value.owned[0]!;
+      f.refresh.mockResolvedValueOnce(create(contract.ListProviderSharesResponseSchema, { owned: [
+        { ...original, requests: [{ ...original.requests[0]!, pairingCode: "4567" }] }
+      ] }));
+    }
+    else f.refresh.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => button(container, "Refresh").click());
+  }
+  expect(compared().checked).toBe(false);
+  expect(button(container, "Approve").disabled).toBe(true);
+});
+it("keeps refusal and removal available without a grantable Web provider", async () => {
+  const f = fixture(); f.catalog.remoteControlEnabled = false;
+  const { container } = await mount(f);
+  expect([...container.querySelectorAll("button")].filter(row => row.textContent === "Approve").every(row => row.disabled)).toBe(true);
+  await act(async () => button(container, "Reject").click());
+  expect(f.decide).toHaveBeenCalledWith(expect.any(String), "request", false, expect.any(AbortSignal));
+  await act(async () => button(container, "Revoke and remove member").click());
+  expect(f.member).toHaveBeenCalledWith(expect.objectContaining({ action: "remove" }), expect.any(AbortSignal));
+});
+it.each(["member", "reshare"])("requires the original Web %s row to still match before restoring access", async kind => {
+  const f = fixture(), share = f.value.owned[0]!;
+  share.members[0]!.status = "paused";
+  const { container } = await mount(f);
+  const latest = structuredClone(f.value);
+  latest.owned[0]!.members[0]!.generation++;
+  latest.owned[0]!.reshares[0]!.state = "rejected";
+  f.list.mockResolvedValueOnce(latest);
+  const control = kind === "member" ? button(container, "Resume")
+    : [...container.querySelectorAll("button")].filter(row => row.textContent === "Approve")[1]!;
+  await act(async () => control.click());
+  expect(f.member).not.toHaveBeenCalled();
+  expect(f.reshare).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("The invitation or account changed");
+});
+it("discards a late grant preflight even after returning to the Web owner page", async () => {
+  const f = fixture(), { container } = await mount(f);
+  await act(async () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+  let release!: () => void;
+  f.list.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(f.value); }));
+  await act(async () => button(container, "Approve").click());
+  for (const label of ["Received", "Shared by me"]) await act(async () => button(container, label).click());
+  await act(async () => release());
+  expect(f.decide).not.toHaveBeenCalled();
+  expect(button(container, "Approve").disabled).toBe(true);
 });
 it("previews an invitation without submitting and only submits once after the explicit application", async () => {
   const f = fixture(), { container } = await mount(f); await act(async () => button(container, "Received").click());
