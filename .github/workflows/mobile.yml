@@ -167,6 +167,8 @@ jobs:
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose
           src/MobileNavigationFrame.test.tsx src/network.task-header.test.ts src/MobileInputHandoffPanel.test.tsx
+          src/use-mobile-partner-read.test.tsx src/mobile-directory-read-recovery.test.ts
+          src/mobile-partner-roster.test.ts src/mobile-partner-group-roster.test.ts
 
       - name: Verify partner call safe areas and the bilingual directory header
         run: >-

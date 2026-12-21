@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { EventSchema, MessageRole, type Event } from "@joko/contracts";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -52,10 +53,92 @@ async function render(active: MobilePartnerConversationTransport | undefined, vi
 afterEach(() => {
   if (root) act(() => root.unmount());
   container?.remove(); root = undefined as unknown as Root;
+  vi.useRealTimers();
 });
 
 describe("mobile Partner visible reads", () => {
-  it("does not expose an identity or read until metadata is confirmed, and recovers only on explicit retry", async () => {
+  it("recovers an ordinary task after transient directory failures without acknowledging a reply", async () => {
+    vi.useFakeTimers();
+    const active = transport();
+    vi.mocked(active.resolve).mockRejectedValueOnce(new ConnectError("busy", Code.Unavailable))
+      .mockRejectedValueOnce(new ConnectError("timeout", Code.DeadlineExceeded)).mockResolvedValueOnce(undefined);
+    await render(active, ["latest"]);
+    expect(reading.ready).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(749));
+    expect(active.resolve).toHaveBeenCalledTimes(2);
+    expect(reading.ready).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(reading).toMatchObject({ ready: true, failed: false, partner: undefined });
+    expect(active.acknowledge).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels stalled metadata reads and drops their late identity after the original task recovers", async () => {
+    vi.useFakeTimers();
+    const active = transport();
+    let finish!: () => void;
+    vi.mocked(active.resolve).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(partner); }))
+      .mockResolvedValueOnce(undefined);
+    await render(active, ["latest"]);
+    const first = vi.mocked(active.resolve).mock.calls[0]![0];
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(first.aborted).toBe(true);
+    expect(reading).toMatchObject({ ready: false, failed: true });
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    await act(async () => finish());
+    expect(reading).toMatchObject({ ready: true, failed: false, partner: undefined });
+    expect(active.acknowledge).not.toHaveBeenCalled();
+  });
+
+  it("bounds directory retries and retires them on owner change, manual retry and leaving the task", async () => {
+    vi.useFakeTimers();
+    const busy = new ConnectError("busy", Code.Unavailable);
+    const first = transport(), second = transport("next");
+    vi.mocked(first.resolve).mockRejectedValue(busy);
+    vi.mocked(second.resolve).mockRejectedValue(busy);
+    await render(first, ["latest"]);
+    await render(second, ["latest"]);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(first.resolve).toHaveBeenCalledOnce();
+    expect(second.resolve).toHaveBeenCalledTimes(6);
+    expect(reading).toMatchObject({ failed: true, ready: false });
+    await act(async () => reading.retry());
+    vi.mocked(second.resolve).mockResolvedValueOnce(partner);
+    await act(async () => reading.retry());
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(second.resolve).toHaveBeenCalledTimes(8);
+    expect(second.acknowledge).toHaveBeenCalledOnce();
+    await render(first, ["latest"]);
+    await render(undefined, []);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(first.resolve).toHaveBeenCalledTimes(2);
+    expect(first.acknowledge).not.toHaveBeenCalled();
+  });
+
+  it.each([Code.PermissionDenied, Code.Unauthenticated, Code.InvalidArgument])("does not retry directory rejection %i", async code => {
+    vi.useFakeTimers();
+    const active = transport();
+    vi.mocked(active.resolve).mockRejectedValueOnce(new ConnectError("rejected", code));
+    await render(active, ["latest"]);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(active.resolve).toHaveBeenCalledOnce();
+    expect(reading).toMatchObject({ ready: false, failed: true });
+    expect(active.acknowledge).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a transport error caused by a trust failure", async () => {
+    vi.useFakeTimers();
+    const active = transport();
+    const cause = Object.assign(new Error("identity mismatch"), { name: "EndpointTrustError" });
+    vi.mocked(active.resolve).mockRejectedValueOnce(new ConnectError("failed", Code.Unavailable, undefined, undefined, cause));
+    await render(active, ["latest"]);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(active.resolve).toHaveBeenCalledOnce();
+    expect(reading).toMatchObject({ ready: false, failed: true });
+    expect(active.acknowledge).not.toHaveBeenCalled();
+  });
+
+  it("does not expose an identity or read after invalid metadata, and recovers only on explicit retry", async () => {
     const active = transport();
     vi.mocked(active.resolve).mockRejectedValueOnce(new Error("metadata unavailable"));
     await render(active, ["latest"]);
@@ -94,12 +177,14 @@ describe("mobile Partner visible reads", () => {
   });
 
   it("keeps failed reads unread until an explicit retry", async () => {
+    vi.useFakeTimers();
     const active = transport();
-    vi.mocked(active.acknowledge).mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(active.acknowledge).mockRejectedValueOnce(new ConnectError("offline", Code.Unavailable));
     await render(active, ["first"]);
     expect(reading.failed).toBe(true);
     expect(reading.partner?.activity.readThroughCursor).toBe(0n);
     await render(active, ["latest"]);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(active.acknowledge).toHaveBeenCalledOnce();
     await act(async () => reading.retry());
     expect(active.acknowledge).toHaveBeenCalledTimes(2);

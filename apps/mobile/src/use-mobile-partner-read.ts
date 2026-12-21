@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { entryTransportUnavailable } from "@joko/connection-transport/entries";
 import type { Event } from "@joko/contracts";
+import { readMobileDirectory } from "./mobile-directory-read-recovery";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
 import { mobilePartnerVisibleReply, type MobilePartnerConversationTransport,
   type MobilePartnerVisibleReply } from "./mobile-partner-conversation";
+
+const IDENTITY_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000] as const;
 
 interface ReadState {
   readonly ownerKey?: string;
@@ -29,17 +33,32 @@ export function useMobilePartnerIdentity(transport: MobilePartnerConversationTra
   useEffect(() => {
     setState({ ownerKey: transport?.ownerKey, failed: false });
     if (!transport) return;
-    const controller = new AbortController();
     const ownerKey = transport.ownerKey;
-    void transport.resolve(controller.signal).then((resolved) => {
-      if (controller.signal.aborted || contextRef.current.transport?.ownerKey !== ownerKey) return;
-      setState({ ownerKey, partner: resolved, failed: false, resolved: true });
-    }).catch(() => {
-      if (!controller.signal.aborted && contextRef.current.transport?.ownerKey === ownerKey) {
+    let flight: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
+    // Both ordinary tasks and Partner conversations need this lookup before
+    // showing messages. Only repeat the lookup, never a read acknowledgement.
+    const resolve = (): void => {
+      if (contextRef.current.transport?.ownerKey !== ownerKey) return;
+      const request = new AbortController();
+      flight = request;
+      void readMobileDirectory(request.signal, () => transport.resolve(request.signal)).then(resolved => {
+        if (request.signal.aborted || contextRef.current.transport?.ownerKey !== ownerKey) return;
+        setState({ ownerKey, partner: resolved, failed: false, resolved: true });
+      }, (error: unknown) => {
+        if (request.signal.aborted || contextRef.current.transport?.ownerKey !== ownerKey) return;
+        request.abort();
         setState({ ownerKey, failed: true });
-      }
-    });
-    return () => { controller.abort(); };
+        const delay = IDENTITY_RETRY_DELAYS_MS[failures++];
+        if (delay !== undefined && entryTransportUnavailable(error)) timer = setTimeout(resolve, delay);
+      });
+    };
+    resolve();
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      flight?.abort();
+    };
   }, [transport?.ownerKey, attempt]);
 
   return { partner, ready: transport === undefined || state.ownerKey === transport.ownerKey && state.resolved === true,

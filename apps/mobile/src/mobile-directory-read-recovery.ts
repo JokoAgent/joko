@@ -16,7 +16,7 @@ export function readMobileDirectory<T>(signal: AbortSignal, read: () => Promise<
     const fail = (error: unknown): void => { cleanup(); reject(error); };
     const cancel = (): void => fail(signal.reason ?? new Error("The directory read was cancelled."));
     if (signal.aborted) { cancel(); return; }
-    timer = setTimeout(() => fail(new Error("The directory read timed out.")), MOBILE_DIRECTORY_STARTUP_TIMEOUT_MS);
+    timer = setTimeout(() => fail(new ConnectError("The directory read timed out.", Code.DeadlineExceeded)), MOBILE_DIRECTORY_STARTUP_TIMEOUT_MS);
     signal.addEventListener("abort", cancel, { once: true });
     void Promise.resolve().then(() => { signal.throwIfAborted(); return read(); })
       .then(value => { cleanup(); resolve(value); }, fail);
