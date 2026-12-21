@@ -65,7 +65,7 @@ export function parsePartnerNetworkInvitation(input: string): { origin: string; 
 
 /** Every foreign call is scoped to one current room membership, never a Connection. */
 export class PartnerNetworkHost {
-  readonly #invites = new Map<string, { fingerprint: string; value: contract.InvitePartnerNetworkResponse }>();
+  readonly #invites = new Map<string, { fingerprint: string; digest: string; invitation: string }>();
   readonly #mediaFlights = new Map<string, Promise<unknown>>();
   constructor(readonly options: { storage: PartnerNetworkStore; serverId: string; origin: string | (() => string); endpointPublicKey: string; mediaDirectory: string;
     partner: (id: string) => { id: string; name: string; description: string }; artifacts?: ArtifactStore }) {}
@@ -100,12 +100,19 @@ export class PartnerNetworkHost {
     const authority = this.storage.assertJoined(request.roomId, actorId).actor;
     if (!["owner", "admin"].includes(authority.role)) throw new PartnerNetworkStoreError("denied");
     const key = networkHash([request.roomId, actorId, request.operationId]), fingerprint = networkHash([request.roomId, actorId, request.expectedRevision.toString(), request.reusable, request.lifetimeMs.toString()]);
-    const old = this.#invites.get(key); if (old) { if (old.fingerprint !== fingerprint) throw new PartnerNetworkStoreError("changed"); return old.value; }
+    const old = this.#invites.get(key);
+    if (old) {
+      if (old.fingerprint !== fingerprint) throw new PartnerNetworkStoreError("changed");
+      // Keep the original secret and entrance, but only the store knows if the link is still usable.
+      return create(contract.InvitePartnerNetworkResponseSchema, { link: networkLink(this.storage.link(old.digest)), invitation: old.invitation });
+    }
     const secret = randomBytes(32).toString("base64url"), link = this.storage.invite({ operationId: request.operationId, roomId: request.roomId, actorId,
       expectedRevision: networkInteger(request.expectedRevision), digest: networkDigest(secret), reusable: request.reusable, lifetimeMs: networkInteger(request.lifetimeMs) || (request.reusable ? 0 : 86400_000) });
     if (link.digest !== networkDigest(secret)) throw new ConnectError("The original invitation reply is no longer available. Create a new invitation explicitly.", Code.FailedPrecondition);
     const value = create(contract.InvitePartnerNetworkResponseSchema, { link: networkLink(link), invitation: buildPartnerNetworkInvitation({ origin: this.#origin(), serverId: this.options.serverId, secret, endpointPublicKey: this.options.endpointPublicKey }) });
-    this.#invites.set(key, { fingerprint, value }); setTimeout(() => this.#invites.delete(key), 60_000).unref(); return value;
+    this.#invites.set(key, { fingerprint, digest: link.digest, invitation: value.invitation });
+    setTimeout(() => this.#invites.delete(key), 60_000).unref();
+    return value;
   }
   inspect(invitation: string): contract.PreviewPartnerNetworkResponse {
     const parsed = parsePartnerNetworkInvitation(invitation);

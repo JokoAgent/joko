@@ -12,9 +12,9 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
 const authority = () => ({ signal: new AbortController().signal, assertCurrent() {} });
 
-async function fixture(origin: string | (() => string) = "http://127.0.0.1") {
+async function fixture(origin: string | (() => string) = "http://127.0.0.1", now = Date.now) {
   const root = await mkdtemp(join(tmpdir(), "joko-network-media-")), store = new OperationalStore(":memory:");
-  const options = { storage: new PartnerNetworkStore(store), serverId: "media-owner", origin,
+  const options = { storage: new PartnerNetworkStore(store, now), serverId: "media-owner", origin,
     endpointPublicKey: `ed25519:${"a".repeat(64)}`,
     mediaDirectory: join(root, "media"), partner: (id: string) => ({ id, name: "Partner", description: "" }) };
   let host = new PartnerNetworkHost(options);
@@ -25,7 +25,7 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1") {
   const directory = join(options.mediaDirectory, room.id), path = join(directory, id.replace(":", "-"));
   cleanups.push(async () => { await host.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   return { store, room, request, id, directory, path, get host() { return host; },
-    async restart() { await host.close(); host = new PartnerNetworkHost({ ...options, storage: new PartnerNetworkStore(store) }); } };
+    async restart() { await host.close(); host = new PartnerNetworkHost({ ...options, storage: new PartnerNetworkStore(store, now) }); } };
 }
 
 it("publishes invitations for an existing room through the live entrance without rewriting its stored authority", async () => {
@@ -41,6 +41,27 @@ it("publishes invitations for an existing room through the live entrance without
   const fresh = parsePartnerNetworkInvitation(f.host.invite(create(contract.InvitePartnerNetworkRequestSchema, { ...request, operationId: "fallback-invite" }), f.host.selfId).invitation);
   expect(fresh.origin).toBe(origin);
   expect(f.host.inspect(issued.invitation).room?.hostOrigin).toBe(origin);
+});
+
+it.each(["revoke-link", "archive", "consumed", "expired"])("does not replay a cached active invitation after %s", async change => {
+  let now = Date.now();
+  const { host, room } = await fixture(undefined, () => now);
+  const request = create(contract.InvitePartnerNetworkRequestSchema, {
+    operationId: "original-link", roomId: room.id, expectedRevision: room.revision, lifetimeMs: 60_000n
+  });
+  const issued = host.invite(request, host.selfId);
+  expect(host.invite(request, host.selfId)).toEqual(issued);
+  if (change === "expired") now += 60_000;
+  else if (change === "consumed") {
+    host.accept(create(contract.AcceptPartnerNetworkRequestSchema, { operationId: "use-once", invitation: issued.invitation,
+      homeServerId: "other-home", displayName: "Visitor", credentialSha256: "b".repeat(64) }));
+  } else {
+    await host.manage(create(contract.ManagePartnerNetworkRequestSchema, { operationId: "retire", action: change,
+      roomId: room.id, expectedRevision: room.revision, value: change === "revoke-link" ? issued.link!.id : "" }), host.selfId, true);
+  }
+  const reason = expect.objectContaining({ code: change === "expired" ? "expired" : "denied" });
+  expect(() => host.inspect(issued.invitation)).toThrow(reason);
+  expect(() => host.invite(request, host.selfId)).toThrow(reason);
 });
 
 it("serializes a begin and write queued in the same tick under the derived media ID", async () => {
