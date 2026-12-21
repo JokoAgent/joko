@@ -32,7 +32,8 @@ function setup() {
     readPartnerNetworkFailures: vi.fn(async (_request: Partial<wire.ReadPartnerNetworkFailuresRequest>) => create(wire.ReadPartnerNetworkFailuresResponseSchema)),
     configurePartnerNetworkProject: vi.fn(async () => create(wire.ConfigurePartnerNetworkProjectResponseSchema)),
     invitePartnerNetwork: vi.fn(async (_request: Partial<wire.InvitePartnerNetworkRequest>) => create(wire.InvitePartnerNetworkResponseSchema, { invitation: "joko://conversation/join#retained", link: { id: "invite", roomId: room.id, state: "active", reusable: true, expiresAtMs: 0n } })),
-    previewPartnerNetwork: vi.fn(async () => create(wire.PreviewPartnerNetworkResponseSchema, { room, link: { id: "link", roomId: "room" } })),
+    previewPartnerNetwork: vi.fn(async () => create(wire.PreviewPartnerNetworkResponseSchema, {
+      room: { ...room, selfId: "" }, link: { id: "link", roomId: "room", state: "active" } })),
     joinPartnerNetwork: vi.fn(async (_request: Partial<wire.JoinPartnerNetworkRequest>) => create(wire.JoinPartnerNetworkResponseSchema, { room: { ...room, joinId: "joined" } })) };
   const controller = { partnerNetwork: api as unknown as PartnerNetworkApi, state: { effectiveLocale: "en", activeProfile: { id: crypto.randomUUID(), deviceId: "browser", serverId: "authority" }, connectionGeneration: 1 },
     listPartners: vi.fn(async () => ({ partners: [] })), navigate: vi.fn() } as unknown as AppController;
@@ -414,7 +415,8 @@ describe("Shared conversation UI receipts", () => {
     const replacement = create(wire.PartnerNetworkRoomSchema, { ...room, id: "second-room", name: "Second group", joinId: "guest" });
     let release!: (response: wire.PreviewPartnerNetworkResponse) => void;
     f.api.previewPartnerNetwork.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
-      .mockResolvedValueOnce(create(wire.PreviewPartnerNetworkResponseSchema, { room: { ...replacement, joinId: "", selfId: "" } }));
+      .mockResolvedValueOnce(create(wire.PreviewPartnerNetworkResponseSchema, { room: { ...replacement, joinId: "", selfId: "" },
+        link: { roomId: replacement.id, state: "active" } }));
     f.api.joinPartnerNetwork.mockResolvedValueOnce(create(wire.JoinPartnerNetworkResponseSchema, { room: replacement }));
     const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
     await act(async () => { button("Enter invitation link…", view.element).click(); });
@@ -442,6 +444,32 @@ describe("Shared conversation UI receipts", () => {
     });
     expect(f.api.joinPartnerNetwork).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invitation: second }), expect.anything());
   });
+  it.each(["revoked", "wrong room", "expired", "expires before confirmation"])(
+    "does not accept an invalid invitation preview (%s)", async problem => {
+      const f = setup(), now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      f.api.previewPartnerNetwork.mockResolvedValue(create(wire.PreviewPartnerNetworkResponseSchema, {
+        room: { ...room, selfId: "" }, link: { roomId: problem === "wrong room" ? "other" : room.id,
+          state: problem === "revoked" ? "revoked" : "active", expiresAtMs: BigInt(problem === "expired" ? now : now + 60_000) }
+      }));
+      const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+      await act(async () => button("Enter invitation link…", view.element).click());
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      const inputs = dialog.querySelectorAll<HTMLInputElement>("input");
+      await fill(inputs[0]!, "joko://conversation/join#original"); await fill(inputs[1]!, "Guest");
+      await act(async () => {
+        button("Read invitation", dialog).click();
+        await vi.waitFor(() => expect(f.api.previewPartnerNetwork).toHaveBeenCalledOnce());
+      });
+      if (problem === "expires before confirmation") {
+        clock.mockReturnValue(now + 60_000);
+        await act(async () => { button("Accept and join", dialog).click(); await settle(); });
+      }
+      expect(dialog.querySelector('[role="alert"]')?.textContent).toMatch(/invalid|expired/u);
+      expect(dialog.textContent).not.toContain("Accept and join");
+      expect(f.api.joinPartnerNetwork).not.toHaveBeenCalled();
+      expect(f.controller.navigate).not.toHaveBeenCalled();
+    });
   it.each(["wrong group", "wrong host", "missing receipt", "left", "no membership"])(
     "never opens an unverified invitation response (%s)", async problem => {
       const f = setup();

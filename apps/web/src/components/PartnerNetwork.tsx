@@ -181,6 +181,22 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
   const lifetime = useRef(new AbortController());
   const invitationVersion = useRef(0);
   const journal = useMemo(() => new PartnerNetworkEntryJournal(window.localStorage, owner), [owner]);
+  const expiresAt = preview?.link?.expiresAtMs ?? 0n;
+  useEffect(() => {
+    if (busy || !expiresAt) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expire = () => {
+      const remaining = expiresAt - BigInt(Date.now());
+      if (remaining > 0n) {
+        timer = setTimeout(expire, Math.min(Number(remaining), 2_147_483_647));
+        return;
+      }
+      setPreview(undefined);
+      setError(m.inviteExpired);
+    };
+    expire();
+    return () => clearTimeout(timer);
+  }, [busy, expiresAt, m.inviteExpired]);
   useLayoutEffect(() => {
     const active = new AbortController();
     lifetime.current = active;
@@ -196,13 +212,22 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
       if (kind === "join" && !preview && !retained) {
         const result = await api.previewPartnerNetwork({ invitation }, { signal });
         if (!current()) return;
-        if (!result.room) throw new Error(m.unavailable);
+        if (!result.room?.id || !result.room.hostServerId || result.room.state !== "active"
+          || result.link?.roomId !== result.room.id || result.link.state !== "active") {
+          setError(m.inviteInvalid); return;
+        }
         if (result.room.joinId) {
-          if (!result.room.selfId || result.room.availability !== "available" || result.room.state !== "active"
-            || result.link?.roomId !== result.room.id || result.link.state !== "active") throw new Error(m.unavailable);
+          if (!result.room.selfId || result.room.availability !== "available") throw new Error(m.unavailable);
           onJoined(result.room);
+        } else if (result.link.expiresAtMs && result.link.expiresAtMs <= BigInt(Date.now())) {
+          setError(m.inviteExpired);
         } else setPreview(result);
         return;
+      }
+      // Recheck the clock even if the expiry timer was suspended. An operation
+      // already in the journal still needs its original receipt after expiry.
+      if (!retained && expiresAt && expiresAt <= BigInt(Date.now())) {
+        setPreview(undefined); setError(m.inviteExpired); return;
       }
       const operationId = retained ?? await journal.prepare(body); if (!current()) return;
       const result = kind === "create" ? await api.createPartnerNetwork({ operationId, name, displayName, partnerIds: selected }, { signal })
