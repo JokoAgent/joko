@@ -10,6 +10,7 @@ import { moveTablistSelection } from "./tablist-navigation.js";
 import { RemoteModelAccessEditor } from "./RemoteModelAccessEditor.js";
 import { ProviderSharingInsights } from "./ProviderSharingInsights.js";
 import { ProviderShareNoteEditor } from "./ProviderShareNoteEditor.js";
+import { ProviderShareRosterExport } from "./ProviderShareRosterExport.js";
 import { useReceivedProviderNotes, type LocalSharingOwner } from "./received-provider-notes.js";
 import "./provider-sharing.css";
 
@@ -208,6 +209,7 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
     return confirmed;
   };
   const disabled = busy || loading;
+  const localSharing = localOwner && window.jokoDesktop?.providerSharing;
   return <section className="provider-sharing-settings" aria-labelledby="provider-sharing-heading">
     <div className="settings-section-heading"><h3 id="provider-sharing-heading">{text.title}</h3><p>{text.body}</p></div>
     <div className="settings-actions"><div role="tablist" aria-label={text.title} className="settings-actions">
@@ -231,6 +233,11 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
       </form>
       {value?.owned.map(share => <article className="settings-card" key={share.shareId}>
         <h4>{share.providerName}</h4>
+        {localOwner && localSharing?.exportRoster && share.members.length > 0 && !error && !catalogFailed &&
+          <ProviderShareRosterExport owner={localOwner} bridge={localSharing} shareId={share.shareId}
+            key={JSON.stringify([localOwner.profileId, localOwner.serverId, String(share.generation), String(share.revision),
+              share.memberNotes.map(note => [note.memberId, String(note.revision)])])}
+            disabled={disabled} chinese={!!language?.startsWith("zh")} />}
         {share.requests.map(request => <div className="provider-sharing-person" key={request.requestId}>
           <p><strong>{request.person?.name}</strong> · {text.applying}</p><p>{text.compare}</p><output className="provider-sharing-code" aria-label={text.code}>{request.pairingCode}</output>
           <label className="provider-sharing-compare"><input type="checkbox" checked={compared.has(request.requestId)} onChange={event => setCompared(previous => { const next = new Set(previous); if (event.target.checked) next.add(request.requestId); else next.delete(request.requestId); return next; })} disabled={disabled || !canGrant(share) || !pending(share, request, now)} />{text.compared}</label>

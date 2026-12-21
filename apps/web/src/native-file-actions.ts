@@ -27,7 +27,7 @@ type NativeFileOpenWithHost = Pick<
 const nativeFileOpenApplicationListOwners = new WeakMap<NativeFileOpenApplicationList, NativeFileOpenWithHost>();
 const nativeFileActionOrdinals = new WeakMap<Document, number>();
 
-function nextNativeFileActionId(owner: Document): string {
+export function nextNativeFileActionId(owner: Document): string {
   const ordinal = (nativeFileActionOrdinals.get(owner) ?? 0) + 1;
   const id = nativeFileActionRequestId(ordinal, owner.defaultView!.crypto.randomUUID());
   nativeFileActionOrdinals.set(owner, ordinal);

@@ -536,6 +536,8 @@ interface JokoDesktopApi {
   readonly voiceConversation?: { control(serverId: string, bytes: Uint8Array): Promise<Uint8Array> };
   readonly productFeedback?: { manage(serverId: string, bytes: Uint8Array): Promise<Uint8Array> };
   readonly providerSharing?: {
+    exportRoster(profileId: string, serverId: string, requestId: string, shareId: string): Promise<boolean>;
+    cancelRoster(requestId: string): Promise<void>;
     receivedNotes(profileId: string, serverId: string, bytes: Uint8Array): Promise<Uint8Array>;
   };
   readonly deviceTerminalSettings?: (bytes?: Uint8Array) => Promise<Uint8Array>;

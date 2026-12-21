@@ -34,6 +34,74 @@ async function mount(f: ReturnType<typeof fixture>, nodeKey = "home") {
   await render(); return { container, root, render };
 }
 function button(container: HTMLElement, label: string) { const result = [...container.querySelectorAll("button")].find(row => row.textContent === label); if (!result) throw new Error(`Missing ${label}`); return result; }
+async function localRoster() {
+  const f = fixture();
+  const exportRoster = vi.fn(async (_profile: string, _server: string, _id: string, _share: string) => true);
+  const cancelRoster = vi.fn(async (_id: string) => {});
+  vi.stubGlobal("jokoDesktop", { providerSharing: { exportRoster, cancelRoster } });
+  const state = { activeProfile: { id: "local", serverId: "server", origin: "http://127.0.0.1", name: "Home", managedLocal: true },
+    connectionState: "connected", connectionGeneration: 1, effectiveLocale: "en",
+    managedOrchestratorStatus: { state: "ready", connection: { profileId: "local", serverId: "server" } } };
+  const controller = { state, providerSharing: f.api, readProviderSharingCatalog: f.readCatalog } as unknown as AppController;
+  const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+  roots.push(root);
+  const render = async () => act(async () => root.render(<ProviderSharingOwnerSettings controller={controller} />));
+  await render();
+  const label = "Export member roster (CSV)";
+  const click = async () => act(async () => button(container, label).click());
+  return { ...f, container, label, state, exportRoster, cancelRoster, render, click };
+}
+it("offers roster export only for the local owner with current members and a readable directory", async () => {
+  const f = await localRoster();
+  expect(f.container.textContent).toContain(f.label);
+  f.state.activeProfile.managedLocal = false;
+  await f.render();
+  expect(f.container.textContent).not.toContain(f.label);
+  f.state.activeProfile.managedLocal = true;
+  f.state.managedOrchestratorStatus.connection.profileId = "other";
+  await f.render();
+  expect(f.container.textContent).not.toContain(f.label);
+  f.state.managedOrchestratorStatus.connection.profileId = "local";
+  f.refresh.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => button(f.container, "Refresh").click());
+  expect(f.container.textContent).not.toContain(f.label);
+  f.value.owned[0]!.members = [];
+  await act(async () => button(f.container, "Refresh").click());
+  expect(f.container.textContent).not.toContain(f.label);
+  expect(f.exportRoster).not.toHaveBeenCalled();
+});
+it("sends only local identities to the roster picker, distinguishes cancellation and permits a fresh retry", async () => {
+  const f = await localRoster();
+  f.exportRoster.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("changed"));
+  await f.click();
+  const request = f.exportRoster.mock.calls[0]!;
+  expect(request).toEqual(["local", "server", expect.any(String), "share"]);
+  expect(contract.nativeFileActionSequence(request[2])).toBeGreaterThan(0);
+  expect(f.container.textContent).not.toContain("Member roster saved.");
+  expect(f.container.querySelector('[role="alert"]')).toBeNull();
+  await f.click();
+  expect(f.container.querySelector('[role="alert"]')?.textContent).toContain("Could not confirm the save");
+  await f.click();
+  expect(new Set(f.exportRoster.mock.calls.map(call => call[2])).size).toBe(3);
+  expect(f.container.textContent).toContain("Member roster saved.");
+  expect(f.container.querySelector('[role="alert"]')).toBeNull();
+});
+it("retires the original local roster request on disconnect and drops its late receipt after reconnect", async () => {
+  const f = await localRoster();
+  let finish!: (saved: boolean) => void;
+  f.exportRoster.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await f.click();
+  expect(button(f.container, f.label).disabled).toBe(true);
+  f.state.connectionState = "disconnected";
+  await f.render();
+  expect(f.cancelRoster).toHaveBeenCalledWith(f.exportRoster.mock.calls[0]![2]);
+  f.state.connectionState = "connected";
+  f.state.connectionGeneration++;
+  await f.render();
+  await act(async () => finish(true));
+  expect(f.container.textContent).not.toContain("Member roster saved.");
+  expect(button(f.container, f.label).disabled).toBe(false);
+});
 it("retries the original owner catalog from Refresh without granting against a failed or disconnected directory", async () => {
   const f = fixture();
   const state = { activeProfile: { id: "profile", serverId: "source", origin: "https://owner.test", name: "Owner" },

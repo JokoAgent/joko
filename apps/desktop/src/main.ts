@@ -440,6 +440,8 @@ import {
 } from "@joko/device-peer/private-files";
 import { materializeDesktopDeepLinkNavigation } from "./portable-deep-link-materialization.js";
 import { isPortableSessionSaveRequestId, PortableSessionSave, portableSessionSaveName } from "./portable-session-save.js";
+import { NativeFileActionRequests } from "./native-file-action-requests.js";
+import { exportProviderShareRoster } from "./provider-share-roster.js";
 import { DesktopTaskSharingInvitationBuffer } from "./task-sharing-invitation.js";
 import { verifyPackagedSmokeTaskSharing } from "./packaged-smoke-task-sharing.js";
 import {
@@ -1125,6 +1127,7 @@ let nativeWorkspaceFileSource: NativeWorkspaceFileSource | undefined;
 let nativeWorkspaceDirectoryDownload: NativeWorkspaceDirectoryDownload | undefined;
 let windowsOpenWithApps: WindowsOpenWithApps | undefined;
 const nativeFileActionScopes = new WeakMap<WebContents, NativeFileActionScope>();
+const rosterExports = new NativeFileActionRequests<boolean>();
 const desktopPerformanceRecording = new DesktopPerformanceRecording(
   contentTracing, () => app.getPath("temp"), () => join(app.getPath("userData"), "performance-recordings"),
   (file) => shell.showItemInFolder(file)
@@ -9512,6 +9515,43 @@ function registerIpc(): void {
     documents.add(windowId);
     return desktopVoiceConversationHost.request(serverId, windowId, bytes, assertDocument);
   });
+  ipcMain.handle("joko:provider-sharing:export-roster", async (event, occurrence: unknown, profileId: unknown, serverId: unknown,
+    requestId: unknown, shareId: unknown) => {
+    const document = assertLocalSharingOwner(event, occurrence, profileId, serverId);
+    assertFocusedTrustedIpcSender(event);
+    const owner = trustedApplicationWindowForContents(event.sender);
+    if (!owner || typeof requestId !== "string" || typeof shareId !== "string" || !shareId.trim() || shareId.length > 256) {
+      throw new Error("Invalid roster export request.");
+    }
+    const scope = nativeFileActionScope(event);
+    const target = JSON.stringify([profileId, serverId, shareId]);
+    const replay = rosterExports.replay(scope, requestId, target);
+    if (replay !== undefined) return replay;
+    const abort = new AbortController();
+    const result = withLocalDesktopHostTransport(event, document, async (transport, signal, _origin, assertCurrent) => {
+      const rpc = createClient(ProviderSharingService, transport);
+      const receipt = await exportProviderShareRoster(shareId,
+        async () => (await rpc.listProviderShares({}, { signal: AbortSignal.any([signal, abort.signal]) })).owned,
+        async defaultPath => {
+          const choice = await dialog.showSaveDialog(owner, { defaultPath, filters: [{ name: "CSV", extensions: ["csv"] }] });
+          return choice.canceled ? undefined : choice.filePath;
+        }, () => {
+          abort.signal.throwIfAborted();
+          assertCurrent();
+          if (!scope.isCurrent()) throw new Error("The export window changed.");
+        });
+      if (!receipt) return false;
+      if (scope.isCurrent()) reportNativeSaveFinalization(owner, receipt);
+      return true;
+    });
+    rosterExports.add(scope, requestId, target, abort, result);
+    return result;
+  });
+  ipcMain.handle("joko:provider-sharing:cancel-roster", (event, occurrence: unknown, requestId: unknown) => {
+    assertCurrentMainApplicationDocumentSender(event, occurrence);
+    const scope = nativeFileActionScopes.get(event.sender);
+    if (scope && typeof requestId === "string") rosterExports.cancel(scope.id, requestId);
+  });
   ipcMain.handle("joko:provider-sharing:received-notes", async (event, occurrence: unknown, profileId: unknown, serverId: unknown, bytes: unknown) => {
     const document = assertLocalSharingOwner(event, occurrence, profileId, serverId);
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > 4096) throw new Error("Invalid local note request.");
@@ -12621,6 +12661,7 @@ function nativeFileActionScope(event: IpcMainInvokeEvent): NativeFileActionScope
     nativeWorkspaceFileSource?.retireScope(scope.id);
     nativeWorkspaceDirectoryDownload?.retireScope(scope.id);
     portableSessionSave.retire(scope);
+    rosterExports.retireScope(scope.id);
     if (nativeFileActionScopes.get(contents) === scope) nativeFileActionScopes.delete(contents);
     contents.removeListener("did-start-navigation", navigate);
     contents.removeListener("destroyed", retire);

@@ -574,6 +574,19 @@ const desktopApi = Object.freeze({
     }
   }) }),
   ...(mainDocumentOccurrence === undefined ? {} : { providerSharing: Object.freeze({
+    exportRoster: (profileId: string, serverId: string, requestId: string, shareId: string): Promise<boolean> => {
+      if (typeof profileId !== "string" || typeof serverId !== "string" || !isNativeFileActionRequestId(requestId)
+        || typeof shareId !== "string" || !shareId.trim() || shareId.length > 256) return Promise.reject(new Error("Invalid roster export request."));
+      return ipcRenderer.invoke("joko:provider-sharing:export-roster", mainDocumentOccurrence, profileId, serverId, requestId, shareId)
+        .then((saved: unknown) => {
+          if (typeof saved !== "boolean") throw new Error("Invalid roster export receipt.");
+          return saved;
+        });
+    },
+    cancelRoster: (requestId: string): Promise<void> => {
+      if (!isNativeFileActionRequestId(requestId)) return Promise.reject(new Error("Invalid roster export request."));
+      return ipcRenderer.invoke("joko:provider-sharing:cancel-roster", mainDocumentOccurrence, requestId).then(() => undefined);
+    },
     receivedNotes: (profileId: string, serverId: string, bytes: Uint8Array): Promise<Uint8Array> => {
       if (typeof profileId !== "string" || typeof serverId !== "string" || !(bytes instanceof Uint8Array) || bytes.byteLength > 4096) {
         return Promise.reject(new Error("Invalid local note request."));
