@@ -442,7 +442,20 @@ async function runNativeScenario(): Promise<void> {
   await waitNode(item => item.className === "android.widget.EditText" && shows(item, nativeTerminal.command), "the exact native terminal command");
   if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
   await tap("Send");
-  await waitNode(item => shows(item, nativeTerminal.output), "the original device PTY output", 25_000);
+  // Keep the exact row as the only success condition. On timeout, distinguish
+  // a missing accessibility tree from a merged row without logging PTY text.
+  await waitFor(async () => {
+    const observed = await nodes();
+    const labels = observed.flatMap(item => [item.text, item.contentDescription]);
+    return {
+      exact: observed.some(item => shows(item, nativeTerminal.output)),
+      nodeCount: observed.length,
+      webView: observed.some(item => item.className === "android.webkit.WebView"),
+      editor: observed.some(item => item.className === "android.widget.EditText" && shows(item, "Terminal input")),
+      embedded: labels.some(label => label?.includes(nativeTerminal.output)),
+      padded: labels.some(label => label?.trim() === nativeTerminal.output)
+    };
+  }, result => result.exact, "the original device PTY output", 25_000);
   await screenshot("device-terminal");
   await tap("Close terminal");
   await waitNode(item => shows(item, "Terminal ended."), "the confirmed device terminal close");
