@@ -23,6 +23,9 @@ service ProviderSharingService {
   rpc GetReceivedProviderShareInsights(GetReceivedProviderShareInsightsRequest) returns (GetReceivedProviderShareInsightsResponse);
   rpc SetReceivedProviderShareTrust(SetReceivedProviderShareTrustRequest) returns (SetReceivedProviderShareTrustResponse);
   rpc SetProviderShareMemberNote(SetProviderShareMemberNoteRequest) returns (SetProviderShareMemberNoteResponse);
+  // Requires the managed desktop's additional host proof. These labels belong
+  // to the recipient, never to the issuing Home or an ordinary paired client.
+  rpc ManageReceivedProviderShareNotes(ManageReceivedProviderShareNotesRequest) returns (ManageReceivedProviderShareNotesResponse);
 }
 service ProviderSharingGuestService {
   rpc InspectProviderShare(InspectProviderShareRequest) returns (InspectProviderShareResponse);
@@ -115,6 +118,28 @@ message SetProviderShareMemberNoteRequest {
   string note = 6;
 }
 message SetProviderShareMemberNoteResponse { ProviderSharingOwned share = 1; }
+message ReceivedProviderShareNote {
+  string join_id = 1;
+  string share_id = 2;
+  string member_id = 3;
+  uint64 member_generation = 4;
+  uint64 revision = 5;
+  string text = 6;
+}
+message SetReceivedProviderShareNote {
+  string operation_id = 1;
+  string join_id = 2;
+  string share_id = 3;
+  string member_id = 4;
+  uint64 member_generation = 5;
+  uint64 expected_note_revision = 6;
+  string note = 7;
+}
+message ManageReceivedProviderShareNotesRequest {
+  // Omitting the change only reads the local notes.
+  SetReceivedProviderShareNote change = 1;
+}
+message ManageReceivedProviderShareNotesResponse { repeated ReceivedProviderShareNote notes = 1; }
 message DecideProviderReshareRequest { string operation_id = 1; string id = 2; bool approve = 3; }
 message DecideProviderShareRequestResponse { ProviderSharingOwned share = 1; }
 message SetProviderShareMemberResponse { ProviderSharingOwned share = 1; }

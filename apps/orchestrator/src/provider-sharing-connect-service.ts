@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import type { ConnectionManager } from "./connection-manager.js";
 import { providerSharingPublicError, type ProviderSharingHost } from "./provider-sharing-host.js";
 import type { ProviderSharingHome, ProviderSharingHomeAuthority } from "./provider-sharing-home.js";
@@ -11,14 +12,18 @@ export interface ProviderSharingConnectOptions {
 /** Management is owned by this Home. Foreign Provider bearers cannot become
  * Connections, task guests, Device peers, or management authorities. */
 export function createProviderSharingConnectService(options: ProviderSharingConnectOptions): ServiceImpl<typeof contract.ProviderSharingService> {
-  const owner = async <T>(context: HandlerContext, work: (authority: ProviderSharingHomeAuthority) => Promise<T> | T): Promise<T> => {
+  const owner = async <T>(context: HandlerContext, work: (authority: ProviderSharingHomeAuthority) => Promise<T> | T, desktopOnly = false): Promise<T> => {
     let stop: (() => void) | undefined;
     try {
       const connection = options.connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
       const revoked = new AbortController(); stop = options.connections.onRevoked(connection.id, () => revoked.abort());
       const signal = AbortSignal.any([context.signal, revoked.signal]);
       const authority: ProviderSharingHomeAuthority = { deviceId: connection.deviceId, signal,
-        assertCurrent: () => { signal.throwIfAborted(); options.connections.fence(connection); } };
+        assertCurrent: () => {
+          signal.throwIfAborted();
+          if (desktopOnly) options.connections.authenticateDesktopHost(connection, context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined);
+          else options.connections.fence(connection);
+        } };
       authority.assertCurrent(); const result = await work(authority); authority.assertCurrent(); return result;
     } catch (error) { if (context.signal.aborted) throw new ConnectError("Provider sharing request was cancelled.", Code.Canceled); return providerSharingPublicError(error); }
     finally { stop?.(); }
@@ -31,6 +36,7 @@ export function createProviderSharingConnectService(options: ProviderSharingConn
     decideProviderShareRequest: (request, context) => owner(context, () => create(contract.DecideProviderShareRequestResponseSchema, { share: options.host.decide(request) })),
     setProviderShareMember: (request, context) => owner(context, () => create(contract.SetProviderShareMemberResponseSchema, { share: options.host.member(request) })),
     setProviderShareMemberNote: (request, context) => owner(context, () => create(contract.SetProviderShareMemberNoteResponseSchema, { share: options.host.setMemberNote(request) })),
+    manageReceivedProviderShareNotes: (request, context) => owner(context, authority => options.home.manageReceivedNotes(request, authority), true),
     setProviderShareModelAccess: (request, context) => owner(context, () => create(contract.SetProviderShareModelAccessResponseSchema, { share: options.host.setModelAccess(request) })),
     setProviderShareVisibility: (request, context) => owner(context, () => create(contract.SetProviderShareVisibilityResponseSchema, { share: options.host.setVisibility(request) })),
     getReceivedProviderShareInsights: (request, context) => owner(context, async authority => create(contract.GetReceivedProviderShareInsightsResponseSchema, {

@@ -535,6 +535,9 @@ interface JokoDesktopApi {
   };
   readonly voiceConversation?: { control(serverId: string, bytes: Uint8Array): Promise<Uint8Array> };
   readonly productFeedback?: { manage(serverId: string, bytes: Uint8Array): Promise<Uint8Array> };
+  readonly providerSharing?: {
+    receivedNotes(profileId: string, serverId: string, bytes: Uint8Array): Promise<Uint8Array>;
+  };
   readonly deviceTerminalSettings?: (bytes?: Uint8Array) => Promise<Uint8Array>;
   readonly linkspan?: {
     readonly backends: readonly ('iroh' | 'tailcat')[];

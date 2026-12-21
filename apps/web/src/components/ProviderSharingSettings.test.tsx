@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { create } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProviderSharingSettings } from "./ProviderSharingSettings.js";
@@ -328,6 +328,53 @@ it("does not confirm a private note from another account and lets the owner retr
   expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain("Could not confirm");
   await f.save();
   expect(f.container.querySelector(".provider-sharing-person-heading strong")?.textContent).toBe("Design");
+});
+it("keeps the recipient's note in the original managed desktop and retires it when selecting a paired node", async () => {
+  const f = fixture();
+  const identity = { shareId: "foreign-share", joinId: "joined", memberId: "local", memberGeneration: 3n };
+  const directory = create(contract.ListProviderSharesResponseSchema, { received: [
+    { ...identity, providerName: "Shared provider", generation: 3n, state: "active", owner: { name: "Original issuer" } }
+  ] });
+  f.list.mockResolvedValue(directory); f.refresh.mockResolvedValue(directory);
+  let note = { ...identity, revision: 1n, text: "Local note" };
+  const receivedNotes = vi.fn(async (profile: string, server: string, bytes: Uint8Array) => {
+    expect([profile, server]).toEqual(["local", "server"]);
+    const { change } = fromBinary(contract.ManageReceivedProviderShareNotesRequestSchema, bytes);
+    if (change) {
+      expect(change).toMatchObject({ ...identity, expectedNoteRevision: 1n, note: "New label" });
+      note = { ...identity, revision: 2n, text: change.note };
+    }
+    return toBinary(contract.ManageReceivedProviderShareNotesResponseSchema,
+      create(contract.ManageReceivedProviderShareNotesResponseSchema, { notes: [note] }));
+  });
+  vi.stubGlobal("jokoDesktop", { providerSharing: { receivedNotes } });
+  const state = { activeProfile: { id: "local", serverId: "server", origin: "http://127.0.0.1", name: "Home", managedLocal: true },
+    connectionState: "connected", connectionGeneration: 1, effectiveLocale: "en",
+    managedOrchestratorStatus: { state: "ready", connection: { profileId: "local", serverId: "server" } } };
+  const controller = { state, providerSharing: f.api, readProviderSharingCatalog: f.readCatalog } as unknown as AppController;
+  const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+  roots.push(root);
+  const render = async () => act(async () => root.render(<ProviderSharingOwnerSettings controller={controller} />));
+  await render();
+  expect(receivedNotes).not.toHaveBeenCalled();
+  await act(async () => button(container, "Received").click());
+  expect(container.textContent).toContain("Original issuer");
+  expect(container.textContent).toContain("Local note");
+  await act(async () => button(container, "Edit note").click());
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "New label");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button(document.body, "Save note").click());
+  expect(container.textContent).toContain("New label");
+  expect(f.setTrust).not.toHaveBeenCalled();
+  state.activeProfile = { ...state.activeProfile, id: "remote", managedLocal: false };
+  await render();
+  await act(async () => button(container, "Received").click());
+  expect(container.textContent).not.toContain("New label");
+  expect(container.textContent).not.toContain("Edit note");
+  expect(receivedNotes).toHaveBeenCalledTimes(2);
 });
 it("previews an invitation without submitting and only submits once after the explicit application", async () => {
   const f = fixture(), { container } = await mount(f); await act(async () => button(container, "Received").click());

@@ -10,6 +10,7 @@ import { moveTablistSelection } from "./tablist-navigation.js";
 import { RemoteModelAccessEditor } from "./RemoteModelAccessEditor.js";
 import { ProviderSharingInsights } from "./ProviderSharingInsights.js";
 import { ProviderShareNoteEditor } from "./ProviderShareNoteEditor.js";
+import { useReceivedProviderNotes, type LocalSharingOwner } from "./received-provider-notes.js";
 import "./provider-sharing.css";
 
 export interface ProviderSharingSettingsProps {
@@ -18,6 +19,7 @@ export interface ProviderSharingSettingsProps {
   readonly readCatalog?: ((signal: AbortSignal) => Promise<GetHostedAgentCatalogResponse>) | undefined;
   readonly refreshCatalog?: (() => Promise<void>) | undefined;
   readonly catalogFailed?: boolean;
+  readonly localOwner?: LocalSharingOwner | undefined;
   readonly endpointPublicKey?: string | undefined;
 }
 interface IssuedLink {
@@ -66,11 +68,12 @@ interface Owner { readonly api: ProviderSharingApi; readonly nodeKey: string; re
 export function ProviderSharingSettings(props: ProviderSharingSettingsProps): JSX.Element {
   return <ProviderSharingPanel key={props.nodeKey} {...props} />;
 }
-function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, refreshCatalog, catalogFailed, endpointPublicKey, language, initialLink }: ProviderSharingSettingsProps): JSX.Element {
+function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, refreshCatalog, catalogFailed, localOwner, endpointPublicKey, language, initialLink }: ProviderSharingSettingsProps): JSX.Element {
   const text = providerSharingText(language), current = useRef<Owner | undefined>(undefined);
   const tabId = useId();
   const [value, setValue] = useState<Omit<ListProviderSharesResponse, "$typeName">>(), [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(false);
   const [tab, setTab] = useState<"owned" | "received">(initialLink ? "received" : "owned");
+  const localNotes = useReceivedProviderNotes(localOwner, tab === "received" ? value?.received : undefined);
   const [name, setName] = useState(nodeName), [providerKey, setProviderKey] = useState("");
   const [link, setLink] = useState(initialLink ?? ""), [preview, setPreview] = useState<ProviderSharingPreview>();
   const [issued, setIssued] = useState<IssuedLink>(), [now, setNow] = useState(Date.now());
@@ -281,7 +284,14 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
         {intent.status === "pending" && <Button disabled={disabled} onClick={() => void action(async signal => { await api.withdraw(randomUuid(), intent.operationId, signal); })}>{text.withdraw}</Button>}
         {intent.status === "unknown" && <p>{text.unknown}</p>}
       </article>)}
-      {value?.received.map(row => <article className="settings-card" key={row.joinId}><h4>{row.providerName}</h4><p>{text.from(row.owner?.name ?? "", row.hostServerId)}</p>
+      {localNotes.failed && <p role="alert">{language?.startsWith("zh") ? "未能读取本机备注，请刷新重试。" : "Could not read local notes. Refresh to try again."}</p>}
+      {value?.received.map(row => {
+        const note = localNotes.find(row);
+        return <article className="settings-card" key={row.joinId}><h4>{row.providerName}</h4><p>{text.from(row.owner?.name ?? "", row.hostServerId)}</p>
+        {note && <div className="settings-actions">{note.text && <strong>{note.text}</strong>}
+          <ProviderShareNoteEditor key={`${row.generation}:${note.revision}`} name={row.providerName} note={note.text}
+            language={language} disabled={disabled || error} onSave={text => localNotes.save(row, note, text)} />
+        </div>}
         <Pill>{text.state(row.state)}</Pill>{row.state === "active" && <p>{text.models(row.models.length)}</p>}
         {row.state !== "removed" && <div className="provider-sharing-person">
           <label className="provider-sharing-compare"><input type="checkbox" checked={row.trustedForCredentials === true}
@@ -295,7 +305,7 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
         <ProviderSharingInsights key={`${row.joinId}:${row.generation}:${row.accessRevision}:${row.state}`} api={api} joinId={row.joinId} language={language}
           disabled={row.state === "removed" || row.state === "paused"} />
         {row.state !== "removed" && <Button disabled={disabled} onClick={() => void action(async signal => { await api.leave(randomUuid(), row.joinId, signal); })}>{text.leave}</Button>}
-      </article>)}
+      </article>; })}
     </div>}
   </section>;
 }

@@ -275,6 +275,7 @@ import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "
 import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
 import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
 import { DesktopLocalAgentService, DevicePeerService, DeviceTerminalService, DeviceTerminalSettingsSchema, HelpService,
+  ManageReceivedProviderShareNotesRequestSchema, ManageReceivedProviderShareNotesResponseSchema, ProviderSharingService,
   ManageProductFeedbackRequestSchema, ManageProductFeedbackResponseSchema, ProductFeedbackAction, SetDeviceTerminalSettingsRequestSchema,
   isMenubarSupportedPlatform } from "@joko/contracts";
 import { createClient, type Client, type Transport } from "@connectrpc/connect";
@@ -9511,6 +9512,16 @@ function registerIpc(): void {
     documents.add(windowId);
     return desktopVoiceConversationHost.request(serverId, windowId, bytes, assertDocument);
   });
+  ipcMain.handle("joko:provider-sharing:received-notes", async (event, occurrence: unknown, profileId: unknown, serverId: unknown, bytes: unknown) => {
+    const document = assertLocalSharingOwner(event, occurrence, profileId, serverId);
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength > 4096) throw new Error("Invalid local note request.");
+    const request = fromBinary(ManageReceivedProviderShareNotesRequestSchema, bytes);
+    if (request.change) assertFocusedTrustedIpcSender(event);
+    return withLocalDesktopHostTransport(event, document, async (transport, signal) => {
+      const response = await createClient(ProviderSharingService, transport).manageReceivedProviderShareNotes(request, { signal });
+      return toBinary(ManageReceivedProviderShareNotesResponseSchema, response);
+    });
+  });
   ipcMain.handle("joko:product-feedback:manage", async (event, occurrence: unknown, serverId: unknown, bytes: unknown) => {
     const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
     if (typeof serverId !== "string" || managedOrchestratorStatus.state !== "ready" || managedOrchestratorStatus.connection.serverId !== serverId
@@ -12514,6 +12525,15 @@ function spawnWindowsOpenWithApplication(executable: string, file: string): Prom
 
 function sameWindowsPath(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
+}
+
+function assertLocalSharingOwner(event: IpcMainInvokeEvent, occurrence: unknown, profileId: unknown, serverId: unknown) {
+  const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
+  const managed = managedOrchestratorStatus;
+  if (managed.state !== "ready" || managed.connection.profileId !== profileId || managed.connection.serverId !== serverId) {
+    throw new Error("The original local sharing owner is unavailable.");
+  }
+  return document;
 }
 
 function managedDesktopHostAuthority(profileId: string, serverId: string, signal: AbortSignal) {

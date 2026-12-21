@@ -30,7 +30,11 @@ export function ProviderSharingOwnerSettings({ controller }: { readonly controll
     return () => { lifetime.abort(); window.clearInterval(timer); };
   }, [api, read, nodeKey, connected]);
   if (!api || !profile || controller.state.connectionState !== "connected") return null;
+  const managed = controller.state.managedOrchestratorStatus;
+  const localOwner = profile.managedLocal && managed?.state === "ready" && profile.id === managed.connection.profileId
+    && profile.serverId === managed.connection.serverId ? { profileId: profile.id, serverId: profile.serverId } : undefined;
   return <ProviderSharingSettings api={api} nodeKey={nodeKey} readCatalog={read} endpointPublicKey={profile.endpointPublicKey}
+    localOwner={localOwner}
     nodeName={profile.name} catalog={directory?.catalog} refreshCatalog={directory?.refresh} catalogFailed={!!directory && !directory.catalog}
     language={controller.state.effectiveLocale} {...(initialLink ? { initialLink } : {})} />;
 }

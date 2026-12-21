@@ -573,6 +573,17 @@ const desktopApi = Object.freeze({
       });
     }
   }) }),
+  ...(mainDocumentOccurrence === undefined ? {} : { providerSharing: Object.freeze({
+    receivedNotes: (profileId: string, serverId: string, bytes: Uint8Array): Promise<Uint8Array> => {
+      if (typeof profileId !== "string" || typeof serverId !== "string" || !(bytes instanceof Uint8Array) || bytes.byteLength > 4096) {
+        return Promise.reject(new Error("Invalid local note request."));
+      }
+      return ipcRenderer.invoke("joko:provider-sharing:received-notes", mainDocumentOccurrence, profileId, serverId, new Uint8Array(bytes)).then((result: unknown) => {
+        if (!(result instanceof Uint8Array) || result.byteLength > 16 * 1024 * 1024) throw new Error("Invalid local note reply.");
+        return new Uint8Array(result);
+      });
+    }
+  }) }),
   ...(mainDocumentOccurrence === undefined ? {} : { productFeedback: Object.freeze({
     manage: (serverId: string, bytes: Uint8Array): Promise<Uint8Array> => {
       if (typeof serverId !== "string" || !(bytes instanceof Uint8Array) || bytes.byteLength > 256 * 1024) return Promise.reject(new Error("Invalid feedback request."));

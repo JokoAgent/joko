@@ -7,6 +7,7 @@ import { Code, ConnectError, createClient, type Client, type Interceptor } from 
 import { createConnectTransport } from "@joko/connection-transport/node";
 import * as contract from "@joko/contracts";
 import type { ProviderModel } from "@joko/core";
+import type { OperationalStore } from "@joko/store";
 import type { CredentialVault, EncryptedCredential } from "./credential-vault.js";
 import { HostedAgentConnectClient } from "./hosted-agent-connect-client.js";
 import { PROVIDER_SHARING_RECIPIENT_HEADER, PROVIDER_SHARING_SOURCE_DEVICE_HEADER } from "./provider-sharing-host.js";
@@ -33,6 +34,8 @@ interface StoredIntent {
   request?: string; status: string; errorCode: string;
 }
 interface StoredJoin { value: string; readonly endpointPublicKey: string; credential?: EncryptedCredential; }
+const RECEIVED_NOTES = "provider-sharing.received-notes.v1";
+interface LocalNote { readonly hostServerId: string; readonly memberId: string; readonly shareId: string; readonly revision: number; readonly text: string; }
 interface HomeDisk { readonly format: 1; readonly serverId: string; readonly intents: readonly StoredIntent[]; readonly joined: readonly [string, StoredJoin][];
   readonly actions: readonly { readonly id: string; readonly kind: string; readonly bodyHash: string; readonly joinId: string; readonly status: string }[]; }
 export class ProviderSharingHome implements ProviderSharingDirectoryPort {
@@ -44,7 +47,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   readonly #trustQueues = new Map<string, Promise<unknown>>();
   readonly #continuity: ProviderShareAuthorityContinuity;
   #saveFlight = Promise.resolve(); #closed = false;
-  constructor(readonly options: { readonly directory: string; readonly serverId: string; readonly vault: CredentialVault;
+  constructor(readonly options: { readonly directory: string; readonly serverId: string; readonly vault: CredentialVault; readonly store: OperationalStore;
     readonly connect?: (options: ProviderSharingRemoteOptions) => ProviderSharingRemote;
     readonly clock?: ProviderShareClock; readonly authorityGraceMs?: number }) {
     this.localSourceDeviceId = options.serverId;
@@ -165,6 +168,40 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
     return row.state === "active" && row.trustedForCredentials === true
       && row.shareId === identity.shareId && row.memberId === identity.memberId && Number(row.generation) === identity.generation
       && row.hostServerId === identity.hostServerId && row.nativeBackendId === identity.nativeBackendId && row.providerId === identity.providerId;
+  }
+  manageReceivedNotes(request: contract.ManageReceivedProviderShareNotesRequest, auth: ProviderSharingHomeAuthority) {
+    const store = this.options.store;
+    const read = (row: contract.ProviderSharingReceived) => {
+      const saved = store.findSetting<LocalNote>("service", RECEIVED_NOTES, row.joinId)?.value;
+      if (saved !== undefined && (!saved || saved.hostServerId !== row.hostServerId || saved.shareId !== row.shareId || saved.memberId !== row.memberId
+        || !Number.isSafeInteger(saved.revision) || saved.revision < 1 || typeof saved.text !== "string"
+        || saved.text.length > contract.MAX_PROVIDER_SHARE_NOTE_LENGTH || contract.normalizeProviderShareNote(saved.text) !== saved.text)) throw invalid();
+      return { joinId: row.joinId, shareId: row.shareId, memberId: row.memberId, memberGeneration: row.generation,
+        revision: BigInt(saved?.revision ?? 0), text: saved?.text ?? "" };
+    };
+    this.check(auth);
+    return store.transaction(() => {
+      const input = request.change;
+      if (input) {
+        const row = this.get(input.joinId);
+        if (row.state === "removed" || row.shareId !== input.shareId || row.memberId !== input.memberId || row.generation !== input.memberGeneration) throw denied();
+        if (input.note.length > contract.MAX_PROVIDER_SHARE_NOTE_LENGTH) throw invalid();
+        const body = { joinId: row.joinId, memberId: row.memberId, shareId: row.shareId, hostServerId: row.hostServerId,
+          generation: integer(row.generation), expected: input.expectedNoteRevision.toString(), text: contract.normalizeProviderShareNote(input.note) };
+        store.runOperation({ id: id(input.operationId), kind: "provider_share_received_note", body }, () => {
+          const current = read(row);
+          if (current.revision !== input.expectedNoteRevision) throw new ConnectError("The local note changed.", Code.FailedPrecondition);
+          this.check(auth);
+          if (body.text !== current.text) store.setSetting("service", RECEIVED_NOTES, row.joinId, {
+            hostServerId: row.hostServerId, memberId: row.memberId, shareId: row.shareId, text: body.text, revision: integer(current.revision + 1n)
+          } satisfies LocalNote);
+          return row.joinId;
+        });
+      }
+      const notes = this.received().filter(row => row.state !== "removed").map(read);
+      this.check(auth);
+      return create(contract.ManageReceivedProviderShareNotesResponseSchema, { notes });
+    });
   }
   setTrustedForCredentials(operationId: string, joinId: string, trusted: boolean, auth: ProviderSharingHomeAuthority): Promise<contract.ProviderSharingReceived> {
     id(operationId);
@@ -353,6 +390,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   }
   private get(joinId: string): contract.ProviderSharingReceived { const row = this.#joins.get(id(joinId)); if (!row) throw denied(); return this.parseReceived(row.value); }
   private eraseMemberCredential(joinId: string): void {
+    this.options.store.deleteSetting("service", RECEIVED_NOTES, joinId);
     const join = this.#joins.get(joinId); if (join) delete join.credential;
     for (const intent of this.#intents.values()) if (intent.joinId === joinId) delete intent.memberCredential;
   }

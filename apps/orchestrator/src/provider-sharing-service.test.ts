@@ -6,6 +6,7 @@ import { join, resolve, sep } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, createContextValues, createHandlerContext, createRouterTransport, type Interceptor } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import type { AdapterContext, BackendAdapter, BackendDescriptor, CreateNativeSessionInput, EventPayload, NativeSessionBinding, PromptInput, ProviderModel } from "@joko/core";
 import { createPiAdapter } from "@joko/adapter-pi";
 import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
@@ -82,7 +83,8 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
     return { verify: async expected => { if (expected && expected !== "issuer-home") throw new ConnectError("Different Home", Code.PermissionDenied); return "issuer-home"; },
       guest: createClient(contract.ProviderSharingGuestService, transport), native: createClient(contract.HostedAgentService, transport) };
   };
-  let home = new ProviderSharingHome({ directory: homeDirectory, serverId: "recipient-home", vault, connect, ...(options.clock ? { clock: options.clock } : {}) }); await home.initialize();
+  const createHome = () => new ProviderSharingHome({ store: database, directory: homeDirectory, serverId: "recipient-home", vault, connect, ...(options.clock ? { clock: options.clock } : {}) });
+  let home = createHome(); await home.initialize();
   const authority = { deviceId: "recipient-device", signal: signal(), assertCurrent: () => {} };
   const issue = () => sharing.issue(create(contract.CreateProviderShareLinkRequestSchema, { operationId: crypto.randomUUID(), backendId, providerId: "provider", providerName: "My Provider", owner: { name: "Issuer" } }));
   const apply = async (link: string, operationId: string = crypto.randomUUID()) => home.apply(create(contract.ApplyProviderShareRequestSchema, { operationId, link, person: { name: "Recipient" } }), authority);
@@ -93,7 +95,7 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
     home: () => home, secret: () => seenSecret, submits: () => submits, created: () => created, disposed: () => disposed, captured: () => captured,
     loseSubmit: () => { loseSubmit = true; }, unknownCleanup: (value: boolean) => { cleanupUnknown = value; }, beforeCreate: (value: (() => Promise<void>) | undefined) => { beforeCreate = value; },
     afterRead: (value: (() => Promise<void>) | undefined) => { afterRead = value; },
-    restart: async () => { await home.close(); home = new ProviderSharingHome({ directory: homeDirectory, serverId: "recipient-home", vault, connect, ...(options.clock ? { clock: options.clock } : {}) }); await home.initialize(); },
+    restart: async () => { await home.close(); home = createHome(); await home.initialize(); },
     close: async () => { await home.close(); sharing.close(); await native.close(); database.close(); if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe fixture cleanup."); await rm(root, { recursive: true, force: true }); } };
 }
 
@@ -138,6 +140,40 @@ it("allows only the original owner to edit a private Provider member note withou
     await rpc.setProviderShareMember({ operationId: "remove", shareId, memberId, generation: input.memberGeneration, action: "remove" });
     expect((await rpc.listProviderShares({})).owned[0]!.memberNotes).toEqual([]);
     await expect(rpc.setProviderShareMemberNote({ ...input, expectedNoteRevision: 2n, operationId: "after-remove" })).rejects.toBeDefined();
+  } finally { await f.close(); }
+});
+
+it("requires the receiving desktop proof to label the original received share and retires the label on departure", async () => {
+  const f = await fixture();
+  try {
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const hostKey = "h".repeat(43);
+    const desktop = f.connections.issueTrustedDesktopConnection({ desktopInstanceId: crypto.randomUUID(), desktopDeviceId: crypto.randomUUID(),
+      defaultDeviceName: "Desktop", platform: process.platform, appVersion: "development", desktopHostAuthKey: hostKey });
+    f.connections.confirmTrustedDesktopConnection(desktop.connection.id, desktop.authKey);
+    const client = () => ownerClient(f, `Bearer ${desktop.authKey}`);
+    const proof = { headers: { [DESKTOP_HOST_AUTHORIZATION_HEADER]: `Bearer ${hostKey}` } };
+    const { joinId, memberId, shareId } = received;
+    const change = { operationId: "local-note", joinId, memberId, shareId, memberGeneration: BigInt(received.generation),
+      expectedNoteRevision: 0n, note: " Personal\tplan " };
+    await expect(client().manageReceivedProviderShareNotes({})).rejects.toBeDefined();
+    await expect(ownerClient(f, "Bearer private-owner-key").manageReceivedProviderShareNotes({ change }, proof)).rejects.toBeDefined();
+    await expect(client().manageReceivedProviderShareNotes({ change: { ...change, memberId: "elsewhere" } }, proof)).rejects.toBeDefined();
+    await expect(client().manageReceivedProviderShareNotes({ change: { ...change, note: "x".repeat(81) } }, proof)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const saved = await client().manageReceivedProviderShareNotes({ change }, proof);
+    expect(saved.notes).toMatchObject([{ joinId, memberId, text: "Personal plan", revision: 1n }]);
+    expect((await client().manageReceivedProviderShareNotes({ change }, proof)).notes).toEqual(saved.notes);
+    await expect(client().manageReceivedProviderShareNotes({ change: { ...change, operationId: "stale" } }, proof)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await f.restart(); await f.home().refresh(f.authority);
+    expect((await client().manageReceivedProviderShareNotes({}, proof)).notes).toEqual(saved.notes);
+    const other = await ownerClient(f, "Bearer private-owner-key").listProviderShares({});
+    expect(JSON.stringify(other, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain("Personal plan");
+    const cleared = await client().manageReceivedProviderShareNotes({ change: { ...change, operationId: "clear", expectedNoteRevision: 1n, note: "" } }, proof);
+    expect(cleared.notes).toMatchObject([{ joinId, text: "", revision: 2n }]);
+    await client().manageReceivedProviderShareNotes({ change: { ...change, operationId: "again", expectedNoteRevision: 2n } }, proof);
+    await f.home().leave("leave", joinId, f.authority);
+    expect((await client().manageReceivedProviderShareNotes({}, proof)).notes).toEqual([]);
+    await expect(client().manageReceivedProviderShareNotes({ change }, proof)).rejects.toBeDefined();
   } finally { await f.close(); }
 });
 
