@@ -71,8 +71,8 @@ const evidenceSteps = {
   "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-phone-viewing-task", "one-text-only-prompt",
     "original-pi-turn-completed", "original-tool-purpose", "automatic-stop-selected",
     "recording-does-not-send", "current-recording-range", "journal-size-estimate", "one-verified-original-phone-journal"] },
-  "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "only-selected-invitation-revoked",
-    "remaining-invitation-refreshed", "retained-control-in-same-view", "no-extra-run"] }
+  "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "both-invitations-actionable-together",
+    "only-selected-invitation-revoked", "remaining-invitation-refreshed", "retained-control-in-same-view", "change-confirmed", "no-extra-run"] }
 } as const;
 type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "force-stop" | "install" | "system-back";
@@ -1121,16 +1121,30 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture): Promise<vo
     await tap("Original phone account", true);
     const selected = "Revoke invitation " + labels.selected;
     const retained = "Revoke invitation " + labels.retained;
-    const revoke = await scrollToNode(item => item.clickable && shows(item, selected), "selected original invitation", "later", undefined, true);
+    const actionable = (label: string) => (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, label)
+      && item.bounds.x1 < item.bounds.x2 && item.bounds.y1 < item.bounds.y2;
+    await scrollToNode(actionable(selected), "selected original invitation", "later", undefined, true);
+    await scrollToNode(actionable(retained), "second original invitation", "later", undefined, true);
+    // Both actions must belong to one hierarchy. A previous scroll can leave
+    // a valid-looking tap coordinate over a different account action.
+    const revoke = await waitFor(async () => {
+      const items = await nodes();
+      const [target, duplicate] = items.filter(actionable(selected));
+      const [other, duplicateOther] = items.filter(actionable(retained));
+      if (!target || !other || duplicate || duplicateOther) return;
+      if (target.bounds.y2 <= other.bounds.y1 || other.bounds.y2 <= target.bounds.y1) return target;
+    }, item => item !== undefined, "two distinct, enabled invitation buttons on the same screen", 25_000);
     await screenshot("account-invitations");
-    await interaction("tap", () => tapNode(revoke));
-    const confirm = await scrollToNode(item => item.clickable && shows(item, "Confirm"), "confirm the selected invitation", "earlier");
+    await interaction("tap", () => tapNode(revoke!));
+    const confirm = await scrollToNode(actionable("Confirm"), "confirm the selected invitation", "earlier");
     await interaction("tap", () => tapNode(confirm));
     await second.verifyInvitations();
-    await scrollToNode(item => item.clickable && item.enabled && shows(item, retained), "untouched original invitation", "later", undefined, true);
-    await waitFor(nodes, items => !items.some(item => shows(item, selected))
-      && items.some(item => item.clickable && item.enabled && shows(item, retained)),
-    "selected invitation retired while the original remaining invitation is still available");
+    await scrollToNode(actionable(retained), "untouched original invitation", "later", undefined, true);
+    await waitFor(async () => {
+      const items = await nodes();
+      return !items.some(item => shows(item, selected)) && items.filter(actionable(retained)).length === 1
+        && items.some(item => shows(item, "Change confirmed."));
+    }, Boolean, "selected invitation retired with confirmation and the original remaining action together");
     await screenshot("account-withdrawn");
     await completeStep();
   } finally {
