@@ -179,6 +179,7 @@ export class AwayGuardController {
     this.#beginShowing();
     this.#showing = Promise.resolve().then(async () => {
       try {
+        if (this.#mask !== "showing") return false;
         await this.deps.showMasks();
         return await this.#finishShowing();
       } catch (error) {

@@ -6,6 +6,7 @@ import { createDesktopAwayGuardService, type DesktopAwayGuardService } from "./a
 
 const state = vi.hoisted(() => ({
   overlay: undefined as DesktopAwayGuardOverlayOptions | undefined,
+  readLock: vi.fn<(done: (error: Error | null, result?: { stdout: string }) => void) => void>(),
   register: vi.fn<(accelerator: string, handler: () => void) => boolean>(),
   unregister: vi.fn<(accelerator: string) => void>(),
   permission: vi.fn<() => Promise<"granted" | "missing">>(),
@@ -19,14 +20,20 @@ vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
   return { powerMonitor: new EventEmitter(), screen: new EventEmitter(), BrowserWindow: { getFocusedWindow: () => null },
     app: {}, dialog: { showMessageBox: state.notify },
-    globalShortcut: { register: state.register, unregister: state.unregister }, powerSaveBlocker: {} };
+    globalShortcut: { register: state.register, unregister: state.unregister },
+    powerSaveBlocker: { start: () => 1, stop: vi.fn() } };
 });
 vi.mock("node:child_process", () => ({
-  execFile: (_path: string, _args: string[], _options: object, done: (error: Error) => void) => done(new Error("No initial lock snapshot"))
+  execFile: (path: string, _args: string[], _options: object, done: (error: Error | null, result?: { stdout: string }) => void) => {
+    if (path === "/usr/sbin/ioreg" && state.readLock.getMockImplementation()) state.readLock(done);
+    else done(new Error("No initial lock snapshot"));
+  }
 }));
-vi.mock("./away-guard.js", async importOriginal => ({
-  ...await importOriginal<typeof import("./away-guard.js")>(), isAwayGuardSupportedPlatform: () => true
-}));
+vi.mock("./away-guard.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("./away-guard.js")>();
+  return { ...actual, isAwayGuardSupportedPlatform: () => true,
+    consoleSessionLocked: (output: string) => actual.consoleSessionLocked(output, 501) };
+});
 vi.mock("./desktop-setup-files.js", () => ({ readDesktopSettingsJson: async () => undefined, writeDesktopSettingsJson: vi.fn() }));
 vi.mock("./remote-desktop-privacy-input.js", () => ({ watchDesktopAwayGuardInput: vi.fn() }));
 vi.mock("./remote-desktop-input.js", () => ({
@@ -57,6 +64,42 @@ afterEach(() => {
   vi.resetAllMocks();
   state.permission.mockResolvedValue("granted");
   vi.useRealTimers();
+});
+
+it.each([
+  { locked: true, event: undefined, covered: false },
+  { locked: false, event: "lock-screen", covered: false },
+  { locked: true, event: "unlock-screen", covered: true }
+])("seeds the console only before a live lock event (locked=$locked event=$event)", async ({ locked, event, covered }) => {
+  state.readLock.mockImplementation(() => {});
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  if (event === "lock-screen") powerMonitor.emit("lock-screen");
+  if (event === "unlock-screen") powerMonitor.emit("unlock-screen");
+  state.readLock.mock.calls[0]![0](null, {
+    stdout: '{"kCGSSessionUserIDKey"=501,"kCGSSessionOnConsoleKey"=Yes,"CGSSessionScreenIsLocked"=' + (locked ? "Yes" : "No") + '}'
+  });
+  await Promise.resolve();
+  await guard.activateNow();
+  expect(guard.isCoverUp()).toBe(covered);
+});
+
+it.each(["preview", "activateNow"] as const)("retires a delayed %s across a full lock and unlock", async action => {
+  vi.useFakeTimers();
+  const guard = service = await createDesktopAwayGuardService({ settingsPath: "unused", locale: () => "en",
+    onMenuChanged: vi.fn(), onStateChanged: vi.fn(), setPrivacyKeepAwake: vi.fn() });
+  let grant!: () => void;
+  if (action === "activateNow") state.permission.mockImplementationOnce(() => new Promise(resolve => { grant = () => resolve("granted"); }));
+  const result = guard[action]();
+  await vi.advanceTimersByTimeAsync(1);
+  powerMonitor.emit("lock-screen");
+  powerMonitor.emit("unlock-screen");
+  if (action === "activateNow") grant();
+  await vi.advanceTimersByTimeAsync(AWAY_GUARD_PREVIEW_DELAY_MS);
+  expect(await result).toEqual(action === "preview" ? { ok: false, reason: "unavailable" } : undefined);
+  expect(guard.isCoverUp()).toBe(false);
+  await guard.activateNow();
+  expect(guard.isCoverUp()).toBe(true);
 });
 
 it("retires shortcuts on conflict, rebind, disable and lock without cancelling a separate menu request", async () => {
@@ -167,6 +210,21 @@ it("accepts a confirmed system lock from the current input helper without starti
   expect(state.lock).not.toHaveBeenCalled();
   expect(state.verify).not.toHaveBeenCalled();
   expect(guard.isCoverUp()).toBe(false);
+});
+
+it("keeps the retiring lock cover separate from the next activation", async () => {
+  vi.useFakeTimers();
+  const { guard, overlay } = await cover();
+  await overlay.onEnded(true);
+  await guard.activateNow();
+  expect(guard.isCoverUp()).toBe(false);
+  expect(state.stop).not.toHaveBeenCalled();
+  powerMonitor.emit("unlock-screen");
+  await guard.activateNow();
+  expect(guard.isCoverUp()).toBe(true);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(state.stop).toHaveBeenCalledOnce();
+  expect(guard.isCoverUp()).toBe(true);
 });
 
 it("keeps all screens covered after lock failure and denial until a new owner verification succeeds", async () => {

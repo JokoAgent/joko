@@ -151,8 +151,13 @@ export async function createDesktopAwayGuardService(
     app.focus({ steal: true });
   };
 
+  // The input helper can confirm the lock before Electron delivers its event.
+  // Until the old windows retire, the same overlay cannot own a new cover.
+  const lockBlocksCover = (): boolean => screenLocked || settleTimer !== null;
   const stopMasksUnderLockScreen = (): void => {
     if (settleTimer) return;
+    lockTransition++;
+    cancelManualCover();
     settleTimer = setTimeout(() => {
       settleTimer = null;
       overlay.stop();
@@ -297,7 +302,7 @@ export async function createDesktopAwayGuardService(
   let showGeneration = 0;
   const controller = supported ? new AwayGuardController({
     enabled: () => settings.enabled && !stopped,
-    screenLocked: () => screenLocked,
+    screenLocked: lockBlocksCover,
     msSinceOwnerInput: () => {
       try {
         const idleSeconds = powerMonitor.getSystemIdleTime();
@@ -431,6 +436,7 @@ export async function createDesktopAwayGuardService(
   };
 
   const onUnlockScreen = (): void => {
+    cancelManualCover();
     screenLocked = false;
     lockScreenUp = false;
     releaseHeld();
@@ -457,8 +463,10 @@ export async function createDesktopAwayGuardService(
   let tickTimer: ReturnType<typeof setInterval> | undefined;
   if (supported) {
     options.setPrivacyKeepAwake(settings.enabled);
+    const initialTransition = lockTransition;
     void exec("/usr/sbin/ioreg", ["-n", "Root", "-d1"], { timeout: 5_000, maxBuffer: 1024 * 1024 })
       .then(({ stdout }) => {
+        if (stopped || initialTransition !== lockTransition) return;
         const locked = consoleSessionLocked(stdout, process.getuid?.());
         if (locked !== null) screenLocked = locked;
       })
@@ -472,9 +480,12 @@ export async function createDesktopAwayGuardService(
 
   const activateNow = async (): Promise<void> => {
     if (!supported || !controller || stopped) throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
-    if (controller.masked || screenLocked) return;
+    if (controller.masked || lockBlocksCover()) return;
+    const transition = lockTransition;
     await preparePermission();
+    if (stopped || transition !== lockTransition || lockBlocksCover()) return;
     const permission = await readDesktopRemoteDesktopInputPermission();
+    if (stopped || transition !== lockTransition || lockBlocksCover() || controller.masked) return;
     if (permission !== "granted" && permission !== "notRequired") {
       notifyFailure("permission");
       throw new Error("DESKTOP_ACCESSIBILITY_REQUIRED");
@@ -483,14 +494,14 @@ export async function createDesktopAwayGuardService(
   };
 
   const scheduleManualCover = async (shortcut = false): Promise<void> => {
-    if (!supported || !controller || stopped || manualCover || controller.masked || screenLocked) return;
+    if (!supported || !controller || stopped || manualCover || controller.masked || lockBlocksCover()) return;
     const request: ManualCover = { shortcut, controller: new AbortController() };
     manualCover = request;
     try {
       await preparePermission(request.controller.signal);
       if (manualCover !== request) return;
       const permission = await readDesktopRemoteDesktopInputPermission();
-      if (manualCover !== request || stopped || screenLocked || controller.masked) return;
+      if (manualCover !== request || stopped || lockBlocksCover() || controller.masked) return;
       if (permission !== "granted" && permission !== "notRequired") {
         notifyFailure("permission");
         return;
@@ -498,7 +509,7 @@ export async function createDesktopAwayGuardService(
       request.timer = setTimeout(() => {
         if (manualCover !== request) return;
         manualCover = undefined;
-        if (stopped || screenLocked || controller.masked) return;
+        if (stopped || lockBlocksCover() || controller.masked) return;
         void controller.activate().catch(error => notifyFailure(awayGuardFailure(error)));
       }, AWAY_GUARD_PREVIEW_DELAY_MS);
       request.timer.unref?.();
@@ -560,12 +571,14 @@ export async function createDesktopAwayGuardService(
   };
 
   const preview = async (): Promise<AwayGuardPreviewResult> => {
-    if (!supported || !controller || stopped) return { ok: false, reason: "unavailable" };
+    if (!supported || !controller || stopped || lockBlocksCover()) return { ok: false, reason: "unavailable" };
+    const transition = lockTransition;
     const permission = await preparePermission();
+    if (stopped || transition !== lockTransition || lockBlocksCover()) return { ok: false, reason: "unavailable" };
     if (permission === "missing") return { ok: false, reason: "permission" };
     if (permission === "unknown") return { ok: false, reason: "checkFailed" };
     await new Promise<void>((resolve) => setTimeout(resolve, AWAY_GUARD_PREVIEW_DELAY_MS));
-    if (stopped) return { ok: false, reason: "unavailable" };
+    if (stopped || transition !== lockTransition || lockBlocksCover()) return { ok: false, reason: "unavailable" };
     try {
       return (await controller.preview()) ? { ok: true } : { ok: false, reason: "unavailable" };
     } catch (error) {

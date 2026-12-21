@@ -57,6 +57,18 @@ function createController(overrides: Partial<AwayGuardDeps> = {}) {
 }
 
 describe("AwayGuardController", () => {
+  it("discards a queued preview if a lock retires it before the windows are created", async () => {
+    const f = createController();
+    const pending = f.controller.preview();
+    f.setScreenLocked(true);
+    f.controller.screenLockedNow();
+    f.setScreenLocked(false);
+    expect(await pending).toBe(false);
+    expect(f.showMasks).not.toHaveBeenCalled();
+    expect(await f.controller.preview()).toBe(true);
+    expect(f.showMasks).toHaveBeenCalledOnce();
+  });
+
   it("covers displays once owner idle exceeds delay, extends onto newly added displays, and stands down on OS lock", async () => {
     const f = createController();
     await f.controller.tick();
