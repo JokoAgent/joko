@@ -1,5 +1,6 @@
 import type { PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
 import { partnerMutationWasRejected } from "./partner-autonomy.js";
+import { isJoinedPartnerNetworkGroup } from "./partner-network.js";
 
 type RestoreRequest = {
   roomId: string; joinId: string; actorId: string; operationId: string; expectedRevision: bigint; action: "restore-list";
@@ -9,15 +10,8 @@ interface Directory {
   managePartnerNetwork(request: RestoreRequest, options: { signal: AbortSignal }): Promise<{ room?: PartnerNetworkRoom }>;
 }
 
-function joined(room: PartnerNetworkRoom): boolean {
-  if (!room.id || !room.hostServerId || !room.selfId || room.revision <= 0n
-    || room.state !== "active" || room.availability !== "available") return false;
-  const self = room.members.filter(actor => actor.id === room.selfId);
-  return self.length === 1 && self[0]?.kind === "human" && self[0].state === "joined";
-}
-
 export function isHiddenPartnerNetworkGroup(room: PartnerNetworkRoom): boolean {
-  return room.removedFromList && joined(room);
+  return room.removedFromList && isJoinedPartnerNetworkGroup(room);
 }
 
 function identity(room: PartnerNetworkRoom): string {
@@ -62,7 +56,7 @@ export class HiddenPartnerNetworkGroups {
           const result = await this.api.managePartnerNetwork(request, { signal });
           if (signal.aborted) return;
           const restored = result.room;
-          if (restored && identity(restored) === key && joined(restored) && !restored.removedFromList
+          if (restored && identity(restored) === key && isJoinedPartnerNetworkGroup(restored) && !restored.removedFromList
             && restored.revision === request.expectedRevision + 1n) {
             this.#pending.delete(key);
             this.rooms = this.rooms.filter(item => item !== room);

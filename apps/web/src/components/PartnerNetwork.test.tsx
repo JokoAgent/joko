@@ -442,6 +442,48 @@ describe("Shared conversation UI receipts", () => {
     });
     expect(f.api.joinPartnerNetwork).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invitation: second }), expect.anything());
   });
+  it.each(["wrong group", "wrong host", "missing receipt", "left", "no membership"])(
+    "never opens an unverified invitation response (%s)", async problem => {
+      const f = setup();
+      f.api.previewPartnerNetwork.mockResolvedValue(create(wire.PreviewPartnerNetworkResponseSchema, {
+        room: { ...room, selfId: "" }, link: { roomId: room.id, state: "active" }
+      }));
+      f.api.joinPartnerNetwork.mockResolvedValueOnce(create(wire.JoinPartnerNetworkResponseSchema,
+        problem === "missing receipt" ? {} : { room: { ...room, joinId: "original",
+          id: problem === "wrong group" ? "other" : room.id,
+          hostServerId: problem === "wrong host" ? "other" : room.hostServerId,
+          availability: problem === "left" ? "denied" : "available",
+          members: problem === "no membership" ? [] : room.members } }));
+      const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+      await act(async () => button("Enter invitation link…", view.element).click());
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      const inputs = dialog.querySelectorAll<HTMLInputElement>("input");
+      await fill(inputs[0]!, "joko://conversation/join#original"); await fill(inputs[1]!, "Guest");
+      await act(async () => {
+        button("Read invitation", dialog).click();
+        await vi.waitFor(() => expect(f.api.previewPartnerNetwork).toHaveBeenCalledOnce());
+      });
+      await act(async () => {
+        button("Accept and join", dialog).click();
+        await vi.waitFor(() => expect(f.api.joinPartnerNetwork).toHaveBeenCalledOnce());
+      });
+      await vi.waitFor(() => expect(dialog.querySelector('[role="alert"]')).not.toBeNull());
+      expect(f.controller.navigate).not.toHaveBeenCalled();
+      if (problem === "left" || problem === "no membership") {
+        expect(button("Read invitation", dialog).disabled).toBe(false);
+        await act(async () => {
+          button("Read invitation", dialog).click();
+          await vi.waitFor(() => expect(f.api.previewPartnerNetwork).toHaveBeenCalledTimes(2));
+        });
+        expect(f.api.joinPartnerNetwork).toHaveBeenCalledOnce();
+      } else {
+        await act(async () => {
+          button("Accept and join", dialog).click();
+          await vi.waitFor(() => expect(f.controller.navigate).toHaveBeenCalledWith({ kind: "partners", groupId: "network:joined:room" }));
+        });
+        expect(f.api.joinPartnerNetwork.mock.calls[1]?.[0]).toEqual(f.api.joinPartnerNetwork.mock.calls[0]?.[0]);
+      }
+    });
   it("removes cached members from denied directory rows, searches and navigation without losing the original route", async () => {
     const f = setup(), m = wire.partnerNetworkMessages("en");
     f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, {

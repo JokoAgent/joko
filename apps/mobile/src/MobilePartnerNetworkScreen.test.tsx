@@ -258,6 +258,28 @@ it("previews a hidden membership and opens only its original join after a separa
   expect(f.manage).not.toHaveBeenCalled();
 });
 
+it.each(["duplicate", "left", "unversioned"])("does not enter a room on a %s membership receipt", async condition => {
+  const f = fixture();
+  const preview = vi.fn(async () => create(contract.PreviewPartnerNetworkResponseSchema, {
+    room: { ...f.room, selfId: "" }, link: { roomId: f.room.id, state: "active" }
+  }));
+  const join = vi.fn(async () => create(contract.JoinPartnerNetworkResponseSchema, { room: {
+    ...f.room, joinId: "original", availability: condition === "left" ? "denied" : "available",
+    revision: condition === "unversioned" ? 0n : 1n,
+    members: condition === "duplicate" ? [...f.room.members, f.room.members[0]!] : f.room.members
+  } }));
+  const read = vi.fn(f.api.getPartnerNetwork);
+  const view = await mount(f, { ...f.api, previewPartnerNetwork: preview, joinPartnerNetwork: join, getPartnerNetwork: read });
+  await click("Enter invitation link…"); await fill("joko://conversation/join#original", "Invitation link");
+  await fill("Joining member", "Your display name"); await click("Read invitation"); await click("Accept and join");
+  expect(join).toHaveBeenCalledOnce();
+  expect(read).not.toHaveBeenCalled();
+  expect(view.container.querySelector('[role="dialog"]')?.textContent).toContain(contract.partnerNetworkMessages("en").denied);
+  await click("Read invitation");
+  expect(preview).toHaveBeenCalledTimes(2);
+  expect(join).toHaveBeenCalledOnce();
+});
+
 it("reuses an uncertain join across a new mobile connection without persisting the invitation or display name", async () => {
   const f = fixture(), link = "joko://conversation/join#original-secret", name = "Visiting member";
   const group = create(contract.PartnerNetworkRoomSchema, { ...f.room, joinId: "accepted", availability: "available" });

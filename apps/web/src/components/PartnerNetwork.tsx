@@ -207,8 +207,20 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
       const operationId = retained ?? await journal.prepare(body); if (!current()) return;
       const result = kind === "create" ? await api.createPartnerNetwork({ operationId, name, displayName, partnerIds: selected }, { signal })
         : await api.joinPartnerNetwork({ operationId, invitation, displayName }, { signal });
+      const room = result.room;
+      if (kind === "join" && (!room?.joinId || !room.selfId || !room.id || !room.hostServerId
+        || preview?.room && (room.hostServerId !== preview.room.hostServerId || room.id !== preview.room.id))) {
+        // The outcome is still uncertain. A retry must reuse this operation.
+        if (current()) setError(m.unavailable);
+        return;
+      }
       await journal.confirm(body, operationId);
-      if (current() && result.room) onJoined(result.room);
+      if (!current() || !room) return;
+      // Home can replay a confirmed join after this membership was left.
+      if (kind === "join" && !wire.isJoinedPartnerNetworkGroup(room)) {
+        setPreview(undefined); setError(m.denied); return;
+      }
+      onJoined(room);
     } catch (reason) { if (current()) setError(errorText(reason, m)); }
     finally { if (!signal.aborted) setBusy(false); }
   };

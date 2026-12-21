@@ -101,8 +101,7 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
       }
       await journal.confirm(body, operationId);
       if (signal.aborted) return;
-      if (group.state !== "active" || group.availability !== "available"
-        || !group.members.some(actor => actor.id === group.selfId && actor.kind === "human" && actor.state === "joined")) {
+      if (!contract.isJoinedPartnerNetworkGroup(group)) {
         setRetry(undefined); setPreview(undefined); setError(m.denied); return;
       }
       open(group);

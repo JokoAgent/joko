@@ -3,6 +3,14 @@ import { PartnerNetworkRoomSchema, type PartnerNetworkActor, type PartnerNetwork
 import type { PartnerNetworkPlan } from "./gen/joko/v1/partner_network_plan_pb.js";
 import { partnerNetworkFailureMessage } from "./partner-network-failure.js";
 
+/** Check a membership receipt, never the limited public invitation preview. */
+export function isJoinedPartnerNetworkGroup(room: PartnerNetworkRoom): boolean {
+  if (!room.id || !room.hostServerId || !room.selfId || room.revision <= 0n
+    || room.state !== "active" || room.availability !== "available") return false;
+  const self = room.members.filter(actor => actor.id === room.selfId);
+  return self.length === 1 && self[0]?.kind === "human" && self[0].state === "joined";
+}
+
 /** A rejected membership can still identify its original route for a manual
  * retry. Never publish the old roster, reader state or failure pointers. */
 export function partnerNetworkDirectoryRoom(room: PartnerNetworkRoom): PartnerNetworkRoom {
