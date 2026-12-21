@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -39,13 +39,8 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   current.current = { visible, api, onOpenTask, onHomeSettings, onManageMemory };
   const deliver = () => { const action = pending.current; pending.current = undefined; if (action && alive.current && !current.current.visible
     && current.current.api === api && AppState.currentState === "active") action(); };
-  const close = () => { routineMutation.current?.abort(); onClose(); };
+  const close = () => { taskFlight.current?.abort(); routineMutation.current?.abort(); onClose(); };
   const afterClose = (action: () => void) => { pending.current = action; close(); };
-  const invoke = async <T,>(action: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> => {
-    const abort = new AbortController(); flights.current.add(abort);
-    try { const result = await action(abort.signal); return alive.current && current.current.visible && current.current.api === api && !abort.signal.aborted && AppState.currentState === "active" ? result : undefined; }
-    finally { flights.current.delete(abort); }
-  };
   useEffect(() => {
     alive.current = true;
     const suspend = () => { pending.current = undefined; for (const request of flights.current) request.abort(); };
@@ -114,7 +109,9 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
   };
   const { grouped, matched } = mobilePartnerTasks(rows, snapshot, taskNow);
   const nextWake = grouped.snoozed[0]?.deadline;
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Native dismissal may arrive after the same sheet has already reopened.
+    if (visible) pending.current = undefined;
     setExpanded({});
     return () => taskFlight.current?.abort();
   }, [visible, foreground, api, partnerId]);
@@ -135,25 +132,30 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
     });
   });
   const unique = new Map(references.map(item => [item.ref.referenceKey, item]));
-  const openTask = async (row: PartnerGlanceRow) => {
+  const openVerifiedTask = async (verify: (signal: AbortSignal) => Promise<string>, failed: () => void) => {
+    if (!current.current.visible || current.current.api !== api || AppState.currentState !== "active") return;
     const request = new AbortController(); taskFlight.current?.abort(); taskFlight.current = request;
+    flights.current.add(request);
+    const active = () => !request.signal.aborted && alive.current && current.current.api === api
+      && current.current.visible && AppState.currentState === "active";
     try {
-      const sessionId = await confirmPartnerGlanceTask(api, partnerId, row, request.signal);
-      if (!request.signal.aborted && alive.current && current.current.api === api && current.current.visible && AppState.currentState === "active") {
-        afterClose(() => current.current.onOpenTask(sessionId));
-      }
-    } catch { if (!request.signal.aborted && alive.current && current.current.api === api && current.current.visible) setFailed(true); }
+      const sessionId = await verify(request.signal);
+      if (active()) afterClose(() => current.current.onOpenTask(sessionId));
+    } catch { if (active()) failed(); }
+    finally {
+      flights.current.delete(request);
+      if (taskFlight.current === request) taskFlight.current = undefined;
+    }
   };
+  const openTask = (row: PartnerGlanceRow) => openVerifiedTask(
+    signal => confirmPartnerGlanceTask(api, partnerId, row, signal, observation?.partnerRevision?.value), () => setFailed(true));
   const files = outputs.filter(output => output.readiness === PartnerTaskOutputReadiness.READY).flatMap(output => output.files.map(file => ({ output, file })));
-  const openOutput = async (source: PartnerTaskOutput, path: string) => {
-    try {
-      const value = await invoke(signal => api.outputs(partnerId, signal)); const latest = value?.find(item => item.sourceId === source.sourceId && item.sourceKind === source.sourceKind);
-      if (!value) return;
-      if (!latest || latest.sessionId !== source.sessionId || latest.execution !== source.execution || latest.sourceRevision?.value !== source.sourceRevision?.value
-        || latest.runIds.join("\0") !== source.runIds.join("\0") || !latest.files.some(file => file.path === path)) throw new Error("Output source changed.");
-      afterClose(() => current.current.onOpenTask(source.sessionId));
-    } catch { if (alive.current) setOutputFailed(true); }
-  };
+  const openOutput = (source: PartnerTaskOutput, path: string) => openVerifiedTask(async signal => {
+    const latest = (await api.outputs(partnerId, signal)).find(item => item.sourceId === source.sourceId && item.sourceKind === source.sourceKind);
+    if (!latest || latest.sessionId !== source.sessionId || latest.execution !== source.execution || latest.sourceRevision?.value !== source.sourceRevision?.value
+      || latest.runIds.join("\0") !== source.runIds.join("\0") || !latest.files.some(file => file.path === path)) throw new Error("Output source changed.");
+    return source.sessionId;
+  }, () => setOutputFailed(true));
   return <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onDismiss={deliver} onRequestClose={close}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><View style={styles.header}><Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 20 }}>{name} · {m.glance}</Text>{action(m.close, close)}</View>
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">

@@ -52,6 +52,43 @@ function section(title: string) {
   return Array.from(heading!.parentElement!.querySelectorAll("button")).map(item => item.textContent);
 }
 describe("native Partner glance", () => {
+  const report = create(PartnerTaskOutputSchema, {
+    sourceId: "report", sessionId: "report-source", title: "Report", execution: 1n, sourceRevision: { value: 3n },
+    readiness: PartnerTaskOutputReadiness.READY, runIds: ["run-1"], files: [{ path: "out/result.pdf" }]
+  });
+  it.each(["close and reopen", "open a task", "open another output"])("retires output verification on %s", async change => {
+    const other = create(PartnerTaskOutputSchema, { ...report, sourceId: "next", sessionId: "next-source", title: "Next" });
+    const f = await fixture(undefined, [report, other]);
+    let release!: () => void;
+    vi.mocked(f.api.outputs).mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return [report, other];
+    });
+    await act(async () => button("result.pdf · Report").click());
+    const request = vi.mocked(f.api.outputs).mock.calls.at(-1)![1];
+    if (change === "close and reopen") {
+      await f.render(false);
+      await f.render(true);
+    } else {
+      await act(async () => button(change === "open a task" ? "Original review" : "result.pdf · Next").click());
+    }
+    await act(async () => release());
+    expect(f.close).toHaveBeenCalledTimes(change === "close and reopen" ? 0 : 1);
+    expect(request.aborted).toBe(true);
+    await f.render(false);
+    await act(async () => native.dismiss?.());
+    if (change === "close and reopen") expect(f.openTask).not.toHaveBeenCalled();
+    else expect(f.openTask).toHaveBeenCalledExactlyOnceWith(change === "open a task" ? "task-1" : "next-source");
+  });
+  it("does not deliver an earlier selection on a later native dismissal", async () => {
+    const f = await fixture(undefined, [report]);
+    await act(async () => button("result.pdf · Report").click());
+    await f.render(false);
+    await f.render(true);
+    await f.render(false);
+    await act(async () => native.dismiss?.());
+    expect(f.openTask).not.toHaveBeenCalled();
+  });
   it("shows a verified home file as read-only and hides its text as soon as verification restarts", async () => {
     const owner = { partnerId: "partner", canonicalSessionId: "home", homeTargetId: "original", revision: 3n, readOnly: false, memoryEnabled: true };
     const proof = { ...owner, readOnly: true };
@@ -248,6 +285,16 @@ describe("native Partner glance", () => {
     await act(async () => button("Original review").click());
     expect(f.close).not.toHaveBeenCalled();
     expect(f.openTask).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("could not refresh");
+  });
+
+  it("rejects a task reread from a replacement Partner revision", async () => {
+    const page = create(GetPartnerGlanceResponseSchema, { partnerId: "partner", partnerRevision: { value: 4n },
+      rows: [observed("source", PartnerGlancePhase.RUNNING)] });
+    const f = await fixture(undefined, [], page);
+    vi.mocked(f.api.glance).mockResolvedValue(create(GetPartnerGlanceResponseSchema, { ...page, partnerRevision: { value: 5n } }));
+    await act(async () => button("Observed source").click());
+    expect(f.close).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain("could not refresh");
   });
 
