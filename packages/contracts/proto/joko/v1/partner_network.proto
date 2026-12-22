@@ -148,6 +148,9 @@ message PartnerNetworkRoom {
   PartnerNetworkJoinApplication my_application = 34;
   // Empty means supported but not published. Missing on older authorities.
   optional string public_address = 35;
+  // Absent on older authorities. The deadline belongs only to the current viewer.
+  optional uint32 slowmode_seconds = 36;
+  uint64 next_message_at_ms = 37;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;

@@ -899,6 +899,19 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Group settings", view.element).click(); await settle(); });
     return async () => { await act(async () => { button("Invite people").click(); await settle(); }); };
   };
+  it("retains a writable draft while the original room send interval is active", async () => {
+    const f = setup();
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: { ...room, slowmodeSeconds: 30, nextMessageAtMs: BigInt(Date.now() + 30000),
+        members: [{ ...room.members[0]!, role: "member" }, room.members[1]!] }
+    } }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await fill(view.element.querySelector("textarea")!, "Keep this draft");
+    expect(view.element.textContent).toContain("Send again in");
+    expect(button("Send", view.element).disabled).toBe(true);
+    expect(view.element.querySelector("textarea")!.value).toBe("Keep this draft");
+    expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
+  });
   it("shares the published group address as a regular member without private link controls", async () => {
     const f = setup(), m = wire.partnerNetworkMessages("en");
     f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {

@@ -396,6 +396,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const [failureList, setFailureList] = useState(false);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
   const pollingStopped = room?.state === "dissolved" || room?.state === "archived";
+  const [sendDelay, setSendDelay] = useState(0);
+  useEffect(() => wire.observePartnerNetworkCooldown(room?.nextMessageAtMs, setSendDelay), [room?.nextMessageAtMs]);
   const allowedRef = useRef(allowed); allowedRef.current = allowed;
   const [, refreshReactions] = useState(0);
   const recentScope = JSON.stringify([profile?.serverId, profile?.id, profile?.deviceId]);
@@ -622,7 +624,9 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
           && await journal.recordRejection(id).catch(() => false);
         if (signal.aborted) return;
         setPending(previous => previous.map(old => old.request.operationId === id ? { ...old, status: messageId ? "sending" : "failed", messageId, rejected } : old));
-        setError(rejected ? m.sendRejected : errorText(reason, m));
+        if (reason instanceof ConnectError && reason.code === Code.ResourceExhausted && reason.metadata.get("joko-group-slowmode") === "1") {
+          await read();
+        } else setError(rejected ? m.sendRejected : errorText(reason, m));
       } finally {
         pendingActions.current.delete(id);
       }
@@ -643,7 +647,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     finally { pendingActions.current.delete(id); if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const send = async () => {
-    if (!allowed || !journalReady || busy || preparingSend.current || !draft.trim() && !attachments.length && !picked.length) return;
+    if (!allowed || sendDelay > 0 || !journalReady || busy || preparingSend.current || !draft.trim() && !attachments.length && !picked.length) return;
     const source = currentDraft.current;
     const original = source.editing?.request;
     const parsed = wire.inspectNetworkMentions(source.text, mentionInput);
@@ -902,6 +906,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     {!thread && threadList && <Modal open showClose closeLabel={m.close} title={m.threadList} onClose={() => setThreadList(false)}><div className="partner-group-form">{snapshot?.threads.map(value => <Button key={value.rootId} tone="ghost" onClick={() => { setThreadList(false); setThread(value.rootId); }}>{value.rootText || value.text} · {value.unreadCount > 0n ? m.newReplies.replace("{count}", value.unreadCount.toString()) : value.replyCount.toString()}{value.mentioned ? ` · ${m.mentionedYou}` : ""}</Button>)}</div></Modal>}
     {shareMode && <ShareSelectionBar ownerKey={`${journal.scope}:${thread}`} sessionId={timelineId} sessionName={room?.name ?? m.title} messages={shareable} selectedIds={shareIds} locale={controller.state.effectiveLocale} t={t} getTimelineRoot={() => list.current} onToggleAll={() => setSharing(previous => ({ ...previous, [thread]: shareIds.size === shareable.length ? [] : shareable.map(message => message.id) }))} onCancel={() => setSharing(previous => { const value = { ...previous }; delete value[thread]; return value; })} />}
     {room && <form className="partner-network-composer" onDrop={event => { event.preventDefault(); void upload(Array.from(event.dataTransfer.files)); }} onDragOver={event => event.preventDefault()} onSubmit={event => { event.preventDefault(); void send(); }}>
+      {sendDelay > 0 && <p role="status">{m.slowmodeWait.replace("{seconds}", String(sendDelay))}</p>}
       {quote && <p>{m.quote}: {messages.find(message => message.id === quote)?.text.slice(0, 120)} <Button type="button" onClick={() => setQuote("")}>{m.clearQuote}</Button></p>}
       {division && <p>{planCopy.divisionTag}<Button type="button" onClick={() => setDivision(false)}>{planCopy.removeDivision}</Button></p>}
       <ComposerAttachmentTray ownerKey={`${journal.scope}:${thread}`} attachments={previews} t={t} removeDisabled={busy || !allowed} onRemove={item => { materializedUploads.current.delete(item.id); setAttachments(previous => previous.filter(value => value.id !== item.id)); setPicked(previous => previous.filter(value => value.id !== item.id)); }} onSaveImageAnnotations={(item, strokes) => {
@@ -913,7 +918,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       <details open={mentionQuery ? true : undefined}><summary>{m.mentions}</summary>{searchMentions(mentionQuery?.query ?? "").map(member => <Button type="button" key={member.id} onClick={() => pickMention(member.id)}>{`@${wire.partnerNetworkActorName(member, room!)}`}</Button>)}<Button type="button" onClick={() => pickMention()}>{m.everyone}</Button>
         {room?.allowMentionAllPartners && <Button type="button" onClick={() => pickMention(undefined, m.allPartners)}>{m.allPartners}</Button>}</details>
       {!thread && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
-      <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{m.send}</Button></div>
+      <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || sendDelay > 0 || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{m.send}</Button></div>
     </form>}
     {settings && room && <NetworkSettings applications={snapshot?.pendingApplications ?? []} total={snapshot?.pendingApplicationCount ?? 0} api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage}
       changeAvatar={(value, signal, actorId) => manage(actorId ? "member-avatar" : "group-avatar", actorId ?? "", "", undefined, { value, signal })} onClose={() => setSettings(false)} />}
@@ -1130,6 +1135,13 @@ function NetworkSettings({ applications, total, api, target, room, partners, m, 
     {admin && room.state === "active" && room.supportsGroupAvatar && <PartnerGroupAvatarSettings m={wire.partnerGroupMessages(locale)} busy={busy} avatar={room.avatarSha256}
       picture={<NetworkAvatar api={api} room={room} />} update={changeAvatar} />}
     <label>{m.name}<input value={name} disabled={!admin || room.state === "dissolved" || busy} onChange={event => setName(event.target.value)} /></label><Button disabled={!admin || busy || name === room.name} onClick={() => { void manage("rename", "", name); }}>{m.save}</Button>
+    {admin && room.state === "active" && room.slowmodeSeconds !== undefined && <label>{m.slowmode}
+      <select value={room.slowmodeSeconds} disabled={busy} onChange={event => { void manage("slowmode", "", event.currentTarget.value); }}>
+        {wire.partnerNetworkSlowmodeChoices(room.slowmodeSeconds).map(seconds => <option value={seconds} key={seconds}>
+          {seconds ? m.slowmodeSeconds.replace("{seconds}", String(seconds)) : m.slowmodeOff}
+        </option>)}
+      </select>
+    </label>}
     {admin && owner && room.state === "active" && room.publicAddress !== undefined && <>
       <label>{m.groupAddress}<input value={address} maxLength={24} disabled={busy || room.joinVerification === "closed"}
         autoCapitalize="none" spellCheck={false} onChange={event => setAddress(event.currentTarget.value)} /></label>

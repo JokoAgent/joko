@@ -367,8 +367,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     try { await api.planPartnerNetwork(input, { signal: roomSignal }); if (!roomSignal.aborted) { pendingPlans.current.delete(draftKey); await load(); } }
     catch (reason) { if (!roomSignal.aborted) { if (contract.partnerMutationWasRejected(reason)) pendingPlans.current.delete(draftKey); setError(failure(reason)); } } finally { if (!roomSignal.aborted) setBusy(false); }
   };
+  const [sendDelay, setSendDelay] = useState(0);
+  useEffect(() => contract.observePartnerNetworkCooldown(room?.nextMessageAtMs, setSendDelay), [room?.nextMessageAtMs]);
   const send = async (previous?: contract.PartnerNetworkOutboxEntry) => {
-    if (!api || !target || !canSend || !journal || !journalReady || busy || roomSignal.aborted || !previous && !draft.trim()) return;
+    if (!api || !target || !canSend || !journal || !journalReady || busy || roomSignal.aborted || !previous && (sendDelay > 0 || !draft.trim())) return;
     const { mentions: resolved, ambiguousLabels } = contract.inspectNetworkMentions(draft, mentionInput);
     const body = JSON.stringify([target, thread, draft, resolved, quoteId]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
     const version = draftVersion.current;
@@ -389,7 +391,13 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       if (request.current?.id === input.operationId) request.current = undefined;
       if (draftVersion.current === version && matchesDraft(input)) { setQuoteId(""); setDraft(""); setMentions([]); trackedMentions.current = []; }
       await load();
-    } catch (reason) { if (!roomSignal.aborted) { setRetained(journal.list()); setError(failure(reason)); } } finally { if (!roomSignal.aborted) setBusy(false); }
+    } catch (reason) {
+      if (!roomSignal.aborted) {
+        setRetained(journal.list());
+        if (reason instanceof ConnectError && reason.code === Code.ResourceExhausted && reason.metadata.get("joko-group-slowmode") === "1") await load();
+        else setError(failure(reason));
+      }
+    } finally { if (!roomSignal.aborted) setBusy(false); }
   };
   const media = async (attachment: contract.PartnerNetworkAttachment) => {
     if (!api || !target || !room || !foreground || busy || mediaRequest.current || roomSignal.aborted) return;
@@ -694,13 +702,14 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           </View>}
         </View>} />
         <View style={[styles.composer, readingSurface, { borderColor: colors.border }]}>
+          {sendDelay > 0 && <Text style={{ color: colors.muted }}>{m.slowmodeWait.replace("{seconds}", String(sendDelay))}</Text>}
           {!!quoteId && <View><Text style={{ color: colors.muted }}>{messages.find(row => row.id === quoteId && !row.deleted)?.text.slice(0, 120) || m.quote}</Text>
             {button(m.clearQuote, () => { draftVersion.current++; setQuoteId(""); }, busy)}</View>}
           <ScrollView horizontal keyboardShouldPersistTaps="handled">{button(`@${m.everyone}`, () => pickMention(), !canSend)}
           {room?.allowMentionAllPartners && button(`@${m.allPartners}`, () => pickMention(undefined, m.allPartners), !canSend)}
           {searchMembers(mentionQuery?.query ?? "").filter(actor => actor.id !== room?.selfId).map(actor => <Pressable accessibilityRole="button" accessibilityState={{ selected: mentions.includes(actor.id) }} key={actor.id} disabled={!canSend || busy} onPress={() => pickMention(actor.id)} style={[styles.button, { borderColor: mentions.includes(actor.id) ? colors.accent : colors.border }]}><Text style={{ color: colors.ink }}>@{contract.partnerNetworkActorName(actor, room!)}</Text></Pressable>)}</ScrollView><TextInput ref={editor} selection={forcedSelection} accessibilityLabel={m.message} multiline maxLength={8000} value={draft} onChangeText={editDraft}
             onSelectionChange={event => { const selection = event.nativeEvent.selection; mentionSelection.current = selection;
-              setCaret(selection.start === selection.end ? selection.end : undefined); setForcedSelection(undefined); }} editable={canSend} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /><View style={styles.actions}>{button(m.continue, () => { void action("continue"); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(m.send, () => { void send(); }, !canSend || !journalReady || busy || !draft.trim())}</View></View></>}
+              setCaret(selection.start === selection.end ? selection.end : undefined); setForcedSelection(undefined); }} editable={canSend} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /><View style={styles.actions}>{button(m.continue, () => { void action("continue"); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(m.send, () => { void send(); }, !canSend || sendDelay > 0 || !journalReady || busy || !draft.trim())}</View></View></>}
     <Modal visible={failureListVisible} animationType="slide" onRequestClose={() => setFailureList(false)}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
         <View style={styles.header}>
@@ -730,6 +739,16 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         <MobilePartnerNetworkInviteSettings key={JSON.stringify([api.ownerKey, federatedPartnerNetworkPinId(room), room.selfId, room.publicAddress])}
           api={api} room={room} colors={colors} locale={locale} busy={busy} refresh={() => { void load(); }} />}
       <TextInput accessibilityLabel={m.name} value={name} maxLength={120} onChangeText={setName} editable={admin && !busy && room?.state !== "dissolved"} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{admin && button(m.save, () => { void action("rename", "", name); }, busy || !name.trim() || name === room?.name)}
+      {admin && room?.state === "active" && room.slowmodeSeconds !== undefined && <>
+        <Text style={{ color: colors.ink }}>{m.slowmode}</Text>
+        <View style={styles.actions}>{contract.partnerNetworkSlowmodeChoices(room.slowmodeSeconds).map(seconds => {
+          const label = seconds ? m.slowmodeSeconds.replace("{seconds}", String(seconds)) : m.slowmodeOff;
+          return <Pressable key={seconds} accessibilityRole="radio" accessibilityLabel={label} disabled={busy || room.slowmodeSeconds === seconds}
+            accessibilityState={{ checked: room.slowmodeSeconds === seconds, disabled: busy }}
+            style={[styles.button, { borderColor: room.slowmodeSeconds === seconds ? colors.accent : colors.border }]}
+            onPress={() => { void action("slowmode", "", String(seconds)); }}><Text style={{ color: colors.ink }}>{label}</Text></Pressable>;
+        })}</View>
+      </>}
       {admin && self?.role === "owner" && room?.state === "active" && room.publicAddress !== undefined && <>
         <Text style={{ color: colors.ink }}>{m.groupAddress}</Text>
         <TextInput accessibilityLabel={m.groupAddress} value={address} onChangeText={setAddress} maxLength={24} autoCapitalize="none"

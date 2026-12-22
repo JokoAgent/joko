@@ -14,6 +14,7 @@ export interface NetworkActor {
   credentialDigest: string; readSequence: number; unreadSequence: number; removedFromList: boolean;
   guestRequests?: NetworkGuestRequests;
   guestReplyCount?: number;
+  lastPostAt?: number; lastReplyAt?: number;
   avatarSha256?: string;
 }
 export interface NetworkGuestRequests {
@@ -31,6 +32,7 @@ export interface NetworkRoom {
   allowMemberInvites?: boolean; allowMemberPartners?: boolean;
   joinVerification?: "open" | "approval" | "closed";
   publicAddress?: string; publicAddressId?: string;
+  slowmodeSeconds?: number;
 }
 export interface NetworkAttachment { id: string; name: string; mediaType: string; sizeBytes: number; }
 export interface NetworkTaskCard {
@@ -65,7 +67,7 @@ export interface NetworkExecution {
   guestReplyAdmitted?: boolean;
 }
 export class PartnerNetworkStoreError extends Error {
-  constructor(readonly code: "invalid" | "denied" | "not_found" | "changed" | "expired", message = "The conversation is unavailable.") { super(message); }
+  constructor(readonly code: "invalid" | "denied" | "not_found" | "changed" | "expired" | "cooldown", message = "The conversation is unavailable.") { super(message); }
 }
 const SCOPE = "partner-network.v1";
 const DEFAULT_IDLE_GUEST_REPLIES = 5;
@@ -93,6 +95,12 @@ export function partnerNetworkCanRequestReply(room: NetworkRoom, companion: Netw
     && (companion.ownerId === requesterId || companion.guestAccess !== "none"
       && room.members.some(member => member.id === requesterId && member.kind === "human" && member.state === "joined")
       && (companion.guestRequests?.trustedOnly !== true || companion.guestRequests.trustedMemberIds.includes(requesterId)));
+}
+
+export function networkNextMessageAt(room: NetworkRoom, actor?: NetworkActor): number {
+  if (!actor || actor.kind !== "human" || actor.state !== "joined" || actor.role !== "member" || !room.slowmodeSeconds) return 0;
+  const sent = Math.max(actor.lastPostAt ?? 0, actor.lastReplyAt ?? 0);
+  return sent ? sent + room.slowmodeSeconds * 1000 : 0;
 }
 
 export function partnerNetworkIdleGuestRepliesPaused(actor: NetworkActor): boolean {
@@ -153,6 +161,7 @@ export class PartnerNetworkStore {
       || !["active", "archived", "dissolved"].includes(room.state) || !Number.isSafeInteger(room.latestSequence) || room.latestSequence < 0
       || (room.publicAddress !== undefined || room.publicAddressId !== undefined)
         && (!room.publicAddress || !room.publicAddressId || !publicGroupLinkIdentity(room.publicAddress, room.publicAddressId))
+      || room.slowmodeSeconds !== undefined && (!Number.isInteger(room.slowmodeSeconds) || room.slowmodeSeconds < 0 || room.slowmodeSeconds > 86_400)
       || room.joinVerification !== undefined && !["open", "approval", "closed"].includes(room.joinVerification)
       || room.allowMemberInvites !== undefined && typeof room.allowMemberInvites !== "boolean"
       || room.allowMemberPartners !== undefined && typeof room.allowMemberPartners !== "boolean"
@@ -313,6 +322,7 @@ export class PartnerNetworkStore {
     if (previous?.state === "joined") throw new PartnerNetworkStoreError("changed", "This person already belongs to the group.");
     const actor: NetworkActor = { id: actorId, kind: "human", ownerId: actorId, homeServerId: networkIdentity(input.homeServerId), partnerId: "", name: networkText(input.displayName.trim(), 128),
       role: "member", state: "joined", guestAccess: "none", accessRevision: (previous?.accessRevision ?? 0) + 1, description: "", nickname: "", credentialDigest: input.credentialDigest,
+      ...(previous?.lastPostAt ? { lastPostAt: previous.lastPostAt } : {}), ...(previous?.lastReplyAt ? { lastReplyAt: previous.lastReplyAt } : {}),
       readSequence: room.latestSequence, unreadSequence: room.latestSequence, removedFromList: false };
     room.members = room.members.filter(member => member.id !== actorId); room.members.push(actor); this.#capacity(room);
     if (!link.reusable) this.#put("host", `link:${link.digest}`, { ...link, state: "consumed" });
@@ -448,6 +458,11 @@ export class PartnerNetworkStore {
           if (target.id === actor.id && input.value !== "owner" && room.members.filter(member => member.role === "owner" && member.state === "joined").length < 2) throw new PartnerNetworkStoreError("denied", "Transfer ownership or dissolve the group before leaving.");
           target.role = input.value as NetworkActor["role"]; if (input.value === "owner" && target.id !== actor.id) actor.role = "member"; break;
         case "nickname": if (!target || target.id !== actor.id && target.ownerId !== actor.id) throw new PartnerNetworkStoreError("denied"); target.nickname = networkText(input.value.trim(), 128, true); break;
+        case "slowmode":
+          this.#active(room); this.#admin(actor);
+          if (!/^(?:0|[1-9]\d{0,4})$/u.test(input.value) || Number(input.value) > 86_400) throw new PartnerNetworkStoreError("invalid");
+          room.slowmodeSeconds = Number(input.value);
+          break;
         case "public-address":
           this.#active(room);
           if (actor.role !== "owner" || input.value && room.joinVerification === "closed") throw new PartnerNetworkStoreError("denied");
@@ -587,7 +602,16 @@ export class PartnerNetworkStore {
   }
   message(roomId: string, messageId: string): NetworkMessage { const value = this.#get<NetworkMessage>(roomId, `message:${networkIdentity(messageId)}`); if (!value) throw new PartnerNetworkStoreError("not_found"); return clone(value); }
   #append(room: NetworkRoom, message: Omit<NetworkMessage, "id" | "sequence" | "createdAt" | "reactions" | "deleted">): NetworkMessage {
-    const value: NetworkMessage = { ...message, id: randomUUID(), sequence: ++room.latestSequence, createdAt: this.now(), deleted: false, reactions: [] };
+    const now = this.now();
+    if (!message.kind || message.kind === "message" || message.kind === "thread-share") {
+      const sender = room.members.find(member => member.id === message.authorId && member.kind === "human");
+      if (sender) {
+        if (networkNextMessageAt(room, sender) > now) throw new PartnerNetworkStoreError("cooldown", "Wait for the group message interval before sending again.");
+        if (message.threadRootId) sender.lastReplyAt = now;
+        else sender.lastPostAt = now;
+      }
+    }
+    const value: NetworkMessage = { ...message, id: randomUUID(), sequence: ++room.latestSequence, createdAt: now, deleted: false, reactions: [] };
     for (const actor of room.members) if (actor.kind === "human" && actor.state === "joined" && actor.id !== value.authorId) actor.unreadSequence = value.sequence;
     this.#put(room.id, `message:${value.id}`, value); return value;
   }

@@ -315,6 +315,18 @@ function invitationOwner() {
   };
   return { ...f, invite, manage, issued, open };
 }
+it("keeps a member draft while the original room send interval is active", async () => {
+  const f = fixture();
+  f.room.members[0]!.role = "member";
+  f.room.slowmodeSeconds = 30; f.room.nextMessageAtMs = BigInt(Date.now() + 30000);
+  const { container } = await mount(f);
+  await click(f.room.name); await fill("Waiting"); await click("Send");
+  expect(container.textContent).toContain("Send again in");
+  expect(f.send).not.toHaveBeenCalled();
+  expect(container.querySelector<HTMLInputElement>('input[aria-label="Message"]')!.value).toBe("Waiting");
+  await click("Group settings");
+  expect(container.textContent).not.toContain("Member message interval");
+});
 it("copies a permanent public group address without granting members a revocation action", async () => {
   const f = invitationOwner(), m = contract.partnerNetworkMessages("en");
   f.room.members[0]!.role = "member";

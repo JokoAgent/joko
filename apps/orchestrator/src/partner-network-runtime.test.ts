@@ -156,6 +156,35 @@ describe("Built-in conversation authority and execution", () => {
     await f.manage("set-role", f.joined.selfId, "member");
     await expect(f.foreign.manage(reset, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
+  it("enforces the original room interval across main and reply sends without consuming rejected operations", async () => {
+    const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
+    let now = Date.now();
+    vi.spyOn(f.host.storage, "now").mockImplementation(() => now);
+    const send = (operationId: string, threadRootId = "") => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { ...target, operationId, threadRootId, text: operationId }), authority());
+    const set = (value: string) => f.manage("slowmode", "", value);
+    await expect(set("86401")).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await set("10");
+    await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target,
+      operationId: "remove-interval", action: "slowmode", value: "0", expectedRevision: BigInt(f.host.storage.get(roomId).revision)
+    }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const first = await send("first-send");
+    expect((await send("first-send")).id).toBe(first.id);
+    expect((await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority())).room)
+      .toMatchObject({ slowmodeSeconds: 10, nextMessageAtMs: BigInt(now + 10000) });
+    await f.owner.sendPartnerNetwork({ roomId, operationId: "owner-one", text: "One" });
+    await f.owner.sendPartnerNetwork({ roomId, operationId: "owner-two", text: "Two" });
+    expect((await f.owner.getPartnerNetwork({ roomId })).snapshot!.room!.nextMessageAtMs).toBe(0n);
+    now += 9999;
+    await expect(send("reply", first.id)).rejects.toMatchObject({ code: Code.ResourceExhausted });
+    now++;
+    await send("reply", first.id);
+    await expect(send("again")).rejects.toMatchObject({ code: Code.ResourceExhausted });
+    await set("0");
+    await send("again");
+    expect(f.host.storage.messages(roomId).filter(row => row.text === "reply")).toHaveLength(1);
+  });
+
   it("pins a public group address to its original Host and retires requests when it is republished", async () => {
     const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
     const revision = () => BigInt(f.host.storage.get(roomId).revision);

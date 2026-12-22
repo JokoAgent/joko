@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { PartnerNetworkStore, PartnerNetworkStoreError, publicGroupLinkIdentity, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
+import { PartnerNetworkStore, PartnerNetworkStoreError, networkNextMessageAt, publicGroupLinkIdentity, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
   partnerNetworkIdleGuestRepliesPaused,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
@@ -30,6 +30,8 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
     ...(self?.state === "joined" && room.state === "active" ? { publicAddress: room.publicAddress ?? "" } : {}),
+    ...(self?.state === "joined" && room.state === "active"
+      ? { slowmodeSeconds: room.slowmodeSeconds ?? 0, nextMessageAtMs: BigInt(networkNextMessageAt(room, self)) } : {}),
     joinVerification: room.joinVerification ?? "open", allowMemberInvites: room.allowMemberInvites === true, allowMemberPartners: room.allowMemberPartners !== false,
     supportsOccupiedExecutionClaims: true, supportsAutoGuestAccess: true, supportsGroupAvatar: true, supportsMemberAvatar: true,
     ...(self?.state === "joined" && room.state !== "dissolved" && room.avatarSha256 ? { avatarSha256: room.avatarSha256 } : {}) });
@@ -407,7 +409,10 @@ export class PartnerNetworkHost {
 }
 export function partnerNetworkError(error: unknown): never {
   if (error instanceof ConnectError) throw error;
-  if (error instanceof PartnerNetworkStoreError) throw new ConnectError(error.message, ({ invalid: Code.InvalidArgument, denied: Code.PermissionDenied,
-    not_found: Code.NotFound, changed: Code.Aborted, expired: Code.FailedPrecondition })[error.code]);
+  if (error instanceof PartnerNetworkStoreError) {
+    if (error.code === "cooldown") throw new ConnectError(error.message, Code.ResourceExhausted, { "joko-group-slowmode": "1" });
+    throw new ConnectError(error.message, ({ invalid: Code.InvalidArgument, denied: Code.PermissionDenied,
+      not_found: Code.NotFound, changed: Code.Aborted, expired: Code.FailedPrecondition })[error.code]);
+  }
   throw new ConnectError("The conversation is temporarily unavailable. Check the original operation before retrying.", Code.Unavailable);
 }
