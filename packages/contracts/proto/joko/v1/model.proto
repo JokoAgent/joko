@@ -187,6 +187,8 @@ message ModelDescriptor {
   optional bool supports_tools = 39;
   // Owner-only effective working window when it is configured separately from catalog capacity.
   optional uint64 owner_working_context_tokens = 40;
+  // Owner-only hint for equivalent picker entries. Never substitutes for key, logical_id or a saved target.
+  optional string selection_alias_key = 41;
 }
 
 // Absence means no tariff metadata; a present empty list withdraws all tariffs.

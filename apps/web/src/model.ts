@@ -424,6 +424,7 @@ export interface ModelView {
   readonly pricingUpdatedAt?: number;
   readonly modelId: string;
   readonly logicalId?: string;
+  readonly selectionAliasKey?: string;
   readonly name: string;
   readonly available: boolean;
   readonly routingEnabled?: boolean;

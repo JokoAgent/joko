@@ -1,3 +1,4 @@
+import { modelSelectionAliases, visibleSelectionAliases } from "../model-selection-alias.js";
 import {
   Bot,
   Check,
@@ -177,11 +178,12 @@ export function ModelPicker({
   const remoteFavorites = favoriteSettings !== undefined && onMutateFavorite !== undefined;
 
   const modelsByKey = useMemo(() => new Map(models.map((model) => [modelKey(model), model] as const)), [models]);
-  const visibleModels = useMemo(() => models.filter((model) =>
+  const aliases = useMemo(() => modelSelectionAliases(models, preferences), [models, preferences]);
+  const visibleModels = useMemo(() => visibleSelectionAliases(models.filter((model) =>
     isRoutableConversationModel(model)
     && (modelSourceSelectable(model) || retainCurrentSource && value !== undefined && modelKey(model) === modelKey(value))
     && isModelVisible(preferences, model.backendId, model.providerId, model.modelId, model.defaultVisible ?? true)
-  ), [models, preferences, retainCurrentSource, value]);
+  ), aliases, value), [models, preferences, retainCurrentSource, value, aliases]);
   const routableModels = useMemo(() => models.filter(model => isRoutableConversationModel(model) && modelSourceSelectable(model)), [models]);
   const selectedModel = value === undefined ? undefined : modelsByKey.get(modelKey(value));
   const selectedModelUnavailable = value !== undefined
@@ -265,7 +267,7 @@ export function ModelPicker({
   const regularRows = useMemo(() => orderedVisibleModels.map((model): PickerRow => {
     const key = `model:${modelKey(model)}`;
     const selected = value !== undefined && model.backendId === value.backendId && model.providerId === value.providerId && model.modelId === value.modelId;
-    const storedConfiguration = readModelConfiguration(preferences, model.backendId, model.providerId, model.modelId);
+    const storedConfiguration = aliases.get(model) ?? readModelConfiguration(preferences, model.backendId, model.providerId, model.modelId);
     const configured = selected
       ? undefined
       : (storedConfiguration === undefined ? undefined : {
@@ -273,7 +275,7 @@ export function ModelPicker({
           fastMode: storedConfiguration.fast ?? false
         });
     const effort = effortEnabled
-      ? selected ? validEffort(model, value.effort) : preferredModelEffort(preferences, model)
+      ? selected ? validEffort(model, value.effort) : aliases.get(model)?.effort ?? preferredModelEffort(preferences, model)
       : undefined;
     return {
       key,
@@ -281,13 +283,14 @@ export function ModelPicker({
       ...(effort === undefined ? {} : { effort }),
       fastMode: resolveModelSpeed(model, configured?.fastMode ?? (selected ? value.fastMode : false), fastEnabled)
     };
-  }), [orderedVisibleModels, preferences, value, effortEnabled, fastEnabled]);
+  }), [orderedVisibleModels, preferences, value, effortEnabled, fastEnabled, aliases]);
 
   const filteredRows = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase();
     const matches = (row: PickerRow): boolean => normalizedQuery.length === 0 || [
       row.model.name,
       row.model.modelId,
+      ...(row.favorite ? [] : aliases.get(row.model)?.siblings.flatMap(item => [item.name, item.modelId]) ?? []),
       row.model.providerName,
       modelSourceLabel(row.model),
       row.model.providerId,
@@ -302,7 +305,7 @@ export function ModelPicker({
     const regular = regularRows.filter(matches);
     const listed = new Set(foldDuplicateSubscriptionModels(regular.map(row => row.model), value));
     return [...favoriteRows.filter(matches), ...regular.filter(row => listed.has(row.model))];
-  }, [favoriteRows, query, rail, regularRows, value]);
+  }, [favoriteRows, query, rail, regularRows, value, aliases]);
 
   const rowsByKey = useMemo(() => new Map(filteredRows.map((row) => [row.key, row] as const)), [filteredRows]);
   const activeIndex = Math.max(0, filteredRows.findIndex((row) => row.key === activeRowKey));
@@ -474,11 +477,15 @@ export function ModelPicker({
       }
       return;
     }
-    const storedConfiguration = readModelConfiguration(preferences, row.model.backendId, row.model.providerId, row.model.modelId);
-    const saveConfiguration = (): void => setModelConfiguration(ownerId, row.model.backendId, row.model.providerId, row.model.modelId, {
-      ...(effortEnabled ? { effort } : storedConfiguration?.effort === undefined ? {} : { effort: storedConfiguration.effort }),
-      fast: fastEnabled ? fastMode : storedConfiguration?.fast ?? false
-    });
+    const saveConfiguration = (): void => {
+      for (const model of aliases.get(row.model)?.siblings ?? [row.model]) {
+        const stored = readModelConfiguration(preferences, model.backendId, model.providerId, model.modelId);
+        setModelConfiguration(ownerId, model.backendId, model.providerId, model.modelId, {
+          ...(effortEnabled ? { effort } : stored?.effort === undefined ? {} : { effort: stored.effort }),
+          fast: fastEnabled ? fastMode : stored?.fast ?? false
+        });
+      }
+    };
     if (!isSelectedRow(row, value)) { saveConfiguration(); return; }
     if (selectionBusyRef.current) return;
     let result: void | Promise<void>;

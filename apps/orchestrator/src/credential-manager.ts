@@ -40,6 +40,7 @@ import {
 import { clearProviderCredentialHold, currentProviderCredentialHold, providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
 import { isOfficialOpenAiKeyModel, type LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
 import { materializeDiscoveredModel, publicDiscoveryDefaults, refreshDiscoveredModel, saveDiscoveredModelConfiguration } from "./provider-model-metadata.js";
+import { flashSelection, isFlashChoice } from "./provider-selection-alias.js";
 import { videoGenerationBaseUrl } from "./video-generation-protocol.js";
 import { GLM_API_BASE, GLM_REALTIME_MODEL, glmVoiceBase, realtimeModelAllowed } from "./voice-conversation/realtime-protocol.js";
 import { discoverVoiceCatalog } from "./voice-conversation/glm-discovery.js";
@@ -3146,8 +3147,7 @@ export class ProviderCatalogManager {
     }
     const selection = model.catalogInterfaceId;
     if (!selection) {
-      if (model.discoveredMetadata === undefined) return { model };
-      return { model: publicDiscoveryDefaults(model, model.baseUrl ?? entry.provider.baseUrl, backendKind, model.api ?? entry.provider.api) };
+      return { model: this.#publicModelDefaults(entry, model, backendKind) ?? model };
     }
     const resolved = resolveCatalogInterfaceProfile(entry, model, selection, backend, normalizedKind);
     if (resolved === undefined) return undefined;
@@ -3183,8 +3183,26 @@ export class ProviderCatalogManager {
     return { model: effective, catalogProfileId: resolved.profile?.id ?? selection };
   }
 
+  #flashSelection(providerId: string) {
+    return flashSelection([...this.#entries.values()].flatMap(entry => {
+      if (entry.provider.id !== providerId || !entry.provider.models.some(model => isFlashChoice(model.id))) return [];
+      const kind = this.#catalogBackendKind(entry.backendId);
+      return [{ entry, adapter: isClaudeProviderBackend(kind) ? "claude-code" : kind }];
+    }));
+  }
+
+  selectionAliasKey(backendId: string, providerId: string, modelId: string): string | undefined {
+    if (!isFlashChoice(modelId)) return undefined;
+    const selection = this.#flashSelection(providerId);
+    return selection?.byBackend.get(backendId)?.has(modelId) ? selection.key : undefined;
+  }
+
   #publicModelDefaults(entry: ManagedProviderEntry, model: PiManagedModel, kind?: string): PiManagedModel | undefined {
     const selection = model.catalogInterfaceId;
+    if (isFlashChoice(model.id)) {
+      const member = this.#flashSelection(entry.provider.id)?.byBackend.get(entry.backendId)?.get(model.id);
+      if (member) return member;
+    }
     if (!selection && model.discoveredMetadata === undefined) return model;
     const backend = selection ? this.#store.listBackends().find(({ descriptor }) => descriptor.id === entry.backendId)?.descriptor : undefined;
     const backendKind = kind ?? backend?.adapterKind ?? this.#catalogBackendKind(entry.backendId);

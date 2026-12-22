@@ -282,7 +282,7 @@ describe("mounted Provider configuration", () => {
   }
 
   async function openPresets(backendId: "pi" | "claude-code" | "codex", label: string,
-    seed?: (providers: ProviderCatalogManager) => Promise<void>, { withPi = false, withWorkingContext = false } = {}) {
+    seed?: (providers: ProviderCatalogManager, credentials: CredentialManager) => Promise<void>, { withPi = false, withWorkingContext = false } = {}) {
     let catalog: ProviderCatalogManager | undefined;
     const protocolOverrides = new Map<string, readonly ProviderRuntimeProtocol[]>();
     const workingBudgetCatalog = withWorkingContext ? () => catalog : undefined;
@@ -302,7 +302,7 @@ describe("mounted Provider configuration", () => {
         const discover = providers.discoverProviderModels.bind(providers);
         vi.spyOn(providers, "discoverProviderModels").mockImplementation((backend, id) =>
           discover(backend, id, (async () => Response.json({ data: [] })) as typeof fetch));
-        await seed?.(providers);
+        await seed?.(providers, credentials);
         catalog = providers;
         return { credentials, providers };
       }
@@ -331,6 +331,55 @@ describe("mounted Provider configuration", () => {
     };
     return { backendId, inspector, providers: fixture.application.providers!, add, errors, page, setProtocols };
   }
+
+  mountedIt("keeps both saved IDs behind one verified Flash choice and edits only the chosen member", { timeout: 90_000 }, async () => {
+    const providerId = "flash-alias-fixture", label = "Flash alias fixture", base = "https://api.deepseek.com";
+    const current = "deepseek-flash", previous = "deepseek-v4-flash", backendId = "codex";
+    const { page, inspector, providers, errors } = await openPresets(backendId, label, async (catalog, credentials) => {
+      const upload = credentials.createUploadTicket();
+      credentials.upload(upload.credentialUploadTicketId, "fixture-only-alias-secret");
+      const key = await credentials.commitUpload({ credentialUploadTicketId: upload.credentialUploadTicketId,
+        credentialReferenceId: "fixture-alias-key", displayName: "Fixture", kind: "api_key" });
+      await catalog.upsert({
+        backendId, credentialOrigin: base, displayName: label, kind: "custom_endpoint", enabled: true,
+        supportsLogin: false, supportsLogout: true, supportsRefresh: false,
+        credentialBindings: { FIXTURE_ALIAS_KEY: key.credentialReferenceId },
+        provider: { id: providerId, api: "openai-completions", baseUrl: base, apiKeyEnv: "FIXTURE_ALIAS_KEY",
+          models: [{ id: previous }, { id: current }] }
+      });
+    }, { withWorkingContext: true });
+    const readBudget = async (modelId: string) => (await inspector.clients.backend.getModelWorkingContext({
+      target: { backendId, providerId, modelId }
+    })).context!;
+    const show = async () => {
+      await page.locator(".provider-master-row", { hasText: label }).click();
+      const buttons = page.locator(".provider-model-advanced-button");
+      await expect.poll(() => buttons.count()).toBe(1);
+      await buttons.click();
+    };
+    await show();
+    const drawer = page.locator(".model-advanced-drawer");
+    const selector = drawer.getByRole("combobox", { name: "Model ID for route settings" });
+    await expect.poll(() => selector.textContent()).toContain(current);
+    await selector.click();
+    await page.getByRole("option", { name: previous, exact: true }).click();
+    await expect.poll(() => selector.textContent()).toContain(previous);
+    const input = drawer.getByLabel("Context budget (tokens)");
+    await input.fill("192.123K");
+    await input.press("Enter");
+    await expect.poll(async () => (await readBudget(previous)).limitTokens, { timeout: 10_000 }).toBe(192_123n);
+    expect((await readBudget(current)).customized).toBe(false);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await reconnectSavedMountedNode(page, fixture!.baseUrl);
+    await show();
+    await selector.click();
+    await page.getByRole("option", { name: previous, exact: true }).click();
+    await expect.poll(() => input.inputValue()).toBe("192123");
+    expect(providers.get(backendId, providerId).provider.models.map(model => model.id)).toEqual([previous, current]);
+    expect(providers.describeInferenceRoute(backendId, providerId, previous)).toBeDefined();
+    expect(providers.describeInferenceRoute(backendId, providerId, current)).toBeDefined();
+    expectCleanModelDrawer(errors);
+  });
 
   mountedIt("shows the saved working budgets on the merged row and refreshes it after edits", { timeout: 90_000 }, async () => {
     const providerId = "working-window-fixture", modelId = "same-model", label = "Working window fixture";

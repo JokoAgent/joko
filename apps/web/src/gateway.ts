@@ -18229,6 +18229,7 @@ function mapModel(
     ...(model.ownerPriceOverride === undefined ? {} : { priceOverride: mapModelPriceQuote(model.ownerPriceOverride) }),
     modelId: model.key?.modelId ?? "",
     logicalId: model.logicalId || model.key?.modelId || "",
+    ...(model.selectionAliasKey ? { selectionAliasKey: model.selectionAliasKey } : {}),
     name: model.displayName,
     available: model.available,
     routingEnabled,

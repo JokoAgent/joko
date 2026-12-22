@@ -12217,6 +12217,8 @@ function modelPriceOverrideView(
 function ownerModelDescriptor(dependencies: ConnectServiceDependencies, backendId: string, model: ProviderModel,
   workingWindow?: ReturnType<ModelWorkingContextCoordinator["catalogWindowProjection"]>): contract.ModelDescriptor {
   const descriptor = toProtoModelDescriptor(backendId, model);
+  const alias = dependencies.providers?.selectionAliasKey(backendId, model.providerId, model.modelId);
+  if (alias) descriptor.selectionAliasKey = alias;
   const limit = workingWindow?.({ backendId, providerId: model.providerId, modelId: model.modelId }, model);
   if (limit !== undefined) descriptor.ownerWorkingContextTokens = BigInt(limit);
   const override = dependencies.store.findModelPriceOverride(usageOwnerId(dependencies), backendId, model.providerId, model.modelId);

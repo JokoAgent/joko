@@ -1,3 +1,4 @@
+import { modelSelectionAliases } from "../model-selection-alias.js";
 import { contextTokens } from "./context-token-input.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { Check, CircleHelp, Minus, SlidersHorizontal } from "lucide-react";
@@ -15,8 +16,9 @@ import "./model-advanced-drawer.css";
 
 const EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
-export function ModelAdvancedDrawer({ controller, snapshot, routes, configuration, ownerId, ownerKey, priceRevision, onClose, onEditPrice, onSetEnabled, t }: {
+export function ModelAdvancedDrawer({ controller, snapshot, routes, aliasMembers, onSelectMember, configuration, ownerId, ownerKey, priceRevision, onClose, onEditPrice, onSetEnabled, t }: {
   readonly controller: AppController; readonly snapshot: AppSnapshot; readonly routes: readonly ModelView[];
+  readonly aliasMembers?: readonly ModelView[]; readonly onSelectMember?: (modelId: string) => void;
   readonly configuration?: ProviderConfigurationView; readonly ownerId?: string; readonly ownerKey: string; readonly priceRevision: number;
   readonly onClose: () => void; readonly onEditPrice: (model: ModelView) => void;
   readonly onSetEnabled: (routes: readonly ModelView[], enabled: boolean) => Promise<void>; readonly t: Translator;
@@ -44,17 +46,21 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
   const primary = routes.find(route => isConversationModel(route) && route.available) ?? routes[0];
   const chatRoutes = routes.filter(isConversationModel);
   const connected = controller.state.connectionState === "connected" && foreground;
-  const enabled = routes.every(route => route.routingEnabled !== false);
+  const allMembers = aliasMembers ?? routes;
+  const aliases = modelSelectionAliases(allMembers, preferences);
+  const effortRoutes = aliasMembers ? allMembers.filter(isConversationModel) : chatRoutes;
+  const rememberedEffort = (route: ModelView) => aliases.get(route)?.effort ?? preferredModelEffort(preferences, route);
+  const enabled = allMembers.every(route => route.routingEnabled !== false);
   const runtime = snapshot.managedModelRuntimes?.find(item => item.providerRoutes?.some(route => routes.some(model => model.backendId === route.backendId && model.providerId === route.providerId)));
   const installed = runtime?.installedModels.find(model => model.name === primary?.modelId);
-  const shownEfforts = [...new Set(chatRoutes.flatMap(route => [...route.efforts, ...(route.metadata?.displayEfforts ?? [])]))]
+  const shownEfforts = [...new Set(effortRoutes.flatMap(route => [...route.efforts, ...(route.metadata?.displayEfforts ?? [])]))]
     .sort((a, b) => effortRank(a) - effortRank(b));
-  const selectableEfforts = shownEfforts.filter(effort => chatRoutes.some(route => route.efforts.includes(effort)));
-  const commonEfforts = selectableEfforts.filter(effort => chatRoutes.every(route => route.efforts.length === 0 || adaptedEffort(effort, route.efforts) === preferredModelEffort(preferences, route)));
-  const preferred = primary === undefined ? undefined : preferredModelEffort(preferences, primary);
+  const selectableEfforts = shownEfforts.filter(effort => effortRoutes.some(route => route.efforts.includes(effort)));
+  const commonEfforts = selectableEfforts.filter(effort => effortRoutes.every(route => route.efforts.length === 0 || adaptedEffort(effort, route.efforts) === rememberedEffort(route)));
+  const preferred = primary === undefined ? undefined : rememberedEffort(primary);
   const selectedEffort = commonEfforts.includes(preferred ?? "") ? preferred : commonEfforts[0];
-  const effortCustomized = chatRoutes.some(route => readModelConfiguration(preferences, route.backendId, route.providerId, route.modelId)?.effort !== undefined);
-  const visibilityCustomized = routes.some(route => Object.hasOwn(preferences.visibility, modelPreferenceKey(route.backendId, route.providerId, route.modelId)));
+  const effortCustomized = effortRoutes.some(route => readModelConfiguration(preferences, route.backendId, route.providerId, route.modelId)?.effort !== undefined);
+  const visibilityCustomized = allMembers.some(route => Object.hasOwn(preferences.visibility, modelPreferenceKey(route.backendId, route.providerId, route.modelId)));
   const backendIds = [...new Set([...configuration?.runtimes.map(item => item.backendId) ?? [], ...routes.map(route => route.backendId)])];
   const targets = chatRoutes.map(({ backendId, providerId, modelId }) => ({ backendId, providerId, modelId }));
   const target = useMemo((): ModelWorkingContextTarget | undefined => targets.length === 0 ? undefined : { ...targets[0]!, relatedTargets: targets.slice(1) }, [routeKey]);
@@ -99,6 +105,12 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
   const formatTokens = (value: number): string => new Intl.NumberFormat(controller.state.effectiveLocale === "zh-CN" ? "zh-CN" : "en").format(value);
   return <Modal open title={primary.name} size="large" showClose closeLabel={t("common.close")} onClose={onClose} className="model-advanced-drawer" initialFocus={() => { const title = heading.current?.closest(".modal")?.querySelector<HTMLElement>("h2"); if (title !== undefined && title !== null) title.tabIndex = 0; return title ?? null; }}>
     <div ref={heading} className="model-advanced-drawer__intro">{t("settings.modelAdvanced.factsHint")}</div>
+    {aliasMembers && <label className="field">
+      <span>{t("settings.modelAdvanced.selectedAlias")}</span>
+      <SelectControl aria-label={t("settings.modelAdvanced.selectedAlias")} value={primary.modelId} disabled={pending || !connected} onChange={event => onSelectMember?.(event.target.value)}>
+        {[...new Set(aliasMembers.map(member => member.modelId))].map(id => <option key={id} value={id}>{id}</option>)}
+      </SelectControl>
+    </label>}
     <div className="model-advanced-drawer__columns">
       <div>
         {chatRoutes.length > 0 && <>
@@ -143,21 +155,22 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
                     : route.metadata?.protocolMode === "compatibility" || protocol !== undefined && referenceProtocol !== undefined ? "settings.modelAdvanced.compatibility" : "settings.modelAdvanced.protocolUnknown")}</p>
                   {route.metadata?.fastMode === false && metadata?.fastMode === true && <small>{t("settings.modelAdvanced.noFast")}</small>}
                 </>}</div>
-                <SwitchControl aria-label={t("settings.modelAdvanced.showRoute", { name })} checked={route !== undefined && connected && route.available && isModelVisible(preferences, route.backendId, route.providerId, route.modelId, route.defaultVisible ?? true)} disabled={route === undefined || !route.available || !connected || ownerId === undefined || pending} onChange={event => { if (route !== undefined) setModelVisible(ownerId, route.backendId, route.providerId, route.modelId, event.target.checked, route.defaultVisible ?? true); }} />
+                <SwitchControl aria-label={t("settings.modelAdvanced.showRoute", { name })} checked={route !== undefined && connected && route.available && isModelVisible(preferences, route.backendId, route.providerId, route.modelId, route.defaultVisible ?? true)} disabled={route === undefined || !route.available || !connected || ownerId === undefined || pending} onChange={event => { if (!route) return;
+                  for (const member of aliases.get(route)?.siblings ?? [route]) setModelVisible(ownerId, member.backendId, member.providerId, member.modelId, event.target.checked, member.defaultVisible ?? true); }} />
               </div>;
             })}
-            {visibilityCustomized && <Button tone="ghost" disabled={!connected || ownerId === undefined || pending} onClick={() => { for (const route of routes) setModelVisible(ownerId, route.backendId, route.providerId, route.modelId, route.defaultVisible ?? true, route.defaultVisible ?? true); }}>{t("settings.modelAdvanced.resetVisibility")}</Button>}
+            {visibilityCustomized && <Button tone="ghost" disabled={!connected || ownerId === undefined || pending} onClick={() => { for (const route of allMembers) setModelVisible(ownerId, route.backendId, route.providerId, route.modelId, route.defaultVisible ?? true, route.defaultVisible ?? true); }}>{t("settings.modelAdvanced.resetVisibility")}</Button>}
           </Section>
           {shownEfforts.length > 0 && <Section title={t("settings.modelAdvanced.effort")} hint={t("settings.modelAdvanced.effortHint")}>
             <div className="model-advanced-efforts">{shownEfforts.map(effort => <Button key={effort} aria-pressed={selectedEffort === effort} disabled={ownerId === undefined || !selectableEfforts.includes(effort) || pending} onClick={() => {
-              for (const route of chatRoutes) {
+              for (const route of effortRoutes) {
                 if (route.efforts.length === 0) continue;
                 const current = readModelConfiguration(readModelPickerOwnerPreferences(ownerId), route.backendId, route.providerId, route.modelId);
                 setModelConfiguration(ownerId, route.backendId, route.providerId, route.modelId, { effort: adaptedEffort(effort, route.efforts), fast: current?.fast ?? false });
               }
             }}>{effort}</Button>)}</div>
             {commonEfforts.length === 0 && selectableEfforts.length > 0 && <p role="status">{t("settings.modelAdvanced.effortMixed")}</p>}
-            {effortCustomized && <Button tone="ghost" disabled={ownerId === undefined || pending} onClick={() => { for (const route of chatRoutes) clearModelEffort(ownerId, route); }}>{t("settings.modelAdvanced.resetEffort")}</Button>}
+            {effortCustomized && <Button tone="ghost" disabled={ownerId === undefined || pending} onClick={() => { for (const route of effortRoutes) clearModelEffort(ownerId, route); }}>{t("settings.modelAdvanced.resetEffort")}</Button>}
           </Section>}
           {target !== undefined && <Section
             title={t("settings.modelAdvanced.context")}
@@ -221,7 +234,7 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
     </div>
     <div className="model-advanced-drawer__actions">
       {error && <p className="danger-text" role="alert">{t("settings.modelAdvanced.actionFailed")}</p>}
-      <Button disabled={pending || !connected} onClick={() => void act(() => onSetEnabled(routes, !enabled), true)}>{pending ? t("common.working") : t(enabled ? "settings.disableModel" : "settings.enableModel")}</Button>
+      <Button disabled={pending || !connected} onClick={() => void act(() => onSetEnabled(allMembers, !enabled), true)}>{pending ? t("common.working") : t(enabled ? "settings.disableModel" : "settings.enableModel")}</Button>
       {runtime?.capabilities.canDeleteModels && !runtime.capabilities.supportsRepositoryModels && installed !== undefined && (deleteConfirm ? <div><span>{t("settings.modelAdvanced.deleteConfirm", { name: primary.name })}</span><Button disabled={pending || !connected} tone="danger" onClick={() => void act(async () => { await controller.deleteManagedModel(runtime.id, installed.name); }, true)}>{t("common.delete")}</Button><Button disabled={pending} onClick={() => setDeleteConfirm(false)}>{t("common.cancel")}</Button></div> : <Button tone="danger" disabled={pending || !connected} onClick={() => setDeleteConfirm(true)}>{t("settings.modelAdvanced.deleteLocal")}</Button>)}
     </div>
   </Modal>;

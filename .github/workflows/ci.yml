@@ -586,7 +586,7 @@ jobs:
           pnpm --filter @joko/core exec vitest run src/runtime-skills.test.ts
           pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'does not adopt a Pi HTML export'
           pnpm --filter @joko/adapter-pi exec vitest run src/config.test.ts src/model-catalog-additions.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run src/provider-model-discovery.test.ts src/credential-manager.test.ts src/provider-connection-test.test.ts src/partner-home-inference.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run src/provider-model-discovery.test.ts src/credential-manager.test.ts src/provider-connection-test.test.ts src/provider-selection-alias.test.ts src/partner-home-inference.test.ts
       - name: Verify paired Partner calls, car and phone lifecycle, and the installed Expo entry
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

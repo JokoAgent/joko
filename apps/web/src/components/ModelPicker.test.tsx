@@ -142,6 +142,44 @@ describe("ModelPicker", () => {
       expect(window.location.hash).toBe("#/settings/providers");
     } finally { window.history.replaceState(null, "", originalUrl); }
   });
+  it.each(["preferred", "saved", "hidden"] as const)("uses the exact %s alias and finds both names without rewriting preferences", async kind => {
+    const key = "deepseek-flash";
+    const primary = { ...models[0]!, name: "Current Flash", modelId: key, selectionAliasKey: key };
+    const previous = { ...primary, name: "Previous Flash", modelId: "deepseek-v4-flash" };
+    const onSelect = vi.fn();
+    setModelConfiguration("owner-one", previous.backendId, previous.providerId, previous.modelId, { effort: "high", fast: true });
+    if (kind === "hidden") setModelVisible("owner-one", primary.backendId, primary.providerId, primary.modelId, false);
+    await renderPicker(onSelect, "owner-one", undefined, false, undefined, [previous, primary], kind === "saved"
+      ? { backendId: previous.backendId, providerId: previous.providerId, modelId: previous.modelId, effort: "low", fastMode: false } : undefined);
+    await openPicker();
+    const rows = () => [...document.querySelectorAll<HTMLElement>(".model-picker__row:not(.is-favorite)")];
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]?.textContent).toContain(kind === "preferred" ? primary.name : previous.name);
+    await act(async () => input(required(document.querySelector<HTMLInputElement>(".model-picker__header input")), previous.modelId));
+    expect(rows()).toHaveLength(1);
+    await act(async () => rows()[0]!.click());
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({
+      modelId: kind === "preferred" ? primary.modelId : previous.modelId,
+      effort: kind === "saved" ? "low" : "high", fastMode: kind !== "saved"
+    }));
+  });
+
+  it.each(["unverified", "conflict", "price", "effort", "speed", "other-provider"] as const)("leaves %s model choices separate", async kind => {
+    const key = "deepseek-flash";
+    const first = { ...models[0]!, name: "Current Flash", modelId: key, selectionAliasKey: key };
+    const other: ModelView = { ...first, name: "Previous Flash", modelId: "deepseek-v4-flash",
+      ...(kind === "unverified" ? { selectionAliasKey: undefined } : {}),
+      ...(kind === "price" ? { priceOverride: { currency: "USD" as const, inputPerMillion: 0.1 } } : {}),
+      ...(kind === "effort" ? { efforts: ["low"] } : {}),
+      ...(kind === "speed" ? { supportsFast: false } : {}),
+      ...(kind === "other-provider" ? { providerId: "other" } : {}) };
+    setModelConfiguration("owner-one", first.backendId, first.providerId, first.modelId, { effort: "high", fast: true });
+    if (kind === "conflict") setModelConfiguration("owner-one", other.backendId, other.providerId, other.modelId, { effort: "low" });
+    await renderPicker(vi.fn(), "owner-one", undefined, false, undefined, [other, first]);
+    await openPicker();
+    expect(document.querySelectorAll(".model-picker__row:not(.is-favorite)")).toHaveLength(2);
+  });
+
   it("uses a visible verified copy when the ordinary representative is hidden, and retains an explicit device search", async () => {
     const local = models[0]!;
     const device = (name: string) => ({ ...local, backendId: name, name, source: { kind: "device" as const, displayName: "Paid account",

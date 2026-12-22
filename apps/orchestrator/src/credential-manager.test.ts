@@ -435,6 +435,44 @@ describe("CredentialManager", () => {
 });
 
 describe("ProviderCatalogManager", () => {
+  it("projects verified aliases on reopen without renaming either route or changing stored identity", async () => {
+    const { credentials, store } = await fixture();
+    const providerId = "flash-alias-fixture", backendId = "codex", origin = "https://api.deepseek.com";
+    const current = "deepseek-flash", previous = "deepseek-v4-flash";
+    const open = () => {
+      const owner = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+      owner.initialize();
+      return owner;
+    };
+    const catalog = open();
+    const ticket = credentials.createUploadTicket();
+    credentials.upload(ticket.credentialUploadTicketId, "fixture-only-alias-secret");
+    const key = await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId,
+      credentialReferenceId: "fixture-alias-key", displayName: "Fixture", kind: "api_key" });
+    const input = {
+      backendId, credentialOrigin: origin, displayName: "Alias", kind: "custom_endpoint", enabled: true,
+      supportsLogin: false, supportsLogout: true, supportsRefresh: false,
+      credentialBindings: { FIXTURE_ALIAS_KEY: key.credentialReferenceId },
+      provider: { id: providerId, api: "openai-completions", baseUrl: origin, apiKeyEnv: "FIXTURE_ALIAS_KEY",
+        models: [{ id: previous }, { id: current }] }
+    } as const;
+    await catalog.upsert(input);
+    const reopened = open();
+    const provider = reopened.get(backendId, providerId).provider;
+    expect(provider.models.map(row => row.id)).toEqual([previous, current]);
+    const targets = provider.models.map(row => piProviderModel(provider, row));
+    expect(targets.map(row => row.logicalId)).toEqual([previous, current]);
+    for (const route of targets) {
+      expect(route).toMatchObject({ supportsImages: true, contextWindow: 1_048_576, maxOutputTokens: 393_216 });
+      expect(reopened.selectionAliasKey(backendId, providerId, route.modelId)).toBe(current);
+      expect(reopened.describeInferenceRoute(backendId, providerId, route.modelId, { requireImages: true })).toBeDefined();
+      expect(reopened.resolveInferenceRoute(backendId, providerId, route.modelId)?.modelId).toBe(route.modelId);
+    }
+    await reopened.upsert({ ...input, requestPath: "/custom" });
+    expect(reopened.selectionAliasKey(backendId, providerId, current)).toBeUndefined();
+    expect(reopened.get(backendId, providerId).provider.models[0]?.input).toBeUndefined();
+  });
+
   it("keeps automatic and explicit catalog interfaces on their original Backend and account", async () => {
     const { credentials, store, root } = await fixture();
     const origin = "https://openrouter.ai", base = origin + "/api", providerId = "saved-openrouter", modelId = "deepseek/deepseek-v4-pro";

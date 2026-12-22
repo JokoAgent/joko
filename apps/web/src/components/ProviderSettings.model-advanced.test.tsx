@@ -312,6 +312,31 @@ describe("ProviderSettings model advanced journey", () => {
     expect(field.value).toBe("100123");
   });
 
+  it("edits a specific alias budget and applies shared preferences to all actual members", async () => {
+    const key = "deepseek-flash", previous = "deepseek-v4-flash";
+    const row = (backend: string, id: string) => model(backend, id, { selectionAliasKey: key, logicalId: id });
+    const entries = [row("a", previous), row("b", previous), row("a", key)];
+    setModelConfiguration("node", "a", "provider", previous, { effort: "high" });
+    const mounted = await mount({ models: entries });
+    expect(document.querySelectorAll(".provider-model-advanced-button")).toHaveLength(1);
+    await open();
+    expect(mounted.api.getModelWorkingContext).toHaveBeenLastCalledWith(expect.objectContaining({ backendId: "a", modelId: key }), expect.anything());
+    await clickText("low");
+    for (const entry of entries) expect(readModelConfiguration(readModelPickerOwnerPreferences("node"),
+      entry.backendId, entry.providerId, entry.modelId)?.effort).toBe("low");
+    const trigger = required(document.querySelector<HTMLButtonElement>(".model-advanced-drawer .field [role=combobox]"));
+    await selectProtocol(trigger, previous);
+    await edit(contextInput(), "125K"); await clickText("Save", ".model-working-context");
+    expect(mounted.api.setModelWorkingContext).toHaveBeenCalledExactlyOnceWith({
+      backendId: "a", providerId: "provider", modelId: previous,
+      relatedTargets: [{ backendId: "b", providerId: "provider", modelId: previous }]
+    }, expect.anything(), 125_000, expect.any(AbortSignal));
+    await mounted.projectModels(entries.map(item => item.modelId === previous ? { ...item, selectionAliasKey: undefined } : item));
+    expect(document.querySelectorAll(".provider-model-advanced-button")).toHaveLength(2);
+    expect(document.querySelector(".model-advanced-drawer")).not.toBeNull();
+    expect(document.querySelector(".model-advanced-drawer")?.textContent).not.toContain("Model ID for route settings");
+  });
+
   it("preserves exact unedited token counts and saves one grouped context above declared capacity", async () => {
     const mounted = await mount(); await open();
     const input = contextInput();

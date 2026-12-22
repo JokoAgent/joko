@@ -1,3 +1,4 @@
+import { modelSelectionAliases } from "../model-selection-alias.js";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
 import { PiReleaseSettings } from "./PiReleaseSettings.js";
@@ -4606,8 +4607,9 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
   const credentialSurfaceModels = providerRuntime === undefined ? [] : providerCredentialSurfaceModels(snapshot, providerRuntime);
   const providerModels = uniqueModelsByRoute([...providerModelRoutes, ...credentialSurfaceModels]);
   // An open editor must follow the full catalog, not search results or a copy of withdrawn routes.
+  const logicalModels = providerLogicalModels(providerModels, pickerPreferences);
   const currentAdvancedModel = advancedModel !== undefined && advancedModel.ownerKey === advancedOwnerKey
-    ? providerLogicalModels(providerModels).find((model) => model.id === advancedModel.id)
+    ? logicalModels.find(model => model.id === advancedModel.id || model.aliasIds?.includes(advancedModel.id))
     : undefined;
   const retireSelection = currentAdvancedModel === undefined && (advancedModel !== undefined || priceModel !== undefined);
   useLayoutEffect(() => {
@@ -4615,7 +4617,6 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
     setAdvancedModel(undefined);
     setPriceModel(undefined);
   }, [retireSelection]);
-  const logicalProviderModelIds = new Set(providerModels.map(providerModelLogicalId));
   const selectedImageCredentialSurfaces = providerRuntime?.credentialSurfaces.filter((surface) =>
     surface.capability === "imageGeneration") ?? [];
   const filteredProviderModels = providerModels.filter((model) => {
@@ -4625,7 +4626,7 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
   const selectedProviderEnabled = selectedProviderEntry === undefined
     ? false
     : providerSettingsEntryEnabled(snapshot, selectedProviderEntry);
-  const logicalProviderModelCount = logicalProviderModelIds.size;
+  const logicalProviderModelCount = logicalModels.length;
   const disabledProviderModelRoutes = relatedProviderRuntimes.flatMap((runtime) => {
     const access = snapshot.settings.backendSettings.find((settings) => settings.backendId === runtime.backendId)?.modelAccess;
     return (access?.disabledModels ?? [])
@@ -4694,7 +4695,7 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
               const enabled = providerSettingsEntryEnabled(snapshot, entry);
               return <button type="button" className={cx("provider-master-row", selectedProviderEntry?.id === entry.id && "is-active", !enabled && "is-disabled")} aria-current={selectedProviderEntry?.id === entry.id ? "true" : undefined} onClick={() => selectProviderItem(`provider:${entry.id}`)} onDoubleClick={providerConfigurationEditable(provider) ? () => setEditor(provider) : undefined}>
                 <span className="provider-master-row__icon" aria-hidden="true"><ProviderMark providerId={provider.id} name={provider.name} /></span>
-                <span className="provider-master-row__copy"><strong>{provider.name}</strong><small>{enabled ? providerModelCountLabel(providerSettingsModelCount(snapshot, entry), t) : t("settings.providerDisabled")}</small></span>
+                <span className="provider-master-row__copy"><strong>{provider.name}</strong><small>{enabled ? providerModelCountLabel(providerSettingsModelCount(snapshot, entry, pickerPreferences), t) : t("settings.providerDisabled")}</small></span>
                 <span className={cx("provider-master-row__state", providerStatusTone(state, enabled) === "healthy" && "is-ready")} aria-label={t(`providerAuth.${state}`)} />
               </button>;
             }}
@@ -4844,9 +4845,11 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
       onClose={() => setWithdrawal(current => current === withdrawal ? undefined : current)} />}
     {currentAdvancedModel !== undefined && <ModelPriceOverrideDialog controller={controller} model={priceModel} variants={priceVariants} t={t} onClose={() => { setPriceModel(undefined); setAdvancedPriceRevision(value => value + 1); }} />}
     {currentAdvancedModel !== undefined && <ModelAdvancedDrawer
-      key={`${advancedOwnerKey}:${currentAdvancedModel.id}`}
+      key={`${advancedOwnerKey}:${advancedModel!.id}`}
       controller={controller} snapshot={snapshot}
-      routes={currentAdvancedModel.routes}
+      routes={currentAdvancedModel.aliasIds ? currentAdvancedModel.routes.filter(route => route.modelId === advancedModel!.id) : currentAdvancedModel.routes}
+      aliasMembers={currentAdvancedModel.aliasIds ? currentAdvancedModel.routes : undefined}
+      onSelectMember={id => { setPriceModel(undefined); setAdvancedModel({ ownerKey: advancedOwnerKey, id }); }}
       configuration={snapshot.settings.providers.find((provider) => provider.id === selectedProvider?.id && selectedProviderEntry?.runtime?.ownerManaged === true)}
       ownerId={pickerOwnerId} ownerKey={advancedOwnerKey} priceRevision={advancedPriceRevision} t={t}
       onClose={() => setAdvancedModel(undefined)}
@@ -5157,13 +5160,14 @@ function uniqueModelsByRoute(models: readonly ModelView[]): ModelView[] {
 
 function providerSettingsModelCount(
   snapshot: AppSnapshot,
-  entry: ProviderSettingsEntry
+  entry: ProviderSettingsEntry,
+  preferences: ReturnType<typeof useModelPickerOwnerPreferences>
 ): number {
   if (entry.runtime === undefined) return new Set(entry.provider.runtimes.flatMap((runtime) => runtime.models.map((model) => model.modelId))).size;
-  return new Set(uniqueModelsByRoute([
+  return providerLogicalModels(uniqueModelsByRoute([
     ...providerSettingsModelRoutes(snapshot, entry),
     ...providerCredentialSurfaceModels(snapshot, entry.runtime)
-  ]).map(providerModelLogicalId)).size;
+  ]), preferences).length;
 }
 
 function providerSettingsEntry(
@@ -5278,6 +5282,7 @@ function ProviderDetailMenu({ providerName, runtime, locale, onRefresh, onEdit, 
 
 interface ProviderLogicalModel {
   readonly id: string;
+  readonly aliasIds?: readonly string[];
   readonly name: string;
   readonly routes: readonly ModelView[];
   readonly capability: "chat" | "image" | "audio";
@@ -5312,7 +5317,7 @@ function ProviderModelCatalog({ models, filteredModels, disabledAccessRoutes, ru
 }): JSX.Element {
   const [split, setSplit] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<ProviderModelGroupId>>(readCollapsedProviderModelGroups);
-  const logicalModels = providerLogicalModels(models);
+  const logicalModels = providerLogicalModels(models, pickerPreferences);
   const matchingRoutes = new Set(filteredModels.map(modelRouteIdentity));
   const filteredLogicalModels = logicalModels.filter((model) => model.routes.some((route) => matchingRoutes.has(modelRouteIdentity(route))));
   const dialogueModels = filteredLogicalModels.filter((model) => model.capability === "chat");
@@ -5433,7 +5438,8 @@ function ProviderModelCatalogWindow({ model, backendNames, t }: {
   const heading = hasEffective ? t("settings.modelAdvanced.effectiveContext") : `${t("settings.modelCatalog")} · ${t("settings.contextWindow")}`;
   if (chat && windows.some(({ tokens }) => tokens !== first)) {
     const details = windows.map(({ route, tokens, effective }) => {
-      const engine = backendNames.get(route.backendId) ?? route.backendId;
+      const name = backendNames.get(route.backendId) ?? route.backendId;
+      const engine = model.aliasIds ? `${name} · ${route.modelId}` : name;
       if (!tokens) return `${engine}: ${t("settings.modelAdvanced.undeclared")}`;
       const source = route.metadata?.contextWindowSource;
       const label = effective ? t("settings.modelAdvanced.effectiveContext")
@@ -5521,18 +5527,22 @@ function ProviderSplitModelRow({ model, backendIds, backendNames, pickerOwnerId,
     {backendIds.map((backendId) => {
       const route = model.routes.find((candidate) => candidate.backendId === backendId && candidate.routingEnabled !== false && candidate.available);
       if (route === undefined) return <span className="provider-model-route-empty" key={backendId}>—</span>;
-      const visible = modelVisible(pickerPreferences, route);
+      const targets = model.aliasIds ? model.routes.filter(candidate => candidate.backendId === backendId) : [route];
+      const visible = targets.some(candidate => modelVisible(pickerPreferences, candidate));
       const runtimeName = backendNames.get(backendId) ?? backendId;
-      return <button key={backendId} type="button" role="switch" className="model-visibility-toggle" aria-checked={visible} aria-pressed={visible} aria-label={visible ? t("settings.hideModel", { name: `${model.name} · ${runtimeName}` }) : t("settings.showModel", { name: `${model.name} · ${runtimeName}` })} disabled={pickerOwnerId === undefined} onClick={() => setModelVisible(pickerOwnerId, route.backendId, route.providerId, route.modelId, !visible, route.defaultVisible ?? true)}><span /></button>;
+      return <button key={backendId} type="button" role="switch" className="model-visibility-toggle" aria-checked={visible} aria-pressed={visible} aria-label={visible ? t("settings.hideModel", { name: `${model.name} · ${runtimeName}` }) : t("settings.showModel", { name: `${model.name} · ${runtimeName}` })} disabled={pickerOwnerId === undefined} onClick={() => {
+        for (const target of targets) setModelVisible(pickerOwnerId, target.backendId, target.providerId, target.modelId, !visible, target.defaultVisible ?? true);
+      }}><span /></button>;
     })}
     <ModelAdvancedButton name={model.name} onClick={() => onAdvanced(model)} t={t} />
   </article>;
 }
 
-function providerLogicalModels(models: readonly ModelView[]): ProviderLogicalModel[] {
+function providerLogicalModels(models: readonly ModelView[], prefs: ReturnType<typeof useModelPickerOwnerPreferences>): ProviderLogicalModel[] {
+  const aliases = modelSelectionAliases(models, prefs);
   const groups = new Map<string, ModelView[]>();
   for (const model of models) {
-    const key = providerModelLogicalId(model);
+    const key = aliases.get(model)?.key ?? providerModelLogicalId(model);
     const current = groups.get(key) ?? [];
     current.push(model);
     groups.set(key, current);
@@ -5543,6 +5553,11 @@ function providerLogicalModels(models: readonly ModelView[]): ProviderLogicalMod
       ? "chat"
       : outputModalities.has("image") ? "image"
         : outputModalities.has("audio") ? "audio" : "chat";
+    const grouped = routes[0] && aliases.get(routes[0]);
+    if (grouped && grouped.members.length === routes.length) {
+      return { id, name: grouped.members[0]!.name, routes: grouped.members, capability,
+        aliasIds: [...new Set(grouped.members.map(member => member.modelId))] };
+    }
     return { id, name: routes[0]?.name ?? id, routes, capability };
   });
 }
