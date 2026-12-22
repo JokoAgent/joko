@@ -946,6 +946,7 @@ describe("Connect security and protocol audit", () => {
     const response = await invoke(services.event.getSnapshot, {}, context()) as { snapshot?: contract.Snapshot };
 
     expect(store.getBackend("managed-model-backend").descriptor.models).toEqual([]);
+    expect(response.snapshot?.models.map(model => model.selectionAliasKey)).toEqual([undefined]);
     expect(response.snapshot?.models).toContainEqual(expect.objectContaining({
       backendId: "managed-model-backend",
       key: expect.objectContaining({ providerId: "managed-provider", modelId: "disabled-model" })

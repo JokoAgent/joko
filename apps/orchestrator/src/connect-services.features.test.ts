@@ -2438,6 +2438,7 @@ describe("Connect typed feature boundaries", () => {
       providerId: ""
     });
 
+    expect(response.models.map(model => model.selectionAliasKey)).toEqual([undefined, undefined]);
     expect(response.models.map(({ key, available }) => [key?.providerId, available])).toEqual([
       ["signed-out", false],
       ["ready", true]
@@ -5946,6 +5947,7 @@ describe("Connect typed feature boundaries", () => {
       page: create(contract.PageRequestSchema)
     });
     expect(listed.models).toHaveLength(2);
+    expect(listed.models.map(model => model.selectionAliasKey)).toEqual([undefined, undefined]);
     expect(listed.models).toEqual(expect.arrayContaining([
       expect.objectContaining({
         backendId: backend.id,
