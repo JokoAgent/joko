@@ -239,6 +239,19 @@ describe("MessagingService", () => {
     });
     expect(discord.connection).not.toHaveProperty("telegramConfiguration");
 
+    const reconnect = create(contract.ReconnectDiscordMessagingConnectionRequestSchema, {
+      connectionId: discord.connection!.connectionId, expectedRevision: discord.connection!.revision,
+      expectedGeneration: discord.connection!.generation
+    });
+    const denied = createMessagingConnectService(fixture.manager, () => {
+      throw new ConnectError("Sign in again.", Code.Unauthenticated);
+    });
+    await expect(denied.reconnectDiscordMessagingConnection(reconnect, context)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(service.reconnectDiscordMessagingConnection(reconnect, context)).rejects.toBeInstanceOf(ConnectError);
+    expect(fixture.manager.getConnection(reconnect.connectionId)).toMatchObject({
+      enabled: false, revision: reconnect.expectedRevision!.value, generation: Number(reconnect.expectedGeneration)
+    });
+
     const discordUpdated = await service.updateDiscordMessagingConfiguration(create(
       contract.UpdateDiscordMessagingConfigurationRequestSchema,
       {

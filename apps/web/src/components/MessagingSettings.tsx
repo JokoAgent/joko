@@ -57,7 +57,7 @@ const DEFAULT_TELEGRAM_CONFIGURATION: TelegramMessagingConfigurationView = Objec
 });
 
 const DEFAULT_DISCORD_CONFIGURATION: DiscordMessagingConfigurationView = Object.freeze({
-  lifecycleAnnouncements: true,
+  lifecycleAnnouncements: false,
   emojiReactions: "minimal",
   replyQuoteDm: "off",
   replyQuoteGroup: "first",
@@ -347,6 +347,17 @@ export function MessagingSettings({ controller, snapshot, t }: {
         if (candidate.generation !== connection.generation || candidate.enabled !== connection.enabled) throw reason;
         return save(candidate);
       }
+    });
+    if (updated !== undefined) replaceConnection(updated);
+  };
+
+  const reconnectDiscord = async (connection: MessagingConnectionView): Promise<void> => {
+    const updated = await run("reconnect:" + connection.id, async () => {
+      const current = await refreshConnection(connection);
+      if (current.channel !== "discord" || current.generation !== connection.generation || !current.enabled || !current.credentialConfigured) {
+        throw new Error(t("messaging.connectionChanged"));
+      }
+      return controller.reconnectDiscordMessagingConnection(current.id, current.revision, current.generation);
     });
     if (updated !== undefined) replaceConnection(updated);
   };
@@ -791,6 +802,11 @@ export function MessagingSettings({ controller, snapshot, t }: {
               <PartnerMessagingPanel key={`${ownerKey}:${connection.id}`} controller={controller} ownerKey={ownerKey} connectionId={connection.id} />
 
               <footer>
+                {connection.channel === "discord" && connection.enabled && connection.credentialConfigured &&
+                  <Button tone="secondary" disabled={pending || connection.runtimeStatus === "connecting"}
+                    onClick={() => { void reconnectDiscord(connection); }}>
+                    <RefreshCw aria-hidden="true" />{t("messaging.reconnectDiscord")}
+                  </Button>}
                 <Button tone="secondary" disabled={pending || !connection.credentialConfigured} onClick={() => { void testConnection(connection); }}>
                   {busy === `test:${connection.id}` ? <Spinner /> : <RefreshCw aria-hidden="true" />}{t("messaging.test")}
                 </Button>
@@ -1347,7 +1363,7 @@ function DiscordConfigurationDialog({ open, connection, busy, t, onClose, onSubm
       <label><span>{t("messaging.dmQuote")}</span><SelectControl value={dmQuote} onChange={(event) => setDmQuote(event.target.value as typeof dmQuote)}><option value="off">{t("common.off")}</option><option value="first">{t("messaging.quoteFirst")}</option></SelectControl></label>
       <label><span>{t("messaging.groupQuote")}</span><SelectControl value={groupQuote} onChange={(event) => setGroupQuote(event.target.value as typeof groupQuote)}><option value="off">{t("common.off")}</option><option value="first">{t("messaging.quoteFirst")}</option><option value="all">{t("messaging.quoteAll")}</option></SelectControl></label>
       <label className="messaging-choice-row"><CheckboxControl checked={lifecycleAnnouncements} onChange={(event) => setLifecycleAnnouncements(event.target.checked)} aria-label={t("messaging.lifecycleAnnouncements")} /><span>{t("messaging.lifecycleAnnouncements")}</span></label>
-      <p className="messaging-form__hint">{t("messaging.lifecycleAnnouncementsBody")}</p>
+      <p className="messaging-form__hint">{t("messaging.discordLifecycleBody")}</p>
       <label className="messaging-form__wide"><span>{t("messaging.discordGroupActivation")}</span><textarea value={groups} onChange={(event) => setGroups(event.target.value)} rows={5} placeholder={"123456789012345678/234567890123456789=mention\n123456789012345678/345678901234567890=always"} aria-invalid={parsedGroups === undefined} /></label>
       <p className="messaging-form__hint messaging-form__wide">{parsedGroups === undefined ? t("messaging.discordGroupActivationInvalid") : t("messaging.discordGroupActivationBody")}</p>
       <div className="modal__actions messaging-form__wide"><Button onClick={onClose}>{t("common.cancel")}</Button><Button tone="primary" type="submit" disabled={!valid || busy}>{busy ? <Spinner /> : null}{t("common.save")}</Button></div>

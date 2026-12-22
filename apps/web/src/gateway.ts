@@ -10931,6 +10931,20 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return mapMessagingConnection(response.connection);
   }
 
+  async reconnectDiscordMessagingConnection(
+    connectionId: string,
+    expectedRevision: bigint,
+    expectedGeneration: bigint,
+    signal?: AbortSignal
+  ): Promise<MessagingConnectionView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(MessagingService, scope.transport).reconnectDiscordMessagingConnection({
+      connectionId, expectedRevision: { value: expectedRevision }, expectedGeneration
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return mapMessagingConnection(response.connection);
+  }
+
   async updateTelegramMessagingConfiguration(
     connectionId: string,
     expectedRevision: bigint,

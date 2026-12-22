@@ -3340,7 +3340,7 @@ describe("MessagingManager", () => {
     });
     const created = fixture.manager.createDiscordConnection({
       ownerProviderUserId: "111111111111111111",
-      configuration: DEFAULT_DISCORD_MESSAGING_CONFIGURATION
+      configuration: { ...DEFAULT_DISCORD_MESSAGING_CONFIGURATION, lifecycleAnnouncements: true }
     });
     const enabled = await replaceCredential(fixture, created, "discord", true);
 
@@ -3360,7 +3360,7 @@ describe("MessagingManager", () => {
     });
     expect(transport.initialCursor).toBeNull();
     expect(transport.sentText[0]).toMatchObject({
-      text: "Joko is connected and ready on Discord.",
+      text: "Discord is linked to Joko. Send a message to get started.",
       address: { channel: "discord", providerConversationId: "444444444444444444" }
     });
     expect(fixture.store.listMessagingDeliveries()).toEqual(expect.arrayContaining([
@@ -3428,41 +3428,85 @@ describe("MessagingManager", () => {
     expect(fetcher).toHaveBeenCalledTimes(failure === "HTTP 429" ? 2 : 1);
   });
 
-  it("delivers Discord lifecycle notices once per service lifetime on the same connection generation", async () => {
+  it.each([false, true])("keeps automatic Discord restarts silent and fences each manual notice (announcements %s)", async enabled => {
     const transport = new FakeDiscordTransport();
+    const polls = vi.spyOn(transport, "poll").mockImplementation(async input => waitForAbort(input.signal));
     const fixture = await createFixture(undefined, undefined, () => transport);
-    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const ownerProviderUserId = "111111111111111111";
+    const original = fixture.manager.createDiscordConnection({ ownerProviderUserId });
+    expect(original.configuration).toMatchObject({ lifecycleAnnouncements: false });
+    const configure = (current: typeof original, lifecycleAnnouncements: boolean) => fixture.manager.replaceDiscordConfiguration({
+      connectionId: current.id, expectedRevision: current.revision, expectedGeneration: current.generation,
+      ownerProviderUserId, configuration: { ...DEFAULT_DISCORD_MESSAGING_CONFIGURATION, lifecycleAnnouncements }
+    });
+    const current = () => fixture.store.getMessagingConnection(original.id);
+    const proof = () => ({ connectionId: original.id, expectedRevision: current().revision, expectedGeneration: current().generation });
+    const sent = () => fixture.store.listMessagingDeliveries({ connectionId: original.id, statuses: ["sent"] })
+      .filter(row => row.kind === "notice").reverse().map(row => row.dedupeKey.split(":")[1]);
+    const created = enabled ? await configure(original, true) : original;
+    await expect(fixture.manager.reconnectDiscord(proof())).rejects.toBeDefined();
+    const linked = await replaceCredential(fixture, created, "discord-lifecycle", true);
+    await vi.waitFor(() => expect(sent()).toEqual(["linked"]));
+    expect(fixture.store.listMessagingInboundRequests()).toHaveLength(0);
+    const first = fixture.store.listMessagingDeliveries({ connectionId: original.id })[0]!;
+    await fixture.manager.close();
+    expect(sent()).toEqual(["linked"]);
+    const stale = fixture.store.enqueueMessagingDelivery({
+      connectionId: original.id, expectedChannelGeneration: linked.generation, conversationId: first.conversationId,
+      dedupeKey: `lifecycle:shutdown:generation:${linked.generation}`,
+      kind: "notice", partIndex: 0, partCount: 1, payload: first.payload, payloadHash: first.payloadHash, allowObservedConversation: true,
+      createdAt: Date.now()
+    });
+    await fixture.restartManager();
+    await vi.waitFor(() => expect(fixture.store.getMessagingDelivery(stale.id).status).toBe("cancelled"));
+    expect(sent()).toEqual(["linked"]);
+    for (let i = 1; i <= 2; i++) {
+      const before = proof(), count = polls.mock.calls.length;
+      const receipt = await fixture.manager.reconnectDiscord(before);
+      expect(receipt).toMatchObject({ generation: linked.generation, runtimeStatus: "connecting" });
+      await expect(fixture.manager.reconnectDiscord(before)).rejects.toBeDefined();
+      await vi.waitFor(() => expect(polls.mock.calls.length).toBeGreaterThan(count));
+      await vi.waitFor(() => expect(sent()).toEqual(enabled ? ["linked", ...Array(i).fill("connected")] : ["linked"]));
+    }
+    const beforeConfig = polls.mock.calls.length;
+    await configure(current(), !enabled);
+    await vi.waitFor(() => expect(polls.mock.calls.length).toBeGreaterThan(beforeConfig));
+    expect(sent()).toEqual(enabled ? ["linked", "connected", "connected"] : ["linked"]);
+    const count = polls.mock.calls.length;
+    await fixture.manager.reconnectDiscord(proof());
+    await vi.waitFor(() => expect(polls.mock.calls.length).toBeGreaterThan(count));
+    await fixture.manager.clearCredential(proof());
+    await fixture.manager.close();
+    expect(sent()).toEqual(enabled ? ["linked", "connected", "connected", "credential-cleared"]
+      : ["linked", "connected", "credential-cleared"]);
+    expect(transport.sentText.map(entry => entry.text)).toEqual([
+      "Discord is linked to Joko. Send a message to get started.",
+      ...Array(enabled ? 2 : 1).fill("Joko is connected and ready on Discord."),
+      "Joko is disconnecting because its Discord credential was cleared."
+    ]);
+    expect(transport.sentText.every(entry => entry.address.providerConversationId === "444444444444444444")).toBe(true);
+  });
+
+  it("consumes the manual Discord notice even when the first probe fails before an automatic retry", async () => {
+    const transport = new FakeDiscordTransport();
+    const polls = vi.spyOn(transport, "poll").mockImplementation(async input => waitForAbort(input.signal));
+    const fixture = await createFixture(undefined, undefined, () => transport);
     const created = fixture.manager.createDiscordConnection({
       ownerProviderUserId: "111111111111111111",
       configuration: { ...DEFAULT_DISCORD_MESSAGING_CONFIGURATION, lifecycleAnnouncements: true }
     });
-    const enabled = await replaceCredential(fixture, created, "discord-repeated-lifecycle", true);
-    const sent = (phase: "connected" | "shutdown") => fixture.store.listMessagingDeliveries({
-      connectionId: enabled.id, statuses: ["sent"]
-    }).filter((delivery) => delivery.dedupeKey.startsWith(`lifecycle:${phase}:`));
-
-    await vi.waitFor(() => expect(sent("connected")).toHaveLength(1));
-    await fixture.manager.close();
-    expect(sent("shutdown")).toHaveLength(1);
-    const priorShutdown = sent("shutdown")[0]!;
-    const stale = fixture.store.enqueueMessagingDelivery({
-      connectionId: enabled.id, expectedChannelGeneration: enabled.generation, conversationId: priorShutdown.conversationId,
-      dedupeKey: `lifecycle:shutdown:generation:${enabled.generation}`,
-      kind: "notice", partIndex: 0, partCount: 1, payload: priorShutdown.payload, payloadHash: priorShutdown.payloadHash,
-      createdAt: Date.now()
+    await replaceCredential(fixture, created, "discord-retry", true);
+    await vi.waitFor(() => expect(polls).toHaveBeenCalledTimes(1));
+    const before = fixture.store.getMessagingConnection(created.id);
+    const probes = vi.spyOn(transport, "probe").mockRejectedValueOnce(
+      new MessagingTransportError("network", "Initial probe failed.", { effect: "none", retryable: true })
+    );
+    await fixture.manager.reconnectDiscord({
+      connectionId: before.id, expectedGeneration: before.generation, expectedRevision: before.revision
     });
-
-    await fixture.restartManager();
-    await vi.waitFor(() => {
-      expect(sent("connected")).toHaveLength(2);
-      expect(fixture.store.getMessagingDelivery(stale.id).status).toBe("cancelled");
-    });
-    await fixture.manager.close();
-    expect(sent("shutdown")).toHaveLength(2);
-    expect(fixture.store.getMessagingConnection(enabled.id).generation).toBe(enabled.generation);
-    const lifecycleTexts = ["Joko is connected and ready on Discord.", "Joko is disconnecting from Discord."];
-    expect(transport.sentText.map(({ text }) => text).filter((text) => lifecycleTexts.includes(text)))
-      .toEqual([...lifecycleTexts, ...lifecycleTexts]);
+    await vi.waitFor(() => expect(polls).toHaveBeenCalledTimes(2));
+    expect(probes).toHaveBeenCalledTimes(2);
+    expect(transport.sentText.map(entry => entry.text)).toEqual(["Discord is linked to Joko. Send a message to get started."]);
   });
 
   it("projects terminal Discord Gateway credential loss without retrying the retired worker", async () => {
@@ -6534,7 +6578,12 @@ async function enableReplyStream(fixture: Awaited<ReturnType<typeof createFixtur
   const created = channel === "telegram" ? fixture.manager.createTelegramConnection({ ownerProviderUserId: "42", configuration: {
     ...DEFAULT_TELEGRAM_MESSAGING_CONFIGURATION, emojiReactions: "off" } }) : fixture.manager.createDiscordConnection({ ownerProviderUserId: "111111111111111111",
     configuration: { ...DEFAULT_DISCORD_MESSAGING_CONFIGURATION, emojiReactions: "off", lifecycleAnnouncements: false } });
-  return replaceCredential(fixture, created, `${channel}-stream`, true);
+  if (channel === "telegram") return replaceCredential(fixture, created, "telegram-stream", true);
+  // Start the streaming fixture with an already stored credential. The first
+  // outbound effect must belong to the reply, not to the manual linking action.
+  const stored = await replaceCredential(fixture, created, "discord-stream", false);
+  return fixture.manager.setEnabled({ connectionId: stored.id, expectedRevision: stored.revision,
+    expectedGeneration: stored.generation, enabled: true });
 }
 
 async function enableFeishuReply(fixture: Awaited<ReturnType<typeof createFixture>>) {

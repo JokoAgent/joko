@@ -408,6 +408,17 @@ message SetMessagingConnectionEnabledResponse {
   MessagingConnection connection = 1;
 }
 
+// Restart one enabled Discord gateway without replacing credentials, cursor or generation.
+message ReconnectDiscordMessagingConnectionRequest {
+  string connection_id = 1;
+  Revision expected_revision = 2;
+  uint64 expected_generation = 3;
+}
+
+message ReconnectDiscordMessagingConnectionResponse {
+  MessagingConnection connection = 1;
+}
+
 message UpdateTelegramMessagingConfigurationRequest {
   string connection_id = 1;
   Revision expected_revision = 2;

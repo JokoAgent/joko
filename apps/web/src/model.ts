@@ -7464,6 +7464,12 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     enabled: boolean,
     signal?: AbortSignal
   ): Promise<MessagingConnectionView>;
+  reconnectDiscordMessagingConnection(
+    connectionId: string,
+    expectedRevision: bigint,
+    expectedGeneration: bigint,
+    signal?: AbortSignal
+  ): Promise<MessagingConnectionView>;
   updateTelegramMessagingConfiguration(
     connectionId: string,
     expectedRevision: bigint,

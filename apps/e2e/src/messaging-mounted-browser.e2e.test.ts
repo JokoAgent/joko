@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { fromBinary } from "@bufbuild/protobuf";
 import { chromium, type Browser, type Page, type Response } from "playwright-core";
 import {
@@ -30,6 +32,7 @@ import {
   DingTalkSystemFixture
 } from "./dingtalk-system-fixture.js";
 import {
+  DISCORD_SYSTEM_DM_ID,
   DISCORD_SYSTEM_GUILD_ID,
   DISCORD_SYSTEM_OWNER_ID,
   DISCORD_SYSTEM_ROOT_CHANNEL_ID,
@@ -226,7 +229,7 @@ describe("mounted Messaging Settings product chain", () => {
 
     await discordCard.getByRole("button", { name: "Configure", exact: true }).click();
     let discordConfigurationDialog = page.getByRole("dialog", { name: "Discord behavior" });
-    await discordConfigurationDialog.getByLabel("Lifecycle announcements").uncheck();
+    expect(await discordConfigurationDialog.getByLabel("Lifecycle announcements").isChecked()).toBe(false);
     await choose(page, discordConfigurationDialog, "Acknowledgement reactions", "Expressive");
     await choose(page, discordConfigurationDialog, "Direct-message replies", "Quote first part");
     await choose(page, discordConfigurationDialog, "Group replies", "Quote every part");
@@ -314,6 +317,54 @@ describe("mounted Messaging Settings product chain", () => {
       .toBe(`${DISCORD_SYSTEM_GUILD_ID}/${DISCORD_SYSTEM_ROOT_CHANNEL_ID}=always\n${DISCORD_SYSTEM_GUILD_ID}/676767676767676767=disabled`);
     await page.keyboard.press("Escape");
     await discordConfigurationDialog.waitFor({ state: "hidden" });
+
+    const ownerNotices = () => discord!.outboundMessages.filter(message => message.channelId === DISCORD_SYSTEM_DM_ID)
+      .map(message => message.text);
+    const linked = "Discord is linked to Joko. Send a message to get started.";
+    const online = "Joko is connected and ready on Discord.";
+    expect(ownerNotices()).toEqual([linked]);
+    const reconnect = discordCard.getByRole("button", { name: "Reconnect", exact: true });
+    const connected = discordCard.getByText("Connected", { exact: true });
+    const configureNotices = async (value: boolean) => {
+      await connected.waitFor({ timeout: 15_000 });
+      await discordCard.getByRole("button", { name: "Configure", exact: true }).click();
+      const toggle = discordConfigurationDialog.getByLabel("Lifecycle announcements");
+      expect(await toggle.isChecked()).toBe(!value);
+      await toggle.setChecked(value);
+      await discordConfigurationDialog.getByRole("button", { name: "Save", exact: true }).click();
+      await discordConfigurationDialog.waitFor({ state: "hidden" });
+      await connected.waitFor({ timeout: 15_000 });
+    };
+    const manualReconnect = async () => {
+      const current = async () => required((await inspector.clients.messaging.getMessagingSettings({})).connections
+        .find(row => row.channel === MessagingChannel.DISCORD), "original Discord connection");
+      const before = await current();
+      const response = page.waitForResponse(item => new URL(item.url()).pathname === "/joko.v1.MessagingService/ReconnectDiscordMessagingConnection");
+      await reconnect.focus();
+      await reconnect.press("Enter");
+      expect((await response).status()).toBe(200);
+      await connected.waitFor({ timeout: 15_000 });
+      const after = await current();
+      expect(after).toMatchObject({ connectionId: before.connectionId, generation: before.generation, enabled: true, credentialConfigured: true });
+      expect(after.revision!.value).toBeGreaterThan(before.revision!.value);
+    };
+    await configureNotices(true);
+    expect(ownerNotices()).toEqual([linked]);
+    await manualReconnect();
+    await waitFor(async () => ownerNotices(), items => items.includes(online), "the owner's manual Discord reconnect notice");
+    expect(ownerNotices()).toEqual([linked, online]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await reconnect.focus();
+    expect(await discordCard.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    if (process.env.RUNNER_TEMP) {
+      const directory = join(process.env.RUNNER_TEMP, "joko-web-evidence", "discord");
+      await mkdir(directory, { recursive: true });
+      await discordCard.screenshot({ animations: "disabled", path: join(directory, "reconnected-390.png") });
+    }
+    await configureNotices(false);
+    await manualReconnect();
+    expect(ownerNotices()).toEqual([linked, online]);
+    await page.setViewportSize({ width: 1440, height: 960 });
 
     await settings.getByRole("button", { name: "Add DingTalk", exact: true }).first().click();
     const dingtalkCreateDialog = page.getByRole("dialog", { name: "Add DingTalk" });
@@ -501,6 +552,8 @@ describe("mounted Messaging Settings product chain", () => {
     await discordClearDialog.getByRole("button", { name: "Clear token", exact: true }).click();
     await discordClearDialog.waitFor({ state: "hidden" });
     await discordCard.getByText("Needs token", { exact: true }).waitFor({ state: "visible", timeout: 15_000 });
+    expect(await reconnect.count()).toBe(0);
+    expect(ownerNotices()).toEqual([linked, online, "Joko is disconnecting because its Discord credential was cleared."]);
     await waitFor(
       () => inspector.clients.messaging.getMessagingSettings({}),
       (value) => value.connections.some((connection) =>

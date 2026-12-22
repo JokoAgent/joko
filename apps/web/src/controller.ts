@@ -6330,6 +6330,8 @@ export function useAppController(): AppController {
         enabled,
         signal
       ),
+    reconnectDiscordMessagingConnection: (connectionId, expectedRevision, expectedGeneration, signal) =>
+      gateway().reconnectDiscordMessagingConnection(connectionId, expectedRevision, expectedGeneration, signal),
     updateTelegramMessagingConfiguration: (
       connectionId,
       expectedRevision,

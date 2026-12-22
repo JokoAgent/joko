@@ -336,6 +336,16 @@ export function createMessagingConnectService(
       });
     }),
 
+    reconnectDiscordMessagingConnection: async (request, context) => messagingRpc(async () => {
+      authenticate(context);
+      const connection = await requireManager(manager).reconnectDiscord({
+        connectionId: request.connectionId,
+        expectedRevision: requiredRevision(request.expectedRevision, "expected_revision"),
+        expectedGeneration: generationNumber(request.expectedGeneration)
+      });
+      return create(contract.ReconnectDiscordMessagingConnectionResponseSchema, { connection: toProtoConnection(connection) });
+    }),
+
     updateTelegramMessagingConfiguration: async (request, context) => messagingRpc(async () => {
       authenticate(context);
       if (request.configuration === undefined) {

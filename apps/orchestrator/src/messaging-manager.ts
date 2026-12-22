@@ -167,7 +167,7 @@ export interface DiscordMessagingConfiguration {
 
 export const DEFAULT_DISCORD_MESSAGING_CONFIGURATION: DiscordMessagingConfiguration = Object.freeze({
   format: 1,
-  lifecycleAnnouncements: true,
+  lifecycleAnnouncements: false,
   emojiReactions: "minimal",
   replyQuoteDm: "off",
   replyQuoteGroup: "first",
@@ -473,6 +473,11 @@ interface CredentialTicketBinding {
   readonly expectedRevision: bigint;
   readonly expectedGeneration: number;
   readonly expiresAt: number;
+}
+
+interface WorkerLaunch {
+  readonly stopOnInitialConflict?: boolean;
+  readonly discordNotice?: "linked" | "connected";
 }
 
 interface ActiveWorker {
@@ -1171,7 +1176,7 @@ export class MessagingManager {
       if (current.enabled !== enabled) {
         updated = this.#store.setMessagingConnectionEnabled({ connectionId: current.id, expectedRevision: current.revision,
           expectedGeneration: current.generation, enabled, updatedAt: this.#now() });
-        this.#restartWorker(current.id, enabled);
+        this.#restartWorker(current.id, { stopOnInitialConflict: enabled });
       }
       if (!enabled) await this.#waitForImportedBotStop(current.id);
       assertCurrent();
@@ -1477,7 +1482,7 @@ export class MessagingManager {
           enable: input.enable,
           updatedAt: this.#now()
         });
-        this.#restartWorker(updated.id);
+        this.#restartWorker(updated.id, updated.channel === "discord" ? { discordNotice: "linked" } : {});
         await this.#cleanupCredentials();
         return updated;
       } catch (error) {
@@ -1539,8 +1544,28 @@ export class MessagingManager {
         return { updated, notice };
       });
       const announcement = this.#announceAfterDisconnect(updated, notice);
-      this.#restartWorker(updated.id);
+      if (current.channel !== "discord" || updated.generation !== current.generation) {
+        this.#restartWorker(updated.id, updated.channel === "discord" && input.enabled ? { discordNotice: "connected" } : {});
+      }
       await announcement;
+      return updated;
+    });
+  }
+
+  reconnectDiscord(input: {
+    readonly connectionId: string;
+    readonly expectedRevision: bigint;
+    readonly expectedGeneration: number;
+  }): Promise<MessagingConnectionRecord> {
+    return this.#mutate(async () => {
+      const current = this.#store.getMessagingConnection(requiredIdentifier(input.connectionId, "connection"));
+      assertConnectionFence(current, input.expectedRevision, input.expectedGeneration);
+      if (current.channel !== "discord" || !current.enabled || !current.credentialReferenceId) throw unavailableChannel();
+      decodeDiscordConnection(current);
+      const updated = this.#store.updateMessagingConnectionRuntime({
+        ...input, connectionId: current.id, runtimeStatus: "connecting", error: null, updatedAt: this.#now()
+      });
+      this.#restartWorker(current.id, { discordNotice: "connected" });
       return updated;
     });
   }
@@ -2638,7 +2663,7 @@ export class MessagingManager {
           && worker.transport?.channel !== "lark"
           && worker.transport?.channel !== "slack")
       ) return;
-      await this.#enqueueLifecycleNotice(connection, worker.transport, "shutdown");
+      if (connection.channel !== "discord") await this.#enqueueLifecycleNotice(connection, worker.transport, "shutdown");
       const deadline = AbortSignal.timeout(LIFECYCLE_DRAIN_TIMEOUT_MS);
       await Promise.race([this.#drainDeliveries(worker.transport, deadline),
         new Promise<void>(resolve => deadline.addEventListener("abort", () => resolve(), { once: true }))]);
@@ -2657,7 +2682,7 @@ export class MessagingManager {
     await Promise.allSettled(this.#deliveryFlights.values());
   }
 
-  #startWorker(connectionId: string, stopOnInitialConflict = false): void {
+  #startWorker(connectionId: string, launch: WorkerLaunch = {}): void {
     if (this.#closeFlight !== undefined) return;
     const connection = this.#store.getMessagingConnection(connectionId);
     if (!connection.enabled) return;
@@ -2666,9 +2691,9 @@ export class MessagingManager {
       generation: connection.generation,
       controller,
       task: Promise.resolve(),
-      stopOnInitialConflict
+      stopOnInitialConflict: launch.stopOnInitialConflict
     };
-    const task = this.#runConnection(connection.id, connection.generation, controller.signal)
+    const task = this.#runConnection(connection.id, connection.generation, controller.signal, launch)
       .catch((error: unknown) => this.#recordFailure("WORKER_FAILED", connection.id, error))
       .finally(() => {
         if (this.#workers.get(connection.id) === worker) this.#workers.delete(connection.id);
@@ -2677,7 +2702,7 @@ export class MessagingManager {
     this.#workers.set(connection.id, worker);
   }
 
-  #restartWorker(connectionId: string, stopOnInitialConflict = false): void {
+  #restartWorker(connectionId: string, launch: WorkerLaunch = {}): void {
     const previous = this.#workers.get(connectionId);
     previous?.controller.abort();
     this.#workers.delete(connectionId);
@@ -2697,14 +2722,15 @@ export class MessagingManager {
         this.#workerRetirements.delete(connectionId);
         if (this.#closeFlight !== undefined || this.#workers.has(connectionId)) return;
         const latest = this.#store.findMessagingConnection(connectionId);
-        if (latest?.enabled) this.#startWorker(connectionId, stopOnInitialConflict);
+        if (latest?.enabled) this.#startWorker(connectionId, launch);
       });
       return;
     }
-    if (connection.enabled) this.#startWorker(connection.id, stopOnInitialConflict);
+    if (connection.enabled) this.#startWorker(connection.id, launch);
   }
 
-  async #runConnection(connectionId: string, generation: number, signal: AbortSignal): Promise<void> {
+  async #runConnection(connectionId: string, generation: number, signal: AbortSignal, launch: WorkerLaunch): Promise<void> {
+    let discordNotice = launch.discordNotice;
     let attempt = 0;
     while (!signal.aborted && !this.#closed) {
       const current = this.#store.findMessagingConnection(connectionId);
@@ -2715,6 +2741,7 @@ export class MessagingManager {
       try {
         transport = this.#transportFor(current);
         const probe = await transport.probe(signal);
+        if (signal.aborted || this.#closeFlight) return;
         const latest = this.#requireWorkerConnection(connectionId, generation);
         this.#store.updateMessagingConnectionRuntime({
           connectionId,
@@ -2740,7 +2767,8 @@ export class MessagingManager {
         if (transport.channel === "discord" || transport.channel === "feishu" || transport.channel === "lark"
           || transport.channel === "slack") {
           const connected = this.#requireWorkerConnection(connectionId, generation);
-          await this.#enqueueLifecycleNotice(connected, transport, "connected");
+          if (transport.channel !== "discord") await this.#enqueueLifecycleNotice(connected, transport, "connected");
+          else if (discordNotice) await this.#enqueueLifecycleNotice(connected, transport, discordNotice);
         }
         await this.#pollConnected(transport, signal);
       } catch (error) {
@@ -2759,6 +2787,8 @@ export class MessagingManager {
           worker.transport = undefined;
           worker.pollConfirmed = false;
         }
+        // An automatic retry, including one after a failed probe, never inherits a manual notice.
+        discordNotice = undefined;
         if (transport?.channel === "discord") {
           await transport.close?.({ preserveSession: signal.reason === messagingServiceShutdown || (retry && !signal.aborted) }).catch(() => undefined);
         } else await transport?.close?.().catch(() => undefined);
@@ -6311,7 +6341,8 @@ export class MessagingManager {
       if (transport.generation !== connection.generation || transport.channel !== connection.channel) return;
       const configuration = connection.channel === "discord" ? decodeDiscordConnection(connection)
         : connection.channel === "slack" ? decodeSlackConnection(connection) : decodeFeishuConnection(connection);
-      if (!configuration.lifecycleAnnouncements || !connection.ownerProviderUserId) return;
+      const unlink = connection.channel === "discord" && phase === "credential-cleared";
+      if ((!configuration.lifecycleAnnouncements && !unlink) || !connection.ownerProviderUserId) return;
       return this.#store.transaction(store => {
         const address = transport.ownerAddress(), at = this.#now();
         if (address.channel !== connection.channel || address.connectionId !== connection.id
@@ -6362,7 +6393,7 @@ export class MessagingManager {
   async #enqueueLifecycleNotice(
     connection: MessagingConnectionRecord,
     transport: DiscordTransportPort | FeishuTransportPort | SlackTransportPort,
-    phase: "connected" | "shutdown"
+    phase: "linked" | "connected" | "shutdown"
   ): Promise<void> {
     if (transport.channel !== connection.channel) return;
     const configuration = connection.channel === "discord"
@@ -6370,7 +6401,7 @@ export class MessagingManager {
       : connection.channel === "slack"
         ? decodeSlackConnection(connection)
         : decodeFeishuConnection(connection);
-    if (!configuration.lifecycleAnnouncements) return;
+    if (phase === "linked" ? connection.channel !== "discord" : !configuration.lifecycleAnnouncements) return;
     if (connection.ownerProviderUserId === undefined) return;
     const address = transport.ownerAddress();
     const providerName = connection.channel === "discord"
@@ -6378,7 +6409,7 @@ export class MessagingManager {
       : connection.channel === "slack" ? "Slack"
         : connection.channel === "feishu" ? "Feishu" : "Lark";
     let conversation = this.#ensureConversation(connection, address, this.#now());
-    if (conversation.status !== "active") {
+    if (conversation.status !== "active" && connection.channel !== "discord") {
       const route = this.#store.findMessagingRoute(`connection:${connection.id}`)
         ?? this.#store.findMessagingRoute("global");
       if (route === undefined) return;
@@ -6403,15 +6434,17 @@ export class MessagingManager {
         replyContext: null
       });
     }
-    const text = phase === "connected" ? `Joko is connected and ready on ${providerName}.` : `Joko is disconnecting from ${providerName}.`;
+    const text = phase === "linked" ? "Discord is linked to Joko. Send a message to get started."
+      : phase === "connected" ? `Joko is connected and ready on ${providerName}.` : `Joko is disconnecting from ${providerName}.`;
     const payload = { format: 1, address, text };
     const lifecycleKey = `lifecycle:${phase}:generation:${connection.generation}`;
-    const serviceLifecycle = connection.channel === "discord" && (phase === "connected" || phase === "shutdown");
+    const discord = connection.channel === "discord";
     this.#store.enqueueMessagingDelivery({
       connectionId: connection.id,
       expectedChannelGeneration: connection.generation,
       conversationId: conversation.id,
-      dedupeKey: serviceLifecycle ? `${lifecycleKey}:instance:${this.#discordLifecycleId}` : lifecycleKey,
+      ...(discord && { allowObservedConversation: true as const }),
+      dedupeKey: discord ? `${lifecycleKey}:revision:${connection.revision}:instance:${this.#discordLifecycleId}` : lifecycleKey,
       kind: "notice",
       partIndex: 0,
       partCount: 1,
@@ -6441,7 +6474,7 @@ export class MessagingManager {
       const finishNotice = () => { if (delayed) finishWeChatNoticePreparation(this.#store, delivery.id); };
       try {
         const retiredLifecycle = connection.channel === "discord" && delivery.kind === "notice"
-          && /^lifecycle:(?:connected|shutdown):generation:/u.test(delivery.dedupeKey)
+          && /^lifecycle:(?:linked|connected|shutdown):generation:/u.test(delivery.dedupeKey)
           && !delivery.dedupeKey.endsWith(`:instance:${this.#discordLifecycleId}`);
         const streamPayload = isRecord(delivery.payload) && (delivery.payload["replyStream"] !== undefined || delivery.payload["streamFinalRequestId"] !== undefined);
         if (retiredLifecycle || this.#obsoleteInteractionDelivery(delivery) || streamPayload && !this.#streamDeliverySource(delivery)) {

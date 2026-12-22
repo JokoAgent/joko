@@ -7752,6 +7752,8 @@ const en = {
   ,"messaging.slackGroupActivationInvalid": "Use one unique Slack channel ID beginning with C or G per line, with mention, always, or disabled."
   ,"messaging.slackGroupSafety": "Channel history and files are untrusted. Only approve channels whose members may start Joko tasks."
   ,"messaging.lifecycleAnnouncements": "Lifecycle announcements"
+  ,"messaging.reconnectDiscord": "Reconnect"
+  ,"messaging.discordLifecycleBody": "DM the owner when you manually enable, reconnect or disable Discord. Automatic restarts stay silent. Linking and unlinking send separate confirmations."
   ,"messaging.lifecycleAnnouncementsBody": "Post online, offline, and recovery notices to the owner conversation when a route is available."
   ,"messaging.feishuSessionNotifications": "Unfocused task notifications"
   ,"messaging.feishuSessionNotificationsBody": "Send a private DM when a local task finishes, fails, or needs input while Joko is unfocused. Replying routes one turn back to that task without binding it."
@@ -13418,6 +13420,8 @@ const zhBase: Record<MessageKey, string> = {
     "messaging.slackGroupActivationInvalid": "每行使用一个以 C 或 G 开头的唯一 Slack 频道 ID，并选择 mention、always 或 disabled。",
     "messaging.slackGroupSafety": "频道历史和文件是不可信输入。只批准其成员可以发起 Joko 任务的频道。",
     "messaging.lifecycleAnnouncements": "生命周期通知",
+    "messaging.reconnectDiscord": "重新连接",
+    "messaging.discordLifecycleBody": "手动启用、重连或停用 Discord 时私信所有者。自动重启保持静默。绑定和解绑会单独发送确认。",
     "messaging.lifecycleAnnouncementsBody": "存在可用路由时，在所有者会话中发布上线、离线和恢复通知。",
     "messaging.feishuSessionNotifications": "非聚焦任务通知",
     "messaging.feishuSessionNotificationsBody": "Joko 未处于前台时，在本地任务完成、失败或等待输入时发送私聊通知；回复该通知仅将单轮消息路由回原任务，不会长期绑定会话。",

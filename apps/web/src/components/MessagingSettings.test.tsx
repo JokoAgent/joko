@@ -77,6 +77,23 @@ describe("Messaging settings", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each([false, true])("reconnects Discord once against the refreshed revision and refuses a replaced connection (%s)", async replaced => {
+    const initial = messagingSettings([discordConnection()]);
+    const fresh = discordConnection({ revision: 12n, generation: replaced ? 5n : 4n });
+    const get = vi.fn(async () => initial);
+    const reconnect = vi.fn(async () => ({ ...fresh, revision: 13n, runtimeStatus: "connecting" as const }));
+    const controller = controllerFixture(initial, { getMessagingSettings: get, reconnectDiscordMessagingConnection: reconnect });
+    const container = await renderSettings(controller, snapshot());
+    get.mockResolvedValue(messagingSettings([fresh]));
+    await act(async () => button(container, "Reconnect").click());
+    expect(controller.setMessagingConnectionEnabled).not.toHaveBeenCalled();
+    if (replaced) expect(reconnect).not.toHaveBeenCalled();
+    else {
+      expect(reconnect).toHaveBeenCalledExactlyOnceWith("discord-one", 12n, 4n);
+      expect(button(container, "Reconnect").disabled).toBe(true);
+    }
+  });
+
   it("keeps its polling owner through connection snapshots and projects a later connected state", async () => {
     let poll: (() => void) | undefined;
     const interval = vi.spyOn(window, "setInterval").mockImplementation((callback: TimerHandler) => {
@@ -213,7 +230,7 @@ describe("Messaging settings", () => {
     await change(owner, "987654321098765432");
     await act(async () => button(document.body, "Continue").click());
     expect(create).toHaveBeenCalledWith("987654321098765432", {
-      lifecycleAnnouncements: true,
+      lifecycleAnnouncements: false,
       emojiReactions: "minimal",
       replyQuoteDm: "off",
       replyQuoteGroup: "first",
