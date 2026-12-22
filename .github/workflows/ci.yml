@@ -1106,6 +1106,7 @@ jobs:
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/trust.test.ts src/channel.test.ts src/webrtc.test.ts
           pnpm --filter @joko/outbound-network test
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/authenticated-provider.test.ts src/gh-cli-token-source.test.ts src/coordinator.test.ts
+          pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/provider-sharing-insights.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-store.test.ts
           TZ=America/New_York pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-budget.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/provider-share-roster.test.ts

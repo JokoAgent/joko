@@ -1,4 +1,4 @@
-import { create, toBinary } from "@bufbuild/protobuf";
+import { clone, toBinary } from "@bufbuild/protobuf";
 import { ProviderSharingInsightsSchema, type ProviderSharingInsights, type ProviderSharingBudgetStatus } from "./gen/joko/v1/provider_sharing_pb.js";
 import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow } from "./gen/joko/v1/model_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
@@ -56,7 +56,7 @@ function account(value: ProviderAccountUsageSnapshot): boolean {
 
 /** Reject malformed peers, and discard data for capabilities that were revoked. */
 export function projectProviderSharingInsights(input: ProviderSharingInsights): ProviderSharingInsights {
-  const value = create(ProviderSharingInsightsSchema, input);
+  const value = clone(ProviderSharingInsightsSchema, input);
   if (!value.visibility) throw new Error("Provider sharing visibility is missing.");
   if (value.memberBudget && !validMemberBudget(value.memberBudget)) throw new Error("Provider sharing member limits are invalid.");
   if (!value.visibility.quota) { value.accounts = []; value.quotaPartial = false; value.quotaStatus = "disabled"; }
