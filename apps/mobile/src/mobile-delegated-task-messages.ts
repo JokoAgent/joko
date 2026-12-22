@@ -17,6 +17,7 @@ const rows = [
   ["result", "Result", "结果", "結果", "結果", "결과"],
   ["activity", "Activity", "活动", "活動", "アクティビティ", "활동"],
   ["content", "Conversation", "对话内容", "對話內容", "会話", "대화"],
+  ["peer", "Peer agent", "同级代理", "同級代理", "ピアエージェント", "동료 에이전트"],
   ["parent", "Parent task", "父任务", "父工作", "親タスク", "상위 작업"],
   ["subagent", "Agent", "子代理", "子代理", "エージェント", "에이전트"],
   ["system", "Notice", "通知", "通知", "通知", "알림"],

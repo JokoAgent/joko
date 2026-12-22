@@ -28650,6 +28650,7 @@ function subagentParentContext(value: SubagentParentContext): SubagentRunView["c
 }
 
 function subagentTranscriptRole(value: SubagentTranscriptRole): SubagentTranscriptEntryView["role"] {
+  if (value === SubagentTranscriptRole.PEER) return "peer";
   if (value === SubagentTranscriptRole.PARENT) return "parent";
   if (value === SubagentTranscriptRole.SUBAGENT) return "subagent";
   if (value === SubagentTranscriptRole.TOOL) return "tool";

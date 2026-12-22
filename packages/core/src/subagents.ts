@@ -126,7 +126,7 @@ export interface SubagentRunDetail extends SubagentRun {
   readonly returnedResultTruncated?: boolean;
 }
 
-export type SubagentTranscriptRole = "parent" | "subagent" | "tool" | "system";
+export type SubagentTranscriptRole = "parent" | "subagent" | "tool" | "system" | "peer";
 export type SubagentToolPhase = "start" | "update" | "end";
 export type SubagentControlAction = "stop" | "steer" | "follow_up" | "resume";
 

@@ -151,7 +151,7 @@ export function mergeMobileDelegatedTranscript(current: readonly SubagentTranscr
 
 export interface MobileDelegatedConversationItem {
   readonly id: string;
-  readonly kind: "parent" | "subagent" | "system" | "tool";
+  readonly kind: "parent" | "subagent" | "system" | "tool" | "peer";
   readonly childId: string;
   readonly childTitle: string;
   readonly text: string;
@@ -168,7 +168,7 @@ export function buildMobileDelegatedConversation(entries: readonly SubagentTrans
     if (entry.role === SubagentTranscriptRole.SYSTEM && entry.systemEvent?.kind === "message-lifecycle") continue;
     if (entry.role !== SubagentTranscriptRole.TOOL) {
       items.push({ id: entry.entryId, kind: entry.role === SubagentTranscriptRole.PARENT ? "parent"
-        : entry.role === SubagentTranscriptRole.SUBAGENT ? "subagent" : "system", childId: entry.childId,
+        : entry.role === SubagentTranscriptRole.SUBAGENT ? "subagent" : entry.role === SubagentTranscriptRole.PEER ? "peer" : "system", childId: entry.childId,
         childTitle: entry.childTitle, text: entry.content, entry });
       continue;
     }

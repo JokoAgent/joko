@@ -357,6 +357,116 @@ it("closes only distinct known ACP message IDs before the one prompt settlement"
   } finally { await f.adapter.dispose(); }
 });
 
+it("keeps announced ACP children, peer messages and same-ID tools on their original runs", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  const frame = (sessionId: string, update: object) => f.receive({ method: "session/update", params: { sessionId, update } });
+  const announce = (owner: string, sessionId: string, status = "running") => frame(owner, {
+    sessionUpdate: "subagent_update", sessionId, title: sessionId, state: { state: status, stopReason: "end_turn" }
+  });
+  const chunk = (id: string, text: string, sessionUpdate = "agent_message_chunk") =>
+    frame(id, { sessionUpdate, content: { type: "text", text } });
+  try {
+    await f.start();
+    expect((await f.adapter.describe()).capabilities.get("subagents.transcript")?.supported).toBe(true);
+    expect((await f.adapter.describe()).capabilities.get("subagents.steer")?.supported).toBe(false);
+    await f.adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] },
+      { ...f.context, inputQueueItemId: "queue-1", inputAttemptId: "attempt-1" });
+    chunk("foreign", "unowned");
+    announce("foreign", "ghost");
+    announce("native", "child");
+    announce("child", "nested");
+    announce("native", "sibling");
+    announce("sibling", "child", "idle");
+    frame("child", { sessionUpdate: "session_message", messageId: "relay", senderSessionId: "sibling",
+      content: [{ type: "text", text: "peer update" }] });
+    chunk("child", "private reasoning", "agent_thought_chunk");
+    chunk("child", "one ");
+    chunk("child", "answer");
+    for (const id of ["child", "nested"]) {
+      frame(id, { sessionUpdate: "tool_call", toolCallId: "same", title: "Count", status: "in_progress", rawInput: { count: 1 } });
+      frame(id, { sessionUpdate: "tool_call_update", toolCallId: "same", status: "completed",
+        content: [{ type: "content", content: { type: "text", text: id + " result" } }] });
+    }
+    announce("child", "nested", "idle");
+    chunk("child", "done");
+    announce("native", "child", "idle");
+    announce("native", "child", "idle");
+    chunk("child", "stale");
+    chunk("native", "Parent reply");
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const events = f.emit.mock.calls.map(([event]) => event);
+    const runs = events.flatMap(event => event.type === "subagent_run" ? [event.run] : []);
+    const child = runs.find(run => run.title === "child")!;
+    expect(child).toMatchObject({ state: "running", sessionId: f.context.sessionId });
+    expect(runs.filter(run => run.id === child.id).map(run => run.state)).toEqual(["running", "completed"]);
+    const nested = runs.find(run => run.title === "nested")!;
+    expect(nested.parentSubagentRunId).toBe(child.id);
+    for (const run of [child, nested]) {
+      expect(run.parentToolCallId).toBe(run.id);
+      expect(events.filter(event => (event.type === "tool_start" || event.type === "tool_result") && event.callId === run.id))
+        .toMatchObject([{ type: "tool_start", name: "acp:subagent" }, { type: "tool_result", name: "acp:subagent", isError: false }]);
+    }
+    const transcripts = events.flatMap(event => event.type === "subagent_transcript" ? [event] : []);
+    const entries = transcripts.filter(event => event.subagentRunId === child.id).map(event => event.entry);
+    expect(entries.map(entry => [entry.sequence, entry.role, entry.content])).toEqual([
+      [1, "peer", "peer update"], [2, "subagent", "one answer"], [3, "tool", "Count"],
+      [4, "tool", "child result"], [5, "subagent", "done"]
+    ]);
+    expect(entries[2]?.toolCallId).toBe(entries[3]?.toolCallId);
+    expect(transcripts.find(event => event.subagentRunId === nested.id)?.entry.toolCallId).not.toBe(entries[2]?.toolCallId);
+    expect(JSON.stringify(events)).not.toMatch(/unowned|private reasoning|stale|ghost/);
+    const parent = events.filter(event => event.type === "message_complete");
+    expect(JSON.stringify(parent)).toContain("Parent reply");
+    expect(JSON.stringify(parent)).not.toContain("child result");
+    await f.send();
+    chunk("sibling", "late completion");
+    announce("native", "sibling", "idle");
+    await vi.waitFor(() => expect(f.emitBackground).toHaveBeenCalledWith(f.context.sessionId, expect.anything(),
+      expect.objectContaining({ type: "subagent_transcript", entry: expect.objectContaining({ content: "late completion" }) }), "attempt-1"));
+    f.finish("end_turn");
+  } finally { await f.adapter.dispose(); }
+});
+
+it("limits child approvals to the same live prompt and workspace and rechecks after the decision", async () => {
+  const f = acpLifecycleFixture(undefined, "local");
+  const child = (sessionId: string, extra: object = {}) => f.receive({ method: "session/update",
+    params: { sessionId: "native", update: { sessionUpdate: "subagent_update", sessionId, ...extra } } });
+  try {
+    await f.start();
+    await f.send();
+    child("known", { cwd: f.context.target.workspaceRoot });
+    child("outside", { cwd: "/different/project" });
+    child("more", { additionalDirectories: ["/extra"] });
+    child("other");
+    f.requestInteraction.mockResolvedValueOnce({ kind: "selected", value: "allow_once" });
+    for (const [pos, id] of ["ghost", "outside", "more", "known"].entries()) {
+      f.receive(permissionRequest(800 + pos, id));
+      await vi.waitFor(() => expect(f.replies).toHaveLength(pos + 1));
+    }
+    expect(f.requestInteraction).toHaveBeenCalledTimes(1);
+    expect(f.replies.slice(0, 3).map(item => item.result)).toEqual(Array(3).fill({ outcome: { outcome: "cancelled" } }));
+    expect(f.replies[3]?.result).toEqual({ outcome: { outcome: "selected", optionId: "go" } });
+    let finish!: () => void;
+    f.requestInteraction.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ kind: "selected", value: "allow_once" });
+    }));
+    f.receive(permissionRequest(804, "known"));
+    await vi.waitFor(() => expect(f.requestInteraction).toHaveBeenCalledTimes(2));
+    child("known", { state: { state: "idle", stopReason: "end_turn" } });
+    child("known", { state: { state: "running" } });
+    finish();
+    await vi.waitFor(() => expect(f.replies[4]).toEqual({ id: 804, result: { outcome: { outcome: "cancelled" } } }));
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    await f.send();
+    f.receive(permissionRequest(805, "other"));
+    await vi.waitFor(() => expect(f.replies[5]).toEqual({ id: 805, result: { outcome: { outcome: "cancelled" } } }));
+    expect(f.requestInteraction).toHaveBeenCalledTimes(2);
+    f.finish("end_turn");
+  } finally { await f.adapter.dispose(); }
+});
+
 it("closes admitted text and thinking only at effective foreground tool and plan updates", async () => {
   const f = acpLifecycleFixture(undefined, "local");
   const update = (body: object) => f.receive({ method: "session/update", params: { sessionId: "native", update: body } });
@@ -1517,7 +1627,7 @@ it("handles ACP elicitation/create form questions, validates schemas, blocks ste
       target, providerId: "ext:elicit", modelId: "default", permissionMode: "ask", fastMode: false
     }, context);
     context = { ...context, binding };
-    expect(seenInitCapabilities).toEqual({ elicitation: { form: {} } });
+    expect(seenInitCapabilities).toEqual({ elicitation: { form: {} }, subagents: {} });
 
     await adapter.send({ text: "Start task", disposition: "prompt", images: [], files: [], mentions: [] }, {
       ...context, inputQueueItemId: "q-elicit-1", inputAttemptId: "a-elicit-1"

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
+import { AcpChildRuns } from "./acp-child-runs.js";
 import { EngineAccountUnavailable, type EngineAccountLease, type ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
 import type { EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { ACP_CONTEXT_SNAPSHOT_MAX_BYTES, type AcpContextSnapshot, type AcpContextSnapshots } from "./extension-acp-context.js";
@@ -34,7 +35,7 @@ type RpcValue = Parameters<RpcTransport["respond"]>[1];
 type ServerRequest = Parameters<RpcTransportHandlers["onRequest"]>[0];
 type Notification = Parameters<RpcTransportHandlers["onNotification"]>[0];
 type AcpToolEvent = Extract<EventPayload, { type: "tool_start" | "tool_update" | "tool_result" }>;
-export type AcpBackgroundEvent = AcpToolEvent | Extract<EventPayload, { type: "text_delta" | "thinking_delta" | "message_complete" | "usage" | "compaction" }>;
+export type AcpBackgroundEvent = AcpToolEvent | Extract<EventPayload, { type: "text_delta" | "thinking_delta" | "message_complete" | "usage" | "compaction" | "subagent_run" | "subagent_transcript" }>;
 
 const ACP_PROTOCOL_VERSION = 1;
 const ACP_STEERING_METHOD = "_session/steering";
@@ -166,6 +167,7 @@ interface AcpLiveSession {
   pendingFallbackSystemPrompt?: string;
   readonly binding: NativeSessionBinding;
   readonly planPrefix: string;
+  readonly children?: AcpChildRuns;
   readonly tools: Map<string, AcpToolCall>;
   readonly closedTools: Set<string>;
   permissionMode: PermissionMode;
@@ -247,7 +249,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         const options = key === "permission.modes" ? state.modes : undefined;
         const supported = ready && (
           ["turn.stream", "turn.abort", "turn.graceful_stop", "input.text", "input.mention", "model.list", "permission.modes", "permission.change", "interaction.permission"].includes(key)
-          || (key === "interaction.question" && this.options.hosted?.hostToolsOnly === undefined)
+          || (["interaction.question", "subagents.list", "subagents.detail", "subagents.transcript"].includes(key)
+            && this.options.hosted?.hostToolsOnly === undefined)
           || ((key === "session.resume" || key === "session.detach") && state.resume)
           || (key === "turn.steer" && state.steering)
           || (key === "input.image" && state.images)
@@ -757,7 +760,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         && this.options.allowContextSnapshot?.(context) !== false;
       const initialize = record(await transport.request("initialize", {
         protocolVersion: ACP_PROTOCOL_VERSION,
-        clientCapabilities: this.options.hosted?.hostToolsOnly === undefined ? { elicitation: { form: {} } } : {},
+        clientCapabilities: this.options.hosted?.hostToolsOnly === undefined ? { elicitation: { form: {} }, subagents: {} } : {},
         clientInfo: { name: "joko", title: "Joko", version: "1" },
         ...(snapshotEnabled ? { _meta: { joko: { contextSnapshot: { version: 1 } } } } : {})
       }, { signal: context.signal, beforeDispatch: owner.assertCurrent }));
@@ -856,6 +859,18 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         ...(legacyDispatched ? { legacyDispatched } : {}),
         canResume, canUseImages: record(capabilities?.["promptCapabilities"])?.["image"] === true,
         skillsRoot: context.target.workspaceRoot,
+        ...(!hostToolsOnly ? { children: new AcpChildRuns({
+          root: bindingId, sessionId: id, cwd: canonicalAcpCwd(context.target.workspaceRoot),
+          canonical: canonicalAcpCwd, identifier: safeIdentifier, content: displayAcpToolContent, value: displayAcpValue, plan: acpPlanInput,
+          emit: async (event, { signal, attempt }) => {
+            if (!live || this.sessions.get(id) !== live) return;
+            live.owner.assertCurrent();
+            const active = live.turn;
+            if (active && !active.cancelled && !active.context.signal.aborted && active.controller.signal === signal) {
+              await active.context.emit(event);
+            } else await this.options.emitBackground(id, live.binding, event, attempt);
+          }
+        }) } : {}),
         steeringOffered, waitingForInteractionAnswer: 0,
         binding: { opaqueRef: this.opaqueRef(bindingId), nativeSessionId: bindingId, generation: context.generation },
         config: configurations, reportedSelection: selectionSignature(configurations),
@@ -913,6 +928,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       try {
         if (turn !== undefined && !turn.dispatched) this.clearTurn(session, turn);
         // Output authority may already be retired. Native cleanup still owns the process.
+        await session.children?.close().catch(() => undefined);
         await this.flushBackgroundReply(session).catch(() => undefined);
         if (turn?.dispatched) {
           await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine exited.").catch(() => undefined);
@@ -1150,10 +1166,23 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
 
   private async onUpdate(session: AcpLiveSession, raw: Notification, promptOwner?: AcpTurn): Promise<void> {
     const params = record(raw.params);
-    if (session.closing !== undefined || raw.method !== "session/update" || params === undefined || params["sessionId"] !== session.binding.nativeSessionId) return;
+    if (session.closing !== undefined || raw.method !== "session/update" || params === undefined) return;
+    const owner = safeIdentifier(params["sessionId"]);
+    if (!owner) return;
     const update = record(params["update"]);
     if (update === undefined) return;
     try { session.owner.assertCurrent(); } catch { return; }
+    if (session.children && (owner !== session.binding.nativeSessionId || update["sessionUpdate"] === "subagent_update")) {
+      if (this.sessions.get(session.id) !== session || promptOwner?.cancelled || promptOwner?.context.signal.aborted) return;
+      await session.children.update(owner, update, {
+        signal: promptOwner?.controller.signal, attempt: promptOwner?.context.inputAttemptId
+      }, async () => {
+        if (owner !== session.binding.nativeSessionId || !promptOwner || session.turn !== promptOwner || !promptOwner.blocks.length) return true;
+        return this.flushTurnSegment(session, promptOwner);
+      });
+      return;
+    }
+    if (owner !== session.binding.nativeSessionId) return;
     if (this.options.hosted?.hostToolsOnly !== undefined) {
       const updateKind = update["sessionUpdate"];
       if (updateKind === "subagent_update") {
@@ -1445,7 +1474,20 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       ...(state === "interrupted" ? { aborted: true } : {}) });
   }
 
+  private requestOwner(session: AcpLiveSession, turn: AcpTurn, id: unknown): object | undefined {
+    return id === session.binding.nativeSessionId ? turn : session.children?.interactionOwner(id, turn.controller.signal);
+  }
+
   private async onRequest(session: AcpLiveSession | undefined, transport: RpcTransport, request: ServerRequest): Promise<void> {
+    // Child requests can arrive in the same frame as the declaration or its
+    // revocation. Only project earlier notifications, never wait on human input.
+    const owner = record(request.params)?.["sessionId"];
+    if (session?.children && owner !== undefined && owner !== session.binding.nativeSessionId
+      && (request.method === ACP_ELICITATION_CREATE_METHOD || request.method === "session/request_permission")) {
+      const turn = session.turn;
+      await session.drainNotifications();
+      if (session.turn !== turn) session = undefined;
+    }
     if (request.method === ACP_ELICITATION_CREATE_METHOD) {
       await this.onElicitationRequest(session, transport, request);
       return;
@@ -1457,13 +1499,15 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const params = record(request.params);
     const turn = session?.turn;
     const cancelled = { outcome: { outcome: "cancelled" } };
-    if (session === undefined || turn === undefined || params === undefined || params["sessionId"] !== session.binding.nativeSessionId) {
+    if (session === undefined || turn === undefined || params === undefined) {
       await transport.respond(request.id, cancelled);
       return;
     }
+    const requestOwner = this.requestOwner(session, turn, params["sessionId"]);
     // Permission requests run independently of the notification drain. A prompt
     // reply retires its authority on the wire, even while the turn is still mapped.
     const current = () => !this.disposed && session.turn === turn && turn.dispatched && !turn.responseReceived
+      && requestOwner !== undefined && requestOwner === this.requestOwner(session, turn, params["sessionId"] ?? session.binding.nativeSessionId)
       && !turn.cancelled && !turn.controller.signal.aborted && !turn.context.signal.aborted
       && session.owner.transport === transport && transport.running && this.exactSession(turn.context) === session;
     // The reply carries only an option ID. A truncated offer or an ID reused
@@ -1501,6 +1545,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           session.waitingForInteractionAnswer = Math.max(0, session.waitingForInteractionAnswer - 1);
         }
       }
+      if (params["sessionId"] !== session.binding.nativeSessionId) await session.drainNotifications();
       const selected = decision === true || decision.kind === "selected" && decision.value === "allow_once" ? allow ?? deny : deny;
       if (selected === undefined || !current()) {
         await transport.respond(request.id, cancelled);
@@ -1523,16 +1568,13 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const params = record(request.params);
     const turn = session?.turn;
     const cancelled = { action: "cancel" } as const;
-    if (
-      session === undefined
-      || turn === undefined
-      || params === undefined
-      || (params["sessionId"] !== undefined && params["sessionId"] !== session.binding.nativeSessionId)
-    ) {
+    if (session === undefined || turn === undefined || params === undefined) {
       await transport.respond(request.id, cancelled);
       return;
     }
+    const requestOwner = this.requestOwner(session, turn, params["sessionId"] === undefined ? session.binding.nativeSessionId : params["sessionId"]);
     const current = () => !this.disposed && session.turn === turn && turn.dispatched && !turn.responseReceived
+      && requestOwner !== undefined && requestOwner === this.requestOwner(session, turn, params["sessionId"] ?? session.binding.nativeSessionId)
       && !turn.cancelled && !turn.controller.signal.aborted && !turn.context.signal.aborted
       && session.owner.transport === transport && transport.running && this.exactSession(turn.context) === session;
     if (!current()) {
@@ -1553,6 +1595,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         prompt: form.prompt,
         fields: form.fields
       }, { signal: turn.controller.signal });
+      if (params["sessionId"] !== undefined && params["sessionId"] !== session.binding.nativeSessionId) await session.drainNotifications();
       if (!current()) {
         await transport.respond(request.id, cancelled);
         return;
@@ -1584,6 +1627,13 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     errorCode = "ACP_PROMPT_INTERRUPTED",
     retryable = false
   ): Promise<void> {
+    if (session.turn === turn && session.children) {
+      try { await session.children.flushMessages(); }
+      catch (error) {
+        this.clearTurn(session, turn);
+        throw error;
+      }
+    }
     if (!this.clearTurn(session, turn)) return;
     // A trailing phase settles in the message itself, including on replay.
     this.closeThinking(turn);

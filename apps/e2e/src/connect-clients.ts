@@ -35,6 +35,7 @@ import {
   RunService,
   SchedulerService,
   SessionService,
+  SubagentService,
   SettingsService,
   SkillService,
   TargetService,
@@ -68,6 +69,7 @@ export interface E2eClients {
   readonly backend: Client<typeof BackendService>;
   readonly target: Client<typeof TargetService>;
   readonly session: Client<typeof SessionService>;
+  readonly subagent: Client<typeof SubagentService>;
   readonly portableSession: Client<typeof PortableSessionService>;
   readonly providerGroup: Client<typeof ProviderGroupService>;
   readonly providerSharing: Client<typeof ProviderSharingService>;
@@ -137,6 +139,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     backend: createClient(BackendService, transport),
     target: createClient(TargetService, transport),
     session: createClient(SessionService, transport),
+    subagent: createClient(SubagentService, transport),
     portableSession: createClient(PortableSessionService, transport),
     providerGroup: createClient(ProviderGroupService, transport),
     providerSharing: createClient(ProviderSharingService, transport),

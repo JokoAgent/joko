@@ -13,6 +13,11 @@ const entry = (id: string, sequence: number, patch: Partial<SubagentTranscriptEn
 });
 
 describe("delegated transcript projection", () => {
+  it("shows a directed peer message in the transcript with its own role", () => {
+    const projection = buildSubagentConversation([entry("relay", 1, { role: "peer", content: "Review" })]);
+    expect(projection.items).toMatchObject([{ kind: "peer", content: "Review" }]);
+    expect(projection.system).toEqual([]);
+  });
   it("folds tool start, update, and end entries into one readable card", () => {
     const conversation = buildSubagentConversation([
       entry("parent", 1, { role: "parent", content: "Inspect it", controlAction: "steer" }),

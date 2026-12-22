@@ -6949,7 +6949,7 @@ export function toProtoSubagentTranscriptEntry(value: SubagentTranscriptEntry): 
         ? contract.SubagentTranscriptRole.SUBAGENT
         : value.role === "tool"
           ? contract.SubagentTranscriptRole.TOOL
-          : contract.SubagentTranscriptRole.SYSTEM,
+          : value.role === "peer" ? contract.SubagentTranscriptRole.PEER : contract.SubagentTranscriptRole.SYSTEM,
     content: value.content,
     occurredAt: toProtoTimestamp(value.occurredAt),
     childId: value.childId ?? "",
@@ -7060,6 +7060,7 @@ export function fromProtoSubagentTranscriptEntry(value: contract.SubagentTranscr
         ? "subagent"
         : value.role === contract.SubagentTranscriptRole.TOOL
           ? "tool"
+          : value.role === contract.SubagentTranscriptRole.PEER ? "peer"
           : value.role === contract.SubagentTranscriptRole.SYSTEM
             ? "system"
             : (() => { throw new ProtoMappingError("invalid_argument", "subagent_transcript_entry.role", "Transcript role is required."); })(),

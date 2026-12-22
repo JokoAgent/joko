@@ -2551,7 +2551,7 @@ export interface SubagentRunDetailView {
 export interface SubagentTranscriptEntryView {
   readonly id: string;
   readonly sequence: number;
-  readonly role: "parent" | "subagent" | "tool" | "system";
+  readonly role: "parent" | "subagent" | "tool" | "system" | "peer";
   readonly content: string;
   readonly occurredAt: number;
   readonly childId?: string;

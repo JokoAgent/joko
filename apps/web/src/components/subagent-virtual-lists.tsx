@@ -543,7 +543,7 @@ export function VirtualSubagentConversation({
                 <summary onClick={(event) => { event.preventDefault(); onToolExpansion(item.id, !toolOpen); }}><Wrench aria-hidden="true" /><strong>{item.summary || item.toolName || t("subagents.tool")}</strong>{!item.done && <Spinner label={t("subagents.toolRunning")} />}{item.done && <ChevronDown aria-hidden="true" />}</summary>
                 <div>{item.inputJson !== undefined && <section><strong>{t("subagents.toolInput")}</strong><pre>{item.inputJson}</pre></section>}{item.result !== undefined && <section><strong>{item.isError ? t("subagents.toolError") : t("subagents.toolResult")}</strong><pre>{item.result}</pre></section>}{item.inputJson === undefined && item.result === undefined && <p>{t("subagents.toolNoDetails")}</p>}</div>
               </details>
-            : <article className={`subagent-message subagent-message--${item.kind}`}>{item.controlAction !== undefined && <Pill>{controlActionLabel(item.controlAction, t)}</Pill>}<StreamingMarkdown text={item.content} streaming={false} t={t} /><time>{formatDateTime(item.occurredAt, locale)}</time></article>}
+            : <article className={`subagent-message subagent-message--${item.kind}`}>{item.kind === "peer" && <Pill>{t("subagents.peer")}</Pill>}{item.controlAction !== undefined && <Pill>{controlActionLabel(item.controlAction, t)}</Pill>}<StreamingMarkdown text={item.content} streaming={false} t={t} /><time>{formatDateTime(item.occurredAt, locale)}</time></article>}
           </div>;
         })}
       </div>

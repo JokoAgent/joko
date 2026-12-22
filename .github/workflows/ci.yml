@@ -752,7 +752,10 @@ jobs:
       - name: Check ACP prompt admission, idle tools, and account worker recovery
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-acp-adapter.test.ts src/extension-engine-accounts.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/acp-clock.log"
+        run: |
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/subagent-conversation.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-delegated.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-acp-adapter.test.ts src/extension-engine-accounts.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/acp-clock.log"
       - *portable_browser
       - name: Check the packaged ACP engine, task history and account windows
         env: *mounted_env

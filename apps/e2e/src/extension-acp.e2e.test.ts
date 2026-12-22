@@ -5,7 +5,7 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
   inputHandoffPresentation, InputHandoffDecisionKind, BackendHealth, ExtensionPackageAction, MessageRole, ModelPriceCurrency, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
-  UsageReportGroup, assistantStreamAttempt, isAssistantStreamBlock, thinkingStreamOwner
+  SubagentRunState, SubagentTranscriptRole, UsageReportGroup, assistantStreamAttempt, isAssistantStreamBlock, thinkingStreamOwner
 } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { waitFor } from "./fixture.js";
@@ -20,7 +20,7 @@ import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixtu
 import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
-const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model"] as const;
+const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -306,6 +306,35 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect(recorded).toEqual(["verify the original engine", "continued", "cancel verification",
         "repeat verification warning", "continued", "reject redirected verification"]);
       expect(JSON.stringify(await timeline(), (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain("private-challenge");
+      return;
+    }
+    if (scenario === "child reports") {
+      const runId = await send("delegated report");
+      const { run } = await terminalRun(runId);
+      expect(run?.state, run?.error?.message).toBe(RunState.SUCCEEDED);
+      const { runs } = await clients.subagent.listSubagentRuns({ sessionId, page: { pageSize: 10 } });
+      expect(runs).toMatchObject([{ title: "Worker", sessionId, state: SubagentRunState.COMPLETED }]);
+      const { subagentRunId, parentToolCallId } = runs[0]!;
+      expect(subagentRunId).not.toBe("native-worker");
+      expect(parentToolCallId).toBeTruthy();
+      const detail = (await clients.subagent.getSubagentRun({ sessionId, subagentRunId })).run;
+      expect(detail?.run).toMatchObject({ subagentRunId, parentToolCallId, state: SubagentRunState.COMPLETED });
+      const { entries } = await clients.subagent.listSubagentTranscript({ sessionId, subagentRunId, page: { pageSize: 10 } });
+      expect(entries.map(entry => [entry.role, entry.content])).toEqual([
+        [SubagentTranscriptRole.PEER, "Peer note"], [SubagentTranscriptRole.SUBAGENT, "Worker answer"],
+        [SubagentTranscriptRole.TOOL, "Inspect"], [SubagentTranscriptRole.TOOL, "File result"]
+      ]);
+      expect(entries[2]?.toolCallId).toBeTruthy();
+      expect(entries[2]?.toolCallId).toBe(entries[3]?.toolCallId);
+      const events = (await timeline()).filter(event => event.identity?.runId === runId);
+      expect(events.flatMap(event => {
+        const kind = event.payload?.kind;
+        return (kind?.case === "toolCallStarted" || kind?.case === "toolCallCompleted") && kind.value.toolCall?.toolCallId === parentToolCallId
+          ? [kind.case] : [];
+      })).toEqual(["toolCallStarted", "toolCallCompleted"]);
+      expect(events.flatMap(event => event.payload?.kind.case === "messageCompleted"
+        && event.payload.kind.value.role === MessageRole.ASSISTANT ? [event.payload.kind.value] : []))
+        .toMatchObject([{ blocks: [{ content: { case: "text", value: "Parent answer" } }] }]);
       return;
     }
     if (scenario === "prompt receipts") {
@@ -837,6 +866,21 @@ input.on("line", line => {
       text("segment-b", "ACP final");
       text("segment-b", " answer.");
       return respond(id, { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 4, totalTokens: 14 } });
+    }
+    if (prompt === "delegated report") {
+      const worker = "native-worker";
+      const child = update => send({ method: "session/update", params: { sessionId: worker, update } });
+      const announce = state => update({ sessionUpdate: "subagent_update", title: "Worker", sessionId: worker, state });
+      announce({ state: "running" });
+      child({ sessionUpdate: "session_message", messageId: "relay", content: [{ type: "text", text: "Peer note" }] });
+      child({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Internal" } });
+      child({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Worker " } });
+      child({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } });
+      child({ sessionUpdate: "tool_call", toolCallId: "file", title: "Inspect", status: "in_progress" });
+      child({ sessionUpdate: "tool_call_update", toolCallId: "file", status: "completed", rawOutput: "File result" });
+      announce({ state: "idle", stopReason: "end_turn" });
+      announce({ state: "idle", stopReason: "end_turn" });
+      return complete(id, "Parent answer");
     }
     if (prompt === "partial-cache" || prompt === "bad-input-count") {
       return complete(id, prompt, "end_turn", { inputTokens: prompt === "partial-cache" ? 10 : "unknown", outputTokens: 4,

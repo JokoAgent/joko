@@ -20,6 +20,10 @@ const run = create(SubagentRunSchema, { subagentRunId: "delegated", sessionId: "
   route: { providerId: "provider", modelId: "model" } });
 
 describe("mobile delegated projection", () => {
+  it("keeps a peer message distinct from parent, child and system events", () => {
+    const row = create(SubagentTranscriptEntrySchema, { entryId: "relay", sequence: 1n, role: SubagentTranscriptRole.PEER, content: "Peer note" });
+    expect(buildMobileDelegatedConversation([row])).toMatchObject([{ id: "relay", kind: "peer", text: "Peer note" }]);
+  });
   it("omits native message lifecycle metadata and keeps independent completed messages with the same text", () => {
     const entries = [
       create(SubagentTranscriptEntrySchema, { entryId: "before", sequence: 1n, role: SubagentTranscriptRole.SYSTEM,

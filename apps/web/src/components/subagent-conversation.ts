@@ -1,7 +1,7 @@
 import type { SubagentControlActionView, SubagentTranscriptEntryView } from "../model.js";
 
 export interface SubagentMessageItem {
-  readonly kind: "parent" | "subagent";
+  readonly kind: "parent" | "subagent" | "peer";
   readonly id: string;
   readonly content: string;
   readonly occurredAt: number;
