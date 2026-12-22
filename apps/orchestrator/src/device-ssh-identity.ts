@@ -4,6 +4,7 @@ import type { PrepareDeviceSshIdentityRequest } from "@joko/contracts";
 import { RemoteSshError, SshKeyError, type SshKeyManager, type AgentAuthConnectorPort,
   type ResolvedAgentAuthConnectorPort } from "@joko/remote-ssh";
 import type { OperationalStore, RemoteHostRecord } from "@joko/store";
+import type { DeviceSshTunnelRoutes } from "./device-ssh-tunnel-client.js";
 import type { RemoteHostRegistry } from "./remote-host-registry.js";
 import { deviceSshKey } from "./device-ssh-authorized-keys.js";
 
@@ -38,7 +39,7 @@ function matches(item: Binding, host: RemoteHostRecord) {
 
 export function pairedSshConnector(
   store: OperationalStore, manager: Pick<SshKeyManager, "connectPaired">, connector: ResolvedAgentAuthConnectorPort,
-  host: RemoteHostRecord, ordinary: AgentAuthConnectorPort
+  host: RemoteHostRecord, ordinary: AgentAuthConnectorPort, routes?: DeviceSshTunnelRoutes
 ): AgentAuthConnectorPort {
   if (!host.nodeKey?.id.startsWith("joko-device-")) return ordinary;
   const key = digest([host.targetId, host.id]);
@@ -58,8 +59,13 @@ export function pairedSshConnector(
       }
     };
     check();
-    try { return await manager.connectPaired(request, connector, check); }
-    catch (error) {
+    const socket = await routes?.take(key, saved.revision, request.hostname, request.port, request.signal);
+    try {
+      check();
+      return await manager.connectPaired(request, socket ? { capabilities: connector.capabilities,
+        connect: resolved => connector.connect({ ...resolved, socket }) } : connector, check);
+    } catch (error) {
+      socket?.destroy();
       if (!(error instanceof SshKeyError)) throw error;
       const changed = ["key_changed", "not_found", "invalid_key"].includes(error.code);
       throw new RemoteSshError(changed ? "NODE_KEY_CHANGED" : "NODE_KEY_UNAVAILABLE", "Check the dedicated paired key.", false);
@@ -101,7 +107,7 @@ interface Identity { readonly keyId: string; readonly fingerprint: string }
 // and private material never come from the peer or renderer.
 export async function prepareDeviceSshIdentity(
   store: OperationalStore, keys: Pick<SshKeyManager, "generate" | "readPublic">,
-  input: PrepareDeviceSshIdentityRequest, signal: AbortSignal, check: () => void, hosts?: Hosts
+  input: PrepareDeviceSshIdentityRequest, signal: AbortSignal, check: () => void, hosts?: Hosts, routes?: DeviceSshTunnelRoutes
 ) {
   check();
   const parts = [input.localDeviceId, input.peerServerId, input.controllerDeviceId, input.targetDeviceId];
@@ -127,7 +133,11 @@ export async function prepareDeviceSshIdentity(
       hostId, createdAt: host.createdAt, hostname: selected.hostname, port: selected.port, user: selected.user,
       algorithm: selected.hostKey.algorithm, pin: selected.hostKey.fingerprint, active: true };
     if (!matches(binding, host)) throw new ConnectError("Refresh the verified SSH endpoint.", Code.Aborted);
-    store.setSetting("service", HOSTS, digest([selected.projectId, hostId]), binding);
+    const key = digest([selected.projectId, hostId]);
+    store.transaction(current => {
+      const row = current.setSetting("service", HOSTS, key, binding);
+      routes?.set(key, row.revision, input.peerServerId, selected.tunnel);
+    });
     return { keyId: saved.keyId, fingerprint: saved.fingerprint, active: true };
   }
   if (input.replaceFingerprint && saved?.fingerprint !== input.replaceFingerprint) {

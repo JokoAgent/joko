@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { DeviceSshGrantSchema, PrepareDeviceSshIdentityRequestSchema, PrepareDeviceSshIdentityResponseSchema } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { RemoteHostDraft, RemoteHostView } from "./model.js";
-import { connectPairedSsh, withdrawPairedSsh, type PairedSshReview } from "./paired-device-ssh.js";
+import { connectPairedSsh, pairedTunnelHost, withdrawPairedSsh, type PairedSshReview } from "./paired-device-ssh.js";
 
 const source = { id: "profile", name: "Desktop", serverId: "server", deviceId: "controller", origin: "https://example.test" };
 const target = { id: "project", revision: 17n };
@@ -38,7 +38,7 @@ function fixture() {
     });
     const { operation } = fromBinary(PrepareDeviceSshIdentityRequestSchema, bytes);
     if (operation.case === "activate") {
-      expect(operation.value).toMatchObject({ projectId: "project", hostname: "studio.local", fingerprint: keyFingerprint,
+      expect(operation.value).toMatchObject({ projectId: "project", hostname: host?.hostname, fingerprint: keyFingerprint,
         expectedHostRevision: host?.revision, hostKey: { fingerprint: hostFingerprint } });
       events.push("activate");
     } else if (operation.case === "withdrawFingerprint") {
@@ -100,6 +100,24 @@ describe("paired computer SSH enrollment", () => {
     expect(f.events.slice(6)).toEqual(["identity", "activate"]);
     await withdrawPairedSsh(retry, "local", f.selection.prepare);
     expect(f.events.slice(-2)).toEqual(["disable projects", "withdraw"]);
+  });
+
+  it("sends a one-use route to the private Desktop only after enrollment without storing it in the project", async () => {
+    const f = fixture();
+    const ticket = "T".repeat(43);
+    const tunnel = vi.fn(async () => ticket);
+    const review = { ...f.review, session: { ...f.review.session, tunnel, source: {
+      ...source, endpointPublicKey: "ed25519:" + "1".repeat(64)
+    } } };
+    expect(pairedTunnelHost(f.review.session, f.review.grant)).toBeUndefined();
+    const address = pairedTunnelHost(review.session, review.grant)!;
+    const host = await connectPairedSsh(review, { ...f.selection, address });
+    expect(host.hostname).toBe(address);
+    expect(tunnel).toHaveBeenCalledWith(expect.objectContaining({ fingerprint: keyFingerprint }), f.selection.pin);
+    const activate = fromBinary(PrepareDeviceSshIdentityRequestSchema, f.selection.prepare.mock.calls[1]![0]);
+    expect(activate.operation).toMatchObject({ case: "activate", value: { tunnel: { ticket, origin: source.origin,
+      endpointPublicKey: review.session.source.endpointPublicKey } } });
+    expect(JSON.stringify(host, (_name, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(ticket);
   });
 
   it("refuses an alias with changed trust and never overwrites a different owner", async () => {

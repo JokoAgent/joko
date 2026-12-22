@@ -45,9 +45,15 @@ describe("Remote Host gateway", () => {
     const grant = () => ({ controllerDeviceId, targetDeviceId, authority: "approval" });
     const edits: unknown[] = [];
     const transport = createRouterTransport(router => router.service(DeviceSshService, {
+      issueDeviceSshTunnel: request => {
+        expect(request).toMatchObject({ targetDeviceId: "desktop", expectedAuthority: "approval", expectedPort: 22,
+          fingerprint: "key", hostKey: { algorithm: "ssh-ed25519", fingerprint: "host" } });
+        return { ticket: "T".repeat(43) };
+      },
       readDeviceSshGrant: request => {
         expect(request.targetDeviceId === "" || request.targetDeviceId === "desktop").toBe(true);
-        return { grant: grant() };
+        return { grant: { ...grant(), fingerprint: "key",
+          endpoint: { port: 22, hostKeys: [{ algorithm: "ssh-ed25519", fingerprint: "host" }] } } };
       },
       changeDeviceSshGrant: request => {
         expect(request.targetDeviceId).toBe("desktop");
@@ -61,7 +67,9 @@ describe("Remote Host gateway", () => {
       "test-pairing", {}, () => transport
     );
     const signal = new AbortController().signal;
-    expect(await paired.deviceSshGrant!("", signal)).toMatchObject(grant());
+    const reviewed = await paired.deviceSshGrant!("", signal);
+    expect(reviewed).toMatchObject(grant());
+    expect(await paired.deviceSshTunnel!(reviewed, reviewed.endpoint!.hostKeys[0]!, signal)).toBe("T".repeat(43));
     await paired.deviceSshGrant!("desktop", signal, { authority: "approval", publicKey: "public" });
     await paired.deviceSshGrant!("desktop", signal, { authority: "approval" });
     expect(edits).toEqual([{ case: "publicKey", value: "public" }, { case: "withdraw", value: true }]);

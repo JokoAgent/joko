@@ -716,9 +716,15 @@ importers:
       '@types/node':
         specifier: 24.12.4
         version: 24.12.4
+      '@types/ssh2':
+        specifier: 1.15.5
+        version: 1.15.5
       '@types/ws':
         specifier: 8.18.1
         version: 8.18.1
+      ssh2:
+        specifier: 1.17.0
+        version: 1.17.0(patch_hash=d822de9433bc445e690e3260f4d3a348325fd1a1e530e8b758cb66f63ac8b220)
       tsx:
         specifier: 4.22.1
         version: 4.22.1

@@ -12,6 +12,10 @@ service DeviceSshService {
   // Only an individually allowed paired Desktop may manage its own key.
   rpc ReadDeviceSshGrant(ReadDeviceSshGrantRequest) returns (ReadDeviceSshGrantResponse);
   rpc ChangeDeviceSshGrant(ChangeDeviceSshGrantRequest) returns (ChangeDeviceSshGrantResponse);
+  // Only for the target Desktop's own verified sshd. No destination override.
+  rpc IssueDeviceSshTunnel(IssueDeviceSshTunnelRequest) returns (IssueDeviceSshTunnelResponse);
+  rpc OpenDeviceSshTunnel(OpenDeviceSshTunnelRequest) returns (stream OpenDeviceSshTunnelResponse);
+  rpc WriteDeviceSshTunnel(WriteDeviceSshTunnelRequest) returns (WriteDeviceSshTunnelResponse);
 }
 
 message ReadDeviceSshAccessRequest {}
@@ -176,6 +180,8 @@ message DeviceSshHostBinding {
   uint32 port = 5;
   DeviceSshHostKey host_key = 6;
   string fingerprint = 7;
+  // Transient. Neither the ticket nor the transport address is stored.
+  DeviceSshTunnelRoute tunnel = 8;
 }
 
 message PrepareDeviceSshIdentityResponse {
@@ -187,4 +193,43 @@ message PrepareDeviceSshIdentityResponse {
   uint32 withdrawn_hosts = 6;
   // Only for a still-matching managed host in the requested project.
   string bound_fingerprint = 7;
+}
+
+message IssueDeviceSshTunnelRequest {
+  string target_device_id = 1;
+  string expected_authority = 2;
+  string fingerprint = 3;
+  DeviceSshHostKey host_key = 4;
+  uint32 expected_port = 5;
+}
+
+message IssueDeviceSshTunnelResponse {
+  string ticket = 1;
+}
+
+message DeviceSshTunnelRoute {
+  string ticket = 1;
+  string origin = 2;
+  string endpoint_public_key = 3;
+}
+
+message OpenDeviceSshTunnelRequest {
+  string ticket = 1;
+}
+
+message OpenDeviceSshTunnelResponse {
+  oneof event {
+    string stream_token = 1;
+    bytes data = 2;
+  }
+}
+
+message WriteDeviceSshTunnelRequest {
+  string stream_token = 1;
+  uint64 sequence = 2;
+  bytes data = 3;
+}
+
+message WriteDeviceSshTunnelResponse {
+  uint64 sequence = 1;
 }

@@ -349,6 +349,7 @@ import { PartnerToolBridgeProvider } from "./partner-tool-provider.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { DevicePeerWake } from "./device-peer-wake.js";
 import { readSshEndpoint } from "./device-ssh-endpoint.js";
+import { DeviceSshTunnelRoutes } from "./device-ssh-tunnel-client.js";
 import { pairedSshConnector } from "./device-ssh-identity.js";
 import { DeviceSshOwner } from "./device-ssh-connect-service.js";
 import { DEVICE_TERMINAL_LIMITS, DeviceTerminalOwner } from "./device-terminal-connect-service.js";
@@ -1100,6 +1101,7 @@ export async function createOrchestratorApplication(
     }
   });
   const sshKeys = dependencies.sshKeys ?? new SshKeyManager();
+  const pairedRoutes = new DeviceSshTunnelRoutes();
   const pairedKeys = new SshKeyManager({ directory: join(config.dataDirectory, "device-ssh-identities") });
   const sshConnector = dependencies.remoteSshConnector ?? new Ssh2ResolvedAgentAuthConnector();
   const remoteHosts = new RemoteHostRegistry({
@@ -1112,7 +1114,7 @@ export async function createOrchestratorApplication(
     }),
     defaultSshUser: dependencies.defaultSshUser ?? userInfo().username,
     connector: sshConnector,
-    pairedConnector: (host, ordinary) => pairedSshConnector(store, pairedKeys, sshConnector, host, ordinary),
+    pairedConnector: (host, ordinary) => pairedSshConnector(store, pairedKeys, sshConnector, host, ordinary, pairedRoutes),
     observeSleepDecision: sleepAware.observe
   });
   const devicePeers = new DevicePeerOwner({ store, localDesktopHostConnection: connection => connections.isLocalDesktopHostConnection(connection),
@@ -3743,7 +3745,7 @@ export async function createOrchestratorApplication(
   let closePromise: Promise<void> | undefined;
   const serviceCleanups = new Set<() => void>();
   const desktopHome = await realpath(homedir()).catch(() => undefined);
-  const deviceSsh = new DeviceSshOwner({ store, connections, peers: devicePeers, home: desktopHome, identities: pairedKeys, hosts: remoteHosts, endpoint: readSshEndpoint });
+  const deviceSsh = new DeviceSshOwner({ store, connections, peers: devicePeers, home: desktopHome, identities: pairedKeys, hosts: remoteHosts, routes: pairedRoutes, endpoint: readSshEndpoint });
   serviceCleanups.add(() => deviceSsh.dispose());
   const deviceTerminals = new DeviceTerminalOwner({ store, connections, peers: devicePeers,
     terminals: new TerminalProvider({ maximumTerminals: DEVICE_TERMINAL_LIMITS.maximumTerminals,

@@ -73,8 +73,8 @@ export class DeviceSshGrants {
     if (!desktop || desktop.connection.deviceId !== targetId) throw denied();
     try {
       const current = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+      context.signal.throwIfAborted();
       const assertCurrent = () => {
-        context.signal.throwIfAborted();
         try {
           connections.fence(current);
           connections.fence(desktop.connection);
@@ -89,9 +89,13 @@ export class DeviceSshGrants {
         return match;
       };
       const candidate = check();
+      const checkAuthority = () => {
+        if (check().authority !== candidate.authority) throw denied();
+      };
       return {
-        ...candidate, check: () => {
-          if (check().authority !== candidate.authority) throw denied();
+        ...candidate, checkAuthority, check: () => {
+          context.signal.throwIfAborted();
+          checkAuthority();
         },
         receipt: (revision: bigint) => witness([candidate.authority, desktop.connection.id, revision.toString()])
       };

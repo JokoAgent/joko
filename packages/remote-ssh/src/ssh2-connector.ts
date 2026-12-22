@@ -238,6 +238,7 @@ export class Ssh2ResolvedAgentAuthConnector implements ResolvedAgentAuthConnecto
         client.once("close", onClose);
 
         const config: ConnectConfig = {
+          ...(request.socket ? { sock: request.socket } : {}),
           host,
           port,
           username,

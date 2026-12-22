@@ -166,6 +166,8 @@ export type ResolvedSshAuthentication =
 
 export interface ResolvedAgentAuthConnectorRequest extends Omit<AgentAuthConnectorRequest, "credentialRef" | "nodeKey"> {
   readonly authentication: ResolvedSshAuthentication;
+  /** A service-owned, already connected stream for this exact host and pin. */
+  readonly socket?: import("node:stream").Duplex;
 }
 
 export interface ResolvedAgentAuthConnectorPort {

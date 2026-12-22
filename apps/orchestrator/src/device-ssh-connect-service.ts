@@ -8,6 +8,8 @@ import type { DevicePeerOwner } from "./device-peer-owner.js";
 import type { SshEndpoint } from "./device-ssh-endpoint.js";
 import type { RemoteHostRegistry } from "./remote-host-registry.js";
 import { prepareDeviceSshIdentity } from "./device-ssh-identity.js";
+import type { DeviceSshTunnelRoutes } from "./device-ssh-tunnel-client.js";
+import { DeviceSshTunnels } from "./device-ssh-tunnel.js";
 import { DeviceSshGrants, type SshPermission } from "./device-ssh-grants.js";
 import { DeviceSshSessions, type SshSessionCleanup } from "./device-ssh-sessions.js";
 import { deviceSshKey, publishDeviceSshKeys, type DeviceSshKey } from "./device-ssh-authorized-keys.js";
@@ -27,6 +29,7 @@ export class DeviceSshOwner {
   #closed = false;
   readonly #unwatch: () => void;
   readonly #grants: DeviceSshGrants;
+  readonly #tunnels = new DeviceSshTunnels();
   readonly #home?: string;
   readonly #sessions: Pick<DeviceSshSessions, "end" | "byKey" | "supported">;
   readonly #reports = new Map<string, SshSessionCleanup>();
@@ -36,6 +39,7 @@ export class DeviceSshOwner {
     readonly connections: ConnectionManager;
     readonly peers: DevicePeerOwner;
     readonly home?: string;
+    readonly routes?: DeviceSshTunnelRoutes;
     readonly hosts?: Pick<RemoteHostRegistry, "get" | "disconnect" | "setAutoConnect">;
     readonly identities?: Pick<SshKeyManager, "generate" | "readPublic">;
     readonly endpoint?: () => Promise<SshEndpoint | undefined>;
@@ -58,6 +62,8 @@ export class DeviceSshOwner {
   async dispose(): Promise<void> {
     this.#closed = true;
     this.#unwatch();
+    this.#tunnels.close();
+    this.options.routes?.close();
     await this.#tail;
     this.#grants.close();
   }
@@ -125,6 +131,7 @@ export class DeviceSshOwner {
   async #publish(id: string, revision: bigint, check: () => void, revocationOnly = false): Promise<void> {
     if (!this.#home) throw new ConnectError("SSH access is unavailable on this computer.", Code.Unimplemented);
     const { state, remote } = this.#read(id);
+    this.#tunnels.reconcile();
     const permissions = this.#permissions(id, state, remote);
     const keys = state.keys.filter(key => !key.deviceId || permissions.some(item => item.deviceId === key.deviceId));
     const pruned = keys.length !== state.keys.length || permissions.length !== (state.permissions?.length ?? 0);
@@ -168,6 +175,7 @@ export class DeviceSshOwner {
 
   reconcileAuthorities(): void {
     if (!this.#home || this.#closed) return;
+    this.#tunnels.reconcile();
     // Capture a committed opt-out before another control mutation can re-enable
     // the device. File I/O is serialized and may still be waiting on a prior write.
     for (const row of this.options.store.listSettings("service", SCOPE)) {
@@ -210,12 +218,38 @@ export class DeviceSshOwner {
 
   service(): ServiceImpl<typeof contract.DeviceSshService> {
     return {
+      openDeviceSshTunnel: (request, context) => this.#tunnels.open(request, context),
+      writeDeviceSshTunnel: (request, context) => this.#tunnels.write(request, context),
+      issueDeviceSshTunnel: async (request, context) => {
+        const { targetDeviceId: id, expectedAuthority, expectedPort: port, fingerprint, hostKey } = request;
+        const grant = this.#grant(id, context);
+        const check = () => {
+          grant.checkAuthority();
+          const { state, remote } = this.#read(id);
+          if (!remote || !state.enabled || !state.published?.includes(fingerprint)
+            || !state.keys.some(key => key.deviceId === grant.deviceId && key.fingerprint === fingerprint)) {
+            throw new ConnectError("The paired SSH key is no longer authorized.", Code.PermissionDenied);
+          }
+        };
+        const verifyEndpoint = async () => {
+          const endpoint = await this.#endpoint();
+          if (!endpoint?.reachable || !hostKey || port !== endpoint.port || !endpoint.hostKeys.some(key =>
+            key.algorithm === hostKey.algorithm && key.fingerprint === hostKey.fingerprint)) {
+            throw new ConnectError("The local SSH endpoint changed.", Code.FailedPrecondition);
+          }
+        };
+        check();
+        await verifyEndpoint();
+        const snapshot = grant.view();
+        if (snapshot.pendingReconciliation || snapshot.authority !== expectedAuthority) throw new ConnectError("Refresh the SSH permission.", Code.Aborted);
+        return this.#tunnels.issue({ connectionId: grant.connectionId, port, check, verifyEndpoint });
+      },
       prepareDeviceSshIdentity: (request, context) => {
         const { id, check } = this.#capture(context);
         const { store, identities } = this.options;
         if (!identities) throw new ConnectError("The SSH key service is unavailable.", Code.Unimplemented);
         if (request.localDeviceId !== id) throw new ConnectError("Refresh the local Desktop.", Code.Aborted);
-        return this.#serial(() => prepareDeviceSshIdentity(store, identities, request, context.signal, check, this.options.hosts));
+        return this.#serial(() => prepareDeviceSshIdentity(store, identities, request, context.signal, check, this.options.hosts, this.options.routes));
       },
       readDeviceSshGrant: async ({ targetDeviceId }, context) => {
         const id = targetDeviceId || this.options.peers.captureLocalDesktopController()?.connection.deviceId;

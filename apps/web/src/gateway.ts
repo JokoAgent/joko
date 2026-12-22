@@ -1224,6 +1224,8 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   watchPairedDraftPresence?(onChange: (state: PairedDraftPresenceState) => void, signal: AbortSignal): (() => void) | undefined;
   externalSessionImport?(signal?: AbortSignal): ExternalSessionImportClient | undefined;
   taskCopyChannel?(signal?: AbortSignal): import("./task-copy-ui.js").TaskCopyChannel;
+  deviceSshTunnel?(grant: import("@joko/contracts").DeviceSshGrant, pin: import("@joko/contracts").DeviceSshHostKey,
+    signal: AbortSignal): Promise<string>;
   deviceSshGrant?(targetDeviceId: string, signal: AbortSignal,
     change?: { authority: string; publicKey?: string }): Promise<import("@joko/contracts").DeviceSshGrant>;
   readSetupOverrides?(signal: AbortSignal, requireSetupItems?: boolean, receiving?: boolean): Promise<import("@joko/contracts").SetupSettingsOverrides | undefined>;
@@ -12837,6 +12839,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       ...(draft.agentProxy ? { agentProxy: protoRemoteHostAgentProxy(draft.agentProxy) } : {})
     }, remoteHostRpcOptions(this.#abort?.signal));
     return requireRemoteHost(response.host);
+  }
+
+  async deviceSshTunnel(grant: import("@joko/contracts").DeviceSshGrant, pin: import("@joko/contracts").DeviceSshHostKey,
+    signal: AbortSignal) {
+    if (!grant.endpoint || !grant.fingerprint || grant.pendingReconciliation || grant.controllerDeviceId !== this.#profile?.deviceId) {
+      throw new GatewayError("Refresh the paired SSH computer.");
+    }
+    const { ticket } = await createClient(DeviceSshService, this.setupTransport()).issueDeviceSshTunnel({
+      targetDeviceId: grant.targetDeviceId, expectedAuthority: grant.authority, fingerprint: grant.fingerprint,
+      hostKey: pin, expectedPort: grant.endpoint.port
+    }, { signal, timeoutMs: 15_000 });
+    if (!/^[A-Za-z0-9_-]{43}$/u.test(ticket)) throw new GatewayError("The paired SSH route has retired.");
+    return ticket;
   }
 
   async deviceSshGrant(targetDeviceId: string, signal: AbortSignal,

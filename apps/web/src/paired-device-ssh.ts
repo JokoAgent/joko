@@ -13,6 +13,7 @@ export interface PairedSshApi {
 export interface PairedSshSession {
   readonly source: ConnectionProfile;
   assertCurrent(): void;
+  tunnel?: (grant: DeviceSshGrant, pin: DeviceSshHostKey) => Promise<string | undefined>;
   request(target: string, change?: { authority: string; publicKey?: string }): Promise<DeviceSshGrant>;
 }
 
@@ -36,6 +37,10 @@ export function pairedHostId(source: ConnectionProfile, targetDeviceId: string):
   return "device-" + witness([source.serverId, source.deviceId, targetDeviceId]).slice(0, 24);
 }
 
+export function pairedTunnelHost(session: PairedSshSession, grant: DeviceSshGrant): string | undefined {
+  return session.tunnel && session.source.endpointPublicKey ? pairedHostId(session.source, grant.targetDeviceId) + ".invalid" : undefined;
+}
+
 function checkPin(actual: RemoteHostView, pin: DeviceSshHostKey) {
   return actual.trust?.algorithm === pin.algorithm && actual.trust.sha256Fingerprint === pin.fingerprint;
 }
@@ -48,9 +53,9 @@ function checkGrant(session: PairedSshSession, original: DeviceSshGrant, receipt
   }
 }
 
-function checkEndpoint(grant: DeviceSshGrant, address: string, pin: DeviceSshHostKey) {
+function checkEndpoint(session: PairedSshSession, grant: DeviceSshGrant, address: string, pin: DeviceSshHostKey) {
   const endpoint = grant.endpoint;
-  if (!endpoint?.reachable || !endpoint.addresses.includes(address) || endpoint.port < 1 || endpoint.port > 65535
+  if (!endpoint?.reachable || (!endpoint.addresses.includes(address) && address !== pairedTunnelHost(session, grant)) || endpoint.port < 1 || endpoint.port > 65535
     || !/^\w[\w.-]{0,63}$/u.test(endpoint.user) || !/^[a-zA-Z0-9:][a-zA-Z0-9:.-]{0,252}$/u.test(address)
     || !fingerprint.test(pin.fingerprint) || !/^(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa)$/u.test(pin.algorithm)
     || !endpoint.hostKeys.some(key => key.algorithm === pin.algorithm && key.fingerprint === pin.fingerprint)) {
@@ -76,13 +81,13 @@ export async function connectPairedSsh(review: PairedSshReview, selection: {
   const { session, grant, target, hosts, signal } = review;
   const { localDeviceId, address, pin } = selection;
   const { serverId, deviceId } = session.source;
-  const original = checkEndpoint(grant, address, pin);
+  const original = checkEndpoint(session, grant, address, pin);
   const check = () => { signal.throwIfAborted(); session.assertCurrent(); };
   const reread = async (previous: DeviceSshGrant) => {
     check();
     const current = await session.request(grant.targetDeviceId);
     checkGrant(session, grant, current);
-    const endpoint = checkEndpoint(current, address, pin);
+    const endpoint = checkEndpoint(session, current, address, pin);
     if (current.authority !== previous.authority || current.fingerprint !== previous.fingerprint ||
       endpoint.user !== original.user || endpoint.port !== original.port) throw new PairedSshError("changed");
     return current;
@@ -140,11 +145,16 @@ export async function connectPairedSsh(review: PairedSshReview, selection: {
   }
   if (current.pendingReconciliation) throw new PairedSshError("pending");
   check();
+  const ticket = await session.tunnel?.(current, pin);
+  check();
+  if (!ticket && address === pairedTunnelHost(session, grant)) throw new PairedSshError("unavailable");
+  const tunnel = ticket && session.source.endpointPublicKey
+    ? { ticket, origin: session.source.origin, endpointPublicKey: session.source.endpointPublicKey } : undefined;
   const authorized = fromBinary(PrepareDeviceSshIdentityResponseSchema, await selection.prepare(
     toBinary(PrepareDeviceSshIdentityRequestSchema, create(PrepareDeviceSshIdentityRequestSchema, {
       localDeviceId, peerServerId: serverId, controllerDeviceId: deviceId, targetDeviceId: grant.targetDeviceId,
       operation: { case: "activate", value: { projectId: target.id, expectedHostRevision: host.revision, user: host.user,
-        hostname: host.hostname, port: host.port, hostKey: pin, fingerprint: key.fingerprint } }
+        hostname: host.hostname, port: host.port, hostKey: pin, fingerprint: key.fingerprint, tunnel } }
     }))
   ));
   check();

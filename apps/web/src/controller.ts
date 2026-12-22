@@ -3783,6 +3783,15 @@ export function useAppController(): AppController {
         assertCurrent();
         return {
           source, assertCurrent,
+          tunnel: source.endpointPublicKey && (!source.transportKind || source.transportKind === "https")
+            ? (grant, pin) => withPairedSource(source, signal, assertCurrent, async remote => {
+              if (!remote.deviceSshTunnel) return undefined;
+              try { return await remote.deviceSshTunnel(grant, pin, signal); }
+              catch (error) {
+                if (ConnectError.from(error).code === Code.Unimplemented) return undefined;
+                throw error;
+              }
+            }) : undefined,
           request: (target, change) => withPairedSource(source, signal, assertCurrent, async remote => {
             if (!remote.deviceSshGrant) throw new Error("The paired node does not support device SSH.");
             return remote.deviceSshGrant(target, signal, change);

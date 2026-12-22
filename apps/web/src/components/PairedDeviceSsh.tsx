@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type JSX } from "react";
 import type { DeviceSshGrant } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import { PairedSshError, connectPairedSsh, withdrawPairedSsh,
+import { PairedSshError, pairedTunnelHost, connectPairedSsh, withdrawPairedSsh,
   type PairedSshApi, type PairedSshReview } from "../paired-device-ssh.js";
 import type { Translator } from "./types.js";
 import { Button, SelectControl } from "./ui.js";
@@ -35,6 +35,7 @@ export function PairedDeviceSsh({ api, controller, target, signal, t }: {
 
   const grant = review?.grant;
   const endpoint = grant?.endpoint;
+  const tunnel = review ? pairedTunnelHost(review.session, review.grant) : undefined;
   const pin = endpoint?.hostKeys.find(key => key.fingerprint === fingerprint);
   const run = async (action: "review" | "connect" | "withdraw") => {
     if (!source || !owner.current || saving.current) return;
@@ -52,7 +53,7 @@ export function PairedDeviceSsh({ api, controller, target, signal, t }: {
         session.assertCurrent();
         if (!current()) return;
         setReview({ session, grant: snapshot, hosts: controller, signal: request, target });
-        setAddress(snapshot.endpoint?.addresses[0] ?? "");
+        setAddress(snapshot.endpoint?.addresses[0] ?? pairedTunnelHost(session, snapshot) ?? "");
         setFingerprint(snapshot.endpoint?.hostKeys[0]?.fingerprint ?? "");
         return;
       }
@@ -108,11 +109,12 @@ export function PairedDeviceSsh({ api, controller, target, signal, t }: {
           <Button tone="danger" disabled={busy} onClick={() => { void run("withdraw"); }}>{t("common.confirm")}</Button>
         </> : <Button tone="ghost" disabled={busy} onClick={() => setWithdraw(true)}>{t("settings.pairedSsh.withdraw")}</Button>}
       </div>}
-      {!endpoint?.reachable || !endpoint.addresses.length || !pin ? <p role="status">{t("settings.pairedSsh.unavailable")}</p> : <>
+      {!endpoint?.reachable || !address || !pin ? <p role="status">{t("settings.pairedSsh.unavailable")}</p> : <>
         <label className="field">
           <span>{t("settings.deviceSsh.endpoint", { user: endpoint.user, port: String(endpoint.port) })}</span>
           <SelectControl value={address} disabled={busy} onChange={event => setAddress(event.currentTarget.value)}>
             {endpoint.addresses.map(host => <option key={host} value={host}>{host}</option>)}
+            {tunnel && <option value={tunnel}>{t("settings.pairedSsh.tunnel")}</option>}
           </SelectControl>
         </label>
         <label className="field">

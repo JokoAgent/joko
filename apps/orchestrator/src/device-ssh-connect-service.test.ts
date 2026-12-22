@@ -1,21 +1,31 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { createServer, type Socket } from "node:net";
+import { once } from "node:events";
 import { generateKeyPairSync } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { DeviceSshService, DeviceSshAccessSchema, ReadDeviceSshAccessResponseSchema, ChangeDeviceSshAccessResponseSchema } from "@joko/contracts";
+import { ConnectionService, DeviceSshService, DeviceSshAccessSchema, ReadDeviceSshAccessResponseSchema, ChangeDeviceSshAccessResponseSchema } from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { createInProcessDevicePeerHarness } from "@joko/device-peer";
-import { SshKeyManager } from "@joko/remote-ssh";
+import { SshKeyManager, Ssh2ResolvedAgentAuthConnector, sshHostKeyFingerprint } from "@joko/remote-ssh";
+import ssh2, { type Connection } from "ssh2";
 import { OperationalStore } from "@joko/store";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
+import { openPairedSshStream } from "./device-ssh-tunnel-client.js";
 import { DeviceSshOwner } from "./device-ssh-connect-service.js";
 import { makeTestDirectory } from "./test-paths.js";
+
+async function protectFixture(home: string) {
+  if (process.platform === "win32") await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; $acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true, $false); $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))); [System.IO.Directory]::SetAccessControl($env:JOKO_SSH_IDENTITY_FIXTURE, $acl)"],
+    { windowsHide: true, env: { ...process.env, JOKO_SSH_IDENTITY_FIXTURE: home } });
+}
 
 function generatePublicKey(): string {
   return "ssh-ed25519 " + Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"),
@@ -50,7 +60,11 @@ async function fixture(platform: NodeJS.Platform = "linux") {
   onTestFinished(async () => { await owner.dispose(); peers.shutdown(); store.close(); });
   const regular = { headers: { authorization: "Bearer " + desktop.authKey } };
   const host = { headers: { ...regular.headers, [DESKTOP_HOST_AUTHORIZATION_HEADER]: "Bearer " + hostKey } };
-  const client = () => createClient(DeviceSshService, createRouterTransport(router => router.service(DeviceSshService, owner.service())));
+  const transport = () => createRouterTransport(router => {
+    router.service(ConnectionService, { getServerInfo: () => ({ server: { serverId: "paired" } }) });
+    router.service(DeviceSshService, owner.service());
+  });
+  const client = () => createClient(DeviceSshService, transport());
   const publicKey = generatePublicKey();
   const pair = (name: string, kind: "desktop" | "mobile" = "desktop") => {
     const challenge = connections.issuePairing(name, { defaultName: name, kind, platform: kind === "desktop" ? "linux" : "android" });
@@ -59,6 +73,10 @@ async function fixture(platform: NodeJS.Platform = "linux") {
     const deviceId = connection.deviceId;
     return {
       deviceId,
+      ticket: async (port: number, authority: string, fingerprint: string, pin = "SHA256:" + "A".repeat(43)) => (await client().issueDeviceSshTunnel({
+        targetDeviceId, expectedAuthority: authority, fingerprint, expectedPort: port,
+        hostKey: { algorithm: "ssh-ed25519", fingerprint: pin }
+      }, options)).ticket,
       discover: () => client().readDeviceSshGrant({}, options).then(response => response.grant!),
       read: () => client().readDeviceSshGrant({ targetDeviceId }, options).then(response => response.grant!),
       save: (expectedAuthority: string, value?: string) => client().changeDeviceSshGrant({
@@ -77,7 +95,7 @@ async function fixture(platform: NodeJS.Platform = "linux") {
       }
     };
   };
-  return { home, file, store, client, regular, host, targetDeviceId, publicKey, end, pair, endpoint,
+  return { home, file, store, client, regular, host, targetDeviceId, publicKey, end, pair, endpoint, transport,
     revoke: () => { connections.revokeDevice(targetDeviceId); owner.reconcileAuthorities(); },
     restart: async () => { await owner.dispose(); owner = start(); owner.reconcileAuthorities(); },
     remote: (enabled: boolean) => { store.setDeviceRemoteControlEnabled(targetDeviceId, enabled); owner.reconcileAuthorities(); },
@@ -185,11 +203,141 @@ describe("desktop SSH access", () => {
     expect(f.end).toHaveBeenCalledWith("all", expect.any(Function));
   });
 
+  it("relays only the approved daemon through a one-shot tunnel and closes it on revocation", async () => {
+    const f = await fixture();
+    const sockets = new Set<Socket>();
+    const server = createServer(socket => {
+      sockets.add(socket);
+      socket.on("error", () => {});
+      socket.once("close", () => sockets.delete(socket));
+      socket.write("SSH-2.0-test\r\n");
+      socket.pipe(socket);
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    onTestFinished(() => { for (const socket of sockets) socket.destroy(); server.close(); });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing SSH fixture.");
+    const { port } = address;
+    const endpoint = { ...await f.endpoint(), port };
+    f.endpoint.mockResolvedValue(endpoint);
+    const laptop = f.pair("Laptop"), other = f.pair("Other");
+    f.remote(true);
+    await f.change(0n, true);
+    await laptop.allow();
+    const initial = await laptop.read();
+    await expect(laptop.ticket(port, initial.authority, "unknown")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const saved = await laptop.save(initial.authority, f.publicKey);
+    await expect(other.ticket(port, saved.authority, saved.fingerprint)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(laptop.ticket(port, initial.authority, saved.fingerprint)).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(laptop.ticket(port + 1, saved.authority, saved.fingerprint)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const issue = () => laptop.ticket(port, saved.authority, saved.fingerprint);
+    const target = f.transport();
+    const ticket = await issue();
+    const signal = AbortSignal.timeout(10_000);
+    await expect(openPairedSshStream(target, "different-server", ticket, signal)).rejects.toThrow();
+    expect(sockets.size).toBe(0);
+    const open = await openPairedSshStream(target, "paired", ticket, signal);
+    const bytes: Buffer[] = [];
+    open.on("data", data => bytes.push(data));
+    await expect(openPairedSshStream(target, "paired", ticket, signal)).rejects.toThrow();
+    const message = Buffer.alloc(140_000, 42);
+    open.write(message);
+    const expected = Buffer.concat([Buffer.from("SSH-2.0-test\r\n"), message]);
+    await vi.waitFor(() => expect(Buffer.concat(bytes).length).toBe(expected.length), { timeout: 5000 });
+    expect(Buffer.concat(bytes).equals(expected)).toBe(true);
+    const stream = f.client().openDeviceSshTunnel({ ticket: await issue() }, { signal })[Symbol.asyncIterator]();
+    const first = await stream.next();
+    if (first.done || first.value.event.case !== "streamToken") throw new Error("Missing SSH stream receipt.");
+    const streamToken = first.value.event.value;
+    const write = (sequence: bigint, size = 1) => f.client().writeDeviceSshTunnel({ streamToken, sequence, data: Buffer.alloc(size) });
+    await expect(write(2n)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(write(1n, 65537)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(write(1n)).resolves.toMatchObject({ sequence: 1n });
+    await expect(write(1n)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const unused = await issue();
+    const closed = new Promise<void>(resolve => open.once("close", resolve));
+    await laptop.allow(false);
+    await vi.waitFor(() => expect(sockets.size).toBe(0));
+    await closed;
+    await expect(write(2n)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await stream.return?.();
+    await expect(openPairedSshStream(target, "paired", unused, signal)).rejects.toThrow();
+  });
+
+  it("signs a real SSH login through the paired tunnel, checks the host pin and destroys the live carrier on opt-out",
+    { timeout: 90_000 }, async () => {
+      const f = await fixture();
+      const controllerHome = await makeTestDirectory(join(tmpdir(), "joko-ssh-controller-"));
+      await protectFixture(controllerHome);
+      const keys = new SshKeyManager({ directory: join(controllerHome, "device-ssh-identities") });
+      onTestFinished(() => keys.close());
+      const signal = AbortSignal.timeout(60_000);
+      const key = await keys.generate({ name: "joko-device-" + "7".repeat(24), comment: "isolated" }, signal);
+      const publicKey = await keys.readPublic(key.id, key.sha256Fingerprint, signal);
+      const daemon = ssh2.utils.generateKeyPairSync("ed25519");
+      const host = ssh2.utils.parseKey(daemon.public);
+      const controller = ssh2.utils.parseKey(publicKey);
+      if (host instanceof Error || controller instanceof Error) throw new Error("Missing SSH test keys.");
+      const pin = sshHostKeyFingerprint(host.getPublicSSH());
+      const clients = new Set<Connection>();
+      const signed = vi.fn();
+      const server = new ssh2.Server({ hostKeys: [daemon.private] }, client => {
+        clients.add(client);
+        client.on("error", () => {});
+        client.once("close", () => clients.delete(client));
+        client.on("authentication", auth => {
+          if (auth.method !== "publickey" || auth.username !== "fixture" || !auth.key.data.equals(controller.getPublicSSH())) {
+            auth.reject(); return;
+          }
+          if (auth.signature) {
+            if (controller.verify(auth.blob!, auth.signature, auth.hashAlgo) !== true) { auth.reject(); return; }
+            signed();
+          }
+          auth.accept();
+        });
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      onTestFinished(() => { for (const client of clients) client.end(); server.close(); });
+      const listening = server.address();
+      if (!listening || typeof listening === "string") throw new Error("Missing test SSH daemon port.");
+      const port = listening.port;
+      f.endpoint.mockResolvedValue({ ...await f.endpoint(), port, hostKeys: [{ algorithm: host.type, fingerprint: pin }] });
+      const laptop = f.pair("Laptop");
+      f.remote(true);
+      await f.change(0n, true);
+      await laptop.allow();
+      const saved = await laptop.save((await laptop.read()).authority, publicKey.split(" ").slice(0, 2).join(" "));
+      const connector = new Ssh2ResolvedAgentAuthConnector({ readyTimeoutMs: 8_000, keepaliveIntervalMs: 0 });
+      const connect = async (expected: string) => {
+        const ticket = await laptop.ticket(port, saved.authority, saved.fingerprint, pin);
+        const socket = await openPairedSshStream(f.transport(), "paired", ticket, signal);
+        try {
+          return await keys.connectPaired({ hostname: "no-dns.invalid", port, user: "fixture", signal,
+            nodeKey: { id: key.id, expectedFingerprint: key.sha256Fingerprint }, onAuthenticating: () => {},
+            verifyHostKey: async presented => {
+              if (sshHostKeyFingerprint(presented.key) !== expected) throw new Error("Incorrect pin.");
+            }
+          }, { capabilities: connector.capabilities, connect: request => connector.connect({ ...request, socket }) }, () => signal.throwIfAborted());
+        } catch (error) { socket.destroy(); throw error; }
+      };
+      await expect(connect("not the approved host")).rejects.toThrow();
+      expect(signed).not.toHaveBeenCalled();
+      const authenticated = await connect(pin);
+      try {
+        expect(signed).toHaveBeenCalledOnce();
+        expect(authenticated.closed?.aborted).toBe(false);
+        await laptop.allow(false);
+        await vi.waitFor(() => expect(authenticated.closed?.aborted).toBe(true), { timeout: 5000 });
+        expect(await readFile(f.file, "utf8")).toBe("");
+      } finally { await authenticated.close(); }
+    }
+  );
+
   it("retains a dedicated local identity per pairing, never adopting a changed public key without repair", { timeout: 90_000 }, async () => {
     const f = await fixture("win32");
-    if (process.platform === "win32") await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-      "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; $acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true, $false); $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))); [System.IO.Directory]::SetAccessControl($env:JOKO_SSH_IDENTITY_FIXTURE, $acl)"],
-      { windowsHide: true, env: { ...process.env, JOKO_SSH_IDENTITY_FIXTURE: f.home } });
+    await protectFixture(f.home);
     const request = { localDeviceId: f.targetDeviceId, peerServerId: "server-1", targetDeviceId: "target", controllerDeviceId: "controller" };
     await expect(f.client().prepareDeviceSshIdentity(request, f.regular)).rejects.toMatchObject({ code: Code.Unauthenticated });
     await expect(f.client().prepareDeviceSshIdentity({ ...request, localDeviceId: "other" }, f.host)).rejects.toMatchObject({ code: Code.Aborted });
