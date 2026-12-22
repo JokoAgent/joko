@@ -23,7 +23,7 @@ async function fixture(
   providerId = "provider",
   configuredPath?: string | null,
   clientProtocol?: "anthropic-messages",
-  officialRoute?: { readonly baseUrl: string; readonly modelId: string }
+  officialRoute?: { readonly baseUrl: string; readonly modelId: string; readonly supportsFastMode?: boolean }
 ) {
   const directory = await mkdtemp(join(tmpdir(), "joko-provider-proxy-"));
   const store = new OperationalStore(join(directory, "store.db"));
@@ -156,7 +156,8 @@ async function fixture(
     : protocol === "openai-completions" ? "/custom/chat/completions" : "/custom/responses");
   const baseUrl = officialRoute?.baseUrl ?? (configuredPath === null ? `${endpoint}/v1` : endpoint);
   const catalogModels = [
-    { id: owner.modelId, input: nativeProbe === "image" ? ["text", "image"] as const : ["text"] as const, contextWindow: 64_000, maxTokens: 4_000 },
+    { id: owner.modelId, ...(officialRoute?.supportsFastMode === undefined ? {} : { supportsFastMode: officialRoute.supportsFastMode }),
+      input: nativeProbe === "image" ? ["text", "image"] as const : ["text"] as const, contextWindow: 64_000, maxTokens: 4_000 },
     { id: "child-model", input: ["text"] as const, contextWindow: 128_000, maxTokens: 8_000 }
   ];
   const write = async (revision: bigint, secret: string, modelEndpoint?: string) => {
@@ -339,6 +340,46 @@ describe("Managed Provider native proxy", () => {
         else expect(f.receivedBodies[0]).toHaveProperty("reasoning_effort", wireEffort);
       } finally { lease.release(); binding.dispose(); }
     } finally { port.dispose(); await f.dispose(); }
+  });
+
+  it.each([
+    { id: "gpt-6.3-astra", fast: true, ultra: false },
+    { id: "gpt-6.2-sol", fast: true, ultra: true, path: "/v1/responses" },
+    { id: "gpt-6.1-terra", fast: true, ultra: false },
+    { id: "gpt-6.3-astra", fast: false, ultra: false, denied: true },
+    { id: "gpt-6.2-sol", fast: false, ultra: false, path: "/tenant/responses" },
+    { id: "gpt-6.2-sol", fast: false, ultra: false, chat: true },
+    { id: "gpt-6.2-sol", fast: false, ultra: false, proxy: true },
+    { id: "other/gpt-6.2-sol", fast: false, ultra: false }
+  ])("qualifies Codex API speed for $id on the bound Responses account %o", async ({ id, fast, ultra, path, denied, chat, proxy }) => {
+    const f = await fixture(false, chat ? "openai-completions" : "openai-responses", "my-account", path ?? null, undefined, {
+      baseUrl: proxy ? "https://api.openai.com.example.test/v1" : "https://api.openai.com/v1", modelId: id,
+      ...(denied && { supportsFastMode: false })
+    });
+    try {
+      const binding = await f.port.prepare(f.owner);
+      const catalog = f.port.listModels().find(model => model.modelId === id)!;
+      const smart = f.port.listSmartRoutingCandidates!().find(candidate => candidate.model.modelId === id)!;
+      for (const model of [catalog, smart.model, binding.model]) {
+        expect(model.supportsFastMode).toBe(fast);
+        expect(model.supportsUltrafastMode === true).toBe(ultra);
+      }
+      if (fast) {
+        const lease = await binding.activate({ operationId: "speed", signal: new AbortController().signal, assertCurrent() {} });
+        try {
+          const tier = ultra ? "ultrafast" : "priority";
+          const response = await fetch(binding.baseUrl + "/responses", {
+            method: "POST", headers: { authorization: "Bearer " + f.token, "content-type": "application/json" },
+            body: JSON.stringify({ model: id, service_tier: tier, input: "Check selected speed" })
+          });
+          expect(response.status).toBe(200);
+          await response.text();
+          expect(f.received).toMatchObject([{ path: "/v1/responses", model: id }]);
+          expect(f.receivedBodies[0]).toMatchObject({ model: id, service_tier: tier });
+        } finally { lease.release(); }
+      }
+      binding.dispose();
+    } finally { await f.dispose(); }
   });
 
   it.each([

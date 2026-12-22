@@ -1,14 +1,14 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { once } from "node:events";
-import { piProviderModel } from "@joko/adapter-pi";
+import { piProviderModel, type PiManagedModel } from "@joko/adapter-pi";
 import type {
   BackendProviderDescriptor, ManagedProviderOperationLease, ManagedProviderRouteBinding,
   ManagedProviderRouteOwner, ManagedProviderRuntimePort, ManagedProviderSmartRoutingBinding,
   ManagedProviderSmartRoutingRoute, ProviderRuntimeProtocol, ProviderRuntimeSupport, SessionDescriptor, TargetDescriptor
 } from "@joko/core";
 import type { BackendInstanceSnapshot } from "./backend-instance-registry.js";
-import type { ProviderCatalogManager, ProviderInferenceRoute } from "./credential-manager.js";
+import type { ProviderCatalogManager, ProviderDescriptor, ProviderInferenceRoute } from "./credential-manager.js";
 import { createEngineModelRelay, type EngineModelGrant, type EngineModelProcess } from "./extension-model-relay.js";
 import { ManagedAnthropicToolIds, supportsManagedAnthropicToolIdRepair } from "./managed-anthropic-tool-ids.js";
 import { estimateClaudeInputTokens, prepareClaudeResponsesRequest, writeClaudeResponse } from "./managed-claude-responses.js";
@@ -191,6 +191,11 @@ export class ManagedProviderProxy {
   }): ManagedProviderRuntimePort {
     if (this.#origin === "" || this.#closed) throw new Error("Managed Provider proxy is not running.");
     const runtime: RuntimeOwner = { ...input, token: randomBytes(32).toString("base64url"), retired: false };
+    const projectModel = (entry: ProviderDescriptor, model: PiManagedModel) => {
+      const row = piProviderModel(entry.provider, model, input.clientProtocol ?? "openai-responses");
+      const speed = input.clientProtocol === undefined ? codexApiSpeed(entry, model) : undefined;
+      return { ...row, ...speed, contextWindow: model.contextWindow ?? 0, maxOutputTokens: model.maxTokens ?? 0 };
+    };
     const hasProvider = (providerId: string) => this.#providers.hasManagedProvider(input.backendId, providerId);
     const supported = (protocol: string | undefined): protocol is ProviderRuntimeProtocol =>
       protocol !== undefined && input.support.protocols.includes(protocol as ProviderRuntimeProtocol);
@@ -217,7 +222,7 @@ export class ManagedProviderProxy {
         if (!entry.enabled || !supported(entry.provider.api)) return [];
         return entry.provider.models.filter((model) => supported(model.api ?? entry.provider.api)
           && this.#providers.hasInferenceModel(input.backendId, entry.provider.id, model.id))
-          .map((model) => ({ ...piProviderModel(entry.provider, model, input.clientProtocol ?? "openai-responses"), contextWindow: model.contextWindow ?? 0, maxOutputTokens: model.maxTokens ?? 0 }));
+          .map(model => projectModel(entry, model));
       }),
       listSmartRoutingCandidates: () => this.#providers.listManaged(input.backendId).flatMap((entry) => {
         if (!entry.enabled || !supported(entry.provider.api)
@@ -230,11 +235,7 @@ export class ManagedProviderProxy {
           if (!supported(protocol) || identity === undefined) return [];
           return [{
             providerId: entry.provider.id,
-            model: {
-              ...piProviderModel(entry.provider, model, input.clientProtocol ?? "openai-responses"),
-              contextWindow: model.contextWindow ?? 0,
-              maxOutputTokens: model.maxTokens ?? 0
-            },
+            model: projectModel(entry, model),
             protocol,
             revision: identity.generationId
           }];
@@ -270,7 +271,7 @@ export class ManagedProviderProxy {
           if (current?.generationId !== state.revision) throw unavailable();
         };
         const binding: ManagedProviderRouteBinding = {
-          providerId: owner.providerId, model: { ...piProviderModel(entry.provider, model, input.clientProtocol ?? "openai-responses"), contextWindow: model.contextWindow ?? 0, maxOutputTokens: model.maxTokens ?? 0 }, protocol,
+          providerId: owner.providerId, model: projectModel(entry, model), protocol,
           ...(protocol === "anthropic-messages" && runtime.clientProtocol === "anthropic-messages" && (
             isOfficialAnthropicMessages(model.baseUrl ?? entry.provider.baseUrl, entry.requestPath)
             || input.support.fields.includes("deferred_tools") && entry.supportsDeferredTools === true
@@ -348,11 +349,7 @@ export class ManagedProviderProxy {
             subtask.signal.addEventListener("abort", release, { once: true });
             if (subtask.signal.aborted) release();
             return {
-              model: {
-                ...piProviderModel(entry.provider, model, input.clientProtocol ?? "openai-responses"),
-                contextWindow: model.contextWindow ?? 0,
-                maxOutputTokens: model.maxTokens ?? 0
-              },
+              model: projectModel(entry, model),
               thinkingLevelMap: Object.freeze({ ...model.thinkingLevelMap }),
               release
             };
@@ -1172,6 +1169,28 @@ function sameSmartThreadRoute(left: ActiveSmartThreadRoute, right: ActiveSmartTh
     && left.modelId === right.modelId
     && left.revision === right.revision
     && left.native === right.native;
+}
+
+// A compatible wire format alone cannot establish the service tiers of a managed account.
+const codexFastModels = new Set([
+  "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+  "gpt-6-luna", "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini",
+  "gpt-5.3-codex", "gpt-5.2", "gpt-5.1", "gpt-5", "gpt-5-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini", "o3"
+]);
+const codexUltrafastModels = new Set(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol"]);
+
+function codexApiSpeed(entry: ProviderDescriptor, model: PiManagedModel) {
+  const { provider } = entry;
+  const endpoint = (model.baseUrl ?? provider.baseUrl)?.replace(/\/+$/u, "");
+  if (endpoint !== "https://api.openai.com/v1") return undefined;
+  const official = (model.api ?? provider.api) === "openai-responses" && !provider.keyless && !!provider.apiKeyEnv
+    && (entry.requestPath === undefined || entry.requestPath === "/v1/responses");
+  const explicit = model.discoveredMetadata && !model.metadataOverrides?.includes("supportsFastMode")
+    ? model.discoveredMetadata.supportsFastMode : model.supportsFastMode;
+  return {
+    supportsFastMode: explicit ?? (official && codexFastModels.has(model.id)),
+    supportsUltrafastMode: official && codexUltrafastModels.has(model.id)
+  };
 }
 
 function isOfficialAnthropicMessages(baseUrl: string | undefined, requestPath: string | undefined): boolean {
