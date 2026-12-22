@@ -529,7 +529,11 @@ it("opens a same-ID group from its original source and hides its body synchronou
   expect(f.open).toHaveBeenCalledWith(expect.objectContaining({ key: f.sources()[1]!.key }), "shared-group", expect.any(AbortSignal));
   expect(f.apis[1]!.get).toHaveBeenCalledWith("shared-group", undefined, expect.any(AbortSignal)); expect(f.apis[0]!.get).not.toHaveBeenCalled();
   expect(container.textContent).toContain("Second conversation body");
+  const title = () => container.querySelectorAll('[role="header"][data-testid="partnerGroups.title.shared-group"]');
+  expect(title()).toHaveLength(1);
+  expect(title()[0]!.textContent).toBe("Second group");
   await act(async () => f.adopt(0));
+  expect(title()).toHaveLength(0);
   expect(container.textContent).not.toContain("Second conversation body");
   expect(container.querySelector('[data-testid="partnerGroups.composer"]')).toBeNull();
 });

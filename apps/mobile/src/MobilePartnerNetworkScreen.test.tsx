@@ -37,7 +37,9 @@ vi.mock("react-native", async () => {
     if (event === "hardwareBackPress") hardware.back = handler;
     return { remove() { if (hardware.back === handler) hardware.back = undefined; } };
   } }, Keyboard: { isVisible: () => hardware.keyboardVisible, dismiss: () => { hardware.keyboardVisible = false; } },
-    AppState: { currentState: "active" }, View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
+    AppState: { currentState: "active" }, View: box, ScrollView: box, Text: ({ children, accessibilityRole, testID }: {
+      children?: ReactNode; accessibilityRole?: string; testID?: string;
+    }) => createElement("span", { role: accessibilityRole, "data-testid": testID }, children),
     Image: ({ source }: { source: { uri: string } }) => createElement("img", { src: source.uri }),
     ActivityIndicator: () => createElement("span", {}, "Loading"), StyleSheet: { create: (styles: unknown) => styles }, Linking: { openURL: native.openURL }, Alert: { alert: (...args: unknown[]) => native.alert(...args) },
     Pressable: ({ children, testID, accessibilityRole, accessibilityLabel, accessibilityState, disabled, onPress, onLongPress, style }: {
@@ -110,6 +112,9 @@ it("identifies the original hosted photo group separately from a same-name joine
   expect(original[0]!.textContent).toContain("Owner · Nova");
   await act(async () => { original[0]!.click(); await pause(); });
   expect(get).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", joinId: "" }), expect.anything());
+  const titles = container.querySelectorAll('[role="header"][data-testid="partnerNetwork.hostedTitle.room"]');
+  expect(titles).toHaveLength(1);
+  expect(titles[0]!.textContent).toBe("Shared room");
 });
 
 it("unwinds keyboard, thread and room on Android back and leaves directory navigation to the frame", async () => {

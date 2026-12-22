@@ -1371,7 +1371,13 @@ final class JokoConnectionUITests: XCTestCase {
             wait(row, "exists == true AND enabled == true AND hittable == true", timeout: 35)
             XCTAssertEqual(rows.count, 1, "The original \(kind) group must have a unique row.")
             tapModelControl(row, "the original \(kind) group")
-            wait(app.staticTexts[name].firstMatch, "exists == true AND hittable == true", timeout: 25)
+            // A native heading can be exposed with a different XCUIElementType.
+            // Require the original visible room's identifier and exact spoken name.
+            let titleId = (kind == "local" ? "partnerGroups.title." : "partnerNetwork.hostedTitle.") + id
+            let titles = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == %@ AND label == %@", titleId, name))
+            wait(titles.firstMatch, "exists == true AND hittable == true", timeout: 25)
+            XCTAssertEqual(titles.count, 1, "The original \(kind) title must be unique.")
             tapModelControl(app.buttons["Group settings"].firstMatch, "Settings for the original \(kind) group")
             tapModelControl(app.buttons["Choose photo"].firstMatch, "the system picker for the original \(kind) group")
             try selectFixturePhoto()
