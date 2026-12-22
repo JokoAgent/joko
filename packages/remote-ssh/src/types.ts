@@ -29,6 +29,7 @@ export interface RemoteSshConfigHost extends RemoteSshOwnerScope {
   readonly port: number;
   readonly user: string;
   readonly source: RemoteSshHostSource;
+  readonly nodeKey?: RemoteSshNodeKeyRef;
 }
 
 export interface RemoteSshHostInput extends RemoteSshOwnerScope {

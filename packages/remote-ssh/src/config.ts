@@ -1,10 +1,11 @@
 import { constants as fsConstants, promises as fs } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { homedir, hostname as localHostname, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, parse as parsePath, resolve, sep } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { RemoteSshError } from "./errors.js";
-import type { RemoteSshConfigHost, RemoteSshOwnerScope } from "./types.js";
+import type { SshKeyInfo } from "./keys.js";
+import type { RemoteSshConfigHost, RemoteSshNodeKeyRef, RemoteSshOwnerScope } from "./types.js";
 
 const DEFAULT_SSH_PORT = 22;
 const MAXIMUM_CONFIG_BYTES = 8 * 1024 * 1024;
@@ -208,16 +209,23 @@ export interface SshConfigFilePort {
   remove(alias: string): Promise<void>;
 }
 
+type CatalogKey = Pick<SshKeyInfo, "id" | "sha256Fingerprint" | "inAgent">;
+type ConfigKeys = ReadonlyMap<string, CatalogKey>;
+
 export interface FileSshConfigPortOptions {
+  /** Only the node's validated key inventory may resolve IdentityFile. No paths from clients. */
+  readonly listKeys?: () => Promise<readonly CatalogKey[]>;
   readonly filePath?: string;
 }
 
 export class FileSshConfigPort implements SshConfigFilePort {
   readonly #filePath: string;
+  readonly #listKeys: FileSshConfigPortOptions["listKeys"];
   #mutation: Promise<void> = Promise.resolve();
 
   constructor(options: FileSshConfigPortOptions = {}) {
     this.#filePath = options.filePath ?? defaultSshConfigPath();
+    this.#listKeys = options.listKeys;
     if (this.#filePath.trim() === "") {
       throw new RemoteSshError("INVALID_ARGUMENT", "filePath must not be empty.", false);
     }
@@ -238,7 +246,11 @@ export class FileSshConfigPort implements SshConfigFilePort {
       bytes: 0
     };
     await walkConfigFile(resolve(this.#filePath), { kind: "root" }, state, walk, 0, false);
-    return finalizeEvalState(state, scope, defaultUser);
+    const initial = finalizeEvalState(state, scope, defaultUser);
+    if (!this.#listKeys || !initial.unsupportedHosts.some(host => host.reason === "unsupported_identity"
+      && (host.directive === "identityfile" || host.directive === "identitiesonly"))) return initial;
+    const keys = new Map((await this.#listKeys()).map(key => [key.id, key]));
+    return finalizeEvalState(state, scope, defaultUser, keys);
   }
 
   async importHosts(options: ImportSshConfigOptions): Promise<readonly RemoteSshConfigHost[]> {
@@ -637,12 +649,13 @@ async function walkConfigFile(
 function finalizeEvalState(
   state: EvalState,
   scope: RemoteSshOwnerScope,
-  defaultUser: string
+  defaultUser: string,
+  keys?: ConfigKeys
 ): SshConfigImportReport {
   const hosts: RemoteSshConfigHost[] = [];
   const unsupportedHosts: SshConfigUnsupportedHost[] = [];
   for (const alias of state.aliases) {
-    const evaluated = evaluateHostAlias(state, alias, scope, defaultUser);
+    const evaluated = evaluateHostAlias(state, alias, scope, defaultUser, keys);
     if ("host" in evaluated) hosts.push(evaluated.host);
     else unsupportedHosts.push(evaluated.unsupported);
   }
@@ -658,7 +671,8 @@ function evaluateHostAlias(
   state: EvalState,
   alias: string,
   scope: RemoteSshOwnerScope,
-  defaultUser: string
+  defaultUser: string,
+  keys?: ConfigKeys
 ): { readonly host: RemoteSshConfigHost } | { readonly unsupported: SshConfigUnsupportedHost } {
   const reject = (
     reason: SshConfigHostRejectionReason,
@@ -736,16 +750,16 @@ function evaluateHostAlias(
     }
   }
 
-  for (const name of ["identityfile", "certificatefile"] as const) {
-    const parsed = readAllSingle(name);
-    if (!parsed.ok) return reject("invalid_directive", "An SSH connection option has an invalid value.", name);
-    if (parsed.values.some((value) => value.toLowerCase() !== "none")) {
-      return reject(
-        "unsupported_identity",
-        "SSH routing or identity options require an explicitly configured connection.",
-        name
-      );
-    }
+  const files = readAllSingle("identityfile");
+  if (!files.ok) return reject("invalid_directive", "An SSH connection option has an invalid value.", "identityfile");
+  const explicitFiles = files.values.filter(value => value.toLowerCase() !== "none");
+  if (explicitFiles.length && !keys) {
+    return reject("unsupported_identity", "SSH routing or identity options require an explicitly configured connection.", "identityfile");
+  }
+  const certificates = readAllSingle("certificatefile");
+  if (!certificates.ok) return reject("invalid_directive", "An SSH connection option has an invalid value.", "certificatefile");
+  if (certificates.values.some(value => value.toLowerCase() !== "none")) {
+    return reject("unsupported_identity", "SSH routing or identity options require an explicitly configured connection.", "certificatefile");
   }
 
   const identityAgent = readSingle("identityagent");
@@ -767,7 +781,8 @@ function evaluateHostAlias(
   if (!identitiesOnly.ok) {
     return reject("invalid_directive", "An SSH connection option has an invalid value.", "identitiesonly");
   }
-  if (identitiesOnly.value !== undefined && identitiesOnly.value.toLowerCase() !== "no") {
+  const only = identitiesOnly.value?.toLowerCase();
+  if (only !== undefined && only !== "no" && (only !== "yes" || !keys)) {
     return reject(
       "unsupported_identity",
       "SSH routing or identity options require an explicitly configured connection.",
@@ -848,9 +863,18 @@ function evaluateHostAlias(
     );
   }
 
+  let nodeKey: RemoteSshNodeKeyRef | undefined;
+  if (keys && (explicitFiles.length > 0 || only === "yes")) {
+    const configured = files.values.length ? explicitFiles : undefined;
+    nodeKey = configuredKey(keys, configured, alias, expandedHostName.hostname, user, port, defaultUser);
+    if (!nodeKey) return reject("unsupported_identity", "The configured identity is not a verified key on this node.",
+      explicitFiles.length ? "identityfile" : "identitiesonly");
+  }
+
   return {
     host: Object.freeze({
       ...scope,
+      ...(nodeKey && { nodeKey }),
       id: alias,
       hostname: expandedHostName.hostname,
       port,
@@ -858,6 +882,41 @@ function evaluateHostAlias(
       source: "ssh_config" as const
     })
   };
+}
+
+const DEFAULT_KEY_NAMES = ["id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"];
+
+// Expand selectors against public key metadata only. Never open a path from the config,
+// and never replace a missing or ambiguous selector with unrestricted agent access.
+function configuredKey(keys: ConfigKeys, files: readonly string[] | undefined, alias: string, host: string, user: string,
+  port: number, localUser: string): RemoteSshNodeKeyRef | undefined {
+  const local = localHostname();
+  const home = homedir();
+  const directory = home.replaceAll("\\", "/") + "/.ssh/";
+  const tokens: Record<string, string> = {
+    "%": "%", d: home, h: host, n: alias, k: alias, p: String(port), r: user, u: localUser,
+    i: String(userInfo().uid), l: local, L: local.split(".")[0]!, j: "",
+    C: createHash("sha1").update(local + host + port + user).digest("hex")
+  };
+  const names: string[] = [];
+  if (files) {
+    for (const file of files) {
+      let invalid = false;
+      const expanded = file.replace(/%(?:.|$)/gu, token => {
+        const value = tokens[token.slice(1)];
+        if (value === undefined) invalid = true;
+        return value ?? "";
+      }).replaceAll("\\", "/");
+      const name = expanded.startsWith("~/.ssh/") ? expanded.slice(7)
+        : expanded.startsWith(directory) ? expanded.slice(directory.length) : undefined;
+      if (invalid || !name || name.includes("/")) return undefined;
+      names.push(name.replace(/\.pub$/u, ""));
+    }
+  } else names.push(...DEFAULT_KEY_NAMES);
+  const candidates = names.map(name => keys.get(name));
+  if (files && candidates.includes(undefined)) return undefined;
+  const key = candidates.find(candidate => candidate?.inAgent) ?? candidates.find(candidate => candidate !== undefined);
+  return key && Object.freeze({ id: key.id, expectedFingerprint: key.sha256Fingerprint });
 }
 
 function evalScopeMatches(scope: EvalScope, alias: string): boolean {

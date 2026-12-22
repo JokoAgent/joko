@@ -220,6 +220,44 @@ describe("RemoteHostRegistry owner-private catalog", () => {
     expect(catalog.remove).not.toHaveBeenCalled();
   });
 
+  it("pins a catalog identity on import and never changes the active or saved identity on refresh", async () => {
+    const fixture = createFixture();
+    const filePath = path.join(fixture.directory, "config");
+    const id = "id_work";
+    const original = "SHA256:" + "a".repeat(43);
+    let fingerprint = original;
+    const sshConfig = new FileSshConfigPort({ filePath,
+      listKeys: async () => [{ id, sha256Fingerprint: fingerprint, inAgent: true }]
+    });
+    writeFileSync(filePath, ["Host work", "  IdentityFile ~/.ssh/id_work", "  IdentitiesOnly yes",
+      "Host legacy", "  IdentityFile ~/.ssh/id_work", "Host manual", "  IdentityFile ~/.ssh/id_work"].join("\n"));
+    const readPublic = vi.fn(async () => "selected public key");
+    const connect = vi.fn(async (request: ResolvedAgentAuthConnectorRequest) => {
+      expect(request.authentication).toEqual({ kind: "agent_key", publicKey: Buffer.from("selected public key") });
+      await request.verifyHostKey({ algorithm: "ssh-ed25519", key: Uint8Array.of(1, 2, 3) });
+      request.onAuthenticating();
+      return { close: async () => undefined };
+    });
+    const registry = fixture.registry({ sshConfig, defaultSshUser: "maker", nodeKeys: { readPublic },
+      connector: { capabilities: { commandExecution: false, processStreaming: false, fileTransfer: false,
+        tcpForwarding: false, interactiveTerminal: false }, connect } });
+    registry.create(hostCreate({ id: "legacy", source: "ssh_config", hostname: "legacy", user: "maker" }));
+    const manual = registry.create(hostCreate({ id: "manual" }));
+    await registry.refresh("target-a");
+    const work = registry.get("target-a", "work");
+    const pinned = { authenticationMode: "node_key", nodeKey: { id, expectedFingerprint: original } };
+    expect(work).toMatchObject(pinned);
+    expect(registry.get("target-a", "legacy")).toMatchObject(pinned);
+    expect(registry.get("target-a", "manual")).toEqual(manual);
+    expect((await registry.connect(work.targetId, work.id, work.revision)).ok).toBe(true);
+    expect(readPublic).toHaveBeenCalledWith(id, original, expect.any(AbortSignal));
+    fingerprint = "SHA256:" + "b".repeat(43);
+    await expect(registry.refresh("target-a")).rejects.toBeInstanceOf(StoreError);
+    expect(registry.get("target-a", "work")).toMatchObject(pinned);
+    expect(registry.get("target-a", "legacy")).toMatchObject(pinned);
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
   it("imports clean and unconditionally included aliases from a mixed ~/.ssh/config while excluding disabled-agent and proxied hosts", async () => {
     const fixture = createFixture();
     const sshDir = path.join(fixture.directory, ".ssh");

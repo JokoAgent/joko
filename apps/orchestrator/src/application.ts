@@ -1101,7 +1101,9 @@ export async function createOrchestratorApplication(
     store,
     ownerId: serverId,
     credentials,
-    sshConfig: dependencies.remoteSshConfig ?? new FileSshConfigPort(),
+    sshConfig: dependencies.remoteSshConfig ?? new FileSshConfigPort({
+      listKeys: async () => (await sshKeys.list(AbortSignal.timeout(15_000))).keys
+    }),
     defaultSshUser: dependencies.defaultSshUser ?? userInfo().username,
     connector: dependencies.remoteSshConnector ?? new Ssh2ResolvedAgentAuthConnector(),
     observeSleepDecision: sleepAware.observe

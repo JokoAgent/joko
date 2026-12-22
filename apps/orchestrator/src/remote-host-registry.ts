@@ -643,6 +643,10 @@ export class RemoteHostRegistry {
     for (const host of accepted) {
       const current = currentById.get(host.id);
       if (current === undefined || current.source === "manual") continue;
+      if (host.nodeKey && current.authenticationMode !== "system_agent"
+        && (current.nodeKey?.id !== host.nodeKey.id || current.nodeKey.expectedFingerprint !== host.nodeKey.expectedFingerprint)) {
+        throw new StoreError("Review the changed SSH identity before replacing the saved host authentication.");
+      }
       if (isActiveStatus(current.status.state) && routingChanged(current, host)) {
         throw new StoreError("An active Remote Host cannot be changed by SSH config refresh.");
       }
@@ -681,6 +685,7 @@ export class RemoteHostRegistry {
           hostname: importedHost.hostname,
           port: importedHost.port,
           user: importedHost.user,
+          ...(importedHost.nodeKey && { authenticationMode: "node_key", nodeKey: importedHost.nodeKey }),
           source: "ssh_config",
           createdAt: this.#now()
         });
@@ -712,6 +717,7 @@ export class RemoteHostRegistry {
         hostname: importedHost.hostname,
         port: importedHost.port,
         user: importedHost.user,
+        ...(importedHost.nodeKey && { authenticationMode: "node_key", nodeKey: importedHost.nodeKey }),
         source: "ssh_config",
         updatedAt: Math.max(current.updatedAt, this.#now())
       });
@@ -1230,7 +1236,13 @@ function validateImportedCatalog(
     if (!Number.isSafeInteger(candidate.port) || candidate.port < 1 || candidate.port > 65_535) {
       throw new RemoteSshError("CONFIG_INVALID", "The SSH config contains an invalid port.", false);
     }
-    accepted.push(Object.freeze({ ownerId, targetId, id, hostname, port: candidate.port, user, source: "ssh_config" }));
+    const key = candidate.nodeKey;
+    if (key !== undefined && (!key || typeof key.id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/u.test(key.id)
+      || typeof key.expectedFingerprint !== "string" || !/^SHA256:[a-zA-Z0-9+/]{43}$/u.test(key.expectedFingerprint))) {
+      throw new RemoteSshError("CONFIG_INVALID", "The SSH config contains an invalid node identity.", false);
+    }
+    accepted.push(Object.freeze({ ownerId, targetId, id, hostname, port: candidate.port, user, source: "ssh_config",
+      ...(key && { nodeKey: Object.freeze({ id: key.id, expectedFingerprint: key.expectedFingerprint }) }) }));
   }
   return Object.freeze(accepted);
 }
@@ -1270,7 +1282,8 @@ function importedIdentity(value: string, label: string, maximum: number): string
 }
 
 function routingChanged(current: RemoteHostRecord, imported: RemoteSshConfigHost): boolean {
-  return current.hostname !== imported.hostname || current.port !== imported.port || current.user !== imported.user;
+  return current.hostname !== imported.hostname || current.port !== imported.port || current.user !== imported.user
+    || (imported.nodeKey !== undefined && current.nodeKey === undefined);
 }
 
 function boundedIdentity(value: string, label: string, maximum: number): string {

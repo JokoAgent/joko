@@ -960,7 +960,8 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/ssh2-connector.test.ts -t 'performs a real private-key handshake|cancels a pending SSH process|recovers a cancelled checkout over a new SSH connection' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
+          pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/config.test.ts
+          pnpm --filter @joko/remote-ssh exec vitest run --reporter=verbose src/ssh2-connector.test.ts -t 'authenticates through a real service-owned SSH agent endpoint|performs a real private-key handshake|cancels a pending SSH process|recovers a cancelled checkout over a new SSH connection' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
           pnpm --filter @joko/remote-ssh exec vitest run src/remote-git-checkout.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-checkout.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-host-registry.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-host-registry.log"
       - name: Verify the project directory aliases and file receipts through the service and Web

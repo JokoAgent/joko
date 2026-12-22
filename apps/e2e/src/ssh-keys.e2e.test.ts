@@ -1,13 +1,13 @@
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID, generateKeyPairSync } from "node:crypto";
-import { chmod, mkdir, readFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { RemoteHostAuthenticationMode, RemoteHostService, SetupSshEnrollmentState as Enrollment, SshAgentState, SshInstallShell, SshKeyPassphrasePurpose, SshKeyService } from "@joko/contracts";
 import { CredentialManager, CredentialVault, RemoteHostRegistry } from "@joko/orchestrator";
-import { SshKeyManager, sshHostKeyFingerprint, sshPublicKeyIdentity, type ResolvedAgentAuthConnectorPort } from "@joko/remote-ssh";
+import { FileSshConfigPort, SshKeyManager, sshHostKeyFingerprint, sshPublicKeyIdentity, type ResolvedAgentAuthConnectorPort } from "@joko/remote-ssh";
 import { expect, it } from "vitest";
 import { OrchestratorE2eFixture } from "./fixture.js";
 
@@ -23,8 +23,7 @@ it("uses authenticated single-use passphrase uploads and current Host authority 
     const vault = await CredentialVault.open(join(dataDirectory, "credential-master.key"));
     const credentials = new CredentialManager({ vault, storagePath: join(dataDirectory, "credential-records.json") });
     await credentials.initialize();
-    return { credentials, remoteHosts: new RemoteHostRegistry({ store, ownerId: "orchestrator-e2e" }),
-      sshKeys: new SshKeyManager({ directory: identityDirectory, agentCommand: async (args, input) => {
+    const sshKeys = new SshKeyManager({ directory: identityDirectory, agentCommand: async (args, input) => {
         if (args[0] === "-L") {
           expect(input).toBeUndefined();
           return loadedPublicKey === "" ? { code: 1, stdout: "The agent has no identities." } : { code: 0, stdout: loadedPublicKey };
@@ -39,7 +38,13 @@ it("uses authenticated single-use passphrase uploads and current Host authority 
         }
         agentInputCount++;
         return { code: 0, stdout: "" };
-      } }) };
+      } });
+    const filePath = join(dataDirectory, "ssh-config");
+    await writeFile(filePath, "Host config-host\n  HostName config.example.test\n  IdentityFile ~/.ssh/id_joko\n  IdentitiesOnly yes\n");
+    const sshConfig = new FileSshConfigPort({ filePath, listKeys: async () => (await sshKeys.list(AbortSignal.timeout(15_000))).keys });
+    return { credentials, sshKeys, remoteHosts: new RemoteHostRegistry({
+      store, ownerId: "orchestrator-e2e", sshConfig, defaultSshUser: "builder", nodeKeys: sshKeys
+    }) };
   } });
   try {
     const first = await fixture.pair("SSH key manager");
@@ -102,6 +107,11 @@ it("uses authenticated single-use passphrase uploads and current Host authority 
     expect((await api.getSshKeyInstallCommand(request)).command).toContain("builder@build.example.test");
     fixture.application.remoteHosts!.update({ id: host.id, targetId, hostname: "replacement.example.test", user: host.user, port: host.port, expectedRevision: host.revision, authenticationMode: "system_agent", credentialReferenceId: null, nodeKey: null });
     await expect(api.getSshKeyInstallCommand(request)).rejects.toMatchObject({ code: Code.Aborted });
+    const catalog = await hostApi.refreshRemoteHostCatalog({ targetId, requestId: "import-pinned-ssh-host" });
+    expect(catalog.hosts.find(row => row.hostId === "config-host")).toMatchObject({
+      authenticationMode: RemoteHostAuthenticationMode.NODE_KEY, nodeKey: { id: key.id, expectedFingerprint: key.sha256Fingerprint }
+    });
+    expect(JSON.stringify(catalog.hosts, (_name, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(identityDirectory);
     const privatePath = join(identityDirectory, key.id);
     if (process.platform === "win32") await powershellKeyAcl("$acl = [System.IO.File]::GetAccessControl($env:JOKO_KEY_ACL_PATH); $sid = New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0'); $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'Read', 'None', 'None', 'Allow'))); [System.IO.File]::SetAccessControl($env:JOKO_KEY_ACL_PATH, $acl)", privatePath);
     else await chmod(privatePath, 0o644);

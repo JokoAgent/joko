@@ -124,6 +124,37 @@ describe("SSH config document", () => {
     ]);
   });
 
+  it("restricts IdentityFile and IdentitiesOnly imports to the selected node inventory", async () => {
+    const filePath = join(await temporaryDirectory(), "config");
+    const info = (id: string, inAgent: boolean) => ({ id, inAgent, sha256Fingerprint: "SHA256:" + (inAgent ? "a" : "b").repeat(43) });
+    const first = info("id_build_deploy_2202", false), second = info("id_ed25519", true);
+    const port = new FileSshConfigPort({ filePath, listKeys: async () => [first, second, info("unrelated", true)] });
+    await fs.writeFile(filePath, [
+      "Host build", "  Port 2202", "  User deploy", "  IdentityFile ~/.ssh/id_%n_%r_%p", "  IdentitiesOnly yes",
+      "Host defaults", "  IdentitiesOnly yes",
+      "Host ordered", "  IdentityFile ~/.ssh/id_build_deploy_2202", "  IdentityFile %d/.ssh/id_ed25519.pub",
+      "Host missing", "  IdentityFile ~/.ssh/missing",
+      "Host empty", "  IdentityFile none", "  IdentitiesOnly yes",
+      "Host escape", "  IdentityFile ~/.ssh/../.ssh/id_ed25519",
+      "Host outside", "  IdentityFile /elsewhere/id_ed25519",
+      "Host token", "  IdentityFile ~/.ssh/%Z",
+      "Host disabled", "  IdentityAgent none", "  IdentityFile ~/.ssh/id_ed25519",
+      "Host partial", "  IdentityFile ~/.ssh/id_ed25519", "  IdentityFile ~/.ssh/missing",
+      "Host mixed", "  IdentityFile ~/.ssh/id_ed25519", "  CertificateFile ~/.ssh/id_ed25519-cert.pub",
+      "Host plain", "  IdentityFile none", "  IdentitiesOnly no"
+    ].join("\n"));
+    const report = await port.inspectImport({ ...scope, defaultUser: "local" });
+    const key = (item: typeof first) => ({ id: item.id, expectedFingerprint: item.sha256Fingerprint });
+    expect(report.hosts.map(host => [host.id, host.nodeKey])).toEqual([
+      ["build", key(first)], ["defaults", key(second)], ["ordered", key(second)], ["plain", undefined]
+    ]);
+    expect(report.unsupportedHosts.map(host => host.id)).toEqual([
+      "missing", "empty", "escape", "outside", "token", "disabled", "partial", "mixed"
+    ]);
+    expect(JSON.stringify(report)).not.toContain(".ssh/");
+    expect((await new FileSshConfigPort({ filePath }).importHosts({ ...scope, defaultUser: "local" })).map(host => host.id)).toEqual(["plain"]);
+  });
+
   it("reports per-host import eligibility and exact rejection reasons across mixed configs without poisoning clean hosts", () => {
     const document = parseSshConfig([
       "Match originalhost *.prod",
