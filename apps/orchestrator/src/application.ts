@@ -3675,7 +3675,7 @@ export async function createOrchestratorApplication(
   };
   const networkHost = new PartnerNetworkHost({ storage: new PartnerNetworkStore(store), serverId, origin: advertisedOrigin,
     endpointPublicKey: linkspanIdentity.publicKey, mediaDirectory: join(config.dataDirectory, "partner-network-media"), partner: networkPartner, artifacts });
-  const networkHome = new PartnerNetworkHome({ directory: join(config.dataDirectory, "credentials", "partner-network"), serverId,
+  const networkHome = new PartnerNetworkHome({ store, directory: join(config.dataDirectory, "credentials", "partner-network"), serverId,
     vault: credentialVault, partner: networkPartner, allowInsecureLan: config.allowInsecureLan });
   partnerNetwork = new PartnerNetworkRuntime({ host: networkHost, home: networkHome, profiles: partnerStore, store,
     laneStore: networkLaneStore, lanes: partnerNetworkLanes, routes: modelRoutes, adapters: () => backendInstances.availableAdapters(), artifacts,

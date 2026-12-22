@@ -41,6 +41,7 @@ export interface NetworkTaskCard {
   revision: number; sessionId: string; execution: number; interactionKind: string; question: string;
 }
 export interface NetworkMessage {
+  requestReceipt?: string;
   attachmentLinks?: { attachmentId: string; start: number; end: number }[];
   id: string; sequence: number; authorId: string; authorName: string; text: string; mentions: string[];
   threadRootId: string; quoteId: string; createdAt: number; deleted: boolean;
@@ -88,6 +89,8 @@ export function networkText(value: string, maximum: number, allowEmpty = false):
   if (typeof value !== "string" || value.length > maximum || !allowEmpty && !value.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)) throw new PartnerNetworkStoreError("invalid");
   return value;
 }
+export const networkInputReceipt = (roomId: string, requesterId: string, operationId: string): string =>
+  networkHash([networkIdentity(roomId), networkIdentity(requesterId), networkIdentity(operationId)]);
 export const networkHumanId = (serverId: string): string => `person:${networkHash(networkIdentity(serverId))}`;
 export const networkPartnerId = (serverId: string, partnerId: string): string => `partner:${networkHash([networkIdentity(serverId), networkIdentity(partnerId)])}`;
 
@@ -602,7 +605,8 @@ export class PartnerNetworkStore {
           if (input.threadRootId && input.threadRootId !== input.value) throw new PartnerNetworkStoreError("invalid");
           const source = this.messages(room.id).findLast(message => room.members.some(member => member.id === message.authorId && member.kind === "human") && !message.deleted
           && (!message.kind || message.kind === "message") && networkReplyThread(message) === input.value);
-          if (!source || !this.canContinue(room.id, input.value)) throw new PartnerNetworkStoreError("not_found"); this.#cancel(room.id, undefined, false, input.value); this.#queue(room, actor.id, source, randomUUID()); break; }
+          if (!source || !this.canContinue(room.id, input.value)) throw new PartnerNetworkStoreError("not_found"); this.#cancel(room.id, undefined, false, input.value); this.#queue(room, actor.id, source,
+            "continued:" + networkInputReceipt(room.id, actor.id, input.operationId)); break; }
         default: throw new PartnerNetworkStoreError("invalid");
       }
       if (["member-invites", "set-role", "leave", "remove-member"].includes(input.action)) this.#withdrawMemberLinks(room);
@@ -697,6 +701,7 @@ export class PartnerNetworkStore {
       }
       const message = this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text, mentions, mentionAll: input.mentionAllPartners === true,
         threadRootId: input.threadRootId, quoteId: input.quoteId, attachments: [...input.attachments],
+        requestReceipt: networkInputReceipt(room.id, actor.id, input.operationId),
         ...(!root && !topicRoot && room.replyInThread && !input.forcePlan ? { replyInThread: true } : {}),
         ...(topicRoot ? { topicRoot: true, ...(title ? { topicTitle: title } : {}) } : {}) });
       for (const companion of joined) if (companion.kind === "partner" && companion.ownerId === actor.id) delete companion.guestReplyCount;

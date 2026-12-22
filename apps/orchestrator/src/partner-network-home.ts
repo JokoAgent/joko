@@ -5,9 +5,10 @@ import { create, fromJsonString, toJsonString } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, type Client, type Interceptor } from "@connectrpc/connect";
 import { createConnectTransport } from "@joko/connection-transport/node";
 import * as contract from "@joko/contracts";
-import { networkHash, networkHumanId, networkIdentity } from "@joko/store";
+import { networkHash, networkHumanId, networkIdentity, type OperationalStore } from "@joko/store";
 import type { CredentialVault, EncryptedCredential } from "./credential-vault.js";
 import { networkDigest, parsePartnerNetworkInvitation, type PartnerNetworkAuthority } from "./partner-network-host.js";
+import { HomeNetworkInputs } from "./partner-network-home-inputs.js";
 import { assertHomeCompanion, homeGrantMatches, updateHomeGrants, type HomeCompanionGrant } from "./partner-network-home-access.js";
 import { isLoopbackHost, isPrivateLanHttpOrigin } from "./config.js";
 
@@ -38,7 +39,7 @@ export class PartnerNetworkHome {
   readonly #flights = new Map<string, Promise<unknown>>();
   readonly #lifetime = new AbortController();
   #saveFlight = Promise.resolve();
-  constructor(readonly options: { readonly directory: string; readonly serverId: string; readonly vault: CredentialVault;
+  constructor(readonly options: { readonly store: OperationalStore; readonly directory: string; readonly serverId: string; readonly vault: CredentialVault;
     readonly partner: (id: string) => { id: string; name: string; description: string };
     readonly connect?: (options: PartnerNetworkRemoteOptions) => PartnerNetworkRemote; readonly allowInsecureLan?: boolean }) {}
   async initialize(): Promise<void> {
@@ -300,7 +301,11 @@ export class PartnerNetworkHome {
     const row = this.#room(request.joinId, request.roomId);
     if ((request.topicPost || request.topicTitle) && !this.#public(row).chatMode) throw new ConnectError("This room does not support topics.", Code.FailedPrecondition);
     if (request.mentionAllPartners && !contract.supportsNetworkMentionAudiences(this.#public(row))) throw new ConnectError("This room authority has not advertised companion broadcasts.", Code.FailedPrecondition);
-    const response = await this.#client(row, auth).client.sendPartnerNetwork({ ...request, $typeName: undefined }, { signal: auth.signal }); this.#check(auth);
+    this.#check(auth);
+    const client = this.#client(row, auth).client;
+    const response = await new HomeNetworkInputs(this.options.store, row).submit(request,
+      () => client.sendPartnerNetwork({ ...request, $typeName: undefined }, { signal: auth.signal }), result => result.message);
+    this.#check(auth);
     if (!response.message) throw new ConnectError("The group send receipt is unavailable.", Code.Unavailable);
     return response.message;
   }
@@ -354,7 +359,11 @@ export class PartnerNetworkHome {
       { partnerId: local.id, name: local.name, description: local.description }); }
     const restoring = request.action === "restore-list";
     if (restoring && (row.status !== "joined" || request.actorId && request.actorId !== row.memberId)) throw denied();
-    const result = await this.#client(row, auth, request.action === "remove-list").client.managePartnerNetwork({ ...request, $typeName: undefined, ...(partner ? { partner } : {}) }, { signal: auth.signal }); this.#check(auth);
+    this.#check(auth);
+    const submit = () => this.#client(row, auth, request.action === "remove-list").client.managePartnerNetwork(
+      { ...request, $typeName: undefined, ...(partner ? { partner } : {}) }, { signal: auth.signal });
+    const result = await (request.action === "continue" ? new HomeNetworkInputs(this.options.store, row).submit(request, submit) : submit());
+    this.#check(auth);
     if (!result.room) throw invalid(); this.#validateRoom(result.room, row);
     if (restoring) {
       if (row.status !== "joined" || result.room.state !== "active" || result.room.availability !== "available" || result.room.selfId !== row.memberId
@@ -402,7 +411,10 @@ export class PartnerNetworkHome {
     const result = await this.#client(row).client.claimPartnerNetwork({ roomId: row.roomId, actorId, occupiedExecutionIds }, { signal: this.signal }); this.#check();
     if (result.execution && (result.execution.roomId !== row.roomId || result.execution.actorId !== actorId || !result.snapshot?.room)) throw invalid();
     if (result.snapshot?.room) this.#validateRoom(result.snapshot.room, row);
-    if (result.execution && result.snapshot?.room) this.assertExecution(joinId, result.execution, result.snapshot.room);
+    if (result.execution && result.snapshot?.room) {
+      this.assertExecution(joinId, result.execution, result.snapshot.room);
+      new HomeNetworkInputs(this.options.store, row).check(result.execution, result.snapshot);
+    }
     return result;
   }
   async settle(joinId: string, request: contract.SettlePartnerNetworkRequest): Promise<contract.PartnerNetworkExecution> {
@@ -414,6 +426,7 @@ export class PartnerNetworkHome {
     if (!result.execution || result.execution.id !== request.executionId || result.execution.lease !== request.lease || !result.snapshot?.room) throw invalid();
     this.#validateRoom(result.snapshot.room, row);
     this.assertExecution(joinId, result.execution, result.snapshot.room);
+    new HomeNetworkInputs(this.options.store, row).check(result.execution, result.snapshot);
     return result;
   }
   assertExecution(joinId: string, job: contract.PartnerNetworkExecution, room: contract.PartnerNetworkRoom): void {

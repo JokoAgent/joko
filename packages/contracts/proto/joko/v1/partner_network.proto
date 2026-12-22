@@ -213,6 +213,8 @@ message PartnerNetworkExecution {
   uint32 plan_position = 13;
   string kind = 14;
   string decision_mode = 15;
+  // Only for the executing Home to match its own send or continue request.
+  optional string home_request_receipt = 16;
 }
 message PartnerNetworkLink {
   string id = 1;

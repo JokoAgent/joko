@@ -474,6 +474,7 @@ export class PartnerNetworkRuntime {
     this.#assert(work); const job = result.execution;
     if (!result.snapshot?.room || result.snapshot.room.hostServerId !== work.snapshot.room!.hostServerId || !job || job.actorId !== work.job.actorId
       || job.requesterId !== work.job.requesterId || job.sourceMessageId !== work.job.sourceMessageId || job.kind !== work.job.kind
+      || job.homeRequestReceipt !== work.job.homeRequestReceipt || job.planId !== work.job.planId || job.planPosition !== work.job.planPosition
       || job.accessRevision !== work.job.accessRevision || job.accessMode !== work.job.accessMode || job.status !== "running") throw new Error("The original group execution changed.");
     work.snapshot = result.snapshot;
   }

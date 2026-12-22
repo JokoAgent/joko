@@ -273,7 +273,9 @@ export class PartnerNetworkHost {
   }
   claim(request: contract.ClaimPartnerNetworkRequest, actorId: string): contract.ClaimPartnerNetworkResponse {
     const job = this.storage.claim(request.roomId, actorId, request.actorId, request.occupiedExecutionIds);
-    return create(contract.ClaimPartnerNetworkResponseSchema, job ? { execution: networkExecution(job), snapshot: this.executionSnapshot(request.roomId, job.id, job.lease, actorId) } : {});
+    if (!job) return create(contract.ClaimPartnerNetworkResponseSchema);
+    const snapshot = this.executionSnapshot(request.roomId, job.id, job.lease, actorId);
+    return create(contract.ClaimPartnerNetworkResponseSchema, { execution: snapshot.executions[0], snapshot });
   }
   executionSnapshot(roomId: string, executionId: string, lease: number, actorId: string): contract.PartnerNetworkSnapshot {
     const { room, job } = this.storage.validateExecution(roomId, executionId, lease, actorId), source = this.storage.message(roomId, job.sourceMessageId);
@@ -289,8 +291,12 @@ export class PartnerNetworkHost {
     if (plan) for (const id of [plan.sourceMessageId, ...plan.requestMessageIds, ...plan.noteMessageIds, ...plan.steps.filter(step => plan.kind !== "talk" || step.position < job.planPosition!).flatMap(step => step.resultMessageId ? [step.resultMessageId] : [])]) {
       if (!messages.some(message => message.id === id)) messages.push(this.storage.message(roomId, id));
     }
+    const execution = networkExecution(job);
+    if (job.accessMode === "owner" && job.requesterId === actorId) {
+      execution.homeRequestReceipt = job.roundId.startsWith("continued:") ? job.roundId.slice("continued:".length) : source.requestReceipt;
+    }
     return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: [...new Map(messages.map(message => [message.id, message])).values()].map(message => networkMessage(message, actorId)),
-      executions: [networkExecution(job)], plans: plan ? [networkPlan(plan)] : [],
+      executions: [execution], plans: plan ? [networkPlan(plan)] : [],
       ...(job.kind === "plan-decision" ? { planCandidates: { actorIds: this.storage.plans.eligible(room, job.requesterId).map(actor => actor.id) } } : {}) });
   }
   readExecution(request: contract.GetPartnerNetworkExecutionRequest, actorId: string): contract.GetPartnerNetworkExecutionResponse {

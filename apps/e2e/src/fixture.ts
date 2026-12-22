@@ -601,7 +601,7 @@ export class OrchestratorE2eFixture {
       const laneStore = new PartnerGroupStore(join(dataDirectory, "partner-network-lanes.db"));
       const host = new PartnerNetworkHost({ storage: new PartnerNetworkStore(store), serverId, origin: config.publicOrigin,
         endpointPublicKey: linkspanIdentity.publicKey, mediaDirectory: join(dataDirectory, "partner-network-media"), partner, artifacts });
-      const home = new PartnerNetworkHome({ directory: join(dataDirectory, "credentials", "partner-network"), serverId,
+      const home = new PartnerNetworkHome({ store, directory: join(dataDirectory, "credentials", "partner-network"), serverId,
         vault: await CredentialVault.open(join(dataDirectory, "credentials", "master.key")), partner });
       await home.initialize();
       partnerNetwork = new PartnerNetworkRuntime({ host, home, profiles: partnerStore, store, laneStore,

@@ -83,7 +83,7 @@ async function fixture(options: {
   expect({ state: partner.initializationState, error: partner.initializationErrorCode }).toEqual({ state: "ready", error: undefined });
   const publicPartner = (id: string) => { const current = profiles.getPartner(id); if (current.lifecycle !== "active") throw new Error(); return { id: current.id, name: current.displayName, description: current.description }; };
   const host = new PartnerNetworkHost({ storage: new PartnerNetworkStore(store), serverId, origin: "http://127.0.0.1", endpointPublicKey: endpointIdentity.publicKey, mediaDirectory: join(root, "media"), partner: publicPartner, artifacts });
-  const home = new PartnerNetworkHome({ directory: join(root, "home"), serverId, vault, partner: publicPartner }); await home.initialize();
+  const home = new PartnerNetworkHome({ store, directory: join(root, "home"), serverId, vault, partner: publicPartner }); await home.initialize();
   const routes: ModelRouteCatalog = { list: () => [], resolve: () => undefined };
   const planWorkspaces = options.withPlanWorkspaces ? new PartnerNetworkPlanWorkspaces(store, laneStore, {
     validateProject: async path => await realpath(path),
@@ -111,7 +111,7 @@ async function fixture(options: {
   const owner = createClient(contract.PartnerNetworkService, createConnectTransport({ baseUrl, httpVersion: "1.1", interceptors: [next => request => { request.header.set("authorization", `Bearer ${paired.authKey}`); return next(request); }] }));
   const room = (await owner.createPartnerNetwork({ operationId: "room-create", name: "Shared room", displayName: "Owner", partnerIds: [partner.id] })).room!;
   const invitation = (await owner.invitePartnerNetwork({ operationId: "invitation", roomId: room.id, expectedRevision: room.revision, lifetimeMs: 86400_000n })).invitation;
-  const foreignDirectory = join(root, "foreign-home"), foreignOptions = { directory: foreignDirectory, serverId: "foreign-home", vault, partner: publicPartner };
+  const foreignDirectory = join(root, "foreign-home"), foreignOptions = { store, directory: foreignDirectory, serverId: "foreign-home", vault, partner: publicPartner };
   const foreign = new PartnerNetworkHome(foreignOptions); await foreign.initialize(); cleanups.push(() => foreign.close());
   const joined = await foreign.join(create(contract.JoinPartnerNetworkRequestSchema, { operationId: "join-original", invitation, displayName: "Guest" }), authority());
   const foreignSend = (text: string, attachments: readonly contract.PartnerNetworkAttachment[] = []) => foreign.send(create(contract.SendPartnerNetworkRequestSchema,
@@ -893,6 +893,89 @@ describe("Built-in conversation authority and execution", () => {
     expect(BigInt(f.host.storage.get(roomId).revision)).toBe(room.revision);
     expect((await home.claim(joinId, companion.id)).execution).toBeUndefined();
   }, 15_000);
+
+  it("requires an original Home input for owner execution and preserves an explicit continuation of a guest message", async () => {
+    const f = await fixture();
+    expect(f.room.singleSpeaker).toBe(true);
+    expect(f.host.storage.canContinue(f.room.id)).toBe(false);
+    const roomId = f.host.storage.create({ serverId: f.host.options.serverId, origin: f.baseUrl, operationId: "multi-speaker",
+      displayName: "Owner", name: "Multi-speaker room", partners: [], singleSpeaker: false }).id;
+    const revision = () => BigInt(f.host.storage.get(roomId).revision);
+    const invitation = (await f.owner.invitePartnerNetwork({ operationId: "join-multi", roomId, expectedRevision: revision() })).invitation;
+    const { joinId } = await f.foreign.join(create(contract.JoinPartnerNetworkRequestSchema,
+      { operationId: "accept-multi", invitation, displayName: "Guest" }), authority());
+    const room = await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId,
+      operationId: "enroll-input", expectedRevision: revision(), action: "add-partner", actorId: f.partner.id }), authority());
+    const companion = room.members.find(member => member.kind === "partner" && member.ownerId === room.selfId)!;
+    const guest = async () => (await f.owner.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId,
+      text: "Guest question", mentions: [companion.id] })).message!;
+    const claim = f.host.claim.bind(f.host);
+    await guest();
+    vi.spyOn(f.host, "claim").mockImplementationOnce((input, owner) => {
+      const result = claim(input, owner);
+      result.execution!.requesterId = room.selfId;
+      result.execution!.accessMode = "owner";
+      return result;
+    });
+    await expect(f.foreign.claim(joinId, companion.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const source = await guest();
+    const held = (await f.foreign.claim(joinId, companion.id)).execution!;
+    expect(held.accessMode).toBe("chat");
+    expect(held.homeRequestReceipt).toBeUndefined();
+    await f.foreign.settle(joinId, create(contract.SettlePartnerNetworkRequestSchema, {
+      roomId, executionId: held.id, lease: held.lease, action: "complete", text: "Answer" }));
+    expect(held).toMatchObject({ kind: "reply", sourceMessageId: source.id });
+    expect(f.host.storage.executions(roomId).filter(job => job.status === "running" || job.status === "queued")).toEqual([]);
+    expect(f.host.storage.rounds.current(roomId, source.id)).toMatchObject({ state: "completed", responders: [companion.id] });
+    expect(f.host.storage.canContinue(roomId, "")).toBe(true);
+    const more = create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId,
+      operationId: "explicit-continue", expectedRevision: revision(), action: "continue" });
+    await f.foreign.manage(more, authority());
+    const continued = (await f.foreign.claim(joinId, companion.id)).execution!;
+    expect(continued).toMatchObject({ accessMode: "owner", requesterId: room.selfId, sourceMessageId: source.id });
+    expect(continued.homeRequestReceipt).toMatch(/^[a-f0-9]{64}$/u);
+    const original = create(contract.GetPartnerNetworkExecutionRequestSchema, { roomId, executionId: continued.id, lease: continued.lease });
+    await expect(f.foreign.readExecution(joinId, original)).resolves.toMatchObject({ execution: { id: continued.id } });
+    const reread = f.host.readExecution.bind(f.host);
+    vi.spyOn(f.host, "readExecution").mockImplementationOnce((request, owner) => {
+      const result = reread(request, owner);
+      result.snapshot!.messages.find(message => message.id === source.id)!.text = "Changed input";
+      return result;
+    });
+    await expect(f.foreign.readExecution(joinId, original)).rejects.toMatchObject({ code: Code.PermissionDenied });
+  }, 20_000);
+
+  it("recovers the original Home input after a lost acceptance without accepting changed send content", async () => {
+    const f = await fixture(), { joinId } = f.joined, roomId = f.room.id;
+    const room = await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId,
+      operationId: "enroll-recovery", expectedRevision: BigInt(f.host.storage.get(roomId).revision),
+      action: "add-partner", actorId: f.partner.id }), authority());
+    const companion = room.members.find(member => member.kind === "partner" && member.ownerId === room.selfId)!;
+    const send = f.host.send.bind(f.host);
+    vi.spyOn(f.host, "send").mockImplementationOnce((request, owner) => {
+      send(request, owner);
+      throw new ConnectError("Lost send receipt", Code.Unavailable);
+    });
+    const input = create(contract.SendPartnerNetworkRequestSchema, { roomId, joinId,
+      operationId: "original-sent", text: "From Home", mentions: [companion.id] });
+    await expect(f.foreign.send(input, authority())).rejects.toThrow();
+    await f.foreign.close();
+    const next = new PartnerNetworkHome(f.foreignOptions);
+    await next.initialize(); cleanups.push(() => next.close());
+    const job = (await next.claim(joinId, companion.id)).execution!;
+    expect(job.accessMode).toBe("owner");
+    expect(job.homeRequestReceipt).toMatch(/^[a-f0-9]{64}$/u);
+    await expect(next.send({ ...input, text: "New content" }, authority())).rejects.toMatchObject({ code: Code.AlreadyExists });
+    expect((await next.send(input, authority())).id).toBe(job.sourceMessageId);
+    const reread = f.host.readExecution.bind(f.host);
+    vi.spyOn(f.host, "readExecution").mockImplementationOnce((request, owner) => {
+      const result = reread(request, owner);
+      delete result.execution!.homeRequestReceipt;
+      return result;
+    });
+    await expect(next.readExecution(joinId, create(contract.GetPartnerNetworkExecutionRequestSchema, { roomId,
+      executionId: job.id, lease: job.lease }))).resolves.toMatchObject({ execution: { id: job.id } });
+  }, 20_000);
 
   it("keeps occupied topics queued when the companion claims over its authenticated Home connection", async () => {
     const f = await fixture(), { joinId } = f.joined, roomId = f.room.id;

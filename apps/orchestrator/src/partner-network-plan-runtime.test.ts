@@ -67,7 +67,7 @@ async function fixture(singleSpeaker = false) {
   expect(members.map(member => member.initializationState)).toEqual(["ready", "ready"]);
   const partner = (id: string) => { const p = profiles.getPartner(id); return { id, name: p.displayName, description: p.description }; };
   const host = new PartnerNetworkHost({ storage: new PartnerNetworkStore(store), serverId: "authority", origin: "http://127.0.0.1", endpointPublicKey: endpointIdentity.publicKey, mediaDirectory: join(root, "media"), partner, artifacts });
-  const home = new PartnerNetworkHome({ directory: join(root, "home"), serverId: "authority", vault, partner }); await home.initialize();
+  const home = new PartnerNetworkHome({ store, directory: join(root, "home"), serverId: "authority", vault, partner }); await home.initialize();
   const work = new PartnerGroupWorkspaces(store, root); await work.initialize();
   const planWorkspaces = new PartnerNetworkPlanWorkspaces(store, laneStore, work), decidePlan = vi.fn(async (input: import("./partner-group-division.js").PlanDecisionInput) => ({ needsPlan: true as const,
     steps: [{ partnerId: input.members[0]!.partnerId, task: "Write result" }, { partnerId: input.members[1]!.partnerId, task: "Review result" }] }));
@@ -157,7 +157,7 @@ describe("network work-plan integration", () => {
     const handoff = f.host.storage.message(f.room.id, f.current().steps[0]!.resultMessageId); expect(handoff.attachments).toHaveLength(1);
     expect(handoff.attachments[0]?.name).toBe("result.txt"); expect(await readFile(join(corePlan.workDir!, "result.txt"), "utf8")).toBe("ACTUAL_DELIVERED_PLAN_RESULT");
     const invitation = (await f.owner.invitePartnerNetwork({ roomId: f.room.id, operationId: "invite", expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), lifetimeMs: 60_000n })).invitation;
-    const foreign = new PartnerNetworkHome({ directory: join(f.root, "foreign"), serverId: "foreign", vault: f.vault, partner: f.partner }); await foreign.initialize(); cleanups.push(() => foreign.close());
+    const foreign = new PartnerNetworkHome({ store: f.store, directory: join(f.root, "foreign"), serverId: "foreign", vault: f.vault, partner: f.partner }); await foreign.initialize(); cleanups.push(() => foreign.close());
     const joined = await foreign.join(create(contract.JoinPartnerNetworkRequestSchema, { invitation, operationId: "join", displayName: "Guest" }), auth());
     const continueRequest = create(contract.PlanPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: joined.joinId, operationId: "unprivileged-continue", action: "continue", planId: plan.id,
       expectedRevision: BigInt(f.current().revision) });
