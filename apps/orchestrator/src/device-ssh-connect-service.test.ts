@@ -37,7 +37,9 @@ async function fixture(platform: NodeJS.Platform = "linux") {
     check();
     return { ended: 1, remaining: 0, unmapped: 0, unavailable: false, allSessions: keys === "all" };
   });
-  const start = () => new DeviceSshOwner({ home, store, connections, peers, platform,
+  const endpoint = vi.fn(async () => ({ user: "fixture", port: 2222, addresses: ["laptop.local"], reachable: true,
+    hostKeys: [{ algorithm: "ssh-ed25519", fingerprint: "SHA256:" + "A".repeat(43) }] }));
+  const start = () => new DeviceSshOwner({ home, store, connections, peers, platform, endpoint,
     sessions: { supported: platform !== "win32", byKey: platform === "linux", end } });
   let owner = start();
   onTestFinished(async () => { await owner.dispose(); peers.shutdown(); store.close(); });
@@ -52,6 +54,7 @@ async function fixture(platform: NodeJS.Platform = "linux") {
     const deviceId = connection.deviceId;
     return {
       deviceId,
+      discover: () => client().readDeviceSshGrant({}, options).then(response => response.grant!),
       read: () => client().readDeviceSshGrant({ targetDeviceId }, options).then(response => response.grant!),
       save: (expectedAuthority: string, value?: string) => client().changeDeviceSshGrant({
         targetDeviceId, expectedAuthority, change: value ? { case: "publicKey", value } : { case: "withdraw", value: true }
@@ -69,7 +72,7 @@ async function fixture(platform: NodeJS.Platform = "linux") {
       }
     };
   };
-  return { home, file, store, client, regular, host, targetDeviceId, publicKey, end, pair,
+  return { home, file, store, client, regular, host, targetDeviceId, publicKey, end, pair, endpoint,
     revoke: () => { connections.revokeDevice(targetDeviceId); owner.reconcileAuthorities(); },
     restart: async () => { await owner.dispose(); owner = start(); owner.reconcileAuthorities(); },
     remote: (enabled: boolean) => { store.setDeviceRemoteControlEnabled(targetDeviceId, enabled); owner.reconcileAuthorities(); },
@@ -183,14 +186,21 @@ describe("desktop SSH access", () => {
     f.remote(true);
     const enabled = await f.change(0n, true);
     expect(enabled.controllers.map(item => item.deviceId).sort()).toEqual([first.deviceId, second.deviceId].sort());
+    f.endpoint.mockClear();
+    await expect(first.discover()).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(f.endpoint).not.toHaveBeenCalled();
     await expect(first.read()).rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(mobile.read()).rejects.toMatchObject({ code: Code.PermissionDenied });
     await first.allow();
     const grant = await first.read();
+    expect(await first.discover()).toEqual(grant);
+    expect(grant.endpoint).toMatchObject({ user: "fixture", port: 2222, addresses: ["laptop.local"], reachable: true });
+    await expect(first.save(grant.authority, f.publicKey + " comment")).rejects.toMatchObject({ code: Code.InvalidArgument });
     expect(grant).toMatchObject({ targetDeviceId: f.targetDeviceId, controllerDeviceId: first.deviceId, fingerprint: "" });
     await expect(second.save(grant.authority, f.publicKey)).rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(first.save(grant.authority, "not a key")).rejects.toMatchObject({ code: Code.InvalidArgument });
     const enrolled = await first.save(grant.authority, f.publicKey);
+    expect(await first.save(enrolled.authority, f.publicKey)).toEqual(enrolled);
     expect(enrolled.fingerprint).toMatch(/^SHA256:/u);
     expect(await readFile(f.file, "utf8")).toContain(f.publicKey + " joko-device");
     await expect(first.save(grant.authority)).rejects.toMatchObject({ code: Code.Aborted });

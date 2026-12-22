@@ -100,6 +100,8 @@ describe("DesktopRemoteDesktopSettings", () => {
         supported: true, canEndSessions: true, canEndKeySessions: true,
         lastCleanup: received.includes("endAllSessions") ? { ended: 2, remaining: 1, allSessions: true } : undefined,
         targetDeviceId: "original", enabled, revision, remoteControlEnabled: (await fixture.api.getState()).enabled,
+        endpoint: { user: "fixture", port: 2222, addresses: ["studio.local"], reachable: received.includes("controller"),
+          hostKeys: [{ algorithm: "ssh-ed25519", fingerprint: "SHA256:host" }] },
         controllers: [{ name: "Laptop", deviceId: "peer-id", allowed: received.includes("controller"), authority: "relation-4" }],
         pendingReconciliation: pending, keys: added ? [{ fingerprint: "SHA256:original", label: "desktop" }] : []
       }));
@@ -139,9 +141,14 @@ describe("DesktopRemoteDesktopSettings", () => {
     expect(host.textContent).toContain("Ended 2 · Still connected 1 · Unknown key 0");
     const allow = () => requireElement<HTMLButtonElement>(host, 'button[aria-label="Allow SSH from Laptop"]');
     expect(host.textContent).toContain("peer-id");
+    expect(host.textContent).toContain("Enable Remote Login");
+    expect(host.textContent).toContain("Account fixture · Port 2222");
+    expect(host.textContent).toContain("studio.local");
+    expect(host.textContent).toContain("ssh-ed25519 · SHA256:host");
     expect(allow().getAttribute("aria-checked")).toBe("false");
     await act(async () => allow().click());
     expect(received.at(-1)).toBe("controller");
+    expect(host.textContent).not.toContain("Enable Remote Login");
     expect(allow().getAttribute("aria-checked")).toBe("true");
   });
 

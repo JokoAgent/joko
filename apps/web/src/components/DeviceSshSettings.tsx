@@ -53,6 +53,7 @@ export function DeviceSshSettings({ remoteControlEnabled, t }: {
     }
   };
   const enabled = remoteControlEnabled && settings?.remoteControlEnabled;
+  const endpoint = settings?.endpoint;
   return <>
     {error && <div className="setting-row">
       <span role="alert">{t("settings.deviceSsh.error")}</span>
@@ -92,7 +93,15 @@ export function DeviceSshSettings({ remoteControlEnabled, t }: {
       </div>}
       {enabled && settings.enabled && <>
         <div className="setting-row">
-          <div><strong>{t("settings.deviceSsh.paired")}</strong><span>{t("settings.deviceSsh.pairedBody")}</span></div>
+          <div>
+            <strong>{t("settings.deviceSsh.paired")}</strong><span>{t("settings.deviceSsh.pairedBody")}</span>
+            {!endpoint?.reachable && <span role="status">{t("settings.deviceSsh.stopped")}</span>}
+            {endpoint && <span>{t("settings.deviceSsh.endpoint", { user: endpoint.user, port: String(endpoint.port) })}</span>}
+            {endpoint?.addresses.length ? <span>{endpoint.addresses.join(" · ")}</span> : null}
+            {endpoint?.hostKeys.length ? endpoint.hostKeys.map(pin =>
+              <span className="ssh-key-fingerprint" key={pin.fingerprint}>{pin.algorithm} · {pin.fingerprint}</span>
+            ) : <span>{t("settings.deviceSsh.noPins")}</span>}
+          </div>
           <Button tone="ghost" disabled={busy || adding} onClick={() => refresh(value => value + 1)}>{t("common.refresh")}</Button>
         </div>
         {settings.controllers.map(item => <div key={item.deviceId} className="setting-row">

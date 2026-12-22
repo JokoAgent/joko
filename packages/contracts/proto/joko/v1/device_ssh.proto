@@ -27,6 +27,7 @@ message DeviceSshAccess {
   bool can_end_key_sessions = 9;
   DeviceSshSessionCleanup last_cleanup = 10;
   repeated DeviceSshController controllers = 11;
+  DeviceSshEndpoint endpoint = 12;
 }
 
 message ReadDeviceSshAccessResponse {
@@ -41,6 +42,7 @@ message ReadDeviceSshAccessResponse {
   bool can_end_key_sessions = 9;
   DeviceSshSessionCleanup last_cleanup = 10;
   repeated DeviceSshController controllers = 11;
+  DeviceSshEndpoint endpoint = 12;
 }
 
 message ChangeDeviceSshAccessResponse {
@@ -55,6 +57,7 @@ message ChangeDeviceSshAccessResponse {
   bool can_end_key_sessions = 9;
   DeviceSshSessionCleanup last_cleanup = 10;
   repeated DeviceSshController controllers = 11;
+  DeviceSshEndpoint endpoint = 12;
 }
 
 message DeviceSshSessionCleanup {
@@ -104,6 +107,7 @@ message SetDeviceSshController {
 }
 
 message ReadDeviceSshGrantRequest {
+  // An empty ID discovers the single authorized local Desktop on the paired node.
   string target_device_id = 1;
 }
 
@@ -130,4 +134,19 @@ message DeviceSshGrant {
   string authority = 3;
   string fingerprint = 4;
   bool pending_reconciliation = 5;
+  DeviceSshEndpoint endpoint = 6;
+  string target_name = 7;
+}
+
+message DeviceSshEndpoint {
+  string user = 1;
+  uint32 port = 2;
+  repeated string addresses = 3;
+  repeated DeviceSshHostKey host_keys = 4;
+  bool reachable = 5;
+}
+
+message DeviceSshHostKey {
+  string algorithm = 1;
+  string fingerprint = 2;
 }

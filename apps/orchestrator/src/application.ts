@@ -348,6 +348,7 @@ import { CodeHostProjectProvider } from "@joko/code-host";
 import { PartnerToolBridgeProvider } from "./partner-tool-provider.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { DevicePeerWake } from "./device-peer-wake.js";
+import { readSshEndpoint } from "./device-ssh-endpoint.js";
 import { DeviceSshOwner } from "./device-ssh-connect-service.js";
 import { DEVICE_TERMINAL_LIMITS, DeviceTerminalOwner } from "./device-terminal-connect-service.js";
 import { listMachineStatus } from "./machine-directory.js";
@@ -3738,7 +3739,7 @@ export async function createOrchestratorApplication(
   let closePromise: Promise<void> | undefined;
   const serviceCleanups = new Set<() => void>();
   const desktopHome = await realpath(homedir()).catch(() => undefined);
-  const deviceSsh = new DeviceSshOwner({ store, connections, peers: devicePeers, home: desktopHome });
+  const deviceSsh = new DeviceSshOwner({ store, connections, peers: devicePeers, home: desktopHome, endpoint: readSshEndpoint });
   serviceCleanups.add(() => deviceSsh.dispose());
   const deviceTerminals = new DeviceTerminalOwner({ store, connections, peers: devicePeers,
     terminals: new TerminalProvider({ maximumTerminals: DEVICE_TERMINAL_LIMITS.maximumTerminals,
