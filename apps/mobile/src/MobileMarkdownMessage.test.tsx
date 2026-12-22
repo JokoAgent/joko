@@ -15,7 +15,7 @@ const { copy, openUrl, appStateListeners, pressureListeners, nativeImages, scrol
   appStateListeners: new Set<(state: string) => void>(), pressureListeners: new Set<() => void>(),
   nativeImages: new Map<string, { onError(): void; onLoad(event: { source: { width: number; height: number; isAnimated?: boolean } }): void }>(),
   scrollLayouts: new WeakMap<HTMLElement, (event: { nativeEvent: { layout: { width: number } } }) => void>(),
-  richSurface: { mounted: false, inject: vi.fn(), receive: new WeakMap<HTMLElement, (raw: string) => void>(), dismiss: undefined as (() => void) | undefined },
+  richSurface: { mounted: false, inject: vi.fn(), documents: new WeakMap<HTMLElement, object>(), receive: new WeakMap<HTMLElement, (raw: string) => void>(), dismiss: undefined as (() => void) | undefined },
   shareDiagram: vi.fn(async (
     _action: string, _source: unknown, _rendered: unknown, _signal: AbortSignal, beforeDispatch: () => void
   ) => beforeDispatch())
@@ -42,6 +42,7 @@ vi.mock("react-native-webview", async () => {
   }>(function TestWebView({ source, onMessage }, ref) {
     useImperativeHandle(ref, () => ({ injectJavaScript: richSurface.inject }), []);
     return createElement("div", { "data-rich-web-view": true, "data-html": source.html, ref: (element: HTMLDivElement | null) => {
+      if (element) richSurface.documents.set(element, source);
       if (element && onMessage) richSurface.receive.set(element, (data) => onMessage({ nativeEvent: { data } }));
     } });
   }) };
@@ -274,6 +275,14 @@ describe("native message Markdown", () => {
       expect(chart.parentElement?.dataset).toMatchObject({ flex: "1" });
       expect(chart.parentElement?.dataset.height).toBeUndefined();
       expect(chart.dataset.html).toContain("height:calc(100vh - 16px)");
+      const originalDocument = chart.dataset.html;
+      const page = richSurface.documents.get(chart);
+      expect(page).toBeDefined();
+      await act(async () => root.render(<MobileMarkdownMessage text={"```mermaid\n" + source + "\n```"}
+        colors={{ ...colors, positive: "#070" }} locale="en" ownerKey="diagram-detail" />));
+      expect(modal().querySelector(view)).toBe(chart);
+      expect(chart.dataset.html).toBe(originalDocument);
+      expect(richSurface.documents.get(chart)).toBe(page);
       await press("Source");
       expect(modal().querySelector(view)).toBeNull();
       expect(modal().querySelector('[data-selectable="true"]')?.textContent).toBe(source);

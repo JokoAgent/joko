@@ -31,6 +31,7 @@ import richRuntime from "./rich-markdown-runtime.richjs";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { useMobilePreviewResourceLifecycle } from "./use-mobile-preview-resource-lifecycle";
+import { useMobileRichDocumentColors } from "./use-mobile-rich-document-colors";
 import { mobileMarkdownResourceKey, type MobileMarkdownResourceReference } from "./mobile-markdown-resources";
 import { chatPathLabelReadsAsFileReference, classifyChatPathLinkTarget } from "./mobile-markdown-path-candidate";
 import { useMobileMarkdownResources, type MobileMarkdownResourceClient } from "./use-mobile-markdown-resources";
@@ -437,7 +438,9 @@ function MobileMarkdownRichBlock({ kind, source, colors, locale, ownerKey, zooma
   const alive = useRef(true);
   const pending = useRef<DiagramPngRequest | undefined>(undefined);
   const fillsViewport = kind === "mermaid" && zoomable;
-  const id = useMemo(() => randomUUID(), [colors, kind, source, ownerKey, zoomable]);
+  const documentColors = useMobileRichDocumentColors(colors);
+  const transparentBackground = colors.wallpaper !== undefined && !zoomable;
+  const id = useMemo(() => randomUUID(), [documentColors, kind, source, ownerKey, zoomable, transparentBackground]);
   const release = useCallback(() => {
     pending.current?.abort.abort();
     setReadyToken(undefined);
@@ -448,10 +451,9 @@ function MobileMarkdownRichBlock({ kind, source, colors, locale, ownerKey, zooma
   const owner = useMemo(() => ({ id, token, diagramScope }), [id, token, diagramScope]);
   const currentOwner = useRef(owner);
   currentOwner.current = owner;
-  const transparentBackground = colors.wallpaper !== undefined && !zoomable;
-  const html = useMemo(() => source.length > 100_000 ? undefined
-    : buildMobileMarkdownRichHtml({ instanceId: id, kind, source, colors, zoomable, transparentBackground }, richRuntime),
-  [colors, id, kind, source, zoomable, transparentBackground]);
+  const documentSource = useMemo(() => source.length > 100_000 ? undefined : {
+    html: buildMobileMarkdownRichHtml({ instanceId: id, kind, source, colors: documentColors, zoomable, transparentBackground }, richRuntime)
+  }, [documentColors, id, kind, source, zoomable, transparentBackground]);
   useEffect(() => { setFailed(false); }, [id]);
   useEffect(() => {
     alive.current = true;
@@ -459,7 +461,7 @@ function MobileMarkdownRichBlock({ kind, source, colors, locale, ownerKey, zooma
   }, []);
   useEffect(() => () => { if (pending.current?.owner === owner) pending.current.abort.abort(); }, [owner]);
 
-  const canExport = fillsViewport && !!html && !failed && !!diagramScope && !diagramScope.aborted
+  const canExport = fillsViewport && !!documentSource && !failed && !!diagramScope && !diagramScope.aborted
     && readyToken !== undefined && readyToken === token && lifecycle.rendererMounted;
   const exportDiagram = async (action: "share" | "annotate"): Promise<void> => {
     const view = webView.current;
@@ -508,9 +510,9 @@ function MobileMarkdownRichBlock({ kind, source, colors, locale, ownerKey, zooma
     <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "markdown.sourceFallback")}</Text>
     <Text selectable style={[styles.code, { color: colors.ink }]}>{source}</Text>
   </>;
-  const content = html && !failed && lifecycle.rendererMounted
+  const content = documentSource && !failed && lifecycle.rendererMounted
     ? <View style={fillsViewport ? styles.fill : { height: zoomable ? Math.max(320, height) : height }}>
-    <WebView ref={webView} key={token} source={{ html }} originWhitelist={["about:blank"]}
+    <WebView ref={webView} key={token} source={documentSource} originWhitelist={["about:blank"]}
       style={[styles.fill, { backgroundColor: transparentBackground ? "transparent" : colors.surface }]}
       javaScriptEnabled domStorageEnabled={false} cacheEnabled={false} incognito
       allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}

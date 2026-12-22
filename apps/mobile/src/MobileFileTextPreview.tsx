@@ -12,6 +12,7 @@ import { buildMobileMarkdownRichHtml, parseMobileMarkdownRichStatus, type Mobile
 import { buildMobileDrawioHtml, MOBILE_DRAWIO_MAX_SOURCE_CHARS, parseMobileDrawioStatus } from "./mobile-drawio-html";
 import type { MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
 import { useMobilePreviewResourceLifecycle } from "./use-mobile-preview-resource-lifecycle";
+import { useMobileRichDocumentColors } from "./use-mobile-rich-document-colors";
 import richRuntime from "./rich-markdown-runtime.richjs";
 import drawioRuntime from "./drawio-viewer-runtime.drawiojs";
 import { mobileFileTextLineCharacters, mobileFileTextSource } from "./mobile-file-text-source";
@@ -67,6 +68,7 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
         : preview.revisionKey)
     : undefined;
   const renderable = markdown || html || !!diagramOwner || !!drawioOwner;
+  const diagramColors = useMobileRichDocumentColors(colors);
   const [selectedView, setView] = useState<"rendered" | "source">(renderable && !((mermaid || drawio) && preview.focusLine) ? "rendered" : "source");
   const view = renderable ? selectedView : "source";
   useEffect(() => { onViewChange?.(view); }, [onViewChange, view]);
@@ -111,9 +113,9 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
     </View>}
     {view === "rendered" && lines.length === 0 && <Text style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "preview.emptyFile")}</Text>}
     {view === "rendered" && diagramOwner && client ? <FileMermaidReader key={diagramOwner} owner={diagramOwner}
-      preview={preview} colors={colors} client={client} locale={locale} />
+      preview={preview} colors={diagramColors} client={client} locale={locale} />
       : view === "rendered" && drawioOwner ? <FileDrawioReader key={drawioOwner} owner={drawioOwner}
-        isWorkspace={entry !== undefined} preview={preview} colors={colors} client={client} locale={locale}
+        isWorkspace={entry !== undefined} preview={preview} colors={diagramColors} client={client} locale={locale}
         themePreference={themePreference} />
       : view === "rendered" && html ? <MobileFileHtmlPreview preview={preview} locale={locale} colors={colors} client={client}
       workspaceNavigation={workspaceHtmlNavigation} actionsDisabled={actions?.busy} /> : view === "rendered" ? <FileMarkdownReader preview={preview} text={visibleSource.normalizedText} locale={locale} colors={colors} client={client}
@@ -133,9 +135,23 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   </View>;
 }
 
+function DiagramFailure({ colors, locale, retry }: Pick<Props, "colors" | "locale"> & { readonly retry: () => void }) {
+  return <View style={styles.fill}>
+    <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.renderFailed")}</Text>
+    <View style={styles.toolbar}>
+      <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "common.retry")}
+        onPress={retry}
+        style={[styles.mode, { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <Text style={{ color: colors.ink }}>{mobileMessage(locale, "common.retry")}</Text>
+      </Pressable>
+    </View>
+  </View>;
+}
+
 function FileMermaidReader({ preview, colors, locale, client, owner }: Props & { client: ResourceClient; owner: string }) {
   const [failed, setFailed] = useState(false);
-  const lifecycle = useMobilePreviewResourceLifecycle({ ownerKey: JSON.stringify([owner, colors]),
+  const [attempt, setAttempt] = useState(0);
+  const lifecycle = useMobilePreviewResourceLifecycle({ ownerKey: JSON.stringify([owner, colors, attempt]),
     releaseRenderer: useCallback(() => undefined, []), reportFailure: useCallback(() => setFailed(true), []) });
   const token = lifecycle.rendererToken;
   const instanceId = "file-diagram:" + useId().replace(/[^a-z0-9._:-]/giu, "") + ":" + lifecycle.rendererGeneration;
@@ -143,7 +159,10 @@ function FileMermaidReader({ preview, colors, locale, client, owner }: Props & {
   const source = useMemo(() => ({ baseUrl: "about:blank", html: buildMobileMarkdownRichHtml({
     instanceId, kind: "mermaid", source: preview.text.replace(/^\uFEFF/u, ""), colors, zoomable: true
   }, richRuntime) }), [colors, instanceId, preview.text]);
-  if (failed) return <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.renderFailed")}</Text>;
+  if (failed) return <DiagramFailure colors={colors} locale={locale} retry={() => {
+    setFailed(false);
+    setAttempt(count => count + 1);
+  }} />;
   if (!lifecycle.rendererMounted) return <View style={styles.fill} />;
   // Route every URL to the deny-by-default callback instead of the native Linking fallback.
   return <WebView key={token} source={source} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.surface }]}
@@ -192,18 +211,10 @@ function FileDrawioReader({ preview, colors, locale, client, owner, isWorkspace,
       return undefined;
     }
   }, [colors, instanceId, preview.text, themePreference]);
-  if (failed || source === undefined) {
-    return <View style={styles.fill}>
-      <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.renderFailed")}</Text>
-      <View style={styles.toolbar}>
-        <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "common.retry")}
-          onPress={() => { setFailed(false); setAttempt((count) => count + 1); }}
-          style={[styles.mode, { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }]}>
-          <Text style={{ color: colors.ink }}>{mobileMessage(locale, "common.retry")}</Text>
-        </Pressable>
-      </View>
-    </View>;
-  }
+  if (failed || source === undefined) return <DiagramFailure colors={colors} locale={locale} retry={() => {
+    setFailed(false);
+    setAttempt(count => count + 1);
+  }} />;
   if (!lifecycle.rendererMounted) return <View style={styles.fill} />;
   return <WebView key={token} source={source} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.surface }]}
     javaScriptEnabled scrollEnabled nestedScrollEnabled incognito cacheEnabled={false} domStorageEnabled={false}

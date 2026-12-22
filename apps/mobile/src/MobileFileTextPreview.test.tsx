@@ -157,6 +157,26 @@ describe("native file reading", () => {
     } finally { await act(async () => { root.unmount(); }); }
   });
 
+  it.each([["plan.mmd", "flowchart LR\nA-->B"], ["plan.drawio", "<mxfile/>"]])(
+    "keeps the same document while zooming, panning and refreshing unrelated state for %s", async (fileName, text) => {
+      const container = document.createElement("div"); const root = createRoot(container);
+      const { props } = diagram(fileName, text);
+      const render = async (changed: typeof colors) => {
+        await act(async () => { root.render(createElement(MobileFileTextPreview, { ...props, colors: changed })); });
+      };
+      await render(colors);
+      const original = native.web!.source;
+      const reordered = { border: colors.border, ...Object.fromEntries(Object.entries(colors).reverse()), warning: "#aaaaaa" };
+      await render({ ...colors });
+      expect(native.web!.source).toBe(original);
+      await render({ ...reordered, ...colors });
+      expect(native.web!.source).toBe(original);
+      await render({ ...colors, surface: "#141414" });
+      expect(native.web!.source).not.toBe(original);
+      await act(async () => { root.unmount(); });
+    }
+  );
+
   it("requires a fresh preview after workspace replacement and keeps independent draw.io attachments usable", async () => {
     const container = document.createElement("div"); const root = createRoot(container);
     const { props, revoke } = diagram("plan.drawio", "<mxfile><diagram/></mxfile>");
@@ -192,6 +212,12 @@ describe("native file reading", () => {
         expect(render).toHaveBeenCalledWith("diagram", "not a diagram");
         await act(async () => { for (const data of receipts) old.onMessage!({ nativeEvent: { data } }); });
         expect(container.textContent).toContain("Could not render this file");
+        await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Retry"]')!.click(); });
+        const retried = native.web!.source;
+        expect(retried.html).not.toBe(old.source.html);
+        await act(async () => { for (const data of receipts) old.onMessage!({ nativeEvent: { data } }); });
+        expect(native.web!.source).toBe(retried);
+        expect(container.textContent).not.toContain("Could not render this file");
         await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click(); });
         expect(native.list!.data).toEqual(["not a diagram"]);
       } finally { dom.window.close(); }
