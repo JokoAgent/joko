@@ -497,6 +497,12 @@ describe("mounted Partner collaboration product chain", () => {
     await mode.selectOption("standard");
     await threads.waitFor();
     expect(await threads.isChecked()).toBe(true);
+    const evidence = process.env["JOKO_GROUP_EVIDENCE_DIR"];
+    if (evidence) {
+      await mkdir(evidence, { recursive: true });
+      await threads.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(evidence, "group-reply-settings-390.png") });
+    }
     expect(await settings.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     expect((await get()).snapshot?.room?.chatMode).toBe("standard");
   });
