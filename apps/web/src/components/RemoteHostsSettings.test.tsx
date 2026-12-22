@@ -6,6 +6,7 @@ import { create, toBinary } from "@bufbuild/protobuf";
 import { DeviceSshGrantSchema, PrepareDeviceSshIdentityResponseSchema } from "@joko/contracts";
 import { Code, ConnectError } from "@connectrpc/connect";
 
+import { pairedHostId } from "../paired-device-ssh.js";
 import type { AppController } from "../controller.js";
 import {
   emptySnapshot,
@@ -80,6 +81,26 @@ it("reviews a paired computer without enrolling and confirms only an explicit wi
   expect(controller.createRemoteHost).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain("Key withdrawn");
   expect(document.body.textContent).not.toContain(fingerprint);
+});
+
+it("restores the original paired address and pin despite a reordered announcement", async () => {
+  const fixture = await mountSettings({ strict: true });
+  const source = { id: "paired", name: "Named device", deviceId: "controller", origin: "https://example.test", serverId: "peer" };
+  const fingerprint = "SHA256:" + "H".repeat(43);
+  const grant = create(DeviceSshGrantSchema, { controllerDeviceId: source.deviceId, targetDeviceId: "studio", targetName: "Studio",
+    authority: "approval", endpoint: { reachable: true, addresses: ["new.local", "studio.local"], port: 2222, user: "fixture",
+      hostKeys: [{ algorithm: "ssh-rsa", fingerprint: "SHA256:" + "B".repeat(43) }, { algorithm: "ssh-ed25519", fingerprint }] } });
+  const request = vi.fn(async () => grant);
+  await fixture.render({ ...fixture.controller, pairedSsh: { sources: [source], localDeviceId: "local", open: () => ({
+    source, request, assertCurrent: vi.fn()
+  }) } });
+  await fixture.publish([{ ...host(), id: pairedHostId(source, "studio"), hostname: "studio.local", port: 2222,
+    trust: { algorithm: "ssh-ed25519", sha256Fingerprint: fingerprint, pinnedAt: 1 } }]);
+  await act(async () => button("Review access").click());
+  const selected = Array.from(document.querySelectorAll("select"), item => item.value);
+  expect(selected).toEqual(expect.arrayContaining(["studio.local", fingerprint]));
+  expect(document.body.textContent).not.toContain("saved address (studio.local");
+  expect(request).toHaveBeenCalledOnce();
 });
 
 it("shows both SSH fingerprints and submits the observed key only after confirmation", async () => {

@@ -41,6 +41,11 @@ function fixture() {
       expect(operation.value).toMatchObject({ projectId: "project", hostname: host?.hostname, fingerprint: keyFingerprint,
         expectedHostRevision: host?.revision, hostKey: { fingerprint: hostFingerprint } });
       events.push("activate");
+    } else if (operation.case === "relocate") {
+      expect(operation.value).toMatchObject({ projectId: target.id, expectedProjectRevision: target.revision,
+        expectedHostRevision: host?.revision, fingerprint: previousFingerprint, hostKey: { fingerprint: hostFingerprint } });
+      events.push("relocate");
+      host = { ...host!, revision: host!.revision + 1n, hostname: operation.value.hostname, port: operation.value.port };
     } else if (operation.case === "withdrawFingerprint") {
       expect(operation.value).toBe(keyFingerprint);
       events.push("disable projects");
@@ -132,6 +137,29 @@ describe("paired computer SSH enrollment", () => {
     expect(operation).toMatchObject({ case: "activate", value: { peer: { profileId: source.id, origin: source.origin,
       transportKind, endpointPublicKey: peer.endpointPublicKey } } });
     expect(operation.case === "activate" && operation.value.tunnel).toBeUndefined();
+  });
+
+  it("moves only a previously bound idle endpoint with its unchanged pin and rejects a retired review", async () => {
+    const f = fixture();
+    const host = await connectPairedSsh(f.review, f.selection);
+    const selection = { ...f.selection, address: "new.local" };
+    f.change({ endpoint: { ...f.current().endpoint!, port: 2202, addresses: [selection.address] } });
+    const review = { ...f.review, grant: f.current() };
+    f.events.length = 0;
+    f.previous(keyFingerprint);
+    await expect(connectPairedSsh(review, selection)).rejects.toMatchObject({ reason: "conflict" });
+    expect(f.events).toEqual(["identity"]);
+    const idle = { ...host, revision: host.revision + 1n, status: { state: "disconnected" as const, changedAt: 4 } };
+    f.setHost(idle);
+    await expect(connectPairedSsh({ ...review, reviewedHost: host }, selection)).rejects.toMatchObject({ reason: "changed" });
+    f.previous("");
+    await expect(connectPairedSsh(review, selection)).rejects.toMatchObject({ reason: "conflict" });
+    f.previous(keyFingerprint);
+    f.events.length = 0;
+    const updated = await connectPairedSsh({ ...review, reviewedHost: idle }, selection);
+    expect(updated).toMatchObject({ id: host.id, hostname: "new.local", port: 2202, trust: host.trust });
+    expect(f.events).toEqual(["identity", "relocate", "activate", "connect"]);
+    expect(f.hosts.createRemoteHost).toHaveBeenCalledOnce();
   });
 
   it("refuses an alias with changed trust and never overwrites a different owner", async () => {

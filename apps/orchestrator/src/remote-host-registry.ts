@@ -302,6 +302,41 @@ export class RemoteHostRegistry {
     return execution.value;
   }
 
+  // Private Desktop admission has already checked the original binding.
+  // Never publish an unpinned intermediate host, even on a conflicting alias.
+  relocatePaired(original: RemoteHostRecord, hostname: string, port: number, expectedProjectRevision: bigint,
+    bind: (updated: RemoteHostRecord) => void): RemoteHostRecord {
+    this.assertOpen();
+    const scope = { ownerId: this.#ownerId, targetId: original.targetId, id: original.id };
+    const host = this.#store.transaction(store => {
+      const project = store.getTarget(scope.targetId);
+      const meta = project.metadata;
+      if (project.revision !== expectedProjectRevision || isTargetDeleted(project) ||
+        typeof meta === "object" && meta !== null && "state" in meta && meta.state === "archived") {
+        throw new StoreError("Refresh the original project for this Remote Host.");
+      }
+      const current = this.get(scope.targetId, scope.id);
+      assertRevision(current, original.revision);
+      const pin = current.trust;
+      if (isActiveStatus(current.status.state) || !pin || !sameHostKey(pin, original.trust)
+        || current.authenticationMode !== "node_key" || !current.nodeKey?.id.startsWith("joko-device-")) {
+        throw new StoreError("Disconnect the original paired computer before changing its address.");
+      }
+      const cleared = store.clearRemoteHostTrust({ ...scope, expectedRevision: current.revision });
+      const moved = store.updateRemoteHost({ ...scope, expectedRevision: cleared.revision, hostname, port });
+      if (trustedEndpointHosts(store, moved).some(alias => !sameHostKey(alias.trust, pin))) {
+        throw new RemoteSshError("HOST_KEY_CHANGED", "The receiving node already trusts a different fingerprint for this endpoint.", false);
+      }
+      const verified = store.pinRemoteHostTrust({ ...scope, expectedRevision: moved.revision,
+        algorithm: pin.algorithm, fingerprint: pin.fingerprint });
+      bind(verified);
+      return verified;
+    });
+    this.retireController(host.targetId, host.id);
+    this.publish({ kind: "upserted", host });
+    return host;
+  }
+
   update(input: RemoteHostUpdate): RemoteHostRecord {
     this.assertOpen();
     const host = this.#store.updateRemoteHost({ ...input, ownerId: this.#ownerId });

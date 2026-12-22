@@ -220,7 +220,7 @@ export function RemoteHostsSettings({ controller, snapshot, activeTargetId, show
         </SelectControl>
       </label>
       {target && ready && capabilities.management && capabilities.connectionControl && controller.pairedSsh &&
-        <PairedDeviceSsh key={scope.id} api={controller.pairedSsh} controller={controller} target={target} signal={scope.abort.signal} t={t} />}
+        <PairedDeviceSsh key={scope.id} hosts={hosts} api={controller.pairedSsh} controller={controller} target={target} signal={scope.abort.signal} t={t} />}
       {setupHost && target && <div>
         <p>{t("settings.setupSsh.receiving", { host: setupHost.hostId, project: target.name })}</p>
         {hosts.some(host => host.id === setupHost.hostId) ? <p>{t("settings.setupSsh.existing")}</p> : <Button

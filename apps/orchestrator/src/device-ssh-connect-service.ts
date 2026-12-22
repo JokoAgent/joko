@@ -40,7 +40,7 @@ export class DeviceSshOwner {
     readonly peers: DevicePeerOwner;
     readonly home?: string;
     readonly routes?: DeviceSshTunnelRoutes;
-    readonly hosts?: Pick<RemoteHostRegistry, "get" | "disconnect" | "setAutoConnect">;
+    readonly hosts?: Pick<RemoteHostRegistry, "get" | "disconnect" | "setAutoConnect" | "relocatePaired">;
     readonly identities?: Pick<SshKeyManager, "generate" | "readPublic">;
     readonly endpoint?: () => Promise<SshEndpoint | undefined>;
     readonly platform?: NodeJS.Platform;

@@ -1,15 +1,16 @@
 import { useLayoutEffect, useRef, useState, type JSX } from "react";
 import type { DeviceSshGrant } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import { PairedSshError, pairedTunnelHost, connectPairedSsh, withdrawPairedSsh,
+import { PairedSshError, pairedHostId, pairedTunnelHost, connectPairedSsh, withdrawPairedSsh,
   type PairedSshApi, type PairedSshReview } from "../paired-device-ssh.js";
 import type { Translator } from "./types.js";
 import { Button, SelectControl } from "./ui.js";
 
-export function PairedDeviceSsh({ api, controller, target, signal, t }: {
+export function PairedDeviceSsh({ api, controller, target, hosts, signal, t }: {
   readonly api: PairedSshApi;
   readonly controller: AppController;
   readonly target: PairedSshReview["target"];
+  readonly hosts: readonly import("../model.js").RemoteHostView[];
   readonly signal: AbortSignal;
   readonly t: Translator;
 }): JSX.Element {
@@ -31,7 +32,7 @@ export function PairedDeviceSsh({ api, controller, target, signal, t }: {
     saving.current = false;
     setReview(undefined); setFailure(undefined); setComplete(undefined); setBusy(false); setWithdraw(false);
     return () => { next.abort(); if (owner.current === next) owner.current = undefined; };
-  }, [source?.id, source?.origin, source?.serverId, source?.deviceId, api.localDeviceId, target.id, target.revision, signal]);
+  }, [source?.id, source?.origin, source?.serverId, source?.deviceId, source?.endpointPublicKey, source?.transportKind, api.localDeviceId, target.id, target.revision, signal]);
 
   const grant = review?.grant;
   const endpoint = grant?.endpoint;
@@ -52,9 +53,15 @@ export function PairedDeviceSsh({ api, controller, target, signal, t }: {
         const snapshot: DeviceSshGrant = await session.request("");
         session.assertCurrent();
         if (!current()) return;
-        setReview({ session, grant: snapshot, hosts: controller, signal: request, target });
-        setAddress(snapshot.endpoint?.addresses[0] ?? pairedTunnelHost(session, snapshot) ?? "");
-        setFingerprint(snapshot.endpoint?.hostKeys[0]?.fingerprint ?? "");
+        const previous = hosts.find(host => host.id === pairedHostId(session.source, snapshot.targetDeviceId));
+        const fallback = pairedTunnelHost(session, snapshot);
+        const addresses = snapshot.endpoint?.addresses ?? [];
+        const keys = snapshot.endpoint?.hostKeys ?? [];
+        const trusted = keys.find(key => key.algorithm === previous?.trust?.algorithm && key.fingerprint === previous.trust.sha256Fingerprint);
+        setReview({ session, grant: snapshot, hosts: controller, signal: request, target, reviewedHost: previous ?? null });
+        setAddress(previous && (previous.hostname === fallback || addresses.includes(previous.hostname))
+          ? previous.hostname : addresses[0] ?? fallback ?? "");
+        setFingerprint(trusted?.fingerprint ?? keys[0]?.fingerprint ?? "");
         return;
       }
       if (!review) throw new PairedSshError("changed");
@@ -124,6 +131,9 @@ export function PairedDeviceSsh({ api, controller, target, signal, t }: {
           </SelectControl>
         </label>
         <span className="ssh-key-fingerprint">{pin.fingerprint}</span>
+        {review?.reviewedHost && (address !== review.reviewedHost.hostname || endpoint.port !== review.reviewedHost.port) &&
+          <p role="status">{t("settings.pairedSsh.move", { previous: review.reviewedHost.hostname,
+            port: String(review.reviewedHost.port) })}</p>}
         <div className="setting-row">
           <span>{t("settings.pairedSsh.confirmBody")}</span>
           <Button tone="primary" disabled={busy || withdraw} onClick={() => { void run("connect"); }}>

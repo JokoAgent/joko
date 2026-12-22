@@ -259,7 +259,7 @@ describe("RemoteHostRegistry owner-private catalog", () => {
       prepareDeviceSshIdentity(store, keys, create(PrepareDeviceSshIdentityRequestSchema, { ...requested, ...operation }),
         new AbortController().signal, () => {}, registry);
     const saved = await prepare();
-    if (!("keyId" in saved)) throw new Error("Missing paired key.");
+    if (!("keyId" in saved) || !saved.keyId) throw new Error("Missing paired key.");
     const nodeKey = { id: saved.keyId, expectedFingerprint: pub.fingerprint };
     for (const targetId of ["target-a", "target-b"]) {
       let host = registry.create({ targetId, id, hostname: "computer.local", user: "fixture", source: "manual",
@@ -279,6 +279,31 @@ describe("RemoteHostRegistry owner-private catalog", () => {
       expect(store.listSettings("service", "device-ssh-host").map(item => item.revision)).toEqual(revision);
       expect(registry.get(targetId, id)).toEqual(connected);
       expect((await registry.disconnect(targetId, id, connected.revision)).displayName).toBe(targetId === "target-a" ? "Office" : "Custom");
+      if (targetId === "target-a") {
+        const idle = registry.get(targetId, id);
+        const relocate = { ...binding, expectedHostRevision: idle.revision, expectedProjectRevision: store.getTarget(targetId).revision,
+          hostname: "new.local", port: 2222 };
+        const move = (patch: Partial<typeof relocate> = {}) => prepare({ operation: { case: "relocate", value: { ...relocate, ...patch } } });
+        await expect(move({ expectedProjectRevision: 0n })).rejects.toThrow("original project");
+        await expect(move({ hostKey: { ...pin, fingerprint: sshHostKeyFingerprint(Buffer.from("other")) } })).rejects.toThrow("original paired");
+        const alias = registry.create({ targetId: "target-b", id: "in-use", hostname: "new.local", port: 2222,
+          user: "other", source: "manual", authenticationMode: "node_key", nodeKey });
+        store.pinRemoteHostTrust({ ownerId: "owner-a", targetId: alias.targetId, id: alias.id, expectedRevision: alias.revision,
+          ...pin, fingerprint: sshHostKeyFingerprint(Buffer.from("other")) });
+        const observed: RemoteHostRegistryChange[] = [];
+        const unsubscribe = registry.subscribe(targetId, change => observed.push(change));
+        await expect(move()).rejects.toMatchObject({ code: "HOST_KEY_CHANGED" });
+        expect(registry.get(targetId, id)).toEqual(idle);
+        expect(observed).toEqual([]);
+        await expect(move({ hostname: "office.local" })).resolves.toMatchObject({ active: false, boundFingerprint: pub.fingerprint });
+        unsubscribe();
+        expect(observed).toHaveLength(1);
+        const moved = registry.get(targetId, id);
+        expect(moved).toMatchObject({ id, hostname: "office.local", port: 2222, trust: pin, displayName: "Office", nodeKey });
+        await expect(move()).rejects.toThrow("original paired");
+        await prepare({ operation: { case: "activate", value: { ...relocate, expectedHostRevision: moved.revision,
+          hostname: moved.hostname, targetName: "Office" } } });
+      }
       const again = registry.get(targetId, id);
       expect((await registry.connect(targetId, id, again.revision)).ok).toBe(true);
     }

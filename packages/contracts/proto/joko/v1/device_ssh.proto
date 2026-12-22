@@ -173,6 +173,8 @@ message PrepareDeviceSshIdentityRequest {
   oneof operation {
     DeviceSshHostBinding activate = 6;
     string withdraw_fingerprint = 7;
+    // Move only an idle, verified binding. The server key is immutable.
+    DeviceSshHostBinding relocate = 9;
   }
   string project_id = 8;
 }
@@ -189,6 +191,7 @@ message DeviceSshHostBinding {
   DeviceSshTunnelRoute tunnel = 8;
   DeviceSshPeerProfile peer = 9;
   string target_name = 10;
+  uint64 expected_project_revision = 11;
 }
 
 message PrepareDeviceSshIdentityResponse {

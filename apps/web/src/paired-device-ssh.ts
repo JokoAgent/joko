@@ -70,6 +70,7 @@ export interface PairedSshReview {
   readonly grant: DeviceSshGrant;
   readonly target: Pick<TargetView, "id" | "revision">;
   readonly hosts: Hosts;
+  readonly reviewedHost?: RemoteHostView | null;
   readonly signal: AbortSignal;
 }
 
@@ -99,10 +100,13 @@ export async function connectPairedSsh(review: PairedSshReview, selection: {
   const catalog = await hosts.listRemoteHosts(target.id, signal);
   check();
   let host = catalog.find(item => item.id === id);
-  const compatible = (entry: RemoteHostView) => entry.targetId === target.id && entry.id === id
-    && entry.source === "manual" && entry.hostname === address && entry.user === original.user && entry.port === original.port
-    && entry.authentication === "nodeKey" && !entry.agentProxy && checkPin(entry, pin);
-  if (host && !compatible(host) || catalog.some(item => item.hostname === address && item.port === original.port && item.trust && !checkPin(item, pin))) {
+  if (review.reviewedHost !== undefined && (review.reviewedHost?.id !== host?.id || review.reviewedHost?.revision !== host?.revision)) {
+    throw new PairedSshError("changed");
+  }
+  const samePeer = (entry: RemoteHostView) => entry.targetId === target.id && entry.id === id
+    && entry.source === "manual" && entry.user === original.user && entry.authentication === "nodeKey" && !entry.agentProxy && checkPin(entry, pin);
+  const compatible = (entry: RemoteHostView) => samePeer(entry) && entry.hostname === address && entry.port === original.port;
+  if (host && !samePeer(host) || catalog.some(item => item.hostname === address && item.port === original.port && item.trust && !checkPin(item, pin))) {
     throw new PairedSshError("conflict");
   }
 
@@ -116,6 +120,31 @@ export async function connectPairedSsh(review: PairedSshReview, selection: {
   if (!key.keyId.startsWith(keyPrefix) || !fingerprint.test(key.fingerprint)
     || !/^ssh-ed25519 [A-Za-z0-9+/]{68}$/u.test(key.publicKey)) throw new PairedSshError("changed");
   const matchesIdentity = (row: RemoteHostView) => row.nodeKey?.id === key.keyId && row.nodeKey.expectedFingerprint === key.fingerprint;
+  if (host && !compatible(host)) {
+    if (!key.boundFingerprint || !host.nodeKey?.id.startsWith(keyPrefix)
+      || host.nodeKey.expectedFingerprint !== key.boundFingerprint) throw new PairedSshError("conflict");
+    const previous = host;
+    const refreshed = (await hosts.listRemoteHosts(target.id, signal)).find(row => row.id === id);
+    check();
+    if (!refreshed || !samePeer(refreshed) || refreshed.hostname !== previous.hostname || refreshed.port !== previous.port
+      || refreshed.nodeKey?.id !== previous.nodeKey?.id || refreshed.nodeKey?.expectedFingerprint !== key.boundFingerprint
+      || !["failed", "disconnected"].includes(refreshed.status.state)) throw new PairedSshError("conflict");
+    await reread(grant);
+    const moved = fromBinary(PrepareDeviceSshIdentityResponseSchema, await selection.prepare(
+      toBinary(PrepareDeviceSshIdentityRequestSchema, create(PrepareDeviceSshIdentityRequestSchema, {
+        localDeviceId, peerServerId: serverId, controllerDeviceId: deviceId, targetDeviceId: grant.targetDeviceId,
+        operation: { case: "relocate", value: { projectId: target.id, expectedProjectRevision: target.revision,
+          expectedHostRevision: refreshed.revision, user: original.user, hostname: address, port: original.port,
+          hostKey: pin, fingerprint: key.boundFingerprint } }
+      }))
+    ));
+    check();
+    if (moved.active || moved.boundFingerprint !== key.boundFingerprint) throw new PairedSshError("changed");
+    host = (await hosts.listRemoteHosts(target.id, signal)).find(row => row.id === id);
+    check();
+    if (!host || !compatible(host) || host.nodeKey?.id !== refreshed.nodeKey?.id
+      || host.nodeKey?.expectedFingerprint !== key.boundFingerprint) throw new PairedSshError("changed");
+  }
   const draft = { id, hostname: address, user: original.user, port: original.port, authentication: "nodeKey" as const,
     nodeKey: { id: key.keyId, expectedFingerprint: key.fingerprint } };
   if (!host) {

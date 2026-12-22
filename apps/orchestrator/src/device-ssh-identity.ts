@@ -13,7 +13,7 @@ import { deviceSshKey } from "./device-ssh-authorized-keys.js";
 
 const SCOPE = "device-ssh-identity";
 const HOSTS = "device-ssh-host";
-type Hosts = Pick<RemoteHostRegistry, "get" | "disconnect" | "setAutoConnect">;
+type Hosts = Pick<RemoteHostRegistry, "get" | "disconnect" | "setAutoConnect" | "relocatePaired">;
 interface Binding extends Identity {
   owner: string;
   localDeviceId: string;
@@ -166,6 +166,25 @@ export async function prepareDeviceSshIdentity(
     const selected = input.operation.value;
     const hostId = "device-" + digest(parts.slice(1)).slice(0, 24);
     const host = hosts.get(selected.projectId, hostId);
+    if (input.operation.case === "relocate") {
+      const key = digest([selected.projectId, hostId]);
+      const previous = store.findSetting<Binding>("service", HOSTS, key)?.value;
+      if (!saved || !previous || previous.owner !== owner || !matches(previous, host)
+        || host.revision !== selected.expectedHostRevision || previous.fingerprint !== selected.fingerprint
+        || previous.pin !== selected.hostKey?.fingerprint || previous.algorithm !== selected.hostKey.algorithm
+        || selected.user !== previous.user || !selected.hostname || !selected.port || selected.tunnel || selected.peer) {
+        throw new ConnectError("Refresh the original paired SSH endpoint.", Code.Aborted);
+      }
+      check();
+      hosts.relocatePaired(host, selected.hostname, selected.port, selected.expectedProjectRevision, updated => {
+        check();
+        const moved = { ...previous, active: false, hostname: selected.hostname, port: selected.port };
+        if (!matches(moved, updated)) throw new ConnectError("Refresh the paired SSH address.", Code.Aborted);
+        store.setSetting("service", HOSTS, key, moved);
+      });
+      routes?.set(key, 0n, input.peerServerId);
+      return { active: false, boundFingerprint: previous.fingerprint };
+    }
     if (!saved || saved.fingerprint !== selected.fingerprint || !selected.hostKey || host.revision !== selected.expectedHostRevision) {
       throw new ConnectError("Refresh the paired SSH identity.", Code.Aborted);
     }
