@@ -740,7 +740,7 @@ export class ManagedProviderProxy {
       const smartBody = smartNormalized === parsed ? body : Buffer.from(JSON.stringify(smartNormalized));
       if (smartBody.byteLength > BODY_LIMIT) { fail(response, 413); return; }
       if (!selected.native && path === "/responses" && singleHeader(request, "thread-id") === state.rootThreadId) {
-        attempt = operation.responses.begin(request);
+        attempt = operation.responses.begin(request, selected.route!);
       }
       const upstream = await this.#fetch(endpoint, { method: "POST", headers, body: smartBody, redirect: "manual", signal });
       const assertCurrent = () => { this.#assertSmartOperation(state, operation); selected.assertCurrent?.(); };
@@ -889,7 +889,7 @@ export class ManagedProviderProxy {
       if (upstreamBody.byteLength > BODY_LIMIT) { fail(response, 413); return; }
       const fetchUpstream = this.#fetchForRoute?.(route) ?? this.#fetch;
       if (subtask === undefined && route.api === "openai-responses" && suffix === "") {
-        attempt = operation.responses.begin(request);
+        attempt = operation.responses.begin(request, route);
       }
       const upstream = await fetchUpstream(endpoint, { method: "POST", headers, body: upstreamBody, redirect: "manual", signal });
       const assertCurrent = () => {
@@ -1032,7 +1032,8 @@ export class ManagedProviderProxy {
 interface ResponsesIdentity {
   readonly threadId: string;
   readonly turnId: string;
-  failure?: { readonly kind: "server_error" | "eof"; readonly at: number };
+  observation?: { readonly kind: "server_error" | "eof" | "completed"; readonly at: number };
+  completion?: Pick<ProviderInferenceRoute, "providerId" | "modelId" | "generationId">;
 }
 
 interface ResponsesAttempt {
@@ -1046,7 +1047,7 @@ class ManagedResponsesAttempts {
   #active = 0;
   #latest?: ResponsesIdentity;
 
-  begin(request: IncomingMessage): ResponsesAttempt {
+  begin(request: IncomingMessage, route: ProviderInferenceRoute): ResponsesAttempt {
     const identity = this.#active === 0 ? rootResponsesIdentity(request) : undefined;
     this.#active++;
     this.#latest = identity;
@@ -1058,7 +1059,10 @@ class ManagedResponsesAttempts {
         if (signal === "created" && !started) { started = true; return; }
         settled = true;
         if (signal === "server_error" || (signal === "eof" && started)) {
-          identity.failure = { kind: signal, at: performance.now() };
+          identity.observation = { kind: signal, at: performance.now() };
+        } else if (signal === "completed" && started) {
+          identity.observation = { kind: signal, at: performance.now() };
+          identity.completion = { providerId: route.providerId, modelId: route.modelId, generationId: route.generationId };
         }
       },
       end: () => { this.#active--; }
@@ -1068,13 +1072,14 @@ class ManagedResponsesAttempts {
   lease(release: () => void, assertCurrent: () => void): ManagedProviderOperationLease {
     const observed = (threadId: string, turnId: string) => {
       const latest = this.#latest;
-      if (latest?.failure === undefined || latest.threadId !== threadId || latest.turnId !== turnId
-        || performance.now() - latest.failure.at > 30_000) return undefined;
+      if (latest?.observation === undefined || latest.threadId !== threadId || latest.turnId !== turnId
+        || performance.now() - latest.observation.at > 30_000) return undefined;
       try { assertCurrent(); } catch { return undefined; }
-      return latest.failure.kind;
+      return latest.observation.kind;
     };
     return {
       release,
+      completedResponse: (threadId, turnId) => observed(threadId, turnId) === "completed" ? this.#latest?.completion : undefined,
       hasUpstreamServerError: (threadId, turnId) => observed(threadId, turnId) === "server_error",
       hasUpstreamStreamInterruption: (threadId, turnId) => observed(threadId, turnId) === "eof"
     };

@@ -1129,6 +1129,9 @@ describe("CodexBackendAdapter", () => {
     const providerId = protocol === "openai-completions" ? "ollama" : "custom";
     const model: ProviderModel = { providerId, modelId: "custom-model", displayName: "Custom", api: protocol, contextWindow: 0, maxOutputTokens: 0, supportsImages: false, supportsFastMode: false, thinkingLevels: [], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
     const released = vi.fn();
+    const confirmProviderResponse = vi.fn();
+    const completedResponse = vi.fn((_thread: string, _turn: string) => protocol === "openai-responses"
+      ? { providerId, modelId: model.modelId, generationId: "private-generation" } : undefined);
     const retired = vi.fn();
     const operations: Parameters<ManagedProviderRouteBinding["activate"]>[0][] = [];
     const port: ManagedProviderRuntimePort = {
@@ -1142,7 +1145,7 @@ describe("CodexBackendAdapter", () => {
         return {
           providerId, model, protocol, revision: captured, baseUrl: `http://127.0.0.1:1234/managed/route-${captured}`, apiKeyEnvironment: "JOKO_PROVIDER_PROXY_TOKEN", thinkingLevelMap: {},
           assertCurrent: () => { if (disposed || captured !== revision || !enabled) throw new Error("route changed"); },
-          activate: async (operation) => { operation.assertCurrent(); operations.push(operation); return { release: released }; },
+          activate: async (operation) => { operation.assertCurrent(); operations.push(operation); return { release: released, completedResponse }; },
           dispose: () => { disposed = true; }
         };
       })
@@ -1175,7 +1178,8 @@ describe("CodexBackendAdapter", () => {
     expect(() => operations[0]!.assertCurrent()).toThrow();
     const requests = setup.fake.transport!.requests;
     const secondDispatchStart = requests.length;
-    await setup.adapter.send(prompt("second"), operationContext("two"));
+    await setup.adapter.send(prompt("second"), { ...operationContext("two"), confirmProviderResponse });
+    expect(confirmProviderResponse).not.toHaveBeenCalled();
     const secondDispatch = requests.slice(secondDispatchStart);
     const resumeIndex = secondDispatch.findIndex(request => request.method === "thread/resume");
     expect(secondDispatch[resumeIndex - 1]?.method).toBe("thread/unsubscribe");
@@ -1184,6 +1188,11 @@ describe("CodexBackendAdapter", () => {
     expect(requests.filter((request) => request.method === "thread/start")).toHaveLength(1);
     expect(requests.filter((request) => request.method === "turn/start")).toHaveLength(2);
     await setup.fake.completeTurn(binding.nativeSessionId!, "done again");
+    expect(completedResponse).toHaveBeenLastCalledWith(binding.nativeSessionId, expect.any(String));
+    if (protocol === "openai-responses") expect(confirmProviderResponse).toHaveBeenCalledExactlyOnceWith({
+      providerId, modelId: model.modelId, generationId: "private-generation"
+    });
+    else expect(confirmProviderResponse).not.toHaveBeenCalled();
     await expect(setup.adapter.inspectSession(binding, operationContext("inspect"))).resolves.toMatchObject({ providerId, modelId: "custom-model" });
     enabled = false;
     await expect(setup.adapter.send(prompt("retained input"), operationContext("three"))).rejects.toThrow();

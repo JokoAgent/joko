@@ -11,7 +11,7 @@ export interface ManagedResponsesSseRepair {
   finish(): readonly Uint8Array[];
 }
 
-export type ManagedResponsesObserver = (signal: "created" | "server_error" | "settled" | "eof") => void;
+export type ManagedResponsesObserver = (signal: "created" | "completed" | "server_error" | "settled" | "eof") => void;
 
 interface ResponsesWitness {
   readonly observe: ManagedResponsesObserver;
@@ -206,6 +206,8 @@ function observeResponsesEvent(event: unknown, lines: SseLine[], witness: Respon
     return observe(response?.status === "in_progress" && response.error == null && hasId ? "created" : "settled");
   }
   if (!TERMINAL_EVENTS.has(type)) return;
+  if (type === "response.completed" && hasId && response?.status === "completed" && response.error == null
+    && response.incomplete_details == null) return observe("completed");
   const failure = type === "response.failed" ? response?.error
     : type === "error" ? event.error ?? event : undefined;
   observe(isObject(failure) && failure.code === "server_error" ? "server_error" : "settled");

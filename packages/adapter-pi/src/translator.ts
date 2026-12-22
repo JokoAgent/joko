@@ -83,6 +83,7 @@ export class PiEventTranslator {
   #lastOutcome: "completed" | "aborted" | "failed" = "completed";
   #finalOutputLimit: AdapterEventMetadata | undefined;
   #finalReply: "empty" | "visible" | undefined;
+  #finalResponse?: { providerId: string; modelId: string };
   #workerDispatched = false;
   readonly #workerDispatchCalls = new Set<string>();
   #pendingAssistantError: {
@@ -247,6 +248,7 @@ export class PiEventTranslator {
           try {
             const reply = contexts.length === 1 && outcome === "completed" && !(this.#workerDispatched && this.#finalReply === "empty")
               ? this.#finalReply : undefined;
+            if (reply === "visible" && this.#finalResponse) context.confirmProviderResponse?.(this.#finalResponse);
             await this.#emitTo(context, { type: "done", outcome }, reply === undefined ? metadata : {
               ...metadata, fields: { ...metadata.fields, nativeReply: reply }
             });
@@ -618,6 +620,13 @@ export class PiEventTranslator {
     }
     const blocks = await this.#messageBlocks(record.message, role === "assistant");
     if (role === "assistant") {
+      const { api, provider, model, responseId, rawStopReason, usage } = record.message;
+      this.#finalResponse = api === "openai-responses" && rawStopReason === "completed" && record.message.stopReason === "stop"
+        && typeof provider === "string" && typeof model === "string" && typeof responseId === "string" && responseId.trim() !== ""
+        && isRecord(usage) && typeof usage.output === "number" && Number.isSafeInteger(usage.output) && usage.output > 0
+        && Array.isArray(record.message.content) && record.message.content.some(part =>
+          isRecord(part) && part.type === "text" && typeof part.text === "string" && part.text.trim() !== "")
+        ? { providerId: provider, modelId: model } : undefined;
       this.#finalReply = record.message.stopReason !== "stop" ? undefined
         : blocks.some(block => block.kind === "text" && block.text.trim() !== "") ? "visible" : "empty";
     }
@@ -995,6 +1004,7 @@ export class PiEventTranslator {
   #resetRunOutcome(): void {
     this.#thinkingBlocks.clear();
     this.#finalReply = undefined;
+    this.#finalResponse = undefined;
     this.#workerDispatched = false;
     this.#workerDispatchCalls.clear();
     this.#finalOutputLimit = undefined;

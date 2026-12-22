@@ -1,4 +1,4 @@
-import type { PublicError } from "@joko/core";
+import type { AdapterContext, PublicError } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
 
 export interface StoredProviderRateLimit {
@@ -61,6 +61,53 @@ export function recordProviderCredentialHold(
     observedAt
   );
   return hold;
+}
+
+/** Capture the actual dispatch, before a credential or a newer hold can replace it.
+ * A usage event alone may be replayed, partial, delegated or followed by failure. */
+export function captureProviderCredentialTurn(
+  store: OperationalStore,
+  input: {
+    readonly backendId: string;
+    readonly providerId: string;
+    readonly modelId: string;
+    readonly requireProxyProof: boolean;
+    readonly account: () => { kind: "key" | "subscription"; generation: string; holdGeneration?: string } | undefined;
+    readonly direct: () => boolean;
+  }
+) {
+  const { backendId, providerId, modelId } = input;
+  const account = input.account();
+  if (account?.kind !== "key") return undefined;
+  const credential = account.holdGeneration ?? account.generation;
+  const read = () => store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(backendId, providerId));
+  const previous = read();
+  const canRecover = currentProviderCredentialHold(previous?.value, credential) !== undefined && input.direct();
+  const current = () => {
+    const next = input.account();
+    return next?.kind === "key" && next.generation === account.generation && (next.holdGeneration ?? next.generation) === credential;
+  };
+  let confirmed = false, settled = false;
+  const confirm: NonNullable<AdapterContext["confirmProviderResponse"]> = response => {
+    confirmed = !settled && canRecover && response.providerId === providerId && response.modelId === modelId
+      && (response.generationId === undefined ? !input.requireProxyProof : response.generationId === account.generation);
+  };
+  return {
+    confirm,
+    reject(error: PublicError, observedAt: number) {
+      if (settled) return;
+      settled = true;
+      if (current()) recordProviderCredentialHold(store, backendId, providerId, credential, error, observedAt);
+    },
+    finish(completed: boolean) {
+      if (settled) return;
+      settled = true;
+      if (!completed || !confirmed || !previous || !current() || !input.direct()) return;
+      const latest = read();
+      if (latest?.revision === previous.revision && latest.updatedAt === previous.updatedAt
+        && currentProviderCredentialHold(latest.value, credential)) clearProviderCredentialHold(store, backendId, providerId);
+    }
+  };
 }
 
 export function clearProviderCredentialHold(

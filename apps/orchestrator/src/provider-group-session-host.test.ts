@@ -21,6 +21,7 @@ import { modelRoutingEnabled, writeBackendModelAccess } from "./backend-model-ac
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import { ProviderGroupRuntime, providerGroupDefaultMember, type ProviderGroupRuntimeOptions } from "./provider-group-runtime.js";
 import { SessionHost } from "./session-host.js";
+import { providerCredentialHoldSettingKey, recordProviderCredentialHold } from "./provider-rate-limit.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { defaultScheduleExtensionSnapshot, withScheduleExtensionSnapshot } from "./schedule-extensions.js";
 import { ProviderGroupService } from "./provider-group-service.js";
@@ -104,6 +105,44 @@ it("refreshes the authenticated controller's cold model sources on its first gro
   await expect(request).rejects.toMatchObject({ code: Code.Unauthenticated });
   expect(list).not.toHaveBeenCalled();
 });
+
+it.each(["confirmed", "usage only", "new hold", "different model", "different generation", "cancelled", "rotated", "late rejection", "rejection"])(
+  "preserves credential holds unless the same direct response settles successfully (%s)", async mode => {
+    let generation = "original";
+    const f = await fixture(true, (backend, provider, model) => backend === "group-first" && provider === "test" && model === "text"
+      ? { kind: "key", generation, holdGeneration: "key-" + generation } : undefined);
+    const sessionId = (await f.create("direct-key")).value.sessionId;
+    const failure = { code: "AUTH_INVALID", phase: "turn" as const, message: "Invalid API key",
+      recovery: "Check the account.", retryable: false, stateMayHaveChanged: false };
+    const read = () => f.store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(f.first.id, "test"));
+    const pause = () => recordProviderCredentialHold(f.store, f.first.id, "test", "key-" + generation, failure);
+    if (!mode.includes("rejection")) pause();
+    const before = read()?.revision;
+    let afterUsage: bigint | undefined;
+    const send = vi.spyOn(f.first, "send").mockImplementationOnce(async (_input, context) => {
+      if (mode === "rotated" || mode === "late rejection") generation = "replacement";
+      if (mode === "new hold" || mode === "rotated") pause();
+      if (mode.includes("rejection")) {
+        await context.emit({ type: "error", terminal: true, error: failure });
+        await context.emit({ type: "done", outcome: "failed" });
+        return;
+      }
+      await context.emit({ type: "usage", usage: { inputTokens: 7, outputTokens: 2, totalTokens: 9, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0 } });
+      afterUsage = read()?.revision;
+      if (mode !== "usage only") context.confirmProviderResponse?.({ providerId: "test",
+        modelId: mode === "different model" ? "other" : "text", generationId: mode === "different generation" ? "other" : "original" });
+      await context.emit({ type: "done", outcome: mode === "cancelled" ? "aborted" : "completed" });
+    });
+    const queued = f.send(sessionId, "direct-key-send");
+    await until(() => ["completed", "failed", "aborted"].includes(f.store.getRun(queued.runId).descriptor.state));
+    expect(send).toHaveBeenCalledOnce();
+    if (!mode.includes("rejection")) expect(afterUsage).toBeDefined();
+    if (mode === "confirmed" || mode === "late rejection") expect(read()).toBeUndefined();
+    else {
+      expect(read()?.value).toMatchObject({ kind: "AUTH_INVALID", credentialGeneration: "key-" + generation });
+      if (mode === "new hold") expect(read()?.revision).not.toBe(before);
+    }
+  });
 
 it("admits only authenticated official Responses API keys for the requested wire model", () => {
   const key = { enabled: true, authenticationState: "authenticated", kind: "custom_endpoint", credentialOrigin: "https://api.openai.com",

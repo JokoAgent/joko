@@ -187,7 +187,7 @@ import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprov
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
 import { assertProvisionalSessionOwner, PROVISIONAL_SESSION_KEY, provisionalConfiguration, readProvisionalSession, SessionPrewarmer, validDraftId } from "./session-prewarm.js";
-import { clearProviderCredentialHold, clearProviderRateLimit, recordProviderCredentialHold, recordProviderRateLimit } from "./provider-rate-limit.js";
+import { captureProviderCredentialTurn, clearProviderRateLimit, recordProviderRateLimit } from "./provider-rate-limit.js";
 import type { CreateFreshReviewerInput, ReviewAuthority, ReviewRuntimeDispatch, ReviewRuntimeOutcome } from "./review-coordinator.js";
 import { canonicalTaskCopyRoot, taskCopyPathKey } from "./task-copy-workspace.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
@@ -1222,6 +1222,7 @@ export class SessionHost {
   #extensionNativeToolAuthorization?: (sessionId: string) => import("@joko/core").NativeToolAuthorization | undefined;
   readonly #resolveMcpAppModelContext: ((sessionId: string) => Promise<McpAppModelContext>) | undefined;
   readonly #pendingDispatchAcceptances = new Map<string, PendingDispatchAcceptance>();
+  readonly #credentialTurns = new WeakMap<AdapterContext["emit"], NonNullable<ReturnType<typeof captureProviderCredentialTurn>>>();
   readonly #partnerLearningTurns = new Map<string, PartnerLearningTurnRecord>();
   readonly #partnerLearningEmissions = new WeakMap<object, PartnerLearningTurnRecord>();
   readonly #partnerLearning: PartnerLearningHostPort | undefined;
@@ -19151,8 +19152,26 @@ export class SessionHost {
           this.#pendingDispatchAcceptances.set(run.descriptor.id, pendingAcceptance);
           if (!reviewReadOnly && nativeSteer === undefined) {
             const profile = this.getSessionRuntimeControl(sessionId).effective;
-            if (profile) this.#captureProviderGroupUsage(run.descriptor.id, sessionId, item.executionOverrides?.providerId && item.executionOverrides.modelId
-              ? { ...profile, providerId: item.executionOverrides.providerId, modelId: item.executionOverrides.modelId } : profile);
+            if (profile) {
+              const selected = item.executionOverrides?.providerId && item.executionOverrides.modelId
+                ? { ...profile, providerId: item.executionOverrides.providerId, modelId: item.executionOverrides.modelId } : profile;
+              this.#captureProviderGroupUsage(run.descriptor.id, sessionId, selected);
+              const groups = this.#providerGroups;
+              if (groups && !sendContext.target.remoteWorkspace) {
+                const turn = captureProviderCredentialTurn(this.#store, {
+                  ...selected,
+                  requireProxyProof: this.#store.getBackend(selected.backendId).descriptor.adapterKind === "codex",
+                  account: () => groups.directory.sources().find(source => source.kind === "local"
+                    && source.backendId === selected.backendId && source.providerId === selected.providerId)?.openAiAccount?.(selected.modelId),
+                  direct: () => !groups.store.binding(sessionId) && !groups.taskModels.binding(sessionId)
+                    && !groups.service.configuredLocalAccountPool(selected) && !groups.store.snapshot(selected).config
+                });
+                if (turn) {
+                  this.#credentialTurns.set(context.emit, turn);
+                  sendContext = { ...sendContext, confirmProviderResponse: turn.confirm };
+                }
+              }
+            }
             this.#providerGroups?.service.turnStarted(sessionId);
               this.#providerGroups?.reporter.leasesChanged();
           }
@@ -20039,6 +20058,9 @@ export class SessionHost {
                 ...(durableMetadata.pi === undefined ? {} : { pi: durableMetadata.pi })
               })
               });
+              if (durablePayload.type === "done") {
+                this.#credentialTurns.get(context.emit)?.finish(durablePayload.outcome === "completed");
+              }
               if (session.descriptor.snooze && durablePayload.type === "message_complete" && durablePayload.role === "assistant"
                 && durablePayload.partnerPrivateOrigin === undefined && this.canSnoozePartnerConversation(session)) {
                 store.wakeSessionAfterAcceptedInput(sessionId, event.emittedAt);
@@ -20054,7 +20076,6 @@ export class SessionHost {
               if (durablePayload.type !== "error" || !durablePayload.terminal || runId === undefined) return;
               const failedItem = store.findQueueItemByRunId(sessionId, runId);
               const failedProviderId = failedItem?.executionOverrides?.providerId ?? session.descriptor.providerId;
-              const failedModelId = failedItem?.executionOverrides?.modelId ?? session.descriptor.modelId;
               recordProviderRateLimit(
                 store,
                 session.descriptor.backendId,
@@ -20062,21 +20083,7 @@ export class SessionHost {
                 durablePayload.error,
                 emittedAt
               );
-              const failedAccount = failedProviderId && failedModelId
-                ? this.#providerGroups?.directory.sources().find(source =>
-                    source.kind === "local" && source.backendId === session.descriptor.backendId && source.providerId === failedProviderId
-                  )?.openAiAccount?.(failedModelId)
-                : undefined;
-              if (failedAccount?.kind === "key") {
-                recordProviderCredentialHold(
-                  store,
-                  session.descriptor.backendId,
-                  failedProviderId,
-                  failedAccount.holdGeneration ?? failedAccount.generation,
-                  durablePayload.error,
-                  emittedAt
-                );
-              }
+              this.#credentialTurns.get(context.emit)?.reject(durablePayload.error, emittedAt);
               const trigger = this.contextRecoveryTrigger(store, sessionId, runId, durablePayload.error);
               if (trigger === undefined) return;
               store.armPendingContextRebuild({
@@ -21755,7 +21762,6 @@ export class SessionHost {
           || backend.adapterKind === ACP_ENGINE_KIND && native.sourceId.startsWith("acp-prompt:");
         if (provesProviderAvailable) {
           clearProviderRateLimit(store, session.descriptor.backendId, providerId);
-          clearProviderCredentialHold(store, session.descriptor.backendId, providerId);
         }
         const remaining = { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens,
           cacheWriteTokens: usage.cacheWriteTokens, totalTokens: usage.totalTokens, costMicros: Math.round(usage.cost * 1_000_000) };
@@ -21826,7 +21832,6 @@ export class SessionHost {
     const nativeSubscriptionValue = native !== undefined && usageMoneyKind === "subscription-value";
     if (provesProviderAvailable) {
       clearProviderRateLimit(store, session.descriptor.backendId, providerId);
-      clearProviderCredentialHold(store, session.descriptor.backendId, providerId);
     }
     const pricingModelId = nativeReferenceRequest ? modelId.replace(/\[[^\]]*\]\s*$/u, "") : modelId;
     const model = backend.models.find((candidate) =>

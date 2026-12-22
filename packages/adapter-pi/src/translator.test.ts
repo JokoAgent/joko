@@ -590,6 +590,27 @@ describe("PiEventTranslator", () => {
     expect(events.filter((event) => event.type === "done")).toEqual([{ type: "done", outcome: "failed" }]);
   });
 
+  it.each(["complete", "other api", "empty", "no usage", "missing id", "incomplete", "aborted", "superseded"])(
+    "attests only a final visible Responses generation to the original dispatch (%s)", async mode => {
+      const confirmProviderResponse = vi.fn();
+      const translator = new PiEventTranslator({ context: { ...context(tmpdir(), [], [], []), confirmProviderResponse },
+        artifactDirectory: tmpdir(), wasAbortRequested: () => mode === "aborted" });
+      const translate = (event: unknown) => translator.translate(event as PiRpcEvent);
+      await translate({ type: "agent_start" });
+      const message = { role: "assistant", provider: "original", model: "model",
+        api: mode === "other api" ? "openai-completions" : "openai-responses",
+        rawStopReason: mode === "incomplete" ? "incomplete" : "completed", stopReason: "stop",
+        responseId: mode === "missing id" ? "" : "resp-1", usage: { input: 1, output: mode === "no usage" ? 0 : 2 },
+        content: [{ type: "text", text: mode === "empty" ? " " : "answer" }] };
+      await translate({ type: "message_end", message });
+      if (mode === "superseded") await translate({ type: "message_end", message: { ...message, responseId: undefined } });
+      expect(confirmProviderResponse).not.toHaveBeenCalled();
+      await translate({ type: "agent_end" });
+      await translate({ type: "agent_settled" });
+      if (mode === "complete") expect(confirmProviderResponse).toHaveBeenCalledExactlyOnceWith({ providerId: "original", modelId: "model" });
+      else expect(confirmProviderResponse).not.toHaveBeenCalled();
+    });
+
   it.each(["queued", "wrong call", "read tool", "rejected", "visible"] as const)(
     "classifies the empty final reply using the matching Worker dispatch receipt (%s)", async mode => {
       const events: EventPayload[] = [], metadata: AdapterEventMetadata[] = [];

@@ -28,6 +28,10 @@ export interface ManagedProviderRouteOwner {
 export interface ManagedProviderOperationLease {
   /** Private, short-lived evidence for the original Codex turn. Never a retry grant. */
   readonly hasUpstreamServerError?: (threadId: string, turnId: string) => boolean;
+  /** A completed root Responses request may corroborate a successful native turn. */
+  readonly completedResponse?: (threadId: string, turnId: string) => {
+    readonly providerId: string; readonly modelId: string; readonly generationId: string;
+  } | undefined;
   /** A started Responses stream reached clean EOF without a terminal event. */
   readonly hasUpstreamStreamInterruption?: (threadId: string, turnId: string) => boolean;
   /** Idempotently revokes only this operation and aborts its in-flight requests. */

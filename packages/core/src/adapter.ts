@@ -56,6 +56,10 @@ export interface PartnerLearningTurnHandle {
 export type AcceptedNativeTurnOutcome = "in_progress" | "completed" | "aborted" | "failed";
 
 export interface AdapterContext {
+  /** Private, attempt-scoped observation. Never serialize credential generations into events. */
+  readonly confirmProviderResponse?: (response: {
+    readonly providerId: string; readonly modelId: string; readonly generationId?: string;
+  }) => void;
   /** Service-issued reverse tool channel; never supplied by a model or client. */
   readonly hostedExecution?: import("./hosted-execution.js").HostedExecution;
   readonly nativeToolAuthorization?: import("./native-tool-authorization.js").NativeToolAuthorization;

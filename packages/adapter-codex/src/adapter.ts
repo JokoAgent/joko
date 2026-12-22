@@ -5553,6 +5553,15 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
                 ? runtime.activeTurnContext ?? runtime.context
                 : event.type === "done" && plan?.context.registerCompletedPlanReview !== undefined ? plan.context : runtime.context;
               const emit = learningTurn?.emit ?? eventContext.emit;
+              if (method === "turn/completed" && event.type === "done" && event.outcome === "completed"
+                && !runtime.remote && runtime.runtimePolicy === "standard" && runtime.managedOperation
+                && runtime.managedOperation.id === eventContext.operationId && threadIdFromParams(params) === runtime.threadId
+                && isJsonObject(params) && isJsonObject(params["turn"]) && params["turn"]["status"] === "completed"
+                && params["turn"]["error"] == null && params["turn"]["id"] === turnIdFromParams(params)) {
+                const turnId = turnIdFromParams(params);
+                const proof = turnId && runtime.managedOperation.lease?.completedResponse?.(runtime.threadId, turnId);
+                if (proof) eventContext.confirmProviderResponse?.(proof);
+              }
               await emit(event, {
                 namespace: "codex.app_server",
                 fields: { method, ...(event.type === "message_complete" && event.nativeHistory?.identity

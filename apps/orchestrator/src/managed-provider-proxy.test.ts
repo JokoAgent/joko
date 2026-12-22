@@ -1605,6 +1605,22 @@ describe("Managed Provider native proxy", () => {
       try { expect(evidence("thread", "turn")).toBe(false); } finally { expired.mockRestore(); }
 
       const created = chatEvent({ type: "response.created", response: { id: "original", status: "in_progress", output: [] } });
+      const completed = chatEvent({ type: "response.completed", response: { id: "original", status: "completed" } });
+      for (const body of [completed, created + completed.replace("original", "unrelated"),
+        created + completed.replace('"status":"completed"', '"status":"incomplete"'), created + failure]) {
+        f.respondWith(body);
+        expect(await request()).toBe(body);
+        expect(lease.completedResponse!("thread", "turn")).toBeUndefined();
+      }
+      f.respondWith(created + tool + completed);
+      await request();
+      expect(lease.completedResponse!("thread", "turn")).toEqual({
+        providerId: f.owner.providerId, modelId: f.owner.modelId, generationId: expect.any(String)
+      });
+      expect(lease.completedResponse!("another", "turn")).toBeUndefined();
+      expect(lease.completedResponse!("thread", "another")).toBeUndefined();
+      await request({ ...metadata, request_kind: "compact" });
+      expect(lease.completedResponse!("thread", "turn")).toBeUndefined();
       f.respondWith(created + tool);
       expect(await request()).toBe(created + tool);
       expect(interrupted("thread", "turn")).toBe(true);
