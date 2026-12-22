@@ -259,6 +259,7 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
         </div>)}
         {share.members.map(row => {
           const note = share.memberNotes.find(item => item.memberId === row.memberId);
+          const budget = share.memberBudgets.find(item => item.memberId === row.memberId);
           const originalName = row.person?.name ?? row.memberId;
           return <div className="provider-sharing-person" key={row.memberId}>
           <div className="provider-sharing-person-heading"><strong>{note?.text || originalName}</strong>{note?.text && <small>{originalName}</small>}<Pill>{text.state(row.status)}</Pill></div>
@@ -266,8 +267,8 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
             {note && <ProviderShareNoteEditor key={`${row.generation}:${note.revision}`} name={originalName} note={note.text}
               disabled={disabled || error} language={language} onSave={value => saveNote(share, row, note.revision, value)} />}
             <Button disabled={disabled} onClick={() => member(share, row, "remove")}>{text.remove}</Button></div>
-          <RemoteModelAccessEditor key={`${share.shareId}:${row.memberId}:${row.generation}`} member disabled={disabled} language={language}
-            budget={share.memberBudgets.find(item => item.memberId === row.memberId)}
+          <RemoteModelAccessEditor key={`${share.shareId}:${row.memberId}:${row.generation}:${budget?.clearOnly}`} member disabled={disabled} language={language}
+            budget={budget}
             models={share.availableModels.flatMap(model => model.key ? [{ id: model.key.modelId, name: model.displayName || model.key.modelId }] : [])}
             selected={readRemoteModelAccess(row.modelAccess)} providerSelected={readRemoteModelAccess(share.providerModelAccess)}
             onSave={(models, budget) => action(async signal => { await api.modelAccess({ operationId: randomUuid(), shareId: share.shareId, memberId: row.memberId, ...(budget ? { budget } : {}),

@@ -110,7 +110,10 @@ export class ProviderSharingHost {
     const result = this.options.store.runOperation({ id: id(input.operationId), kind: "provider_share_model_access", body }, () => {
       if (budget) {
         const share = this.records.get(body.shareId), previous = share.members.find(row => row.id === body.memberId)?.budget;
-        const models = this.options.native.availableRemoteModels(share.backendId, share.providerId);
+        const { models, supportsMemberLimits } = this.options.native.sharedModelAccess(share.backendId, share.providerId);
+        if (!supportsMemberLimits && (budget.enabled || budget.rules.length || budget.recommendedModel)) {
+          throw new ConnectError("Member model limits are unavailable for this account.", Code.FailedPrecondition);
+        }
         checkBudgetModels(budget, previous, models.flatMap(model => model.key ? [model.key.modelId] : []));
       }
       return this.records.setModelAccess(body.shareId, body.memberId, body.revision, body.generation, modelIds, budget).id;
@@ -295,10 +298,10 @@ export class ProviderSharingHost {
   }
   owned(share: ProviderSharingShareRecord): contract.ProviderSharingOwned {
     const members = share.members.filter(member => member.status === "active" || member.status === "paused");
-    const availableModels = [...this.options.native.availableRemoteModels(share.backendId, share.providerId)];
+    const { models: availableModels, supportsMemberLimits } = this.options.native.sharedModelAccess(share.backendId, share.providerId);
     const selected = this.options.native.settings.modelIds(share.backendId, share.providerId);
     const allowed = availableModels.flatMap(model => model.key && (!selected || selected.includes(model.key.modelId)) ? [model.key.modelId] : []);
-    const preview = members.length ? this.#budgets(share) : undefined;
+    const preview = supportsMemberLimits && members.length ? this.#budgets(share) : undefined;
     return create(contract.ProviderSharingOwnedSchema, { shareId: share.id, generation: BigInt(share.generation), backendId: share.backendId, providerId: share.providerId,
       providerName: share.providerName, owner: toPerson(share.owner), revision: BigInt(share.revision), members: members.map(publicMember),
       memberNotes: members.map(member => ({ memberId: member.id, text: member.ownerNote?.text ?? "", revision: BigInt(member.ownerNote?.revision ?? 0) })),
@@ -306,7 +309,9 @@ export class ProviderSharingHost {
       invitations: this.records.invitations(share.id).map(row => ({ linkId: row.digest, expiresAtMs: BigInt(row.expiresAt) })),
       reshares: this.records.reshares().filter(row => row.shareId === share.id).map(publicReshare),
       providerModelAccess: contract.toRemoteModelAccess(selected), availableModels,
-      memberBudgets: preview ? members.map(member => preview(member, allowed)) : [],
+      memberBudgets: preview ? members.map(member => preview(member, allowed)) : members.flatMap(member => member.budget ? [{
+        memberId: member.id, clearOnly: true, policy: { ...member.budget, rules: [...member.budget.rules] }
+      }] : []),
       visibility: share.visibility ?? { quota: false, usage: false } });
   }
   preview(share: ProviderSharingShareRecord, state: string, expiresAt = 0): contract.ProviderSharingPreview {

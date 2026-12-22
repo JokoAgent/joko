@@ -30,6 +30,21 @@ export function ProviderMemberBudget({ view, value, models, disabled, zh, onChan
   readonly view: ProviderSharingMemberBudget; readonly value: BudgetDraft; readonly models: readonly Model[];
   readonly disabled?: boolean; readonly zh: boolean; readonly onChange: (draft: BudgetDraft) => void;
 }): JSX.Element {
+  if (view.clearOnly) {
+    const saved = budgetDraft(view);
+    return <fieldset className="provider-member-budget" disabled={disabled}>
+      <legend>{zh ? "成员模型用量限制" : "Member model limits"}</legend>
+      <p>{zh ? "此账号目前不支持编辑用量限制。保存模型权限会保留原设置，除非你选择清除。" :
+        "You can’t edit limits on this account right now. Saving model access keeps the existing settings unless you choose to clear them."}</p>
+      {saved.recommendedModel && <p className="provider-budget-reading">{zh ? "推荐模型" : "Recommended model"} · {saved.recommendedModel}</p>}
+      {saved.rules.map(rule => <p key={rule.id} className="provider-budget-reading">
+        {rule.modelId} · {rule.maxPercent}% · {saved.enabled ? zh ? "已启用" : "Enabled" : zh ? "草稿" : "Draft"}
+      </p>)}
+      <label><input type="checkbox" checked={!value.enabled && !value.rules.length && !value.recommendedModel}
+        onChange={event => onChange(event.target.checked ? { ...saved, enabled: false, recommendedModel: "", rules: [] } : saved)} />
+        {zh ? "清除该成员的限制和推荐模型" : "Clear this member’s limits and recommendation"}</label>
+    </fieldset>;
+  }
   const ids = new Set(models.map(model => model.id));
   const options = models.filter(model => key(model.id) && (key(model.id) === model.id || !ids.has(key(model.id))));
   const taken = (id: string, except?: string) => value.rules.some(rule => rule.id !== except && key(rule.modelId) === key(id));

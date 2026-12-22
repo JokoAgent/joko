@@ -305,12 +305,16 @@ export class HostedAgentRuntime {
     assertCurrent();
     return { models, catalog, assertCurrent };
   }
-  availableRemoteModels(backendId: string, providerId: string): readonly contract.ModelDescriptor[] {
+  sharedModelAccess(backendId: string, providerId: string) {
     // The owner edits the group's range before the Provider and member
     // restrictions apply. An empty group must not expose the anchor's models.
     const group = this.#sharedGroup(backendId, providerId);
-    const models = group?.models ?? this.#factories.get(backendId)?.models().filter(model => model.providerId === providerId) ?? [];
-    return models.map(model => toProtoModelDescriptor(backendId, model));
+    const factory = this.#factories.get(backendId);
+    const models = group?.models ?? factory?.models().filter(model => model.providerId === providerId) ?? [];
+    // Isolated plugin tasks can be shared without supporting a metered
+    // account. Never infer budget support from the presence of a model.
+    return { models: models.map(model => toProtoModelDescriptor(backendId, model)),
+      supportsMemberLimits: !!group || !!factory && !factory.ordinaryTasksOnly };
   }
   sharingUsage(query: import("@joko/store").ProviderGroupUsageQuery) {
     return new ProviderGroupUsageStore(this.#options.store, `provider-sharing:${this.#options.nodeId ?? "node"}`)

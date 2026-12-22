@@ -116,6 +116,8 @@ message ProviderSharingMemberBudget {
   ProviderSharingBudgetPolicy policy = 2;
   ProviderSharingBudgetStatus status = 3;
   repeated ProviderSharingBudgetUsage model_usage = 4;
+  // The host can only remove this previously saved policy, not edit it.
+  bool clear_only = 5;
 }
 message ProviderSharingPreview {
   string host_origin = 1; string host_server_id = 2; string share_id = 3; string backend_id = 4;

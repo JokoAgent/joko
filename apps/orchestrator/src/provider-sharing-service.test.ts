@@ -32,6 +32,7 @@ import { createHostedAgentSourceController } from "./hosted-agent-source-control
 const hash = (value: string) => createHash("sha256").update(value).digest("hex"), signal = () => new AbortController().signal;
 async function fixture(options: { readonly backendId?: string; readonly origin?: string | (() => string); readonly createNative?: (creation: HostedAgentBackendCreation) => BackendAdapter | Promise<BackendAdapter>;
   readonly resolveSharedProvider?: HostedAgentRuntimeOptions["resolveSharedProvider"];
+  readonly pluginEngine?: boolean;
   readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
   readonly clock?: ProviderShareClock } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-provider-sharing-service-"))), database = new OperationalStore(":memory:"), connections = new ConnectionManager(database);
@@ -49,8 +50,9 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
     ...(options.resolveSharedProvider && { resolveSharedProvider: options.resolveSharedProvider }),
     authenticateGuest: context => sharing.authenticateNative(context),
     factories: [{ backendId, providerIds: () => ["provider", "foreign-provider"], isolatedGuests: () => true,
+      ...(options.pluginEngine && { ordinaryTasksOnly: true as const }),
       models: () => models,
-      describe: () => ({ adapterKind: "native-test", providers: [] }), create: async creation => {
+      describe: () => ({ adapterKind: options.pluginEngine ? "plugin-acp" : "native-test", providers: [] }), create: async creation => {
         await beforeCreate?.(); if (options.createNative) return options.createNative(creation);
         return { id: backendId, hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
           createSession: async (_input: CreateNativeSessionInput, context: AdapterContext) => { captured = context; return { opaqueRef: `private-native-${++created}`, nativeSessionId: `sdk-${created}`, generation: 1 }; },
@@ -297,6 +299,42 @@ it("offers and validates member limits against the same group catalog the guest 
     groupModels = undefined;
     expect((await current()).availableModels.map(model => model.key?.modelId)).toEqual(["model"]);
     expect((await current()).memberBudgets[0]).toMatchObject({ policy: { recommendedModel: "group-only" }, status: { recommendedModel: "" } });
+  } finally { await f.close(); }
+});
+
+it("keeps isolated plugin model access independent of member limits and lets the owner retire an older policy", async () => {
+  const f = await fixture({ pluginEngine: true });
+  try {
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const rpc = ownerClient(f, "Bearer private-owner-key");
+    const original = (await rpc.listProviderShares({})).owned[0]!;
+    expect(original.memberBudgets).toEqual([]);
+    expect(original.availableModels.map(model => model.key?.modelId)).toEqual(["model"]);
+    const input = { shareId: received.shareId, memberId: received.memberId, expectedRevision: original.revision,
+      memberGeneration: original.members[0]!.generation, access: contract.toRemoteModelAccess(["model"]) };
+    const budget = { basis: "member-input-output-7d" as const, enabled: true, recommendedModel: "",
+      rules: [{ id: "original", modelId: "model", maxPercent: 35 }] };
+    for (const enabled of [true, false]) {
+      await expect(rpc.setProviderShareModelAccess({ ...input, operationId: crypto.randomUUID(), budget: { ...budget, enabled } }))
+        .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    }
+    const allowed = (await rpc.setProviderShareModelAccess({ ...input, operationId: "select-plugin-model" })).share!;
+    expect(allowed.members[0]?.generation).toBe(input.memberGeneration + 1n);
+    expect(allowed.memberBudgets).toEqual([]);
+    // A previous host may already have saved a policy. Reading it or
+    // changing access from an older client must never silently erase it.
+    f.sharing.records.setModelAccess(input.shareId, input.memberId, Number(allowed.revision),
+      Number(allowed.members[0]!.generation), ["model"], budget);
+    const old = (await rpc.listProviderShares({})).owned[0]!;
+    expect(old.memberBudgets).toMatchObject([{ memberId: input.memberId, clearOnly: true, policy: budget }]);
+    const kept = (await rpc.setProviderShareModelAccess({ ...input, operationId: "edit-plugin-access",
+      access: contract.toRemoteModelAccess([]), expectedRevision: old.revision, memberGeneration: old.members[0]!.generation })).share!;
+    expect(kept.memberBudgets[0]?.policy).toMatchObject(budget);
+    const cleared = (await rpc.setProviderShareModelAccess({ ...input, operationId: "clear-plugin-rule",
+      access: contract.toRemoteModelAccess([]), expectedRevision: kept.revision, memberGeneration: kept.members[0]!.generation,
+      budget: { ...budget, enabled: false, rules: [] } })).share!;
+    expect(cleared.memberBudgets).toEqual([]);
+    expect(contract.readRemoteModelAccess(cleared.members[0]!.modelAccess)).toEqual([]);
   } finally { await f.close(); }
 });
 

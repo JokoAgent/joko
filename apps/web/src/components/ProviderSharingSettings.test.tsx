@@ -544,6 +544,39 @@ it("previews the member's seven-day model limits and saves only the current memb
   expect(container.textContent).not.toContain("Add model limit");
 });
 
+it("keeps an unsupported member policy until the owner explicitly clears it on the original grant", async () => {
+  const f = fixture(), share = f.value.owned[0]!;
+  const modelAccess = vi.fn<contract.ProviderSharingApi["modelAccess"]>(async () => create(contract.SetProviderShareModelAccessResponseSchema));
+  Object.assign(f.api, { modelAccess });
+  share.revision = 8n;
+  share.members[0]!.modelAccess = contract.toRemoteModelAccess([]);
+  share.memberBudgets = [create(contract.ProviderSharingMemberBudgetSchema, {
+    memberId: "member", clearOnly: true, policy: { enabled: true, basis: "member-input-output-7d", recommendedModel: "small",
+      rules: [{ id: "original", modelId: "large", maxPercent: 35 }] }
+  })];
+  const { container } = await mount(f);
+  const section = container.querySelector(".provider-member-budget")!;
+  expect(section.textContent).toContain("large · 35% · Enabled");
+  expect(section.textContent).toContain("Recommended model · small");
+  expect(section.querySelector("select, input[type=number]")).toBeNull();
+  expect(section.textContent).not.toContain("Add model limit");
+  const clear = section.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+  const save = button(container, "Save model access");
+  expect(clear.checked).toBe(false);
+  expect(save.disabled).toBe(true);
+  await act(async () => clear.click());
+  expect(save.disabled).toBe(false);
+  await act(async () => clear.click());
+  expect(save.disabled).toBe(true);
+  expect(modelAccess).not.toHaveBeenCalled();
+  await act(async () => clear.click());
+  await act(async () => save.click());
+  expect(modelAccess).toHaveBeenCalledWith(expect.objectContaining({ shareId: "share", memberId: "member",
+    expectedRevision: 8n, memberGeneration: 1n, access: contract.toRemoteModelAccess([]),
+    budget: { basis: "member-input-output-7d", enabled: false, recommendedModel: "", rules: [] }
+  }), expect.any(AbortSignal));
+});
+
 it("shows only the active member's limits without requesting their optional usage history and rejects forged progress", async () => {
   const f = fixture();
   f.list.mockResolvedValue(create(contract.ListProviderSharesResponseSchema, { received: [{ joinId: "accepted", providerName: "Shared engine", state: "active" }] }));
