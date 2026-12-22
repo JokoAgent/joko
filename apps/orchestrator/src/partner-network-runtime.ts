@@ -716,6 +716,9 @@ export class PartnerNetworkRuntime {
     const available = [...new Map(relevant.flatMap(message => message.attachments).map(attachment => [attachment.id, attachment])).values()], requested = this.#requestedAttachments(work);
     const result: PartnerGroupAttachment[] = [], attachments: contract.PartnerNetworkAttachment[] = [];
     const restrictedChat = chatOnly || work.job.accessMode === "chat";
+    const capabilities = !restrictedChat && work.sessionId && available.length
+      ? this.options.store.getBackend(this.options.store.getSession(work.sessionId).descriptor.backendId).descriptor.capabilities
+      : undefined;
     // The existing media transfer admits at most 100 MiB. Bound the whole model turn before allocating or downloading.
     const maximum = restrictedChat ? 20n * 1024n * 1024n : 100n * 1024n * 1024n;
     let bytes = 0n, images = 0;
@@ -725,6 +728,10 @@ export class PartnerNetworkRuntime {
         /^image\/(?:png|jpeg|gif|webp)$/u.test(attachment.mediaType) && attachment.sizeBytes <= 5n * 1024n * 1024n && images < 40 ||
         attachment.mediaType === "application/pdf" && attachment.sizeBytes <= 20n * 1024n * 1024n ||
         (attachment.mediaType.startsWith("text/") || ["application/json", "application/xml"].includes(attachment.mediaType)) && attachment.sizeBytes <= 1024n * 1024n;
+      if (capabilities && capabilities.get(image ? "input.image" : "input.file")?.supported !== true) {
+        delivery?.unavailable.push({ name: attachment.name, status: "unsupported-by-backend" });
+        continue;
+      }
       if (attachment.sizeBytes < 1n || !supported || bytes + attachment.sizeBytes > maximum || attachments.length >= 40) {
         delivery?.unavailable.push({ name: attachment.name, status: !supported ? "unsupported-in-chat-access" : "unavailable-in-turn-budget" }); continue;
       }

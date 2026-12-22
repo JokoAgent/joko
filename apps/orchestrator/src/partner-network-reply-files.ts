@@ -19,7 +19,8 @@ const local = /^(?:file|xdt-file|sandbox):|^[a-z]:[\\/]/iu;
 const scheme = /^[a-z][\w+.-]*:/iu;
 
 function localLink(url: string) {
-  return local.test(url) || !scheme.test(url) && !/^[#?]/u.test(url) && (/[\\/]/u.test(url) || /\.[a-z0-9]{1,12}$/iu.test(url.replace(lineNumber, "")));
+  const target = url.replace(lineNumber, "");
+  return local.test(url) || !scheme.test(target) && !/^[#?]/u.test(target) && (/[\\/]/u.test(target) || /\.[a-z0-9]{1,12}$/iu.test(target));
 }
 
 /** Parse rendered links only. Examples in code and ordinary web URLs never

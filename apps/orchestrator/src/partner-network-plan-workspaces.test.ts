@@ -44,6 +44,9 @@ it("takes only rendered local deliverables, preserving code examples and public 
   const links = networkReplyLinks("See ![plot](figure.png) [file](sandbox:/tmp/result.txt) [source](tool.ts:3) [online](https://example.test/a) " + example);
   expect(links.links).toEqual(["figure.png", "sandbox:/tmp/result.txt"]);
   expect(links.text).toBe("See plot file source [online](https://example.test/a) " + example);
+  expect(networkReplyLinks("[file](report.md:12:8) [remote](https://example.test:443) [mail](mailto:a@example.com)")).toEqual({
+    text: "file [remote](https://example.test:443) [mail](mailto:a@example.com)", links: [], labels: [{ url: "report.md:12:8", start: 0, end: 4 }]
+  });
   for (const unsafe of ["../secret.txt", "a%2fb.txt", "file://elsewhere/file.txt", "xdt-file://open?remoteHostId=foreign&path=/tmp/a", "a/.env", "report.txt:stream", "//host/share.txt"]) {
     expect(() => networkReplyFileName(tmpdir(), unsafe)).toThrow();
   }

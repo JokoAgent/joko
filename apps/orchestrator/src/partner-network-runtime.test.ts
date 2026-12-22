@@ -1429,8 +1429,17 @@ describe("Built-in conversation authority and execution", () => {
       { roomId: f.room.id, joinId: f.joined.joinId, action: "read", mediaId: reply.attachments[0]!.id }), authority());
     expect(new TextDecoder().decode(read.data)).toBe("Public result");
     guest = true;
-    await f.manage("set-access", actor.id, "tools"); await f.foreignSend("Read the previous file");
+    const media = vi.spyOn(f.host, "media"), send = vi.spyOn(f.adapter, "send");
+    await f.manage("set-access", actor.id, "tools");
+    const source = await f.foreignSend("Read the previous file");
     await f.network.tick(); await finished(f);
+    const execution = f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id);
+    expect(execution).toMatchObject({ status: "completed", accessMode: "tools", failureCode: "" });
+    expect(media.mock.calls.some(([request]) => request.action === "read")).toBe(false);
+    const prompt = send.mock.calls.find(([input]) => input.text.includes("Read the previous file"))?.[0];
+    expect(prompt?.text).toContain("unsupported-by-backend");
+    expect(prompt?.files).toEqual([]);
+    expect(messages()).toHaveLength(2);
     expect(messages().at(-1)!.text).toContain("Guest previous");
     expect(messages().at(-1)!.attachments).toEqual([]);
   }, 20_000);
