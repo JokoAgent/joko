@@ -53,6 +53,26 @@ it("refreshes a peer's settlement without reinserting its receipt or discarding 
   expect(peer.list().map(entry => entry.request)).toEqual([other]);
 });
 
+it("retains a main share through reply display and requires the exact reply receipt after a restart", async () => {
+  let disk: string | null = null;
+  const open = () => new PartnerNetworkSendJournal({ getItem: () => disk, setItem: (_key, value) => { disk = value; } }, "phone");
+  const journal = open(); await journal.initialize();
+  const request = create(SendPartnerNetworkRequestSchema, { operationId: "reply", roomId: "team", joinId: "original", threadRootId: "root", text: "Report" });
+  await expect(journal.prepare({ ...request, threadRootId: "" }, 10, { shareToMain: true })).rejects.toThrow();
+  await journal.prepare(request, 10, { shareToMain: true });
+  await expect(journal.prepare(request, 10)).rejects.toThrow();
+  await journal.acknowledge(request.operationId, "accepted");
+  await journal.displayed(new Set(["accepted"]), request);
+  const resumed = open();
+  expect(await resumed.initialize()).toEqual([{ request, createdAt: 10, messageId: "accepted", shareToMain: true }]);
+  await expect(resumed.finishShare("reply", "different")).rejects.toThrow();
+  await resumed.finishShare("reply", "accepted");
+  const id = await resumed.prepareShare(request, "posted");
+  await expect(resumed.prepareShare({ ...request, joinId: "replacement" }, "posted")).rejects.toThrow();
+  await resumed.finishShare(id, "posted");
+  expect(await open().initialize()).toEqual([]);
+});
+
 it("settles a displayed message only for the matching room and membership", async () => {
   let disk: string | null = null;
   const journal = new PartnerNetworkSendJournal({ getItem: () => disk, setItem: (_key, value) => { disk = value; } }, "phone");

@@ -773,7 +773,7 @@ export class PartnerNetworkStore {
     return this.operation(input.roomId, input.ownerId, input.operationId, input, () => {
       const { room, actor } = this.assertJoined(input.roomId, input.ownerId); this.#active(room); const reply = this.message(room.id, input.sourceId);
       if (room.chatMode === "topic" || reply.deleted || !reply.threadRootId || this.message(room.id, reply.threadRootId).deleted) throw new PartnerNetworkStoreError("denied");
-      this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text: `↪ ${reply.authorName}: ${reply.text.slice(0, 240)}`,
+      this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text: "",
         mentions: [], threadRootId: "", quoteId: "", attachments: [], kind: "thread-share", threadShareId: reply.id });
       return this.#save(room);
     });

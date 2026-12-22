@@ -51,7 +51,8 @@ function networkActor(actor: NetworkActor, room: NetworkRoom, requesterId?: stri
         idleGuestRepliesPaused: partnerNetworkIdleGuestRepliesPaused(actor) } : {}) });
 }
 export function networkMessage(message: NetworkMessage, readerId?: string): contract.PartnerNetworkMessage {
-  return create(contract.PartnerNetworkMessageSchema, { ...message, sequence: BigInt(message.sequence), createdAtMs: BigInt(message.createdAt),
+  // Older rows stored a preview. The current authorized source is the only share body.
+  return create(contract.PartnerNetworkMessageSchema, { ...message, text: message.kind === "thread-share" ? "" : message.text, sequence: BigInt(message.sequence), createdAtMs: BigInt(message.createdAt),
     attachments: message.attachments.map(networkAttachment), ...(message.task ? { task: networkTaskCard({ ...message.task, sessionId: message.task.ownerId === readerId ? message.task.sessionId : "" }) } : { task: undefined }) });
 }
 function networkTaskCard(card: NetworkTaskCard): contract.PartnerNetworkTaskCard { return create(contract.PartnerNetworkTaskCardSchema, { ...card, revision: BigInt(card.revision), execution: BigInt(card.execution) }); }

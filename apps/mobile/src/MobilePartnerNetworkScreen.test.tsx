@@ -472,6 +472,8 @@ it("quotes the selected reply inside its own topic without offering a quote on t
   const { container } = await mount(f, { ...f.api, getPartnerNetwork: get }); await click(f.room.name);
   expect(container.textContent).not.toContain(m.quote);
   await click(m.thread);
+  expect(document.body.textContent).not.toContain(m.alsoShare);
+  expect(document.body.textContent).not.toContain(m.shareToMain);
   await fill("yes");
   await click(m.quote, container.querySelector('[data-message-id="answer"]')!.parentElement!);
   await click(m.send);
@@ -819,6 +821,70 @@ it("refreshes hidden mobile groups on conflict and restores the selected revisio
   await click("Close", dialog);
   expect(document.body.textContent).toContain("Renamed · Unread");
   expect(read).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it("recovers only the main share after the original thread reply is acknowledged", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.id = "room-with-share"; f.room.joinId = "original"; f.room.chatMode = "standard";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "original-root", text: "Root", sequence: 1n, authorId: "owner" }));
+  f.send.mockImplementation(async request => {
+    const message = create(contract.PartnerNetworkMessageSchema, { id: "posted", text: request.text, threadRootId: request.threadRootId, authorId: f.room.selfId, sequence: 2n });
+    f.rows.push(message); return create(contract.SendPartnerNetworkResponseSchema, { message });
+  });
+  const shares: unknown[] = [];
+  const manage = vi.fn(async (request: contract.ManagePartnerNetworkRequest) => {
+    if (request.action === "share-thread") {
+      shares.push(request);
+      if (shares.length === 1) throw new ConnectError("ack lost", Code.Unavailable);
+    }
+    return create(contract.ManagePartnerNetworkResponseSchema, { room: f.room });
+  });
+  Object.assign(f.api, { managePartnerNetwork: manage });
+  const first = await mount(f); await click("Shared room"); await click(m.thread);
+  expect(document.querySelector('[role="checkbox"]')?.getAttribute("aria-checked")).toBe("false");
+  await click(m.alsoShare); await fill("Thread report"); await click(m.send);
+  expect(f.send).toHaveBeenCalledOnce();
+  expect(shares).toEqual([expect.objectContaining({ action: "share-thread", roomId: f.room.id, joinId: "original",
+    value: "posted", operationId: "thread-share:posted" })]);
+  expect(document.body.textContent).toContain(m.sharePending);
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Message"]')!.value).toBe("");
+  await act(async () => first.root.unmount()); roots.splice(roots.indexOf(first.root), 1);
+  await mount(f); await click("Shared room"); await click(m.thread);
+  expect(shares).toHaveLength(1);
+  await click(m.retryShare);
+  expect(shares).toEqual([shares[0], shares[0]]);
+  expect(document.body.textContent).not.toContain(m.sharePending);
+  expect(f.send).toHaveBeenCalledOnce();
+  expect(await new contract.PartnerNetworkSendJournal(f.storage, "authority:browser").initialize()).toEqual([]);
+});
+
+it("shows only the live shared source, opens its thread and can stop retrying an independent share", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.id = "share-view"; f.room.chatMode = "standard";
+  const root = { id: "root", authorId: "owner", text: "Root", sequence: 1n };
+  const sharedReply = { id: "source", authorId: "partner", authorName: "Nova", threadRootId: root.id, sequence: 2n,
+    text: "Current source", attachments: [{ id: "report", name: "result.pdf", mediaType: "application/pdf", sizeBytes: 10n }] };
+  const get = vi.fn(async ({ threadRootId }: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema, {
+    snapshot: { room: f.room, messages: threadRootId ? [root, sharedReply] : [root,
+      { id: "card", kind: "thread-share", authorId: "owner", text: "Stale excerpt", sequence: 3n, threadShareId: sharedReply.id, sharedReply },
+      { id: "deleted-share", kind: "thread-share", text: "Hidden excerpt", threadShareId: "missing", sequence: 4n }] }
+  }));
+  const manage = vi.fn(async (request: contract.ManagePartnerNetworkRequest) => {
+    if (request.action === "share-thread") throw new ConnectError("closed", Code.PermissionDenied);
+    return create(contract.ManagePartnerNetworkResponseSchema, { room: f.room });
+  });
+  Object.assign(f.api, { getPartnerNetwork: get, managePartnerNetwork: manage });
+  await mount(f); await click("Shared room");
+  expect(document.body.textContent).toContain("Current source"); expect(document.body.textContent).toContain("result.pdf");
+  expect(document.body.textContent).toContain(m.sourceUnavailable); expect(document.body.textContent).not.toContain("excerpt");
+  native.scrollToIndex.mockClear();
+  const open = Array.from(document.querySelectorAll("button")).find(button => button.textContent === m.replies)!;
+  await act(async () => { open.click(); await pause(); });
+  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
+  await click(m.shareToMain);
+  expect(manage).toHaveBeenCalledWith(expect.objectContaining({ action: "share-thread", value: "source", operationId: "thread-share:source" }), expect.anything());
+  await click(m.cancelShare); expect(document.body.textContent).not.toContain(m.sharePending);
   expect(f.send).not.toHaveBeenCalled();
 });
 

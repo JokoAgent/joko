@@ -1,4 +1,4 @@
-import { fromJsonString, toJsonString } from "@bufbuild/protobuf";
+import { create, fromJsonString, toJsonString } from "@bufbuild/protobuf";
 import { SendPartnerNetworkRequestSchema, type SendPartnerNetworkRequest } from "./gen/joko/v1/partner_network_pb.js";
 import { serializeLocalReceipt } from "./local-receipt-lock.js";
 
@@ -11,11 +11,13 @@ export interface PartnerNetworkOutboxEntry {
   readonly createdAt: number;
   readonly messageId?: string;
   readonly rejected?: boolean;
+  readonly shareToMain?: true;
 }
 interface StoredEntry {
   readonly request: string;
   readonly createdAt: number;
   readonly messageId?: string;
+  readonly shareToMain?: true;
   readonly delivery?: "prepared" | "first-attempt" | "retried" | "rejected";
 }
 const validId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
@@ -53,6 +55,7 @@ export class PartnerNetworkSendJournal {
         const request = fromJsonString(SendPartnerNetworkRequestSchema, entry.request);
         if (!validId.test(request.operationId) || !Number.isSafeInteger(entry.createdAt) || entry.createdAt < 0
           || entries.has(request.operationId) || entry.messageId !== undefined && !validId.test(entry.messageId)
+          || entry.shareToMain !== undefined && (entry.shareToMain !== true || !validId.test(request.threadRootId) || request.topicPost)
           || entry.delivery !== undefined && !["prepared", "first-attempt", "retried", "rejected"].includes(entry.delivery)) throw new Error("The conversation outbox is invalid.");
         entries.set(request.operationId, entry);
       }
@@ -62,16 +65,17 @@ export class PartnerNetworkSendJournal {
   }
   list(): readonly PartnerNetworkOutboxEntry[] {
     return [...this.#entries.values()].map(entry => ({ request: fromJsonString(SendPartnerNetworkRequestSchema, entry.request), createdAt: entry.createdAt,
+      ...(entry.shareToMain ? { shareToMain: true as const } : {}),
       ...(entry.messageId ? { messageId: entry.messageId } : entry.delivery === "rejected" ? { rejected: true } : {}) }));
   }
   has(operationId: string): boolean { return this.#entries.has(operationId); }
-  async prepare(request: SendPartnerNetworkRequest, createdAt = Date.now(), tracked?: { readonly replaceRejected?: string }): Promise<void> {
+  async prepare(request: SendPartnerNetworkRequest, createdAt = Date.now(), tracked?: { readonly replaceRejected?: string; readonly shareToMain?: true }): Promise<void> {
     if (!this.#loaded) throw new Error("Read the original conversation outbox before sending.");
     const id = request.operationId, value = toJsonString(SendPartnerNetworkRequestSchema, request);
-    if (!validId.test(id) || !Number.isSafeInteger(createdAt) || createdAt < 0) throw new Error("The conversation outbox is invalid.");
+    if (!validId.test(id) || tracked?.shareToMain && (!validId.test(request.threadRootId) || request.topicPost) || !Number.isSafeInteger(createdAt) || createdAt < 0) throw new Error("The conversation outbox is invalid.");
     await this.#update(entries => {
       const previous = entries.get(id);
-      if (previous && previous.request !== value) throw new Error("The send request already names different input.");
+      if (previous && (previous.request !== value || previous.shareToMain !== tracked?.shareToMain)) throw new Error("The send request already names different input.");
       if (previous) return false;
       if (tracked?.replaceRejected !== undefined) {
         const replaced = entries.get(tracked.replaceRejected);
@@ -85,7 +89,7 @@ export class PartnerNetworkSendJournal {
         // Older writers could exceed this count. Keep those entries readable and allow settlement.
         throw new Error("The conversation outbox is full. Resolve retained messages first.");
       }
-      entries.set(id, { request: value, createdAt, ...(tracked === undefined ? {} : { delivery: "prepared" }) });
+      entries.set(id, { request: value, createdAt, ...(tracked?.shareToMain ? { shareToMain: true as const } : {}), ...(tracked === undefined ? {} : { delivery: "prepared" }) });
       return true;
     });
   }
@@ -131,6 +135,33 @@ export class PartnerNetworkSendJournal {
       return true;
     });
   }
+  // A standalone share starts with an existing reply receipt. It never needs a second send.
+  async prepareShare(target: Pick<SendPartnerNetworkRequest, "roomId" | "joinId" | "threadRootId">, messageId: string): Promise<string> {
+    if (!this.#loaded) await this.initialize();
+    const id = `thread-share:${messageId}`;
+    if (!validId.test(id) || !validId.test(messageId) || !validId.test(target.threadRootId)) throw new Error("Invalid thread share.");
+    const request = toJsonString(SendPartnerNetworkRequestSchema, create(SendPartnerNetworkRequestSchema, {
+      roomId: target.roomId, joinId: target.joinId, threadRootId: target.threadRootId, operationId: id }));
+    await this.#update(entries => {
+      const previous = entries.get(id);
+      if (previous) {
+        if (previous.request !== request || previous.messageId !== messageId || !previous.shareToMain) throw new Error("The shared reply changed.");
+        return false;
+      }
+      if (entries.size >= maximumEntries) throw new Error("The conversation outbox is full.");
+      entries.set(id, { request, createdAt: Date.now(), messageId, shareToMain: true });
+      return true;
+    });
+    return id;
+  }
+  async finishShare(operationId: string, messageId: string): Promise<void> {
+    await this.#update(entries => {
+      const previous = entries.get(operationId);
+      if (!previous) return false;
+      if (!previous.shareToMain || !messageId || previous.messageId !== messageId) throw new Error("The shared reply changed.");
+      return entries.delete(operationId);
+    });
+  }
   async displayed(messageIds: ReadonlySet<string>, room?: Pick<SendPartnerNetworkRequest, "roomId" | "joinId">): Promise<void> {
     if (!this.#loaded) await this.initialize();
     if (!this.#entries.size) return;
@@ -139,7 +170,7 @@ export class PartnerNetworkSendJournal {
     await this.#update(entries => {
       let changed = false;
       for (const [id, entry] of entries) {
-        if (!entry.messageId || !messageIds.has(entry.messageId)) continue;
+        if (!entry.messageId || entry.shareToMain || !messageIds.has(entry.messageId)) continue;
         if (room) {
           const request = fromJsonString(SendPartnerNetworkRequestSchema, entry.request);
           if (request.roomId !== room.roomId || request.joinId !== room.joinId) continue;

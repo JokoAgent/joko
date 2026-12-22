@@ -431,7 +431,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         run: |
           pnpm --filter @joko/contracts exec node --test test/partner-group-view.test.mjs
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-network-runtime.test.ts -t 'cold-recovers the exact original room thread read|skips background refresh polling for rooms cached|keeps failure alerts separate from message reads'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-network-runtime.test.ts -t 'projects live thread previews and shared replies|cold-recovers the exact original room thread read|skips background refresh polling for rooms cached|keeps failure alerts separate from message reads'
       - name: Verify the native open receipt for an original room image
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         run: |

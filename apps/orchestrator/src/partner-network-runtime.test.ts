@@ -1555,9 +1555,15 @@ describe("Built-in conversation authority and execution", () => {
     expect(f.host.storage.executions(f.room.id)).toHaveLength(before);
     const read = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId }), authority());
     expect(read.messages.find(message => message.id === root.id)?.threadPreview).toMatchObject({ latestReplyId: reply.id, replyCount: 1n, text: "The original reply" });
-    expect(read.messages.find(message => message.kind === "thread-share")?.sharedReply?.text).toBe("The original reply");
+    const share = read.messages.find(message => message.kind === "thread-share")!;
+    expect(share.sharedReply?.text).toBe("The original reply");
+    expect(f.host.storage.message(f.room.id, share.id).text).toBe("");
+    await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { operationId: "share-reply", roomId: f.room.id, joinId: f.joined.joinId, action: "share-thread", value: reply.id }), authority());
+    expect(f.host.storage.messages(f.room.id).filter(row => row.threadShareId === reply.id)).toHaveLength(1);
+    f.store.setSetting("service", `partner-network.v1:${f.room.id}`, `message:${share.id}`, { ...f.host.storage.message(f.room.id, share.id), text: "Legacy private excerpt" });
     f.store.setSetting("service", `partner-network.v1:${f.room.id}`, `message:${reply.id}`, { ...f.host.storage.message(f.room.id, reply.id), deleted: true });
     const refreshed = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId }), authority());
+    expect(refreshed.messages.find(message => message.id === share.id)?.text).toBe("");
     expect(refreshed.messages.find(message => message.kind === "thread-share")?.sharedReply).toBeUndefined(); expect(refreshed.messages.find(message => message.id === root.id)?.threadPreview).toBeUndefined();
     await f.manage("remove-member", f.joined.selfId);
     await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { operationId: "share-reply", roomId: f.room.id, joinId: f.joined.joinId, action: "share-thread", value: reply.id }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
