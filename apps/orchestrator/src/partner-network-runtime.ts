@@ -7,7 +7,7 @@ import { networkHash, type OperationalStore, type PartnerStore, type PartnerProf
 import type { ArtifactStore } from "./artifact-store.js";
 import { backendRoutingEnabled, modelRoutingEnabled } from "./backend-model-access.js";
 import { requestConversationInference, type ModelRouteCatalog } from "./personalization-inference.js";
-import type { PartnerNetworkHost } from "./partner-network-host.js";
+import { networkRoom, type PartnerNetworkHost } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
 import { PartnerGroupSessionRuntime, ReadOnlyProjectEngineUnsupported } from "./partner-group-runtime.js";
 import type { PartnerGroupSession } from "./partner-group-manager.js";
@@ -15,7 +15,7 @@ import { buildPlanStepBrief, type PlanDecision, type PlanDecisionInput } from ".
 import type { PartnerNetworkAuthority } from "./partner-network-host.js";
 import type { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.js";
 import { toProtoInteraction } from "./proto-mapper.js";
-import { partnerNetworkRuntimeFailureCode } from "./partner-network-failure.js";
+import { PartnerNetworkFailureDiagnostics, partnerNetworkRuntimeFailureCode } from "./partner-network-failure.js";
 import { reviewReadOnlyProjectTool } from "./native-tool-policy.js";
 import type { MakerMemoryController } from "./maker-memory.js";
 
@@ -39,6 +39,15 @@ export interface PartnerNetworkOwnerTaskScope {
 }
 /** The room authority dispatches only to a companion's exact home service. */
 export class PartnerNetworkRuntime {
+  readonly #diagnostics = new PartnerNetworkFailureDiagnostics();
+
+  localFailureDiagnostics(request: contract.ReadPartnerNetworkFailuresRequest, rows: readonly contract.PartnerNetworkExecution[]) {
+    if (!rows.length || this.#diagnostics.empty) return [];
+    const { host, home } = this.options;
+    const room = request.joinId ? home.currentRoom(request.joinId, request.roomId) : networkRoom(host.storage.get(request.roomId), host.selfId);
+    return this.#diagnostics.local(room, host.options.serverId, rows);
+  }
+
   readonly #active = new Map<string, Work>();
   readonly #sessions = new Map<string, Work>();
   readonly #laneWorks = new Map<string, Work>();
@@ -227,7 +236,9 @@ export class PartnerNetworkRuntime {
       observedAt = now; if (elapsed >= 2 * 60 * 60_000) timeout.abort(new Error("timeout")); }, 1_000); budget.unref();
     const renew = setInterval(() => { void this.#renew(work).catch(() => work.abort.abort()); }, 10_000); renew.unref();
     let dispatchReceipt: Promise<void> | undefined;
+    let stage: "dispatch" | "runtime" | "delivery" = "dispatch";
     const admitGuestReply = async () => {
+      stage = "runtime";
       if (!work.snapshot.room?.supportsIdleGuestReplyLimit || work.job.accessMode === "owner"
         || work.job.kind && work.job.kind !== "reply" && this.#plan(work)?.kind !== "talk") return;
       dispatchReceipt ??= this.#settle(work, "admit-guest-reply").then(result => {
@@ -240,6 +251,7 @@ export class PartnerNetworkRuntime {
     let completionPrepared = false;
     try {
       for (let pass = 0; !work.completed; pass++) {
+        stage = "dispatch";
         this.#assert(work); let text = "", decision: contract.PartnerNetworkPlanDecision | undefined, attachments: readonly contract.PartnerNetworkAttachment[] = [];
         if (work.job.kind === "plan-step") await this.#observe(work);
         if (work.job.kind === "plan-decision") decision = await this.#decide(work, signal);
@@ -305,6 +317,7 @@ export class PartnerNetworkRuntime {
           const result = await this.options.lanes.execute({ lane: guarded, clientId: `network:${work.job.id}:${work.job.lease}:${pass}`, prompt, attachments: inputs, signal, onAccepted });
           this.#assert(work); if (result.status !== "completed") throw result.error ?? new Error(result.status === "unknown" ? "outcome-unknown" : "runtime-unavailable"); text = result.text;
           let omittedAttachments = 0;
+          stage = "delivery";
           const replyImageBatch = result.runId ? await this.#replyImages(work, result.runId, signal) : { items: [], omitted: 0 };
           omittedAttachments += replyImageBatch.omitted;
           const uploadedReplyImages = await this.#uploadOutputs(work, pass, replyImageBatch.items, signal);
@@ -342,6 +355,7 @@ export class PartnerNetworkRuntime {
           }
         }
         await dispatchReceipt;
+        stage = "delivery";
         this.#assert(work);
         if (work.job.accessMode === "chat" || work.job.accessMode === "read-only-project") {
           const privateRoots = [
@@ -368,6 +382,8 @@ export class PartnerNetworkRuntime {
         const skipReply = capabilityNoticeCode !== "" && work.job.kind !== "plan-step";
         const failureCode = skipReply ? "" : timeout.signal.aborted ? "RUNTIME_TIMEOUT"
           : error instanceof Error && error.message === "input-unavailable" ? "input-unavailable" : partnerNetworkRuntimeFailureCode(error);
+        if (!skipReply) this.#diagnostics.remember(work.snapshot.room!, work.job,
+          error instanceof Error && error.message === "outcome-unknown" ? "runtime-closed" : stage, failureCode, error);
         const request = create(contract.SettlePartnerNetworkRequestSchema, { roomId: work.job.roomId, executionId: work.job.id,
           lease: work.job.lease, action: skipReply ? "complete" : "fail", text: skipReply ? "NO_REPLY" : "",
           completionId: skipReply ? "capability-notice" : "failure", failureCode, capabilityNoticeCode });
@@ -700,6 +716,7 @@ export class PartnerNetworkRuntime {
   async close(): Promise<void> {
     this.#lifetime.abort(); clearTimeout(this.#timer); for (const work of this.#active.values()) work.abort.abort();
     const homeClosing = this.options.home.close(); await this.#tickFlight; await Promise.allSettled(this.#flights);
+    this.#diagnostics.clear();
     await homeClosing; await this.options.host.close(); this.options.laneStore.close();
   }
 }

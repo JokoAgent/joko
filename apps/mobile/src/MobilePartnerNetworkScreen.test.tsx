@@ -961,6 +961,30 @@ it("reads only the exposed notice when two companions fail on one source and the
   expect(manage.mock.calls.some(([request]) => request.action === "mark-read")).toBe(false);
 });
 
+it("expands and copies a local companion diagnostic only for the owning member and current lease", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "request", sequence: 1n, authorId: "owner", text: "test" }));
+  const detail = { executionId: "round", lease: 4n, actorId: "partner", sourceMessageId: "request", stage: "runtime", errorCode: "ECONNRESET" };
+  const readPartnerNetworkFailures = async () => create(contract.ReadPartnerNetworkFailuresResponseSchema,
+    { executions: [{ id: "round", roomId: f.room.id, actorId: "partner", lease: 4n, sourceMessageId: "request", status: "failed", failureCode: "NETWORK_ERROR" }],
+      localDiagnostics: [detail] });
+  copyInvitation.mockClear();
+  await mount(f, { ...f.api, readPartnerNetworkFailures });
+  await click("Shared room"); await act(async () => pause());
+  expect(document.body.textContent).not.toContain("ECONNRESET");
+  await click("Local failure details");
+  expect(document.body.textContent).toContain("Execution · ECONNRESET");
+  copyInvitation.mockResolvedValueOnce(false);
+  await click("Copy diagnostics");
+  expect(document.body.textContent).toContain("Copy failed");
+  await click("Copy diagnostics");
+  expect(document.body.textContent).toContain("Copied");
+  expect(copyInvitation).toHaveBeenLastCalledWith(expect.stringContaining("Execution · ECONNRESET"));
+  await click("Local failure details");
+  expect(document.body.textContent).not.toContain("ECONNRESET");
+});
+
 it("marks a newly visible failure while an earlier lease is still pending without replaying it", async () => {
   const f = fixture();
   for (const id of ["one", "two"]) {

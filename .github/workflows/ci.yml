@@ -1276,7 +1276,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         working-directory: apps/orchestrator
         shell: bash
-        run: pnpm exec vitest run --reporter=verbose src/partner-network-runtime.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/partner-network.log"
+        run: pnpm exec vitest run --reporter=verbose src/partner-network-runtime.test.ts src/partner-network-failure.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/partner-network.log"
       - name: Check the reproduced service boundaries and recovery failures
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         working-directory: apps/orchestrator

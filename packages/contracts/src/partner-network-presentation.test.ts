@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { expect, it, vi } from "vitest";
-import { PartnerNetworkActorSchema, PartnerNetworkRoomSchema } from "./gen/joko/v1/partner_network_pb.js";
+import { partnerNetworkFailureViews, partnerNetworkFailureDetails } from "./partner-network-failure-projection.js";
+import { PartnerNetworkActorSchema, PartnerNetworkRoomSchema, ReadPartnerNetworkFailuresResponseSchema } from "./gen/joko/v1/partner_network_pb.js";
 import { canChangePartnerMemberPhoto, orderPartnerNetworkMembers, readPartnerMemberPhoto } from "./partner-network.js";
 import { PartnerNetworkReactions, PartnerReactionRecents } from "./partner-network-reactions.js";
 
@@ -60,4 +61,23 @@ it("shares only a live room member photo and retires the last reader without cro
   await readPartnerMemberPhoto(owner, room, actor, latest.signal, load);
   expect(load).toHaveBeenCalledTimes(6);
   latest.abort();
+});
+
+it("ties local failure details to the source, actor, lease and current owner authorization", () => {
+  const room = create(PartnerNetworkRoomSchema, { id: "room", selfId: "owner", state: "active", availability: "available", members: [
+    { id: "owner", kind: "human", state: "joined" },
+    { id: "partner", kind: "partner", state: "joined", ownerId: "owner", accessRevision: 7n }
+  ] });
+  const execution = { id: "execution", roomId: "room", actorId: "partner", lease: 9n, sourceMessageId: "source", status: "failed", accessRevision: 7n, failureCode: "RUNTIME_ERROR" };
+  const detail = { executionId: "execution", actorId: "partner", lease: 9n, sourceMessageId: "source", stage: "runtime", errorCode: "MODEL_EFFORT_UNSUPPORTED" };
+  const view = (patch: Partial<typeof detail>, status = "failed") => partnerNetworkFailureViews(create(ReadPartnerNetworkFailuresResponseSchema,
+    { executions: [{ ...execution, status }], localDiagnostics: [{ ...detail, ...patch }] }))[0]!;
+  for (const patch of [{ executionId: "other" }, { actorId: "other" }, { lease: 8n }, { sourceMessageId: "other" }]) expect(view(patch).diagnostic).toBeUndefined();
+  expect(view({}, "unknown").diagnostic).toBeUndefined();
+  const details = () => partnerNetworkFailureDetails(view({}), room, "zh-CN");
+  expect(details()?.text).toContain("推理强度");
+  room.availability = "denied"; expect(details()).toBeUndefined();
+  room.availability = "available"; room.members[1]!.accessRevision = 8n; expect(details()).toBeUndefined();
+  room.members[1]!.accessRevision = 7n; room.members[1]!.ownerId = "other"; expect(details()).toBeUndefined();
+  room.members[1]!.ownerId = "owner"; room.members[0]!.state = "left"; expect(details()).toBeUndefined();
 });

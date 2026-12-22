@@ -193,7 +193,22 @@ message JoinPartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message GetPartnerNetworkRequest { string room_id = 1; string join_id = 2; uint64 before_sequence = 3; string thread_root_id = 4; }
 message GetPartnerNetworkResponse { PartnerNetworkSnapshot snapshot = 1; }
 message ReadPartnerNetworkFailuresRequest { string room_id = 1; string join_id = 2; repeated string source_message_ids = 3; }
-message ReadPartnerNetworkFailuresResponse { repeated PartnerNetworkExecution executions = 1; }
+message ReadPartnerNetworkFailuresResponse {
+  repeated PartnerNetworkExecution executions = 1;
+  // Only from the executor's own node. The guest service has no such field.
+  repeated PartnerNetworkLocalDiagnostic local_diagnostics = 2;
+}
+
+message PartnerNetworkLocalDiagnostic {
+  string execution_id = 1;
+  uint64 lease = 2;
+  string source_message_id = 3;
+  string actor_id = 4;
+  string stage = 5;
+  string error_code = 6;
+  optional uint32 http_status = 7;
+  uint64 recorded_at_ms = 8;
+}
 message SendPartnerNetworkRequest {
   string operation_id = 1;
   string room_id = 2;

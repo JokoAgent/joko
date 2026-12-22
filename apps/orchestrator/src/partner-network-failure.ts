@@ -1,4 +1,6 @@
-import { isPartnerNetworkFailureCode, type PartnerNetworkFailureCode } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { isPartnerNetworkFailureCode, PartnerNetworkLocalDiagnosticSchema, type PartnerNetworkLocalDiagnostic,
+  type PartnerNetworkRoom, type PartnerNetworkExecution, type PartnerNetworkFailureCode } from "@joko/contracts";
 
 /** Executor-local classification. Raw messages and provider diagnostics never
  * leave this function; only a fixed public category may enter room state. */
@@ -42,3 +44,47 @@ function publicStatus(text: string): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 function record(value: unknown): Readonly<Record<string, unknown>> | undefined { return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined; }
+
+type Stage = "dispatch" | "runtime" | "runtime-closed" | "delivery";
+const safeCodes = new Set(["PI_IMAGE_INPUT_UNSUPPORTED", "BACKEND_RUN_SILENCE_TIMEOUT", "PI_PROMPT_ACCEPTANCE_TIMEOUT",
+  "UPSTREAM_OVERLOAD", "EFFORT_UNSUPPORTED", "MODEL_EFFORT_UNSUPPORTED", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND"]);
+
+function failureKey(room: PartnerNetworkRoom, job: PartnerNetworkExecution) {
+  return JSON.stringify([room.hostServerId, room.id, room.joinId, room.selfId, job.actorId, String(job.accessRevision),
+    job.id, String(job.lease), job.sourceMessageId]);
+}
+
+// Only the executing node can enrich its own, still-current companion's
+// failure. Never persist provider text, paths, session IDs or credentials.
+export class PartnerNetworkFailureDiagnostics {
+  readonly #rows = new Map<string, PartnerNetworkLocalDiagnostic>();
+
+  get empty() { return this.#rows.size === 0; }
+  clear(): void { this.#rows.clear(); }
+
+  remember(room: PartnerNetworkRoom, job: PartnerNetworkExecution, stage: Stage, failure: string, error: unknown) {
+    const outer = record(error), data = record(outer?.["publicError"]) ?? outer;
+    const code = data?.["code"], status = data?.["errorStatus"] ?? data?.["httpStatus"] ?? data?.["status"];
+    const httpStatus = typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599
+      ? status : error instanceof Error ? publicStatus(error.message) : undefined;
+    const errorCode = typeof code === "string" && safeCodes.has(code) ? code
+      : isPartnerNetworkFailureCode(failure) ? failure : failure === "input-unavailable" ? "INPUT_UNAVAILABLE" : "RUNTIME_ERROR";
+    this.#rows.set(failureKey(room, job), create(PartnerNetworkLocalDiagnosticSchema, {
+      executionId: job.id, lease: job.lease, actorId: job.actorId, sourceMessageId: job.sourceMessageId, stage,
+      errorCode, httpStatus, recordedAtMs: BigInt(Date.now())
+    }));
+    if (this.#rows.size > 1000) this.#rows.delete(this.#rows.keys().next().value!);
+  }
+
+  local(room: PartnerNetworkRoom | undefined, serverId: string, executions: readonly PartnerNetworkExecution[]) {
+    if (!room || room.availability !== "available" || room.state === "dissolved"
+      || !room.members.some(actor => actor.id === room.selfId && actor.kind === "human" && actor.state === "joined")) return [];
+    return executions.flatMap(job => {
+      if (job.roomId !== room.id || job.status !== "failed" || !room.members.some(actor =>
+        actor.id === job.actorId && actor.ownerId === room.selfId && actor.kind === "partner" && actor.state === "joined"
+        && actor.homeServerId === serverId && actor.accessRevision === job.accessRevision)) return [];
+      const row = this.#rows.get(failureKey(room, job));
+      return row ? [row] : [];
+    });
+  }
+}

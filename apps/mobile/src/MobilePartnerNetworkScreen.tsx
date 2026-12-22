@@ -1,3 +1,4 @@
+import * as Clipboard from "expo-clipboard";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, BackHandler, FlatList, Keyboard, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -28,7 +29,7 @@ import { mobileRadius } from "./mobile-surface-style";
 type MobileNetworkDraft = { text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
 const mobileNetworkDrafts = new Map<string, MobileNetworkDraft>();
 type TimelineRow = contract.PartnerNetworkMessage | {
-  id: string; sequence: bigint; failure: contract.PartnerNetworkExecution;
+  id: string; sequence: bigint; failure: contract.PartnerNetworkFailureView;
 };
 
 function failureRowId(executionId: string, lease: bigint, source: string, thread: string) {
@@ -41,6 +42,38 @@ function failureNotice(job: contract.PartnerNetworkExecution, room: contract.Par
   const member = room?.members.find(actor => actor.id === job.actorId);
   const actor = room && member ? contract.partnerNetworkActorName(member, room) : undefined;
   return [actor, contract.partnerNetworkFailureMessage(job.failureCode, locale)].filter(Boolean).join(" · ");
+}
+
+function MobileNetworkFailure({ job, room, locale, colors }: {
+  job: contract.PartnerNetworkFailureView; room?: contract.PartnerNetworkRoom; locale: string; colors: MobilePartnersColors;
+}) {
+  const details = contract.partnerNetworkFailureDetails(job, room, locale);
+  return <View style={[styles.notice, { backgroundColor: colors.surface }]}>
+    <Text accessibilityLiveRegion="polite" style={{ color: colors.negative }}>{failureNotice(job, room, locale)}</Text>
+    {details && <MobileNetworkDiagnostic details={details} colors={colors} key={details.text} />}
+  </View>;
+}
+
+function MobileNetworkDiagnostic({ details, colors }: {
+  details: NonNullable<ReturnType<typeof contract.partnerNetworkFailureDetails>>; colors: MobilePartnersColors;
+}) {
+  const [open, setOpen] = useState(false), [status, setStatus] = useState("");
+  const copy = async () => {
+    try { setStatus(await Clipboard.setStringAsync(details.text) ? details.copied : details.failed); }
+    catch { setStatus(details.failed); }
+  };
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel={details.label} accessibilityState={{ expanded: open }}
+      onPress={() => setOpen(value => !value)} style={[styles.button, { borderColor: colors.border }]}>
+      <Text style={{ color: colors.accent }}>{details.label}</Text>
+    </Pressable>
+    {open && <>
+      <Text selectable style={{ color: colors.ink }}>{details.text}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={details.copy} onPress={() => { void copy(); }}
+        style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.accent }}>{details.copy}</Text></Pressable>
+      {!!status && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{status}</Text>}
+    </>}
+  </>;
 }
 
 function MobileHiddenGroups({ api, colors, m, refresh, foreground }: {
@@ -572,9 +605,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         ListHeaderComponent={snapshot?.hasMore ? button(m.older, () => { following.current = false; void load(true); }) : undefined}
         ListFooterComponent={<>{retained.filter(entry => entry.request.roomId === selected.id && entry.request.joinId === selected.joinId && entry.request.threadRootId === thread && (!entry.messageId || !messages.some(message => message.id === entry.messageId))).map(entry => <View key={entry.request.operationId} style={[styles.row, readingSurface]}><Text style={{ color: colors.ink }}>{entry.request.text}</Text><Text style={{ color: colors.negative }}>{m.failed}</Text>{button(m.retry, () => { void send(entry); }, busy)}</View>)}{snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <Text key={job.id} style={[readingSurface, { color: colors.muted }]}>{room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</Text>)}</>}
         renderItem={({ item }) => "failure" in item
-          ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: colors.negative, backgroundColor: colors.surface }]}>
-              {failureNotice(item.failure, room, locale)}
-            </Text>
+          ? <MobileNetworkFailure job={item.failure} room={room} locale={locale} colors={colors} />
           : <View style={[styles.row, readingSurface, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && unreadIndex > firstReply && <Text accessibilityRole="header" style={{ color: colors.muted }}>{m.newRepliesDivider}</Text>}{room && item.kind !== "plan" && memberPhoto(room, item.authorId, 24)}
             {!(item.kind === "plan" && snapshot?.plans.some(plan => plan.id === item.planId && plan.kind === "talk")) && (canSend && !busy && foreground && room?.members.some(actor => actor.id === item.authorId && actor.state === "joined" && actor.kind === "partner")
           ? <Pressable accessibilityRole="button" accessibilityLabel={`@${item.authorName}`} style={styles.touchTarget} onLongPress={() => pickMention(item.authorId, m.everyone, true)}

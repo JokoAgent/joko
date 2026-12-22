@@ -1056,6 +1056,29 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(sent); expect(uploadCount).toBe(1); expect(materialize).toHaveBeenCalledOnce();
     expect(resumed.element.querySelector("textarea")!.value).toBe("Keep this newer draft");
   });
+  it("keeps local companion diagnostics out of shares and copies only the matched lease on demand", async () => {
+    const f = setup(), writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "request", authorId: "human", text: "test", sequence: 1n }));
+    f.api.readPartnerNetworkFailures.mockImplementation(async () => create(wire.ReadPartnerNetworkFailuresResponseSchema, {
+      executions: [{ id: "round", roomId: room.id, actorId: "partner", accessRevision: 1n, sourceMessageId: "request", lease: 3n, status: "failed", failureCode: "RATE_LIMITED" }],
+      localDiagnostics: [{ executionId: "round", actorId: "partner", sourceMessageId: "request", lease: 3n, stage: "runtime", errorCode: "RATE_LIMITED", httpStatus: 429 }]
+    }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { await settle(); });
+    const details = view.element.querySelector("[data-rendered-share-exclude] details")!;
+    expect(details.querySelector("summary")?.textContent).toBe("Local failure details");
+    expect(details.hasAttribute("open")).toBe(false);
+    await act(async () => { details.querySelector("summary")!.click(); await settle(); });
+    expect(details.hasAttribute("open")).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    await act(async () => { button("Copy diagnostics", view.element).click(); await settle(); });
+    expect(details.textContent).toContain("Copy failed");
+    await act(async () => { button("Copy diagnostics", view.element).click(); await settle(); });
+    expect(details.textContent).toContain("Copied");
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining("Execution · HTTP 429 · RATE_LIMITED"));
+  });
   it("waits for the failure notice to be visible after locating it before marking only its lease", async () => {
     const f = setup();
     const pointer = create(wire.PartnerNetworkFailurePointerSchema, { executionId: "failed-job", lease: 2n, sourceMessageId: "source" });

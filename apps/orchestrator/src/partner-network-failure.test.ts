@@ -1,6 +1,7 @@
+import { create } from "@bufbuild/protobuf";
 import { expect, it } from "vitest";
-import { PARTNER_NETWORK_FAILURE_CODES, isPartnerNetworkFailureCode, partnerNetworkFailureMessage } from "@joko/contracts";
-import { partnerNetworkRuntimeFailureCode as classify } from "./partner-network-failure.js";
+import { PartnerNetworkExecutionSchema, PartnerNetworkRoomSchema, PARTNER_NETWORK_FAILURE_CODES, isPartnerNetworkFailureCode, partnerNetworkFailureMessage } from "@joko/contracts";
+import { PartnerNetworkFailureDiagnostics, partnerNetworkRuntimeFailureCode as classify } from "./partner-network-failure.js";
 
 it.each([
   [{ code: "PI_IMAGE_INPUT_UNSUPPORTED" }, "IMAGE_INPUT_UNSUPPORTED"], [new Error("[PI_IMAGE_INPUT_UNSUPPORTED] private model"), "IMAGE_INPUT_UNSUPPORTED"],
@@ -35,4 +36,26 @@ it("preserves safe native codes and localizes every category with a recovery act
     expect(partnerNetworkFailureMessage(code, "zh-CN")).toContain("请"); expect(partnerNetworkFailureMessage(code, "en")).not.toBe("");
   }
   expect(isPartnerNetworkFailureCode("PRIVATE_PROMPT")).toBe(false); expect(partnerNetworkFailureMessage("PRIVATE_PROMPT", "en")).toBe(partnerNetworkFailureMessage("RUNTIME_ERROR", "en"));
+});
+
+it("bounds diagnostics by executor, room, join, member authorization and lease and keeps only recognized fields", () => {
+  const local = new PartnerNetworkFailureDiagnostics();
+  const room = create(PartnerNetworkRoomSchema, { id: "room", hostServerId: "host", selfId: "self", joinId: "join", state: "active", availability: "available",
+    members: [{ id: "self", kind: "human", state: "joined" }, { id: "partner", kind: "partner", state: "joined", ownerId: "self", homeServerId: "home", accessRevision: 7n }] });
+  const job = create(PartnerNetworkExecutionSchema, { id: "run", roomId: room.id, sourceMessageId: "source", actorId: "partner", accessRevision: 7n, lease: 1n, status: "failed" });
+  local.remember(room, job, "delivery", "NETWORK_ERROR", { code: "token=private", httpStatus: 700 });
+  const [detail] = local.local(room, "home", [job]);
+  expect(detail).toMatchObject({ stage: "delivery", errorCode: "NETWORK_ERROR" });
+  expect(detail?.httpStatus).toBeUndefined();
+  expect(local.local(room, "foreign", [job])).toEqual([]);
+  for (const patch of [{ joinId: "new" }, { hostServerId: "other" }, { selfId: "foreign" }, { availability: "offline" }]) {
+    expect(local.local({ ...room, ...patch }, "home", [job])).toEqual([]);
+  }
+  for (const patch of [{ lease: 2n }, { sourceMessageId: "another" }, { status: "succeeded" }, { accessRevision: 8n }]) {
+    expect(local.local(room, "home", [{ ...job, ...patch }])).toEqual([]);
+  }
+  for (let i = 0; i < 1000; i++) local.remember(room, { ...job, id: String(i) }, "dispatch", "RUNTIME_ERROR", undefined);
+  expect(local.local(room, "home", [job])).toEqual([]);
+  expect(local.local(room, "home", [{ ...job, id: "999" }])).toHaveLength(1);
+  local.clear(); expect(local.empty).toBe(true);
 });

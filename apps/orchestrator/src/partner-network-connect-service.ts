@@ -8,6 +8,8 @@ import { partnerNetworkError } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
 
 export function createPartnerNetworkService(options: { readonly host: PartnerNetworkHost; readonly home: PartnerNetworkHome; readonly connections: ConnectionManager;
+  readonly localFailureDiagnostics?: (request: contract.ReadPartnerNetworkFailuresRequest,
+    rows: readonly contract.PartnerNetworkExecution[]) => contract.PartnerNetworkLocalDiagnostic[];
   readonly configureProject?: (request: contract.ConfigurePartnerNetworkProjectRequest, auth: PartnerNetworkAuthority) => Promise<contract.ConfigurePartnerNetworkProjectResponse>;
   readonly ownerControls?: (request: contract.GetPartnerNetworkOwnerControlsRequest, auth: PartnerNetworkAuthority) => Promise<contract.GetPartnerNetworkOwnerControlsResponse>;
   readonly respondOwnerInteraction?: (request: contract.RespondPartnerNetworkOwnerInteractionRequest, auth: PartnerNetworkAuthority) => Promise<contract.RespondPartnerNetworkOwnerInteractionResponse> }): ServiceImpl<typeof contract.PartnerNetworkService> {
@@ -36,7 +38,12 @@ export function createPartnerNetworkService(options: { readonly host: PartnerNet
     previewPartnerNetwork: (request, context) => owner(context, auth => options.home.preview(request.invitation, auth)),
     joinPartnerNetwork: (request, context) => owner(context, async auth => create(contract.JoinPartnerNetworkResponseSchema, { room: await options.home.join(request, auth) })),
     getPartnerNetwork: (request, context) => owner(context, async auth => create(contract.GetPartnerNetworkResponseSchema, { snapshot: request.joinId ? await options.home.snapshot(request, auth) : options.host.snapshot(request, options.host.selfId) })),
-    readPartnerNetworkFailures: (request, context) => owner(context, auth => request.joinId ? options.home.failures(request, auth) : options.host.failures(request, options.host.selfId)),
+    readPartnerNetworkFailures: (request, context) => owner(context, async auth => {
+      const result = request.joinId ? await options.home.failures(request, auth) : options.host.failures(request, options.host.selfId);
+      auth.assertCurrent();
+      return create(contract.ReadPartnerNetworkFailuresResponseSchema, { executions: result.executions,
+        localDiagnostics: options.localFailureDiagnostics?.(request, result.executions) ?? [] });
+    }),
     sendPartnerNetwork: (request, context) => owner(context, async auth => create(contract.SendPartnerNetworkResponseSchema, { message: request.joinId ? await options.home.send(request, auth) : options.host.send(request, options.host.selfId) })),
     managePartnerNetwork: (request, context) => owner(context, async auth => create(contract.ManagePartnerNetworkResponseSchema, {
       room: request.joinId ? await options.home.manage(request, auth) : await options.host.manage(request, options.host.selfId, true, auth.assertCurrent) })),

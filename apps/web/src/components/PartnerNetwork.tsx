@@ -852,9 +852,28 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       changeAvatar={(value, signal, actorId) => manage(actorId ? "member-avatar" : "group-avatar", actorId ?? "", "", undefined, { value, signal })} onClose={() => setSettings(false)} />}
   </section>;
 }
-function NetworkFailureNotice({ jobs, room, locale }: { jobs?: readonly wire.PartnerNetworkExecution[]; room?: wire.PartnerNetworkRoom; locale: string }) {
-  return <>{jobs?.map(job => <p data-rendered-share-exclude="" data-network-execution-failure={job.id} data-failure-lease={String(job.lease)} role="status" className="partner-group-error" key={`${job.id}:${job.lease}`}>
-    {room?.members.find(actor => actor.id === job.actorId)?.name}: {wire.partnerNetworkFailureMessage(job.failureCode, locale)}</p>)}</>;
+function NetworkFailureNotice({ jobs, room, locale }: { jobs?: readonly wire.PartnerNetworkFailureView[]; room?: wire.PartnerNetworkRoom; locale: string }) {
+  return <>{jobs?.map(job => {
+    const details = wire.partnerNetworkFailureDetails(job, room, locale);
+    return <div data-rendered-share-exclude="" key={JSON.stringify([job.id, String(job.lease)])}>
+      <p data-network-execution-failure={job.id} data-failure-lease={String(job.lease)} role="status" className="partner-group-error">
+        {room?.members.find(actor => actor.id === job.actorId)?.name}: {wire.partnerNetworkFailureMessage(job.failureCode, locale)}</p>
+      {details && <NetworkDiagnostic details={details} key={details.text} />}
+    </div>;
+  })}</>;
+}
+function NetworkDiagnostic({ details }: { details: NonNullable<ReturnType<typeof wire.partnerNetworkFailureDetails>> }) {
+  const [status, setStatus] = useState("");
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(details.text); setStatus(details.copied); }
+    catch { setStatus(details.failed); }
+  };
+  return <details>
+    <summary>{details.label}</summary>
+    {details.text.split("\n").map(line => <p key={line}>{line}</p>)}
+    <Button tone="ghost" onClick={() => { void copy(); }}>{details.copy}</Button>
+    <span role="status">{status}</span>
+  </details>;
 }
 function NetworkMedia({ api, target, attachment, owner, previewAllowed, m, t, download }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; attachment: wire.PartnerNetworkAttachment; owner: string; previewAllowed: boolean; m: Copy; t: Translator; download(): void }) {
   const mediaOwner = JSON.stringify([owner, target.roomId, target.joinId, attachment.id, attachment.name, attachment.mediaType, attachment.sizeBytes.toString()]);

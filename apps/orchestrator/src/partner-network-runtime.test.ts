@@ -730,7 +730,15 @@ describe("Built-in conversation authority and execution", () => {
     expect(response.executions).toHaveLength(1); expect(response.executions[0]).toMatchObject({ sourceMessageId: source.id, status: "failed", failureCode: "QUOTA_EXCEEDED" });
     const json = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => typeof item === "bigint" ? item.toString() : item);
     expect(json(response)).not.toContain("PRIVATE_PROMPT"); expect(json(f.store.listSettings("service", "partner-network-completions"))).not.toContain("PRIVATE_PROMPT");
-    expect((await f.owner.readPartnerNetworkFailures({ roomId: f.room.id, sourceMessageIds: [source.id] })).executions[0]?.id).toBe(response.executions[0]?.id);
+    expect(response.localDiagnostics).toEqual([]);
+    const owned = await f.owner.readPartnerNetworkFailures({ roomId: f.room.id, sourceMessageIds: [source.id] });
+    expect(owned.executions[0]?.id).toBe(response.executions[0]?.id);
+    expect(owned.localDiagnostics).toMatchObject([{ executionId: owned.executions[0]!.id, sourceMessageId: source.id,
+      stage: "runtime", httpStatus: 429, errorCode: "QUOTA_EXCEEDED" }]);
+    expect(json(owned)).not.toMatch(/PRIVATE_PROMPT|home\/private|access_token|secret/);
+    const actor = f.room.members.find(member => member.kind === "partner")!;
+    await f.manage("remove-partner", actor.id);
+    expect((await f.owner.readPartnerNetworkFailures({ roomId: f.room.id, sourceMessageIds: [source.id] })).localDiagnostics).toEqual([]);
   });
   it("keeps failure alerts separate from message reads and fences their actor, source and lease across replay", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;

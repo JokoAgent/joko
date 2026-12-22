@@ -137,6 +137,7 @@ export class PartnerNetworkHome {
     const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room); return create(contract.PartnerNetworkRoomSchema, { ...room, hostOrigin: row.origin, selfId: row.memberId, joinId: row.id,
       availability: row.status === "joined" ? room.availability : row.status === "left" ? "denied" : "joining" });
   }
+  currentRoom(joinId: string, roomId: string) { return this.#public(this.#room(joinId, roomId)); }
   directory(): contract.PartnerNetworkRoom[] {
     return [...this.#joined.values()].map(row => contract.partnerNetworkDirectoryRoom(this.#public(row)));
   }
@@ -189,7 +190,7 @@ export class PartnerNetworkHome {
     const selected = new Set(request.sourceMessageIds);
     if (response.executions.some(job => job.roomId !== row.roomId || !selected.has(job.sourceMessageId) || !["failed", "unknown"].includes(job.status)
       || !contract.isPartnerNetworkFailureCode(job.failureCode) && job.failureCode !== "input-unavailable")) throw invalid();
-    return create(contract.ReadPartnerNetworkFailuresResponseSchema, { ...response, $typeName: undefined });
+    return create(contract.ReadPartnerNetworkFailuresResponseSchema, { executions: response.executions });
   }
   async send(request: contract.SendPartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkMessage> {
     const row = this.#room(request.joinId, request.roomId);
