@@ -12,6 +12,7 @@ import * as contract from "@joko/contracts";
 import type { AdapterContext, NativeTextInferenceInput, PromptInput } from "@joko/core";
 import { OperationalStore, PartnerGroupStore, PartnerNetworkStore, PartnerStore, networkHumanId } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
+import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { CredentialVault } from "./credential-vault.js";
@@ -96,9 +97,9 @@ async function fixture(options: {
   }) : undefined;
   const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces, planWorkspaces,
     network: network = new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => allAdapters, artifacts,
-      companionModels: id => partners.routineModels(id), memory: new MakerMemoryController({ store, partnerProfiles: profiles }), ...(planWorkspaces ? { planWorkspaces } : {}) }),
+      assistantRoot: join(root, "group-assistant"), companionModels: id => partners.routineModels(id), memory: new MakerMemoryController({ store, partnerProfiles: profiles }), ...(planWorkspaces ? { planWorkspaces } : {}) }),
     server: undefined as Awaited<ReturnType<typeof createPublicServer>> | undefined };
-  sessions.setExtensionNativeToolAuthorization(id => f.network.nativeToolAuthorization(id));
+  sessions.setExtensionNativeToolAuthorization((id, runId) => f.network.nativeToolAuthorization(id, runId));
   cleanups.push(async () => { await f.server?.close(); await f.network.close(); await sessions.dispose(); profiles.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const connections = new ConnectionManager(store), challenge = connections.issuePairing("Room owner"), paired = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Room owner" });
   const config = { publicOrigin: host.options.origin, allowInsecureLoopback: true, allowInsecureLan: false, corsOrigins: [], webDirectory: join(root, "no-web"), dataDirectory: root };
@@ -127,6 +128,139 @@ async function upload(f: Awaited<ReturnType<typeof fixture>>, data: Uint8Array, 
 async function finished(f: Awaited<ReturnType<typeof fixture>>) { await vi.waitFor(() => expect(f.host.storage.executions(f.room.id).every(job => !["queued", "running"].includes(job.status))).toBe(true), { timeout: 6_000 }); }
 
 describe("Built-in conversation authority and execution", () => {
+  it("keeps group assistant tasks local, visible, separate by thread and pinned to the original project", async () => {
+    const f = await fixture({ withPlanWorkspaces: true });
+    await f.network.tick(); await finished(f);
+    const room = (await f.manage("assistant", "", "true")).room!, roomId = room.id;
+    expect(room.assistantId).toBeTruthy();
+    const send = vi.spyOn(f.adapter, "send");
+    const ask = async (text: string, threadRootId = "") => {
+      const request = { operationId: crypto.randomUUID(), roomId, text, threadRootId, mentions: [room.assistantId],
+        assistantRevision: room.assistantRevision, assistantReplyInThread: false };
+      const source = (await f.owner.sendPartnerNetwork(request)).message!;
+      expect((await f.owner.sendPartnerNetwork(request)).message?.id).toBe(source.id);
+      await f.network.tick(); await finished(f);
+      const job = f.host.storage.executions(roomId).find(job => job.sourceMessageId === source.id);
+      expect(job).toMatchObject({ actorId: room.assistantId, requesterId: room.selfId, status: "completed" });
+      return source;
+    };
+    const first = await ask("First request");
+    const get = () => f.owner.getPartnerNetwork({ roomId });
+    const main = (await get()).localTasks[0]!;
+    expect(main).toMatchObject({ threadRootId: "", current: true, archived: false });
+    expect(f.store.getSession(main.sessionId).descriptor.hidden).not.toBe(true);
+    expect(f.profiles.getSessionLink(main.sessionId)).toBeFalsy();
+    expect(send.mock.calls[0]![1].sessionId).toBe(main.sessionId);
+    expect(send.mock.calls[0]![0].text).not.toContain("PRIVATE_OWNER_IDENTITY_DO_NOT_SHARE");
+    expect(() => send.mock.calls[0]![1].nativeToolAuthorization!.assertCurrent()).toThrow();
+    await ask("Later in main");
+    expect(send.mock.calls[1]![1].sessionId).toBe(main.sessionId);
+    expect(send.mock.calls[1]![0].text).not.toContain("First request");
+    await ask("Separate thread", first.id);
+    expect(send.mock.calls[2]![1].sessionId).not.toBe(main.sessionId);
+    expect(send.mock.calls[2]![0].text).toContain("First request");
+    expect(send.mock.calls[2]![0].text).not.toContain("Later in main");
+    const project = await realpath(await mkdtemp(join(f.root, "assistant-project-")));
+    await f.sessions.registerTarget({ id: "assistant-project", displayName: "Local app", backendId: profile.id, workspaceRoot: project, trusted: true, managed: false });
+    await f.planWorkspaces!.configure(room, project, () => {});
+    await ask("New local project");
+    const updated = await get(), current = updated.localTasks.find(task => !task.threadRootId && task.current)!;
+    expect(f.store.getSession(current.sessionId).descriptor.targetId).toBe("assistant-project");
+    expect(updated.localTasks).toHaveLength(3);
+    expect(updated.localTasks.find(row => row.sessionId === main.sessionId)?.current).toBe(false);
+    expect(updated.localTasks.find(row => row.threadRootId === first.id)).toBeDefined();
+    expect(send).toHaveBeenCalledTimes(4);
+    const foreign = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId, joinId: f.joined.joinId }), authority());
+    expect(f.network.localTasks(foreign.room!)).toEqual([]);
+    const shared = toJsonString(contract.PartnerNetworkSnapshotSchema, foreign);
+    for (const task of updated.localTasks) expect(shared).not.toContain(task.sessionId);
+    expect(shared).not.toContain(project);
+  }, 30_000);
+
+  it("reports a group assistant dispatch failure without exposing the sender diagnostics to another Home", async () => {
+    const f = await fixture(), roomId = f.room.id;
+    await f.network.tick(); await finished(f);
+    const room = (await f.manage("assistant", "", "true")).room!;
+    vi.spyOn(f.sessions, "appDefaultModelChoices").mockReturnValue([]);
+    const source = (await f.owner.sendPartnerNetwork({ operationId: "no-usable-model", roomId, text: "Send now",
+      assistantRevision: room.assistantRevision, assistantReplyInThread: false })).message!;
+    await f.network.tick(); await finished(f);
+    const read = { roomId, sourceMessageIds: [source.id] };
+    const failed = await f.owner.readPartnerNetworkFailures(read);
+    expect(failed.executions[0]).toMatchObject({ actorId: room.assistantId, status: "failed", failureCode: "MODEL_UNAVAILABLE" });
+    expect(failed.localDiagnostics[0]).toMatchObject({ actorId: room.assistantId, stage: "dispatch" });
+    const foreign = await f.foreign.failures(create(contract.ReadPartnerNetworkFailuresRequestSchema, { ...read, joinId: f.joined.joinId }), authority());
+    expect(foreign.executions[0]?.id).toBe(failed.executions[0]?.id);
+    expect(foreign.localDiagnostics).toHaveLength(0);
+    await f.manage("assistant", "", "false");
+    expect((await f.owner.readPartnerNetworkFailures(read)).localDiagnostics).toHaveLength(0);
+  });
+
+  it("links only a task opened by an active group assistant run and retains its archived opener", async () => {
+    const f = await fixture();
+    await f.network.tick(); await finished(f);
+    const room = (await f.manage("assistant", "", "true")).room!, roomId = room.id;
+    const provider = new SessionHelperToolBridgeProvider({ store: f.store, host: () => f.sessions,
+      captureAssistantHandoff: (id, runId) => f.network.captureAssistantHandoff(id, runId) });
+    const send = f.adapter.send.bind(f.adapter);
+    let response: Awaited<ReturnType<typeof provider.callTool>> | undefined;
+    let originalRun = "";
+    vi.spyOn(f.adapter, "send").mockImplementationOnce(async (input, context) => {
+      const sessionId = context.sessionId;
+      const item = f.store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted"], limit: 1 })[0]!;
+      originalRun = item.runId;
+      response = await provider.callTool("call_tool", { name: "send_to_session", args: { title: "Check sources", message: "Check the sources." } },
+        undefined, { sessionId, generation: context.generation, targetId: context.target.id,
+          inputQueueItem: { id: item.id, runId: item.runId, attemptId: item.attemptId! }, assertCurrent: () => context.nativeToolAuthorization!.assertCurrent() });
+      return send(input, context);
+    });
+    const ask = async () => {
+      await f.owner.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId, text: "Check this", assistantRevision: room.assistantRevision, assistantReplyInThread: false });
+      await f.network.tick(); await finished(f);
+      return (await f.owner.getPartnerNetwork({ roomId })).localTasks;
+    };
+    const tasks = await ask();
+    expect(response?.isError, JSON.stringify(response?.structuredContent)).toBe(false);
+    const child = (response!.structuredContent!["data"] as { target_session_id: string }).target_session_id;
+    expect(tasks).toHaveLength(2);
+    expect(tasks.find(task => task.sessionId === child)?.title).toBe("Check sources");
+    const parent = tasks.find(task => task.sessionId !== child)!;
+    expect(f.network.captureAssistantHandoff(parent.sessionId, originalRun)).toBeUndefined();
+    f.store.updateSession(parent.sessionId, { archived: true });
+    const next = await ask();
+    expect(next).toHaveLength(3);
+    expect(next.find(task => task.sessionId === parent.sessionId)).toMatchObject({ archived: true, current: false });
+    expect(next.some(task => task.sessionId === child)).toBe(true);
+    f.store.updateSession(child, { deletedAt: Date.now() });
+    expect((await f.owner.getPartnerNetwork({ roomId })).localTasks.some(task => task.sessionId === child)).toBe(false);
+  }, 25_000);
+
+  it("requires the sending Home receipt for a group assistant claim even across restart and cancellation", async () => {
+    const f = await fixture(), roomId = f.room.id, joinId = f.joined.joinId;
+    const room = (await f.manage("assistant", "", "true")).room!;
+    const getRoom = () => f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId, joinId }), authority());
+    await getRoom();
+    const request = create(contract.SendPartnerNetworkRequestSchema, { operationId: "assistant-original", roomId, joinId, text: "My request",
+      mentions: [room.assistantId], assistantRevision: room.assistantRevision, assistantReplyInThread: false });
+    await f.foreign.send(request, authority());
+    expect(f.host.storage.claim(roomId, room.selfId, room.assistantId)).toBeUndefined();
+    const restarted = new PartnerNetworkHome(f.foreignOptions); await restarted.initialize(); cleanups.push(() => restarted.close());
+    const claimed = await restarted.claim(joinId, room.assistantId);
+    expect(claimed.execution).toMatchObject({ requesterId: f.joined.selfId, accessMode: "owner", kind: "reply" });
+    const job = claimed.execution!;
+    const read = create(contract.GetPartnerNetworkExecutionRequestSchema, { roomId, executionId: job.id, lease: job.lease });
+    await restarted.readExecution(joinId, read);
+    const original = vi.spyOn(f.host, "executionSnapshot");
+    const snapshot = claimed.snapshot!;
+    const changed = create(contract.PartnerNetworkSnapshotSchema, { ...snapshot, messages: snapshot.messages.map(message =>
+      message.id === job.sourceMessageId ? { ...message, replyInThread: true } : message) });
+    original.mockReturnValueOnce(changed);
+    await expect(restarted.readExecution(joinId, read)).rejects.toThrow();
+    await f.manage("assistant", "", "false");
+    await expect(restarted.readExecution(joinId, read)).rejects.toThrow();
+    expect(f.host.storage.executions(roomId).find(row => row.id === job.id)?.status).toBe("cancelled");
+  }, 25_000);
+
   it("selects an owned group project without changing the room default and fences retired directories", async () => {
     const f = await fixture({ withPlanWorkspaces: true });
     const actor = f.room.members.find(row => row.kind === "partner")!;

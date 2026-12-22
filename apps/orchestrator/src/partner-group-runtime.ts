@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { redactSecrets, type PartnerGroupLane, type PartnerGroupPlan, type PartnerGroupRecord, type PromptInput, type SessionDescriptor } from "@joko/core";
 import { PartnerGroupStore, PartnerStore, type OperationalStore, type PartnerProfileRecord } from "@joko/store";
 import type { PartnerGroupRuntime, PartnerGroupSession, PartnerGroupTurnResult } from "./partner-group-manager.js";
-import type { SessionHost } from "./session-host.js";
+import type { EnqueueServiceInput, SessionHost } from "./session-host.js";
 import { nextPartnerFallback, type PartnerFallbackInput, type PartnerGroupRoutes } from "./partner-task-route.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import type { WorkspaceService } from "./workspace-service.js";
@@ -260,13 +260,14 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
     if (target.workspaceRoot !== directory || !target.trusted || target.remoteWorkspace !== undefined) throw unavailable();
     return targetId;
   }
-  async execute(input: Parameters<PartnerGroupRuntime["execute"]>[0]): Promise<PartnerGroupTurnResult> {
+  async execute(input: Parameters<PartnerGroupRuntime["execute"]>[0] & { onAdmitted?: EnqueueServiceInput["onAdmitted"] }): Promise<PartnerGroupTurnResult> {
     const { sessionId } = input.lane; input.signal.throwIfAborted(); input.lane.assertCurrent();
     if (this.isHeld(sessionId)) throw unavailable();
     const prompt: PromptInput = { text: input.prompt,
       images: input.attachments.filter(item => item.category === "image").map(item => ({ blob: item.blob, alt: item.name })),
       files: input.attachments.filter(item => item.category !== "image").map(item => ({ blob: item.blob })), mentions: [], disposition: "prompt" };
-    const admitted = this.host.enqueueServiceInput({ operationId: `group-input:${input.clientId}`, sessionId, source: "system", prompt });
+    const admitted = this.host.enqueueServiceInput({ operationId: `group-input:${input.clientId}`, sessionId, source: "system", prompt,
+      ...(input.onAdmitted ? { onAdmitted: input.onAdmitted } : {}) });
     let accepted = false;
     while (!input.signal.aborted) {
       input.lane.assertCurrent();

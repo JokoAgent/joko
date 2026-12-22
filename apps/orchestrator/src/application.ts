@@ -1558,6 +1558,7 @@ export async function createOrchestratorApplication(
         unlisten();
       }
     },
+    captureAssistantHandoff: (id, runId) => partnerNetwork?.captureAssistantHandoff(id, runId),
     canSendTaskMessage: (caller, targetSessionId) => canSendFollowUpTaskMessage(partnerStore, caller, targetSessionId),
     isPartnerCanonicalTask: sessionId => partnerStore.findPartnerByCanonicalSession(sessionId) !== undefined,
     taskSenderPartner: sessionId => {
@@ -3451,7 +3452,7 @@ export async function createOrchestratorApplication(
     requeue: (item, error) => extensionTargets.requeueInactiveSteer(item, error),
     assertCurrent: item => extensionTargets.assertSteerFallbackCurrent(item)
   });
-  sessionHost.setExtensionNativeToolAuthorization(sessionId => partnerNetwork?.nativeToolAuthorization(sessionId) ?? extensionTasks.nativeToolAuthorization(sessionId));
+  sessionHost.setExtensionNativeToolAuthorization((sessionId, runId) => partnerNetwork?.nativeToolAuthorization(sessionId, runId) ?? extensionTasks.nativeToolAuthorization(sessionId));
   mcpRouter.setNativeToolAdmission(
     (...args) => sessionHost.authorizeNativeBridgeTool(...args),
     (_sessionId, _targetId, serverId, toolName) =>
@@ -3680,6 +3681,7 @@ export async function createOrchestratorApplication(
     vault: credentialVault, partner: networkPartner, allowInsecureLan: config.allowInsecureLan });
   partnerNetwork = new PartnerNetworkRuntime({ host: networkHost, home: networkHome, profiles: partnerStore, store,
     laneStore: networkLaneStore, lanes: partnerNetworkLanes, routes: modelRoutes, adapters: () => backendInstances.availableAdapters(), artifacts,
+    assistantRoot: join(config.dataDirectory, "group-assistant"), defaultModel: () => appDefaultModels?.current(),
     firstLinkedProject: id => partnerWorkbenches.firstLocalGroupProject(id),
     companionModels: id => partners.routineModels(id), modelRouteEnabled: configuredModelRouteEnabled, memory: makerMemory,
     planWorkspaces: new PartnerNetworkPlanWorkspaces(store, networkLaneStore, partnerGroupWorkspaces),

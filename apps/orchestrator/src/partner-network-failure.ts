@@ -1,4 +1,5 @@
 import { create } from "@bufbuild/protobuf";
+import { NETWORK_ASSISTANT_ID } from "@joko/store";
 import { isPartnerNetworkFailureCode, PartnerNetworkLocalDiagnosticSchema, type PartnerNetworkLocalDiagnostic,
   type PartnerNetworkRoom, type PartnerNetworkExecution, type PartnerNetworkFailureCode } from "@joko/contracts";
 
@@ -80,7 +81,10 @@ export class PartnerNetworkFailureDiagnostics {
     if (!room || room.availability !== "available" || room.state === "dissolved"
       || !room.members.some(actor => actor.id === room.selfId && actor.kind === "human" && actor.state === "joined")) return [];
     return executions.flatMap(job => {
-      if (job.roomId !== room.id || job.status !== "failed" || !room.members.some(actor =>
+      const localAssistant = job.actorId === NETWORK_ASSISTANT_ID && room.assistantId === job.actorId
+        && job.requesterId === room.selfId && job.accessMode === "owner" && job.accessRevision === BigInt(room.assistantRevision ?? 0)
+        && room.members.some(member => member.id === room.selfId && member.homeServerId === serverId);
+      if (job.roomId !== room.id || job.status !== "failed" || !localAssistant && !room.members.some(actor =>
         actor.id === job.actorId && actor.ownerId === room.selfId && actor.kind === "partner" && actor.state === "joined"
         && actor.homeServerId === serverId && actor.accessRevision === job.accessRevision)) return [];
       const row = this.#rows.get(failureKey(room, job));

@@ -214,6 +214,7 @@ function NetworkApplication({ room, api, m, refresh }: { room: wire.PartnerNetwo
 function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { api: PartnerNetworkApi; m: Copy; kind: "create" | "join"; partners: readonly PartnerProfileView[]; owner: string; onClose(): void; onJoined(room: wire.PartnerNetworkRoom): void }) {
   const [name, setName] = useState(""), [displayName, setDisplayName] = useState(""), [selected, setSelected] = useState<string[]>([]), [invitation, setInvitation] = useState(""), [preview, setPreview] = useState<wire.PreviewPartnerNetworkResponse>(), [error, setError] = useState<string>(), [busy, setBusy] = useState(false);
   const lifetime = useRef(new AbortController());
+  const [enableAssistant, setEnableAssistant] = useState(true);
   const invitationVersion = useRef(0);
   const [retryJoin, setRetryJoin] = useState<string>(), [note, setNote] = useState("");
   const approval = preview?.room?.joinVerification === "approval";
@@ -244,7 +245,10 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
     const { signal } = lifetime.current, version = invitationVersion.current;
     const current = () => !signal.aborted && invitationVersion.current === version;
     try {
-      const body = JSON.stringify([kind, name, displayName, selected, invitation]), retained = await journal.read(body);
+      const base = [kind, name, displayName, selected, invitation];
+      const legacy = kind === "create" ? await journal.read(JSON.stringify(base)) : undefined;
+      const body = JSON.stringify(kind === "create" && !legacy ? [...base, enableAssistant] : base);
+      const retained = legacy ?? await journal.read(body);
       if (!current()) return;
       if (retryJoin && retained !== retryJoin) {
         setRetryJoin(undefined); setPreview(undefined); setError(m.unavailable); return;
@@ -277,7 +281,7 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
       const operationId = retained ?? await journal.prepare(body); if (!current()) return;
       let room: wire.PartnerNetworkRoom | undefined;
       try {
-        const result = kind === "create" ? await api.createPartnerNetwork({ operationId, name, displayName, partnerIds: selected }, { signal })
+        const result = kind === "create" ? await api.createPartnerNetwork({ operationId, name, displayName, partnerIds: selected, ...(legacy ? {} : { enableAssistant }) }, { signal })
           : await api.joinPartnerNetwork({ operationId, invitation, displayName, ...(approval ? { requestApproval: true, note: note.trim() } : {}) }, { signal });
         room = result.room;
       } catch (reason) {
@@ -306,7 +310,9 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
   };
   return <Modal open showClose closeLabel={m.close} title={kind === "create" ? m.create : m.join} onClose={() => { if (!busy) onClose(); }}><form className="partner-group-form" onSubmit={event => { event.preventDefault(); void act(); }}>
     {kind === "create" ? <><label>{m.name}<input autoFocus value={name} maxLength={120} onChange={event => setName(event.target.value)} /></label><fieldset><legend>{m.addPartner}</legend>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready").map(partner =>
-      <label className="partner-group-check" key={partner.id}><input type="checkbox" checked={selected.includes(partner.id)} disabled={selected.length >= 6 && !selected.includes(partner.id)} onChange={event => setSelected(value => event.target.checked ? [...value, partner.id] : value.filter(id => id !== partner.id))} />{partner.displayName}</label>)}</fieldset></>
+      <label className="partner-group-check" key={partner.id}><input type="checkbox" checked={selected.includes(partner.id)} disabled={selected.length >= 6 && !selected.includes(partner.id)} onChange={event => setSelected(value => event.target.checked ? [...value, partner.id] : value.filter(id => id !== partner.id))} />{partner.displayName}</label>)}</fieldset>
+      <label className="partner-group-check"><input type="checkbox" checked={enableAssistant} disabled={busy}
+        onChange={event => setEnableAssistant(event.currentTarget.checked)} />{m.assistant}</label><small>{m.assistantHint}</small></>
       : <label>{m.invitation}<input autoFocus value={invitation} onChange={event => { invitationVersion.current++; setNote(""); setInvitation(event.target.value); setPreview(undefined); setRetryJoin(undefined); setError(undefined); }} /></label>}
     <label>{m.yourName}<input value={displayName} maxLength={128} onChange={event => {
       if (kind === "join") { invitationVersion.current++; setRetryJoin(undefined); setError(undefined); }
@@ -369,6 +375,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   setThread(id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer): void;
 }) {
   const draftScope = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId, target.roomId, target.joinId]), initialDraft = useMemo(() => readNetworkDraft(draftScope, thread), []);
+  const [localTasks, setLocalTasks] = useState<wire.PartnerNetworkLocalTask[]>([]);
   const [snapshot, setSnapshot] = useState<wire.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<wire.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [busy, setBusy] = useState(false), [settings, setSettings] = useState(false);
   const [topicTitle, setTopicTitle] = useState(initialDraft.topicTitle ?? "");
   const [draft, setDraft] = useState(initialDraft.text), [mentions, setMentions] = useState<string[]>([...initialDraft.mentions]), [quote, setQuote] = useState(initialDraft.quoteId), [attachments, setAttachments] = useState<wire.PartnerNetworkAttachment[]>([...initialDraft.attachments]), [pending, setPending] = useState<Pending[]>([]), [partners, setPartners] = useState<PartnerProfileView[]>([]);
@@ -422,6 +429,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const mentionQuery = caret === undefined ? null : wire.findNetworkMentionQuery(draft, caret, mentionMembers);
   const searchMentions = useMemo(() => createPartnerMemberSearch(pinyinSearch, room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId) ?? [],
     actor => wire.partnerNetworkActorName(actor, room!)), [room]);
+  if (room?.assistantId) mentionMembers.unshift({ actorId: room.assistantId, name: "Joko", displayName: "Joko", nickname: "" });
   const mentionInput = { members: mentionMembers, allLabels: [m.everyone, "all", "everyone", "所有人"], allPartnerLabels: [m.allPartners, "All companions", "所有伙伴"], tracked: tracked.current };
   const updateText = (value: string) => {
     const resolved = wire.resolveNetworkMentions(value, { ...mentionInput, tracked: tracked.current });
@@ -444,7 +452,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   };
   const quoteMessage = (message: wire.PartnerNetworkMessage) => {
     if (!allowed || busy || topic.blocked || topic.post || thread && !room?.supportsTopicReplyRules || message.deleted) return;
-    const author = room?.members.some(actor => actor.id === message.authorId && actor.state === "joined")
+    const author = room?.assistantId === message.authorId || room?.members.some(actor => actor.id === message.authorId && actor.state === "joined")
       ? mentionMembers.find(member => member.actorId === message.authorId) : undefined;
     const next = wire.quoteNetworkAuthor(draft, tracked.current, author);
     if (next && next.text.length > 8000) return;
@@ -498,6 +506,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       const plans = wire.mergePartnerNetworkPlans([
         ...(older ? snapshot?.plans ?? [] : []), ...result.snapshot.plans, ...pages.flatMap(page => page.snapshot?.plans ?? [])
       ]);
+      setLocalTasks(result.localTasks ?? []);
       setSnapshot(create(wire.PartnerNetworkSnapshotSchema, { ...result.snapshot, hasMore, plans }));
       setMessages(previous => [...new Map([...older ? previous : [], ...readMessages].map(message => [message.id, message])).values()].sort((a, b) => a.sequence < b.sequence ? -1 : 1)); setError(undefined);
       const ids = new Set(readMessages.map(message => message.id)); await journal.displayed(ids); if (signal.aborted || activeRead.current !== flight) return;
@@ -515,7 +524,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     return () => lifetime.current.abort(); }, []);
   const pollingScope = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
-    loadedBefore.current = []; reading.current = undefined; openedRead.current = undefined; setMessages([]); setSnapshot(undefined);
+    loadedBefore.current = []; reading.current = undefined; openedRead.current = undefined; setMessages([]); setSnapshot(undefined); setLocalTasks([]);
     const scope = new AbortController();
     pollingScope.current = scope;
     if (document.visibilityState !== "hidden") void read(false, scope.signal);
@@ -684,6 +693,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       const request = create(wire.SendPartnerNetworkRequestSchema, { ...target, text: source.text, mentions: targetIds, mentionAll: all,
         ...(room?.chatMode ? { topicPost: topic.post, topicTitle: topic.post ? wire.partnerNetworkTopicTitle(source.topicTitle ?? "") : "" } : {}),
         mentionAllPartners: resolved.allPartners, forcePlan: !topic.post && source.forcePlan, quoteId: source.quoteId, threadRootId: thread, attachments: sentAttachments });
+      if (room) Object.assign(request, wire.networkAssistantRequest(room, request, messages));
       const matching = [original, attempt.current].find(previous => previous && equals(wire.SendPartnerNetworkRequestSchema,
         previous, { ...request, operationId: previous.operationId }));
       request.operationId = matching?.operationId ?? randomUuid();
@@ -902,7 +912,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
             <Button disabled={!journalReady || busy} onClick={() => { void discard(item); }}>{m.discardSend}</Button>
           </div>}
         </div></article>)}
-      {snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <p role="status" key={job.id}>{room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</p>)}
+      {snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <p role="status" key={job.id}>{room?.assistantId === job.actorId ? "Joko" : room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</p>)}
       {room && snapshot?.plans.filter(plan => plan.status === "waiting").map(plan => <NetworkPlanFollowUp key={plan.id} plan={plan} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} />)}
       {[...failures.bySource.values()].flat().filter(job => job.kind === "plan-decision").map(job => <Button key={job.id} disabled={!allowed || busy} onClick={() => {
         setBusy(true); void api.planPartnerNetwork({ ...target, operationId: `plan-retry:${job.id}`, action: "retry-decision", sourceMessageId: job.sourceMessageId }, { signal: lifetime.current.signal })
@@ -926,12 +936,20 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       }} />
       {attachments.filter(attachment => !picked.some(item => item.id === attachment.id)).map(attachment => <span key={attachment.id}>{attachment.name} <Button type="button" onClick={() => setAttachments(previous => previous.filter(item => item.id !== attachment.id))}>×</Button></span>)}
       <textarea ref={editor} aria-label={m.message} placeholder={speakingName ? m.notesForSpeaker : m.message} value={draft} maxLength={8000} disabled={!allowed} onBeforeInput={event => { selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }} onSelect={event => { const { selectionStart: start, selectionEnd: end } = event.currentTarget; selection.current = { start, end }; setCaret(start === end ? end : undefined); }} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); void upload(Array.from(event.clipboardData.files)); } }} onChange={event => { editDraft(event.target.value); setCaret(event.target.selectionEnd); }} />
-      <details open={mentionQuery ? true : undefined}><summary>{m.mentions}</summary>{searchMentions(mentionQuery?.query ?? "").map(member => <Button type="button" key={member.id} onClick={() => pickMention(member.id)}>{`@${wire.partnerNetworkActorName(member, room!)}`}</Button>)}{wire.canMentionEveryoneInNetwork(room) && <Button type="button" onClick={() => pickMention()}>{m.everyone}</Button>}
+      <details open={mentionQuery ? true : undefined}><summary>{m.mentions}</summary>
+        {room?.assistantId && "joko".startsWith(mentionQuery?.query.toLowerCase() ?? "") &&
+          <Button type="button" onClick={() => pickMention(room.assistantId)}>@Joko</Button>}
+        {searchMentions(mentionQuery?.query ?? "").map(member => <Button type="button" key={member.id} onClick={() => pickMention(member.id)}>{`@${wire.partnerNetworkActorName(member, room!)}`}</Button>)}{wire.canMentionEveryoneInNetwork(room) && <Button type="button" onClick={() => pickMention()}>{m.everyone}</Button>}
         {room?.allowMentionAllPartners && <Button type="button" onClick={() => pickMention(undefined, m.allPartners)}>{m.allPartners}</Button>}</details>
       {!thread && !topic.post && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
       <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || topic.blocked || sendDelay > 0 || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{topic.post ? m.newTopic : m.send}</Button></div>
     </form>}
-    {settings && room && <NetworkSettings applications={snapshot?.pendingApplications ?? []} total={snapshot?.pendingApplicationCount ?? 0} api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage}
+    {settings && room && <NetworkSettings localTasks={localTasks} onTask={sessionId => {
+      const signal = lifetime.current.signal;
+      if (signal.aborted || !wire.isJoinedPartnerNetworkGroup(room)) return;
+      setSettings(false);
+      controller.navigate({ kind: "session", sessionId }, { isCurrent: () => !signal.aborted });
+    }} applications={snapshot?.pendingApplications ?? []} total={snapshot?.pendingApplicationCount ?? 0} api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage}
       changeAvatar={(value, signal, actorId) => manage(actorId ? "member-avatar" : "group-avatar", actorId ?? "", "", undefined, { value, signal })} onClose={() => setSettings(false)} />}
   </section>;
 }
@@ -1130,7 +1148,8 @@ function NetworkInvitations({ api, target, room, m, busy }: {
   </>;
 }
 
-function NetworkSettings({ applications, total, api, target, room, partners, m, locale, busy, manage, changeAvatar, onClose }: { applications: readonly wire.PartnerNetworkJoinApplication[]; total: number; api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>;
+function NetworkSettings({ localTasks, onTask, applications, total, api, target, room, partners, m, locale, busy, manage, changeAvatar, onClose }: { applications: readonly wire.PartnerNetworkJoinApplication[]; total: number; api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>;
+  localTasks: readonly wire.PartnerNetworkLocalTask[]; onTask(id: string): void;
   changeAvatar(value: wire.PartnerGroupAvatarSelection["value"], signal: AbortSignal, actorId?: string): Promise<void>; onClose(): void }) {
   const self = room.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), owner = self?.role === "owner";
   const [name, setName] = useState(room.name);
@@ -1194,7 +1213,15 @@ function NetworkSettings({ applications, total, api, target, room, partners, m, 
           <Button disabled={busy} onClick={() => { void manage("reject-join", "", application.id); }}>{m.rejectJoin}</Button></div>
       </section>)}
     </>}
+    {wire.isJoinedPartnerNetworkGroup(room) && localTasks.length > 0 && <details>
+      <summary>{m.assistantTasks}</summary>
+      {localTasks.map(task => <Button key={task.sessionId} disabled={busy} onClick={() => onTask(task.sessionId)}>
+        {task.archived ? m.archived : task.current ? m.currentTask : m.previousTask} · {task.title}
+      </Button>)}
+    </details>}
+    {room.assistantId && <small>{m.assistantHint}</small>}
     {admin && room.state === "active" && ([
+      ["assistant", room.assistantRevision ? !!room.assistantId : undefined, m.assistant],
       ["member-broadcast", room.allowMemberMentionAll, m.memberBroadcast],
       ["reply-in-thread", room.chatMode === "topic" ? undefined : room.replyInThread, m.replyInThread],
       ["member-invites", room.allowMemberInvites, m.memberInvites], ["member-partners", room.allowMemberPartners, m.memberPartners]

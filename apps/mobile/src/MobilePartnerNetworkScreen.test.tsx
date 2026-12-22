@@ -110,7 +110,7 @@ function fixture() {
   return { room, rows, disk, storage, send, manage, media, api };
 }
 async function mount(f: ReturnType<typeof fixture>, api = f.api, theme: typeof colors & { canvas?: string } = colors,
-  share?: { initialShareId?: string; incomingDraftStore: MobileComposerDraftStore; onShareOpened?(): void }) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
+  share?: { initialShareId?: string; incomingDraftStore?: MobileComposerDraftStore; onShareOpened?(): void; onOpenTask?(id: string, owner: string, signal: AbortSignal): Promise<void> }) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
   const setForeground = (foreground: boolean) => act(async () => {
     root.render(<MobilePartnerNetworkScreen {...share} api={api} storage={f.storage} colors={theme} locale="en" foreground={foreground} onBack={() => {}} />);
     await pause();
@@ -1669,6 +1669,20 @@ it.each(["dissolved", "archived", "denied"] as const)("stops 2s room polling whe
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("requests the named group assistant and opens only the paired Home task on the phone", async () => {
+  const f = fixture(), onOpenTask = vi.fn(async () => {});
+  Object.assign(f.room, { availability: "available", assistantId: "joko:group-assistant", assistantRevision: 7, replyMode: "mentioned" });
+  const api = { ...f.api, getPartnerNetwork: async () => create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room, messages: f.rows },
+    localTasks: [{ sessionId: "native-assistant", current: true, title: "Phone assistant" }] }) };
+  await mount(f, api, colors, { onOpenTask }); await click("Shared room"); await click("@Joko");
+  await fill("@Joko report"); await click("Send");
+  expect(f.send.mock.calls.at(-1)?.[0]).toMatchObject({ mentions: ["joko:group-assistant"], assistantRevision: 7, assistantReplyInThread: false });
+  await click("Group settings"); await click("My group assistant tasks"); await click("Current task · Phone assistant");
+  expect(onOpenTask).toHaveBeenCalledWith("native-assistant", api.ownerKey, expect.any(AbortSignal));
+  await click("Group settings"); await click("Enable Joko as group assistant");
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "assistant", value: "false" }), expect.anything());
 });
 
 it("saves and resets only the owned companion model and group instructions on the phone", async () => {

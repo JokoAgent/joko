@@ -1367,6 +1367,7 @@ export function registerConnectServices(router: ConnectRouter, application: Orch
     const network = application.partnerNetwork.options;
     router.service(contract.PartnerNetworkService, createPartnerNetworkService({ host: network.host, home: network.home, connections: application.connections,
       localFailureDiagnostics: (request, rows) => application.partnerNetwork!.localFailureDiagnostics(request, rows),
+      localTasks: room => application.partnerNetwork!.localTasks(room),
       configureCompanion: (request, auth) => application.partnerNetwork!.configureCompanion(request, auth),
       configureProject: (request, auth) => application.partnerNetwork!.configureProject(request, auth),
       ownerControls: (request, auth) => application.partnerNetwork!.ownerControls(request, auth),

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { PartnerNetworkStore, PartnerNetworkStoreError, networkNextMessageAt, networkReplyThread, publicGroupLinkIdentity, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
+import { NETWORK_ASSISTANT_ID, PartnerNetworkStore, PartnerNetworkStoreError, networkNextMessageAt, networkReplyThread, publicGroupLinkIdentity, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
   partnerNetworkIdleGuestRepliesPaused,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
@@ -32,7 +32,8 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
     ...(self?.state === "joined" && room.state === "active" ? { publicAddress: room.publicAddress ?? "" } : {}),
     ...(self?.state === "joined" && room.state === "active"
-      ? { replyInThread: room.replyInThread === true, supportsTopicReplyRules: true, chatMode: room.chatMode ?? "standard", topicPostPermission: room.topicPostPermission ?? "all",
+      ? { assistantId: room.assistantEnabled ? NETWORK_ASSISTANT_ID : "", assistantRevision: room.assistantRevision ?? 1,
+          replyInThread: room.replyInThread === true, supportsTopicReplyRules: true, chatMode: room.chatMode ?? "standard", topicPostPermission: room.topicPostPermission ?? "all",
           topicPostSlowmodeSeconds: room.topicPostSlowmodeSeconds ?? 0, nextTopicAtMs: BigInt(networkNextMessageAt(room, self, true)),
           slowmodeSeconds: room.slowmodeSeconds ?? 0, nextMessageAtMs: BigInt(networkNextMessageAt(room, self)) } : {}),
     joinVerification: room.joinVerification ?? "open", allowMemberInvites: room.allowMemberInvites === true, allowMemberPartners: room.allowMemberPartners !== false,
@@ -126,6 +127,7 @@ export class PartnerNetworkHost {
   create(request: contract.CreatePartnerNetworkRequest): contract.PartnerNetworkRoom {
     if (request.partnerIds.length > 6 || new Set(request.partnerIds).size !== request.partnerIds.length) throw new PartnerNetworkStoreError("invalid");
     return this.#room(this.storage.create({ operationId: request.operationId, name: request.name, displayName: request.displayName,
+      ...(request.enableAssistant !== undefined ? { enableAssistant: request.enableAssistant } : {}),
       serverId: this.options.serverId, origin: this.#origin(), partners: request.partnerIds.map(id => this.options.partner(id)) }), this.selfId);
   }
   invite(request: contract.InvitePartnerNetworkRequest, actorId: string): contract.InvitePartnerNetworkResponse {
@@ -229,6 +231,7 @@ export class PartnerNetworkHost {
     return networkMessage(this.storage.send({ operationId: request.operationId, roomId: request.roomId, actorId, text: request.text,
       mentions: request.mentions, mentionAll: request.mentionAll, threadRootId: request.threadRootId, quoteId: request.quoteId, forcePlan: request.forcePlan,
       ...(request.mentionAllPartners ? { mentionAllPartners: true } : {}),
+      ...(request.assistantRevision !== undefined ? { assistantRevision: request.assistantRevision, ...(request.assistantReplyInThread !== undefined ? { assistantReplyInThread: request.assistantReplyInThread } : {}) } : {}),
       ...(request.topicPost !== undefined ? { topicPost: request.topicPost } : {}),
       ...(request.topicTitle ? { topicTitle: request.topicTitle } : {}),
       attachments: request.attachments.map(attachment => ({ id: attachment.id, name: attachment.name, mediaType: attachment.mediaType, sizeBytes: networkInteger(attachment.sizeBytes) })) }));
@@ -282,7 +285,7 @@ export class PartnerNetworkHost {
     const { room, job } = this.storage.validateExecution(roomId, executionId, lease, actorId), source = this.storage.message(roomId, job.sourceMessageId);
     const available = this.storage.messages(roomId).filter(message => message.sequence <= (job.contextThroughSequence ?? room.latestSequence));
     const plan = job.planId ? this.storage.plans.get(roomId, job.planId) : undefined;
-    const groupBackground = plan?.kind === "talk" ? [] : available.filter(message => !message.threadRootId).slice(room.singleSpeaker ? -12 : -30).map(message =>
+    const groupBackground = plan?.kind === "talk" || job.actorId === NETWORK_ASSISTANT_ID && networkReplyThread(source) ? [] : available.filter(message => !message.threadRootId).slice(room.singleSpeaker ? -12 : -30).map(message =>
       room.singleSpeaker && message.id !== source.id ? { ...message, text: message.text.slice(0, 600) } : message);
     const topic = networkReplyThread(source);
     const messages = topic ? [...groupBackground.filter(message => message.id !== topic), this.storage.message(roomId, topic),

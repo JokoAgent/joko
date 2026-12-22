@@ -1413,6 +1413,22 @@ describe("Shared conversation UI receipts", () => {
     expect(names()).toEqual(["Beta Room", "Alpha Room"]);
     expect(view.element.querySelector('button[aria-label="Unpin Beta Room"]')?.getAttribute("aria-pressed")).toBe("true");
   });
+  it("binds automatic group assistant replies to the selected thread preference and opens local task history on Web", async () => {
+    const f = setup();
+    const group = create(wire.PartnerNetworkRoomSchema, { ...room, assistantId: "joko:group-assistant", assistantRevision: 4, replyInThread: true });
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: group },
+      localTasks: [{ sessionId: "previous", current: false, title: "Previous project" }] }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const click = async (label: string) => act(async () => { button(label).click(); await settle(); });
+    expect(button("@Joko")).toBeTruthy();
+    await fill(view.element.querySelector("textarea")!, "Summarize this"); await click("Send");
+    expect(f.api.sendPartnerNetwork.mock.calls.at(-1)?.[0]).toMatchObject({ mentions: [], assistantRevision: 4, assistantReplyInThread: true });
+    await fill(view.element.querySelector("textarea")!, "@Nova report"); await click("Send");
+    expect(f.api.sendPartnerNetwork.mock.calls.at(-1)?.[0].assistantRevision).toBeUndefined();
+    await click("Group settings"); await click("Previous task · Previous project");
+    expect(f.controller.navigate).toHaveBeenCalledWith({ kind: "session", sessionId: "previous" }, expect.anything());
+  });
+
   it("saves only the owned companion model and group instructions and reuses a lost Web receipt", async () => {
     const f = setup(), c = wire.companionLabels("en");
     const group = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "joined",

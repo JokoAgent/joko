@@ -1326,6 +1326,11 @@ export function App() {
                     setPage("task");
                   }} /> :
                 page === "partner-network" ? <MobilePartnerNetworkScreen key={client.partnerNetworkPresentationKey() ?? "offline"} api={client.partnerNetworkApi()}
+                  onOpenTask={async (id, owner, signal) => {
+                    if (signal.aborted || client.partnerNetworkApi()?.ownerKey !== owner) return;
+                    await client.select(id, signal);
+                    if (!signal.aborted && client.partnerNetworkApi()?.ownerKey === owner && client.state.selectedId === id) setPage("task");
+                  }}
                   initialShareId={incomingNetworkId} incomingDraftStore={groupDraftStore} onShareOpened={() => setIncomingNetworkId(undefined)}
                   directory={client.partnerDirectoryTransport()} colors={colors} locale={locale.effectiveLocale} foreground={foreground}
                   storage={mobilePlainStorage} onBack={() => { setIncomingNetworkId(undefined); setPage("partner-directory"); }} /> :

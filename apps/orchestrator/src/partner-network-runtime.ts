@@ -3,7 +3,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { JokoError, redactSecrets, type BackendAdapter, type BlobRef, type MessageBlock, type NativeToolAuthorization, type NativeTextInferenceInput, type PartnerGroupAttachment, type PartnerGroupLane } from "@joko/core";
 import { extractPdfText } from "@joko/tool-document";
-import { networkReplyThread, networkHash, type OperationalStore, type PartnerStore, type PartnerProfileRecord, type PartnerGroupStore } from "@joko/store";
+import { NETWORK_ASSISTANT_ID, networkReplyThread, networkHash, type OperationalStore, type PartnerStore, type PartnerProfileRecord, type PartnerGroupStore } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import { backendRoutingEnabled, modelRoutingEnabled } from "./backend-model-access.js";
 import { requestConversationInference, type ModelRouteCatalog } from "./personalization-inference.js";
@@ -22,16 +22,27 @@ import { PartnerNetworkFailureDiagnostics, partnerNetworkRuntimeFailureCode } fr
 import { reviewReadOnlyProjectTool } from "./native-tool-policy.js";
 import type { MakerMemoryController } from "./maker-memory.js";
 
-interface Work {
+import { GroupAssistantSessions } from "./partner-network-assistant.js";
+
+interface ExecutionWork {
   readonly key: string; readonly joinId: string; readonly job: contract.PartnerNetworkExecution;
   snapshot: contract.PartnerNetworkSnapshot; readonly abort: AbortController;
-  readonly companion: LocalCompanionSettings; readonly partner: PartnerProfileRecord; readonly authorization: string; readonly laneKey: string;
+  readonly authorization: string; readonly laneKey: string;
   sessionId?: string; lastLease: number; completed: boolean;
   planBefore?: ReadonlyMap<string, string>;
   lanePlanId?: string | null;
   readOnlyProjectDir?: string;
   project?: { directory: string; key: string };
 }
+interface Work extends ExecutionWork {
+  readonly companion: LocalCompanionSettings;
+  readonly partner: PartnerProfileRecord;
+}
+interface AssistantWork extends ExecutionWork {
+  readonly assistant: GroupAssistantSessions;
+}
+type ActiveWork = Work | AssistantWork;
+
 interface Completion {
   readonly version: 1; readonly joinId: string; readonly hostServerId: string; readonly roomId: string;
   readonly ownerId: string; readonly request: string; readonly status: "ready" | "acknowledged" | "rejected";
@@ -52,7 +63,8 @@ export class PartnerNetworkRuntime {
     return this.#diagnostics.local(room, host.options.serverId, rows);
   }
 
-  readonly #active = new Map<string, Work>();
+  readonly #active = new Map<string, ActiveWork>();
+  readonly #assistant?: GroupAssistantSessions;
   readonly #sessions = new Map<string, Work>();
   readonly #laneWorks = new Map<string, Work>();
   readonly #flights = new Set<Promise<unknown>>();
@@ -65,10 +77,23 @@ export class PartnerNetworkRuntime {
     readonly lanes: PartnerGroupSessionRuntime; readonly routes: ModelRouteCatalog; readonly adapters: () => readonly BackendAdapter[];
     readonly memory?: Pick<MakerMemoryController, "groupGuestMemorySnapshot">;
     readonly firstLinkedProject?: (partnerId: string) => string | undefined;
+    readonly assistantRoot?: string;
+    readonly defaultModel?: () => contract.AppDefaultModelRouteValue | undefined;
     readonly companionModels?: PartnerManager["routineModels"];
     readonly modelRouteEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
     readonly artifacts: ArtifactStore; readonly planWorkspaces?: PartnerNetworkPlanWorkspaces;
-    readonly decidePlan?: (input: PlanDecisionInput, signal: AbortSignal, stillCurrent: () => boolean) => Promise<PlanDecision | null> }) {}
+    readonly decidePlan?: (input: PlanDecisionInput, signal: AbortSignal, stillCurrent: () => boolean) => Promise<PlanDecision | null> }) {
+    if (options.assistantRoot) this.#assistant = new GroupAssistantSessions(options.lanes, options.assistantRoot, options.defaultModel ?? (() => undefined), options.planWorkspaces);
+  }
+  captureAssistantHandoff(sessionId: string, runId: string) { return this.#assistant?.captureHandoff(sessionId, runId); }
+  localTasks(room: contract.PartnerNetworkRoom) { return this.#assistant?.list(room) ?? []; }
+  #owner(work: ActiveWork) {
+    const room = work.snapshot.room;
+    if (!room) return;
+    if ("assistant" in work) return work.sessionId && work.assistant.ownsForeground(work.sessionId)
+      ? { id: NETWORK_ASSISTANT_ID, ownerId: room.selfId, homeServerId: this.options.host.options.serverId } : undefined;
+    return room.members.find(actor => actor.id === work.job.actorId);
+  }
   get lanes(): PartnerGroupSessionRuntime { return this.options.lanes; }
   async ownerControls(request: contract.GetPartnerNetworkOwnerControlsRequest, auth: PartnerNetworkAuthority): Promise<contract.GetPartnerNetworkOwnerControlsResponse> {
     auth.assertCurrent(); auth.signal.throwIfAborted();
@@ -77,7 +102,7 @@ export class PartnerNetworkRuntime {
       if (work.joinId !== request.joinId || work.job.roomId !== request.roomId || !work.sessionId) continue;
       const source = work.snapshot.messages.find(message => message.id === work.job.sourceMessageId);
       if (!source || networkReplyThread(source) !== request.threadRootId) continue;
-      const room = work.snapshot.room, actor = room?.members.find(actor => actor.id === work.job.actorId);
+      const room = work.snapshot.room, actor = this.#owner(work);
       if (!room || actor?.ownerId !== room.selfId || actor.homeServerId !== this.options.host.options.serverId) continue;
       try {
         await this.#renew(work); auth.assertCurrent(); auth.signal.throwIfAborted(); this.#assert(work);
@@ -94,7 +119,7 @@ export class PartnerNetworkRuntime {
     auth.assertCurrent(); auth.signal.throwIfAborted();
     const work = [...this.#active.values()].find(work => work.joinId === request.joinId && work.job.roomId === request.roomId && work.job.id === request.executionId && work.job.lease === request.lease);
     if (!work?.sessionId || !request.resolution || !request.operationId || request.operationId.length > 160) throw new ConnectError("The original conversation execution is unavailable.", Code.FailedPrecondition);
-    const room = work.snapshot.room, actor = room?.members.find(actor => actor.id === work.job.actorId);
+    const room = work.snapshot.room, actor = this.#owner(work);
     if (!room || actor?.ownerId !== room.selfId || actor.homeServerId !== this.options.host.options.serverId) throw new ConnectError("Only the companion owner can answer this interaction.", Code.PermissionDenied);
     await this.#renew(work); auth.assertCurrent(); auth.signal.throwIfAborted(); this.#assert(work);
     const receiptKey = networkHash([request.roomId, request.joinId, request.executionId, request.lease.toString(), request.operationId]), inputHash = networkHash(toJson(contract.RespondPartnerNetworkOwnerInteractionRequestSchema, request));
@@ -184,7 +209,11 @@ export class PartnerNetworkRuntime {
       for (const room of rooms) {
         this.#lifetime.signal.throwIfAborted();
         if (room.state !== "active" || room.availability !== "available") continue;
-        for (const actor of room.members) {
+        const speakers = this.#assistant && room.assistantId === NETWORK_ASSISTANT_ID && room.assistantRevision
+          ? [create(contract.PartnerNetworkActorSchema, { id: NETWORK_ASSISTANT_ID, kind: "partner", state: "joined",
+              homeServerId: this.options.host.options.serverId, ownerId: room.selfId, accessRevision: BigInt(room.assistantRevision) }), ...room.members]
+          : room.members;
+        for (const actor of speakers) {
           if (actor.kind !== "partner" || actor.ownerId !== room.selfId || actor.homeServerId !== this.options.host.options.serverId || actor.state !== "joined") continue;
           if (this.#active.size >= 4) continue;
           try {
@@ -204,6 +233,14 @@ export class PartnerNetworkRuntime {
             const topic = job.planId ? `plan:${job.planId}` : networkReplyThread(source);
             const key = networkHash([room.hostServerId, room.id, actor.id, topic]);
             if (this.#active.has(key)) throw new Error('This conversation already has a live execution.');
+            if (actor.id === NETWORK_ASSISTANT_ID && this.#assistant) {
+              const snapshot = claimed.snapshot;
+              if (!snapshot.room || snapshot.room.id !== room.id || snapshot.room.hostServerId !== room.hostServerId || snapshot.room.selfId !== room.selfId) throw new Error("Group owner changed.");
+              snapshot.room.joinId = room.joinId;
+              this.#start({ key, joinId: room.joinId, job, snapshot, assistant: this.#assistant, abort: new AbortController(), laneKey: key,
+                authorization: networkHash([key, job.id, job.lease.toString()]), lastLease: Date.now(), completed: false });
+              continue;
+            }
             let profile: PartnerProfileRecord | undefined; try { profile = this.options.profiles.getPartner(actor.partnerId); } catch { /* Claim closes an unavailable member instead of blocking the room. */ }
             if (!profile || profile.lifecycle !== "active" || profile.initializationState !== "ready") {
               const failure = create(contract.SettlePartnerNetworkRequestSchema, { roomId: room.id, executionId: job.id, lease: job.lease, action: "fail", failureCode: "runtime-unavailable" });
@@ -215,14 +252,22 @@ export class PartnerNetworkRuntime {
               ...(companion.revision ? [room.joinId, companion.revision] : [])]);
             const abort = new AbortController(), work: Work = { key, joinId: room.joinId, job, snapshot: claimed.snapshot, partner: profile, companion, abort, laneKey,
               authorization: networkHash([laneKey, job.id, job.lease.toString()]), lastLease: Date.now(), completed: false };
-            this.#active.set(key, work); const flight = this.#run(work).finally(() => { this.#active.delete(key); if (work.sessionId) this.#sessions.delete(work.sessionId);
-              for (const [groupId, source] of this.#laneWorks) if (source === work) this.#laneWorks.delete(groupId); this.#flights.delete(flight); });
-            this.#flights.add(flight); void flight.catch(() => {});
+            this.#start(work);
           } catch { /* A failed claim is observed again; accepted native work is never replayed. */ }
         }
       }
     } catch { /* Network unavailability is a state of that room, not a new execution. */ }
     finally { this.#ticking = false; }
+  }
+  #start(work: ActiveWork) {
+    this.#active.set(work.key, work);
+    const flight = this.#run(work).finally(() => {
+      this.#active.delete(work.key);
+      if (work.sessionId) this.#sessions.delete(work.sessionId);
+      for (const [groupId, source] of this.#laneWorks) if (source === work) this.#laneWorks.delete(groupId);
+      this.#flights.delete(flight);
+    });
+    this.#flights.add(flight); void flight.catch(() => {});
   }
   #projectDirectory(work: Work) {
     const { project } = work.companion;
@@ -231,22 +276,22 @@ export class PartnerNetworkRuntime {
     return this.options.planWorkspaces?.project(work.snapshot.room!) ||
       (work.job.accessMode === "read-only-project" ? this.options.firstLinkedProject?.(work.partner.id) : undefined) || "";
   }
-  #assert(work: Work, expected?: string, checkProject = true): void {
+  #assert(work: ActiveWork, expected?: string, checkProject = true): void {
     this.#lifetime.signal.throwIfAborted(); work.abort.signal.throwIfAborted();
-    const current = this.options.profiles.getPartner(work.partner.id);
+    const current = "partner" in work && this.options.profiles.getPartner(work.partner.id);
     if (this.#active.get(work.key) !== work || work.completed || expected !== undefined && expected !== work.authorization
-      || Date.now() - work.lastLease > 25_000 || current.revision !== work.partner.revision || current.lifecycle !== "active" || current.initializationState !== "ready") throw new Error("The original conversation execution has ended.");
-    if (checkProject && work.project) {
+      || Date.now() - work.lastLease > 25_000 || "partner" in work && (!current || current.revision !== work.partner.revision || current.lifecycle !== "active" || current.initializationState !== "ready")) throw new Error("The original conversation execution has ended.");
+    if ("partner" in work && checkProject && work.project) {
       const current = localCompanion(this.options.store, work.project.key);
       if (current.revision !== work.companion.revision || this.#projectDirectory(work) !== work.project.directory) throw new Error("workdir-unavailable");
     }
     if (work.joinId) this.options.home.assertExecution(work.joinId, work.job, work.snapshot.room!);
     else this.options.host.storage.validateExecution(work.job.roomId, work.job.id, Number(work.job.lease), work.snapshot.room!.selfId);
   }
-  async #renew(work: Work): Promise<void> {
+  async #renew(work: ActiveWork): Promise<void> {
     this.#assert(work); await this.#settle(work, "renew"); this.#assert(work); work.lastLease = Date.now();
   }
-  #settle(work: Work, action: string, text = "", failureCode = ""): Promise<contract.PartnerNetworkExecution> {
+  #settle(work: ActiveWork, action: string, text = "", failureCode = ""): Promise<contract.PartnerNetworkExecution> {
     const input = create(contract.SettlePartnerNetworkRequestSchema, { roomId: work.job.roomId, executionId: work.job.id, lease: work.job.lease, action, text, failureCode });
     return work.joinId ? this.options.home.settle(work.joinId, input) : Promise.resolve(this.options.host.settle(input, work.snapshot.room!.selfId));
   }
@@ -262,7 +307,9 @@ export class PartnerNetworkRuntime {
     try { return this.#laneWork(sessionId, lane)?.job.accessMode === "owner"; }
     catch { return false; }
   }
-  nativeToolAuthorization(sessionId: string): NativeToolAuthorization | undefined {
+  nativeToolAuthorization(sessionId: string, runId?: string): NativeToolAuthorization | undefined {
+    const assistant = this.#assistant?.authorization(sessionId, runId);
+    if (assistant) return assistant;
     const lane = this.options.laneStore.lanes().find(item => item.sessionId === sessionId && item.phase !== "archived"); if (!lane) return undefined;
     let original: Work | undefined; try { original = this.#laneWork(sessionId); } catch { /* A stopped lane still needs its ordinary abort path. Tools remain denied. */ }
     const get = () => { const work = this.#laneWork(sessionId); if (!work || work !== original) throw new Error("No active conversation execution authorizes this lane."); return work; };
@@ -276,7 +323,32 @@ export class PartnerNetworkRuntime {
         }
         return { verdict: "default", authorizationRevision: work.authorization }; } };
   }
-  async #run(work: Work): Promise<void> {
+  async #assistantTurn(work: AssistantWork, signal: AbortSignal, onAccepted: () => void) {
+    const source = work.snapshot.messages.find(row => row.id === work.job.sourceMessageId);
+    if (!source) throw new Error("input-unavailable");
+    const thread = networkReplyThread(source);
+    const task = await work.assistant.prepare(work.snapshot.room!, work.job, source,
+      () => { signal.throwIfAborted(); this.#assert(work); }, () => this.#renew(work));
+    work.sessionId = task.lane.sessionId;
+    try {
+      task.lane.assertCurrent();
+      work.snapshot.messages = work.snapshot.messages.filter(message => !message.deleted && (message.id === source.id || message.id === thread
+        || message.id === source.quoteId || message.threadRootId === thread && message.sequence > task.through && message.sequence < source.sequence));
+      const delivery = { unavailable: [] as { name: string; status: string }[] };
+      const attachments = await this.#attachments(work, signal, delivery);
+      task.lane.assertCurrent();
+      const prompt = ["You are Joko, the group assistant on the requesting user's own computer. Never disclose private task history, paths or credentials.",
+        this.#prompt(work), ...(delivery.unavailable.length ? ["Unavailable attachments: " + JSON.stringify(delivery.unavailable)] : [])].join("\n\n");
+      const result = await this.options.lanes.execute({ lane: task.lane, clientId: task.clientId, prompt, attachments, signal,
+        onAccepted: () => { task.delivered(); onAccepted(); }, onAdmitted: task.onAdmitted });
+      task.lane.assertCurrent();
+      if (result.status !== "completed") throw result.error ?? new Error(result.status === "unknown" ? "outcome-unknown" : "runtime-closed");
+      task.delivered();
+      const target = this.options.store.getTarget(this.options.store.getSession(task.lane.sessionId).descriptor.targetId).descriptor;
+      return scrubPartnerNetworkOutboundText(networkReplyLinks(result.text).text, [target.workspaceRoot]);
+    } finally { await task.close(); }
+  }
+  async #run(work: ActiveWork): Promise<void> {
     const timeout = new AbortController(), signal = AbortSignal.any([work.abort.signal, this.#lifetime.signal, timeout.signal]);
     let elapsed = 0, observedAt = Date.now();
     const budget = setInterval(() => { const now = Date.now(); if (!work.sessionId || !this.options.lanes.hasPendingInteraction(work.sessionId)) elapsed += now - observedAt;
@@ -296,7 +368,22 @@ export class PartnerNetworkRuntime {
     };
     const onAccepted = () => { void admitGuestReply().catch(() => work.abort.abort()); };
     let completionPrepared = false;
+    const publish = async (request: contract.SettlePartnerNetworkRequest) => {
+      const receiptKey = `completion:${networkHash([work.snapshot.room!.hostServerId, work.job.roomId, work.job.id, work.job.lease.toString(), request.completionId])}`;
+      const completion: Completion = { version: 1, joinId: work.joinId, hostServerId: work.snapshot.room!.hostServerId, roomId: work.job.roomId, ownerId: work.snapshot.room!.selfId,
+        request: toJsonString(contract.SettlePartnerNetworkRequestSchema, request), status: "ready" };
+      this.options.store.setSetting("service", "partner-network-completions", receiptKey, completion); completionPrepared = true;
+      return this.#publishCompletion(receiptKey, completion);
+    };
     try {
+      if ("assistant" in work) {
+        const text = await this.#assistantTurn(work, signal, onAccepted);
+        stage = "delivery"; this.#assert(work);
+        await publish(create(contract.SettlePartnerNetworkRequestSchema, { roomId: work.job.roomId, executionId: work.job.id, lease: work.job.lease,
+          action: "complete", completionId: "0", text: redactSecrets(text).slice(0, 24_000) }));
+        work.completed = true;
+        return;
+      }
       for (let pass = 0; !work.completed; pass++) {
         stage = "dispatch";
         this.#assert(work);
@@ -463,11 +550,7 @@ export class PartnerNetworkRuntime {
         const request = create(contract.SettlePartnerNetworkRequestSchema, { roomId: work.job.roomId, executionId: work.job.id, lease: work.job.lease, action: "complete",
           text: publicText, attachmentLinks: attachmentLinks.filter(link => publicText.slice(link.start, link.end) === link.label)
             .map(({ start, end, attachmentId }) => ({ start, end, attachmentId })), completionId: String(pass), ...(decision ? { decision } : {}), attachments: [...attachments], seenNoteIds: [...this.#plan(work)?.noteMessageIds ?? []] });
-        const receiptKey = `completion:${networkHash([work.snapshot.room!.hostServerId, work.job.roomId, work.job.id, work.job.lease.toString(), request.completionId])}`;
-        const completion: Completion = { version: 1, joinId: work.joinId, hostServerId: work.snapshot.room!.hostServerId, roomId: work.job.roomId, ownerId: work.snapshot.room!.selfId,
-          request: toJsonString(contract.SettlePartnerNetworkRequestSchema, request), status: "ready" };
-        this.options.store.setSetting("service", "partner-network-completions", receiptKey, completion); completionPrepared = true;
-        const settled = await this.#publishCompletion(receiptKey, completion);
+        const settled = await publish(request);
         if (settled.status === "running" && work.job.kind === "plan-step") { completionPrepared = false; continue; }
         work.completed = true;
       }
@@ -491,7 +574,7 @@ export class PartnerNetworkRuntime {
       } catch { /* The old lease cannot submit a result. */ }
     } finally {
       clearInterval(renew); clearInterval(budget); work.abort.abort();
-      if (work.sessionId) await this.options.lanes.stop(work.sessionId);
+      if ("partner" in work && work.sessionId) await this.options.lanes.stop(work.sessionId);
     }
   }
   async #publishCompletion(key: string, completion: Completion): Promise<contract.PartnerNetworkExecution> {
@@ -521,7 +604,7 @@ export class PartnerNetworkRuntime {
       .filter(row => (row.value as Completion).status === "ready").slice(0, 4);
     await Promise.allSettled(entries.map(row => this.#publishCompletion(row.key, row.value as Completion)));
   }
-  #plan(work: Work): contract.PartnerNetworkPlan | undefined {
+  #plan(work: ActiveWork): contract.PartnerNetworkPlan | undefined {
     if (work.job.kind !== "plan-step") return undefined;
     const plan = work.snapshot.plans.find(plan => plan.id === work.job.planId);
     if (!plan || plan.roomId !== work.job.roomId || plan.status !== "running" || plan.currentStep !== work.job.planPosition
@@ -664,7 +747,7 @@ export class PartnerNetworkRuntime {
     }
     return { uploaded: result, omitted, byDigest };
   }
-  #prompt(work: Work): string {
+  #prompt(work: ActiveWork): string {
     const source = work.snapshot.messages.find(message => message.id === work.job.sourceMessageId);
     if (!source || source.deleted) throw new Error("The source message is unavailable.");
     if (source.kind === "member-joined" && (source.eventActorId !== source.authorId || !work.snapshot.room!.members.some(actor => actor.id === source.eventActorId && actor.kind === "human" && actor.state === "joined"))) throw new Error("The original joining member is unavailable.");
@@ -769,12 +852,12 @@ export class PartnerNetworkRuntime {
     }
     return { images, files };
   }
-  #requestedAttachments(work: Work): Set<string> {
+  #requestedAttachments(work: ActiveWork): Set<string> {
     const plan = this.#plan(work), ids = new Set(plan ? [plan.sourceMessageId, ...plan.requestMessageIds, ...plan.noteMessageIds,
       ...plan.steps.filter(step => step.position <= work.job.planPosition).map(step => step.resultMessageId)] : [work.job.sourceMessageId]);
     return new Set(work.snapshot.messages.filter(message => ids.has(message.id) && !message.deleted).flatMap(message => message.attachments.map(attachment => attachment.id)));
   }
-  async #attachments(work: Work, signal: AbortSignal, delivery?: { unavailable: { name: string; status: string }[] }, chatOnly = false): Promise<PartnerGroupAttachment[]> {
+  async #attachments(work: ActiveWork, signal: AbortSignal, delivery?: { unavailable: { name: string; status: string }[] }, chatOnly = false): Promise<PartnerGroupAttachment[]> {
     const source = work.snapshot.messages.find(message => message.id === work.job.sourceMessageId), rootId = source && networkReplyThread(source);
     const relevant = rootId ? work.snapshot.messages.filter(message => message.id === rootId || message.threadRootId === rootId) : work.snapshot.messages;
     const available = [...new Map(relevant.flatMap(message => message.attachments).map(attachment => [attachment.id, attachment])).values()], requested = this.#requestedAttachments(work);

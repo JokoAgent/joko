@@ -133,7 +133,8 @@ function MobileHiddenGroups({ api, colors, m, refresh, foreground }: {
 }
 
 export function MobilePartnerNetworkScreen({ api, directory, colors, locale, foreground, storage,
-  initialShareId, onShareOpened, incomingDraftStore, onBack }: {
+  initialShareId, onShareOpened, incomingDraftStore, onBack, onOpenTask }: {
+  onOpenTask?(sessionId: string, ownerKey: string, signal: AbortSignal): Promise<void>;
   initialShareId?: string; onShareOpened?(): void; incomingDraftStore?: GroupShareStore;
   api?: MobilePartnerNetworkApi; colors: MobilePartnersColors; locale: MobileSupportedLocale; foreground: boolean;
   directory?: MobilePartnerDirectoryTransport; storage: contract.PartnerNetworkOutboxStorage; onBack(): void;
@@ -141,6 +142,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const keyboard = useMobileKeyboardState();
   const { bottom } = useSafeAreaInsets();
   const m = contract.partnerNetworkMessages(locale), [rooms, setRooms] = useState<contract.PartnerNetworkRoom[]>(), [selected, setSelected] = useState<contract.PartnerNetworkRoom>();
+  const [localTasks, setLocalTasks] = useState<contract.PartnerNetworkLocalTask[]>([]);
   const [snapshot, setSnapshot] = useState<contract.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<contract.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [denied, setDenied] = useState(false), [busy, setBusy] = useState(false), [draft, setDraft] = useState(""), [mentions, setMentions] = useState<string[]>([]), [members, setMembers] = useState(false), [history, setHistory] = useState(false), [image, setImage] = useState<MobileComposerImageEditorSession>();
   const [retained, setRetained] = useState<readonly contract.PartnerNetworkOutboxEntry[]>([]), [journalReady, setJournalReady] = useState(false);
   const [address, setAddress] = useState("");
@@ -153,6 +155,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [topicTitle, setTopicTitle] = useState("");
   const [alsoShare, setAlsoShare] = useState(false);
   const [thread, setThread] = useState(""), [threadList, setThreadList] = useState(false);
+  const [tasksOpen, setTasksOpen] = useState(false);
   const [failureList, setFailureList] = useState(false);
   const unreadEntry = useRef<string | undefined>(undefined);
   const entryTarget = useRef<{ id: string; attempts: number } | undefined>(undefined);
@@ -219,6 +222,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   };
   const failures = useMobilePartnerNetworkFailures(api, target, messages, foreground, denyAccess);
   const mentionMembers = room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: contract.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
+  if (room?.assistantId) mentionMembers.unshift({ actorId: room.assistantId, name: "Joko", displayName: "Joko", nickname: "" });
   const mentionInput = { members: mentionMembers, allLabels: [m.everyone, "all", "everyone", "所有人"], allPartnerLabels: [m.allPartners, "All companions", "所有伙伴"], tracked: trackedMentions.current };
   const mentionQuery = caret === undefined ? null : contract.findNetworkMentionQuery(draft, caret, mentionMembers);
   const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, room?.members.filter(actor => actor.state === "joined") ?? [],
@@ -294,7 +298,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     setBusy(false); setError(undefined); setDenied(false); setMembers(false); setImage(undefined); setNicknames({}); setOwned([]);
     setCaret(undefined); setMemberQuery("");
     setReactionPicker("");
-    setSnapshot(undefined); setMessages([]); setSelected(next);
+    setSnapshot(undefined); setMessages([]); setSelected(next); setLocalTasks([]); setTasksOpen(false);
   };
   const back = () => {
     if (thread && room) selectRoom(room);
@@ -344,6 +348,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       const plans = contract.mergePartnerNetworkPlans([
         ...(older ? snapshot?.plans ?? [] : []), ...response.snapshot.plans, ...prior.flatMap(page => page.snapshot?.plans ?? [])
       ]);
+      setLocalTasks(response.localTasks ?? []);
       setSnapshot(create(contract.PartnerNetworkSnapshotSchema, { ...response.snapshot, plans, hasMore: prior.at(-1)?.snapshot?.hasMore ?? response.snapshot.hasMore }));
       setMessages(previous => [...new Map([...older ? previous : [], ...rows].map(row => [row.id, row])).values()].sort((a, b) => a.sequence < b.sequence ? -1 : 1));
       setError(undefined); setDenied(false); await journal?.displayed(new Set(rows.map(row => row.id)), key);
@@ -530,7 +535,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (!api || !foreground || !target || !canSend || !journal || !journalReady || busy || picking || paste.current || pendingPick.current
       || roomSignal.aborted || sendFlight.current === roomSignal || !previous && (draft.length > 8000 || topic.blocked || sendDelay > 0 || !draft.trim() && !files.length)) return;
     const { mentions: resolved, ambiguousLabels } = contract.inspectNetworkMentions(draft, mentionInput);
-    const body = JSON.stringify([target, thread, draft, title, topic.post, resolved, quoteId, files.map(file => file.operationId)]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
+    const assistant = room ? contract.networkAssistantRequest(room, { mentions: resolved.actorIds, quoteId, threadRootId: thread,
+      forcePlan: false, mentionAll: resolved.all, mentionAllPartners: resolved.allPartners }, messages) : {};
+    const body = JSON.stringify([target, thread, draft, title, topic.post, resolved, quoteId, files.map(file => file.operationId), assistant]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
     const version = draftVersion.current;
     const matchesDraft = (input: contract.SendPartnerNetworkRequest) => input.roomId === target.roomId && input.joinId === target.joinId
       && input.topicTitle === title && (input.topicPost ?? false) === topic.post && input.threadRootId === thread && input.quoteId === quoteId && input.text === draft && input.mentionAll === resolved.all && input.mentionAllPartners === resolved.allPartners
@@ -553,7 +560,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         const attachments: contract.PartnerNetworkAttachment[] = [];
         for (const file of files) attachments.push(await file.upload(api, target, burnIn, roomSignal));
         roomSignal.throwIfAborted();
-        input = create(contract.SendPartnerNetworkRequestSchema, { ...target, threadRootId: thread, quoteId, operationId, text: draft, attachments,
+        input = create(contract.SendPartnerNetworkRequestSchema, { ...target, ...assistant, threadRootId: thread, quoteId, operationId, text: draft, attachments,
           ...(room?.chatMode ? { topicTitle: title, topicPost: topic.post } : {}),
           mentions: resolved.actorIds, mentionAll: resolved.all, mentionAllPartners: resolved.allPartners });
       }
@@ -870,7 +877,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               {button(m.cancelShare, () => { void shareReply(entry.messageId!, entry.request.operationId, true); }, busy || !canSend)}
             </View> : button(m.retry, () => { void send(entry); }, busy || !canSend)}
           </View>)}
-        {snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <Text key={job.id} style={[readingSurface, { color: colors.muted }]}>{room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</Text>)}</>}
+        {snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <Text key={job.id} style={[readingSurface, { color: colors.muted }]}>{room?.assistantId === job.actorId ? "Joko" : room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</Text>)}</>}
         renderItem={({ item }) => "failure" in item
           ? <MobileNetworkFailure job={item.failure} room={room} locale={locale} colors={colors} />
           : <View style={[styles.row, readingSurface, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && (!thread || unreadIndex > firstReply) && <Text accessibilityRole="header" style={{ color: colors.muted }}>{thread ? m.newRepliesDivider : m.newMessagesDivider}</Text>}{room && item.kind !== "plan" && memberPhoto(room, item.authorId, 24)}
@@ -946,6 +953,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           </ScrollView>}
           <ScrollView horizontal keyboardShouldPersistTaps="handled">
           {picker && button(m.upload, () => setChooseSource(true), busy || picking || !canSend || files.length >= MOBILE_MAXIMUM_ATTACHMENTS)}
+          {room?.assistantId && "joko".startsWith(mentionQuery?.query.toLowerCase() ?? "") &&
+            button("@Joko", () => pickMention(room.assistantId), busy || !canSend)}
           {contract.canMentionEveryoneInNetwork(room) && button(`@${m.everyone}`, () => pickMention(), !canSend)}
           {room?.allowMentionAllPartners && button(`@${m.allPartners}`, () => pickMention(undefined, m.allPartners), !canSend)}
           {searchMembers(mentionQuery?.query ?? "").filter(actor => actor.id !== room?.selfId).map(actor => <Pressable accessibilityRole="button" accessibilityState={{ selected: mentions.includes(actor.id) }} key={actor.id} disabled={!canSend || busy} onPress={() => pickMention(actor.id)} style={[styles.button, { borderColor: mentions.includes(actor.id) ? colors.accent : colors.border }]}><Text style={{ color: colors.ink }}>@{contract.partnerNetworkActorName(actor, room!)}</Text></Pressable>)}</ScrollView><MobileComposerRichInput key={draftKey} ref={editor} ownerKey={draftKey ?? ""} draft={document}
@@ -1072,7 +1081,19 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           </View>
         </View>)}
       </>}
+      {members && api && foreground && room && contract.isJoinedPartnerNetworkGroup(room) && onOpenTask && localTasks.length > 0 && <>
+        {button(m.assistantTasks, () => setTasksOpen(value => !value), busy)}
+        {tasksOpen && localTasks.map(task => <View key={task.sessionId}>
+          {button((task.archived ? m.archived : task.current ? m.currentTask : m.previousTask) + " · " + task.title, () => {
+            if (roomSignal.aborted) return;
+            setMembers(false);
+            void onOpenTask(task.sessionId, api.ownerKey, roomSignal).catch(() => { if (!roomSignal.aborted) setError(m.unavailable); });
+          }, busy)}
+        </View>)}
+      </>}
+      {room?.assistantId && <Text style={{ color: colors.muted }}>{m.assistantHint}</Text>}
       {admin && room?.state === "active" && ([
+        ["assistant", room.assistantRevision ? !!room.assistantId : undefined, m.assistant],
         ["member-broadcast", room.allowMemberMentionAll, m.memberBroadcast],
         ["reply-in-thread", room.chatMode === "topic" ? undefined : room.replyInThread, m.replyInThread],
         ["member-invites", room.allowMemberInvites, m.memberInvites], ["member-partners", room.allowMemberPartners, m.memberPartners]

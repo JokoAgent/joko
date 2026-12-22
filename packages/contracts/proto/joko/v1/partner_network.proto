@@ -170,6 +170,9 @@ message PartnerNetworkRoom {
   optional bool reply_in_thread = 43;
   // Omitted by legacy rooms. Does not grant companion broadcasts.
   optional bool allow_member_mention_all = 44;
+  // Empty when off. This is a virtual speaker, never a companion grant.
+  string assistant_id = 45;
+  optional uint32 assistant_revision = 46;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;
@@ -227,7 +230,7 @@ message PartnerNetworkLink {
 }
 message ListPartnerNetworkRequest {}
 message ListPartnerNetworkResponse { repeated PartnerNetworkRoom rooms = 1; }
-message CreatePartnerNetworkRequest { string operation_id = 1; string name = 2; string display_name = 3; repeated string partner_ids = 4; }
+message CreatePartnerNetworkRequest { string operation_id = 1; string name = 2; string display_name = 3; repeated string partner_ids = 4; optional bool enable_assistant = 5; }
 message CreatePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message InvitePartnerNetworkRequest { string operation_id = 1; string room_id = 2; uint64 expected_revision = 3; bool reusable = 4; uint64 lifetime_ms = 5; string join_id = 6; string public_address = 7; }
 message InvitePartnerNetworkResponse { PartnerNetworkLink link = 1; string invitation = 2; }
@@ -273,7 +276,18 @@ message GetPartnerNetworkRequest {
   bool from_unread = 5;
   optional uint64 after_sequence = 6;
 }
-message GetPartnerNetworkResponse { PartnerNetworkSnapshot snapshot = 1; }
+// Resolved by the requesting Home only. Never part of a shared room snapshot.
+message PartnerNetworkLocalTask {
+  string session_id = 1;
+  string thread_root_id = 2;
+  string title = 3;
+  bool current = 4;
+  bool archived = 5;
+}
+message GetPartnerNetworkResponse {
+  PartnerNetworkSnapshot snapshot = 1;
+  repeated PartnerNetworkLocalTask local_tasks = 2;
+}
 message ReadPartnerNetworkFailuresRequest { string room_id = 1; string join_id = 2; repeated string source_message_ids = 3; }
 message ReadPartnerNetworkFailuresResponse {
   repeated PartnerNetworkExecution executions = 1;
@@ -307,6 +321,9 @@ message SendPartnerNetworkRequest {
   bool mention_all_partners = 11;
   string topic_title = 12;
   optional bool topic_post = 13;
+  // Only the sending Home can authorize a group assistant turn.
+  optional uint32 assistant_revision = 14;
+  optional bool assistant_reply_in_thread = 15;
 }
 message SendPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
 message ManagePartnerNetworkRequest {
@@ -400,6 +417,9 @@ message PartnerNetworkGuestServiceSendPartnerNetworkRequest {
   bool mention_all_partners = 11;
   string topic_title = 12;
   optional bool topic_post = 13;
+  // Only the sending Home can authorize a group assistant turn.
+  optional uint32 assistant_revision = 14;
+  optional bool assistant_reply_in_thread = 15;
 }
 message PartnerNetworkGuestServiceSendPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
 message PartnerNetworkGuestServiceManagePartnerNetworkRequest {

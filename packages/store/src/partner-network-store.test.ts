@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { OperationalStore } from "./operational-store.js";
-import { PartnerNetworkStore, networkHash, networkHumanId, networkPartnerId, type NetworkRoom } from "./partner-network-store.js";
+import { NETWORK_ASSISTANT_ID, PartnerNetworkStore, networkHash, networkHumanId, networkPartnerId, type NetworkRoom } from "./partner-network-store.js";
 
 const databases: OperationalStore[] = [];
 afterEach(() => { for (const database of databases.splice(0)) database.close(); });
@@ -19,6 +19,42 @@ function fixture(singleSpeaker = false) {
   return { store, database, room, current, ownerId, guestId, manage, invite, accept, send, advance: (ms: number) => { now += ms; } };
 }
 describe("conversation authority and foreign membership", () => {
+  it("leases the group assistant only to each sender and revokes both on disable without adding a partner", () => {
+    const f = fixture(true), id = NETWORK_ASSISTANT_ID, roomId = f.room.id;
+    f.invite("member"); f.accept("member");
+    expect(() => f.manage("assistant", f.guestId, "", "true")).toThrow();
+    const enabled = f.manage("assistant", f.ownerId, "", "true");
+    expect(enabled.members.some(member => member.id === id)).toBe(false);
+    const ask = (operationId: string, actorId: string, mentions: string[] = []) => f.store.send({ operationId, roomId, actorId,
+      mentions, text: operationId, mentionAll: false, threadRootId: "", quoteId: "", attachments: [],
+      assistantRevision: enabled.assistantRevision!, assistantReplyInThread: false });
+    const first = ask("guest-ask", f.guestId);
+    expect(ask("guest-ask", f.guestId).id).toBe(first.id);
+    expect(f.store.claim(roomId, f.ownerId, id)).toBeUndefined();
+    const mine = ask("owner-ask", f.ownerId);
+    const guest = f.store.claim(roomId, f.guestId, id)!, owner = f.store.claim(roomId, f.ownerId, id)!;
+    expect(guest).toMatchObject({ requesterId: f.guestId, sourceMessageId: first.id, accessMode: "owner", kind: "reply" });
+    expect(owner).toMatchObject({ requesterId: f.ownerId, sourceMessageId: mine.id });
+    expect(() => f.store.validateExecution(roomId, guest.id, guest.lease, f.ownerId)).toThrow();
+    expect(f.store.executions(roomId).filter(job => job.sourceMessageId === mine.id)).toHaveLength(1);
+    f.manage("reply-mode", f.ownerId, "", "mentioned");
+    expect(() => ask("no-mention", f.ownerId)).toThrow();
+    const next = ask("named", f.ownerId, [id]);
+    expect(f.store.claim(roomId, f.ownerId, id)).toBeUndefined();
+    f.store.settle({ roomId, ownerId: f.ownerId, executionId: owner.id, lease: owner.lease, action: "complete", text: "Owner answer", failureCode: "" });
+    expect(f.store.messages(roomId).at(-1)).toMatchObject({ authorId: id, authorName: "Joko (Owner)", text: "Owner answer" });
+    expect(f.store.claim(roomId, f.ownerId, id)?.sourceMessageId).toBe(next.id);
+    f.manage("assistant", f.ownerId, "", "false");
+    expect(f.store.executions(roomId).find(job => job.id === guest.id)?.status).toBe("cancelled");
+    f.manage("assistant", f.ownerId, "", "true");
+    expect(() => ask("old-grant", f.ownerId, [id])).toThrow();
+    expect(() => f.store.settle({ roomId, ownerId: f.guestId, executionId: guest.id, lease: guest.lease,
+      action: "complete", text: "Stale", failureCode: "" })).toThrow();
+    f.send("Other member");
+    expect(f.store.claim(roomId, f.ownerId, networkPartnerId("home-a", "helper"))).toBeDefined();
+    expect(f.store.claim(roomId, f.ownerId, id)).toBeUndefined();
+  });
+
   it("limits member stops to their own work and clears a departed organizer", () => {
     const f = fixture();
     f.invite("member"); f.accept("member");

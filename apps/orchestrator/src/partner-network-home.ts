@@ -5,7 +5,7 @@ import { create, fromJsonString, toJsonString } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, type Client, type Interceptor } from "@connectrpc/connect";
 import { createConnectTransport } from "@joko/connection-transport/node";
 import * as contract from "@joko/contracts";
-import { networkHash, networkHumanId, networkIdentity, type OperationalStore } from "@joko/store";
+import { NETWORK_ASSISTANT_ID, networkHash, networkHumanId, networkIdentity, type OperationalStore } from "@joko/store";
 import type { CredentialVault, EncryptedCredential } from "./credential-vault.js";
 import { networkDigest, parsePartnerNetworkInvitation, type PartnerNetworkAuthority } from "./partner-network-host.js";
 import { HomeNetworkInputs } from "./partner-network-home-inputs.js";
@@ -299,6 +299,11 @@ export class PartnerNetworkHome {
   }
   async send(request: contract.SendPartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkMessage> {
     const row = this.#room(request.joinId, request.roomId);
+    if (request.assistantRevision !== undefined) {
+      const room = this.#public(row);
+      if (room.assistantId !== NETWORK_ASSISTANT_ID || room.assistantRevision !== request.assistantRevision ||
+        request.assistantReplyInThread === undefined || request.forcePlan) throw invalid();
+    }
     if ((request.topicPost || request.topicTitle) && !this.#public(row).chatMode) throw new ConnectError("This room does not support topics.", Code.FailedPrecondition);
     if (request.mentionAllPartners && !contract.supportsNetworkMentionAudiences(this.#public(row))) throw new ConnectError("This room authority has not advertised companion broadcasts.", Code.FailedPrecondition);
     this.#check(auth);
@@ -341,6 +346,7 @@ export class PartnerNetworkHome {
       this.#check(auth);
       return this.#public(row);
     }
+    if (request.action === "assistant" && !before.assistantRevision) throw invalid();
     if (request.action === "reply-in-thread" && this.#public(row).replyInThread === undefined) {
       throw new ConnectError("The group has not advertised thread replies.", Code.FailedPrecondition);
     }
@@ -433,6 +439,7 @@ export class PartnerNetworkHome {
     const row = this.#room(joinId, job.roomId);
     if (row.status !== "joined") throw denied();
     assertHomeCompanion(row, this.options.serverId, room, job.actorId, job);
+    if (job.actorId === NETWORK_ASSISTANT_ID) assertHomeCompanion(row, this.options.serverId, this.#public(row), job.actorId, job);
   }
   async publish(joinId: string, request: contract.PublishPartnerNetworkActorRequest): Promise<contract.PartnerNetworkMessage> {
     const row = this.#room(joinId, request.roomId), result = await this.#client(row).client.publishPartnerNetworkActor(request, { signal: this.signal }); this.#check();
@@ -441,6 +448,8 @@ export class PartnerNetworkHome {
   #room(joinId: string, roomId: string): Joined { const row = this.#get(joinId); if (row.roomId !== roomId) throw denied(); return row; }
   #validateRoom(room: contract.PartnerNetworkRoom, row: Pick<Joined, "roomId" | "serverId" | "origin" | "memberId">): void {
     contract.taskShareOrigin(room.hostOrigin);
+    if (room.assistantId && (room.assistantId !== NETWORK_ASSISTANT_ID || !room.assistantRevision)
+      || room.members.some(member => member.id === NETWORK_ASSISTANT_ID)) throw invalid();
     if (room.publicAddress && !contract.validPartnerGroupAddress(room.publicAddress)) throw invalid();
     if (room.myApplication || room.id !== row.roomId || room.hostServerId !== row.serverId || room.revision < 1n
       || room.selfId && room.selfId !== row.memberId || !["active", "archived", "dissolved"].includes(room.state)) throw invalid();

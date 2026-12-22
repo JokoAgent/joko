@@ -758,6 +758,10 @@ export interface SessionHelperToolProviderOptions {
   ) => Promise<boolean>;
   readonly now?: () => number;
   readonly taskSenderPartner?: (sessionId: string) => Pick<TaskMessageOrigin, "senderPartnerId" | "senderPartnerName"> | undefined;
+  readonly captureAssistantHandoff?: (sessionId: string, runId: string) => {
+    assertCurrent(): void;
+    admitted(store: OperationalStore, taskId: string): void;
+  } | undefined;
   readonly canSendTaskMessage?: (caller: SessionDescriptor, targetSessionId: string | undefined) => boolean;
   readonly isPartnerCanonicalTask?: (sessionId: string) => boolean;
 }
@@ -822,6 +826,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #approveTerminalAction: SessionHelperToolProviderOptions["approveTerminalAction"];
   readonly #now: () => number;
   readonly #taskSenderPartner: NonNullable<SessionHelperToolProviderOptions["taskSenderPartner"]>;
+  readonly #captureAssistantHandoff: SessionHelperToolProviderOptions["captureAssistantHandoff"];
   readonly #canSendTaskMessage: NonNullable<SessionHelperToolProviderOptions["canSendTaskMessage"]>;
   readonly #isPartnerCanonicalTask: NonNullable<SessionHelperToolProviderOptions["isPartnerCanonicalTask"]>;
   readonly #confirmationSecret = randomBytes(32);
@@ -839,6 +844,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#approveTerminalAction = options.approveTerminalAction;
     this.#now = options.now ?? Date.now;
     this.#taskSenderPartner = options.taskSenderPartner ?? (() => undefined);
+    this.#captureAssistantHandoff = options.captureAssistantHandoff;
     this.#canSendTaskMessage = options.canSendTaskMessage ?? (() => true);
     this.#isPartnerCanonicalTask = options.isPartnerCanonicalTask ?? (() => false);
     if (new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size !== SESSION_HELPER_NESTED_TOOLS.length) {
@@ -3047,9 +3053,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const effort = optionalEffort(input["effort"]) ?? (sameBackend ? caller.effort : undefined);
     const fastMode = input["fast"] === "ultrafast" ? "ultrafast" : optionalBoolean(input["fast"], "fast") ?? (sameBackend ? caller.fastMode : false);
     const useWorktree = optionalBoolean(input["use_worktree"], "use_worktree") ?? false;
+    const assistant = context.inputQueueItem && this.#captureAssistantHandoff?.(caller.id, context.inputQueueItem.runId);
     const created = await host.createServiceSession({
       operationId: randomUUID(),
       serviceKind: "session_handoff",
+      ...(assistant ? { assertServiceScope: assistant.assertCurrent } : {}),
       targetId: target.id,
       title,
       ...(sameBackend && caller.providerId !== undefined ? { providerId: caller.providerId } : {}),
@@ -3061,7 +3069,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       ...(useWorktree ? { worktree: { refreshRemote: false } } : {})
     });
     const session = this.#store.getSession(created.value.sessionId).descriptor;
+    assistant?.assertCurrent();
     const queued = host.enqueueServiceInput({
+      ...(assistant ? { onAdmitted: (store: OperationalStore) => assistant.admitted(store, session.id) } : {}),
       operationId: randomUUID(),
       sessionId: session.id,
       source: "system",

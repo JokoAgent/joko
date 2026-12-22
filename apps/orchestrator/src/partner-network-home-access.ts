@@ -1,6 +1,6 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 import type * as contract from "@joko/contracts";
-import { networkHash, networkHumanId, networkPartnerId } from "@joko/store";
+import { NETWORK_ASSISTANT_ID, networkHash, networkHumanId, networkPartnerId } from "@joko/store";
 
 export interface HomeCompanionGrant {
   readonly actorId: string;
@@ -89,6 +89,14 @@ export function updateHomeGrants(row: Membership, serverId: string, before: cont
 
 export function assertHomeCompanion(row: Membership, serverId: string, room: contract.PartnerNetworkRoom, actorId: string,
   job?: contract.PartnerNetworkExecution) {
+  if (actorId === NETWORK_ASSISTANT_ID) {
+    if (room.assistantId !== actorId || !room.assistantRevision || room.id !== row.roomId || room.hostServerId !== row.serverId
+      || room.selfId !== row.memberId || row.memberId !== networkHumanId(serverId) || room.state !== "active" || room.availability !== "available"
+      || !room.members.some(owner => owner.id === row.memberId && owner.kind === "human" && owner.state === "joined" && owner.homeServerId === serverId)
+      || job && (job.actorId !== actorId || job.requesterId !== row.memberId || job.accessMode !== "owner" || job.roomId !== row.roomId
+        || job.status !== "running" || job.lease < 1n || job.kind !== "reply" || job.planId || job.accessRevision !== BigInt(room.assistantRevision))) deny();
+    return;
+  }
   const actor = originalActor(row, serverId, room, actorId);
   if (!homeGrantMatches(row, actor)) deny();
   if (!job) return;

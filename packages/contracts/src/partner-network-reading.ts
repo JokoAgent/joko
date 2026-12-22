@@ -12,17 +12,21 @@ export async function readPartnerNetworkWindow(
   get: (page: Page) => Promise<GetPartnerNetworkResponse>,
   previous: PartnerNetworkReadingWindow | undefined, move: PartnerNetworkReadingMove, resume: boolean, before?: bigint
 ) {
-  if (before !== undefined) return { snapshot: (await get({ beforeSequence: before })).snapshot, window: previous };
+  if (before !== undefined) {
+    const page = await get({ beforeSequence: before });
+    return { snapshot: page.snapshot, localTasks: page.localTasks, window: previous };
+  }
   const after = move === "latest" ? [] : [...previous?.after ?? []];
   if (move === "next" && previous?.next !== undefined) after.push(previous.next);
   const responses = after.length ? await Promise.all(after.map(afterSequence => get({ afterSequence })))
     : [await get(!previous && move !== "latest" && resume ? { fromUnread: true } : {})];
   const denied = responses.find(page => page.snapshot?.room?.availability === "denied");
-  if (denied) return { snapshot: denied.snapshot, window: undefined };
+  if (denied) return { snapshot: denied.snapshot, localTasks: [], window: undefined };
+  const localTasks = responses.at(-1)?.localTasks ?? [];
   const first = responses[0]?.snapshot, last = responses.at(-1)?.snapshot;
   if (!first?.room || !last?.room) throw new Error("Missing conversation page.");
   if (!after.length && first.readingAfterSequence !== undefined) after.push(first.readingAfterSequence);
-  if (!after.length) return { snapshot: first, window: { after } };
+  if (!after.length) return { snapshot: first, localTasks, window: { after } };
   const original = first.room;
   for (const [index, response] of responses.entries()) {
     const page = response.snapshot, cursor = after[index]!;
@@ -37,7 +41,7 @@ export async function readPartnerNetworkWindow(
   const pages = responses.map(response => response.snapshot!);
   const snapshot = create(PartnerNetworkSnapshotSchema, { ...last, hasMore: first.hasMore, readingAfterSequence: first.readingAfterSequence,
     messages: pages.flatMap(page => page.messages), plans: mergePartnerNetworkPlans(pages.flatMap(page => page.plans)) });
-  return { snapshot, window: { after, next: last.nextAfterSequence } };
+  return { snapshot, localTasks, window: { after, next: last.nextAfterSequence } };
 }
 
 /** Freeze the divider at entry, before a later poll or read receipt changes the cursor. */

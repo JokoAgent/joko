@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { PartnerNetworkRoomSchema, type InvitePartnerNetworkRequest, type InvitePartnerNetworkResponse,
-  type ManagePartnerNetworkRequest, type PartnerNetworkActor, type PartnerNetworkMessage, type PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
+  type ManagePartnerNetworkRequest, type SendPartnerNetworkRequest, type PartnerNetworkActor, type PartnerNetworkMessage, type PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
 import type { PartnerNetworkPlan } from "./gen/joko/v1/partner_network_plan_pb.js";
 import { partnerNetworkFailureMessage } from "./partner-network-failure.js";
 
@@ -10,6 +10,21 @@ export function isJoinedPartnerNetworkGroup(room: PartnerNetworkRoom): boolean {
     || room.state !== "active" || room.availability !== "available") return false;
   const self = room.members.filter(actor => actor.id === room.selfId);
   return self.length === 1 && self[0]?.kind === "human" && self[0].state === "joined";
+}
+
+/** Bind a native assistant turn to this sender, setting and effective thread.
+ * A legacy room, broadcast or explicit mention of another member grants no implicit run. */
+export function networkAssistantRequest(room: PartnerNetworkRoom, request: Pick<SendPartnerNetworkRequest,
+  "mentions" | "mentionAll" | "mentionAllPartners" | "forcePlan" | "threadRootId" | "quoteId">, messages: readonly PartnerNetworkMessage[]) {
+  if (!room.assistantId || !room.assistantRevision || request.forcePlan || !isJoinedPartnerNetworkGroup(room)) return {};
+  const reference = request.quoteId || (room.chatMode !== "topic" ? request.threadRootId : "");
+  const reply = reference ? messages.find(message => message.id === reference && !message.deleted && (!message.kind || message.kind === "message")) : undefined;
+  if (!request.mentions.includes(room.assistantId)) {
+    if (request.mentions.length || request.mentionAll || request.mentionAllPartners || reference && !reply) return {};
+    if (reply?.authorId !== room.assistantId && (room.replyMode !== "all" || request.threadRootId && room.chatMode === "topic"
+      || reply && room.members.some(member => member.kind === "partner" && member.id === reply.authorId && member.state === "joined"))) return {};
+  }
+  return { assistantRevision: room.assistantRevision, assistantReplyInThread: !!room.replyInThread && !request.threadRootId && room.chatMode !== "topic" };
 }
 
 export function canMentionEveryoneInNetwork(room: PartnerNetworkRoom | undefined): boolean {
@@ -221,6 +236,8 @@ export function partnerNetworkMessages(locale: string) {
   return locale === "zh-CN" ? {
     hiddenGroups: "已隐藏的群聊", hiddenEmpty: "没有已隐藏的群聊", restoreList: "恢复到列表",
     memberBroadcast: "允许普通成员 @所有人", memberBroadcastDisabled: "本群仅群主和管理员可使用 @所有人。你仍可点名具体成员。",
+    assistant: "启用群助手 Joko", assistantHint: "谁向 Joko 提问，就由谁的电脑执行。自动应答时，未点名的消息只交给 Joko。",
+    assistantTasks: "我的群助手任务", previousTask: "历史任务", currentTask: "当前任务",
     replyInThread: "让伙伴在原消息下回复",
     switchToTopics: "切换到话题群聊后，伙伴只在被点名或引用时回复。你可以再为新话题开启自动回复。继续切换吗？",
     topicReplies: "自动回复只适用于新话题。在话题内，请点名伙伴或引用它的消息。",
@@ -256,6 +273,8 @@ export function partnerNetworkMessages(locale: string) {
   } : {
     hiddenGroups: "Hidden groups", hiddenEmpty: "No hidden groups", restoreList: "Restore to list",
     memberBroadcast: "Allow members to mention everyone", memberBroadcastDisabled: "Only the owner and admins can mention everyone in this group. Mention individual members instead.",
+    assistant: "Enable Joko as group assistant", assistantHint: "Joko runs on the computer of the person asking. With automatic replies, only Joko answers messages without mentions.",
+    assistantTasks: "My group assistant tasks", previousTask: "Previous task", currentTask: "Current task",
     replyInThread: "Have companions reply in threads",
     switchToTopics: "Switching to topics changes replies to mentions and quotes only. You can turn automatic replies back on for new posts. Continue?",
     topicReplies: "Automatic replies apply only to new posts. In a thread, mention a companion or quote its message.",

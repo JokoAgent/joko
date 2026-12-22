@@ -65,6 +65,9 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
       const step = text.includes("step 1 is yours") ? 1 : 2;
       return { kind: "tool", name: "write", arguments: { path: `group-result-${step}.txt`, content: `Group step ${step} completed.\n` } };
     }
+    if (text.includes("GROUP_ASSISTANT_REQUEST") && text.includes("You are Joko, the group assistant") && !serialized.includes(groupPrompt)) {
+      return { kind: "text", text: "GROUP_ASSISTANT_FINISHED" };
+    }
     if (text.includes("GROUP_QUESTION") && serialized.includes(groupPrompt)) appliedGroupPrompt = true;
     if (text.includes("GROUP_QUESTION")) return { kind: "tool", name: "ask_user_question", arguments: { questions: [{ question: "Which group result should I produce?", options: [{ label: "Short result" }, { label: "Detailed result" }] }] } };
     return { kind: "text", text: "GROUP_REPLY_READY" };
@@ -95,6 +98,7 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   });
   await page.getByRole("region", { name: "Group conversations", exact: true }).getByRole("button", { name: "Start a group", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Start a group", exact: true });
+  expect(await dialog.getByLabel("Enable Joko as group assistant", { exact: true }).isChecked()).toBe(true);
   await dialog.getByLabel("Group name", { exact: true }).fill("Shared work");
   await dialog.getByLabel("Your display name", { exact: true }).fill("Group owner");
   await dialog.getByLabel("Aster", { exact: true }).check(); await dialog.getByLabel("Beryl", { exact: true }).check();
@@ -171,6 +175,29 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   await page.locator(".partner-network-media").getByRole("button", { name: "group-notes.txt · Download", exact: true }).click();
   const download = await downloadPromise; expect(await readFile((await download.path())!, "utf8")).toBe("Group attachment bytes");
 
+  expect(conversation.localTasks).toEqual([]);
+  expect(conversation.snapshot!.room!.assistantId).toBeTruthy();
+  await page.getByRole("button", { name: "Clear quote", exact: true }).click();
+  await composer.fill("GROUP_ASSISTANT_REQUEST");
+  await page.locator(".partner-network-composer").getByRole("button", { name: "Send", exact: true }).click();
+  await page.locator(".partner-group-timeline").getByText("GROUP_ASSISTANT_FINISHED", { exact: true }).waitFor({ timeout: 30_000 });
+  const answered = await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId });
+  expect(answered.localTasks).toHaveLength(1);
+  const localTask = answered.localTasks[0]!;
+  expect(localTask).toMatchObject({ current: true, archived: false, threadRootId: "" });
+  expect(answered.snapshot!.messages.at(-1)).toMatchObject({ authorId: receipt.rooms[0]!.assistantId, text: "GROUP_ASSISTANT_FINISHED" });
+  expect(JSON.stringify(answered.snapshot, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(localTask.sessionId);
+  await page.getByRole("button", { name: "Group settings", exact: true }).click();
+  await settings.getByText("My group assistant tasks", { exact: true }).click();
+  const openAssistant = settings.getByRole("button", { name: "Current task · " + localTask.title, exact: true });
+  await openAssistant.waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openAssistant.scrollIntoViewIfNeeded();
+  expect(await settings.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  if (evidence) await page.screenshot({ path: resolve(evidence, "group-assistant-390.png") });
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+
   // New groups use talk queues. A retained current-v1 work arrangement still
   // owns its original settings, approval, shared folder and restart recovery.
   const retained = fixture.application.partnerNetwork!.options.host.storage.create({ operationId: "retained-work-group", singleSpeaker: false,
@@ -222,6 +249,7 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   manager = { authKey, connectionId, deviceId, clients: fixture.clients(authKey) };
   const restored = await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: workGroupId });
   const persisted = await readSettings();
+  expect((await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId })).localTasks).toEqual([localTask]);
   expect(persisted.settings).toMatchObject({ systemPrompt: groupPrompt, projectMode: "none", modelOverride: { backendId: "pi" } });
   expect(persisted.revision).toBe(initial.revision + 1n);
   expect(planWorkDirectory(fixture, restored.snapshot!.room!, restored.snapshot!.plans.at(-1)!)).toBe(workDirectory);

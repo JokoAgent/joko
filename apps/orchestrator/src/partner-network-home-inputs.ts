@@ -1,7 +1,7 @@
 import { toJsonString } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { networkHash, networkInputReceipt, networkReplyThread, type OperationalStore } from "@joko/store";
+import { NETWORK_ASSISTANT_ID, networkHash, networkInputReceipt, networkReplyThread, type OperationalStore } from "@joko/store";
 
 interface Membership {
   readonly id: string;
@@ -15,6 +15,7 @@ interface OriginalInput {
   readonly content?: string;
   readonly thread?: string;
   readonly messageId?: string;
+  readonly assistant?: { revision: number; replyInThread: boolean; topic: boolean };
 }
 
 function contents(message: contract.PartnerNetworkMessage | contract.SendPartnerNetworkRequest) {
@@ -40,7 +41,9 @@ export class HomeNetworkInputs {
     const key = networkInputReceipt(this.row.roomId, this.row.memberId, request.operationId);
     const previous = this.original(key);
     const input: OriginalInput = "text" in request
-      ? { requestHash: networkHash(toJsonString(contract.SendPartnerNetworkRequestSchema, request)), content: contents(request) }
+      ? { requestHash: networkHash(toJsonString(contract.SendPartnerNetworkRequestSchema, request)), content: contents(request),
+        ...(request.assistantRevision && request.assistantReplyInThread !== undefined ? { assistant: {
+          revision: request.assistantRevision, replyInThread: request.assistantReplyInThread, topic: request.topicPost === true } } : {}) }
       : { requestHash: networkHash(toJsonString(contract.ManagePartnerNetworkRequestSchema, request)), thread: request.value };
     if (previous && previous.requestHash !== input.requestHash) {
       throw new ConnectError("This request already has a different group input.", Code.AlreadyExists);
@@ -83,6 +86,9 @@ export class HomeNetworkInputs {
     if (source.length !== 1 || !key || !/^[a-f0-9]{64}$/u.test(key)) deny();
     const input = this.original(key);
     if (input?.thread !== undefined && job.kind !== "reply") deny();
+    if (job.actorId === NETWORK_ASSISTANT_ID && (!input?.assistant || job.homeRequestReceipt !== key
+      || job.accessRevision !== BigInt(input.assistant.revision) || job.requesterId !== this.row.memberId
+      || input.assistant.replyInThread !== source[0]!.replyInThread || input.assistant.topic !== source[0]!.topicRoot)) deny();
     this.bind(key, source[0]!);
   }
 }

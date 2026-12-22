@@ -12,10 +12,11 @@ export function partnerFailureLabel(count: number, locale: string, single?: { ac
 export function partnerFailureEntry(row: PartnerNetworkFailurePointer, room: PartnerNetworkRoom | undefined, locale: string,
   bySource: ReadonlyMap<string, readonly PartnerNetworkExecution[]>) {
   const execution = bySource.get(row.sourceMessageId)?.find(job => job.id === row.executionId && job.lease === row.lease);
-  const member = room?.members.find(actor => actor.id === (row.actorId ?? execution?.actorId));
+  const actorId = row.actorId ?? execution?.actorId;
+  const member = room?.members.find(actor => actor.id === actorId);
   const copy = partnerNetworkMessages(locale);
   return {
-    actor: member && room ? partnerNetworkActorName(member, room) : undefined,
+    actor: actorId && room?.assistantId === actorId ? "Joko" : member && room ? partnerNetworkActorName(member, room) : undefined,
     scope: row.threadRootId ? copy.replies : room?.name || copy.title,
     summary: partnerNetworkFailureMessage(row.failureCode ?? execution?.failureCode ?? "", locale)
   };
@@ -74,9 +75,11 @@ export function partnerNetworkFailureViews(response: ReadPartnerNetworkFailuresR
 
 export function partnerNetworkFailureDetails(job: PartnerNetworkFailureView, room: PartnerNetworkRoom | undefined, locale: string) {
   const detail = job.diagnostic;
+  const assistant = !!room?.assistantId && job.actorId === room.assistantId && job.requesterId === room.selfId
+    && job.accessMode === "owner" && job.accessRevision === BigInt(room.assistantRevision ?? 0);
   if (!detail || room?.availability !== "available" || room.state !== "active" || job.roomId !== room.id
     || !room.members.some(actor => actor.id === room.selfId && actor.state === "joined" && actor.kind === "human")
-    || !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId && actor.kind === "partner"
+    || !assistant && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId && actor.kind === "partner"
       && actor.state === "joined" && actor.accessRevision === job.accessRevision)) return;
   const zh = locale === "zh-CN";
   const stage = new Map([

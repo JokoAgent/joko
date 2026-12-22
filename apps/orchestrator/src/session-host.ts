@@ -758,7 +758,7 @@ export interface CreateScheduledSessionInput {
 export interface CreateServiceSessionInput {
   readonly savedModelGroupId?: string;
   readonly operationId: string;
-  readonly serviceKind: "session_handoff" | "partner" | "collaboration" | "messaging" | "learning" | "personal_development" | "extension" | "dedicated_schedule";
+  readonly serviceKind: "session_handoff" | "partner" | "collaboration" | "messaging" | "learning" | "personal_development" | "extension" | "group_assistant" | "dedicated_schedule";
   /** Persist the bound schedule in the same transaction as its new, empty native task. */
   readonly dedicatedSchedule?: { readonly requestHash: string; readonly adopt: (store: OperationalStore, session: StoredSession) => void };
   /** Approved plugin ownership is adopted atomically with its normal Session. */
@@ -1220,7 +1220,7 @@ export class SessionHost {
   #messagingToolReview: ((item: QueueItemRecord, request: import('@joko/core').NativeToolAuthorizationRequest) => import('@joko/core').NativeToolAuthorizationDecision) | undefined;
   #extensionTaskQueueGuard?: (item: QueueItemRecord) => void;
   #extensionTargetSteerFallback?: ExtensionTargetSteerFallback;
-  #extensionNativeToolAuthorization?: (sessionId: string) => import("@joko/core").NativeToolAuthorization | undefined;
+  #extensionNativeToolAuthorization?: (sessionId: string, runId?: string) => import("@joko/core").NativeToolAuthorization | undefined;
   readonly #resolveMcpAppModelContext: ((sessionId: string) => Promise<McpAppModelContext>) | undefined;
   readonly #pendingDispatchAcceptances = new Map<string, PendingDispatchAcceptance>();
   readonly #credentialTurns = new WeakMap<AdapterContext["emit"], NonNullable<ReturnType<typeof captureProviderCredentialTurn>>>();
@@ -2766,7 +2766,12 @@ export class SessionHost {
     if (input.serviceKind === "session_handoff" && input.appendSystemPrompt !== undefined) {
       throw new StoreError("A handed-off task cannot supply a private system prompt.");
     }
-    if ((input.onPreparing !== undefined || input.onAdmitted !== undefined || input.beforeNativeCreation !== undefined)
+    if (input.serviceKind === "group_assistant") {
+      if (!input.assertServiceScope || !input.onAdmitted || input.onPreparing || input.beforeNativeCreation || input.worktree
+        || input.nativeStart || input.appendSystemPrompt || input.permissionMode !== "ask" || input.planMode) {
+        throw new StoreError("A group assistant requires its original request and a new visible local task.");
+      }
+    } else if ((input.onPreparing !== undefined || input.onAdmitted !== undefined || input.beforeNativeCreation !== undefined)
       && (input.serviceKind !== "personal_development" || input.assertServiceScope === undefined
         || input.worktree === undefined && input.beforeNativeCreation === undefined || input.nativeStart?.kind === "attach")) {
       throw new StoreError("Personal task adoption requires its exact new isolated service scope.");
@@ -15742,6 +15747,8 @@ export class SessionHost {
           ? "create_partner_session"
           : input.serviceKind === "collaboration"
             ? "create_collaboration_worker_session"
+          : input.serviceKind === "group_assistant"
+            ? "create_group_assistant_session"
           : input.serviceKind === "messaging"
               ? "create_messaging_session"
               : input.serviceKind === "learning"
@@ -19788,9 +19795,9 @@ export class SessionHost {
         }
       } : {}),
       nativeToolAuthorization: {
-        required: this.#extensionNativeToolAuthorization?.(sessionId)?.required === true
+        required: this.#extensionNativeToolAuthorization?.(sessionId, runId)?.required === true
           || runId !== undefined && this.#store.findQueueItemByRunId(sessionId, runId)?.body.messagingOrigin !== undefined,
-        capture: () => JSON.stringify([policySnapshotFor(this.#store, target).generation, this.#extensionNativeToolAuthorization?.(sessionId)?.capture() ?? null]),
+        capture: () => JSON.stringify([policySnapshotFor(this.#store, target).generation, this.#extensionNativeToolAuthorization?.(sessionId, runId)?.capture() ?? null]),
         snapshot: () => { context.nativeToolAuthorization!.assertCurrent(); return policySnapshotFor(this.#store, target); },
         readOwnerUserInstructions: () => {
           context.nativeToolAuthorization!.assertCurrent();
@@ -19848,7 +19855,7 @@ export class SessionHost {
           } else if (artifactWorkspaceAuthority(registered, target, worktree) !== originalArtifactAuthority) throw new StoreError("The provisional native workspace authority changed.");
           this.assertNativeExtraDirectoriesCurrent(target, extraDirectories);
           if (expectedRevision !== undefined && expectedRevision !== context.nativeToolAuthorization!.capture()) throw new StoreError("The native policy or originating task authority changed.");
-          const authority = this.#extensionNativeToolAuthorization?.(sessionId);
+          const authority = this.#extensionNativeToolAuthorization?.(sessionId, runId);
           authority?.assertCurrent();
         },
         review: async (request: import("@joko/core").NativeToolAuthorizationRequest) => {
@@ -19860,7 +19867,7 @@ export class SessionHost {
               extraReadOnlyRoots: (context.extraDirectories ?? []).map(directory => directory.path)
             });
             if (local.verdict === "block") return { ...local, authorizationRevision: revision };
-            const delegated: import("@joko/core").NativeToolAuthorizationDecision = await this.#extensionNativeToolAuthorization?.(sessionId)?.review(request) ?? { verdict: "default" as const };
+            const delegated: import("@joko/core").NativeToolAuthorizationDecision = await this.#extensionNativeToolAuthorization?.(sessionId, runId)?.review(request) ?? { verdict: "default" as const };
             const sourceQueue = runId === undefined ? undefined : this.#store.findQueueItemByRunId(sessionId, runId);
             const messaging = sourceQueue?.body.messagingOrigin ? this.#messagingToolReview?.(sourceQueue, request) : undefined;
             context.nativeToolAuthorization!.assertCurrent(revision);
@@ -20959,7 +20966,7 @@ export class SessionHost {
     this.#extensionTaskQueueGuard = guard;
     this.#extensionTargetSteerFallback = steerFallback;
   }
-  setExtensionNativeToolAuthorization(factory: (sessionId: string) => import("@joko/core").NativeToolAuthorization | undefined): void { this.#extensionNativeToolAuthorization = factory; }
+  setExtensionNativeToolAuthorization(factory: (sessionId: string, runId?: string) => import("@joko/core").NativeToolAuthorization | undefined): void { this.#extensionNativeToolAuthorization = factory; }
   setPartnerHomeInputGuard(guard: (sessionId: string) => void): void { this.#partnerHomeInputGuard = guard; }
   setPairedWorkerQueueGuard(guard: (item: QueueItemRecord, claiming?: boolean) => void): void { this.#pairedWorkerQueueGuard = guard; }
   setMessagingQueueGuard(guard: (item: QueueItemRecord) => void,

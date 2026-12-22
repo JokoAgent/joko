@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { isPartnerNetworkFailureCode, PartnerNetworkFailurePointerSchema, type PartnerNetworkFailurePointer } from "@joko/contracts";
-import { networkReplyThread, networkHash, networkIdentity, PartnerNetworkStoreError, type PartnerNetworkStore, type NetworkExecution } from "@joko/store";
+import { NETWORK_ASSISTANT_ID, networkReplyThread, networkHash, networkIdentity, PartnerNetworkStoreError, type PartnerNetworkStore, type NetworkExecution } from "@joko/store";
 import { partnerNetworkRuntimeFailureCode } from "./partner-network-failure.js";
 
 export function networkFailureReadKey(row: PartnerNetworkFailurePointer): string {
@@ -34,6 +34,9 @@ export function readCurrentPartnerNetworkFailures(storage: PartnerNetworkStore, 
   const visible = new Set([...selected].filter(id => { const message = messages.get(id); return message && !message.deleted
     && (!message.threadRootId || messages.get(message.threadRootId)?.deleted === false); }));
   const jobs = storage.executions(roomId).filter(job => visible.has(job.sourceMessageId)), current = new Map<string, NetworkExecution>();
+  // The built-in assistant is independent of companion rounds and plans.
+  for (const job of jobs) if (job.actorId === NETWORK_ASSISTANT_ID && job.kind === "reply" && job.accessMode === "owner"
+    && job.requesterId === messages.get(job.sourceMessageId)?.authorId) current.set("assistant:" + job.sourceMessageId, job);
   for (const sourceId of visible) {
     const round = storage.rounds.current(roomId, sourceId);
     if (round && round.state !== "stopped") for (const job of jobs) {
