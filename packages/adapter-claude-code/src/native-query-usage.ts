@@ -55,7 +55,7 @@ export class NativeQueryUsage {
   #previous = new Map<string, ModelUsage>();
   #uncertainModels = new Set<string>();
   #observed = new Map<string, RequestObservation>();
-  #requests = new Map<string, { readonly model: string; readonly tokens: ObservedTokens }>();
+  #requests = new Map<string, { readonly model: string; readonly tokens: ObservedTokens; readonly parent?: string; readonly ambiguous?: boolean }>();
   #total: Tokens = emptyTokens();
   #modelTotals = new Map<string, Tokens & { readonly costMicros: number }>();
   #costMicros = 0;
@@ -97,7 +97,26 @@ export class NativeQueryUsage {
       cacheReadKnown: tokens.cacheReadKnown && (baseline === undefined || baseline.cacheReadKnown),
       cacheWriteKnown: tokens.cacheWriteKnown && (baseline === undefined || baseline.cacheWriteKnown)
     } });
-    this.#requests.set(requestId, { model, tokens });
+    const parent = record(envelope)?.["parent_tool_use_id"];
+    this.#requests.set(requestId, { model, tokens, parent: identity(parent) ? parent : undefined,
+      ambiguous: previous?.ambiguous || previous !== undefined && previous.parent !== (parent ?? undefined) });
+  }
+
+  /** Supplement a missing child stream only inside the same Query and accounting epoch. */
+  observeManagedChild(toolId: string, receipt: NativeUsageRequest): boolean {
+    const { requestId, modelId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = receipt;
+    if (this.#referenceRequests.has(requestId) || this.#closed.has(requestId) || this.#closed.size >= 4096
+      || [...this.#streams.values()].some(stream => stream.requestId === requestId)) return false;
+    const previous = this.#requests.get(requestId);
+    if (previous && (!this.#observed.has(requestId) || previous.ambiguous || previous.parent !== toolId
+      || previous.model !== modelId || tokenKeys.some(key => previous.tokens[key] > receipt[key]))) return false;
+    this.observeAssistant({ parent_tool_use_id: toolId, message: { id: requestId, model: modelId, usage: {
+      input_tokens: inputTokens, output_tokens: outputTokens, cache_read_input_tokens: cacheReadTokens,
+      cache_creation_input_tokens: cacheWriteTokens
+    } } });
+    if (!this.#observed.has(requestId)) return false;
+    this.#closed.set(requestId, receipt);
+    return true;
   }
 
   observeStream(envelope: unknown, context: {
@@ -153,7 +172,7 @@ export class NativeQueryUsage {
     if (request.invalid || !tokens) return;
     // Per-block assistant frames can carry placeholder output counts. The raw
     // closed request supplies the independent final count before Result joins it.
-    this.observeAssistant({ message: { id: request.requestId, model: request.modelId, usage: request.usage } });
+    this.observeAssistant({ parent_tool_use_id: parent, message: { id: request.requestId, model: request.modelId, usage: request.usage } });
     const { cacheReadKnown, cacheWriteKnown, ...counts } = tokens;
     if (typeof parent === "string" && cacheReadKnown && cacheWriteKnown && request.epoch === this.#epoch) {
       const prompt = counts.inputTokens + counts.cacheReadTokens + counts.cacheWriteTokens;

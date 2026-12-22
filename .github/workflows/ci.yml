@@ -680,7 +680,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/paired-subscription-source.test.ts
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/translator.test.ts -t 'attests only a final visible Responses generation'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'keeps managed .* on the original thread'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/managed-provider-proxy.test.ts src/provider-group-session-host.test.ts src/provider-rate-limit.test.ts -t 'preserves declared streamed provider failures|preserves credential holds|Standalone credential holds|continues a settled local account|records only the original official key rejection'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/managed-provider-proxy.test.ts src/provider-group-session-host.test.ts src/provider-rate-limit.test.ts -t 'scopes Claude child usage|preserves declared streamed provider failures|preserves credential holds|Standalone credential holds|continues a settled local account|records only the original official key rejection'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'first group list or preview|selects a live brand route'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ModelPicker.test.tsx src/components/MorphPopover.test.tsx src/components/PinnedPlanPanel.test.tsx
       - name: Verify ordinary conversation choices and dedicated speech routes
@@ -1219,7 +1219,7 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/native-history.test.ts -t 'immediate omission'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'reconciles protocol-valid native history after service recovery'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-silent-stop.test.ts
-          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'classifies the final Claude reply|fills a native child notification|accounts fresh root and native child frames|projects native task lifecycle|publishes buffered native child messages'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'classifies the final Claude reply|fills a native child notification|joins a managed child request|accounts fresh root and native child frames|projects native task lifecycle|publishes buffered native child messages'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/native-query-usage.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'retains a truncated native Pi reply|continues an empty published Pi reply|yields an empty published Pi reply'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/shared-model-limit.e2e.test.ts

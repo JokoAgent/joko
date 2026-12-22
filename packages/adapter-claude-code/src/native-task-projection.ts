@@ -195,9 +195,17 @@ export class ClaudeNativeTaskProjection {
     return !usage.incomplete && Number.isSafeInteger(total) && total > 0 ? total : undefined;
   }
 
+  visitUnsettledChildren(operationId: string, visit: (taskId: string, toolId: string) => void): void {
+    for (const task of this.#tasks.values()) {
+      if (task.context.operationId === operationId && task.toolUseId && task.isSubagent
+        && !task.excludedFromSubagents && !task.terminalNotificationObserved) visit(task.rawId, task.toolUseId);
+    }
+  }
+
   observeSystem(
     envelope: Readonly<Record<string, unknown>>,
-    fallbackContext: AdapterContext
+    fallbackContext: AdapterContext,
+    onChildEnd?: (rawTaskId: string, toolId: string) => void
   ): readonly NativeTaskEmission[] {
     const subtype = stringValue(envelope["subtype"]);
     if (!isNativeTaskSystemSubtype(subtype)) return [];
@@ -216,7 +224,8 @@ export class ClaudeNativeTaskProjection {
     }
     if (subtype === "task_started") return this.#observeStarted(task, envelope);
     if (subtype === "task_progress") return this.#observeProgress(task, envelope);
-    if (subtype === "task_notification") return this.#observeNotification(task, envelope);
+    if (subtype === "task_notification") return this.#observeNotification(task, envelope,
+      task.context.operationId === fallbackContext.operationId ? onChildEnd : undefined);
     return this.#observeUpdated(task, envelope);
   }
 
@@ -382,7 +391,8 @@ export class ClaudeNativeTaskProjection {
 
   #observeNotification(
     task: NativeTaskRecord,
-    envelope: Readonly<Record<string, unknown>>
+    envelope: Readonly<Record<string, unknown>>,
+    onChildEnd?: (rawTaskId: string, toolId: string) => void
   ): readonly NativeTaskEmission[] {
     if (!activeState(task.state) && !task.terminalUpdatePending) return [];
     this.#mergeIdentity(task, envelope);
@@ -397,6 +407,7 @@ export class ClaudeNativeTaskProjection {
     const reported = taskUsage(envelope["usage"]);
     task.usage = reported ?? task.usage;
     if (task.toolUseId !== undefined) {
+      if (task.isSubagent && !task.excludedFromSubagents) onChildEnd?.(task.rawId, task.toolUseId);
       const totalTokens = this.#takeChildTokens(task.toolUseId);
       if (totalTokens !== undefined && task.isSubagent && !task.excludedFromSubagents && !reported?.totalTokens) {
         task.usage = { ...task.usage, totalTokens, accountingIncludedInParent: true };

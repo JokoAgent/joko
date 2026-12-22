@@ -9,6 +9,7 @@ import type {
 } from "@joko/core";
 import type { BackendInstanceSnapshot } from "./backend-instance-registry.js";
 import type { ProviderCatalogManager, ProviderDescriptor, ProviderInferenceRoute } from "./credential-manager.js";
+import { ManagedClaudeChildUsage } from "./managed-claude-child-usage.js";
 import { createEngineModelRelay, type EngineModelGrant, type EngineModelProcess } from "./extension-model-relay.js";
 import { ManagedAnthropicToolIds, supportsManagedAnthropicToolIdRepair } from "./managed-anthropic-tool-ids.js";
 import { estimateClaudeInputTokens, prepareClaudeResponsesRequest, writeClaudeResponse } from "./managed-claude-responses.js";
@@ -55,6 +56,7 @@ interface RuntimeOwner {
 }
 
 interface ActiveOperation {
+  readonly claudeUsage: ManagedClaudeChildUsage;
   readonly operationId: string;
   readonly responses: ManagedResponsesAttempts;
   readonly route: ProviderInferenceRoute;
@@ -297,13 +299,20 @@ export class ManagedProviderProxy {
               for (const subtask of active.subtasks.values()) subtask.release();
               abort.abort();
             };
-            const active: ActiveOperation = { operationId: operation.operationId, route, abort, responses: new ManagedResponsesAttempts(),
+            const active: ActiveOperation = { claudeUsage: new ManagedClaudeChildUsage(), operationId: operation.operationId, route, abort, responses: new ManagedResponsesAttempts(),
               assertCurrent: operation.assertCurrent, release, subtasks: new Map(),
               assertCredentialsCurrent: this.#providers.captureInferenceCredentialAuthority(route) };
             state.active = active;
             operation.signal.addEventListener("abort", release, { once: true });
             if (operation.signal.aborted) release();
-            return active.responses.lease(release, () => this.#assertOperation(state, active));
+            const assertActive = () => this.#assertOperation(state, active);
+            return {
+              ...active.responses.lease(release, assertActive),
+              claudeChildRequests: (sessionId: string, taskId: string) => {
+                try { assertActive(); } catch { return []; }
+                return active.claudeUsage.requests(sessionId, taskId);
+              }
+            };
           },
           authorizeSubtask: async (subtask) => {
             assertCurrent();
@@ -893,6 +902,7 @@ export class ManagedProviderProxy {
       if (subtask === undefined && route.api === "openai-responses" && suffix === "") {
         attempt = operation.responses.begin(request, route);
       }
+      const requestedAt = Date.now();
       const upstream = await fetchUpstream(endpoint, { method: "POST", headers, body: upstreamBody, redirect: "manual", signal });
       const assertCurrent = () => {
         if (subtask === undefined) this.#assertOperation(state, operation);
@@ -910,6 +920,10 @@ export class ManagedProviderProxy {
         response,
         signal,
         assertCurrent,
+        claudeUsage: state.runtime.clientProtocol === "anthropic-messages" && route.api === "anthropic-messages"
+          && suffix === "" && subtask === undefined && upstream.status === 200
+          ? operation.claudeUsage.observe(request, requestedAt, messagesRequest["speed"] === "fast", upstream.headers.get("content-type"))
+          : undefined,
         repair: toolIds === undefined
           ? createManagedResponsesSseRepair({
             protocol: state.protocol, contentType: upstream.headers.get("content-type"),
@@ -1109,6 +1123,7 @@ async function relayUpstreamBody(input: {
   readonly signal: AbortSignal;
   readonly assertCurrent: () => void;
   readonly repair: ReturnType<typeof createManagedResponsesSseRepair>;
+  readonly claudeUsage?: ReturnType<ManagedClaudeChildUsage["observe"]>;
 }): Promise<void> {
   const reader = input.body.getReader();
   const write = async (chunk: Uint8Array): Promise<void> => {
@@ -1120,10 +1135,13 @@ async function relayUpstreamBody(input: {
       const chunk = await reader.read();
       input.assertCurrent();
       if (chunk.done) break;
+      input.claudeUsage?.write(chunk.value);
       const output = input.repair?.write(chunk.value) ?? [chunk.value];
       for (const bytes of output) await write(bytes);
     }
     for (const bytes of input.repair?.finish() ?? []) await write(bytes);
+    input.assertCurrent();
+    input.claudeUsage?.finish();
   } finally {
     reader.releaseLock();
   }

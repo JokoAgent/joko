@@ -4811,7 +4811,11 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       if (runtime.nativeTaskProjectionEnabled) {
         await this.#publishNativeTaskEmissions(
           runtime,
-          runtime.nativeTasks.observeSystem(envelope, turn?.context ?? runtime.baseContext)
+          runtime.nativeTasks.observeSystem(envelope, turn?.context ?? runtime.baseContext, (taskId, toolId) => {
+            if (turn?.nativeIdentityConfirmed && this.#isTurnCurrent(runtime, turn) && nativeSessionId === runtime.nativeSessionId) {
+              this.#observeManagedChildUsage(runtime, turn, taskId, toolId);
+            }
+          })
         );
         if (turn !== undefined) await this.#reconcileNativeContinuation(runtime, turn);
       }
@@ -5344,6 +5348,14 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       && turn.steers.size === 0 && turn.pendingContinuationTaskIds.size === 0 && this.#rootWakeTaskIds(runtime).length === 0;
   }
 
+  #observeManagedChildUsage(runtime: NativeRuntime, turn: ActiveTurn, taskId: string, toolId: string): void {
+    for (const receipt of turn.providerLease?.claudeChildRequests?.(runtime.nativeSessionId, taskId) ?? []) {
+      if (runtime.nativeUsage.observeManagedChild(toolId, receipt)) {
+        runtime.nativeTasks.observeChildRequest(toolId, receipt.requestId, receipt.totalTokens - receipt.outputTokens, receipt.outputTokens);
+      }
+    }
+  }
+
   async #handleResult(
     runtime: NativeRuntime,
     turn: ActiveTurn,
@@ -5387,6 +5399,12 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     const apiObserved = turn.parentStreamMessages > 0 || turn.parentAssistantMessages > 0;
     const emptyBody = !turn.visibleParentText && !envelope["result"] && apiObserved && !turn.seenToolStarts.size
       && !turn.parentStreamUsage.totalTokens && envelope["subtype"] === "success" && !envelope["is_error"] && !turn.assistantError;
+    // Background children may report their terminal notification after the foreground Result.
+    if (!stopRequested && turn.nativeIdentityConfirmed && turn.providerLease?.claudeChildRequests
+      && envelope["session_id"] === runtime.nativeSessionId) {
+      runtime.nativeTasks.visitUnsettledChildren(turn.operationId, (taskId, toolId) =>
+        this.#observeManagedChildUsage(runtime, turn, taskId, toolId));
+    }
     const projected = this.#projection.result(envelope, runtime.nativeUsage.observeResult(envelope, ordinaryReply && emptyBody),
       recovered ? undefined : turn.assistantError, recovered ? undefined : turn.assistantErrorText);
     const stoppedManualCompaction = turn.manualCompaction && !turn.manualCompactionBoundary && turn.interruptConfirmation !== undefined

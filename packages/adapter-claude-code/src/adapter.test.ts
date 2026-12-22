@@ -5417,6 +5417,62 @@ describe("ClaudeCodeAdapter", () => {
     }
   });
 
+  test.each(["missing", "partial", "complete", "before notification", "different parent"])(
+    "joins a managed child request once before its original Result (%s)", async mode => {
+      const managed = managedProviderFixture();
+      const model = "configured-model";
+      const receipt = { modelId: model, requestId: "msg-private", requestedAt: 1_750_000_000_000, fastMode: false,
+        inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1, cacheWrite1hTokens: 1, totalTokens: 18 };
+      const read = vi.fn(() => [receipt]);
+      const port: ManagedProviderRuntimePort = { ...managed.port, prepare: async owner => {
+        const route = await managed.port.prepare(owner);
+        return { ...route, activate: async input => ({ ...await route.activate(input), claudeChildRequests: read }) };
+      } };
+      const runtime = new FakeSdkRuntime({ autoAdmitTurns: true, initialFrameOverrides: { model } });
+      const adapter = adapterFor(runtime, { managedProviders: port });
+      const binding = await adapter.createSession(createInput({ providerId: "configured-provider", modelId: model }), contextFor().context);
+      try {
+        const session = binding.nativeSessionId!;
+        const turn = contextFor(binding, { operationId: "managed-child-receipts" });
+        await adapter.send(textPrompt("Delegate"), { ...turn.context,
+          modelSelection: { providerId: "configured-provider", modelId: model } });
+        const query = runtime.queries[0]!, tool = "original-tool";
+        query.push(assistantMessage(session, "root", [{ type: "tool_use", id: tool, name: "Agent", input: { prompt: "Check" } }]));
+        const usage = { input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 2, cache_creation_input_tokens: 1 };
+        if (mode === "complete") {
+          query.push(childStreamEvent(session, tool, { type: "message_start", message: { id: receipt.requestId, model, usage } }));
+          query.push(childStreamEvent(session, tool, { type: "message_delta", usage: { output_tokens: 5 } }));
+          query.push(childStreamEvent(session, tool, { type: "message_stop" }));
+        } else if (mode === "before notification") {
+          query.push(taskStarted(session, "original-task", tool, { taskType: "remote_agent", description: "Checking" }));
+        } else if (mode !== "missing") {
+          const child = childAssistantMessage(session, "fragment", mode === "partial" ? tool : "sibling", [], model);
+          query.push({ ...child, message: { ...child.message, id: receipt.requestId, usage } });
+        }
+        if (mode !== "before notification") query.push({ ...taskNotification(session, "original-task", tool, {
+          status: "completed", summary: "Done", outputFile: "", totalTokens: 0, toolUses: 0, durationMs: 111
+        }), task_type: "remote_agent" });
+        query.push(assistantMessage(session, "answer", [{ type: "text", text: "Done" }]));
+        query.push({ ...resultMessage(session, { result: "Done", totalCostUsd: 0.02 }), modelUsage: {
+          [model]: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 2, cacheCreationInputTokens: 1, costUSD: 0.02 }
+        } });
+        await eventually(() => turn.events.some(event => event.type === "done"));
+        expect(read).toHaveBeenCalledWith(session, "original-task");
+        const completed = turn.events.find(event => event.type === "subagent_run" && event.run.state === "completed");
+        if (mode !== "before notification") expect(completed).toMatchObject({ run: { usage: { totalTokens: mode === "different parent" ? 0 : 18, accountingIncludedInParent: true } } });
+        const reports = turn.events.filter(event => event.type === "usage");
+        expect(reports).toHaveLength(1);
+        const requests = reports[0]!.usage.nativeAccounting?.requests;
+        if (mode === "different parent") expect(requests).toBeUndefined();
+        else {
+          expect(reports[0]!.usage).toMatchObject({ totalTokens: 18, cost: 0.02 });
+          expect(requests).toHaveLength(1);
+          expect(requests![0]).toMatchObject({ requestId: receipt.requestId, totalTokens: 18,
+            ...(mode === "complete" ? {} : { requestedAt: receipt.requestedAt, cacheWrite1hTokens: 1 }) });
+        }
+      } finally { await adapter.closeSession(binding, contextFor(binding).context); }
+    });
+
   test("publishes buffered native child messages before the first task notification closes the transcript", async () => {
     const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
     const adapter = adapterFor(runtime);

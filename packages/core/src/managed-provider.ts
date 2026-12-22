@@ -1,5 +1,6 @@
 import type {
   BackendProviderDescriptor,
+  NativeUsageRequest,
   ProviderModel,
   ProviderRuntimeProtocol,
   ProviderRuntimeSupport
@@ -26,6 +27,8 @@ export interface ManagedProviderRouteOwner {
 }
 
 export interface ManagedProviderOperationLease {
+  /** Confirmed Messages receipts for one native Claude task on this live operation. */
+  readonly claudeChildRequests?: (sessionId: string, taskId: string) => readonly NativeUsageRequest[];
   /** Private, short-lived evidence for the original Codex turn. Never a retry grant. */
   readonly hasUpstreamServerError?: (threadId: string, turnId: string) => boolean;
   /** A completed root Responses request may corroborate a successful native turn. */
