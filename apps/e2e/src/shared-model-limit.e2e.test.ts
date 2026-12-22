@@ -8,7 +8,7 @@ import { waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
-it("keeps a shared Pi limit on its original member across two Homes without repeating the provider request", { timeout: 90_000 }, async () => {
+it.each(["model share", "token total"] as const)("keeps a shared Pi %s limit on its original member across two Homes without repeating the provider request", { timeout: 90_000 }, async limit => {
   const host = await RealPiSystemFixture.start({ taskSharing: true, providerUsage: { promptTokens: 7, completionTokens: 3 } });
   let recipient: RealPiSystemFixture | undefined;
   try {
@@ -28,10 +28,17 @@ it("keeps a shared Pi limit on its original member across two Homes without repe
     const saved = await sharing.setProviderShareModelAccess({ operationId: randomUUID(), shareId: share!.shareId, memberId: member.memberId,
       memberGeneration: member.generation, expectedRevision: share!.revision, access: contract.toRemoteModelAccess([REAL_PI_MODEL_ID]),
       budget: { basis: "member-input-output-7d", enabled: true, rules: [{ id: "original", modelId: REAL_PI_MODEL_ID, maxPercent: 35 }] } });
+    const policy = limit === "model share" ? saved.share! : (await sharing.setProviderShareMemberTokenLimit({
+      operationId: randomUUID(), shareId: share!.shareId, memberId: member.memberId, expectedRevision: saved.share!.revision,
+      memberGeneration: saved.share!.members[0]!.generation, change: { case: "maxTokens", value: 10n }
+    })).share!;
     const received = (await home.refreshProviderSharing({})).received[0]!;
-    expect(received).toMatchObject({ shareId: share!.shareId, memberId: member.memberId, generation: saved.share!.members[0]!.generation, state: "active" });
+    expect(received).toMatchObject({ shareId: share!.shareId, memberId: member.memberId, generation: policy.members[0]!.generation, state: "active" });
     const read = async () => (await home.getReceivedProviderShareInsights({ joinId: received.joinId, includeUsage: false })).insights!;
-    expect((await read()).memberBudget).toMatchObject({ state: "empty", totalTokens: 0n, rules: [{ blocked: false }] });
+    const initialUsage = await read();
+    expect(initialUsage.memberBudget).toMatchObject({ state: "empty", totalTokens: 0n, rules: [{ blocked: false }] });
+    if (limit === "token total") expect(initialUsage.memberTokenLimit).toMatchObject({ state: "empty", usedTokens: 0n, limitTokens: 10n, blocked: false });
+    else expect(initialUsage.memberTokenLimit).toBeUndefined();
     const backendId = received.backendId;
     await waitFor(async () => (await user.clients.backend.listBackends({})).backends.find(row => row.backendId === backendId),
       value => value?.health === contract.BackendHealth.HEALTHY, "the admitted shared Pi model", 20_000);
@@ -62,15 +69,26 @@ it("keeps a shared Pi limit on its original member across two Homes without repe
     const first = await send("Reply with a short greeting.");
     expect(first.state, first.error?.message).toBe(contract.RunState.SUCCEEDED);
     expect(host.providerRequests).toHaveLength(1);
+    // First native use registers the source device. Read against that revision,
+    // so the periodic refresh cannot invalidate an in-flight pre-registration proof.
+    const owned = (await sharing.listProviderShares({})).owned.find(item => item.shareId === received.shareId)!;
+    expect(owned.revision).toBeGreaterThan(policy.revision);
+    const current = await waitFor(async () => (await home.refreshProviderSharing({})).received.find(item => item.joinId === received.joinId),
+      row => row?.accessRevision === owned.revision, "the admitted device's share revision");
+    expect(current).toMatchObject({ memberId: received.memberId, shareId: received.shareId, generation: received.generation, state: "active" });
     const view = await waitFor(read, value => value.memberBudget?.state === "recorded", "the original member's settled usage");
     expect(view).toMatchObject({ days: [], usageStatus: "disabled", memberBudget: { totalTokens: 10n,
       rules: [{ tokens: 10n, usedPercent: 100, blocked: true, rule: { modelId: REAL_PI_MODEL_ID, maxPercent: 35 } }] } });
-    const denied = { code: "HOSTED_AGENT_MEMBER_BUDGET_PAUSED", retryable: false,
+    if (limit === "token total") expect(view.memberTokenLimit).toMatchObject({ state: "recorded", usedTokens: 10n, limitTokens: 10n, blocked: true });
+    else expect(view.memberTokenLimit).toBeUndefined();
+    const denied = { code: limit === "token total" ? "HOSTED_AGENT_MEMBER_TOKEN_LIMIT_PAUSED" : "HOSTED_AGENT_MEMBER_BUDGET_PAUSED", retryable: false,
       queueImpact: contract.StateImpact.UNCHANGED, workspaceImpact: contract.StateImpact.UNCHANGED,
       nativeSessionImpact: contract.StateImpact.UNCHANGED };
     expect(await send("Do not dispatch again.")).toMatchObject({ state: contract.RunState.FAILED, error: denied });
     expect(await start()).toMatchObject({ state: contract.OperationState.FAILED, error: denied });
-    expect((await read()).memberBudget).toEqual(view.memberBudget);
+    const after = await read();
+    expect(after.memberBudget).toEqual(view.memberBudget);
+    expect(after.memberTokenLimit).toEqual(view.memberTokenLimit);
     expect(host.providerRequests).toHaveLength(1);
     expect(recipient.providerRequests).toHaveLength(0);
   } finally {
