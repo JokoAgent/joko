@@ -11,11 +11,13 @@ import {
   isNativeOpenAiCodexSlug,
   nativeCodexFallbackModel,
   needsCustomCodexModelCatalog,
+  normalizeCodexNativeInstructions,
   patchCodexModelMaxContextWindow,
   prepareCodexCustomContextCatalog,
   rewriteApplyPatchEditGuidance
 } from "./custom-model-catalog.js";
 
+import { readProgramCatalog } from "./catalog-source.js";
 import { readCodexModelContextCatalog } from "./model-context-catalog.js";
 
 const dirs: string[] = [];
@@ -135,8 +137,22 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
       codexHome: home, executable, modelId: "custom-test-model", contextWindow: 540_000
     });
     const data = JSON.parse(await readFile(prepared.catalogPath, "utf8")) as { models: Array<Record<string, unknown>> };
-    expect(data.models.some(item => typeof item["slug"] === "string" && item["slug"].startsWith("gpt-")
-      && typeof item["base_instructions"] === "string" && item["base_instructions"].length > 0)).toBe(true);
+    // The pinned program carries its native prompts in model_messages. A synthetic
+    // fallback or a catalog containing only slugs cannot satisfy these assertions.
+    const native = (await readProgramCatalog(executable))!.value.models;
+    expect(native.some(item => item.slug.startsWith("gpt-"))).toBe(true);
+    expect(data.models.map(item => item["slug"])).toEqual([...native.map(item => item.slug), "custom-test-model"]);
+    let persistent = 0;
+    for (const original of native) {
+      const messages = original["model_messages"] as Record<string, unknown>;
+      expect(messages["instructions_template"]).toEqual(expect.stringMatching(/\S/u));
+      const template = normalizeCodexNativeInstructions(messages["instructions_template"] as string);
+      expect(template.trim().length).toBeGreaterThan(0);
+      if (typeof messages["persistent_instructions"] === "string" && messages["persistent_instructions"].trim()) persistent++;
+      const patched = data.models.find(item => item["slug"] === original.slug);
+      expect(patched?.["model_messages"]).toEqual({ ...messages, instructions_template: template });
+    }
+    expect(persistent).toBeGreaterThan(0);
     expect(data.models.find(item => item["slug"] === "custom-test-model")).toMatchObject({
       context_window: 540_000, auto_compact_token_limit: 486_000
     });
