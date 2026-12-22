@@ -1183,6 +1183,7 @@ export class SessionHost {
   readonly #drainSettlements = new Map<string, Promise<void>>();
   readonly #queueLockWakeups = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #pendingInteractions = new Map<string, PendingInteraction>();
+  readonly #pageApprovals = new Set<{ sessionId: string; generation: number; backendInstanceGeneration: number }>();
   readonly #applicationQueueGuards = new Map<string, McpAppMessageGuard>();
   readonly #protectedMessagingPrompts = new Map<string, { readonly prompt: PromptInput; readonly expiry: ReturnType<typeof setTimeout> }>();
   readonly #inputHandoffQueueScopes = new Map<string, InputHandoffTaskScope>();
@@ -14347,7 +14348,12 @@ export class SessionHost {
       && !hasTurnOverrides(queue.executionOverrides);
   }
 
-  private localCodexPlanReviewBlocksDispatch(stored: StoredSession): boolean {
+  private interactionBlocksDispatch(stored: StoredSession): boolean {
+    const { id, binding, backendId } = stored.descriptor;
+    for (const approval of this.#pageApprovals) {
+      if (approval.sessionId === id && approval.generation === binding.generation
+        && approval.backendInstanceGeneration === this.#store.getBackend(backendId).descriptor.instanceGeneration) return true;
+    }
     if (this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind !== "codex") return false;
     return listAllInteractions(this.#store, {
       sessionId: stored.descriptor.id, status: "open", kinds: ["plan_review"]
@@ -18499,7 +18505,7 @@ export class SessionHost {
           if (!this.retireSteer(pending)) return;
           continue;
         }
-        if (this.localCodexPlanReviewBlocksDispatch(this.#store.getSession(sessionId))) return;
+        if (this.interactionBlocksDispatch(this.#store.getSession(sessionId))) return;
         // The execution owner's staged Agent must take effect before any
         // per-turn route, automatic group selection or delivery to the old Agent.
         if (this.#pairedWorkerRuntimeHandoffs?.hasIntent(sessionId)) {
@@ -18683,7 +18689,7 @@ export class SessionHost {
           }
         }
         if (this.#backendDispatchBlocked(claimSession.descriptor.backendId)) return;
-        if (this.localCodexPlanReviewBlocksDispatch(claimSession)) return;
+        if (this.interactionBlocksDispatch(claimSession)) return;
         const authenticationFailure = this.queueProviderAuthenticationFailure(pending, claimSession);
         if (authenticationFailure !== undefined) {
           this.failQueueItemForAuthentication(pending, authenticationFailure);
@@ -20773,7 +20779,28 @@ export class SessionHost {
     };
     if (memoryMaintenance !== undefined && !guestMemory) return { ...admission,
       memoryMaintenance: { sourceOperationId: memoryMaintenance.sourceOperationId, authorize: approve } };
-    await approve();
+    if (nativeBridge) await approve();
+    else {
+      // A page permission can outlive a turn. Fence new inputs until the owner
+      // answers, without changing the saved pause state or a native tool's turn.
+      const page = { sessionId, generation: stored.descriptor.binding.generation,
+        backendInstanceGeneration: this.#store.getBackend(target.backendId).descriptor.instanceGeneration };
+      this.#pageApprovals.add(page);
+      try { await approve(); }
+      finally {
+        this.#pageApprovals.delete(page);
+        // A dispatcher can still be releasing its claim when the page settles.
+        // Recheck the original binding after that dispatcher has exited.
+        void Promise.resolve(this.#drainSettlements.get(sessionId)).then(() => {
+          if (this.#disposed) return;
+          const current = this.#store.findSession(sessionId)?.descriptor;
+          if (!current || current.archived || current.deletedAt !== undefined || current.targetId !== target.id
+            || current.backendId !== target.backendId || current.binding.generation !== page.generation
+            || this.#store.getBackend(current.backendId).descriptor.instanceGeneration !== page.backendInstanceGeneration) return;
+          return this.drain(sessionId);
+        }).catch((error: unknown) => this.recordFailure("application-approval-queue", error));
+      }
+    }
     return admission;
   }
 
