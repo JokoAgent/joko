@@ -61,6 +61,10 @@ export class AcpChildRuns {
     return next;
   }
 
+  get hasRunningChild(): boolean {
+    return [...this.children.values()].some(child => child.run.state === "running");
+  }
+
   interactionOwner(id: unknown, signal: AbortSignal): object | undefined {
     if (this.closed || signal.aborted || typeof id !== "string") return undefined;
     let current = id;

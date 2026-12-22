@@ -32,7 +32,19 @@ const SHUTDOWN_TIMEOUT_MS = 2_000;
 
 type FrozenTool = PiMcpBridgeSnapshot["mcpBridge"]["tools"][number];
 interface FrozenServer { readonly serverId: string; readonly tools: readonly FrozenTool[]; readonly hostApprovalTools: readonly string[]; }
-type LocalCodexMcpInput = CodexMcpSessionInput & { readonly threadId?: string };
+const acpRoute = Symbol("acp");
+type LocalCodexMcpInput = CodexMcpSessionInput & { readonly threadId?: string; readonly [acpRoute]?: true };
+
+export interface AcpMcpSessionInput extends Omit<CodexMcpSessionInput, "beginToolCall"> {
+  beginToolCall(): { signal: AbortSignal; assertCurrent(): void; release(): void };
+}
+
+export interface AcpMcpMount {
+  readonly fingerprint: string;
+  readonly servers: readonly import("./extension-acp-workspace.js").AcpHttpServer[];
+  assertCurrent(): void;
+  release(): Promise<void>;
+}
 
 export interface RemoteCodexMcpForwardingAuthority {
   readonly forwarding?: RemoteForwardingTransportPort;
@@ -96,9 +108,43 @@ export class CodexMcpBridgeManager {
     return this.#open(undefined, input);
   }
 
+  async openAcp(input: AcpMcpSessionInput, previous?: string): Promise<AcpMcpMount | undefined> {
+    this.#assertOpen();
+    input.signal?.throwIfAborted();
+    input.assertSessionCurrent();
+    const snapshot = this.#snapshot({ ...input, [acpRoute]: true }, true);
+    let adopted = false;
+    try {
+      const fingerprint = this.#router.bridgeFingerprint(snapshot);
+      if (fingerprint === previous) return undefined;
+      // ACP does not attest individual native threads. Use only the captured
+      // Session and live prompt. A client-supplied thread ID grants nothing.
+      const lease = await this.#open(undefined, { ...input, [acpRoute]: true, beginToolCall: () => input.beginToolCall() }, snapshot);
+      adopted = true;
+      return { fingerprint, assertCurrent: lease.assertCurrent, release: lease.release,
+        servers: lease.routes.map(route => ({ type: "http", name: route.serverId, url: route.url, headers: [] })) };
+    } finally { if (!adopted) snapshot.revoke(); }
+  }
+
+  #snapshot(input: LocalCodexMcpInput, local: boolean, routeSecret = randomBytes(32).toString("base64url")): PiMcpBridgeSnapshot {
+    return this.#router.createPiBridgeSnapshot({
+      endpoint: "http://127.0.0.1/" + routeSecret,
+      sessionId: input.sessionId,
+      targetId: input.targetId,
+      expectedPiGeneration: input.generation,
+      publishCompleteOutput: local,
+      ...(input[acpRoute] ? { excludeNativeRoot: true, useLatestAppTools: true } : {}),
+      ttlMs: this.#grantTtlMs,
+      ...(this.#includeToolPolicy === undefined ? {} : {
+        includeToolPolicy: (policyId) => this.#includeToolPolicy!(input.sessionId, input.targetId, policyId)
+      })
+    });
+  }
+
   async #open(
     authority: RemoteCodexMcpForwardingAuthority | undefined,
-    input: LocalCodexMcpInput
+    input: LocalCodexMcpInput,
+    prepared?: PiMcpBridgeSnapshot
   ): Promise<CodexMcpRuntimeLease> {
     this.#assertOpen();
     input.signal?.throwIfAborted();
@@ -106,17 +152,7 @@ export class CodexMcpBridgeManager {
     authority?.assertCurrent();
 
     const routeSecret = randomBytes(32).toString("base64url");
-    const snapshot = this.#router.createPiBridgeSnapshot({
-      endpoint: `http://127.0.0.1/${routeSecret}`,
-      sessionId: input.sessionId,
-      targetId: input.targetId,
-      expectedPiGeneration: input.generation,
-      publishCompleteOutput: authority === undefined,
-      ttlMs: this.#grantTtlMs,
-      ...(this.#includeToolPolicy === undefined ? {} : {
-        includeToolPolicy: (policyId) => this.#includeToolPolicy!(input.sessionId, input.targetId, policyId)
-      })
-    });
+    const snapshot = prepared ?? this.#snapshot(input, authority === undefined, routeSecret);
     const toolsByServer = groupTools(snapshot.mcpBridge.tools);
     for (const serverId of snapshot.modelServerIds) if (!toolsByServer.has(serverId)) toolsByServer.set(serverId, []);
     if (toolsByServer.size === 0) {
@@ -328,7 +364,7 @@ export class CodexMcpBridgeManager {
       };
       assertApproval();
       if (request.params.task && !connection) throw new Error("This MCP server does not expose task delegation.");
-      const threadId = codexThreadId(request.params._meta);
+      const threadId = input[acpRoute] ? input.sessionId : codexThreadId(request.params._meta);
       const requestId = bridgeRequestId(extra.sessionId, extra.requestId, threadId);
       const call = input.beginToolCall(threadId, { requestId, serverId: route.serverId, toolName: request.params.name });
       const signal = AbortSignal.any([extra.signal, call.signal, routeAbort]);
@@ -360,13 +396,14 @@ export class CodexMcpBridgeManager {
         return bridgeCallResult(result);
       } finally { call.release(); }
     };
+    const serverName = (input[acpRoute] ? "joko-acp-" : "joko-codex-") + route.serverId;
     const modelProxy = snapshot.modelServerIds.includes(route.serverId) ? createMcpModelProxy({
-      name: `joko-codex-${route.serverId}`, tools: route.tools,
+      name: serverName, tools: route.tools,
       open: peer => this.#router.createAppModelChannel(snapshot, route.serverId, peer, assertCurrent),
       callTool, redact: value => this.#router.redactModelValue(value),
     }) : undefined;
     const server = modelProxy ?? new ProtocolServer(
-      { name: `joko-codex-${route.serverId}`, version: "0.1.0" },
+      { name: serverName, version: "0.1.0" },
       { capabilities: { tools: {} } }
     );
     let session: ProtocolSession;

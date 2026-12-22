@@ -20670,11 +20670,15 @@ export class SessionHost {
     const memoryAccess = maintenance || guestMemory || personalMemory || repositoryMemory || workerMemoryHome
       ? this.#captureMemoryAccess(stored, currentQueue, toolName, guest) : undefined;
     const memoryMaintenance = maintenance ? memoryAccess : undefined;
+    // ACP only transports a Session route. An engine's own permission dialog
+    // cannot authorize an arbitrary subsequent HTTP request on that route.
+    const acpBridge = nativeBridge && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === ACP_ENGINE_KIND;
+    if (acpBridge && !currentQueue?.attemptId) throw new AuthorizationError("The engine tool has no active input.");
     // The native Codex MCP bridge has no Adapter-side permission check for these tools.
     const codexMemoryApproval = memoryMaintenance !== undefined && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex";
     const decision = ordered
       ?? (computerPolicy === "auto-approve" && !authority && !messageQueue ? { action: "allow" as const } : undefined)
-      ?? (nativeBridge && !authority && !messageQueue && !codexMemoryApproval ? { action: "allow" as const } : decideToolCall({ name: `mcp__${serverId}__${toolName}`, args }, {
+      ?? (nativeBridge && !acpBridge && !authority && !messageQueue && !codexMemoryApproval ? { action: "allow" as const } : decideToolCall({ name: `mcp__${serverId}__${toolName}`, args }, {
       mode,
       workspaceRoot: target.workspaceRoot, extraReadOnlyRoots: [],
       explicitAllowTools: new Set(), explicitDenyTools: new Set()
@@ -20757,7 +20761,7 @@ export class SessionHost {
     guard();
     if (delegated?.verdict === "block") throw new StoreError(delegated.reason ?? "The delegated task denied this MCP action.");
     if (!guestMemory && destinationAction !== "ask" && !contactApproval && !computerApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
-    const approvalQueue = messageQueue ?? (memoryAccess !== undefined || contactWrite || computerApproval ? currentQueue : undefined);
+    const approvalQueue = messageQueue ?? (acpBridge || memoryAccess !== undefined || contactWrite || computerApproval ? currentQueue : undefined);
     const approve = async () => {
       guard();
       const context = this.makeContext(sessionId, target, stored.descriptor.binding.generation, stored.descriptor.binding,

@@ -139,6 +139,39 @@ describe("CodexMcpBridgeManager", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("opens a private ACP catalog without root tools, reuses matching grants and retires old routes", async () => {
+    const fixture = await createFixture();
+    const calls: BridgeToolCallContext[] = [];
+    const original = provider(calls);
+    const remove = fixture.router.registerBridgeToolProvider({ ...original, tools: [...original.tools,
+      { ...original.tools[0]!, name: "protected", requiresNativeRoot: true }] });
+    const admission = vi.fn(async () => ({ assertCurrent: () => {} }));
+    fixture.router.setNativeToolAdmission(admission);
+    const lifetime = new AbortController();
+    const input = {
+      sessionId: "session-local", targetId: "target-local", generation: 1,
+      assertSessionCurrent: () => lifetime.signal.throwIfAborted(),
+      beginToolCall: () => ({ signal: lifetime.signal, assertCurrent: () => lifetime.signal.throwIfAborted(), release() {} })
+    };
+    const bridge = (await fixture.manager.openAcp(input))!;
+    expect(bridge.servers).toMatchObject([{ name: "fixture-tools", type: "http", headers: [] }]);
+    expect(await fixture.manager.openAcp(input, bridge.fingerprint)).toBeUndefined();
+    const client = new Client({ name: "acp-fixture", version: "1.0.0" }, { capabilities: {} });
+    cleanups.push(async () => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(bridge.servers[0]!.url)));
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["echo"]);
+    expect(await client.callTool({ name: "echo", arguments: { value: "Hello" } }))
+      .toMatchObject({ content: [{ type: "text", text: "Hello" }], isError: false });
+    expect(calls).toMatchObject([{ sessionId: "session-local", targetId: "target-local", generation: 1 }]);
+    expect(admission).toHaveBeenCalledOnce();
+    remove();
+    const empty = (await fixture.manager.openAcp(input, bridge.fingerprint))!;
+    expect(empty.servers).toEqual([]);
+    await bridge.release();
+    expect(() => bridge.assertCurrent()).toThrow();
+    await empty.release();
+  });
+
   it("serves the same private standard facade directly on local loopback", async () => {
     const fixture = await createFixture();
     const calls: BridgeToolCallContext[] = [];

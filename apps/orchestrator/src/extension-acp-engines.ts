@@ -35,6 +35,7 @@ interface EngineSlot {
 }
 
 interface ExtensionAcpEngineOptions {
+  readonly localMcp?: Pick<import("./remote-codex-mcp-bridge.js").CodexMcpBridgeManager, "openAcp" | "shutdown">;
   readonly openModel?: (grant: import("./extension-model-relay.js").EngineModelGrant) => import("./extension-model-relay.js").EngineModelProcess;
   readonly store: OperationalStore;
   readonly catalog: ExtensionCatalogManager;
@@ -116,6 +117,7 @@ export class ExtensionAcpEngines {
     this.fenceLostApprovals();
     await this.work.catch(() => undefined);
     const results = await Promise.allSettled([...this.slots.values()].flatMap(slot => [slot.adapter?.dispose(), slot.accounts?.close(), ...[...slot.hostedAdapters].map(adapter => adapter.dispose())]));
+    await this.options.localMcp?.shutdown();
     await this.launchCleanupFlight;
     await this.retryFailedLaunchCleanups();
     if (results.some(result => result.status === "rejected")) throw new Error("A plugin task engine has not confirmed exit.");
@@ -191,6 +193,7 @@ export class ExtensionAcpEngines {
               const adapter = new ExtensionAcpAdapter({
                 id, generation, name: slot.name, approved: () => !this.closed && slot.approval !== undefined && current(slot.approval),
                 accounts: () => slot.accounts,
+                openLocalMcp: this.options.localMcp?.openAcp.bind(this.options.localMcp),
                 ...(this.options.globalSkillDirs === undefined ? {} : { globalSkillDirs: this.options.globalSkillDirs }),
                 contextSnapshots: slot.contextSnapshots,
                 allowContextSnapshot: context => this.options.allowContextSnapshot?.(context) !== false,

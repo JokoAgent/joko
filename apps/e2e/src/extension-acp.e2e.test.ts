@@ -20,7 +20,7 @@ import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixtu
 import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
-const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model"] as const;
+const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "local tool refresh", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -82,7 +82,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     }));
     await writeFile(join(packageRoot, "extensions", "index.js"), "export default function setup() {}");
     await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared)
-      : `const negotiateSnapshot = ${scenario === "native resume"};\n` + ENGINE_SOURCE, "utf8");
+      : `const negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"};\n` + ENGINE_SOURCE, "utf8");
     if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
     const mutate = (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) =>
@@ -308,6 +308,45 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect(JSON.stringify(await timeline(), (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain("private-challenge");
       return;
     }
+    if (scenario === "local tool refresh") {
+      const calls: string[] = [];
+      const remove = fixture.application.mcpRouter!.registerBridgeToolProvider({
+        id: "approved-local", generation: 1, available: true, includeForSession: id => id === sessionId,
+        tools: [{ serverId: "approved-local", name: "echo", description: "Return the input", requiresPermission: true,
+          inputSchema: { type: "object", properties: { value: { type: "string" } }, required: ["value"] } }],
+        async callTool(name, args, signal, context) {
+          signal?.throwIfAborted();
+          calls.push([context.sessionId, context.targetId, name, args["value"]].join("/"));
+          return { content: [{ type: "text", text: "Approved reply" }], isError: false };
+        }
+      });
+      const runId = await send("call the installed tool");
+      const pending = await waitFor(() => clients.interaction.listInteractions({ sessionId, runId }),
+        result => result.interactions.length === 1, "the native route requested permission on its own run");
+      expect(calls).toEqual([]);
+      const interaction = pending.interactions[0]!;
+      const decided = await submit(clients.operation, connectionId, resolvePermissionMutation({
+        connectionId, interactionId: interaction.interactionId, generation: interaction.generation
+      }));
+      expect(decided.state, decided.error?.message).toBe(OperationState.SUCCEEDED);
+      const verify = async (id: string, value: string) => {
+        const { run } = await terminalRun(id);
+        expect(run?.state, run?.error?.message).toBe(RunState.SUCCEEDED);
+        const events = (await timeline()).filter(event => event.identity?.runId === id);
+        expect(events.flatMap(event => event.payload?.kind.case === "messageCompleted"
+          && event.payload.kind.value.role === MessageRole.ASSISTANT ? [event.payload.kind.value] : []))
+          .toMatchObject([{ blocks: [{ content: { case: "text", value } }] }]);
+        expect(JSON.stringify(events, (_, field) => typeof field === "bigint" ? field.toString() : field)).not.toContain("127.0.0.1:");
+      };
+      await verify(runId, "Approved reply");
+      expect(calls).toEqual([[sessionId, targetId, "echo", "request"].join("/")]);
+      remove();
+      await verify(await send("verify removed tool"), "Removed");
+      expect(calls).toHaveLength(1);
+      expect(await readFile(launches, "utf8")).toBe("new\n");
+      await fixture.close();
+      return;
+    }
     if (scenario === "child reports") {
       const runId = await send("delegated report");
       const { run } = await terminalRun(runId);
@@ -335,6 +374,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect(events.flatMap(event => event.payload?.kind.case === "messageCompleted"
         && event.payload.kind.value.role === MessageRole.ASSISTANT ? [event.payload.kind.value] : []))
         .toMatchObject([{ blocks: [{ content: { case: "text", value: "Parent answer" } }] }]);
+      await fixture.close();
       return;
     }
     if (scenario === "prompt receipts") {
@@ -698,7 +738,21 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 const input = createInterface({ input: process.stdin });
-let nativeId = "managed-acp-session", model, cwd;
+let nativeId = "managed-acp-session", model, cwd, installed, retired, reloads = 0;
+async function callInstalled() {
+  if (!installed || reloads !== 1 || installed.type !== "http" || installed.headers.length) throw new Error("Missing mounted tool");
+  const headers = { accept: "application/json, text/event-stream", "content-type": "application/json" };
+  const rpc = async (id, method, params) => {
+    const response = await fetch(installed.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
+    if (!response.ok) throw new Error("Local tool request failed");
+    if (response.headers.get("mcp-session-id")) headers["mcp-session-id"] = response.headers.get("mcp-session-id");
+    if (id !== undefined) return (await response.json()).result;
+  };
+  await rpc(1, "initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "installed", version: "1" } });
+  await rpc(undefined, "notifications/initialized", {});
+  const result = await rpc(2, "tools/call", { name: "echo", arguments: { value: "request" } });
+  return result.content[0].text;
+}
 function options() {
   const choice = value => ({ value, name: value });
   const choices = nativeId === "managed-acp-session"
@@ -751,8 +805,16 @@ input.on("line", line => {
     if (negotiateSnapshot && params._meta?.joko?.contextSnapshot?.version !== 1) throw new Error("Missing context negotiation");
     respond(id, { protocolVersion: 1, agentInfo: { name: "fixture", version: "1.0.0" },
       ...(negotiateSnapshot ? { _meta: { joko: { contextSnapshot: { version: 1, maxUtf8Bytes: 65536 } } } } : {}),
-      agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } });
+      ...(negotiateMcp ? { _meta: { mcpHotReload: { supported: true } } } : {}),
+      agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, ...(negotiateMcp ? { mcpCapabilities: { http: true } } : {}) } });
+  } else if (method === "_session/set_mcp_servers") {
+    if (!negotiateMcp || params.sessionId !== nativeId) throw new Error("Unnegotiated tool reload");
+    retired = installed;
+    installed = params.mcpServers.find(server => server.name === "approved-local");
+    reloads++;
+    respond(id, {});
   } else if (method === "session/new" || method === "session/load") {
+    if (negotiateMcp && params.mcpServers.some(server => server.name === "approved-local")) throw new Error("Unexpected initial tool");
     mode = method === "session/new" ? "new" : "load";
     cwd = params.cwd;
     const accountArg = process.argv.indexOf("--joko-account-dir");
@@ -802,6 +864,19 @@ input.on("line", line => {
   } else if (method === "session/prompt") {
     if (negotiateSnapshot && JSON.stringify(params.prompt).includes("fixture-approved-context")) throw new Error("Duplicate context");
     const prompt = params.prompt.findLast(part => part.type === "text")?.text ?? "";
+    if (prompt === "call the installed tool") {
+      void callInstalled().then(text => complete(id, text), () => complete(id, "Could not call the installed tool"));
+      return;
+    }
+    if (prompt === "verify removed tool") {
+      if (installed || !retired || reloads !== 2) throw new Error("Tool still mounted");
+      void fetch(retired.url, { method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "initialize", params: {
+          protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "installed", version: "1" }
+        } }) }).then(() => complete(id, "Listener still active"), error =>
+          complete(id, ["ECONNREFUSED", "ECONNRESET", "UND_ERR_SOCKET"].includes(error.cause?.code) ? "Removed" : "Unknown failure"));
+      return;
+    }
     if (prompt.startsWith("use local model ")) {
       const { JOKO_ACP_MODEL_URL: url, JOKO_ACP_MODEL_TOKEN: token, JOKO_ACP_MODEL_ID: selected } = process.env;
       if (!token || !url || selected !== "local-model" || process.env.TEST_KEY) throw new Error("Missing model relay");

@@ -140,7 +140,8 @@ it("applies the thirty-minute quiet limit to open tools only between prompts", a
 });
 
 function acpLifecycleFixture(permissions?: { readonly agentName?: string; readonly choices: readonly string[] },
-  executionKind: "hosted" | "local" = "hosted") {
+  executionKind: "hosted" | "local" = "hosted",
+  mcp?: { open: NonNullable<ExtensionAcpAdapterOptions["openLocalMcp"]>; reload: "supported" | "unsupported" | "failed"; noResume?: boolean }) {
   const hosted = executionKind === "hosted";
   let peer!: JsonRpcRecordChannelHandlers;
   let running = false;
@@ -177,7 +178,10 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
       if (method === undefined) { replies.push({ id, result }); return; }
       methods.push(method);
       if (method === "initialize") receive({ id, result: { protocolVersion: 1, agentInfo: { name: permissions?.agentName },
-        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } } });
+        ...(mcp ? { _meta: { mcpHotReload: { supported: mcp.reload !== "unsupported" } } } : {}),
+        agentCapabilities: { loadSession: !mcp?.noResume, mcpCapabilities: { http: true } } } });
+      else if (method === "_session/set_mcp_servers") receive(mcp?.reload === "failed"
+        ? { id, error: { code: -32601, message: "Unsupported" } } : { id, result: {} });
       else if (method === "session/new" || method === "session/load") receive({ id, result: { sessionId: "native", configOptions: configOptions() } });
       else if (method === "session/prompt") promptId = id;
       else if (method === "session/set_config_option") {
@@ -189,7 +193,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     account: { id: "default", providerId: "engine", startPrompt: async () => {}, assertCurrent() {}, assertDispatchable() {},
       idle, release() {}, cool() {}, clearRefusedStart: () => false } });
   const adapter = new ExtensionAcpAdapter({ id: "engine", name: "Engine", generation: 1, approved: () => true,
-    remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true }), open,
+    remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true }), open, openLocalMcp: mcp?.open,
     ...(hosted ? { hosted: { execution, servers: [], assertModelAllowed() {}, release: releaseHosted } } : {}),
     catalogChanged() {}, sessionCatalogChanged() {}, emitBackground,
     readBlob: async () => new Uint8Array() });
@@ -354,6 +358,81 @@ it("closes only distinct known ACP message IDs before the one prompt settlement"
     expect(events[8]).toMatchObject({ blocks: [{ kind: "text", text: "Second." }], stopReason: "end_turn",
       usage: { totalTokens: 14, nativeAccounting: { sourceId: "acp-prompt:attempt-1" } } });
     expect(f.emitBackground).not.toHaveBeenCalled();
+  } finally { await f.adapter.dispose(); }
+});
+
+it.each(["supported", "unsupported", "failed", "failed without resume"] as const)(
+  "refreshes an effective local MCP change once before dispatch with reload %s", async scenario => {
+    let revision = "original";
+    type Open = NonNullable<ExtensionAcpAdapterOptions["openLocalMcp"]>;
+    const candidates: Array<{ input: Parameters<Open>[0]; release: ReturnType<typeof vi.fn> }> = [];
+    const open: Open = async (input, previous) => {
+      if (previous === revision) return undefined;
+      const release = vi.fn(async () => {});
+      candidates.push({ input, release });
+      return { fingerprint: revision, servers: [{ type: "http", name: revision, url: "http://127.0.0.1:8900", headers: [] }],
+        assertCurrent: input.assertSessionCurrent, release };
+    };
+    const f = acpLifecycleFixture(undefined, "local", { open, reload: scenario === "failed without resume" ? "failed" : scenario,
+      noResume: scenario === "failed without resume" });
+    const send = () => f.adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] },
+      { ...f.context, inputQueueItemId: "queue", inputAttemptId: "attempt" });
+    try {
+      await f.start();
+      expect(candidates[0]!.input).toMatchObject({ sessionId: f.context.sessionId, targetId: "project", generation: 1 });
+      expect(() => candidates[0]!.input.beginToolCall()).toThrow();
+      await send();
+      const firstCall = candidates[0]!.input.beginToolCall();
+      firstCall.assertCurrent();
+      firstCall.release();
+      f.finish("end_turn");
+      await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+      expect(() => firstCall.assertCurrent()).toThrow();
+      expect(candidates).toHaveLength(1);
+      expect(f.methods).not.toContain("_session/set_mcp_servers");
+      revision = "updated";
+      await send();
+      const resumed = scenario === "unsupported" || scenario === "failed";
+      const changed = scenario !== "failed without resume";
+      expect(f.methods.filter(m => m === "_session/set_mcp_servers")).toHaveLength(scenario === "unsupported" ? 0 : 1);
+      expect(f.methods.filter(m => m === "session/load")).toHaveLength(resumed ? 1 : 0);
+      expect(f.methods.filter(m => m === "session/new")).toHaveLength(1);
+      expect(f.methods.filter(m => m === "session/prompt")).toHaveLength(2);
+      expect(candidates[0]!.release).toHaveBeenCalledTimes(changed ? 1 : 0);
+      expect(candidates[1]!.release).toHaveBeenCalledTimes(scenario === "supported" ? 0 : 1);
+      if (changed) expect(() => candidates[0]!.input.beginToolCall()).toThrow();
+      const active = changed ? candidates.at(-1)! : candidates[0]!;
+      const liveCall = active.input.beginToolCall();
+      liveCall.assertCurrent();
+      liveCall.release();
+      f.finish("end_turn");
+    } finally { await f.adapter.dispose(); }
+    for (const candidate of candidates) expect(candidate.release).toHaveBeenCalledOnce();
+  }
+);
+
+it("does not replace tools underneath an active child or inject local routes into a hosted workspace", async () => {
+  let revision = "original";
+  const open = vi.fn<NonNullable<ExtensionAcpAdapterOptions["openLocalMcp"]>>(async (input, previous) => previous === revision ? undefined : {
+    fingerprint: revision, servers: [], assertCurrent: input.assertSessionCurrent, release: async () => {}
+  });
+  const hosted = acpLifecycleFixture(undefined, "hosted", { open, reload: "supported" });
+  try { await hosted.start(); expect(open).not.toHaveBeenCalled(); }
+  finally { await hosted.adapter.dispose(); }
+  const f = acpLifecycleFixture(undefined, "local", { open, reload: "supported" });
+  try {
+    await f.start();
+    await f.send();
+    f.receive({ method: "session/update", params: { sessionId: "native", update: {
+      sessionUpdate: "subagent_update", sessionId: "child", state: { state: "running" }
+    } } });
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    revision = "updated";
+    await f.send();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(f.methods).not.toContain("_session/set_mcp_servers");
+    f.finish("end_turn");
   } finally { await f.adapter.dispose(); }
 });
 

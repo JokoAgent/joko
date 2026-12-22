@@ -1112,6 +1112,8 @@ export class McpRouter {
     readonly targetId?: string;
     readonly expectedPiGeneration?: number;
     readonly ttlMs?: number;
+    /** Omit tools that need a native root identity when the protocol cannot attest one. */
+    readonly excludeNativeRoot?: boolean;
     /** New Claude Queries have their own App client and schema validation. */
     readonly useLatestAppTools?: boolean;
     /** Ordinary local runtime may publish complete external results to this exact Session. */
@@ -1226,6 +1228,7 @@ export class McpRouter {
       serverGenerations.set(provider.id, provider.generation);
       const sessionTools = input.sessionId === undefined || input.targetId === undefined ? undefined : provider.toolsForSession?.(input.sessionId, input.targetId);
       for (const tool of sessionTools ?? provider.tools) {
+        if (input.excludeNativeRoot && tool.requiresNativeRoot) continue;
         tools.push({
           serverId: tool.serverId,
           name: tool.name,
@@ -1327,6 +1330,14 @@ export class McpRouter {
     };
     this.#snapshotGrants.set(snapshot, grant);
     return snapshot;
+  }
+
+  /** Compare effective grants without exposing the bearer or the private transport endpoint. */
+  bridgeFingerprint(snapshot: PiMcpBridgeSnapshot): string {
+    snapshot.assertCurrent();
+    const grant = this.#snapshotGrants.get(snapshot);
+    if (!grant) throw new Error("The MCP snapshot does not belong to this router.");
+    return grant.authorityDigest.toString("hex");
   }
 
   /** Adapter-facing authenticated bridge executor; suitable for a loopback POST handler. */

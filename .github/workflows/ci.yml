@@ -755,6 +755,7 @@ jobs:
         run: |
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/subagent-conversation.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-delegated.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-codex-mcp-bridge.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-acp-adapter.test.ts src/extension-engine-accounts.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/acp-clock.log"
       - *portable_browser
       - name: Check the packaged ACP engine, task history and account windows

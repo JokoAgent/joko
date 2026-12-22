@@ -4033,6 +4033,10 @@ export async function createOrchestratorApplication(
     });
     await partnerWorkbenches.initialize();
     const extensionAcpEngines = new ExtensionAcpEngines({
+      localMcp: new CodexMcpBridgeManager({
+        router: mcpRouter,
+        includeToolPolicy: (sessionId, targetId, policyId) => toolPolicies.enabledForSession(sessionId, targetId, policyId)
+      }),
       openModel: grant => managedProviderProxy.openExtensionModel(grant, streamManagedProvider),
       store, catalog: extensionCatalog, resources: piResources, registry: backendInstances, host: sessionHost, credentials, hosted: hostedAgents, remoteModels: nativeRemoteModels,
       directories: join(config.dataDirectory, "extension-acp"), supervisor: createDefaultManagedProcessSupervisor(),

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { AcpChildRuns } from "./acp-child-runs.js";
+import { AcpSessionMcp, type OpenAcpMcp } from "./acp-session-mcp.js";
 import { EngineAccountUnavailable, type EngineAccountLease, type ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
 import type { EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { ACP_CONTEXT_SNAPSHOT_MAX_BYTES, type AcpContextSnapshot, type AcpContextSnapshots } from "./extension-acp-context.js";
@@ -96,6 +97,7 @@ export interface ExtensionAcpAdapterOptions {
       readonly allowedServerNames?: readonly string[];
     };
   };
+  readonly openLocalMcp?: OpenAcpMcp;
   readonly open: (context: AdapterContext, selection: AcpAccountSelection) => Promise<ExtensionAcpProcess>;
   readonly accounts?: () => ExtensionEngineAccountPool | undefined;
   readonly globalSkillDirs?: readonly string[];
@@ -168,6 +170,8 @@ interface AcpLiveSession {
   readonly binding: NativeSessionBinding;
   readonly planPrefix: string;
   readonly children?: AcpChildRuns;
+  readonly localMcp?: AcpSessionMcp;
+  lastBackgroundAt?: number;
   readonly tools: Map<string, AcpToolCall>;
   readonly closedTools: Set<string>;
   permissionMode: PermissionMode;
@@ -381,8 +385,78 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       input.images.length > 0 && !session.canUseImages) throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
     if (session.preparingPrompt) throw acpError("ACP_TASK_BUSY", "The task engine is already preparing a prompt.");
     session.preparingPrompt = true;
-    try { await this.sendPrompt(session, input, context); }
-    finally { session.preparingPrompt = false; }
+    let active = session;
+    try {
+      if (session.localMcp) active = await this.refreshMcp(session, context);
+      this.assertReportedModel(active);
+      if (input.images.length && !active.canUseImages) throw acpError("ACP_INPUT_UNAVAILABLE", "The engine no longer supports image input.");
+      await this.sendPrompt(active, input, context);
+    } finally { session.preparingPrompt = active.preparingPrompt = false; }
+  }
+
+  private beginMcpCall(session: AcpLiveSession | undefined) {
+    const turn = session?.turn;
+    if (!session || !turn?.context.inputAttemptId || !turn.context.inputQueueItemId) throw new Error("No engine prompt owns this tool.");
+    const signal = AbortSignal.any([turn.controller.signal, turn.context.signal]);
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      if (!turn.dispatched || turn.cancelled || turn.responseReceived || session.turn !== turn
+        || this.exactSession(turn.context) !== session || !session.owner.transport.running) {
+        throw new Error("The engine tool's prompt was retired.");
+      }
+      turn.context.nativeToolAuthorization?.assertCurrent();
+    };
+    assertCurrent();
+    // An HTTP call may originate in a child. It never proves native root ownership.
+    session.waitingForInteractionAnswer += 1;
+    return { signal, assertCurrent, release: () => { session.waitingForInteractionAnswer -= 1; } };
+  }
+
+  private async refreshMcp(session: AcpLiveSession, context: AdapterContext): Promise<AcpLiveSession> {
+    const busy = () => !!(session.turn || session.waitingForInteractionAnswer || session.tools.size
+      || session.backgroundReply || session.children?.hasRunningChild
+      || (session.lastBackgroundAt && Date.now() - session.lastBackgroundAt <= 30_000));
+    await session.drainNotifications();
+    const guard = () => {
+      context.signal.throwIfAborted();
+      if (this.exactSession(context) !== session) throw acpError("ACP_SESSION_UNAVAILABLE", "The task engine changed while refreshing tools.");
+    };
+    guard();
+    const action = await session.localMcp!.sync(context.signal, !!session.canResume, busy, async (servers, assertCurrent) => {
+      await session.owner.transport.request("_session/set_mcp_servers",
+        { sessionId: session.binding.nativeSessionId!, mcpServers: [...servers] },
+        { mutation: true, signal: context.signal, beforeDispatch: () => {
+          assertCurrent();
+          guard();
+          if (busy()) throw acpError("ACP_TASK_BUSY", "The engine still owns background work.");
+        } });
+    });
+    guard();
+    if (action !== "resume" || busy()) return session;
+    // The engine cannot update in place. Reload the exact binding before any
+    // prompt is dispatched, and verify that the original account and choices survived.
+    const nativeId = this.nativeId(session.binding, context);
+    const model = config(session, "model")?.value;
+    const effort = config(session, "thought_level")?.value;
+    const account = session.owner.account?.id;
+    const provider = session.providerId;
+    await this.stop(session.id, session, false);
+    const resumed = await this.open(context, nativeId, session.permissionMode, undefined, model, provider);
+    resumed.preparingPrompt = true;
+    try {
+      if (!resumed.localMcp || resumed.binding.opaqueRef !== session.binding.opaqueRef
+        || resumed.providerId !== provider || resumed.owner.account?.id !== account) {
+        throw acpError("ACP_SESSION_UNAVAILABLE", "The engine did not restore the original task and tools.");
+      }
+      if (model) await this.configure(resumed, "model", model);
+      if (effort) await this.configure(resumed, "thought_level", effort);
+      resumed.owner.account?.idle();
+      this.publish(resumed);
+      return resumed;
+    } catch (error) {
+      await this.stop(session.id, resumed, true);
+      throw error;
+    }
   }
 
   private async sendSteer(session: AcpLiveSession, input: PromptInput, context: AdapterContext): Promise<void> {
@@ -726,6 +800,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const id = context.sessionId;
     let owner: ExtensionAcpProcess | undefined;
     let live: AcpLiveSession | undefined;
+    let localMcp: AcpSessionMcp | undefined;
     let nativeRequestSent = false;
     try {
       owner = await this.options.open(context, selection);
@@ -777,7 +852,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const canResume = record(sessionCapabilities?.["resume"]) !== undefined || sessionCapabilities?.["resume"] === true
         ? "session/resume" : capabilities?.["loadSession"] === true ? "session/load" : undefined;
       if (nativeId !== undefined && canResume === undefined) throw acpError("ACP_RESUME_UNAVAILABLE", "The task engine did not negotiate session resume.");
-      const acceptedMcpServers = [...(this.options.hosted?.servers ?? [])];
+      if (!this.options.hosted && !context.target.remoteWorkspace && this.options.openLocalMcp
+        && record(capabilities?.["mcpCapabilities"])?.["http"] === true) {
+        const meta = record(initialize["_meta"]);
+        const reload = record(meta?.["mcpHotReload"])?.["supported"] === true
+          || record(record(meta?.["joko"])?.["mcpHotReload"])?.["supported"] === true;
+        localMcp = new AcpSessionMcp(this.options.openLocalMcp, context, () => {
+          owner!.assertCurrent();
+          if (engineExited || !transport.running || live?.closing) throw new Error("The engine no longer owns these tools.");
+        }, () => this.beginMcpCall(live), reload);
+      }
+      const acceptedMcpServers = [...(localMcp ? await localMcp.initial(context.signal) : this.options.hosted?.servers ?? [])];
       const sessionMeta: Record<string, RpcValue> = {};
       if (hostToolsOnly !== undefined) {
         sessionMeta["joko"] = { hostToolsOnly: true, storageDirectory: hostToolsOnly.storageDirectory };
@@ -871,7 +956,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
             } else await this.options.emitBackground(id, live.binding, event, attempt);
           }
         }) } : {}),
-        steeringOffered, waitingForInteractionAnswer: 0,
+        localMcp, steeringOffered, waitingForInteractionAnswer: 0,
         binding: { opaqueRef: this.opaqueRef(bindingId), nativeSessionId: bindingId, generation: context.generation },
         config: configurations, reportedSelection: selectionSignature(configurations),
         peakContextTokens: 0, watermarkWindow: 0, autoCompactBaseline: 0, latestCompactedContext: null,
@@ -889,6 +974,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       this.publish(live);
       return live;
     } catch (error) {
+      await localMcp?.close().catch(() => undefined);
       const refusal = error instanceof RpcRemoteFault ? error.acpAccountFailure : undefined;
       const account = owner?.account;
       const refusedStart = refusal !== undefined && error instanceof RpcRemoteFault && error.requestMethod === "session/new";
@@ -936,7 +1022,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         await Promise.allSettled([...session.tools].map(([key, tool]) => this.settleTool(session, key, tool, "interrupted")));
       } finally {
         clearTimeout(session.openToolTimer);
-        await this.release(session.owner, force);
+        try { await session.localMcp?.close(); }
+        finally { await this.release(session.owner, force); }
         if (this.sessions.get(id) === session) {
           this.sessions.delete(id);
           if (!turn?.dispatched && session.canResume !== undefined) this.confirmedIdleExits.add(JSON.stringify([id, session.binding.opaqueRef, session.binding.generation]));
@@ -1172,6 +1259,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const update = record(params["update"]);
     if (update === undefined) return;
     try { session.owner.assertCurrent(); } catch { return; }
+    if (!promptOwner && owner === session.binding.nativeSessionId
+      && ["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "subagent_update"].includes(String(update["sessionUpdate"]))) {
+      session.lastBackgroundAt = Date.now();
+    }
     if (session.children && (owner !== session.binding.nativeSessionId || update["sessionUpdate"] === "subagent_update")) {
       if (this.sessions.get(session.id) !== session || promptOwner?.cancelled || promptOwner?.context.signal.aborted) return;
       await session.children.update(owner, update, {
