@@ -163,10 +163,18 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     return () => { clearInterval(timer); request.abort(); taskOpen.current?.abort(); };
   }, [taskKey, tasks, taskOwner, taskRetry]);
   const ownerSnapshot = expandedSource?.current ? snapshot : transport?.observation()?.snapshot;
-  const reachable = useMemo(() => {
-    if (!taskKey || !taskPage || taskPage.owner !== taskOwner || taskPage.key !== taskKey) return NO_VISIBLE_TASKS;
-    return mobilePartnerTasks(taskPage.rows, ownerSnapshot, Date.now()).sidebar;
-  }, [taskKey, ownerSnapshot, taskOwner, taskPage]);
+  const [wake, setWake] = useState(0);
+  const observed = useMemo(() => {
+    if (!taskKey || !taskPage || taskPage.owner !== taskOwner || taskPage.key !== taskKey) return;
+    return mobilePartnerTasks(taskPage.rows, ownerSnapshot, Date.now());
+  }, [taskKey, ownerSnapshot, taskOwner, taskPage, wake]);
+  const nextWake = observed?.grouped.snoozed[0]?.deadline;
+  useEffect(() => {
+    if (nextWake === undefined || !Number.isFinite(nextWake)) return;
+    const timer = setTimeout(() => setWake(value => value + 1), Math.max(1, Math.min(nextWake - Date.now(), 2_147_483_647)));
+    return () => clearTimeout(timer);
+  }, [nextWake, wake]);
+  const reachable = observed?.sidebar ?? NO_VISIBLE_TASKS;
   const displayed = useMemo(() => showAllTasks ? reachable : reachable.slice(0, 5), [reachable, showAllTasks]);
   const currentTasks = expandedSource?.current ? displayed : NO_VISIBLE_TASKS;
   useLayoutEffect(() => { onVisibleTasks?.(currentTasks); }, [currentTasks, onVisibleTasks]);

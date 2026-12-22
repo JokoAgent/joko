@@ -418,6 +418,36 @@ it("only claims displayed, generation-matched tasks from the active Partner's or
   expect(onVisibleTasks).toHaveBeenLastCalledWith([]);
 });
 
+it("ranks expanded Partner tasks and wakes the original task at its deadline without polling", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(100_000);
+    const rows = ["ordinary", "earlier", "later", "forever", "waiting"].map(sessionId => create(groupWire.PartnerGlanceRowSchema, {
+      sessionId, title: sessionId, targetId: "project", generation: 3n, creatorPartnerId: ada.partnerId, online: true }));
+    const list = vi.fn(async () => rows);
+    const f = pairedGroupsFixture(id => id === "first" ? { list, confirm: async () => "unused" } : undefined);
+    const onVisibleTasks = vi.fn();
+    const snapshot = create(SnapshotSchema, { sessions: rows.map(({ sessionId, targetId }) => ({
+      sessionId, targetId, nativeBinding: { runtimeGeneration: 3n },
+      state: sessionId === "waiting" ? SessionState.WAITING : sessionId === "ordinary" ? SessionState.IDLE : SessionState.RUNNING,
+      lastActivityAt: { seconds: sessionId === "later" ? 7n : 2n },
+      ...(sessionId === "forever" || sessionId === "waiting" ? { snooze: { setAt: { seconds: 1n },
+        ...(sessionId === "waiting" ? { until: { seconds: 101n } } : {}) } } : {})
+    })) });
+    container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
+    await act(async () => root.render(createElement(MobileHomePartners, {
+      roster: f.roster, groups: f.groupRoster, storage: { getItem: async () => null, setItem: async () => undefined },
+      colors, locale: "en", query: "", active: true, visible: true, canCreate: false, snapshot, onVisibleTasks, onOpen: vi.fn(), onOpenTask: vi.fn()
+    })));
+    await press("Ada · Tasks");
+    await act(async () => vi.advanceTimersByTimeAsync(999));
+    expect(onVisibleTasks).toHaveBeenLastCalledWith([rows[2], rows[1], rows[0]]);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(onVisibleTasks).toHaveBeenLastCalledWith([rows[4], rows[2], rows[1], rows[0]]);
+    expect(list).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
 it("opens only the original room task and leaves private and replaced memberships out of the expanded group", async () => {
   const group = create(groupWire.PartnerTaskGroupSchema, { hostServerId: "studio", roomId: "one", joinId: "join-one",
     partnerId: ada.partnerId, actorId: "ada-member", name: "Team room", accessRevision: 3n });

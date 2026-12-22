@@ -6,6 +6,7 @@ import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { AppController } from "../controller.js";
 import type { MachineSelection } from "../machine-federation.js";
 import type { AppSnapshot, SessionView } from "../model.js";
+import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import { webPartnerTasks } from "../task-inbox-sources.js";
 import { matchesPartnerSourceTask, partnerSourceKey } from "../partner-sources.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
@@ -91,16 +92,17 @@ export function useSidebarPartners(controller: AppController | undefined, enable
     return () => { request.abort(); opening.current?.abort(); window.clearInterval(refresh); };
   }, [api, key, local, retry, sourceKey]);
 
+  const taskNow = useTaskSnoozeClock(key && page?.key === key ? page.remote?.sessions ?? sessions : []);
   const taskPairs = useMemo(() => {
     if (!key || !page || page.key !== key) return [];
     const snapshot = page.remote ?? (state?.snapshot && { ...state.snapshot, sessions });
-    const { sidebar, matched } = webPartnerTasks(page.rows, snapshot, Date.now());
+    const { sidebar, matched } = webPartnerTasks(page.rows, snapshot, taskNow);
     return sidebar.flatMap(row => {
       const session = matched.get(row);
       if (!session || !matchesPartnerSourceTask(session, row)) return [];
       return [{ row, session }];
     });
-  }, [key, page, sessions, state?.snapshot]);
+  }, [key, page, sessions, state?.snapshot, taskNow]);
   const displayed = expansion?.showAll ? taskPairs : taskPairs.slice(0, COLLAPSED_TASKS);
   const current = useRef({ key, displayed });
   current.current = { key, displayed };

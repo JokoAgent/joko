@@ -86,13 +86,16 @@ describe("Sidebar organizer display controls", () => {
   });
 
   it("groups two original members' tasks once and rechecks the room access revision when opening", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
     const machineControl = activeProfileMachineControl("local"), activeProfile = machineControl.activeProfile;
     const partners = ["Ada", "Lin"].map((id, index) => ({ id, revision: BigInt(index + 1), displayName: id, description: "",
       avatar: "orbit", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 } as const));
     const taskGroups = partners.map(({ id }) => create(PartnerTaskGroupSchema, { hostServerId: "team", roomId: "room",
       joinId: "original", name: "Team room", actorId: `actor-${id}`, partnerId: id, accessRevision: 3n }));
     const sessions = partners.map(({ id }) => ({ ...session(), id: `room-${id}`, generation: 7n, name: `Task from ${id}`,
-      inboxSnoozeAllowed: false }));
+      inboxSnoozeAllowed: false, ...(id === "Lin" ? { state: "running" as const, updatedAt: now - 1000 }
+        : { snooze: { setAt: now, until: now + 1000 }, attention: attention("done", 2n), updatedAt: now }) }));
     const snapshot = { ...scheduleSnapshot(sessions), generation: 1n };
     let replaced = false;
     const glance = vi.fn(async (id: string) => {
@@ -112,6 +115,14 @@ describe("Sidebar organizer display controls", () => {
     expect(rooms).toHaveLength(1);
     await act(async () => rooms[0]!.click());
     const nested = (id: string) => required(view.container.querySelector<HTMLButtonElement>(`.sidebar-partner-tasks [data-session-id="room-${id}"]`));
+    for (const task of sessions) expect(view.container.querySelectorAll(`[data-session-id="${task.id}"]`)).toHaveLength(1);
+    const order = () => [...view.container.querySelectorAll<HTMLElement>(".sidebar-partner-tasks [data-session-id]")].map(node => node.dataset["sessionId"]);
+    expect(order()).toEqual(["room-Lin"]);
+    await act(async () => vi.advanceTimersByTimeAsync(999));
+    expect(order()).toEqual(["room-Lin"]);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(order()).toEqual(["room-Lin", "room-Ada"]);
+    expect(glance).toHaveBeenCalledTimes(2);
     for (const task of sessions) expect(view.container.querySelectorAll(`[data-session-id="${task.id}"]`)).toHaveLength(1);
     await act(async () => nested("Lin").click());
     expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: "room-Lin" });

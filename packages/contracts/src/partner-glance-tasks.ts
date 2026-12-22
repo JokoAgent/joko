@@ -19,6 +19,7 @@ type InboxFacts = Parameters<typeof classifyTaskInbox>[0] & {
   readonly targetId: string;
   readonly generation?: bigint;
   readonly unreadDone: boolean;
+  readonly activityAt: number;
 };
 
 // Only the Partner observation can add a task. A unique current session may
@@ -26,6 +27,7 @@ type InboxFacts = Parameters<typeof classifyTaskInbox>[0] & {
 export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], sessions: readonly T[], id: (task: T) => string,
   facts: (task: T) => InboxFacts | undefined, now: number) {
   const grouped: Record<PartnerGlanceSection, GlanceTask[]> = { inbox: [], working: [], snoozed: [], archived: [], recent: [] };
+  const active: { row: PartnerGlanceRow; rank: number; activityAt: number }[] = [];
   const byId = new Map<string, T | undefined>(), matched = new Map<PartnerGlanceRow, T>();
   for (const task of sessions) byId.set(id(task), byId.has(id(task)) ? undefined : task);
   for (const row of rows) {
@@ -41,11 +43,16 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
       || row.phase === PartnerGlancePhase.WAITING_ANSWER || row.phase === PartnerGlancePhase.ERRORED;
     const running = row.online && (local.running || row.phase === PartnerGlancePhase.RUNNING || row.phase === PartnerGlancePhase.USAGE_LIMIT);
     const section = classifyTaskInbox({ ...local, awaiting, running, teammate: !row.group && local.teammate }, now) ?? "recent";
-    grouped[section].push({ row, deadline: taskSnoozeDeadline(local.snooze), canOpen: row.online,
-      unread: section === "inbox" && !awaiting && !running && local.unreadDone });
+    const unread = section === "inbox" && !awaiting && !running && local.unreadDone;
+    grouped[section].push({ row, deadline: taskSnoozeDeadline(local.snooze), canOpen: row.online, unread });
+    if (row.online && (section === "inbox" || section === "working")) {
+      active.push({ row, rank: awaiting ? 0 : section === "working" ? 1 : unread ? 2 : 3,
+        activityAt: Number.isFinite(local.activityAt) ? local.activityAt : 0 });
+    }
   }
   grouped.snoozed.sort((a, b) => a.deadline - b.deadline);
-  const sidebar = [...grouped.inbox, ...grouped.working].flatMap(item => item.canOpen ? [item.row] : []);
+  // A room may combine multiple owners' pages. Rank before truncating the sidebar preview.
+  const sidebar = active.sort((a, b) => a.rank - b.rank || b.activityAt - a.activityAt).map(item => item.row);
   return { grouped, matched, sidebar };
 }
 

@@ -264,7 +264,7 @@ export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: 
   return partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.sessionId, task => {
     if (task.hidden || task.provisionalDraftId || task.derivationOrigin?.sideChat || task.collaborationWorker) return;
     const attention = mobileSessionAttention(snapshot, task);
-    return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, archived: task.archived, pinned: task.pinned,
+    return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, activityAt: sessionActivityMillis(task), archived: task.archived, pinned: task.pinned,
       snooze: mobileTaskSnooze(task), subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
       awaiting: task.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.ERROR,
       running: task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING,

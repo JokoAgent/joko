@@ -10,7 +10,7 @@ export function webPartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: Par
   return partnerGlanceTasks(rows, rows.length ? snapshot?.sessions ?? [] : [], task => task.id, task => {
     const source = sources.get(task);
     if (!source) return;
-    return { targetId: task.targetId, generation: task.generation, archived: task.archived, pinned: task.pinned, snooze: task.snooze,
+    return { targetId: task.targetId, generation: task.generation, activityAt: task.updatedAt, archived: task.archived, pinned: task.pinned, snooze: task.snooze,
       subscribed: source.subscribed, awaiting: source.awaiting, running: task.state === "running" || task.state === "retrying",
       teammate: source.teammate, unread: source.unread, unreadDone: task.attention?.kind === "done" && task.attention.unread };
   }, now);
