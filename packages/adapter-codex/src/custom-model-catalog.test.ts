@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,8 @@ import {
   rewriteApplyPatchEditGuidance
 } from "./custom-model-catalog.js";
 
+import { readCodexModelContextCatalog } from "./model-context-catalog.js";
+
 const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
@@ -24,7 +26,7 @@ afterEach(async () => {
 async function makeTempHome(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "joko-codex-custom-catalog-"));
   dirs.push(dir);
-  return dir;
+  return realpath(dir);
 }
 
 describe("Codex custom model catalog and non-OpenAI fallback", () => {
@@ -55,6 +57,90 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
     expect(rewriteApplyPatchEditGuidance("Header\n- Use the `apply_patch` tool to edit files cleanly")).toContain(
       CODEX_TOOL_DECLARATION_EDIT_GUIDANCE
     );
+  });
+
+  it("keeps configured prompts separate from the authenticated model cache", async () => {
+    const home = await makeTempHome();
+    const cache = { identity: "a".repeat(64), fetched_at: "2026-01-01T10:00:00Z",
+      models: [{ slug: "gpt-5.4", visibility: "list", supported_in_api: true, context_window: 111_000 }] };
+    await writeFile(join(home, "models_cache.json"), JSON.stringify(cache));
+    await mkdir(join(home, "catalogs"));
+    const selected = join(home, "catalogs", "custom #1.json");
+    await writeFile(selected, JSON.stringify({ ...cache, identity: "b".repeat(64),
+      models: [{ ...cache.models[0], context_window: 500_000, base_instructions: "Use profile prompt", custom_field: true }] }));
+    await writeFile(join(home, "config.toml"), [
+      "profile = 'work'",
+      "model_catalog_json = 'catalogs/custom #1.json' # root",
+      "[data]", "model_catalog_json = 'unused.json'"
+    ].join("\n"));
+    await writeFile(join(home, "work.config.toml"), "model = 'gpt-5.4'");
+    const prepared = await prepareCodexCustomContextCatalog({ codexHome: home, modelId: "gpt-5.4", contextWindow: 420_000 });
+    expect(JSON.parse(await readFile(prepared.catalogPath, "utf8"))).toMatchObject({
+      models: [{ slug: "gpt-5.4", context_window: 420_000, custom_field: true, base_instructions: "Use profile prompt" }]
+    });
+    const account = await readCodexModelContextCatalog(home);
+    expect(account?.identity).toBe(cache.identity);
+    expect(account?.models.get("gpt-5.4")?.contextWindow).toBe(111_000);
+    expect(JSON.parse(await readFile(selected, "utf8")).models[0].context_window).toBe(500_000);
+  });
+
+  it.each(["profile = '../other'", "profile = 'missing'", "model_catalog_json = 'absent.json'",
+    "model_catalog_json = 'broken.json'", "model_catalog_json = 'alias/other.json'", "model_catalog_json = 7"])(
+    "never substitutes stale cached instructions when explicit config is invalid (%s)", async config => {
+      const home = await makeTempHome();
+      const cache = JSON.stringify({ models: [{ slug: "gpt-5.4", base_instructions: "stale" }] });
+      await writeFile(join(home, "models_cache.json"), cache);
+      await writeFile(join(home, "config.toml"), config);
+      await writeFile(join(home, "broken.json"), JSON.stringify({ models: [{ slug: "gpt-5.4" }, null] }));
+      if (config.includes("alias")) {
+        const outside = await makeTempHome();
+        await writeFile(join(outside, "other.json"), cache);
+        await symlink(outside, join(home, "alias"), process.platform === "win32" ? "junction" : "dir");
+      }
+      await expect(prepareCodexCustomContextCatalog({ codexHome: home, modelId: "gpt-5.4" })).rejects.toThrow();
+    }
+  );
+
+  it.each(["\n", "\r\n"])("uses the launched Codex executable on a cache miss with %j line endings", async newline => {
+    const home = await makeTempHome();
+    const executable = join(home, "owned-binary");
+    const model = { slug: "gpt-6-embedded", base_instructions: 'literal } " { and \\', custom: { revision: 1 } };
+    const install = async () => {
+      const prefix = Buffer.alloc(1024 * 1024 - 7, 0xff);
+      prefix.write('{\n  "models": [ {} ] }\n');
+      const embedded = JSON.stringify({ models: [model] }, null, 2).replaceAll("\n", newline);
+      await writeFile(executable, Buffer.concat([prefix, Buffer.from(embedded), Buffer.from([0, 0xff])]));
+    };
+    const input = { codexHome: home, executable, modelId: model.slug, contextWindow: 420_000 };
+    const selected = async () => {
+      const result = await prepareCodexCustomContextCatalog(input);
+      return JSON.parse(await readFile(result.catalogPath, "utf8")).models[0];
+    };
+    await install();
+    expect(await selected()).toMatchObject(model);
+    await writeFile(join(home, "models_cache.json"), "not a catalog");
+    model.custom.revision = 100;
+    await install();
+    expect(await selected()).toMatchObject(model);
+    await writeFile(join(home, "models_cache.json"), JSON.stringify({ models: [{ ...model, custom: "cached" }] }));
+    expect(await selected()).toMatchObject({ custom: "cached" });
+    await writeFile(join(home, "config.toml"), "model_catalog_json = 'removed.json'");
+    await expect(selected()).rejects.toThrow();
+  });
+
+  it.skipIf(!process.env["JOKO_CODEX_HOSTED_TEST_BINARY"])("reads a cold catalog from the installed native Codex before applying a custom window", async () => {
+    const home = await makeTempHome();
+    const executable = process.env["JOKO_CODEX_HOSTED_TEST_BINARY"]!;
+    const prepared = await prepareCodexCustomContextCatalog({
+      codexHome: home, executable, modelId: "custom-test-model", contextWindow: 540_000
+    });
+    const data = JSON.parse(await readFile(prepared.catalogPath, "utf8")) as { models: Array<Record<string, unknown>> };
+    expect(data.models.some(item => typeof item["slug"] === "string" && item["slug"].startsWith("gpt-")
+      && typeof item["base_instructions"] === "string" && item["base_instructions"].length > 0)).toBe(true);
+    expect(data.models.find(item => item["slug"] === "custom-test-model")).toMatchObject({
+      context_window: 540_000, auto_compact_token_limit: 486_000
+    });
+    expect(await readCodexModelContextCatalog(home)).toBeUndefined();
   });
 
   it("patches >272K context windows, declares custom service_tiers, and strips apply_patch_tool_type on non-OpenAI models", async () => {

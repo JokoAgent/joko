@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 
 import type { ProviderModel } from "@joko/core";
+import { MAXIMUM_MODELS, readLaunchCatalog } from "./catalog-source.js";
 
 export const CODEX_DEFAULT_CONTEXT_WINDOW = 272_000;
 
@@ -194,6 +195,7 @@ export function needsCustomCodexModelCatalog(input: {
 
 export async function prepareCodexCustomContextCatalog(params: {
   readonly codexHome: string;
+  readonly executable?: string;
   readonly modelId: string;
   readonly model?: ProviderModel;
   readonly contextWindow?: number;
@@ -204,10 +206,9 @@ export async function prepareCodexCustomContextCatalog(params: {
 }): Promise<{ readonly catalogPath: string; readonly extraArgs: readonly string[] }> {
   const codexHome = resolve(params.codexHome);
   if (!isAbsolute(codexHome)) throw new Error("Codex home must be absolute.");
-  const loadedBase = params.baseCatalog !== undefined
-    ? normalizeNativeCodexCatalog(params.baseCatalog)
-    : await readExistingModelsCache(codexHome);
-  let base: CodexModelCatalog = loadedBase ?? { models: [] };
+  const loadedBase = params.baseCatalog ?? (await readLaunchCatalog(codexHome, params.executable))?.value;
+  if (loadedBase && loadedBase.models.length > MAXIMUM_MODELS) throw new Error("Too many Codex catalog entries.");
+  let base: CodexModelCatalog = loadedBase ? normalizeNativeCodexCatalog(loadedBase) : { models: [] };
 
   const fallbackOptions: Omit<NativeCodexFallbackModelOptions, "contextWindow"> = {
     ...(params.model?.displayName ? { displayName: params.model.displayName } : {}),
@@ -282,21 +283,6 @@ export async function prepareCodexCustomContextCatalog(params: {
     catalogPath,
     extraArgs: buildCodexModelCatalogSpawnArgs(catalogPath)
   };
-}
-
-async function readExistingModelsCache(codexHome: string): Promise<CodexModelCatalog | undefined> {
-  try {
-    const raw = await readFile(join(codexHome, "models_cache.json"), "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    if (!isRecord(parsed) || !Array.isArray(parsed["models"]) || parsed["models"].length === 0) return undefined;
-    const models = parsed["models"].filter(
-      (entry): entry is CodexCatalogModelRecord => isRecord(entry) && typeof entry["slug"] === "string" && entry["slug"].length > 0
-    );
-    if (models.length === 0) return undefined;
-    return normalizeNativeCodexCatalog({ ...parsed, models });
-  } catch {
-    return undefined;
-  }
 }
 
 async function persistCatalog(codexHome: string, content: string): Promise<string> {

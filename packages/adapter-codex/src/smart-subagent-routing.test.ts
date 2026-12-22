@@ -116,6 +116,44 @@ describe("Codex smart subagent routing catalog", () => {
     ])).toBeUndefined();
   });
 
+  it("rechecks the selected profile catalog for both inspection and launch", async () => {
+    const root = await temporaryDirectory();
+    const codexHome = join(root, "profile");
+    await writeCatalog(codexHome, nativeCatalog());
+    await writeFile(join(codexHome, "config.toml"), "profile = 'active'\nmodel_catalog_json = 'missing.json'");
+    const catalog = join(codexHome, "override.json");
+    await writeFile(join(codexHome, "active.config.toml"), "model_catalog_json = " + JSON.stringify(catalog));
+    const input = { desired: true, codexHome, nativeProviderId: "openai", managedCandidates: [] };
+    const models = nativeCatalog().models;
+    await writeFile(catalog, JSON.stringify({ models: [models[0], models[2]] }));
+    const first = await inspectCodexSmartRouting(input);
+    expect(first.candidateCount).toBe(1);
+    await writeFile(catalog, JSON.stringify({ models: [models[1], models[2]] }));
+    const current = await inspectCodexSmartRouting(input);
+    expect(current.revision).not.toBe(first.revision);
+    const prepared = await prepareCodexSmartRouting({ ...input, instanceGeneration: 1, outputDirectory: join(root, "out") });
+    expect(prepared.revision).toBe(current.revision);
+    expect(prepared.routes.map(route => route.modelId)).toEqual(["gpt-6-astra"]);
+    expect(prepared.nativeRoutes.map(route => route.modelId)).toEqual(["gpt-5.6-sol"]);
+    await prepared.cleanup();
+    await writeFile(catalog, "{");
+    expect(await inspectCodexSmartRouting(input)).toMatchObject({ candidateCount: 0 });
+  });
+
+  it("uses the same installed catalog to inspect and prepare before first login", async () => {
+    const root = await temporaryDirectory(), executable = join(root, "codex");
+    await writeFile(executable, "binary prefix" + JSON.stringify(nativeCatalog(), null, 2) + "\0");
+    const input = { desired: true, codexHome: join(root, "missing"), executable,
+      nativeProviderId: "openai", managedCandidates: [candidate("managed", "worker-model", "route-a")] };
+    const inspected = await inspectCodexSmartRouting(input);
+    expect(inspected.candidateCount).toBe(2);
+    const prepared = await prepareCodexSmartRouting({ ...input, instanceGeneration: 1, outputDirectory: join(root, "out") });
+    expect(prepared.revision).toBe(inspected.revision);
+    expect(prepared.managedOnly!.routes.map(route => route.modelId)).toEqual(["worker-model"]);
+    expect(prepared.managedOnly!.nativeRoutes).toEqual([]);
+    await prepared.cleanup();
+  });
+
   it("installs account-specific generation catalogs, exposes exact launch overrides, and cleans them up", async () => {
     const root = await temporaryDirectory();
     const codexHome = join(root, "profile");

@@ -1080,6 +1080,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const inspected = await inspectCodexSmartRouting({
       desired,
       codexHome: this.#profileDirectory,
+      executable: this.#ownedHostOptions?.transport?.command,
       nativeProviderId: this.#providerId,
       managedCandidates: this.#managedProviders?.listSmartRoutingCandidates?.() ?? [],
       includeNativeCandidates: this.#account !== undefined
@@ -4476,6 +4477,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     try {
       const prepared = await prepareCodexCustomContextCatalog({
         codexHome: this.#customCatalogHome,
+        executable: this.#ownedHostOptions?.transport?.command,
         modelId,
         ...(model === undefined ? {} : { model }),
         ...(effectiveWindow === undefined ? {} : { contextWindow: effectiveWindow }),

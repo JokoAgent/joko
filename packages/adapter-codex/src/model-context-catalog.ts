@@ -1,7 +1,7 @@
 import { lstat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { readCodexOwnedAuthentication } from "./hosted-authentication.js";
-import { readNativeCatalog } from "./smart-subagent-routing.js";
+import { readAccountModelCache } from "./catalog-source.js";
 
 export interface CodexCatalogAccount {
   readonly key: string;
@@ -29,7 +29,7 @@ export async function readCodexModelContextCatalog(home: string): Promise<{
   readonly identity: string; readonly fetchedAt: number; readonly models: ReadonlyMap<string, CodexModelContext>;
 } | undefined> {
   try {
-    const { value } = await readNativeCatalog(home);
+    const value = await readAccountModelCache(home);
     if (!record(value) || typeof value["identity"] !== "string" || !/^[a-f0-9]{64}$/u.test(value["identity"])
       || typeof value["fetched_at"] !== "string" || !Array.isArray(value["models"]) || value["models"].length > 4096) return undefined;
     const fetchedAt = Date.parse(value["fetched_at"]);

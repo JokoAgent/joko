@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Stats } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
+import { MAXIMUM_MODELS, MAXIMUM_SOURCE_BYTES, readLaunchCatalog } from "./catalog-source.js";
 import type {
   ManagedProviderSmartRoutingCandidate,
   ManagedProviderSmartRoutingRoute,
@@ -14,10 +14,7 @@ import {
   rewriteApplyPatchEditGuidance
 } from "./custom-model-catalog.js";
 
-const SOURCE_FILE = "models_cache.json";
-const MAXIMUM_SOURCE_BYTES = 16 * 1024 * 1024;
 const MAXIMUM_GENERATED_BYTES = MAXIMUM_SOURCE_BYTES * 2;
-const MAXIMUM_MODELS = 4_096;
 const MAXIMUM_ADDITIONAL_MODELS = 8;
 const NATIVE_V2_DEFAULTS = new Set(["gpt-5.6-sol", "gpt-5.6-terra"]);
 
@@ -68,14 +65,16 @@ export interface CodexSmartRoutingInspection {
 export async function inspectCodexSmartRouting(input: {
   readonly desired: boolean;
   readonly codexHome: string;
+  readonly executable?: string;
   readonly nativeProviderId: string;
   readonly managedCandidates: readonly ManagedProviderSmartRoutingCandidate[];
   readonly includeNativeCandidates?: boolean;
 }): Promise<CodexSmartRoutingInspection> {
   if (!input.desired) return { revision: "default", candidateCount: 0, unavailableReason: "" };
-  let source: Awaited<ReturnType<typeof readNativeCatalog>>;
+  let source: Awaited<ReturnType<typeof readLaunchCatalog>>;
   try {
-    source = await readNativeCatalog(input.codexHome);
+    source = await readLaunchCatalog(input.codexHome, input.executable);
+    if (!source) throw new Error("Missing Codex catalog.");
   } catch {
     return { revision: unavailableRevision("unreadable", input.managedCandidates, input.includeNativeCandidates !== false), candidateCount: 0,
       unavailableReason: "The exact Codex native model catalog is unavailable or unsafe." };
@@ -102,15 +101,17 @@ export async function inspectCodexSmartRouting(input: {
 export async function prepareCodexSmartRouting(input: {
   readonly desired: boolean;
   readonly codexHome: string;
+  readonly executable?: string;
   readonly outputDirectory: string;
   readonly instanceGeneration: number;
   readonly nativeProviderId: string;
   readonly managedCandidates: readonly ManagedProviderSmartRoutingCandidate[];
 }): Promise<CodexSmartRoutingPreparation> {
   if (!input.desired) return inactivePreparation(false, "default", "");
-  let source: Awaited<ReturnType<typeof readNativeCatalog>>;
+  let source: Awaited<ReturnType<typeof readLaunchCatalog>>;
   try {
-    source = await readNativeCatalog(input.codexHome);
+    source = await readLaunchCatalog(input.codexHome, input.executable);
+    if (!source) throw new Error("Missing Codex catalog.");
   } catch {
     return inactivePreparation(true, unavailableRevision("unreadable", input.managedCandidates, true),
       "The exact Codex native model catalog is unavailable or unsafe.");
@@ -316,33 +317,6 @@ export function buildCodexSmartRoutingLaunchArgs(
     "-c", "features.multi_agent_v2.expose_spawn_agent_model_overrides=true",
     "-c", `features.multi_agent_v2.multi_agent_mode_hint_text=${tomlString(hint)}`
   ];
-}
-
-export async function readNativeCatalog(codexHome: string): Promise<{ readonly value: unknown; readonly digest: string }> {
-  const requestedHome = resolve(codexHome);
-  const home = await realpath(requestedHome);
-  if (!samePath(home, requestedHome)) throw new Error("aliased profile");
-  const sourcePath = join(home, SOURCE_FILE);
-  const info = await lstat(sourcePath);
-  if (!info.isFile() || info.isSymbolicLink() || info.size < 2 || info.size > MAXIMUM_SOURCE_BYTES) throw new Error("unsafe catalog");
-  const canonical = await realpath(sourcePath);
-  if (!samePath(canonical, sourcePath) || !samePath(dirname(canonical), home)) throw new Error("aliased catalog");
-  const handle = await open(canonical, "r");
-  try {
-    const before = await handle.stat();
-    if (!sameFile(info, before) || !before.isFile() || before.size < 2 || before.size > MAXIMUM_SOURCE_BYTES) {
-      throw new Error("catalog changed");
-    }
-    const bytes = await handle.readFile();
-    const after = await handle.stat();
-    if (!sameFile(before, after) || bytes.byteLength !== after.size || bytes.byteLength > MAXIMUM_SOURCE_BYTES) {
-      throw new Error("catalog changed");
-    }
-    const value = JSON.parse(bytes.toString("utf8")) as unknown;
-    return { value, digest: createHash("sha256").update(bytes).digest("hex") };
-  } finally {
-    await handle.close();
-  }
 }
 
 async function writeGenerationCatalog(directory: string, generation: number, contents: string): Promise<string> {
@@ -573,9 +547,4 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function samePath(left: string, right: string): boolean {
   return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
-}
-
-function sameFile(left: Stats, right: Stats): boolean {
-  return left.dev === right.dev && left.ino === right.ino && left.size === right.size
-    && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
 }

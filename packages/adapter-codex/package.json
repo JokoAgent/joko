@@ -19,7 +19,8 @@
   },
   "dependencies": {
     "@joko/core": "workspace:*",
-    "@joko/runtime-governance": "workspace:*"
+    "@joko/runtime-governance": "workspace:*",
+    "smol-toml": "1.6.1"
   },
   "devDependencies": {
     "@types/node": "24.12.4",

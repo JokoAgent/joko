@@ -639,6 +639,11 @@ describe("CodexBackendAdapter", () => {
   it("injects custom model_catalog_json with unclamped >272K window and non-OpenAI edit guidance on non-smartRouting sessions", async () => {
     const profileDirectory = await mkdtemp(join(tmpdir(), "joko-codex-custom-profile-"));
     cleanups.push(() => rm(profileDirectory, { recursive: true, force: true }));
+    await writeFile(join(profileDirectory, "config.toml"), "profile = 'work'\nmodel_catalog_json = 'missing.json'");
+    await writeFile(join(profileDirectory, "work.config.toml"), "model_catalog_json = 'base.json'");
+    await writeFile(join(profileDirectory, "base.json"), JSON.stringify({
+      models: [{ slug: "gpt-5.4", base_instructions: "Original work profile" }]
+    }));
     const setup = await createSetup(7, { profileDirectory });
     setup.fake.modelList = [...setup.fake.modelList, {
       ...setup.fake.modelList[0]!,
@@ -664,6 +669,7 @@ describe("CodexBackendAdapter", () => {
     const catalog = JSON.parse(await readFile(config["model_catalog_json"] as string, "utf8")) as {
       models: Array<Record<string, unknown> & { slug: string }>;
     };
+    expect(catalog.models.find(item => item.slug === "gpt-5.4")?.["base_instructions"]).toBe("Original work profile");
     const entry = catalog.models.find((item) => item.slug === "deepseek-v4.1-flash")!;
     expect(entry).toMatchObject({
       slug: "deepseek-v4.1-flash",

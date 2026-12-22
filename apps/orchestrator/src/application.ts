@@ -1997,7 +1997,9 @@ export async function createOrchestratorApplication(
         let smartRouting: Awaited<ReturnType<typeof prepareCodexSmartRouting>> | undefined;
         let mcpBridge: CodexMcpBridgeManager | undefined;
         try {
+          const codexExecutable = await localBackendRuntimeSetup.resolveExecutable() ?? "codex";
           smartRouting = await prepareCodexSmartRouting({
+            executable: codexExecutable,
             desired: subagentModels.smartRoutingEnabled(instanceId),
             codexHome,
             outputDirectory: join(config.dataDirectory, "backend-runtime", instanceId, "smart-subagents"),
@@ -2011,7 +2013,6 @@ export async function createOrchestratorApplication(
               toolPolicies.enabledForSession(sessionId, targetId, policyId),
             ...(dependencies.standaloneMcpServerTimeouts === undefined ? {} : { serverTimeouts: dependencies.standaloneMcpServerTimeouts })
           });
-          const codexExecutable = await localBackendRuntimeSetup.resolveExecutable() ?? "codex";
           return createCodexAdapter({
             nativeExecution: createNativeCodexExecution({ store, remoteExecution, executable: codexExecutable, commandConcurrencyGate }),
             taskShellEnv: context => inputHandoff?.envFor(context) ?? {},
