@@ -5,6 +5,8 @@ import { createConnectTransport, endpointOrigin, normalizeEndpointPublicKey } fr
 import { ConnectionService, DeviceSshService, type DeviceSshTunnelRoute } from "@joko/contracts";
 import { AgentAuthConnectorFailure } from "@joko/remote-ssh";
 
+import { DeviceSshDials, type SshDial } from "./device-ssh-dials.js";
+
 const failed = () => new AgentAuthConnectorFailure("CONNECTION_FAILED");
 const validToken = (value: string) => /^[A-Za-z0-9_-]{43}$/u.test(value);
 
@@ -77,6 +79,7 @@ interface Route {
 
 /** One-shot routes are never serialized to host metadata, logs or credentials. */
 export class DeviceSshTunnelRoutes {
+  readonly dials = new DeviceSshDials();
   readonly #routes = new Map<string, Route>();
 
   set(key: string, revision: bigint, serverId: string, route?: DeviceSshTunnelRoute): void {
@@ -87,23 +90,26 @@ export class DeviceSshTunnelRoutes {
     const endpointPublicKey = normalizeEndpointPublicKey(route.endpointPublicKey);
     const transport = createConnectTransport({ baseUrl: origin, endpointPublicKey, httpVersion: "1.1",
       useBinaryFormat: true, readMaxBytes: 128 * 1024, writeMaxBytes: 128 * 1024 });
-    this.#routes.set(key, { revision, serverId, ticket: route.ticket, transport, expires: Date.now() + 60_000 });
+    const issued = { revision, serverId, ticket: route.ticket, transport, expires: Date.now() + 60_000 };
+    this.#routes.set(key, issued);
     const expiry = setTimeout(() => {
-      if (this.#routes.get(key)?.revision === revision) this.#routes.delete(key);
+      if (this.#routes.get(key) === issued) this.#routes.delete(key);
     }, 60_000);
     expiry.unref();
   }
 
-  close(): void { this.#routes.clear(); }
+  close(): void { this.#routes.clear(); this.dials.close(); }
 
-  async take(key: string, revision: bigint, hostname: string, port: number, signal: AbortSignal): Promise<Duplex | undefined> {
+  async take(key: string, revision: bigint, hostname: string, port: number, signal: AbortSignal,
+    renewal?: { spec: SshDial; check: () => void }): Promise<Duplex | undefined> {
     const route = this.#routes.get(key);
     const onlyTunnel = /^device-[a-f0-9]{24}\.invalid$/u.test(hostname);
-    if (!route || route.revision !== revision || route.expires <= Date.now()) {
+    const issued = route && route.revision === revision && route.expires > Date.now() ? route : undefined;
+    if (!issued && !renewal) {
       if (onlyTunnel) throw failed();
       return undefined;
     }
-    this.#routes.delete(key);
+    if (issued) this.#routes.delete(key);
     signal.throwIfAborted();
     if (!onlyTunnel) {
       // Only a TCP connection failure can fall back. The SSH handshake runs
@@ -111,6 +117,8 @@ export class DeviceSshTunnelRoutes {
       const direct = await dial(hostname, port, signal);
       if (direct) return direct;
     }
-    return openPairedSshStream(route.transport, route.serverId, route.ticket, signal);
+    if (issued) return openPairedSshStream(issued.transport, issued.serverId, issued.ticket, signal);
+    if (!renewal) throw failed();
+    return this.dials.open(renewal.spec, signal, renewal.check);
   }
 }

@@ -81,7 +81,7 @@ export class DeviceSshOwner {
         }
       };
       check();
-      return { id: desktop.deviceId, check };
+      return { id: desktop.deviceId, connectionId: desktop.id, check };
     } catch (error) {
       if (error instanceof ConnectionAuthenticationError) throw new ConnectError("Desktop authorization is unavailable.", Code.Unauthenticated);
       throw error;
@@ -217,7 +217,14 @@ export class DeviceSshOwner {
   }
 
   service(): ServiceImpl<typeof contract.DeviceSshService> {
+    const dials = () => {
+      if (!this.options.routes) throw new ConnectError("Desktop SSH is unavailable.", Code.Unimplemented);
+      return this.options.routes.dials;
+    };
     return {
+      watchDeviceSshDials: (_, context) => dials().watch(this.#capture(context), context),
+      acceptDeviceSshDial: (request, context) => dials().accept(this.#capture(context), request, context),
+      writeDeviceSshDial: (request, context) => dials().write(this.#capture(context), request),
       openDeviceSshTunnel: (request, context) => this.#tunnels.open(request, context),
       writeDeviceSshTunnel: (request, context) => this.#tunnels.write(request, context),
       issueDeviceSshTunnel: async (request, context) => {

@@ -38,7 +38,8 @@ export function pairedHostId(source: ConnectionProfile, targetDeviceId: string):
 }
 
 export function pairedTunnelHost(session: PairedSshSession, grant: DeviceSshGrant): string | undefined {
-  return session.tunnel && session.source.endpointPublicKey ? pairedHostId(session.source, grant.targetDeviceId) + ".invalid" : undefined;
+  return (session.tunnel || session.source.transportKind && session.source.transportKind !== "https")
+    && session.source.endpointPublicKey ? pairedHostId(session.source, grant.targetDeviceId) + ".invalid" : undefined;
 }
 
 function checkPin(actual: RemoteHostView, pin: DeviceSshHostKey) {
@@ -147,14 +148,16 @@ export async function connectPairedSsh(review: PairedSshReview, selection: {
   check();
   const ticket = await session.tunnel?.(current, pin);
   check();
-  if (!ticket && address === pairedTunnelHost(session, grant)) throw new PairedSshError("unavailable");
+  if (!ticket && session.tunnel && address === pairedTunnelHost(session, grant)) throw new PairedSshError("unavailable");
   const tunnel = ticket && session.source.endpointPublicKey
     ? { ticket, origin: session.source.origin, endpointPublicKey: session.source.endpointPublicKey } : undefined;
+  const peer = session.source.endpointPublicKey ? { profileId: session.source.id, origin: session.source.origin,
+    endpointPublicKey: session.source.endpointPublicKey, transportKind: session.source.transportKind ?? "https" } : undefined;
   const authorized = fromBinary(PrepareDeviceSshIdentityResponseSchema, await selection.prepare(
     toBinary(PrepareDeviceSshIdentityRequestSchema, create(PrepareDeviceSshIdentityRequestSchema, {
       localDeviceId, peerServerId: serverId, controllerDeviceId: deviceId, targetDeviceId: grant.targetDeviceId,
       operation: { case: "activate", value: { projectId: target.id, expectedHostRevision: host.revision, user: host.user,
-        hostname: host.hostname, port: host.port, hostKey: pin, fingerprint: key.fingerprint, tunnel } }
+        hostname: host.hostname, port: host.port, hostKey: pin, fingerprint: key.fingerprint, tunnel, peer } }
     }))
   ));
   check();

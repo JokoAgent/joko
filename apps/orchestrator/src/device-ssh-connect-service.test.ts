@@ -17,7 +17,7 @@ import { OperationalStore } from "@joko/store";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
-import { openPairedSshStream } from "./device-ssh-tunnel-client.js";
+import { DeviceSshTunnelRoutes, openPairedSshStream } from "./device-ssh-tunnel-client.js";
 import { DeviceSshOwner } from "./device-ssh-connect-service.js";
 import { makeTestDirectory } from "./test-paths.js";
 
@@ -54,7 +54,8 @@ async function fixture(platform: NodeJS.Platform = "linux") {
     hostKeys: [{ algorithm: "ssh-ed25519", fingerprint: "SHA256:" + "A".repeat(43) }] }));
   const identities = new SshKeyManager({ directory: join(home, ".ssh") });
   onTestFinished(() => identities.close());
-  const start = () => new DeviceSshOwner({ home, store, connections, peers, platform, endpoint, identities,
+  let routes = new DeviceSshTunnelRoutes();
+  const start = () => new DeviceSshOwner({ home, store, connections, peers, platform, endpoint, identities, routes,
     sessions: { supported: platform !== "win32", byKey: platform === "linux", end } });
   let owner = start();
   onTestFinished(async () => { await owner.dispose(); peers.shutdown(); store.close(); });
@@ -97,7 +98,8 @@ async function fixture(platform: NodeJS.Platform = "linux") {
   };
   return { home, file, store, client, regular, host, targetDeviceId, publicKey, end, pair, endpoint, transport,
     revoke: () => { connections.revokeDevice(targetDeviceId); owner.reconcileAuthorities(); },
-    restart: async () => { await owner.dispose(); owner = start(); owner.reconcileAuthorities(); },
+    routes: () => routes,
+    restart: async () => { await owner.dispose(); routes = new DeviceSshTunnelRoutes(); owner = start(); owner.reconcileAuthorities(); },
     remote: (enabled: boolean) => { store.setDeviceRemoteControlEnabled(targetDeviceId, enabled); owner.reconcileAuthorities(); },
     read: () => client().readDeviceSshAccess({}, host),
     change: (expectedRevision: bigint, enabled: boolean) => client().changeDeviceSshAccess({
@@ -201,6 +203,55 @@ describe("desktop SSH access", () => {
     await expect(f.client().changeDeviceSshAccess(request, f.host)).rejects.toMatchObject({ code: Code.Aborted });
     expect(f.end).toHaveBeenCalledOnce();
     expect(f.end).toHaveBeenCalledWith("all", expect.any(Function));
+  });
+
+  it("renews a cold paired tunnel only through the original private Desktop and retires it when the binding changes", async () => {
+    const f = await fixture();
+    await f.restart();
+    const client = f.client(), lifetime = new AbortController();
+    onTestFinished(() => lifetime.abort());
+    const local = { ...f.host, signal: lifetime.signal };
+    const denied = client.watchDeviceSshDials({}, f.regular)[Symbol.asyncIterator]();
+    await expect(denied.next()).rejects.toMatchObject({ code: Code.Unauthenticated });
+    const spec = { localDeviceId: f.targetDeviceId, peerServerId: "node-2", controllerDeviceId: "controller",
+      targetDeviceId: "target", user: "fixture", port: 2222, fingerprint: "SHA256:" + "B".repeat(43),
+      hostKey: { algorithm: "ssh-ed25519", fingerprint: "SHA256:" + "A".repeat(43) },
+      peer: { profileId: "remote", origin: "https://paired.example", endpointPublicKey: "ed25519:" + "1".repeat(64), transportKind: "iroh" } };
+    let current = true;
+    const renew = () => f.routes().take("binding", 4n, "device-" + "0".repeat(24) + ".invalid", 2222, lifetime.signal,
+      { spec, check: () => { if (!current) throw new Error("retired"); } });
+    // Auto-connect can start before Desktop attaches.
+    const pending = renew();
+    const inbox = client.watchDeviceSshDials({}, local)[Symbol.asyncIterator]();
+    const offer = (await inbox.next()).value!;
+    expect(offer).toMatchObject({ peer: spec.peer, peerServerId: spec.peerServerId, hostKey: spec.hostKey, fingerprint: spec.fingerprint });
+    const { dialId } = offer;
+    await expect(client.acceptDeviceSshDial({ dialId }, f.regular)[Symbol.asyncIterator]().next())
+      .rejects.toMatchObject({ code: Code.Unauthenticated });
+    const frames = client.acceptDeviceSshDial({ dialId }, local)[Symbol.asyncIterator]();
+    expect((await frames.next()).value).toMatchObject({ ready: true });
+    const socket = (await pending)!;
+    await expect(client.acceptDeviceSshDial({ dialId }, local)[Symbol.asyncIterator]().next())
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    socket.write(Buffer.alloc(65537, 42));
+    expect((await frames.next()).value.data.length).toBe(65536);
+    expect((await frames.next()).value.data).toEqual(new Uint8Array([42]));
+    const data = once(socket, "data");
+    const frame = { dialId, data: Uint8Array.of(9, 3), sequence: 1n };
+    await expect(client.writeDeviceSshDial(frame, f.regular)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    expect((await client.writeDeviceSshDial(frame, local)).sequence).toBe(1n);
+    expect((await data)[0]).toEqual(Buffer.from(frame.data));
+    await expect(client.writeDeviceSshDial(frame, local)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    current = false;
+    await expect(client.writeDeviceSshDial({ ...frame, sequence: 2n }, local)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(socket.destroyed).toBe(true);
+    current = true;
+    const retry = expect(renew()).rejects.toThrow();
+    const second = (await inbox.next()).value!;
+    expect(second.dialId).not.toBe(dialId);
+    expect((await client.acceptDeviceSshDial({ dialId: second.dialId, refused: true }, local)[Symbol.asyncIterator]().next()).done).toBe(true);
+    await retry;
+    lifetime.abort();
   });
 
   it("relays only the approved daemon through a one-shot tunnel and closes it on revocation", async () => {

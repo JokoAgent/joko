@@ -16,6 +16,11 @@ service DeviceSshService {
   rpc IssueDeviceSshTunnel(IssueDeviceSshTunnelRequest) returns (IssueDeviceSshTunnelResponse);
   rpc OpenDeviceSshTunnel(OpenDeviceSshTunnelRequest) returns (stream OpenDeviceSshTunnelResponse);
   rpc WriteDeviceSshTunnel(WriteDeviceSshTunnelRequest) returns (WriteDeviceSshTunnelResponse);
+  // Only the controller's local Desktop may relay a pending connection
+  // through a protected client transport. No private locator crosses this API.
+  rpc WatchDeviceSshDials(WatchDeviceSshDialsRequest) returns (stream WatchDeviceSshDialsResponse);
+  rpc AcceptDeviceSshDial(AcceptDeviceSshDialRequest) returns (stream AcceptDeviceSshDialResponse);
+  rpc WriteDeviceSshDial(WriteDeviceSshDialRequest) returns (WriteDeviceSshDialResponse);
 }
 
 message ReadDeviceSshAccessRequest {}
@@ -182,6 +187,7 @@ message DeviceSshHostBinding {
   string fingerprint = 7;
   // Transient. Neither the ticket nor the transport address is stored.
   DeviceSshTunnelRoute tunnel = 8;
+  DeviceSshPeerProfile peer = 9;
 }
 
 message PrepareDeviceSshIdentityResponse {
@@ -231,5 +237,47 @@ message WriteDeviceSshTunnelRequest {
 }
 
 message WriteDeviceSshTunnelResponse {
+  uint64 sequence = 1;
+}
+
+message DeviceSshPeerProfile {
+  string profile_id = 1;
+  string origin = 2;
+  string endpoint_public_key = 3;
+  string transport_kind = 4;
+}
+
+message WatchDeviceSshDialsRequest {}
+
+message WatchDeviceSshDialsResponse {
+  string dial_id = 1;
+  DeviceSshPeerProfile peer = 2;
+  string peer_server_id = 3;
+  string controller_device_id = 4;
+  string target_device_id = 5;
+  string fingerprint = 6;
+  DeviceSshHostKey host_key = 7;
+  string user = 8;
+  uint32 port = 9;
+}
+
+message AcceptDeviceSshDialRequest {
+  string dial_id = 1;
+  bool refused = 2;
+}
+
+message AcceptDeviceSshDialResponse {
+  bytes data = 1;
+  // Sent once before the first byte in either direction.
+  bool ready = 2;
+}
+
+message WriteDeviceSshDialRequest {
+  string dial_id = 1;
+  uint64 sequence = 2;
+  bytes data = 3;
+}
+
+message WriteDeviceSshDialResponse {
   uint64 sequence = 1;
 }

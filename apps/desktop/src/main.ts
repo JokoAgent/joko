@@ -480,6 +480,7 @@ import { NativeWorkspaceDirectoryDownload } from "./native-workspace-directory-d
 import { DesktopPersonalDevelopmentHost } from "./personal-development-native-host.js";
 import { DesktopInputHandoffHost } from "./input-handoff-native-host.js";
 import { getLiveWebContents } from "./live-web-contents.js";
+import { DesktopDeviceSshHost } from "./device-ssh-host.js";
 import { DesktopVoiceConversationHost } from "./voice-conversation-host.js";
 import { DesktopPersonalDevelopmentVersions } from "./personal-development-native-versions.js";
 import { personalVersionProfileOverride } from "./personal-development-version-bootstrap.js";
@@ -1097,6 +1098,8 @@ let desktopPersonalVersionQuitHandoffPending = false;
 let desktopPersonalDevelopmentHost: DesktopPersonalDevelopmentHost | undefined;
 let desktopInputHandoffHost: DesktopInputHandoffHost | undefined;
 let desktopVoiceConversationHost: DesktopVoiceConversationHost | undefined;
+const desktopDeviceSshHost = new DesktopDeviceSshHost({ readAuthKey: readCredential,
+  readHostKey: readDesktopDevicePeerAgentRouteAuthorization, isAuthorityCurrent: isDesktopDevicePeerAgentAuthorityCurrent });
 const desktopVoiceDocuments = new WeakMap<WebContents, Set<string>>();
 let desktopCompleteExit: Promise<void> | undefined;
 let desktopUpdateAutoRelaunchPolicy: DesktopUpdateAutoRelaunchPolicy | undefined;
@@ -1112,6 +1115,7 @@ const desktopQuitBlockedListeners = new Set<() => void>();
 const volatileCredentials = new Map<string, string>();
 const credentialChangeListeners = new Set<(profile: string) => void>();
 function notifyCredentialChange(profile: string) {
+  desktopDeviceSshHost.retire(profile);
   for (const listener of credentialChangeListeners) listener(profile);
 }
 const credentialDecryptCache = new CredentialDecryptCache();
@@ -1225,6 +1229,7 @@ if (!app.requestSingleInstanceLock()) {
     desktopPersonalDevelopmentHost?.close();
     desktopInputHandoffHost?.close();
     desktopVoiceConversationHost?.close();
+    desktopDeviceSshHost.close();
     nativeFileClipboard?.cancelPending();
     nativeFileOpener?.cancelPending();
     windowsOpenWithApps?.cancelPending();
@@ -8917,6 +8922,7 @@ function reconcileDesktopDevicePeerAgentLifecycle(): void {
     readAuthKey: readCredential, readHostKey: readDesktopDevicePeerAgentRouteAuthorization, isAuthorityCurrent: isDesktopDevicePeerAgentAuthorityCurrent,
     dictationActive: () => globalVoiceInputLease.snapshot().state !== "idle" });
   desktopVoiceConversationHost?.setConnection(connection);
+  desktopDeviceSshHost.setConnection(connection);
   desktopDevicePeerAgentLifecycle?.setConnection(connection);
   if (desktopPersonalDevelopmentHost === undefined && connection !== undefined) {
     const versions = new DesktopPersonalDevelopmentVersions({ profileDirectory: app.getPath("userData"),
@@ -11111,6 +11117,7 @@ function registerIpc(): void {
     assertTrustedIpcSender(event);
     validateProfileId(profileId);
     if (managedOrchestratorConnection?.profileId === profileId) {
+      desktopDeviceSshHost.close();
       desktopDevicePeerAgentLifecycle?.setConnection(undefined);
     }
     try {
@@ -11370,6 +11377,7 @@ async function adoptManagedOrchestratorConnection(
   const hostDirectory = join(app.getPath("userData"), "managed-orchestrator-host");
   const deviceIdPath = join(hostDirectory, "device-id");
   const connectionPath = join(hostDirectory, "connection.json");
+  desktopDeviceSshHost.close();
   desktopDevicePeerAgentLifecycle?.setConnection(undefined);
   const authorityIsCurrent = async (): Promise<boolean> => {
     if (managedOrchestratorStatus.state !== "recoveryRequired" || managedOrchestratorRuntime !== ownedRuntime ||
@@ -11446,6 +11454,7 @@ async function completeCurrentManagedOrchestratorLogout(): Promise<DesktopManage
     throw new Error("Desktop has no current managed Orchestrator authority to retire.");
   }
   const connectionPath = join(app.getPath("userData"), "managed-orchestrator-host", "connection.json");
+  desktopDeviceSshHost.close();
   desktopDevicePeerAgentLifecycle?.setConnection(undefined);
   const transition = (async (): Promise<DesktopManagedOrchestratorStatus> => {
     await completeVerifiedManagedOrchestratorLogout({

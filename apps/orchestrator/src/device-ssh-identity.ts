@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { endpointOrigin, normalizeEndpointPublicKey } from "@joko/connection-transport/node";
+import type { SshDial } from "./device-ssh-dials.js";
 import type { PrepareDeviceSshIdentityRequest } from "@joko/contracts";
 import { RemoteSshError, SshKeyError, type SshKeyManager, type AgentAuthConnectorPort,
   type ResolvedAgentAuthConnectorPort } from "@joko/remote-ssh";
@@ -23,6 +25,7 @@ interface Binding extends Identity {
   algorithm: string;
   pin: string;
   active: boolean;
+  renewal?: Pick<SshDial, "peer" | "peerServerId" | "controllerDeviceId" | "targetDeviceId">;
 }
 
 function digest(parts: string[]) {
@@ -59,7 +62,11 @@ export function pairedSshConnector(
       }
     };
     check();
-    const socket = await routes?.take(key, saved.revision, request.hostname, request.port, request.signal);
+    const renewal = binding.renewal ? { check, spec: {
+      ...binding.renewal, localDeviceId: binding.localDeviceId, fingerprint: binding.fingerprint,
+      hostKey: { algorithm: binding.algorithm, fingerprint: binding.pin }, user: binding.user, port: binding.port
+    } } : undefined;
+    const socket = await routes?.take(key, saved.revision, request.hostname, request.port, request.signal, renewal);
     try {
       check();
       return await manager.connectPaired(request, socket ? { capabilities: connector.capabilities,
@@ -132,6 +139,17 @@ export async function prepareDeviceSshIdentity(
     const binding: Binding = { ...saved, owner, localDeviceId: input.localDeviceId, projectId: selected.projectId,
       hostId, createdAt: host.createdAt, hostname: selected.hostname, port: selected.port, user: selected.user,
       algorithm: selected.hostKey.algorithm, pin: selected.hostKey.fingerprint, active: true };
+    if (selected.peer) {
+      const { profileId, origin, endpointPublicKey, transportKind } = selected.peer;
+      if (!/^[a-zA-Z0-9_-]{1,128}$/u.test(profileId) || origin.length > 2048 || endpointOrigin(origin) !== origin
+        || normalizeEndpointPublicKey(endpointPublicKey) !== endpointPublicKey
+        || !["https", "iroh", "tailcat", "webrtc", "http-connect"].includes(transportKind)
+        || selected.tunnel && (transportKind !== "https" || selected.tunnel.origin !== origin || selected.tunnel.endpointPublicKey !== endpointPublicKey)) {
+        throw new ConnectError("Refresh the paired SSH computer.", Code.InvalidArgument);
+      }
+      binding.renewal = { peer: { profileId, origin, endpointPublicKey, transportKind }, peerServerId: input.peerServerId,
+        controllerDeviceId: input.controllerDeviceId, targetDeviceId: input.targetDeviceId };
+    }
     if (!matches(binding, host)) throw new ConnectError("Refresh the verified SSH endpoint.", Code.Aborted);
     const key = digest([selected.projectId, hostId]);
     store.transaction(current => {

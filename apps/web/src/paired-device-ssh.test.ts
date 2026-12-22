@@ -120,6 +120,20 @@ describe("paired computer SSH enrollment", () => {
     expect(JSON.stringify(host, (_name, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(ticket);
   });
 
+  it.each(["iroh", "tailcat", "webrtc", "http-connect"] as const)("keeps %s connection materials in Desktop on tunnel enrollment", async transportKind => {
+    const f = fixture();
+    const peer = { ...source, transportKind, endpointPublicKey: "ed25519:" + "2".repeat(64) };
+    const session = { ...f.review.session, source: peer };
+    const address = pairedTunnelHost(session, f.review.grant)!;
+    expect(address).toMatch(/^device-[a-f0-9]{24}\\.invalid$/u);
+    const host = await connectPairedSsh({ ...f.review, session }, { ...f.selection, address });
+    expect(host.hostname).toBe(address);
+    const { operation } = fromBinary(PrepareDeviceSshIdentityRequestSchema, f.selection.prepare.mock.calls[1]![0]);
+    expect(operation).toMatchObject({ case: "activate", value: { peer: { profileId: source.id, origin: source.origin,
+      transportKind, endpointPublicKey: peer.endpointPublicKey } } });
+    expect(operation.case === "activate" && operation.value.tunnel).toBeUndefined();
+  });
+
   it("refuses an alias with changed trust and never overwrites a different owner", async () => {
     const f = fixture();
     const host = await connectPairedSsh(f.review, f.selection);
