@@ -572,6 +572,27 @@ it("activates the already installed engineer Partner after the Owner configures 
   expect(fixture.application.store.listSessions({ targetId: pending.homeTargetId }).map(item => item.descriptor.id)).toEqual([sessionId]);
   expect(fixture.application.store.listEvents({ sessionId }).filter(event => event.id === opening?.id)).toHaveLength(1);
   expect(await currentApi.invitePackage!(entry, "en", signal)).toMatchObject({ requestId: admitted.requestId, canonicalSessionId: sessionId });
+
+  const original = (await clients.partner.getPartner({ partnerId: ready.partnerId })).partner!;
+  await clients.partner.deletePartner({ requestId: randomUUID(), partnerId: original.partnerId, expectedRevision: original.revision,
+    confirmName: original.displayName });
+  expect(fixture.application.store.getSession(sessionId).descriptor.deletedAt).toBeDefined();
+  const available = (await currentApi.packages!("en", signal)).find(row => row.packageId === entry.packageId)!;
+  expect(available.installation).toBeUndefined();
+  const reinstall = await currentApi.invitePackage!(available, "en", signal);
+  expect(reinstall.requestId).not.toBe(admitted.requestId);
+  const replacement = await fixture.application.partnerImports!.waitForRequest(reinstall.requestId);
+  expect(replacement).toMatchObject({ status: "complete", saved: true, canonicalSessionId: expect.any(String) });
+  expect(replacement.partnerId).not.toBe(original.partnerId);
+  expect(replacement.canonicalSessionId).not.toBe(sessionId);
+  const freshId = replacement.canonicalSessionId!;
+  const fresh = createHash("sha256").update(JSON.stringify([freshId, `package-welcome-${reinstall.requestId}`])).digest("hex");
+  expect(await currentApi.invitePackage!(entry, "en", signal)).toMatchObject({ requestId: reinstall.requestId, canonicalSessionId: freshId });
+  const messages = fixture.application.store.listEvents({ sessionId: freshId }).filter(event => event.payload.type === "message_complete");
+  expect(messages).toMatchObject([{ id: `import-message-${fresh}`, sessionId: freshId, payload: { role: "assistant", blocks: [
+    { kind: "text", text: expect.stringMatching(/\S/u) }
+  ] } }]);
+  expect(fixture.application.store.getSession(sessionId).descriptor.deletedAt).toBeDefined();
 }, 150000);
 
 it("retries the failed installed skill and writes one opening to the original ready Partner task", async () => {
