@@ -157,7 +157,7 @@ jobs:
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts -t 'publishes one owner when opening a runtime with a stale empty startup record'
           pnpm --filter @joko/web exec vitest run src/components/ObjectiveIndicator.test.tsx src/components/SessionContextBudget.test.tsx src/components/ToolsPage.browser-new-session.test.tsx src/components/NewSessionPage.command-palette.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-migration.test.ts src/setup-first-preview.test.ts src/local-state-preferences.test.ts src/desktop-menu-bar.test.tsx src/dev/VisualHarness.personalization.test.tsx src/dev/VisualHarness.tool-policy.test.tsx src/components/TaskImportSettings.test.tsx src/components/ProjectsPage.test.tsx
-          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/setup-credential-notices.test.ts test/setup-appearance-host.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/setup-credential-notices.test.ts test/setup-appearance-host.test.ts test/mcp-app-host.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/preload-deep-link.test.ts -t 'appearance migration'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.auth-context.test.ts -t 'maps one Backend task catalog|reconciles an original task view'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx
@@ -166,7 +166,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/InspectorWorkspace.test.tsx -t 'main window width'
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/main-inspector-geometry.test.ts test/preload-deep-link.test.ts src/window-maximize-recovery.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/update-auto-relaunch.test.ts test/update-service.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionSourceDialog.test.tsx src/components/ExtensionNetworkSection.test.tsx src/components/ExtensionCard.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionSourceDialog.test.tsx src/components/ExtensionNetworkSection.test.tsx src/components/ExtensionCard.test.tsx src/components/McpAppCard.test.tsx src/mcp-app-browser-surface.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/VoiceInputSettings.test.tsx src/components/MessagingSettings.test.tsx src/components/AppShortcutsSettings.test.tsx src/app-shortcuts.test.ts src/components/SchedulesPage.worktree.test.tsx src/components/SchedulesPage.run-now.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SkillTools.test.tsx src/contacts-sync-settings.test.tsx
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts test/device-boolean-settings.test.ts test/keep-awake-settings-coordinator.test.ts test/tray-menu.test.ts

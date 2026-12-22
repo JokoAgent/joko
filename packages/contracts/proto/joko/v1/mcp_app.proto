@@ -37,12 +37,18 @@ message McpAppServiceOperateRequest {
   string context_json = 6;
   string display_mode = 7;
   string ui_owner_id = 8;
+  // SUSPEND only. Elapsed times avoid assuming synchronized host and UI clocks.
+  bool window_hidden = 9;
+  optional uint32 interaction_age_ms = 10;
+  uint32 offscreen_age_ms = 11;
 }
 
 message McpAppServiceOperateResponse {
   string view_id = 1;
   string proxy_url = 2;
   bool prefers_border = 3;
+  // The host may retain an initialized local plugin card while the window is hidden.
+  bool background_retention = 4;
 }
 
 service McpAppService {
@@ -71,6 +77,7 @@ message McpAppNativeDocument {
   repeated string base_uri_domains = 8;
   // Only for a native host that requested a view-scoped asset route.
   string package_entry = 9;
+  bool background_retention = 10;
 }
 
 message McpAppNativeServiceOperateRequest {

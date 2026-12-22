@@ -6,7 +6,7 @@ import { randomUuid } from "../web-crypto.js";
 import { mountBrowserMcpSurface } from "../mcp-app-browser-surface.js";
 import type { Translator } from "./types.js";
 import { Button, Spinner } from "./ui.js";
-import { appMaxHeight, AppFrameHeight, forgetOffscreen, keepOffscreen, recalledHeight, rememberHeight } from "./mcp-app-layout.js";
+import { appMaxHeight, AppFrameHeight, forgetOffscreen, keepOffscreen, recalledHeight, rememberHeight, reserveAppFrame } from "./mcp-app-layout.js";
 import "./mcp-app-card.css";
 
 const UI_OWNER_ID = randomUuid();
@@ -72,6 +72,8 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
   const [border, setBorder] = useState(true), [canFullscreen, setCanFullscreen] = useState(false);
   const heightKey = JSON.stringify([card.sessionId, card.cardId]);
   const inViewport = useRef(false);
+  const lastInteraction = useRef(0);
+  const revealed = useRef(false);
   useLayoutEffect(() => {
     const element = container.current;
     if (element) setHeight(recalledHeight(heightKey, element.clientWidth) ?? 320);
@@ -82,31 +84,67 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
     if (root === null) return;
     const doc = root.ownerDocument;
     let intersecting = typeof IntersectionObserver === "undefined";
-    let transitions = Promise.resolve();
+    let transitions = Promise.resolve(), disposed = false;
+    const interact = () => {
+      if (inViewport.current && revealed.current) lastInteraction.current = Date.now();
+    };
+    const focusFrame = () => {
+      if (root.contains(doc.activeElement) && doc.defaultView?.navigator.userActivation?.isActive) interact();
+    };
+    root.addEventListener("pointerdown", interact);
+    root.addEventListener("keydown", interact);
+    doc.defaultView?.addEventListener("blur", focusFrame);
     const release = () => { forgetOffscreen(root); setVisible(false); setFullscreen(false); };
     const update = () => {
       const shown = intersecting && !doc.hidden;
       const previous = inViewport.current;
       inViewport.current = shown;
       const current = view.current;
-      if (!shown && (doc.hidden || !actions.local || !current)) { release(); return; }
-      if (shown) { forgetOffscreen(root); setVisible(true); }
-      if (shown === previous || !current) return;
-      if (!shown) keepOffscreen(root, release);
+      if (shown) {
+        const held = forgetOffscreen(root);
+        setVisible(true);
+        if (held && held.expiresAt <= Date.now()) {
+          setAttempt(value => value + 1);
+          return;
+        }
+      } else if (!actions.local || !current || (doc.hidden && (!revealed.current || !current.document.backgroundRetention))) {
+        release();
+        return;
+      }
+      if (!current) return;
+      const held = shown ? undefined : keepOffscreen(root, doc.hidden, lastInteraction.current, release);
+      if (!shown && !held) return;
+      if (held?.hidden && !doc.hidden) { release(); return; }
+      if (shown === previous) return;
       transitions = transitions.then(async () => {
-        if (view.current !== current) return;
+        if (disposed || view.current !== current || (held && !held.current())) return;
+        const age = (time: number) => Math.min(0xffffffff, Math.max(0, Date.now() - time));
         await current.api.operate({ sessionId: card.sessionId, uiOwnerId: current.uiOwnerId, viewId: current.document.viewId,
-          operation: shown ? McpAppOperation.RESUME : McpAppOperation.SUSPEND });
-      }).catch(() => { if (view.current === current) release(); });
+          operation: shown ? McpAppOperation.RESUME : McpAppOperation.SUSPEND,
+          ...(held && { windowHidden: held.hidden, offscreenAgeMs: age(held.since),
+            ...(held.lastInteraction && { interactionAgeMs: age(held.lastInteraction) }) }) });
+      }).catch(() => {
+        if (disposed || view.current !== current) return;
+        if (inViewport.current) setAttempt(value => value + 1);
+        else release();
+      });
     };
     const observer = typeof IntersectionObserver === "undefined" ? undefined : new IntersectionObserver(entries => {
-      intersecting = entries.at(-1)?.isIntersecting === true;
+      // Chromium may report a synthetic exit when the whole window is hidden.
+      const next = entries.at(-1)?.isIntersecting === true;
+      if (next || !doc.hidden) intersecting = next;
       update();
     }, { rootMargin: "160px" });
     observer?.observe(root);
     doc.addEventListener("visibilitychange", update);
     update();
-    return () => { forgetOffscreen(root); observer?.disconnect(); doc.removeEventListener("visibilitychange", update); };
+    return () => {
+      disposed = true;
+      forgetOffscreen(root); observer?.disconnect(); doc.removeEventListener("visibilitychange", update);
+      root.removeEventListener("pointerdown", interact);
+      root.removeEventListener("keydown", interact);
+      doc.defaultView?.removeEventListener("blur", focusFrame);
+    };
   }, [actions.local, card.sessionId]);
   useLayoutEffect(() => {
     const element = container.current, api = actions.api;
@@ -139,13 +177,17 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
     };
     const operate = (operation: McpAppOperation, extra: { viewId?: string; contextJson?: string; displayMode?: string } = {}) =>
       api.operate({ sessionId: card.sessionId, cardId: card.cardId, uiOwnerId, openId, operation, ...extra });
+    const slot = reserveAppFrame(element, actions.ownerKey);
     const close = () => {
       if (closePromise !== undefined) return closePromise;
       closing = true;
+      forgetOffscreen(element);
+      revealed.current = false;
+      lastInteraction.current = 0;
       view.current = undefined;
       closePromise = (opened === undefined ? operate(McpAppOperation.CANCEL_OPEN)
         : operate(McpAppOperation.TEARDOWN, { viewId: opened.viewId })).catch(() => undefined);
-      void closePromise.finally(() => { browserLifetime.abort(); disposeBrowserSurface?.(); });
+      void closePromise.finally(() => { slot.release(); browserLifetime.abort(); disposeBrowserSurface?.(); });
       if (frame !== undefined) {
         // Atomic reparenting retains the live Chromium frame for bounded teardown.
         frame.style.cssText = "position:fixed;width:1px;height:1px;visibility:hidden;pointer-events:none";
@@ -159,15 +201,23 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
     };
     const fail = () => {
       if (timeout !== undefined) window.clearTimeout(timeout);
-      if (!disposed && !closing) { setFailed(true); setLoading(false); setFullscreen(false); }
+      if (!disposed && !closing) {
+        if (inViewport.current) setFailed(true);
+        else setVisible(false);
+        setLoading(false); setFullscreen(false);
+      }
       void close();
     };
     const present = (message: { method?: string; type?: string; id?: string; url?: string; params?: { height?: number; displayMode?: string; "cindy/host-controls"?: { fullscreenButton?: boolean; initialHeight?: number } } }) => {
       if (disposed || closing) return;
+      if (message.type === "joko:mcp-app-background-request" && element.ownerDocument.hidden) {
+        fail();
+        return;
+      }
       if (message.type === "joko:mcp-app-link" && typeof message.id === "string" && typeof message.url === "string") {
         const id = message.id, url = message.url;
         void Promise.resolve().then(() => {
-          if (latest.current.actions.openLink === undefined) throw new Error("Link opening is unavailable.");
+          if (!inViewport.current || latest.current.actions.openLink === undefined) throw new Error("Link opening is unavailable.");
           return latest.current.actions.openLink(url);
         }).then(() => {
           if (!disposed && !closing) frame?.contentWindow?.postMessage({ type: "joko:mcp-app-link-result", id, success: true }, "*");
@@ -175,6 +225,7 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
       }
       if (message.method === "ui/notifications/initialized") {
         if (timeout !== undefined) window.clearTimeout(timeout);
+        revealed.current = true;
         grace = Date.now() + 2000;
         setLoading(false);
       }
@@ -202,8 +253,11 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
     };
     window.addEventListener("message", onMessage);
     timeout = window.setTimeout(fail, 135_000);
-    void api.operate({ sessionId: card.sessionId, cardId: card.cardId, uiOwnerId, openId, operation: McpAppOperation.OPEN,
-      contextJson: JSON.stringify(contextFor(latest.current.locale, element)) }, abort.signal).then(async document => {
+    const open = async () => {
+      if (slot.ready) await slot.ready;
+      if (disposed || closing) return;
+      const document = await api.operate({ sessionId: card.sessionId, cardId: card.cardId, uiOwnerId, openId, operation: McpAppOperation.OPEN,
+        contextJson: JSON.stringify(contextFor(latest.current.locale, element)) }, abort.signal);
       opened = document;
       if (disposed || closing) { await operate(McpAppOperation.TEARDOWN, { viewId: document.viewId }); return; }
       const url = new URL(document.proxyUrl);
@@ -219,16 +273,17 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
       element.appendChild(frame);
       if (!nativeSurface && api.openSurface !== undefined) {
         disposeBrowserSurface = mountBrowserMcpSurface(frame, api.openSurface(document.proxyUrl, browserLifetime.signal), {
-          signal: browserLifetime.signal, failed: fail, present,
+          signal: browserLifetime.signal, failed: fail, backgroundRequest: fail, present,
           openLink: async url => {
-            if (disposed || closing || latest.current.actions.openLink === undefined) throw new Error("Application connection changed.");
+            if (disposed || closing || !inViewport.current || latest.current.actions.openLink === undefined) throw new Error("Application connection changed.");
             await latest.current.actions.openLink(url);
           }
         });
       } else frame.src = document.proxyUrl;
       if (timeout !== undefined) window.clearTimeout(timeout);
       timeout = window.setTimeout(fail, 45_000);
-    }).catch(fail);
+    };
+    void open().catch(fail);
     let updateFrame: number | undefined;
     const update = () => {
       if (updateFrame !== undefined || closing) return;

@@ -128,8 +128,11 @@ class ViewTransport implements Transport {
 
 interface View {
   stateEnabled?: boolean;
-  suspended?: { active: Promise<void>; release(): void; count: number; bytes: number };
-  assets?: { used: number; pending: number };
+  suspended?: {
+    active: Promise<void>; release(): void; count: number; bytes: number;
+    hidden: boolean; since: number; expiresAt: number; lastInteraction: number;
+  };
+  assets?: { used: number; pending: number; generation: number };
   lifetime: AbortController;
   disposal?: Promise<void>;
   openId?: string;
@@ -372,6 +375,7 @@ export class McpAppsHost {
         csp: policy.header,
         policy: policy.csp,
         prefersBorder: resource.meta.prefersBorder !== false,
+        ...(config.transport === 'plugin' && caller.startsWith('window:') && { backgroundRetention: true }),
       };
       const remote = caller.startsWith('device:');
       if (Buffer.byteLength(document.html) > MCP_APPS_MAX_BYTES) throw new Error('MCP_APP_RESOURCE_TOO_LARGE');
@@ -408,7 +412,7 @@ export class McpAppsHost {
         { hostContext: context },
       );
       const view: View = {
-        ...(packageEntry ? { assets: { used: Buffer.byteLength(document.html), pending: 0 } } : {}),
+        ...(packageEntry ? { assets: { used: Buffer.byteLength(document.html), pending: 0, generation: 0 } } : {}),
         lifetime: new AbortController(),
         openId,
         owner,
@@ -758,39 +762,77 @@ export class McpAppsHost {
     while (view.suspended) await view.suspended.active;
   }
 
-  async setSuspended(caller: string, sessionId: string, id: string, suspend: boolean): Promise<void> {
+  async setSuspended(caller: string, sessionId: string, id: string, suspend: boolean, timing?: {
+    windowHidden: boolean; interactionAgeMs?: number; offscreenAgeMs: number;
+  }): Promise<void> {
     const view = this.view(caller, sessionId, id);
     if (view.disposal || caller.startsWith('device:')) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    const pending = view.suspended;
+    if (pending && pending.expiresAt <= Date.now()) {
+      await this.disposeView(id, view, true);
+      throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    }
     if (!suspend) {
-      const pending = view.suspended;
+      if (!pending) return;
+      await this.assertCurrentView(id, view);
+      if (view.disposal || view.suspended !== pending) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+      if (pending.expiresAt <= Date.now()) {
+        await this.disposeView(id, view, true);
+        throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+      }
       view.suspended = undefined;
-      pending?.release();
+      pending.release();
+      if (view.initialized) view.bridge.setHostContext(view.context);
       return;
     }
-    if (view.suspended) return;
+    if (pending) return; // A visibility notification never renews an existing deadline.
+    const plugin = view.connection.config.transport === 'plugin';
+    const hidden = timing?.windowHidden === true;
+    if (hidden && (!plugin || !view.initialized || !caller.startsWith('window:')))
+      throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    const now = Date.now(), since = now - (timing?.offscreenAgeMs ?? 0);
+    const expiresAt = since + (hidden ? 30_000 : 5_000);
+    if (expiresAt <= now) {
+      await this.disposeView(id, view, true);
+      throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    }
+    const lastInteraction = timing?.interactionAgeMs === undefined ? 0 : Math.min(since, now - timing.interactionAgeMs);
+    if (view.assets) view.assets.generation++;
+    if (hidden) view.links.forEach(link => link.resolve(false));
     let resume!: () => void;
     const active = new Promise<void>(resolve => { resume = resolve; });
-    // The local visibility lease lasts five seconds. Reclaim a disconnected
-    // renderer even when it never sends the corresponding teardown.
-    const expiry = setTimeout(() => { void this.disposeView(id, view).catch(() => {}); }, 10_000);
+    const expiry = setTimeout(() => { void this.disposeView(id, view, true).catch(() => {}); }, expiresAt - now);
     expiry.unref();
-    view.suspended = { active, count: 0, bytes: 0, release: () => { clearTimeout(expiry); resume(); } };
+    view.suspended = { active, hidden, since, expiresAt, lastInteraction, count: 0, bytes: 0,
+      release: () => { clearTimeout(expiry); resume(); } };
+    if (!plugin) return;
+    // The host applies the same two-card bound across windows of this owner.
+    const retained = [...this.views].flatMap(([key, item]) =>
+      item.owner === view.owner && !item.disposal && item.suspended && item.connection.config.transport === 'plugin'
+        ? [{ key, item, held: item.suspended }] : []);
+    if (retained.length > 2) {
+      const oldest = retained.sort((a, b) => a.held.lastInteraction - b.held.lastInteraction || a.held.since - b.held.since)[0]!;
+      await this.disposeView(oldest.key, oldest.item, true);
+      if (oldest.item === view) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    }
   }
 
   async readAsset(caller: string, sessionId: string, id: string, path: string, signal: AbortSignal) {
     const view = this.view(caller, sessionId, id);
     const { assets, connection: { config } } = view;
-    if (!assets || config.transport !== 'plugin' || !config.readAsset || !path || path.length > 256 || assets.pending >= 32)
+    if (view.suspended || !assets || config.transport !== 'plugin' || !config.readAsset || !path || path.length > 256 || assets.pending >= 32)
       throw new Error('MCP_APP_RESOURCE_UNAVAILABLE');
     const lifetime = AbortSignal.any([signal, view.lifetime.signal]);
+    const generation = assets.generation;
     assets.pending++;
     try {
-      await this.waitForResume(view);
       lifetime.throwIfAborted();
       await this.assertCurrentView(id, view);
+      if (generation !== assets.generation) throw new Error('MCP_APP_RESOURCE_UNAVAILABLE');
       const resource = await config.readAsset(view.record.resourceUri, path, lifetime);
       await this.assertCurrentView(id, view);
       lifetime.throwIfAborted();
+      if (generation !== assets.generation) throw new Error('MCP_APP_RESOURCE_UNAVAILABLE');
       if (resource.body.length > MCP_APPS_MAX_BYTES || resource.body.length + assets.used > 32 * 1024 * 1024)
         throw new Error('MCP_APP_RESOURCE_TOO_LARGE');
       assets.used += resource.body.length;
@@ -806,6 +848,13 @@ export class McpAppsHost {
     // Retained pages may flush their private snapshot as they close. All other
     // App requests wait for the same View to be visible and authorized again.
     const held = view.suspended;
+    if (held?.hidden && 'method' in message) {
+      // Work requested in a hidden window must never execute later on resume.
+      if ('id' in message) await view.transport.send({
+        jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'MCP_APP_VIEW_UNAVAILABLE' },
+      });
+      return;
+    }
     if (held && 'method' in message && !['cindy/view-state/set', 'ui/set-view-state'].includes(message.method)) {
       held.bytes += Buffer.byteLength(JSON.stringify(message));
       if (++held.count > 32 || held.bytes > 1_048_576) {
@@ -930,7 +979,7 @@ export class McpAppsHost {
       allowed.filter((key) => Object.hasOwn(patch, key)).map((key) => [key, patch[key]]),
     );
     view.context = { ...old, ...update };
-    if (view.initialized) view.bridge.setHostContext(view.context);
+    if (view.initialized && !view.suspended) view.bridge.setHostContext(view.context);
   }
 
   async authorizeLink(

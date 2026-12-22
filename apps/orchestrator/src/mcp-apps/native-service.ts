@@ -37,7 +37,8 @@ export function createMcpAppNativeService(manager: McpAppsManager | undefined, c
             context.signal.throwIfAborted(); check();
             manager.retainNativeView(document.viewId, stop);
             return create(contract.McpAppNativeServiceOperateResponseSchema, { document: {
-              viewId: document.viewId, html: document.html, csp: document.csp, prefersBorder: document.prefersBorder, packageEntry: document.packageEntry,
+              viewId: document.viewId, html: document.html, csp: document.csp, prefersBorder: document.prefersBorder,
+              backgroundRetention: document.backgroundRetention, packageEntry: document.packageEntry,
               connectDomains: document.policy?.connectDomains, resourceDomains: document.policy?.resourceDomains,
               frameDomains: document.policy?.frameDomains, baseUriDomains: document.policy?.baseUriDomains
             } });

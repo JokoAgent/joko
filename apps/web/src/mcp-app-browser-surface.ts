@@ -6,17 +6,20 @@ import { mountIsolatedSurface } from "./isolated-surface.js";
 export function mountBrowserMcpSurface(frame: HTMLIFrameElement, opening: Promise<McpAppBrowserSurface>, options: {
   readonly signal: AbortSignal;
   readonly failed: () => void;
+  readonly backgroundRequest?: () => void;
   readonly present: (message: { method?: string; params?: { height?: number; displayMode?: string } }) => void;
   readonly openLink: (url: string) => Promise<void>;
 }): () => void {
   const owner = frame.ownerDocument.defaultView!;
   let surface: McpAppBrowserSurface | undefined, stopped = false, after = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let closing = false;
   const live = () => !stopped && !options.signal.aborted && frame.isConnected;
   const fail = () => { if (live()) options.failed(); };
   const presentation = (message: unknown, host: boolean) => {
     if (!live() || message === null || typeof message !== "object") return;
     const value = message as { method?: string; params?: { height?: number; displayMode?: string } };
+    if (host && value.method === "ui/resource-teardown") closing = true;
     if (["ui/notifications/initialized", "ui/notifications/size-changed"].includes(value.method ?? "")
       || host && value.method === "ui/notifications/host-context-changed") options.present(value);
   };
@@ -24,6 +27,14 @@ export function mountBrowserMcpSurface(frame: HTMLIFrameElement, opening: Promis
     if (!live() || surface === undefined || event.source !== frame.contentWindow || event.origin !== "null") return;
     const message = event.data as { jsonrpc?: unknown; method?: unknown } | null;
     if (!message || message.jsonrpc !== "2.0" || typeof message.method === "string" && message.method.startsWith("ui/notifications/sandbox-")) return;
+    if (frame.ownerDocument.hidden && !closing && typeof message.method === "string") {
+      if ("id" in message) {
+        frame.contentWindow?.postMessage({ jsonrpc: "2.0", id: message.id,
+          error: { code: -32000, message: "MCP_APP_VIEW_UNAVAILABLE" } }, "*");
+        options.backgroundRequest?.();
+      }
+      return;
+    }
     presentation(message, false);
     void surface.invoke({ op: "message", message }).catch(fail);
   };

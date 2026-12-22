@@ -6,9 +6,10 @@ const frame=document.createElement('iframe');
 frame.setAttribute('sandbox',${encode(nativeOrigin ? 'allow-scripts allow-same-origin' : 'allow-scripts')});
 frame.setAttribute('allow',"camera 'none'; microphone 'none'; geolocation 'none'; clipboard-write 'none'");
 frame.style.cssText='border:0;width:100%;height:100%;display:block';
-let after=0,stopped=false;
+let after=0,stopped=false,closing=false;
 const links=new Map();
 const state=(message,fromHost=false)=>{
+ if(fromHost&&message.method==='ui/resource-teardown')closing=true;
  if(['ui/notifications/initialized','ui/notifications/size-changed','ui/notifications/sandbox-escape'].includes(message.method)||(fromHost&&message.method==='ui/notifications/host-context-changed'))
   window.parent.postMessage(message,'*');
 };
@@ -26,6 +27,13 @@ window.addEventListener('message',event=>{
  if(event.source!==frame.contentWindow||${nativeOrigin ? `event.origin!==${encode(new URL(resourceUrl).protocol + '//' + new URL(resourceUrl).host)}` : 'false'})return;
  const message=event.data;
  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
+ if(document.hidden&&!closing&&typeof message.method==='string'){
+  if('id' in message){
+   frame.contentWindow.postMessage({jsonrpc:'2.0',id:message.id,error:{code:-32000,message:'MCP_APP_VIEW_UNAVAILABLE'}},'*');
+   window.parent.postMessage({type:'joko:mcp-app-background-request'},'*');
+  }
+  return;
+ }
  state(message);
  void invoke({op:'message',message}).catch(fail);
 });

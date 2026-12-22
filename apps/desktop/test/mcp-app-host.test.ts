@@ -47,7 +47,7 @@ async function fixture(packageEntry = "") {
         return asset(request.assetPath);
       }
       expect(request.supportsPackageAssets).toBe(true);
-      return { document: { viewId: "view", packageEntry, html: "<!doctype html><title>Controlled application</title>" } };
+      return { document: { viewId: "view", backgroundRetention: packageEntry !== undefined, packageEntry, html: "<!doctype html><title>Controlled application</title>" } };
     } });
     router.service(McpAppService, { operate: teardown });
   }, { transport: { interceptors: options.interceptors ?? [] } }));
@@ -60,6 +60,7 @@ async function fixture(packageEntry = "") {
   const result = await ipc.handlers.get(MCP_APP_CHANNEL)!(event, event.returnValue, owner, bytes) as Uint8Array;
   const opened = fromBinary(McpAppServiceOperateResponseSchema, result);
   expect(opened.viewId).toBe("view");
+  expect(opened.backgroundRetention).toBe(packageEntry !== undefined);
   return { host, contents, url: opened.proxyUrl, teardown, asset };
 }
 

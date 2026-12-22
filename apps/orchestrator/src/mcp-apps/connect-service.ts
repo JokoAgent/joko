@@ -36,7 +36,8 @@ export function createMcpAppConnectService(manager: McpAppsManager | undefined, 
               context.signal.throwIfAborted();
               assertCaller();
               const proxyUrl = surfaces.supply(document, caller, request.sessionId, assertCaller, stop);
-              return create(contract.McpAppServiceOperateResponseSchema, { viewId: document.viewId, proxyUrl, prefersBorder: document.prefersBorder });
+              return create(contract.McpAppServiceOperateResponseSchema, { viewId: document.viewId, proxyUrl, prefersBorder: document.prefersBorder,
+              backgroundRetention: document.backgroundRetention });
             } catch (error) {
               stop();
               if (document !== undefined) await host.teardown(caller, request.sessionId, document.viewId).catch(() => undefined);
@@ -56,7 +57,9 @@ export function createMcpAppConnectService(manager: McpAppsManager | undefined, 
           case contract.McpAppOperation.SUSPEND:
           case contract.McpAppOperation.RESUME:
             await host.assertViewAuthorized(caller, request.sessionId, request.viewId);
-            await host.setSuspended(caller, request.sessionId, request.viewId, request.operation === contract.McpAppOperation.SUSPEND);
+            await host.setSuspended(caller, request.sessionId, request.viewId, request.operation === contract.McpAppOperation.SUSPEND, {
+              windowHidden: request.windowHidden, interactionAgeMs: request.interactionAgeMs, offscreenAgeMs: request.offscreenAgeMs
+            });
             break;
           case contract.McpAppOperation.TEARDOWN:
             await host.teardown(caller, request.sessionId, request.viewId); break;

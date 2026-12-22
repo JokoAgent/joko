@@ -32,6 +32,7 @@ export interface McpAppDocument {
   html: string;
   csp: string;
   prefersBorder: boolean;
+  backgroundRetention?: boolean;
   policy?: {
     connectDomains?: string[];
     resourceDomains?: string[];

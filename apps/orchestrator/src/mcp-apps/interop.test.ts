@@ -194,7 +194,7 @@ await server.connect(new StdioServerTransport());`;
   await expect(host.poll("viewer", "task", second.viewId, 0)).rejects.toThrow("MCP_APP_SERVER_CHANGED");
 });
 
-it("reopens the original plugin App and keeps its app-only tools on the authorized task and revision", async () => {
+function pluginFixture() {
   const uri = "ui://plugin/chart";
   const owner = {}, authorizeTool = vi.fn(async () => {});
   const read = vi.fn(async () => "<h1>Original chart</h1>");
@@ -214,6 +214,77 @@ it("reopens the original plugin App and keeps its app-only tools on the authoriz
   cleanup.push(() => host.reset());
   record = { version: 1, serverId: config.id, serverRevision: host.serverRevision(config), resourceUri: uri,
     tool: config.tools[0]!, arguments: { id: 8 }, result: { content: [{ type: "text", text: "current" }] } };
+  return { host, read, call, authorizeTool, asset, uri, config, replace: (replacement: PluginAppConfig) => { current = replacement; } };
+}
+
+it("suspends a live plugin card in the background without replaying hidden work on return", async () => {
+  const { host, call, asset, replace, config } = pluginFixture();
+  const caller = "window:desktop:original";
+  const doc = await host.open(caller, "task", "card", {}, "open-package", true);
+  expect(doc.backgroundRetention).toBe(true);
+  const suspend = () => host.setSuspended(caller, "task", doc.viewId, true, { windowHidden: true, offscreenAgeMs: 0 });
+  await expect(suspend()).rejects.toThrow("MCP_APP_VIEW_UNAVAILABLE");
+  const app = new App({ name: "chart", version: "1" }, {}, { autoResize: false });
+  const transport = new ViewTransport(host, doc.viewId, caller);
+  cleanup.push(async () => { await transport.close(); await app.close(); });
+  await app.connect(transport);
+  await expect.poll(() => app.getHostContext()?.["cindy/host-controls"]).toBeDefined();
+  let complete!: (value: { body: Buffer; mimeType: string }) => void;
+  asset.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+  const staleAsset = host.readAsset(caller, "task", doc.viewId, "theme.css", new AbortController().signal);
+  await vi.waitFor(() => expect(asset).toHaveBeenCalledOnce());
+  await suspend();
+  await expect(host.readAsset(caller, "task", doc.viewId, "theme.css", new AbortController().signal))
+    .rejects.toThrow("MCP_APP_RESOURCE_UNAVAILABLE");
+  expect(asset).toHaveBeenCalledOnce();
+  const denied = expect(app.callServerTool({ name: "save", arguments: { value: 4 } })).rejects.toThrow("MCP_APP_VIEW_UNAVAILABLE");
+  await new Promise(resolve => setImmediate(resolve));
+  expect(call).not.toHaveBeenCalled();
+  await expect(host.setSuspended("window:desktop:other", "task", doc.viewId, false)).rejects.toThrow("MCP_APP_VIEW_UNAVAILABLE");
+  await host.setSuspended(caller, "task", doc.viewId, false);
+  await denied;
+  complete({ body: Buffer.from("stale"), mimeType: "text/css" });
+  await expect(staleAsset).rejects.toThrow("MCP_APP_RESOURCE_UNAVAILABLE");
+  expect((await host.readAsset(caller, "task", doc.viewId, "theme.css", new AbortController().signal)).body.toString()).toBe("body{}");
+  expect(call).not.toHaveBeenCalled();
+  await app.callServerTool({ name: "save", arguments: { value: 5 } });
+  expect(call).toHaveBeenCalledExactlyOnceWith("save", { value: 5 }, expect.any(AbortSignal));
+  await suspend();
+  replace({ ...config, revision: "replaced" });
+  await expect(host.setSuspended(caller, "task", doc.viewId, false)).rejects.toThrow("MCP_APP_SERVER_CHANGED");
+});
+
+it("limits retained plugin cards across windows and expires the original offscreen deadline without client teardown", async () => {
+  const { host } = pluginFixture();
+  const open = async (label: string) => {
+    const caller = "window:desktop:" + label;
+    const doc = await host.open(caller, "task", "card", {});
+    return {
+      hold: (interactionAgeMs: number, offscreenAgeMs = 0) =>
+        host.setSuspended(caller, "task", doc.viewId, true, { windowHidden: false, offscreenAgeMs, interactionAgeMs }),
+      check: () => host.assertViewAuthorized(caller, "task", doc.viewId),
+      resume: () => host.setSuspended(caller, "task", doc.viewId, false)
+    };
+  };
+  const recent = await open("recent"), old = await open("old"), third = await open("third");
+  vi.useFakeTimers();
+  try {
+    await recent.hold(100, 100);
+    await old.hold(10_000);
+    await third.hold(200);
+    await expect(old.check()).rejects.toThrow("MCP_APP_VIEW_UNAVAILABLE");
+    await vi.advanceTimersByTimeAsync(4_899);
+    await recent.hold(0);
+    await recent.check();
+    await third.resume();
+    await vi.advanceTimersByTimeAsync(101);
+    await expect(recent.check()).rejects.toThrow("MCP_APP_VIEW_UNAVAILABLE");
+    await third.check();
+  } finally { vi.useRealTimers(); }
+});
+
+it("reopens the original plugin App and keeps its app-only tools on the authorized task and revision", async () => {
+  const { host, read, call, authorizeTool, asset, uri, config, replace } = pluginFixture();
   await expect(host.open("viewer", "wrong-task", "card", {})).rejects.toThrow("MCP_APP_SERVER_CHANGED");
   expect(read).not.toHaveBeenCalled();
   const first = await host.open("viewer", "task", "card", {});
@@ -264,7 +335,7 @@ it("reopens the original plugin App and keeps its app-only tools on the authoriz
   asset.mockReturnValueOnce(new Promise(resolve => { finishAsset = resolve; }));
   const pending = readAsset();
   await vi.waitFor(() => expect(asset).toHaveBeenCalledTimes(10));
-  current = { ...config, revision: "replacement" };
+  replace({ ...config, revision: "replacement" });
   finishAsset({ body: Buffer.from("stale"), mimeType: "text/css" });
   await expect(pending).rejects.toThrow("MCP_APP_SERVER_CHANGED");
   await expect(host.open("viewer", "task", "card", {})).rejects.toThrow("MCP_APP_SERVER_CHANGED");

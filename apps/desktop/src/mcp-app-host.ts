@@ -93,7 +93,8 @@ export class DesktopMcpAppHost {
           if ([...this.#documents.values()].filter(entry => entry.contents === event.sender).length >= 16) throw new Error("Application View limit");
           const entry: Entry = { localId: randomUUID(), document, contents: event.sender, route, request: { ...request, viewId: document.viewId }, key: randomUUID() };
           this.#documents.set(entry.localId, entry); this.#views.set(document.viewId, entry);
-          response = create(McpAppServiceOperateResponseSchema, { viewId: document.viewId, proxyUrl: `${MCP_APP_SCHEME}://${entry.localId}/sandbox`, prefersBorder: document.prefersBorder });
+          response = create(McpAppServiceOperateResponseSchema, { viewId: document.viewId, proxyUrl: `${MCP_APP_SCHEME}://${entry.localId}/sandbox`, prefersBorder: document.prefersBorder,
+            backgroundRetention: document.backgroundRetention });
         } catch (error) { await createClient(McpAppService, route.transport).operate({ ...request, viewId: document.viewId, operation: McpAppOperation.TEARDOWN }).catch(() => undefined); throw error; }
       } else {
         const entry = request.viewId ? this.#views.get(request.viewId) : undefined;

@@ -3,19 +3,19 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { McpAppCardSchema, McpAppOperation, McpAppServiceOperateResponseSchema } from "@joko/contracts";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import type { McpAppApi } from "../model.js";
 import { translate } from "../i18n.js";
-import { AppFrameHeight, recalledHeight, rememberHeight } from "./mcp-app-layout.js";
+import { AppFrameHeight, keepOffscreen, recalledHeight, rememberHeight, reserveAppFrame } from "./mcp-app-layout.js";
 import { McpAppCard, McpAppTimelineProvider } from "./McpAppCard.js";
 
-beforeAll(() => {
+beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false })));
 });
 const roots: Array<{ root: Root; element: HTMLElement }> = [];
-afterEach(async () => { for (const { root, element } of roots.splice(0)) { await act(async () => root.unmount()); element.remove(); } });
+afterEach(async () => { for (const { root, element } of roots.splice(0)) { await act(async () => root.unmount()); element.remove(); } vi.unstubAllGlobals(); });
 const t = (key: Parameters<typeof translate>[1]) => translate("en", key);
 const card = create(McpAppCardSchema, { cardId: "mcp-app:00000000-0000-0000-0000-000000000001", sessionId: "task", title: "Example form", text: "Public answer" });
 function mount() { const element = document.body.appendChild(document.createElement("div")), root = createRoot(element); roots.push({ root, element }); return { root, element }; }
@@ -147,5 +147,85 @@ it("retains two local frames for five seconds and resumes the original view with
     await act(async () => f.root.render(null));
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  }
+});
+
+it("retains only initialized local plugin cards, preferring recent interaction and expiring the original hidden deadline", async () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.useFakeTimers();
+  const f = mount();
+  try {
+    const operate = vi.fn(async (request: { operation: McpAppOperation; viewId?: string; cardId?: string; windowHidden?: boolean }) =>
+      create(McpAppServiceOperateResponseSchema, { viewId: request.cardId, backgroundRetention: request.cardId !== "server",
+        proxyUrl: "https://node.example.test/mcp-apps/proxy/opaque" }));
+    const local = controller(operate);
+    Object.assign(local.state.activeProfile!, { managedLocal: true });
+    const cards = ["recent", "older", "third", "server", "loading"].map(cardId => create(McpAppCardSchema, { cardId, sessionId: card.sessionId }));
+    await act(async () => f.root.render(<McpAppTimelineProvider controller={local}>
+      {cards.map(item => <McpAppCard key={item.cardId} card={item} locale="en" t={t} />)}
+    </McpAppTimelineProvider>));
+    const frames = Array.from(f.element.querySelectorAll("iframe"));
+    expect(frames).toHaveLength(5);
+    await act(async () => {
+      for (const frame of frames.slice(0, -1)) window.dispatchEvent(new MessageEvent("message", {
+        source: frame.contentWindow!, data: { method: "ui/notifications/initialized" }
+      }));
+      frames[0]!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    const toggle = async (value: boolean) => act(async () => {
+      hidden.mockReturnValue(value);
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const requests = (operation: McpAppOperation) => operate.mock.calls.map(([r]) => r).filter(r => r.operation === operation);
+    await toggle(true);
+    expect(requests(McpAppOperation.SUSPEND).map(r => [r.viewId, r.windowHidden])).toEqual([["recent", true], ["third", true]]);
+    expect(requests(McpAppOperation.TEARDOWN).map(r => r.viewId).sort()).toEqual(["loading", "older", "server"]);
+    await act(async () => { vi.advanceTimersByTime(29_999); });
+    await toggle(false);
+    expect(requests(McpAppOperation.RESUME).map(r => r.viewId)).toEqual(["recent", "third"]);
+    expect(f.element.querySelectorAll("iframe")[0]).toBe(frames[0]);
+    expect(f.element.querySelectorAll("iframe")[2]).toBe(frames[2]);
+    expect(requests(McpAppOperation.OPEN)).toHaveLength(8);
+    await toggle(true);
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    await toggle(true);
+    await act(async () => { vi.advanceTimersByTime(9_999); });
+    expect(f.element.querySelectorAll("iframe")).toHaveLength(2);
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(f.element.querySelectorAll("iframe")).toHaveLength(0);
+    await toggle(false);
+    expect(requests(McpAppOperation.OPEN)).toHaveLength(13);
+    expect(f.element.querySelectorAll("iframe")[0]).not.toBe(frames[0]);
+  } finally {
+    await act(async () => f.root.render(null));
+    vi.useRealTimers();
+    hidden.mockRestore();
+  }
+});
+
+it("waits for the original retained slot at the window limit without retiring an active or unrelated view", async () => {
+  const peers = Array.from({ length: 16 }, () => {
+    const element = document.createElement("div");
+    return { element, slot: reserveAppFrame(element, "window") };
+  });
+  const unrelated = document.createElement("div"), other = reserveAppFrame(unrelated, "other");
+  const expired = vi.fn(), unrelatedExpired = vi.fn();
+  const held = keepOffscreen(unrelated, false, 0, unrelatedExpired)!;
+  keepOffscreen(peers[5]!.element, false, 123, expired);
+  const next = reserveAppFrame(document.createElement("div"), "window");
+  try {
+    expect(expired).toHaveBeenCalledOnce();
+    expect(unrelatedExpired).not.toHaveBeenCalled();
+    const admitted = vi.fn();
+    void next.ready!.then(admitted);
+    await Promise.resolve();
+    expect(admitted).not.toHaveBeenCalled();
+    peers[5]!.slot.release();
+    await next.ready;
+    expect(admitted).toHaveBeenCalledOnce();
+  } finally {
+    held.expire();
+    for (const { slot } of peers) slot.release();
+    next.release(); other.release();
   }
 });

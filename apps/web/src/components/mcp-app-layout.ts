@@ -62,19 +62,56 @@ export class AppFrameHeight {
   }
 }
 
-const invisible = new Map<HTMLElement, { expire(): void; cancel(): void }>();
+interface RetainedFrame {
+  readonly since: number;
+  readonly lastInteraction: number;
+  readonly hidden: boolean;
+  readonly expiresAt: number;
+  current(): boolean;
+  expire(): void;
+  cancel(): void;
+}
+const invisible = new Map<HTMLElement, RetainedFrame>();
+const byInteraction = (a: RetainedFrame, b: RetainedFrame) => a.lastInteraction - b.lastInteraction || a.since - b.since;
+const mounted = new Set<{ element: HTMLElement; owner: string; closed: Promise<void> }>();
 
-export function keepOffscreen(element: HTMLElement, release: () => void): void {
-  if (invisible.has(element)) return;
-  const expire = () => { forgetOffscreen(element); release(); };
-  const timer = setTimeout(expire, 5000);
-  invisible.set(element, { expire, cancel: () => clearTimeout(timer) });
-  if (invisible.size > 2) {
-    invisible.values().next().value!.expire();
-  }
+/** When the window reaches its host limit, wait for teardown of a retained peer.
+ * Active cards are never closed to make space. The host enforces admission. */
+export function reserveAppFrame(element: HTMLElement, owner: string) {
+  const peers = [...mounted].filter(item => item.owner === owner && item.element.ownerDocument === element.ownerDocument);
+  let resolve!: () => void;
+  const entry = { element, owner, closed: new Promise<void>(done => { resolve = done; }) };
+  mounted.add(entry);
+  const release = () => { mounted.delete(entry); resolve(); };
+  const oldest = peers.length < 16 ? undefined : peers.flatMap(peer => {
+    const held = invisible.get(peer.element);
+    return held ? [{ held, peer }] : [];
+  }).sort((a, b) => byInteraction(a.held, b.held))[0];
+  oldest?.held.expire();
+  return { release, ready: oldest?.peer.closed };
 }
 
-export function forgetOffscreen(element: HTMLElement): void {
-  invisible.get(element)?.cancel();
+export function keepOffscreen(
+  element: HTMLElement, hidden: boolean, lastInteraction: number, release: () => void,
+): RetainedFrame | undefined {
+  const prior = invisible.get(element);
+  if (prior) return prior;
+  const since = Date.now(), duration = hidden ? 30_000 : 5_000;
+  const expire = () => { forgetOffscreen(element); release(); };
+  const timer = setTimeout(expire, duration);
+  const entry: RetainedFrame = { since, hidden, lastInteraction, expiresAt: since + duration,
+    current: () => invisible.get(element) === entry, expire, cancel: () => clearTimeout(timer) };
+  invisible.set(element, entry);
+  if (invisible.size > 2) {
+    const oldest = [...invisible.values()].sort(byInteraction)[0]!;
+    oldest.expire();
+  }
+  return invisible.get(element);
+}
+
+export function forgetOffscreen(element: HTMLElement): RetainedFrame | undefined {
+  const entry = invisible.get(element);
+  entry?.cancel();
   invisible.delete(element);
+  return entry;
 }
