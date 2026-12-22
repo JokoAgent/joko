@@ -18026,11 +18026,11 @@ export class MobileClient {
     } finally { this.#releaseMutation(action); }
   }
 
-  async setSessionPinned(sessionId: string, pinned: boolean): Promise<boolean> {
+  async setSessionPinned(sessionId: string, pinned: boolean, onConfirmed?: () => void): Promise<boolean> {
     return this.#mutateSession(sessionId, "pin", {
       case: "pinSession",
       value: create(PinSessionMutationSchema, { sessionId, pinned })
-    });
+    }, onConfirmed);
   }
 
   #offlineInboxFor(profile: MobileConnectionProfile) {
@@ -18188,7 +18188,7 @@ export class MobileClient {
     return this.#mutateSession(sessionId, "archive", {
       case: "archiveSession",
       value: create(ArchiveSessionMutationSchema, { sessionId, archived, archiveConfirmation })
-    }, archived ? onConfirmed : undefined);
+    }, onConfirmed);
   }
 
   async deleteSession(sessionId: string): Promise<boolean> {
@@ -18202,7 +18202,7 @@ export class MobileClient {
     sessionId: string,
     kind: Extract<PendingOperation["kind"], "rename" | "pin" | "archive" | "delete" | "snooze" | "inbox-complete">,
     payload: OperationMutation["payload"],
-    onArchiveConfirmed?: () => void,
+    onConfirmed?: () => void,
     preconditions?: OperationMutation["preconditions"]
   ): Promise<boolean> {
     const session = this.#state.owner?.sessions.find((candidate) => candidate.sessionId === sessionId);
@@ -18225,18 +18225,22 @@ export class MobileClient {
         })],
         payload
       });
-      if (kind === "inbox-complete") return (await this.#submitTerminal(mutation, { kind, sessionId,
-        sourceGeneration: session.nativeBinding?.runtimeGeneration.toString() })).accepted;
-      if (onArchiveConfirmed === undefined) return await this.#submit(mutation, { kind, sessionId });
+      if (kind === "inbox-complete") {
+        const { operation } = await this.#submitTerminal(mutation, { kind, sessionId,
+          sourceGeneration: session.nativeBinding?.runtimeGeneration.toString() });
+        return operation?.state === OperationState.SUCCEEDED && operation.mutation !== undefined
+          && equals(OperationMutationSchema, operation.mutation, mutation);
+      }
+      if (onConfirmed === undefined) return await this.#submit(mutation, { kind, sessionId });
       const result = await this.#submitTerminal(mutation, { kind, sessionId }, undefined, true, true, {
         signal: this.#abort!.signal,
         isCurrent: () => this.#current(epoch) && this.#credential === credential,
         beforeRefresh: (operation) => {
-          const request = operation.mutation?.payload;
           const receipt = operation.result?.payload;
-          if (operation.state === OperationState.SUCCEEDED && request?.case === "archiveSession"
-            && request.value.sessionId === sessionId && request.value.archived
-            && receipt?.case === "session" && receipt.value.sessionId === sessionId) onArchiveConfirmed();
+          if (operation.state !== OperationState.SUCCEEDED || receipt?.case !== "session" || receipt.value.sessionId !== sessionId
+            || !operation.mutation || !equals(OperationMutationSchema, operation.mutation, mutation)) return;
+          if (payload.case === "pinSession" && receipt.value.pinned === payload.value.pinned
+            || payload.case === "archiveSession" && receipt.value.archived === payload.value.archived) onConfirmed();
         }
       });
       return result.accepted;

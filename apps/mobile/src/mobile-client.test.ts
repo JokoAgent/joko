@@ -12112,6 +12112,52 @@ describe("mobile Home search and task mutations", () => {
     }
   });
 
+  it.each([OperationState.RUNNING, OperationState.SUCCEEDED])("confirms retained Inbox completion only at terminal success (%s)", async state => {
+    const network = fakeNetwork(), owner = clone(SnapshotSchema, snapshot);
+    const session = owner.sessions[0]!;
+    session.pinned = true;
+    session.inboxSnoozeAllowed = true;
+    session.lastActivityAt = create(TimestampSchema, { seconds: 87n });
+    vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: owner });
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    vi.mocked(network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => create(OperationSchema, {
+      operationId, connectionId: credential.connectionId, mutation, state: OperationState.RUNNING
+    }));
+    vi.mocked(network.waitOperation).mockImplementationOnce(async (_credential, operationId) => create(OperationSchema, {
+      operationId, connectionId: credential.connectionId, mutation: vi.mocked(network.submit).mock.calls[0]![2], state,
+      result: { payload: { case: "session", value: session } }
+    }));
+    await expect(app.completeRetainedInboxTask("session", 8n, 87_000)).resolves.toBe(state === OperationState.SUCCEEDED);
+    expect(network.submit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["pin", "unpin", "restore", "wrong-task", "wrong-state", "wrong-request", "unknown", "rejected"])(
+    "reports only confirmed list actions before refresh (%s)", async mode => {
+      const network = fakeNetwork(), confirmed = vi.fn();
+      const app = client(network, memoryStorage(credential).storage);
+      await app.start();
+      const pinned = mode !== "unpin" && mode !== "restore";
+      vi.mocked(network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => create(OperationSchema, {
+        operationId, connectionId: credential.connectionId, mutation, state: OperationState.RUNNING
+      }));
+      vi.mocked(network.waitOperation).mockImplementationOnce(async (_credential, operationId) => {
+        expect(confirmed).not.toHaveBeenCalled();
+        const mutation = clone(OperationMutationSchema, vi.mocked(network.submit).mock.calls[0]![2]);
+        if (mode === "wrong-request" && mutation.payload.case === "pinSession") mutation.payload.value.pinned = !pinned;
+        return create(OperationSchema, { operationId, connectionId: credential.connectionId, mutation,
+          state: mode === "unknown" ? OperationState.RUNNING : mode === "rejected" ? OperationState.FAILED : OperationState.SUCCEEDED,
+          result: { payload: { case: "session", value: create(SessionSchema, {
+            sessionId: mode === "wrong-task" ? "other" : "session", archived: false, pinned: mode === "wrong-state" ? !pinned : pinned
+          }) } } });
+      });
+      if (mode === "restore") await app.setSessionArchived("session", false, "", confirmed);
+      else await app.setSessionPinned("session", pinned, confirmed);
+      expect(confirmed).toHaveBeenCalledTimes(["pin", "unpin", "restore"].includes(mode) ? 1 : 0);
+      expect(network.submit).toHaveBeenCalledOnce();
+      expect(network.waitOperation).toHaveBeenCalledOnce();
+    });
+
   it.each([true, false])("reports only an exact committed archive to the task page before refreshing (%s)", async committed => {
     const network = fakeNetwork();
     const app = client(network, memoryStorage(credential).storage);

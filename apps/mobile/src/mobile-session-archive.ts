@@ -13,7 +13,7 @@ const copy = {
 
 /** Both task-list and header actions use the original preview and mutation owner. */
 export async function archiveMobileSession(client: MobileClient, sessionId: string, locale: MobileSupportedLocale,
-  isCurrent: () => boolean = () => true, onConfirmed?: () => void): Promise<boolean> {
+  isCurrent: () => boolean = () => true, onConfirmed?: () => void, onApproved?: () => void): Promise<boolean> {
   const request = await client.prepareSessionArchive(sessionId);
   if (!isCurrent()) return false;
   const { preview } = request;
@@ -26,6 +26,7 @@ export async function archiveMobileSession(client: MobileClient, sessionId: stri
       { text: mobileMessage(locale, "common.archive"), onPress: () => resolve(true) }
     ], { cancelable: true, onDismiss: () => resolve(false) }));
     if (!confirmed || !isCurrent()) return false;
+    onApproved?.();
   }
   return request.archive(onConfirmed);
 }

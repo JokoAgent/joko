@@ -41,6 +41,7 @@ export function SwipeableSessionRow({
   const translateX = useRef(new Animated.Value(0)).current;
   const markReadOnRelease = useRef<(() => void) | undefined>(undefined);
   const rowKey = session.sessionId;
+  const archiveDisabled = disabled || (session.archived && session.collaborationWorker === true);
 
   const animateTo = (value: number, onComplete?: () => void): void => {
     translateX.stopAnimation();
@@ -89,7 +90,8 @@ export function SwipeableSessionRow({
           });
           break;
         case "archive":
-          animateTo(0, () => { registry.onRowClose(rowKey); onArchive(session); });
+          if (archiveDisabled) close();
+          else animateTo(0, () => { registry.onRowClose(rowKey); onArchive(session); });
           break;
         case "reveal-pin":
           animateTo(onMarkRead === undefined ? PIN_OFFSET : READ_AND_PIN_OFFSET);
@@ -102,21 +104,21 @@ export function SwipeableSessionRow({
       }
     },
     onPanResponderTerminate: () => { markReadOnRelease.current = undefined; close(); }
-  }), [disabled, onArchive, onMarkRead, onTogglePin, reducedMotion, registry, rowKey, session, translateX, width]);
+  }), [archiveDisabled, disabled, onArchive, onMarkRead, onTogglePin, reducedMotion, registry, rowKey, session, translateX, width]);
 
   return <View style={styles.shell}>
     <View style={styles.leftActions}>
       {onMarkRead !== undefined && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.markTaskRead")}
         accessibilityState={{ disabled }} disabled={disabled}
         onPress={() => animateTo(0, () => { registry.onRowClose(rowKey); onMarkRead(session); })}
-        style={[styles.actionButton, { backgroundColor: colors.surface }]}>
+        style={({ pressed }) => [styles.actionButton, { backgroundColor: colors.surface }, pressed && styles.pressed]}>
         <Text style={[styles.actionText, { color: colors.ink }]}>{mobileMessage(locale, "home.markTaskRead")}</Text>
       </Pressable>}
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale,
         session.pinned ? "home.swipe.unpinTask" : "home.swipe.pinTask")}
         accessibilityState={{ disabled }} disabled={disabled}
         onPress={() => animateTo(0, () => { registry.onRowClose(rowKey); onTogglePin(session); })}
-        style={[styles.actionButton, { backgroundColor: colors.accent }]}>
+        style={({ pressed }) => [styles.actionButton, { backgroundColor: colors.accent }, pressed && styles.pressed]}>
         <Text style={[styles.actionText, styles.darkText]}>{mobileMessage(locale,
           session.pinned ? "common.unpin" : "common.pin")}</Text>
       </Pressable>
@@ -125,15 +127,15 @@ export function SwipeableSessionRow({
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.swipe.options")}
         accessibilityState={{ disabled }} disabled={disabled}
         onPress={() => animateTo(0, () => { registry.onRowClose(rowKey); onShowOptions(session); })}
-        style={[styles.actionButton, { backgroundColor: colors.surface }]}>
+        style={({ pressed }) => [styles.actionButton, { backgroundColor: colors.surface }, pressed && styles.pressed]}>
         <Text style={[styles.actionText, { color: colors.ink }]}>{mobileMessage(locale, "common.more")}</Text>
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale,
         session.archived ? "home.swipe.restoreTask" : "home.swipe.archiveTask")}
-        accessibilityState={{ disabled: disabled || (session.archived && session.collaborationWorker === true) }}
-        disabled={disabled || (session.archived && session.collaborationWorker === true)}
+        accessibilityState={{ disabled: archiveDisabled }}
+        disabled={archiveDisabled}
         onPress={() => animateTo(0, () => { registry.onRowClose(rowKey); onArchive(session); })}
-        style={[styles.actionButton, { backgroundColor: colors.negative }]}>
+        style={({ pressed }) => [styles.actionButton, { backgroundColor: colors.negative }, pressed && styles.pressed]}>
         <Text style={[styles.actionText, styles.lightText]}>{mobileMessage(locale,
           session.archived ? "common.restore" : "common.archive")}</Text>
       </Pressable>
@@ -149,6 +151,7 @@ const styles = StyleSheet.create({
   leftActions: { ...StyleSheet.absoluteFill, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 12 },
   rightActions: { ...StyleSheet.absoluteFill, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 8, paddingRight: 12 },
   actionButton: { width: 70, height: 52, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center" },
+  pressed: { opacity: 0.78, transform: [{ translateY: 1 }] },
   actionText: { fontSize: 12, fontWeight: "700", textAlign: "center" },
   darkText: { color: mobileAccentInk },
   lightText: { color: "#fff" }

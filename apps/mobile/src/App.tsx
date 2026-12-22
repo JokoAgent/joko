@@ -16,6 +16,7 @@ import { MobileReorderHandle } from "./MobileReorderHandle";
 import { MobileTaskActivityProvider, MobileTaskActivityBanner, useMobileActiveCollaborationLeads, useMobileTaskActivityView } from "./MobileTaskActivity";
 import { useMobileTaskHeaderRole } from "./use-mobile-task-header-role";
 import { mobileTaskHeaderNotice } from "./mobile-task-header-notice";
+import { taskActionFeedback } from "./mobile-action-feedback";
 import { archiveMobileSession } from "./mobile-session-archive";
 import { mobileSideChatCopy } from "./mobile-side-chat";
 import { mobileTaskControlsRegion } from "./mobile-task-controls-region";
@@ -1869,13 +1870,17 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       if (mountedRef.current) setCopyBusy(false);
     }
   };
-  const togglePin = (session: Session): void => runMutation(() => client.setSessionPinned(session.sessionId, !session.pinned));
+  const taskActionCurrent = () => foreground && mountedRef.current && AppState.currentState === "active"
+    && homeScopeRef.current === homeScopeKey && mobileHomeSourceKey(client.state) === homeScopeKey;
+  const togglePin = (session: Session): void => runMutation(() => client.setSessionPinned(session.sessionId, !session.pinned,
+    taskActionFeedback("selection", taskActionCurrent).confirm));
   const markSessionRead = (session: Session): void => {
     const expected = mobileSessionAttention(state.owner, session);
     if (!expected || !attentionOwnerKey || !foreground || !mountedRef.current || AppState.currentState !== "active"
       || homeScopeRef.current !== homeScopeKey || client.sessionAttentionOwnerKey() !== attentionOwnerKey) return;
     setLocalError("");
-    void client.acknowledgeSessionAttention(attentionOwnerKey, session.sessionId, expected, { kind: "manual" }).catch(error => {
+    const feedback = taskActionFeedback("read", () => taskActionCurrent() && client.sessionAttentionOwnerKey() === attentionOwnerKey);
+    void client.acknowledgeSessionAttention(attentionOwnerKey, session.sessionId, expected, { kind: "manual" }).then(feedback.afterSave).catch(error => {
       if (mountedRef.current && AppState.currentState === "active" && client.sessionAttentionOwnerKey() === attentionOwnerKey) {
         setLocalError(errorText(error, locale));
       }
@@ -1886,19 +1891,24 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     && !mobileTaskFollowsActiveAutomation(state.owner, session);
   const inboxDisposition = (session: Session, action: () => Promise<boolean>) => inboxClear ? inboxClear.act(session.sessionId, action) : action();
   const toggleArchive = (session: Session): void => {
+    if (session.archived && session.collaborationWorker) return;
+    const feedback = taskActionFeedback("commit", taskActionCurrent);
     if (canArchiveOffline(session)) {
-      runMutation(() => client.queueOfflineInbox(session.sessionId, session.nativeBinding?.runtimeGeneration, "complete"), true); return;
+      runMutation(() => client.queueOfflineInbox(session.sessionId, session.nativeBinding?.runtimeGeneration, "complete").then(feedback.afterSave), true);
+      return;
     }
     runMutation(() => session.archived
-    ? client.setSessionArchived(session.sessionId, false)
-    : inboxDisposition(session, () => archiveMobileSession(client, session.sessionId, locale, () => foreground && mountedRef.current && AppState.currentState === "active")));
+      ? client.setSessionArchived(session.sessionId, false, "", feedback.confirm)
+      : inboxDisposition(session, () => archiveMobileSession(client, session.sessionId, locale, taskActionCurrent, feedback.confirm, feedback.approved)));
   };
   const completeInboxTask = (item: MobileHomeSessionItem, keepActive: boolean): void => {
     if (item.workerRunning || mobileHomeSourceKey(client.state) !== homeScopeKey || client.state.owner?.generation !== state.owner?.generation) return;
     const session = item.session, generation = session.nativeBinding?.runtimeGeneration;
-    if (offlineInboxAvailable) runMutation(() => client.queueOfflineInbox(session.sessionId, generation, "complete"), true);
-    else if (keepActive) runMutation(() => inboxDisposition(session, () => client.completeRetainedInboxTask(session.sessionId, generation, inboxCompletionTime(session, item.unreadRunAt))));
-    else toggleArchive(session);
+    if (!offlineInboxAvailable && !keepActive) return toggleArchive(session);
+    const feedback = taskActionFeedback("commit", taskActionCurrent);
+    if (offlineInboxAvailable) runMutation(() => client.queueOfflineInbox(session.sessionId, generation, "complete").then(feedback.afterSave), true);
+    else runMutation(() => inboxDisposition(session, () => client.completeRetainedInboxTask(session.sessionId, generation,
+      inboxCompletionTime(session, item.unreadRunAt)).then(feedback.afterSave)));
   };
   const changeSnooze = (session: Session, choice: TaskSnoozeChoice): void => {
     setSnoozeTask(undefined);

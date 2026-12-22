@@ -16,14 +16,26 @@ function fixture(count = 1) {
 describe("Mobile archive confirmation", () => {
   it("shows active bound names and waits for the explicit archive action", async () => {
     const f = fixture();
-    const pending = archiveMobileSession(f.client, "task", "en");
+    const approved = vi.fn(), confirmed = vi.fn();
+    const pending = archiveMobileSession(f.client, "task", "en", () => true, confirmed, approved);
     await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
     expect(alert.mock.calls[0]![1]).toContain("Nightly");
     expect(f.archive).not.toHaveBeenCalled();
     const buttons = alert.mock.calls[0]![2] as { onPress: () => void }[];
+    expect(approved).not.toHaveBeenCalled();
     buttons[1]!.onPress();
+    await pending;
+    expect(approved).toHaveBeenCalledOnce();
+    expect(f.archive).toHaveBeenCalledWith(confirmed);
+    expect(confirmed).not.toHaveBeenCalled();
     await expect(pending).resolves.toBe(true);
     expect(f.archive).toHaveBeenCalledOnce();
+  });
+
+  it("does not extend the feedback window for a clean preview", async () => {
+    const f = fixture(0), approved = vi.fn();
+    await archiveMobileSession(f.client, "task", "en", () => true, undefined, approved);
+    expect(approved).not.toHaveBeenCalled();
   });
 
   it("keeps a cancelled or retired confirmation from archiving", async () => {

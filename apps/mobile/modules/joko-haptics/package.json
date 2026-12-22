@@ -1,0 +1,9 @@
+{
+  "name": "@joko/mobile-haptics",
+  "version": "0.1.0",
+  "description": "System haptic feedback for Joko task actions.",
+  "private": true,
+  "peerDependencies": {
+    "expo": "*"
+  }
+}
