@@ -90,8 +90,23 @@ export function DeviceSshSettings({ remoteControlEnabled, t }: {
           {t("settings.deviceSsh.end")}
         </Button>}
       </div>}
+      {enabled && settings.enabled && <>
+        <div className="setting-row">
+          <div><strong>{t("settings.deviceSsh.paired")}</strong><span>{t("settings.deviceSsh.pairedBody")}</span></div>
+          <Button tone="ghost" disabled={busy || adding} onClick={() => refresh(value => value + 1)}>{t("common.refresh")}</Button>
+        </div>
+        {settings.controllers.map(item => <div key={item.deviceId} className="setting-row">
+          <div><strong>{item.name}</strong><span className="ssh-key-fingerprint">{item.deviceId}</span></div>
+          <SwitchControl checked={item.allowed} disabled={busy}
+            aria-label={t("settings.deviceSsh.allow", { name: item.name })} onChange={event => {
+              void change({ case: "controller", value: { deviceId: item.deviceId, authority: item.authority, allowed: event.currentTarget.checked } });
+            }} />
+        </div>)}
+      </>}
       {settings.keys.map(key => <div key={key.fingerprint} className="setting-row">
-        <div><strong>{key.label || t("settings.deviceSsh.key")}</strong><span className="ssh-key-fingerprint">{key.fingerprint}</span></div>
+        <div><strong>{key.label || t("settings.deviceSsh.key")}</strong><span className="ssh-key-fingerprint">{key.fingerprint}</span>
+          {key.controllerDeviceId && <span>{t("settings.deviceSsh.revoke", { id: key.controllerDeviceId })}</span>}
+        </div>
         {removing === key.fingerprint ? <>
           <Button tone="ghost" disabled={busy} onClick={() => setRemoving(undefined)}>{t("common.cancel")}</Button>
           <Button tone="danger" disabled={busy} onClick={() => { void change({ case: "removeFingerprint", value: key.fingerprint }); }}>

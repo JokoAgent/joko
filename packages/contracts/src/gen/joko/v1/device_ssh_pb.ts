@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/device_ssh.proto.
  */
 export const file_joko_v1_device_ssh: GenFile = /*@__PURE__*/
-  fileDesc("Chhqb2tvL3YxL2RldmljZV9zc2gucHJvdG8SB2pva28udjEiHAoaUmVhZERldmljZVNzaEFjY2Vzc1JlcXVlc3QivAIKD0RldmljZVNzaEFjY2VzcxIYChB0YXJnZXRfZGV2aWNlX2lkGAEgASgJEhAKCHJldmlzaW9uGAIgASgEEhEKCXN1cHBvcnRlZBgDIAEoCBIeChZyZW1vdGVfY29udHJvbF9lbmFibGVkGAQgASgIEg8KB2VuYWJsZWQYBSABKAgSHgoWcGVuZGluZ19yZWNvbmNpbGlhdGlvbhgGIAEoCBIpCgRrZXlzGAcgAygLMhsuam9rby52MS5EZXZpY2VTc2hBY2Nlc3NLZXkSGAoQY2FuX2VuZF9zZXNzaW9ucxgIIAEoCBIcChRjYW5fZW5kX2tleV9zZXNzaW9ucxgJIAEoCBI2CgxsYXN0X2NsZWFudXAYCiABKAsyIC5qb2tvLnYxLkRldmljZVNzaFNlc3Npb25DbGVhbnVwIsgCChtSZWFkRGV2aWNlU3NoQWNjZXNzUmVzcG9uc2USGAoQdGFyZ2V0X2RldmljZV9pZBgBIAEoCRIQCghyZXZpc2lvbhgCIAEoBBIRCglzdXBwb3J0ZWQYAyABKAgSHgoWcmVtb3RlX2NvbnRyb2xfZW5hYmxlZBgEIAEoCBIPCgdlbmFibGVkGAUgASgIEh4KFnBlbmRpbmdfcmVjb25jaWxpYXRpb24YBiABKAgSKQoEa2V5cxgHIAMoCzIbLmpva28udjEuRGV2aWNlU3NoQWNjZXNzS2V5EhgKEGNhbl9lbmRfc2Vzc2lvbnMYCCABKAgSHAoUY2FuX2VuZF9rZXlfc2Vzc2lvbnMYCSABKAgSNgoMbGFzdF9jbGVhbnVwGAogASgLMiAuam9rby52MS5EZXZpY2VTc2hTZXNzaW9uQ2xlYW51cCLKAgodQ2hhbmdlRGV2aWNlU3NoQWNjZXNzUmVzcG9uc2USGAoQdGFyZ2V0X2RldmljZV9pZBgBIAEoCRIQCghyZXZpc2lvbhgCIAEoBBIRCglzdXBwb3J0ZWQYAyABKAgSHgoWcmVtb3RlX2NvbnRyb2xfZW5hYmxlZBgEIAEoCBIPCgdlbmFibGVkGAUgASgIEh4KFnBlbmRpbmdfcmVjb25jaWxpYXRpb24YBiABKAgSKQoEa2V5cxgHIAMoCzIbLmpva28udjEuRGV2aWNlU3NoQWNjZXNzS2V5EhgKEGNhbl9lbmRfc2Vzc2lvbnMYCCABKAgSHAoUY2FuX2VuZF9rZXlfc2Vzc2lvbnMYCSABKAgSNgoMbGFzdF9jbGVhbnVwGAogASgLMiAuam9rby52MS5EZXZpY2VTc2hTZXNzaW9uQ2xlYW51cCJ4ChdEZXZpY2VTc2hTZXNzaW9uQ2xlYW51cBINCgVlbmRlZBgBIAEoDRIQCgh1bm1hcHBlZBgCIAEoDRIRCglyZW1haW5pbmcYAyABKA0SEwoLdW5hdmFpbGFibGUYBCABKAgSFAoMYWxsX3Nlc3Npb25zGAUgASgIIlYKEkRldmljZVNzaEFjY2Vzc0tleRITCgtmaW5nZXJwcmludBgBIAEoCRINCgVsYWJlbBgCIAEoCRIcChRjb250cm9sbGVyX2RldmljZV9pZBgDIAEoCSI0Cg9BZGREZXZpY2VTc2hLZXkSEgoKcHVibGljX2tleRgBIAEoCRINCgVsYWJlbBgCIAEoCSLkAQocQ2hhbmdlRGV2aWNlU3NoQWNjZXNzUmVxdWVzdBIYChB0YXJnZXRfZGV2aWNlX2lkGAEgASgJEhkKEWV4cGVjdGVkX3JldmlzaW9uGAIgASgEEhEKB2VuYWJsZWQYAyABKAhIABInCgNhZGQYBCABKAsyGC5qb2tvLnYxLkFkZERldmljZVNzaEtleUgAEhwKEnJlbW92ZV9maW5nZXJwcmludBgFIAEoCUgAEg8KBXJldHJ5GAYgASgISAASGgoQZW5kX2FsbF9zZXNzaW9ucxgHIAEoCEgAQggKBmNoYW5nZTLcAQoQRGV2aWNlU3NoU2VydmljZRJgChNSZWFkRGV2aWNlU3NoQWNjZXNzEiMuam9rby52MS5SZWFkRGV2aWNlU3NoQWNjZXNzUmVxdWVzdBokLmpva28udjEuUmVhZERldmljZVNzaEFjY2Vzc1Jlc3BvbnNlEmYKFUNoYW5nZURldmljZVNzaEFjY2VzcxIlLmpva28udjEuQ2hhbmdlRGV2aWNlU3NoQWNjZXNzUmVxdWVzdBomLmpva28udjEuQ2hhbmdlRGV2aWNlU3NoQWNjZXNzUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("Chhqb2tvL3YxL2RldmljZV9zc2gucHJvdG8SB2pva28udjEiHAoaUmVhZERldmljZVNzaEFjY2Vzc1JlcXVlc3Qi7wIKD0RldmljZVNzaEFjY2VzcxIYChB0YXJnZXRfZGV2aWNlX2lkGAEgASgJEhAKCHJldmlzaW9uGAIgASgEEhEKCXN1cHBvcnRlZBgDIAEoCBIeChZyZW1vdGVfY29udHJvbF9lbmFibGVkGAQgASgIEg8KB2VuYWJsZWQYBSABKAgSHgoWcGVuZGluZ19yZWNvbmNpbGlhdGlvbhgGIAEoCBIpCgRrZXlzGAcgAygLMhsuam9rby52MS5EZXZpY2VTc2hBY2Nlc3NLZXkSGAoQY2FuX2VuZF9zZXNzaW9ucxgIIAEoCBIcChRjYW5fZW5kX2tleV9zZXNzaW9ucxgJIAEoCBI2CgxsYXN0X2NsZWFudXAYCiABKAsyIC5qb2tvLnYxLkRldmljZVNzaFNlc3Npb25DbGVhbnVwEjEKC2NvbnRyb2xsZXJzGAsgAygLMhwuam9rby52MS5EZXZpY2VTc2hDb250cm9sbGVyIvsCChtSZWFkRGV2aWNlU3NoQWNjZXNzUmVzcG9uc2USGAoQdGFyZ2V0X2RldmljZV9pZBgBIAEoCRIQCghyZXZpc2lvbhgCIAEoBBIRCglzdXBwb3J0ZWQYAyABKAgSHgoWcmVtb3RlX2NvbnRyb2xfZW5hYmxlZBgEIAEoCBIPCgdlbmFibGVkGAUgASgIEh4KFnBlbmRpbmdfcmVjb25jaWxpYXRpb24YBiABKAgSKQoEa2V5cxgHIAMoCzIbLmpva28udjEuRGV2aWNlU3NoQWNjZXNzS2V5EhgKEGNhbl9lbmRfc2Vzc2lvbnMYCCABKAgSHAoUY2FuX2VuZF9rZXlfc2Vzc2lvbnMYCSABKAgSNgoMbGFzdF9jbGVhbnVwGAogASgLMiAuam9rby52MS5EZXZpY2VTc2hTZXNzaW9uQ2xlYW51cBIxCgtjb250cm9sbGVycxgLIAMoCzIcLmpva28udjEuRGV2aWNlU3NoQ29udHJvbGxlciL9AgodQ2hhbmdlRGV2aWNlU3NoQWNjZXNzUmVzcG9uc2USGAoQdGFyZ2V0X2RldmljZV9pZBgBIAEoCRIQCghyZXZpc2lvbhgCIAEoBBIRCglzdXBwb3J0ZWQYAyABKAgSHgoWcmVtb3RlX2NvbnRyb2xfZW5hYmxlZBgEIAEoCBIPCgdlbmFibGVkGAUgASgIEh4KFnBlbmRpbmdfcmVjb25jaWxpYXRpb24YBiABKAgSKQoEa2V5cxgHIAMoCzIbLmpva28udjEuRGV2aWNlU3NoQWNjZXNzS2V5EhgKEGNhbl9lbmRfc2Vzc2lvbnMYCCABKAgSHAoUY2FuX2VuZF9rZXlfc2Vzc2lvbnMYCSABKAgSNgoMbGFzdF9jbGVhbnVwGAogASgLMiAuam9rby52MS5EZXZpY2VTc2hTZXNzaW9uQ2xlYW51cBIxCgtjb250cm9sbGVycxgLIAMoCzIcLmpva28udjEuRGV2aWNlU3NoQ29udHJvbGxlciJ4ChdEZXZpY2VTc2hTZXNzaW9uQ2xlYW51cBINCgVlbmRlZBgBIAEoDRIQCgh1bm1hcHBlZBgCIAEoDRIRCglyZW1haW5pbmcYAyABKA0SEwoLdW5hdmFpbGFibGUYBCABKAgSFAoMYWxsX3Nlc3Npb25zGAUgASgIIlYKEkRldmljZVNzaEFjY2Vzc0tleRITCgtmaW5nZXJwcmludBgBIAEoCRINCgVsYWJlbBgCIAEoCRIcChRjb250cm9sbGVyX2RldmljZV9pZBgDIAEoCSI0Cg9BZGREZXZpY2VTc2hLZXkSEgoKcHVibGljX2tleRgBIAEoCRINCgVsYWJlbBgCIAEoCSKbAgocQ2hhbmdlRGV2aWNlU3NoQWNjZXNzUmVxdWVzdBIYChB0YXJnZXRfZGV2aWNlX2lkGAEgASgJEhkKEWV4cGVjdGVkX3JldmlzaW9uGAIgASgEEhEKB2VuYWJsZWQYAyABKAhIABInCgNhZGQYBCABKAsyGC5qb2tvLnYxLkFkZERldmljZVNzaEtleUgAEhwKEnJlbW92ZV9maW5nZXJwcmludBgFIAEoCUgAEg8KBXJldHJ5GAYgASgISAASGgoQZW5kX2FsbF9zZXNzaW9ucxgHIAEoCEgAEjUKCmNvbnRyb2xsZXIYCCABKAsyHy5qb2tvLnYxLlNldERldmljZVNzaENvbnRyb2xsZXJIAEIICgZjaGFuZ2UiWgoTRGV2aWNlU3NoQ29udHJvbGxlchIRCglkZXZpY2VfaWQYASABKAkSDAoEbmFtZRgCIAEoCRIPCgdhbGxvd2VkGAMgASgIEhEKCWF1dGhvcml0eRgEIAEoCSJPChZTZXREZXZpY2VTc2hDb250cm9sbGVyEhEKCWRldmljZV9pZBgBIAEoCRIRCglhdXRob3JpdHkYAiABKAkSDwoHYWxsb3dlZBgDIAEoCCI1ChlSZWFkRGV2aWNlU3NoR3JhbnRSZXF1ZXN0EhgKEHRhcmdldF9kZXZpY2VfaWQYASABKAkiRAoaUmVhZERldmljZVNzaEdyYW50UmVzcG9uc2USJgoFZ3JhbnQYASABKAsyFy5qb2tvLnYxLkRldmljZVNzaEdyYW50IocBChtDaGFuZ2VEZXZpY2VTc2hHcmFudFJlcXVlc3QSGAoQdGFyZ2V0X2RldmljZV9pZBgBIAEoCRIaChJleHBlY3RlZF9hdXRob3JpdHkYAiABKAkSFAoKcHVibGljX2tleRgDIAEoCUgAEhIKCHdpdGhkcmF3GAQgASgISABCCAoGY2hhbmdlIkYKHENoYW5nZURldmljZVNzaEdyYW50UmVzcG9uc2USJgoFZ3JhbnQYASABKAsyFy5qb2tvLnYxLkRldmljZVNzaEdyYW50IpABCg5EZXZpY2VTc2hHcmFudBIYChB0YXJnZXRfZGV2aWNlX2lkGAEgASgJEhwKFGNvbnRyb2xsZXJfZGV2aWNlX2lkGAIgASgJEhEKCWF1dGhvcml0eRgDIAEoCRITCgtmaW5nZXJwcmludBgEIAEoCRIeChZwZW5kaW5nX3JlY29uY2lsaWF0aW9uGAUgASgIMqADChBEZXZpY2VTc2hTZXJ2aWNlEmAKE1JlYWREZXZpY2VTc2hBY2Nlc3MSIy5qb2tvLnYxLlJlYWREZXZpY2VTc2hBY2Nlc3NSZXF1ZXN0GiQuam9rby52MS5SZWFkRGV2aWNlU3NoQWNjZXNzUmVzcG9uc2USZgoVQ2hhbmdlRGV2aWNlU3NoQWNjZXNzEiUuam9rby52MS5DaGFuZ2VEZXZpY2VTc2hBY2Nlc3NSZXF1ZXN0GiYuam9rby52MS5DaGFuZ2VEZXZpY2VTc2hBY2Nlc3NSZXNwb25zZRJdChJSZWFkRGV2aWNlU3NoR3JhbnQSIi5qb2tvLnYxLlJlYWREZXZpY2VTc2hHcmFudFJlcXVlc3QaIy5qb2tvLnYxLlJlYWREZXZpY2VTc2hHcmFudFJlc3BvbnNlEmMKFENoYW5nZURldmljZVNzaEdyYW50EiQuam9rby52MS5DaGFuZ2VEZXZpY2VTc2hHcmFudFJlcXVlc3QaJS5qb2tvLnYxLkNoYW5nZURldmljZVNzaEdyYW50UmVzcG9uc2ViBnByb3RvMw");
 
 /**
  * @generated from message joko.v1.ReadDeviceSshAccessRequest
@@ -80,6 +80,11 @@ export type DeviceSshAccess = Message<"joko.v1.DeviceSshAccess"> & {
    * @generated from field: joko.v1.DeviceSshSessionCleanup last_cleanup = 10;
    */
   lastCleanup?: DeviceSshSessionCleanup | undefined;
+
+  /**
+   * @generated from field: repeated joko.v1.DeviceSshController controllers = 11;
+   */
+  controllers: DeviceSshController[];
 };
 
 /**
@@ -142,6 +147,11 @@ export type ReadDeviceSshAccessResponse = Message<"joko.v1.ReadDeviceSshAccessRe
    * @generated from field: joko.v1.DeviceSshSessionCleanup last_cleanup = 10;
    */
   lastCleanup?: DeviceSshSessionCleanup | undefined;
+
+  /**
+   * @generated from field: repeated joko.v1.DeviceSshController controllers = 11;
+   */
+  controllers: DeviceSshController[];
 };
 
 /**
@@ -204,6 +214,11 @@ export type ChangeDeviceSshAccessResponse = Message<"joko.v1.ChangeDeviceSshAcce
    * @generated from field: joko.v1.DeviceSshSessionCleanup last_cleanup = 10;
    */
   lastCleanup?: DeviceSshSessionCleanup | undefined;
+
+  /**
+   * @generated from field: repeated joko.v1.DeviceSshController controllers = 11;
+   */
+  controllers: DeviceSshController[];
 };
 
 /**
@@ -348,6 +363,12 @@ export type ChangeDeviceSshAccessRequest = Message<"joko.v1.ChangeDeviceSshAcces
      */
     value: boolean;
     case: "endAllSessions";
+  } | {
+    /**
+     * @generated from field: joko.v1.SetDeviceSshController controller = 8;
+     */
+    value: SetDeviceSshController;
+    case: "controller";
   } | { case: undefined; value?: undefined };
 };
 
@@ -357,6 +378,192 @@ export type ChangeDeviceSshAccessRequest = Message<"joko.v1.ChangeDeviceSshAcces
  */
 export const ChangeDeviceSshAccessRequestSchema: GenMessage<ChangeDeviceSshAccessRequest> = /*@__PURE__*/
   messageDesc(file_joko_v1_device_ssh, 7);
+
+/**
+ * @generated from message joko.v1.DeviceSshController
+ */
+export type DeviceSshController = Message<"joko.v1.DeviceSshController"> & {
+  /**
+   * @generated from field: string device_id = 1;
+   */
+  deviceId: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * @generated from field: bool allowed = 3;
+   */
+  allowed: boolean;
+
+  /**
+   * @generated from field: string authority = 4;
+   */
+  authority: string;
+};
+
+/**
+ * Describes the message joko.v1.DeviceSshController.
+ * Use `create(DeviceSshControllerSchema)` to create a new message.
+ */
+export const DeviceSshControllerSchema: GenMessage<DeviceSshController> = /*@__PURE__*/
+  messageDesc(file_joko_v1_device_ssh, 8);
+
+/**
+ * @generated from message joko.v1.SetDeviceSshController
+ */
+export type SetDeviceSshController = Message<"joko.v1.SetDeviceSshController"> & {
+  /**
+   * @generated from field: string device_id = 1;
+   */
+  deviceId: string;
+
+  /**
+   * @generated from field: string authority = 2;
+   */
+  authority: string;
+
+  /**
+   * @generated from field: bool allowed = 3;
+   */
+  allowed: boolean;
+};
+
+/**
+ * Describes the message joko.v1.SetDeviceSshController.
+ * Use `create(SetDeviceSshControllerSchema)` to create a new message.
+ */
+export const SetDeviceSshControllerSchema: GenMessage<SetDeviceSshController> = /*@__PURE__*/
+  messageDesc(file_joko_v1_device_ssh, 9);
+
+/**
+ * @generated from message joko.v1.ReadDeviceSshGrantRequest
+ */
+export type ReadDeviceSshGrantRequest = Message<"joko.v1.ReadDeviceSshGrantRequest"> & {
+  /**
+   * @generated from field: string target_device_id = 1;
+   */
+  targetDeviceId: string;
+};
+
+/**
+ * Describes the message joko.v1.ReadDeviceSshGrantRequest.
+ * Use `create(ReadDeviceSshGrantRequestSchema)` to create a new message.
+ */
+export const ReadDeviceSshGrantRequestSchema: GenMessage<ReadDeviceSshGrantRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_device_ssh, 10);
+
+/**
+ * @generated from message joko.v1.ReadDeviceSshGrantResponse
+ */
+export type ReadDeviceSshGrantResponse = Message<"joko.v1.ReadDeviceSshGrantResponse"> & {
+  /**
+   * @generated from field: joko.v1.DeviceSshGrant grant = 1;
+   */
+  grant?: DeviceSshGrant | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ReadDeviceSshGrantResponse.
+ * Use `create(ReadDeviceSshGrantResponseSchema)` to create a new message.
+ */
+export const ReadDeviceSshGrantResponseSchema: GenMessage<ReadDeviceSshGrantResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_device_ssh, 11);
+
+/**
+ * @generated from message joko.v1.ChangeDeviceSshGrantRequest
+ */
+export type ChangeDeviceSshGrantRequest = Message<"joko.v1.ChangeDeviceSshGrantRequest"> & {
+  /**
+   * @generated from field: string target_device_id = 1;
+   */
+  targetDeviceId: string;
+
+  /**
+   * @generated from field: string expected_authority = 2;
+   */
+  expectedAuthority: string;
+
+  /**
+   * @generated from oneof joko.v1.ChangeDeviceSshGrantRequest.change
+   */
+  change: {
+    /**
+     * @generated from field: string public_key = 3;
+     */
+    value: string;
+    case: "publicKey";
+  } | {
+    /**
+     * @generated from field: bool withdraw = 4;
+     */
+    value: boolean;
+    case: "withdraw";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message joko.v1.ChangeDeviceSshGrantRequest.
+ * Use `create(ChangeDeviceSshGrantRequestSchema)` to create a new message.
+ */
+export const ChangeDeviceSshGrantRequestSchema: GenMessage<ChangeDeviceSshGrantRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_device_ssh, 12);
+
+/**
+ * @generated from message joko.v1.ChangeDeviceSshGrantResponse
+ */
+export type ChangeDeviceSshGrantResponse = Message<"joko.v1.ChangeDeviceSshGrantResponse"> & {
+  /**
+   * @generated from field: joko.v1.DeviceSshGrant grant = 1;
+   */
+  grant?: DeviceSshGrant | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ChangeDeviceSshGrantResponse.
+ * Use `create(ChangeDeviceSshGrantResponseSchema)` to create a new message.
+ */
+export const ChangeDeviceSshGrantResponseSchema: GenMessage<ChangeDeviceSshGrantResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_device_ssh, 13);
+
+/**
+ * @generated from message joko.v1.DeviceSshGrant
+ */
+export type DeviceSshGrant = Message<"joko.v1.DeviceSshGrant"> & {
+  /**
+   * @generated from field: string target_device_id = 1;
+   */
+  targetDeviceId: string;
+
+  /**
+   * @generated from field: string controller_device_id = 2;
+   */
+  controllerDeviceId: string;
+
+  /**
+   * @generated from field: string authority = 3;
+   */
+  authority: string;
+
+  /**
+   * @generated from field: string fingerprint = 4;
+   */
+  fingerprint: string;
+
+  /**
+   * @generated from field: bool pending_reconciliation = 5;
+   */
+  pendingReconciliation: boolean;
+};
+
+/**
+ * Describes the message joko.v1.DeviceSshGrant.
+ * Use `create(DeviceSshGrantSchema)` to create a new message.
+ */
+export const DeviceSshGrantSchema: GenMessage<DeviceSshGrant> = /*@__PURE__*/
+  messageDesc(file_joko_v1_device_ssh, 14);
 
 /**
  * Target-side controls require the local Desktop host proof. A paired
@@ -380,6 +587,24 @@ export const DeviceSshService: GenService<{
     methodKind: "unary";
     input: typeof ChangeDeviceSshAccessRequestSchema;
     output: typeof ChangeDeviceSshAccessResponseSchema;
+  },
+  /**
+   * Only an individually allowed paired Desktop may manage its own key.
+   *
+   * @generated from rpc joko.v1.DeviceSshService.ReadDeviceSshGrant
+   */
+  readDeviceSshGrant: {
+    methodKind: "unary";
+    input: typeof ReadDeviceSshGrantRequestSchema;
+    output: typeof ReadDeviceSshGrantResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.DeviceSshService.ChangeDeviceSshGrant
+   */
+  changeDeviceSshGrant: {
+    methodKind: "unary";
+    input: typeof ChangeDeviceSshGrantRequestSchema;
+    output: typeof ChangeDeviceSshGrantResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_joko_v1_device_ssh, 0);

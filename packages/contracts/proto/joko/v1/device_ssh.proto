@@ -7,6 +7,9 @@ package joko.v1;
 service DeviceSshService {
   rpc ReadDeviceSshAccess(ReadDeviceSshAccessRequest) returns (ReadDeviceSshAccessResponse);
   rpc ChangeDeviceSshAccess(ChangeDeviceSshAccessRequest) returns (ChangeDeviceSshAccessResponse);
+  // Only an individually allowed paired Desktop may manage its own key.
+  rpc ReadDeviceSshGrant(ReadDeviceSshGrantRequest) returns (ReadDeviceSshGrantResponse);
+  rpc ChangeDeviceSshGrant(ChangeDeviceSshGrantRequest) returns (ChangeDeviceSshGrantResponse);
 }
 
 message ReadDeviceSshAccessRequest {}
@@ -23,6 +26,7 @@ message DeviceSshAccess {
   bool can_end_sessions = 8;
   bool can_end_key_sessions = 9;
   DeviceSshSessionCleanup last_cleanup = 10;
+  repeated DeviceSshController controllers = 11;
 }
 
 message ReadDeviceSshAccessResponse {
@@ -36,6 +40,7 @@ message ReadDeviceSshAccessResponse {
   bool can_end_sessions = 8;
   bool can_end_key_sessions = 9;
   DeviceSshSessionCleanup last_cleanup = 10;
+  repeated DeviceSshController controllers = 11;
 }
 
 message ChangeDeviceSshAccessResponse {
@@ -49,6 +54,7 @@ message ChangeDeviceSshAccessResponse {
   bool can_end_sessions = 8;
   bool can_end_key_sessions = 9;
   DeviceSshSessionCleanup last_cleanup = 10;
+  repeated DeviceSshController controllers = 11;
 }
 
 message DeviceSshSessionCleanup {
@@ -80,5 +86,48 @@ message ChangeDeviceSshAccessRequest {
     string remove_fingerprint = 5;
     bool retry = 6;
     bool end_all_sessions = 7;
+    SetDeviceSshController controller = 8;
   }
+}
+
+message DeviceSshController {
+  string device_id = 1;
+  string name = 2;
+  bool allowed = 3;
+  string authority = 4;
+}
+
+message SetDeviceSshController {
+  string device_id = 1;
+  string authority = 2;
+  bool allowed = 3;
+}
+
+message ReadDeviceSshGrantRequest {
+  string target_device_id = 1;
+}
+
+message ReadDeviceSshGrantResponse {
+  DeviceSshGrant grant = 1;
+}
+
+message ChangeDeviceSshGrantRequest {
+  string target_device_id = 1;
+  string expected_authority = 2;
+  oneof change {
+    string public_key = 3;
+    bool withdraw = 4;
+  }
+}
+
+message ChangeDeviceSshGrantResponse {
+  DeviceSshGrant grant = 1;
+}
+
+message DeviceSshGrant {
+  string target_device_id = 1;
+  string controller_device_id = 2;
+  string authority = 3;
+  string fingerprint = 4;
+  bool pending_reconciliation = 5;
 }

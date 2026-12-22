@@ -24,6 +24,20 @@ async function fixture() {
 }
 
 describe("desktop SSH authorized keys", () => {
+  it("only removes stale entries while the original Desktop is offline", async () => {
+    const { home, key, file, apply } = await fixture();
+    const enrolled = deviceSshKey(publicKey(), "paired", "controller");
+    const revoke = () => publishDeviceSshKeys(home, "host", [key], () => {}, true);
+    expect(await revoke()).toEqual([]);
+    await expect(lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    await apply("host", [key, enrolled]);
+    expect(await revoke()).toEqual([key.fingerprint]);
+    expect(await readFile(file, "utf8")).not.toContain(enrolled.identity);
+    await apply("host", [enrolled]);
+    expect(await revoke()).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe("");
+  });
+
   it("preserves unrelated bytes and other profiles across stable enrollment, rotation and removal", async () => {
     const { directory, file, key, publicId, apply } = await fixture();
     await apply("empty", []);

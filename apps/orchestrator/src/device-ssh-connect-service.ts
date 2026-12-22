@@ -4,6 +4,7 @@ import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-boots
 import type { OperationalStore } from "@joko/store";
 import { ConnectionAuthenticationError, type ConnectionManager } from "./connection-manager.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
+import { DeviceSshGrants, type SshPermission } from "./device-ssh-grants.js";
 import { DeviceSshSessions, type SshSessionCleanup } from "./device-ssh-sessions.js";
 import { deviceSshKey, publishDeviceSshKeys, type DeviceSshKey } from "./device-ssh-authorized-keys.js";
 
@@ -13,6 +14,7 @@ interface Settings {
   readonly enabled: boolean;
   readonly keys: readonly DeviceSshKey[];
   readonly pending: boolean;
+  readonly permissions?: readonly SshPermission[];
   readonly published?: readonly string[];
 }
 
@@ -20,6 +22,7 @@ export class DeviceSshOwner {
   #tail = Promise.resolve();
   #closed = false;
   readonly #unwatch: () => void;
+  readonly #grants: DeviceSshGrants;
   readonly #home?: string;
   readonly #sessions: Pick<DeviceSshSessions, "end" | "byKey" | "supported">;
   readonly #reports = new Map<string, SshSessionCleanup>();
@@ -34,6 +37,7 @@ export class DeviceSshOwner {
   }) {
     const platform = options.platform ?? process.platform;
     if (platform === "darwin" || platform === "linux") this.#home = options.home;
+    this.#grants = new DeviceSshGrants(options, () => this.reconcileAuthorities());
     this.#sessions = options.sessions ?? new DeviceSshSessions();
     this.#unwatch = options.peers.onLocalDesktopRouteChanged(() => this.reconcileAuthorities());
   }
@@ -48,6 +52,7 @@ export class DeviceSshOwner {
     this.#closed = true;
     this.#unwatch();
     await this.#tail;
+    this.#grants.close();
   }
 
   #capture(context: HandlerContext) {
@@ -77,42 +82,62 @@ export class DeviceSshOwner {
       state: setting?.value ?? { enabled: false, keys: [], pending: false } };
   }
 
+  #permissions(id: string, state: Settings, remote: boolean): readonly SshPermission[] {
+    if (!remote || !state.enabled || !state.permissions?.length) return [];
+    const candidates = this.#grants.candidates(id);
+    return state.permissions.filter(item => candidates.some(candidate =>
+      candidate.deviceId === item.deviceId && candidate.connectionId === item.connectionId && candidate.authority === item.authority));
+  }
+
   #view(id: string) {
     const { revision, state, remote } = this.#read(id);
     return {
       targetDeviceId: id, revision, supported: this.#home !== undefined, remoteControlEnabled: remote,
       enabled: state.enabled, pendingReconciliation: state.pending,
       canEndSessions: this.#sessions.supported, canEndKeySessions: this.#sessions.byKey, lastCleanup: this.#reports.get(id),
+      controllers: remote && state.enabled ? this.#grants.candidates(id).map(({ deviceId, name, authority }) => ({
+        deviceId, name, authority, allowed: state.permissions?.some(item => item.authority === authority) ?? false
+      })) : [],
       keys: state.keys.map(key => ({ label: key.label, fingerprint: key.fingerprint, controllerDeviceId: key.deviceId ?? "" }))
     };
   }
 
-  async #publish(id: string, revision: bigint, check: () => void): Promise<void> {
+  async #publish(id: string, revision: bigint, check: () => void, revocationOnly = false): Promise<void> {
     if (!this.#home) throw new ConnectError("SSH access is unavailable on this computer.", Code.Unimplemented);
     const { state, remote } = this.#read(id);
+    const permissions = this.#permissions(id, state, remote);
+    const keys = state.keys.filter(key => !key.deviceId || permissions.some(item => item.deviceId === key.deviceId));
+    const pruned = keys.length !== state.keys.length || permissions.length !== (state.permissions?.length ?? 0);
+    const watch = () => this.#grants.watch(this.options.store.listSettings("service", SCOPE)
+      .flatMap(row => this.#read(row.key).state.permissions ?? []));
+    watch();
     const current = () => {
       check();
       const latest = this.#read(id);
-      if (latest.remote !== remote || latest.revision !== revision || this.#closed) {
+      if (latest.remote !== remote || latest.revision !== revision || this.#closed
+        || this.#permissions(id, state, remote).length !== permissions.length) {
         throw new ConnectError("SSH access changed during publication.", Code.Aborted);
       }
     };
-    const next = remote && state.enabled ? state.keys : [];
-    const published = next.map(key => key.fingerprint);
-    const lost = new Set(state.published?.filter(value => !published.includes(value)));
+    const next = remote && state.enabled
+      ? keys.filter(key => !revocationOnly || state.published?.includes(key.fingerprint)) : [];
+    let published: readonly string[];
     try {
-      await publishDeviceSshKeys(this.#home, id, next, current);
+      published = await publishDeviceSshKeys(this.#home, id, next, current, revocationOnly);
       current();
     } catch (error) {
-      if (this.#read(id).revision === revision && !state.pending) {
-        this.options.store.setSetting("service", SCOPE, id, { ...state, pending: true });
+      if (this.#read(id).revision === revision && (!state.pending || pruned)) {
+        this.options.store.setSetting("service", SCOPE, id, { ...state, keys, permissions, pending: true });
       }
+      watch();
       if (error instanceof ConnectError || error instanceof ConnectionAuthenticationError) throw error;
       return;
     }
-    if (state.pending || lost.size || published.length !== (state.published?.length ?? 0)) {
-      this.options.store.setSetting("service", SCOPE, id, { ...state, published, pending: false });
+    const lost = new Set(state.published?.filter(value => !published.includes(value)));
+    if (pruned || state.pending || lost.size || published.length !== (state.published?.length ?? 0)) {
+      this.options.store.setSetting("service", SCOPE, id, { ...state, keys, permissions, published, pending: revocationOnly && published.length !== keys.length });
     }
+    watch();
     if (lost.size && this.#sessions.byKey) {
       this.#reports.set(id, await this.#sessions.end(lost, () => {
         check();
@@ -123,22 +148,71 @@ export class DeviceSshOwner {
 
   reconcileAuthorities(): void {
     if (!this.#home || this.#closed) return;
+    // Capture a committed opt-out before another control mutation can re-enable
+    // the device. File I/O is serialized and may still be waiting on a prior write.
+    for (const row of this.options.store.listSettings("service", SCOPE)) {
+      const { state, remote } = this.#read(row.key);
+      if (remote || !state.permissions?.length) continue;
+      this.options.store.setSetting("service", SCOPE, row.key, { ...state, permissions: [],
+        keys: state.keys.filter(key => !key.deviceId), pending: true });
+    }
     void this.#serial(async () => {
       if (this.#closed) return;
       const desktop = this.options.peers.captureLocalDesktopController();
       for (const row of this.options.store.listSettings("service", SCOPE)) {
         const { state, remote, revision } = this.#read(row.key);
         const allow = remote && state.enabled;
-        if (allow && desktop?.connection.deviceId !== row.key) continue;
+        const revocationOnly = allow && desktop?.connection.deviceId !== row.key;
+        if (revocationOnly && !state.permissions?.length && !state.pending) continue;
         await this.#publish(row.key, revision, () => {
-          if (allow) desktop!.assertCurrent();
-        }).catch(() => undefined);
+          if (allow && !revocationOnly) desktop!.assertCurrent();
+        }, revocationOnly).catch(() => undefined);
       }
     });
   }
 
+  #grant(id: string, context: HandlerContext) {
+    if (this.#closed || !this.#home) throw new ConnectError("Desktop SSH is unavailable.", Code.Unavailable);
+    const grant = this.#grants.capture(id, context, () => {
+      const { state, remote } = this.#read(id);
+      return remote && state.enabled ? state.permissions ?? [] : [];
+    });
+    const view = () => {
+      grant.check();
+      const { state, revision } = this.#read(id);
+      return { targetDeviceId: id, controllerDeviceId: grant.deviceId, authority: grant.receipt(revision),
+        fingerprint: state.keys.find(key => key.deviceId === grant.deviceId)?.fingerprint ?? "",
+        pendingReconciliation: state.pending };
+    };
+    return { ...grant, view };
+  }
+
   service(): ServiceImpl<typeof contract.DeviceSshService> {
     return {
+      readDeviceSshGrant: ({ targetDeviceId }, context) => {
+        const grant = this.#grant(targetDeviceId, context);
+        return this.#serial(async () => ({ grant: grant.view() }));
+      },
+      changeDeviceSshGrant: ({ targetDeviceId: id, expectedAuthority, change }, context) => {
+        const grant = this.#grant(id, context);
+        return this.#serial(async () => {
+          if (expectedAuthority !== grant.view().authority) throw new ConnectError("Refresh the SSH permission.", Code.Aborted);
+          const { state } = this.#read(id);
+          const keys = state.keys.filter(key => key.deviceId !== grant.deviceId);
+          if (change.case === "publicKey") {
+            let incoming: DeviceSshKey;
+            try { incoming = deviceSshKey(change.value, grant.name, grant.deviceId); }
+            catch { throw new ConnectError("Enter one Ed25519 public key.", Code.InvalidArgument); }
+            if (keys.some(key => key.fingerprint === incoming.fingerprint)) throw new ConnectError("Key already registered.", Code.AlreadyExists);
+            keys.push(incoming);
+          } else if (change.case !== "withdraw" || !change.value) {
+            throw new ConnectError("Choose a device key change.", Code.InvalidArgument);
+          }
+          const saved = this.options.store.setSetting("service", SCOPE, id, { ...state, keys, pending: true });
+          await this.#publish(id, saved.revision, grant.check);
+          return { grant: grant.view() };
+        });
+      },
       readDeviceSshAccess: (_request, context) => {
         const { id, check } = this.#capture(context);
         return this.#serial(async () => { check(); return this.#view(id); });
@@ -152,7 +226,8 @@ export class DeviceSshOwner {
           if (request.targetDeviceId !== id || request.expectedRevision !== revision) {
             throw new ConnectError("Refresh SSH access before making changes.", Code.Aborted);
           }
-          let enabled = state.enabled, keys = state.keys;
+          let enabled = state.enabled, permissions = this.#permissions(id, state, remote);
+          let keys: readonly DeviceSshKey[] = state.keys.filter(key => !key.deviceId || permissions.some(item => item.deviceId === key.deviceId));
           const change = request.change;
           switch (change.case) {
             case "enabled":
@@ -169,10 +244,23 @@ export class DeviceSshOwner {
               keys = [...keys, incoming];
               break;
             }
-            case "removeFingerprint":
-              keys = keys.filter(key => key.fingerprint !== change.value);
-              if (keys.length === state.keys.length) throw new ConnectError("Refresh the SSH key list.", Code.NotFound);
+            case "controller": {
+              if (!remote || !enabled) throw new ConnectError("SSH access is disabled.", Code.FailedPrecondition);
+              const { deviceId, authority, allowed } = change.value;
+              const selected = this.#grants.candidates(id).find(item => item.deviceId === deviceId && item.authority === authority);
+              if (!selected) throw new ConnectError("Refresh paired desktops.", Code.Aborted);
+              permissions = permissions.filter(item => item.deviceId !== deviceId);
+              if (allowed) permissions = [...permissions, { deviceId, authority, connectionId: selected.connectionId }];
+              else keys = keys.filter(key => key.deviceId !== deviceId);
               break;
+            }
+            case "removeFingerprint": {
+              const removed = keys.find(key => key.fingerprint === change.value);
+              if (!removed) throw new ConnectError("Refresh the SSH key list.", Code.NotFound);
+              keys = keys.filter(key => key !== removed);
+              if (removed.deviceId) permissions = permissions.filter(item => item.deviceId !== removed.deviceId);
+              break;
+            }
             case "endAllSessions": {
               if (!change.value || !this.#sessions.supported) throw new ConnectError("Session cleanup is unavailable.", Code.FailedPrecondition);
               this.#reports.set(id, await this.#sessions.end("all", check));
@@ -186,7 +274,7 @@ export class DeviceSshOwner {
             default: throw new ConnectError("Choose an SSH access change.", Code.InvalidArgument);
           }
           // Persist intent before touching authorized_keys. A failed removal must survive restart.
-          const saved = this.options.store.setSetting("service", SCOPE, id, { ...state, enabled, keys, pending: true });
+          const saved = this.options.store.setSetting("service", SCOPE, id, { ...state, enabled, keys, permissions, pending: true });
           await this.#publish(id, saved.revision, check);
           check();
           return this.#view(id);

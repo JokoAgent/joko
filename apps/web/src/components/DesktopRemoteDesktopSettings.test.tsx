@@ -82,6 +82,9 @@ describe("DesktopRemoteDesktopSettings", () => {
         const change = request.change;
         received.push(change.case!);
         if (change.case === "enabled") enabled = change.value;
+        if (change.case === "controller") {
+          expect(change.value).toMatchObject({ deviceId: "peer-id", authority: "relation-4", allowed: true });
+        }
         if (change.case === "add") {
           expect(change.value).toMatchObject({ publicKey, label: "desktop" });
           added = true;
@@ -97,6 +100,7 @@ describe("DesktopRemoteDesktopSettings", () => {
         supported: true, canEndSessions: true, canEndKeySessions: true,
         lastCleanup: received.includes("endAllSessions") ? { ended: 2, remaining: 1, allSessions: true } : undefined,
         targetDeviceId: "original", enabled, revision, remoteControlEnabled: (await fixture.api.getState()).enabled,
+        controllers: [{ name: "Laptop", deviceId: "peer-id", allowed: received.includes("controller"), authority: "relation-4" }],
         pendingReconciliation: pending, keys: added ? [{ fingerprint: "SHA256:original", label: "desktop" }] : []
       }));
     });
@@ -133,6 +137,12 @@ describe("DesktopRemoteDesktopSettings", () => {
     await act(async () => button(host, "Disconnect all SSH sessions").click());
     expect(received.at(-1)).toBe("endAllSessions");
     expect(host.textContent).toContain("Ended 2 · Still connected 1 · Unknown key 0");
+    const allow = () => requireElement<HTMLButtonElement>(host, 'button[aria-label="Allow SSH from Laptop"]');
+    expect(host.textContent).toContain("peer-id");
+    expect(allow().getAttribute("aria-checked")).toBe("false");
+    await act(async () => allow().click());
+    expect(received.at(-1)).toBe("controller");
+    expect(allow().getAttribute("aria-checked")).toBe("true");
   });
 
   it("uses the independent native opt-in revision and only enables terminals after Remote Desktop is enabled", async () => {

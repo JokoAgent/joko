@@ -14,6 +14,11 @@ import { DevicePeerOwner } from "./device-peer-owner.js";
 import { DeviceSshOwner } from "./device-ssh-connect-service.js";
 import { makeTestDirectory } from "./test-paths.js";
 
+function generatePublicKey(): string {
+  return "ssh-ed25519 " + Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"),
+    generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).subarray(-32)]).toString("base64");
+}
+
 async function fixture(platform: NodeJS.Platform = "linux") {
   const home = await makeTestDirectory(join(tmpdir(), "joko-ssh-target-"));
   const file = join(home, ".ssh", "authorized_keys");
@@ -39,9 +44,32 @@ async function fixture(platform: NodeJS.Platform = "linux") {
   const regular = { headers: { authorization: "Bearer " + desktop.authKey } };
   const host = { headers: { ...regular.headers, [DESKTOP_HOST_AUTHORIZATION_HEADER]: "Bearer " + hostKey } };
   const client = () => createClient(DeviceSshService, createRouterTransport(router => router.service(DeviceSshService, owner.service())));
-  const publicKey = "ssh-ed25519 " + Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"),
-    generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).subarray(-32)]).toString("base64");
-  return { home, file, store, client, regular, host, targetDeviceId, publicKey, end,
+  const publicKey = generatePublicKey();
+  const pair = (name: string, kind: "desktop" | "mobile" = "desktop") => {
+    const challenge = connections.issuePairing(name, { defaultName: name, kind, platform: kind === "desktop" ? "linux" : "android" });
+    const { connection, authKey } = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: name });
+    const options = { headers: { authorization: "Bearer " + authKey } };
+    const deviceId = connection.deviceId;
+    return {
+      deviceId,
+      read: () => client().readDeviceSshGrant({ targetDeviceId }, options).then(response => response.grant!),
+      save: (expectedAuthority: string, value?: string) => client().changeDeviceSshGrant({
+        targetDeviceId, expectedAuthority, change: value ? { case: "publicKey", value } : { case: "withdraw", value: true }
+      }, options).then(response => response.grant!),
+      allow: async (allowed = true) => {
+        const snapshot = await client().readDeviceSshAccess({}, host);
+        const item = snapshot.controllers.find(candidate => candidate.deviceId === deviceId)!;
+        return client().changeDeviceSshAccess({ targetDeviceId, expectedRevision: snapshot.revision,
+          change: { case: "controller", value: { deviceId, authority: item.authority, allowed } } }, host);
+      },
+      revoke: () => connections.revoke(connection.id),
+      relation: (change: { inboundAllowed?: boolean; outboundEnabled?: boolean }) => {
+        store.setDeviceControlRelation({ controllerDeviceId: deviceId, targetDeviceId, ...change });
+        owner.reconcileAuthorities();
+      }
+    };
+  };
+  return { home, file, store, client, regular, host, targetDeviceId, publicKey, end, pair,
     revoke: () => { connections.revokeDevice(targetDeviceId); owner.reconcileAuthorities(); },
     restart: async () => { await owner.dispose(); owner = start(); owner.reconcileAuthorities(); },
     remote: (enabled: boolean) => { store.setDeviceRemoteControlEnabled(targetDeviceId, enabled); owner.reconcileAuthorities(); },
@@ -148,6 +176,80 @@ describe("desktop SSH access", () => {
     expect(f.end).toHaveBeenCalledOnce();
     expect(f.end).toHaveBeenCalledWith("all", expect.any(Function));
   });
+
+  it("restricts enrollment to an explicitly approved paired desktop and the current grant", async () => {
+    const f = await fixture();
+    const first = f.pair("Laptop"), second = f.pair("Desk"), mobile = f.pair("Phone", "mobile");
+    f.remote(true);
+    const enabled = await f.change(0n, true);
+    expect(enabled.controllers.map(item => item.deviceId).sort()).toEqual([first.deviceId, second.deviceId].sort());
+    await expect(first.read()).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(mobile.read()).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await first.allow();
+    const grant = await first.read();
+    expect(grant).toMatchObject({ targetDeviceId: f.targetDeviceId, controllerDeviceId: first.deviceId, fingerprint: "" });
+    await expect(second.save(grant.authority, f.publicKey)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(first.save(grant.authority, "not a key")).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const enrolled = await first.save(grant.authority, f.publicKey);
+    expect(enrolled.fingerprint).toMatch(/^SHA256:/u);
+    expect(await readFile(f.file, "utf8")).toContain(f.publicKey + " joko-device");
+    await expect(first.save(grant.authority)).rejects.toMatchObject({ code: Code.Aborted });
+    await second.allow();
+    await expect(second.save((await second.read()).authority, f.publicKey)).rejects.toMatchObject({ code: Code.AlreadyExists });
+    await expect(second.save((await first.read()).authority)).rejects.toMatchObject({ code: Code.Aborted });
+    const snapshot = await f.read();
+    expect(snapshot.keys).toMatchObject([{ label: "Laptop", controllerDeviceId: first.deviceId }]);
+    await f.client().changeDeviceSshAccess({ targetDeviceId: f.targetDeviceId, expectedRevision: snapshot.revision,
+      change: { case: "removeFingerprint", value: enrolled.fingerprint } }, f.host);
+    await expect(first.read()).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(first.save(enrolled.authority, f.publicKey)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(await readFile(f.file, "utf8")).toBe("");
+    expect(f.end).toHaveBeenCalledWith(new Set([enrolled.fingerprint]), expect.any(Function));
+  });
+
+  it("rotates only the requesting controller key and preserves owner keys across restart and withdrawal", async () => {
+    const f = await fixture();
+    const desktop = f.pair("Laptop");
+    f.remote(true);
+    const enabled = await f.change(0n, true);
+    await f.add(enabled.revision);
+    await desktop.allow();
+    const original = await desktop.read();
+    await expect(desktop.save(original.authority, f.publicKey)).rejects.toMatchObject({ code: Code.AlreadyExists });
+    const initial = await desktop.save(original.authority, generatePublicKey());
+    const replacement = generatePublicKey();
+    const updated = await desktop.save(initial.authority, replacement);
+    expect(updated.fingerprint).not.toBe(initial.fingerprint);
+    expect(f.end).toHaveBeenCalledWith(new Set([initial.fingerprint]), expect.any(Function));
+    await f.restart();
+    expect((await desktop.read()).fingerprint).toBe(updated.fingerprint);
+    expect((await desktop.save((await desktop.read()).authority)).fingerprint).toBe("");
+    expect(await readFile(f.file, "utf8")).toContain(f.publicKey + " joko-manual");
+    expect(await readFile(f.file, "utf8")).not.toContain(replacement);
+  });
+
+  it.each(["inbound", "outbound", "connection", "opt-out", "remote", "ssh"])(
+    "cleans up the paired key after losing %s and never silently re-enrolls it", async reason => {
+      const f = await fixture();
+      const laptop = f.pair("Laptop");
+      f.remote(true);
+      await f.change(0n, true);
+      await laptop.allow();
+      const saved = await laptop.save((await laptop.read()).authority, f.publicKey);
+      if (reason === "inbound") { laptop.relation({ inboundAllowed: false }); laptop.relation({ inboundAllowed: true }); }
+      if (reason === "outbound") { laptop.relation({ outboundEnabled: false }); laptop.relation({ outboundEnabled: true }); }
+      if (reason === "connection") laptop.revoke();
+      if (reason === "opt-out") await laptop.allow(false);
+      if (reason === "remote") { f.remote(false); f.remote(true); }
+      if (reason === "ssh") { await f.change((await f.read()).revision, false); await f.change((await f.read()).revision, true); }
+      expect((await f.read()).keys).toEqual([]);
+      expect(await readFile(f.file, "utf8")).toBe("");
+      expect(f.end).toHaveBeenCalledWith(new Set([saved.fingerprint]), expect.any(Function));
+      await f.restart();
+      expect((await f.read()).keys).toEqual([]);
+      await expect(laptop.read()).rejects.toMatchObject({ code: reason === "connection" ? Code.Unauthenticated : Code.PermissionDenied });
+    }
+  );
 
   it("does not publish keys on an unsupported target", async () => {
     const f = await fixture("win32");

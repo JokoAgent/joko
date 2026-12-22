@@ -24,7 +24,7 @@ export function deviceSshKey(value: string, label: string, deviceId?: string): D
   return { ...key, label: Array.from(name).slice(0, 64).join(""), ...(deviceId ? { deviceId } : {}) };
 }
 
-function render(original: string, scope: string, keys: readonly DeviceSshKey[]): string {
+function render(original: string, scope: string, requested: readonly DeviceSshKey[], removeOnly: boolean) {
   const lines = original.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
   const seen = new Set<string>();
   let block: string | undefined, first = -1, last = -1;
@@ -51,7 +51,9 @@ function render(original: string, scope: string, keys: readonly DeviceSshKey[]):
   if (block) throw new Error("Unclosed managed SSH section.");
   const before = first < 0 ? "" : lines.slice(0, first).join("");
   const after = first < 0 ? original : lines.slice(last + 1).join("");
-  if (!keys.length) return before + after;
+  const retained = new Set(first < 0 ? [] : lines.slice(first + 1, last).map(raw => raw.trimEnd()));
+  const keys = removeOnly ? requested.filter(key => retained.has(authorizedLine(key))) : requested;
+  if (!keys.length) return { text: before + after, published: [] };
 
   // A pre-existing entry may carry restrictions. Never add a second, less restricted copy.
   const occupied = new Set(Array.from((before + after).matchAll(/(?:^|[ \t])ssh-ed25519[ \t]+([A-Za-z0-9+/]{68})(?=\s|$)/gmu), m => m[1]));
@@ -61,9 +63,14 @@ function render(original: string, scope: string, keys: readonly DeviceSshKey[]):
     const encoded = key.identity.split(" ")[1]!;
     if (key.fingerprint !== stored.fingerprint || occupied.has(encoded)) throw new Error("SSH key is already in use.");
     occupied.add(encoded);
-    managed.push(key.identity + (stored.deviceId ? " joko-device" : " joko-manual"));
+    managed.push(authorizedLine(stored));
   }
-  return before + [...managed, "# joko ssh end " + scope, ""].join("\n") + after;
+  return { text: before + [...managed, "# joko ssh end " + scope, ""].join("\n") + after,
+    published: keys.map(key => key.fingerprint) };
+}
+
+function authorizedLine(key: DeviceSshKey): string {
+  return key.identity + (key.deviceId ? " joko-device" : " joko-manual");
 }
 
 function safeOwner(info: { readonly uid: number; readonly mode: number }): boolean {
@@ -72,8 +79,8 @@ function safeOwner(info: { readonly uid: number; readonly mode: number }): boole
 
 /** Replace only this desktop's keys. The caller serializes mutations and fences the original settings operation. */
 export async function publishDeviceSshKeys(
-  home: string, deviceId: string, keys: readonly DeviceSshKey[], assertCurrent: () => void
-): Promise<void> {
+  home: string, deviceId: string, keys: readonly DeviceSshKey[], assertCurrent: () => void, removeOnly = false
+): Promise<readonly string[]> {
   const directory = join(home, ".ssh");
   const file = join(directory, "authorized_keys");
   const scope = createHash("sha256").update(deviceId).digest("hex");
@@ -84,7 +91,7 @@ export async function publishDeviceSshKeys(
     return undefined;
   });
   if (!previous) {
-    if (!keys.length) return;
+    if (!keys.length || removeOnly) return [];
     assertCurrent();
     await mkdir(directory, { mode: 0o700 });
   }
@@ -100,8 +107,8 @@ export async function publishDeviceSshKeys(
     original = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     if (original.includes("\0")) throw new Error("Invalid SSH file.");
   }
-  const rendered = render(original, scope, keys);
+  const { text, published } = render(original, scope, keys, removeOnly);
   assertCurrent();
-  if (rendered === original) return;
-  await atomicWriteUserSelectedFile(target, Buffer.from(rendered), MAXIMUM_BYTES, assertCurrent);
+  if (text !== original) await atomicWriteUserSelectedFile(target, Buffer.from(text), MAXIMUM_BYTES, assertCurrent);
+  return published;
 }
