@@ -54,7 +54,10 @@ it.each(["aliyun-bailian-token-plan-cn", "aliyun-bailian-token-plan-team-cn"])(
       expect(providerPresetRuntime(preset, backend)).toEqual(providerPresetRuntime(priorPreset, backend));
       const peer = providerPresetRuntime(preset, backend)!.models.find(item => item.modelId === modelId)!;
       expect(peer.inputModalities).toEqual(backend === codex ? ["text"] : ["text", "image"]);
-      expect(peer.defaultEffort).toBeUndefined();
+      expect(peer.defaultEffort).toBe(backend === pi ? "high" : undefined);
+      expect(peer.thinkingLevels.filter(level => level.nativeLevel).map(level => level.effortId))
+        .toEqual(backend === pi ? ["low", "high", "max"] : []);
+      expect(peer.endpoint).not.toBe(origin + "/apps/anthropic");
     }
 
     const limited = providerPresetRuntime(preset, { ...claude, providerRuntimeSupport: {

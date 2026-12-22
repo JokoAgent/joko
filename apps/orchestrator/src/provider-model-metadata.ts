@@ -14,7 +14,8 @@ export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string 
   const catalog = publicProviderCatalogId(endpoint);
   if (catalog === undefined) return model;
   const declaration = publicProviderModel(catalog, model.id);
-  if (declaration === undefined || declaration.status === "retired") return model;
+  if (declaration === undefined || declaration.status === "retired"
+    || (backend !== "pi" && !declaration.agents.includes(backend))) return model;
   const stripTrailingSlash = (value: string): string => {
     let end = value.length;
     while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
@@ -22,17 +23,21 @@ export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string 
   };
   const profile = publicProviderInterfaces(catalog, endpoint, model.id).find(item => item.api === api
     && stripTrailingSlash(item.baseUrl) === stripTrailingSlash(endpoint));
-  const defaults = { ...declaration.baseDefaults, ...declaration.defaults, ...declaration.perBackend?.[backend], ...profile?.defaults };
+  const defaults = { ...declaration.baseDefaults, ...declaration.defaults, ...profile?.defaults, ...declaration.perBackend?.[backend] };
   const nativeApi = publicModelNativeApi(catalog, model.id, live.mode ?? defaults.mode);
   const efforts = live.efforts ?? defaults.efforts;
   const intent = live.defaultEffort === null || defaults.defaultEffort === undefined ? live.defaultEffort : defaults.defaultEffort;
   const offered = efforts === undefined ? undefined : thinkingLevels.filter(value => efforts.includes(value));
   const defaultEffort = !intent || offered === undefined || offered.includes(intent) ? intent
     : offered.filter(value => thinkingLevels.indexOf(value) <= thinkingLevels.indexOf(intent)).at(-1) ?? offered[0];
-  const capacity = catalog === "openai" ? declaration.baseDefaults.contextWindow ?? defaults.contextWindow : defaults.contextWindow;
+  // Pi tracks total API capacity and applies its working budget separately.
+  const capacity = catalog === "openai" && backend === "pi"
+    ? declaration.baseDefaults.contextWindow ?? defaults.contextWindow : defaults.contextWindow;
+  const ceiling = live.contextWindowMax;
+  const contextWindow = declaration.forceOverrides?.contextWindow ?? live.contextWindow
+    ?? (capacity === undefined || ceiling === undefined ? capacity ?? ceiling : Math.min(capacity, ceiling));
   return materializeDiscoveredModel(model, {
     mode: defaults.mode, name: defaults.name,
-    contextWindow: live.contextWindow ?? live.contextWindowMax ?? capacity,
     maxOutputTokens: defaults.maxOutputTokens,
     nativeApi: nativeApi === "anthropic-messages" || nativeApi === "openai-responses" || nativeApi === "openai-completions"
       || nativeApi === "google-generative-ai" ? nativeApi : undefined,
@@ -42,6 +47,7 @@ export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string 
     supportsTools: defaults.supportsToolCalls,
     supportsFastMode: defaults.supportsFastMode,
     ...live,
+    contextWindow,
     efforts,
     defaultEffort,
     ...(live.inputModalities === undefined || live.supportsImages !== undefined ? {} : { supportsImages: live.inputModalities.includes("image") })

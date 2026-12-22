@@ -12,6 +12,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CredentialManager, ProviderCatalogManager, type ManagedProviderRuntimeInput } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
+import { publicDiscoveryDefaults } from "./provider-model-metadata.js";
 import { cleanSetupCredentialJournal } from "./setup-credential-exchange.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -1036,6 +1037,33 @@ describe("ProviderCatalogManager", () => {
     } finally { store.close(); }
   });
 
+  it("keeps registry windows, live ceilings, forced limits and owner edits distinct", () => {
+    const official = "https://api.openai.com/v1";
+    const astra = { id: "gpt-6.3-astra", discoveredMetadata: { contextWindowMax: 1_050_000 } };
+    expect(publicDiscoveryDefaults(astra, official, "codex", "openai-responses")).toMatchObject({
+      contextWindow: 272_000, contextWindowMax: 1_050_000, defaultEffort: "high"
+    });
+    expect(publicDiscoveryDefaults({ ...astra, discoveredMetadata: { contextWindowMax: 97_000, efforts: ["medium", "max"] } },
+      official, "codex", "openai-responses")).toMatchObject({ contextWindow: 97_000, defaultEffort: "medium" });
+    expect(publicDiscoveryDefaults(astra, official + "/proxy", "codex", "openai-responses")).toBe(astra);
+    const grok = { id: "grok-4.7", discoveredMetadata: { contextWindow: 96_000, contextWindowMax: 120_000 } };
+    const forced = publicDiscoveryDefaults(grok, "https://api.x.ai/v1", "pi", "openai-responses");
+    expect(forced).toMatchObject({ contextWindow: 500_000, discoveredMetadata: grok.discoveredMetadata });
+    expect(forced).not.toHaveProperty("contextWindowMax");
+    expect(publicDiscoveryDefaults({ ...forced, metadataOverrides: ["contextWindow"], contextWindow: 80_000 },
+      "https://api.x.ai/v1", "pi", "openai-responses")).toMatchObject({ contextWindow: 80_000, contextWindowMax: 120_000 });
+  });
+
+  it("requires the actual product and a compatible backend when filling sparse model lists", () => {
+    const step = { id: "step-5", discoveredMetadata: {} };
+    expect(publicDiscoveryDefaults(step, "https://api.stepfun.com/", "claude-code", "anthropic-messages")?.name).toBe("Step 5");
+    expect(publicDiscoveryDefaults(step, "https://api.stepfun.com", "codex", "openai-responses")).toBe(step);
+    const spark = { id: "spark-x2.6-4b", discoveredMetadata: {} };
+    expect(publicDiscoveryDefaults(spark, "https://maas-api.cn-huabei-1.xf-yun.com/v2", "pi", "openai-completions").name)
+      .toBe("Spark-X2.6-4B");
+    expect(publicDiscoveryDefaults(spark, "https://api.siliconflow.com/v1", "pi", "openai-completions")).toBe(spark);
+  });
+
   it("projects public metadata into discovery and Pi's models.json while retaining live declarations and owner overrides", async () => {
     const { root, store, credentials } = await fixture();
     const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
@@ -1055,6 +1083,7 @@ describe("ProviderCatalogManager", () => {
         expect(String(request)).toBe(`${credentialOrigin}/v1/models`);
         expect(new Headers(init?.headers).get("authorization")).toBe("Bearer official-model-test-key");
         return Response.json({ data: [
+          { id: "gpt-6.3-astra" },
           { id: "gpt-6.2-sol" },
           { id: "gpt-6.1-sol", context_window: 240_000, input_modalities: ["text"], max_output_tokens: 9_000,
             reasoning: { supportedEfforts: ["low", "high"] }, supports_fast_mode: false },
@@ -1064,11 +1093,13 @@ describe("ProviderCatalogManager", () => {
       });
       const discovered = providers.get("pi", providerId);
       const modelById = (id: string) => discovered.provider.models.find(model => model.id === id);
+      expect(modelById("gpt-6.3-astra")).toMatchObject({ name: "GPT-6.3 Astra", contextWindow: 1_050_000,
+        maxTokens: 128_000, defaultEffort: "high", supportsFastMode: true, input: ["text", "image"] });
       expect(modelById("gpt-6.2-sol")).toMatchObject({ name: "GPT-6.2 Sol", contextWindow: 1_050_000,
-        contextWindowSource: "estimated", maxTokens: 128_000, reasoning: true, defaultEffort: "medium", input: ["text", "image"] });
+        contextWindowSource: "estimated", maxTokens: 128_000, reasoning: true, defaultEffort: "high", input: ["text", "image"] });
       expect(modelById("gpt-6.2-sol")?.discoveredMetadata).not.toHaveProperty("contextWindow");
       expect(modelById("gpt-6.1-sol")).toMatchObject({ contextWindow: 240_000, contextWindowSource: "declared",
-        maxTokens: 9_000, defaultEffort: "low", input: ["text"], supportsFastMode: false });
+        maxTokens: 9_000, defaultEffort: "high", input: ["text"], supportsFastMode: false });
       expect(modelById("gpt-5.6-sol")).toMatchObject({ name: "GPT-5.6-Sol", contextWindow: 1_050_000, maxTokens: 128_000 });
       expect(modelById("unlisted-model")).toMatchObject({ name: "unlisted-model", contextWindow: 128_000 });
       const models = discovered.provider.models.map(model => model.id === "gpt-6.2-sol"
@@ -1079,6 +1110,7 @@ describe("ProviderCatalogManager", () => {
       const generation = await providers.createPiGenerationSnapshot({ snapshotsRoot: join(root, "snapshots") });
       const native = JSON.parse(await readFile(join(generation.agentHome, "models.json"), "utf8")).providers[providerId].models;
       const nativeModel = (id: string) => native.find((entry: { id: string }) => entry.id === id);
+      expect(nativeModel("gpt-6.3-astra")).toMatchObject({ contextWindow: 1_050_000, maxTokens: 128_000, reasoning: true });
       expect(nativeModel("gpt-6.2-sol")).toMatchObject({ contextWindow: 720_000, maxTokens: 128_000, reasoning: true });
       expect(nativeModel("gpt-6.2-sol")).not.toHaveProperty("discoveredMetadata");
       expect(nativeModel("gpt-5.6-sol")).toMatchObject({ contextWindow: 1_050_000, maxTokens: 96_000 });

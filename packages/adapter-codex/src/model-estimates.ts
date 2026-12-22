@@ -18,6 +18,7 @@ export interface CodexModelEstimate {
 export const CODEX_MODEL_ESTIMATES_UPDATED_AT = Date.UTC(2026, 7, 29, 1, 20);
 
 const MODEL_ESTIMATES: Readonly<Record<string, CodexModelEstimate>> = Object.freeze({
+  "gpt-6.3-astra": { ...estimate(272_000, 128_000), updatedAt: Date.UTC(2026, 11, 18) },
   "gpt-6.2-sol": estimate(500_000, 128_000),
   "gpt-6.2-astra": estimate(272_000, 128_000),
   "gpt-6.1-terra": estimate(272_000, 128_000),

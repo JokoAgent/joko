@@ -298,7 +298,8 @@ function presetModel(model: PresetModel, catalogId: string, endpoint: string, co
   const override = model.engineOverrides?.[modelSource];
   const route = kind === "claude-code" && modelSource === kind ? override?.route : undefined;
   const routed = presetRouteInterface(route, interfaces);
-  const options = route !== undefined && routed === undefined ? model : { ...model, ...override };
+  const missingRoute = route !== undefined && routed === undefined;
+  const options = missingRoute ? model : { ...model, ...override };
   const api = compatibilityForWireProtocol(options.piApi);
   const preferred = kind === "pi" && declaration?.interfaces === undefined && api !== undefined
     ? interfaces.find(item => item.compatibility === api && (options.route === undefined || item.profile.baseUrl === options.route.baseUrl))?.profile
@@ -309,7 +310,8 @@ function presetModel(model: PresetModel, catalogId: string, endpoint: string, co
     ...(maximumOutput === undefined ? {} : { maxOutputTokens: maximumOutput }),
     ...(options.supportsImageInput === undefined ? {} : { supportsImageInput: options.supportsImageInput }),
     ...(options.reasoningEfforts === undefined ? {} : { efforts: options.reasoningEfforts }),
-    ...declaration?.defaults, ...declaration?.perBackend?.[kind], ...preferred?.defaults };
+    ...(missingRoute ? undefined : declaration?.defaults), ...preferred?.defaults,
+    ...declaration?.perBackend?.[kind], ...declaration?.forceOverrides };
   const thinking = supportsProviderField(backend, "modelThinkingLevels");
   const efforts = declared.efforts ?? options.reasoningEfforts ?? [];
   const canonicalEfforts = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -332,7 +334,7 @@ function presetModel(model: PresetModel, catalogId: string, endpoint: string, co
   return {
     ...defaults,
     modelId: model.id,
-    name: declaration?.defaults.name ?? model.name,
+    name: declaration?.defaults.name && declaration.defaults.name !== model.id ? declaration.defaults.name : model.name,
     mode: declared.mode ?? "chat",
     inputModalities: imageInput && supportsProviderField(backend, "modelInputModalities") ? ["text", "image"] : ["text"],
     contextWindowTokens: limits ? declared.contextWindow ?? model.contextWindow ?? defaults.contextWindowTokens : 0,

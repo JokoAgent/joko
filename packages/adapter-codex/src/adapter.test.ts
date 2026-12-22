@@ -1778,6 +1778,7 @@ describe("CodexBackendAdapter", () => {
       isDefault: model === "gpt-6.1-sol"
     });
     setup.fake.modelList = [
+      nativeModel("gpt-6.3-astra", "GPT-6.3 Astra", ["high", "ultra"]),
       nativeModel("gpt-6.2-sol", "GPT-6.2 Sol", ["high", "ultra"]),
       nativeModel("gpt-6.1-sol", "GPT-6.1 Sol"),
       nativeModel("gpt-6.1-terra", "GPT-6.1 Terra"),
@@ -1788,6 +1789,10 @@ describe("CodexBackendAdapter", () => {
     ];
 
     const descriptor = await setup.adapter.describe();
+    expect(descriptor.models.find(model => model.modelId === "gpt-6.3-astra")).toMatchObject({
+      contextWindow: 272_000, maxOutputTokens: 128_000, contextWindowSource: "estimated",
+      thinkingLevels: ["high", "ultra"], defaultEffort: "high", supportsFastMode: false, supportsUltrafastMode: false
+    });
     const sol = descriptor.models.find((model) => model.modelId === "gpt-6.2-sol")!;
     expect(sol).toMatchObject({
       contextWindow: 500_000,
