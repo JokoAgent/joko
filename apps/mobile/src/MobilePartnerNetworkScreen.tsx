@@ -704,10 +704,16 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       {members && admin && !denied && room?.state === "active" && room.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={JSON.stringify([federatedPartnerNetworkPinId(room), room.selfId])}
         m={contract.partnerGroupMessages(locale)} colors={colors} busy={busy || !foreground || !api} revision={room.revision} avatar={room.avatarSha256} picture={picture(room)}
         update={(value, signal) => action("group-avatar", "", "", undefined, { value, signal })} />}
-      {members && api && foreground && admin && room && snapshot?.room && contract.isJoinedPartnerNetworkGroup(room) &&
+      {members && api && foreground && room && (admin || room.allowMemberInvites) && snapshot?.room && contract.isJoinedPartnerNetworkGroup(room) &&
         <MobilePartnerNetworkInviteSettings key={JSON.stringify([api.ownerKey, federatedPartnerNetworkPinId(room), room.selfId])}
           api={api} room={room} colors={colors} locale={locale} busy={busy} refresh={() => { void load(); }} />}
       <TextInput accessibilityLabel={m.name} value={name} maxLength={120} onChangeText={setName} editable={admin && !busy && room?.state !== "dissolved"} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{admin && button(m.save, () => { void action("rename", "", name); }, busy || !name.trim() || name === room?.name)}
+      {admin && room?.state === "active" && ([
+        ["member-invites", room.allowMemberInvites, m.memberInvites], ["member-partners", room.allowMemberPartners, m.memberPartners]
+      ] as const).map(([name, checked, label]) => checked === undefined ? null :
+        <Pressable key={name} accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked, disabled: busy }} disabled={busy}
+          style={[styles.button, { borderColor: checked ? colors.accent : colors.border }]}
+          onPress={() => { void action(name, "", String(!checked)); }}><Text style={{ color: colors.ink }}>{label}</Text></Pressable>)}
       {self?.role === "owner" && self.state === "joined" && room?.state === "active" && contract.supportsNetworkMentionAudiences(room) && <Pressable accessibilityRole="switch" accessibilityState={{ checked: room.allowMentionAllPartners, disabled: busy }} disabled={busy}
         style={[styles.button, { borderColor: room.allowMentionAllPartners ? colors.accent : colors.border }]}
         onPress={() => { void action("partner-broadcast", "", String(!room.allowMentionAllPartners)); }}><Text style={{ color: colors.ink }}>{m.allowMentionAllPartners}</Text></Pressable>}
@@ -730,7 +736,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         {actor.kind === "partner" && actor.ownerId === room.selfId && button(m.removePartner, () => confirm("remove-partner", actor.id), busy)}
         {actor.kind === "human" && actor.id !== room.selfId && self?.role === "owner" && <>{button(m.transfer, () => confirm("set-role", actor.id, "owner"), busy)}{button(actor.role === "admin" ? m.member : m.admin, () => { void action("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }, busy)}</>}
         {actor.kind === "human" && actor.id !== room.selfId && admin && actor.role !== "owner" && button(m.remove, () => confirm("remove-member", actor.id), busy)}
-      </View>)}{self?.state === "joined" && room?.state === "active" && <><Text style={{ color: colors.muted }}>{m.addPartner}</Text>{owned.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready" && !room.members.some(actor => actor.state === "joined" && actor.ownerId === room.selfId && actor.partnerId === partner.partnerId)).map(partner => <View key={partner.partnerId}>{button(`${m.addPartner}: ${partner.displayName}`, () => { void action("add-partner", partner.partnerId); }, busy)}</View>)}</>}
+      </View>)}{self?.state === "joined" && room?.state === "active" && (admin || room.allowMemberPartners !== false) && <><Text style={{ color: colors.muted }}>{m.addPartner}</Text>{owned.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready" && !room.members.some(actor => actor.state === "joined" && actor.ownerId === room.selfId && actor.partnerId === partner.partnerId)).map(partner => <View key={partner.partnerId}>{button(`${m.addPartner}: ${partner.displayName}`, () => { void action("add-partner", partner.partnerId); }, busy)}</View>)}</>}
       {admin && room?.state !== "dissolved" && button(room?.state === "archived" ? m.restore : m.archive, () => confirm(room?.state === "archived" ? "restore" : "archive"), busy)}{self?.role === "owner" && room?.state !== "dissolved" && button(m.dissolve, () => confirm("dissolve"), busy)}{self?.state === "joined" && (self.role !== "owner" || room!.members.filter(actor => actor.kind === "human" && actor.role === "owner" && actor.state === "joined").length > 1 || room!.state === "dissolved") && button(m.leave, () => confirm("leave"), busy)}{button(m.removeList, () => { void action("remove-list"); }, busy)}
     </ScrollView></MobileKeyboardAvoidingView></SafeAreaView></Modal>
     {image && foreground && <MobileImageLightbox session={image} locale={locale} onClose={() => setImage(undefined)} onSave={async () => {}} />}

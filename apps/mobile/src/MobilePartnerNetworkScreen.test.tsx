@@ -686,6 +686,15 @@ it.each([0, 5])("preserves the remaining external room recipient when deleting t
   await fill("@all "); await click("Send");
   expect(f.send.mock.calls[0]![0]).toMatchObject({ mentions: start === 0 ? ["person"] : [], mentionAll: start === 5, mentionAllPartners: false });
 });
+it("switches member invitations and companion enrollment independently with the original revision", async () => {
+  const f = fixture();
+  f.room.allowMemberInvites = false; f.room.allowMemberPartners = true;
+  await mount(f); await click("Shared room"); await click("Group settings");
+  await click("Allow members to invite people");
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "member-invites", expectedRevision: f.room.revision, value: "true" }), expect.anything());
+  await click("Allow members to add their own companions");
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "member-partners", expectedRevision: f.room.revision, value: "false" }), expect.anything());
+});
 it("uses the same people and companion audiences on native sends and retries", async () => {
   const f = fixture(); f.room.allowMentionAllPartners = true;
   f.send.mockRejectedValueOnce(new ConnectError("reply lost", Code.Unavailable));

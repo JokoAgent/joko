@@ -140,6 +140,8 @@ message PartnerNetworkRoom {
   optional string avatar_sha256 = 28;
   bool supports_group_avatar = 29;
   bool supports_member_avatar = 30;
+  optional bool allow_member_invites = 31;
+  optional bool allow_member_partners = 32;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;

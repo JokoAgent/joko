@@ -1094,6 +1094,11 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
     {admin && room.state === "active" && room.supportsGroupAvatar && <PartnerGroupAvatarSettings m={wire.partnerGroupMessages(locale)} busy={busy} avatar={room.avatarSha256}
       picture={<NetworkAvatar api={api} room={room} />} update={changeAvatar} />}
     <label>{m.name}<input value={name} disabled={!admin || room.state === "dissolved" || busy} onChange={event => setName(event.target.value)} /></label><Button disabled={!admin || busy || name === room.name} onClick={() => { void manage("rename", "", name); }}>{m.save}</Button>
+    {admin && room.state === "active" && ([
+      ["member-invites", room.allowMemberInvites, m.memberInvites], ["member-partners", room.allowMemberPartners, m.memberPartners]
+    ] as const).map(([action, checked, label]) => checked === undefined ? null :
+      <label key={action} className="partner-group-check"><input type="checkbox" checked={checked} disabled={busy}
+        onChange={event => { void manage(action, "", String(event.currentTarget.checked)); }} />{label}</label>)}
     {owner && self?.state === "joined" && room.state === "active" && wire.supportsNetworkMentionAudiences(room) && <label className="partner-group-check"><input type="checkbox" checked={room.allowMentionAllPartners} disabled={busy}
       onChange={event => { void manage("partner-broadcast", "", String(event.currentTarget.checked)); }} />{m.allowMentionAllPartners}</label>}
     {admin && !room.singleSpeaker && <><label>{m.replyMode}<select value={room.replyMode} disabled={busy} onChange={event => { void manage("reply-mode", "", event.target.value); }}><option value="all">{m.all}</option><option value="mentioned">{m.mentioned}</option></select></label><label>{m.speakingMode}<select value={room.speakingMode} disabled={busy} onChange={event => { void manage("speaking-mode", "", event.target.value); }}><option value="auto">{m.auto}</option><option value="sequential">{m.sequential}</option></select></label></>}
@@ -1117,8 +1122,8 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
       {actor.kind === "human" && owner && actor.id !== room.selfId && <><Button disabled={busy} onClick={() => confirm("set-role", actor.id, "owner")}>{m.transfer}</Button><Button disabled={busy} onClick={() => { void manage("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }}>{actor.role === "admin" ? m.member : m.admin}</Button></>}
       {actor.kind === "human" && admin && actor.id !== room.selfId && actor.role !== "owner" && <Button disabled={busy} onClick={() => confirm("remove-member", actor.id)}>{m.remove}</Button>}
     </div>)}
-    {self?.state === "joined" && room.state === "active" && <label>{m.addPartner}<select value="" disabled={busy} onChange={event => { if (event.target.value) void manage("add-partner", event.target.value); }}><option value="">—</option>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready" && !room.members.some(actor => actor.ownerId === room.selfId && actor.partnerId === partner.id && actor.state === "joined")).map(partner => <option key={partner.id} value={partner.id}>{partner.displayName}</option>)}</select></label>}
-    {admin && room.state === "active" && room.availability === "available" &&
+    {self?.state === "joined" && (admin || room.allowMemberPartners !== false) && room.state === "active" && <label>{m.addPartner}<select value="" disabled={busy} onChange={event => { if (event.target.value) void manage("add-partner", event.target.value); }}><option value="">—</option>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready" && !room.members.some(actor => actor.ownerId === room.selfId && actor.partnerId === partner.id && actor.state === "joined")).map(partner => <option key={partner.id} value={partner.id}>{partner.displayName}</option>)}</select></label>}
+    {self?.state === "joined" && (admin || room.allowMemberInvites) && room.state === "active" && room.availability === "available" &&
       <NetworkInvitations key={room.selfId} api={api} target={target} room={room} m={m} busy={busy} />}
     {admin && room.state !== "dissolved" && <Button disabled={busy} onClick={() => confirm(room.state === "archived" ? "restore" : "archive")}>{room.state === "archived" ? m.restore : m.archive}</Button>}
     {owner && room.state !== "dissolved" && <Button disabled={busy} onClick={() => confirm("dissolve")}>{m.dissolve}</Button>}

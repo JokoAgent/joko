@@ -863,6 +863,17 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Group settings", view.element).click(); await settle(); });
     return async () => { await act(async () => { button("Invite people").click(); await settle(); }); };
   };
+  it("exposes only the original member invitation permission and hides companion enrollment", async () => {
+    const f = setup();
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: { ...room, allowMemberInvites: true, allowMemberPartners: false, members: [{ ...room.members[0]!, role: "member" }, room.members[1]!] }
+    } }));
+    const invite = await openInvitations(f);
+    expect(document.body.textContent).not.toContain("Allow members to invite people");
+    expect(document.body.textContent).not.toContain(wire.partnerNetworkMessages("en").addPartner);
+    await invite();
+    expect(f.api.invitePartnerNetwork).toHaveBeenCalledOnce();
+  });
   it.each(["copy", "revoke"])("rechecks an issued invitation on %s after the clock advances without a render", async action => {
     const f = setup(), now = Date.now(), writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));

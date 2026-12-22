@@ -159,6 +159,7 @@ export function partnerNetworkQueueWindow(steps: readonly { readonly status: str
 export function partnerNetworkMessages(locale: string) {
   return locale === "zh-CN" ? {
     hiddenGroups: "已隐藏的群聊", hiddenEmpty: "没有已隐藏的群聊", restoreList: "恢复到列表",
+    memberInvites: "允许普通成员邀请他人", memberPartners: "允许普通成员添加自己的伙伴",
     openGroup: "打开群聊", alreadyJoined: "你已加入这个群。", inviteExpired: "邀请已过期，请索取新链接。",
     inviteInvalid: "邀请链接无效或已失效。", inviteUntil: "有效期至 {date}", retryJoin: "重试加入",
     issuedExpired: "邀请已过期，请重新生成链接。", inviteCopied: "邀请链接已复制", inviteCopyFailed: "无法复制邀请链接，请重试。",
@@ -178,6 +179,7 @@ export function partnerNetworkMessages(locale: string) {
     addPartner: "邀请我的伙伴", removePartner: "带走我的伙伴", access: "伙伴群授权", accessNone: "仅主人使用", accessChat: "仅聊天", accessReadOnlyProject: "项目只读", accessAuto: "自动权限（不含完全免审批）", accessTools: "使用已有工具与私人资料", accessReadOnlyProjectWarning: "本群成员可让这个伙伴只读查看本群已绑定的本地项目目录，不能修改文件、执行命令、访问私人资料或导出工作区文件；回复对全群可见。", accessAutoWarning: "本群成员可让这个伙伴在自动权限上限内使用工具（不会继承主人的完全免审批），结果对全群可见。已经完成的外部操作无法撤销。", accessWarning: "本群成员可使用这个伙伴已有的工具与私人资料，结果对全群可见。原有审批仍有效，已经完成的外部操作无法撤销。", revoke: "撤销此链接", linkRevoked: "邀请链接已撤销", expires: "到期时间", reusable: "允许多次加入", oneDay: "一天", thirtyDays: "30 天", permanent: "有效期", stopped: "已停止", stop: "停止", continue: "继续讨论", quote: "引用回复", thread: "创建话题", replies: "话题", copy: "复制", reaction: "表情回应", attachment: "附件", upload: "添加附件", download: "下载", clearQuote: "取消引用", everyone: "所有人", mentions: "点名成员", replyMode: "回复方式", all: "大家都可以接话", mentioned: "只回复被点名的消息", speakingMode: "发言方式", auto: "同时想", sequential: "轮流说", executionFailed: "伙伴未能完成回复，可重新发消息或继续讨论。", destructive: "此操作会停止相关执行。历史按成员权限保留。", removed: "已退出", privateContext: "只有伙伴的主人能修改它的群授权。", joining: "加入结果待确认，请使用原邀请与同一次请求重试。"
   } : {
     hiddenGroups: "Hidden groups", hiddenEmpty: "No hidden groups", restoreList: "Restore to list",
+    memberInvites: "Allow members to invite people", memberPartners: "Allow members to add their own companions",
     openGroup: "Open group", alreadyJoined: "You already belong to this group.", inviteExpired: "This invitation expired. Ask for a new link.",
     inviteInvalid: "This invitation is invalid or no longer available.", inviteUntil: "Valid until {date}", retryJoin: "Retry joining",
     issuedExpired: "Invitation expired. Create a new link.", inviteCopied: "Invitation copied", inviteCopyFailed: "Could not copy the invitation. Try again.",

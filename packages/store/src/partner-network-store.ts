@@ -28,6 +28,7 @@ export interface NetworkRoom {
   state: "active" | "archived" | "dissolved"; members: NetworkActor[]; latestSequence: number;
   replyMode: "all" | "mentioned"; speakingMode: "auto" | "sequential"; updatedAt: number; organizerId?: string;
   singleSpeaker?: boolean; allowMentionAllPartners?: boolean; avatarSha256?: string;
+  allowMemberInvites?: boolean; allowMemberPartners?: boolean;
 }
 export interface NetworkAttachment { id: string; name: string; mediaType: string; sizeBytes: number; }
 export interface NetworkTaskCard {
@@ -43,7 +44,7 @@ export interface NetworkMessage {
   eventActorId?: string; threadShareId?: string; task?: NetworkTaskCard; capabilityNoticeCode?: string;
   planId?: string; mentionAll?: boolean;
 }
-export interface NetworkLink { id: string; roomId: string; state: "active" | "revoked" | "consumed"; digest: string; expiresAt: number | null; reusable: boolean; }
+export interface NetworkLink { issuerId?: string; issuerRevision?: number; id: string; roomId: string; state: "active" | "revoked" | "consumed"; digest: string; expiresAt: number | null; reusable: boolean; }
 export interface NetworkReader { format: 1; actorId: string; threadRootId: string; readSequence: number; following: boolean; }
 interface NetworkFailureReader { baseline: number; dismissed: string[]; }
 export interface NetworkExecution {
@@ -137,6 +138,8 @@ export class PartnerNetworkStore {
   #check(room: NetworkRoom): NetworkRoom {
     if (room.format !== 1 || !Number.isSafeInteger(room.revision) || room.revision < 1 || !Array.isArray(room.members)
       || !["active", "archived", "dissolved"].includes(room.state) || !Number.isSafeInteger(room.latestSequence) || room.latestSequence < 0
+      || room.allowMemberInvites !== undefined && typeof room.allowMemberInvites !== "boolean"
+      || room.allowMemberPartners !== undefined && typeof room.allowMemberPartners !== "boolean"
       || room.avatarSha256 !== undefined && !/^[a-f0-9]{64}$/u.test(room.avatarSha256)
       || !room.members.every(member => ["human", "partner"].includes(member.kind) && ["joined", "left", "removed"].includes(member.state)
         && ["owner", "admin", "member"].includes(member.role) && ["none", "chat", "read-only-project", "auto", "tools"].includes(member.guestAccess)
@@ -221,12 +224,27 @@ export class PartnerNetworkStore {
       return this.#put("host", `room:${room.id}`, room);
     });
   }
+  assertCanInvite(roomId: string, actorId: string) {
+    const { room, actor } = this.assertJoined(roomId, actorId);
+    this.#active(room);
+    if (!room.allowMemberInvites) this.#admin(actor);
+    return { room, actor };
+  }
+  #withdrawMemberLinks(room: NetworkRoom) {
+    for (const link of this.#rows<NetworkLink>("host", "link:")) {
+      if (link.roomId !== room.id || link.state !== "active" || !link.issuerId) continue;
+      const issuer = room.members.find(member => member.id === link.issuerId && member.kind === "human" && member.state === "joined");
+      if (!issuer || issuer.accessRevision !== link.issuerRevision || issuer.role === "member" && !room.allowMemberInvites) {
+        this.#put("host", "link:" + link.digest, { ...link, state: "revoked" });
+      }
+    }
+  }
   invite(input: { operationId: string; roomId: string; actorId: string; expectedRevision: number; digest: string; reusable: boolean; lifetimeMs: number }): NetworkLink {
-    this.#admin(this.assertJoined(input.roomId, input.actorId).actor);
+    this.assertCanInvite(input.roomId, input.actorId);
     return this.operation(input.roomId, input.actorId, input.operationId, { ...input, digest: undefined }, () => {
-      const { room, actor } = this.assertJoined(input.roomId, input.actorId); this.#active(room); this.#admin(actor); this.#revision(room, input.expectedRevision);
+      const { room, actor } = this.assertCanInvite(input.roomId, input.actorId); this.#revision(room, input.expectedRevision);
       if (!/^[a-f0-9]{64}$/u.test(input.digest) || !Number.isSafeInteger(input.lifetimeMs) || input.lifetimeMs !== 0 && input.lifetimeMs < 60_000 || input.lifetimeMs > 30 * 86400_000 || input.lifetimeMs === 0 && !input.reusable) throw new PartnerNetworkStoreError("invalid");
-      const link: NetworkLink = { id: randomUUID(), roomId: room.id, digest: input.digest, state: "active", reusable: input.reusable, expiresAt: input.lifetimeMs === 0 ? null : this.now() + input.lifetimeMs };
+      const link: NetworkLink = { id: randomUUID(), roomId: room.id, issuerId: actor.id, issuerRevision: actor.accessRevision, digest: input.digest, state: "active", reusable: input.reusable, expiresAt: input.lifetimeMs === 0 ? null : this.now() + input.lifetimeMs };
       this.#put("host", `link:${input.digest}`, link); return link;
     });
   }
@@ -289,7 +307,7 @@ export class PartnerNetworkStore {
         this.#writeReader(room, actor, input); return this.#save(room);
       }
       this.#revision(room, input.expectedRevision);
-      if (["rename", "archive", "restore", "dissolve", "remove-member", "set-role", "revoke-link", "reply-mode", "speaking-mode", "organizer"].includes(input.action)) this.#admin(actor);
+      if (["rename", "archive", "restore", "dissolve", "remove-member", "set-role", "member-invites", "member-partners", "reply-mode", "speaking-mode", "organizer"].includes(input.action)) this.#admin(actor);
       if (room.state === "dissolved" && input.action !== "leave") throw new PartnerNetworkStoreError("denied");
       switch (input.action) {
         case "restore-list":
@@ -328,7 +346,15 @@ export class PartnerNetworkStore {
           if (target.id === actor.id && input.value !== "owner" && room.members.filter(member => member.role === "owner" && member.state === "joined").length < 2) throw new PartnerNetworkStoreError("denied", "Transfer ownership or dissolve the group before leaving.");
           target.role = input.value as NetworkActor["role"]; if (input.value === "owner" && target.id !== actor.id) actor.role = "member"; break;
         case "nickname": if (!target || target.id !== actor.id && target.ownerId !== actor.id) throw new PartnerNetworkStoreError("denied"); target.nickname = networkText(input.value.trim(), 128, true); break;
-        case "add-partner": this.#active(room); if (!input.partner) throw new PartnerNetworkStoreError("invalid"); this.#addPartner(room, actor.id, input.partner); break;
+        case "member-invites":
+        case "member-partners":
+          this.#active(room);
+          if (input.value !== "true" && input.value !== "false") throw new PartnerNetworkStoreError("invalid");
+          if (input.action === "member-invites") room.allowMemberInvites = input.value === "true";
+          else room.allowMemberPartners = input.value === "true";
+          break;
+        case "add-partner": this.#active(room); if (room.allowMemberPartners === false) this.#admin(actor);
+          if (!input.partner) throw new PartnerNetworkStoreError("invalid"); this.#addPartner(room, actor.id, input.partner); break;
         case "remove-partner": if (!target || target.kind !== "partner" || target.ownerId !== actor.id) throw new PartnerNetworkStoreError("denied"); target.state = "left"; target.accessRevision++; this.#cancel(room.id, target.id); break;
         case "set-access": if (!target || target.kind !== "partner" || target.ownerId !== actor.id || target.state !== "joined" || !["none", "chat", "read-only-project", "auto", "tools"].includes(input.value)) throw new PartnerNetworkStoreError("denied");
           target.guestAccess = input.value as NetworkActor["guestAccess"]; target.accessRevision++; this.#cancel(room.id, target.id); break;
@@ -363,7 +389,9 @@ export class PartnerNetworkStore {
           break;
         }
         case "revoke-link": { const link = this.#rows<NetworkLink>("host", "link:").find(item => item.roomId === room.id && item.id === input.value);
-          if (!link) throw new PartnerNetworkStoreError("not_found"); this.#put("host", `link:${link.digest}`, { ...link, state: "revoked" }); break; }
+          if (!link) throw new PartnerNetworkStoreError("not_found");
+          if (link.issuerId !== actor.id || link.issuerRevision !== actor.accessRevision) this.#admin(actor);
+          this.#put("host", `link:${link.digest}`, { ...link, state: "revoked" }); break; }
         case "reply-mode": if (room.singleSpeaker || !["all", "mentioned"].includes(input.value)) throw new PartnerNetworkStoreError("invalid"); room.replyMode = input.value as NetworkRoom["replyMode"]; break;
         case "speaking-mode": if (room.singleSpeaker || !["auto", "sequential"].includes(input.value)) throw new PartnerNetworkStoreError("invalid"); room.speakingMode = input.value as NetworkRoom["speakingMode"]; break;
         case "partner-broadcast":
@@ -387,6 +415,7 @@ export class PartnerNetworkStore {
           if (!source || !this.canContinue(room.id, input.value)) throw new PartnerNetworkStoreError("not_found"); this.#cancel(room.id); this.#queue(room, actor.id, source, randomUUID()); break; }
         default: throw new PartnerNetworkStoreError("invalid");
       }
+      if (["member-invites", "set-role", "leave", "remove-member"].includes(input.action)) this.#withdrawMemberLinks(room);
       return this.#save(room);
     });
     // A replayed receipt must not make a newer hidden room visible again.

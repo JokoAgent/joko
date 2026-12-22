@@ -156,6 +156,37 @@ describe("Built-in conversation authority and execution", () => {
     await f.manage("set-role", f.joined.selfId, "member");
     await expect(f.foreign.manage(reset, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
+  it("separates inviting people from adding companions and revokes member links without affecting manager links", async () => {
+    const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
+    const revision = () => BigInt(f.host.storage.get(roomId).revision);
+    const issue = (operationId: string) => f.foreign.invite(create(contract.InvitePartnerNetworkRequestSchema,
+      { ...target, operationId, expectedRevision: revision(), reusable: true }), authority());
+    const manage = (action: string, value: string, actorId = "") => f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
+      { ...target, operationId: crypto.randomUUID(), action, value, actorId, expectedRevision: revision() }), authority());
+    expect(f.joined).toMatchObject({ allowMemberInvites: false, allowMemberPartners: true });
+    await expect(issue("before")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(manage("member-invites", "true")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await f.manage("member-invites", "", "true");
+    await f.manage("member-partners", "", "false");
+    const own = await f.owner.invitePartnerNetwork({ roomId, operationId: "manager-link", expectedRevision: revision(), reusable: true });
+    const first = await issue("first");
+    await expect(manage("revoke-link", own.link!.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await manage("revoke-link", first.link!.id);
+    expect(() => f.host.inspect(first.invitation)).toThrow();
+    await expect(manage("add-partner", "", f.partner.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const second = await issue("second");
+    await f.manage("member-invites", "", "false");
+    await expect(issue("second")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await f.manage("member-invites", "", "true");
+    expect(() => f.host.inspect(second.invitation)).toThrow();
+    expect(f.host.inspect(own.invitation).link?.state).toBe("active");
+    await f.manage("member-partners", "", "true");
+    const added = await manage("add-partner", "", f.partner.id);
+    expect(added.members.some(row => row.kind === "partner" && row.ownerId === f.joined.selfId)).toBe(true);
+    const last = await issue("last");
+    await manage("leave", "");
+    expect(() => f.host.inspect(last.invitation)).toThrow();
+  }, 15_000);
   it("keeps room member photos separate from the group and rejects other writers, stale reads and departed members", async () => {
     const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
     const jpeg = await sharp({ create: { width: 512, height: 512, channels: 3, background: "blue" } }).jpeg().toBuffer();

@@ -24,6 +24,7 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt), unread: self !== undefined && self.unreadSequence > self.readSequence,
     organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
+    allowMemberInvites: room.allowMemberInvites === true, allowMemberPartners: room.allowMemberPartners !== false,
     supportsOccupiedExecutionClaims: true, supportsAutoGuestAccess: true, supportsGroupAvatar: true, supportsMemberAvatar: true,
     ...(self?.state === "joined" && room.state !== "dissolved" && room.avatarSha256 ? { avatarSha256: room.avatarSha256 } : {}) });
 }
@@ -99,8 +100,7 @@ export class PartnerNetworkHost {
       serverId: this.options.serverId, origin: this.#origin(), partners: request.partnerIds.map(id => this.options.partner(id)) }), this.selfId);
   }
   invite(request: contract.InvitePartnerNetworkRequest, actorId: string): contract.InvitePartnerNetworkResponse {
-    const authority = this.storage.assertJoined(request.roomId, actorId).actor;
-    if (!["owner", "admin"].includes(authority.role)) throw new PartnerNetworkStoreError("denied");
+    this.storage.assertCanInvite(request.roomId, actorId);
     const key = networkHash([request.roomId, actorId, request.operationId]), fingerprint = networkHash([request.roomId, actorId, request.expectedRevision.toString(), request.reusable, request.lifetimeMs.toString()]);
     const old = this.#invites.get(key);
     if (old) {
