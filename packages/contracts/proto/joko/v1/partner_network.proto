@@ -165,6 +165,8 @@ message PartnerNetworkRoom {
   bool supports_topic_reply_rules = 42;
   // Absent when the authority cannot configure standard chat reply threads.
   optional bool reply_in_thread = 43;
+  // Omitted by legacy rooms. Does not grant companion broadcasts.
+  optional bool allow_member_mention_all = 44;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;

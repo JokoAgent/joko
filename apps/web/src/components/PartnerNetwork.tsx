@@ -660,6 +660,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       ? { actorIds: original.mentions, all: original.mentionAll, allPartners: original.mentionAllPartners }
       : parsed.mentions;
     const targetIds = resolved.actorIds, all = resolved.all;
+    if (all && !wire.canMentionEveryoneInNetwork(room)) { setError(m.memberBroadcastDisabled); return; }
     if (resolved.allPartners && !room?.allowMentionAllPartners) { setError(m.partnerBroadcastDisabled); return; }
     preparingSend.current = true; setBusy(true);
     try {
@@ -925,7 +926,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       }} />
       {attachments.filter(attachment => !picked.some(item => item.id === attachment.id)).map(attachment => <span key={attachment.id}>{attachment.name} <Button type="button" onClick={() => setAttachments(previous => previous.filter(item => item.id !== attachment.id))}>×</Button></span>)}
       <textarea ref={editor} aria-label={m.message} placeholder={speakingName ? m.notesForSpeaker : m.message} value={draft} maxLength={8000} disabled={!allowed} onBeforeInput={event => { selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }} onSelect={event => { const { selectionStart: start, selectionEnd: end } = event.currentTarget; selection.current = { start, end }; setCaret(start === end ? end : undefined); }} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); void upload(Array.from(event.clipboardData.files)); } }} onChange={event => { editDraft(event.target.value); setCaret(event.target.selectionEnd); }} />
-      <details open={mentionQuery ? true : undefined}><summary>{m.mentions}</summary>{searchMentions(mentionQuery?.query ?? "").map(member => <Button type="button" key={member.id} onClick={() => pickMention(member.id)}>{`@${wire.partnerNetworkActorName(member, room!)}`}</Button>)}<Button type="button" onClick={() => pickMention()}>{m.everyone}</Button>
+      <details open={mentionQuery ? true : undefined}><summary>{m.mentions}</summary>{searchMentions(mentionQuery?.query ?? "").map(member => <Button type="button" key={member.id} onClick={() => pickMention(member.id)}>{`@${wire.partnerNetworkActorName(member, room!)}`}</Button>)}{wire.canMentionEveryoneInNetwork(room) && <Button type="button" onClick={() => pickMention()}>{m.everyone}</Button>}
         {room?.allowMentionAllPartners && <Button type="button" onClick={() => pickMention(undefined, m.allPartners)}>{m.allPartners}</Button>}</details>
       {!thread && !topic.post && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
       <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || topic.blocked || sendDelay > 0 || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{topic.post ? m.newTopic : m.send}</Button></div>
@@ -1194,6 +1195,7 @@ function NetworkSettings({ applications, total, api, target, room, partners, m, 
       </section>)}
     </>}
     {admin && room.state === "active" && ([
+      ["member-broadcast", room.allowMemberMentionAll, m.memberBroadcast],
       ["reply-in-thread", room.chatMode === "topic" ? undefined : room.replyInThread, m.replyInThread],
       ["member-invites", room.allowMemberInvites, m.memberInvites], ["member-partners", room.allowMemberPartners, m.memberPartners]
     ] as const).map(([action, checked, label]) => checked === undefined ? null :

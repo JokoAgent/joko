@@ -899,6 +899,22 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Group settings", view.element).click(); await settle(); });
     return async () => { await act(async () => { button("Invite people").click(); await settle(); }); };
   };
+  it("blocks typed and picked human broadcasts without hiding the independent companion audience", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: { ...room, allowMemberMentionAll: false, allowMentionAllPartners: true,
+        members: [{ ...room.members[0]!, role: "member" }, room.members[1]!] }
+    } }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const labels = Array.from(view.element.querySelectorAll("button"), item => item.textContent);
+    expect(labels).not.toContain(m.everyone);
+    expect(labels).toContain(m.allPartners);
+    await fill(view.element.querySelector("textarea")!, "@Everyone hello");
+    await act(async () => { button(m.send, view.element).click(); await settle(); });
+    expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
+    expect(view.element.textContent).toContain(m.memberBroadcastDisabled);
+    expect(view.element.querySelector("textarea")!.value).toBe("@Everyone hello");
+  });
   it("confirms the atomic topic switch and allows reply rules on a single-speaker group", async () => {
     const f = setup(), m = wire.partnerNetworkMessages("en");
     f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {

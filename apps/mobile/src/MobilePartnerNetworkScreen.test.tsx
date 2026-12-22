@@ -808,6 +808,27 @@ it.each([0, 5])("preserves the remaining external room recipient when deleting t
   await fill("@all "); await click("Send");
   expect(f.send.mock.calls[0]![0]).toMatchObject({ mentions: start === 0 ? ["person"] : [], mentionAll: start === 5, mentionAllPartners: false });
 });
+it("keeps a denied phone broadcast as a draft while preserving companion mentions", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.members[0]!.role = "member"; f.room.allowMemberMentionAll = false; f.room.allowMentionAllPartners = true;
+  const { container } = await mount(f); await click(f.room.name);
+  expect(container.textContent).not.toContain("@Everyone");
+  expect(container.textContent).toContain("@All companions");
+  await fill("@Everyone hello"); await click(m.send);
+  expect(f.send).not.toHaveBeenCalled();
+  expect(container.textContent).toContain(m.memberBroadcastDisabled);
+  expect(container.querySelector<HTMLInputElement>('input[aria-label="Message"]')!.value).toBe("@Everyone hello");
+});
+it("lets an admin enable human broadcasts without changing the owner-only companion permission", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.members[0]!.role = "admin"; f.room.allowMemberMentionAll = false; f.room.supportsMentionAudiences = true;
+  const { container } = await mount(f); await click(f.room.name);
+  expect(container.textContent).toContain("@Everyone");
+  await click(m.settings);
+  expect(container.textContent).not.toContain(m.allowMentionAllPartners);
+  await click(m.memberBroadcast);
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "member-broadcast", expectedRevision: 1n, value: "true" }), expect.anything());
+});
 it("switches member invitations and companion enrollment independently with the original revision", async () => {
   const f = fixture();
   f.room.allowMemberInvites = false; f.room.allowMemberPartners = true;

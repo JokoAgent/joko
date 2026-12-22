@@ -384,6 +384,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (!previous && !retainedRequest && ambiguousLabels[0]) {
       setError(contract.partnerGroupMessages(locale).ambiguousMention.replace("{name}", () => ambiguousLabels[0]!)); return;
     }
+    if (!previous && !retainedRequest && resolved.all && !contract.canMentionEveryoneInNetwork(room)) { setError(m.memberBroadcastDisabled); return; }
     if (!previous && !retainedRequest && resolved.allPartners && !room?.allowMentionAllPartners) { setError(m.partnerBroadcastDisabled); return; }
     const input = previous?.request ?? retainedRequest ?? create(contract.SendPartnerNetworkRequestSchema, { ...target, threadRootId: thread, quoteId, operationId: request.current.id, text: draft,
       ...(room?.chatMode ? { topicTitle: title, topicPost: topic.post } : {}),
@@ -717,7 +718,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {sendDelay > 0 && <Text style={{ color: colors.muted }}>{m.slowmodeWait.replace("{seconds}", String(sendDelay))}</Text>}
           {!!quoteId && <View><Text style={{ color: colors.muted }}>{messages.find(row => row.id === quoteId && !row.deleted)?.text.slice(0, 120) || m.quote}</Text>
             {button(m.clearQuote, () => { draftVersion.current++; setQuoteId(""); }, busy)}</View>}
-          <ScrollView horizontal keyboardShouldPersistTaps="handled">{button(`@${m.everyone}`, () => pickMention(), !canSend)}
+          <ScrollView horizontal keyboardShouldPersistTaps="handled">{contract.canMentionEveryoneInNetwork(room) && button(`@${m.everyone}`, () => pickMention(), !canSend)}
           {room?.allowMentionAllPartners && button(`@${m.allPartners}`, () => pickMention(undefined, m.allPartners), !canSend)}
           {searchMembers(mentionQuery?.query ?? "").filter(actor => actor.id !== room?.selfId).map(actor => <Pressable accessibilityRole="button" accessibilityState={{ selected: mentions.includes(actor.id) }} key={actor.id} disabled={!canSend || busy} onPress={() => pickMention(actor.id)} style={[styles.button, { borderColor: mentions.includes(actor.id) ? colors.accent : colors.border }]}><Text style={{ color: colors.ink }}>@{contract.partnerNetworkActorName(actor, room!)}</Text></Pressable>)}</ScrollView><TextInput ref={editor} selection={forcedSelection} accessibilityLabel={m.message} multiline maxLength={8000} value={draft} onChangeText={editDraft}
             onSelectionChange={event => { const selection = event.nativeEvent.selection; mentionSelection.current = selection;
@@ -808,6 +809,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         </View>)}
       </>}
       {admin && room?.state === "active" && ([
+        ["member-broadcast", room.allowMemberMentionAll, m.memberBroadcast],
         ["reply-in-thread", room.chatMode === "topic" ? undefined : room.replyInThread, m.replyInThread],
         ["member-invites", room.allowMemberInvites, m.memberInvites], ["member-partners", room.allowMemberPartners, m.memberPartners]
       ] as const).map(([name, checked, label]) => checked === undefined ? null :

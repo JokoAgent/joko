@@ -28,6 +28,7 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     readSequence: BigInt(self?.readSequence ?? 0), selfId, joinId, replyMode: room.replyMode, speakingMode: room.speakingMode,
     removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt), unread: self !== undefined && self.unreadSequence > self.readSequence,
     organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
+    allowMemberMentionAll: room.allowMemberMentionAll === true,
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
     ...(self?.state === "joined" && room.state === "active" ? { publicAddress: room.publicAddress ?? "" } : {}),
     ...(self?.state === "joined" && room.state === "active"

@@ -474,6 +474,11 @@ describe("mounted Partner collaboration product chain", () => {
     const get = () => owner.getPartnerNetwork({ roomId: room.id });
     await settings.waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
+    const everyone = settings.getByRole("checkbox", { name: "Allow members to mention everyone" });
+    expect(await everyone.isChecked()).toBe(false);
+    await everyone.click();
+    await waitFor(get, value => value.snapshot?.room?.allowMemberMentionAll === true &&
+      !value.snapshot.room.allowMentionAllPartners, "the independent human mention permission");
     expect(await threads.isChecked()).toBe(false);
     await threads.click();
     await waitFor(get, value => value.snapshot?.room?.replyInThread === true, "the current group thread preference");

@@ -201,6 +201,34 @@ describe("Built-in conversation authority and execution", () => {
     await expect(post("stale-topic")).rejects.toMatchObject({ code: Code.Aborted });
   });
 
+  it("checks human broadcasts at the original host and preserves accepted sends after the member switch changes", async () => {
+    const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
+    const broadcast = (operationId: string) => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { ...target, operationId, text: "@Everyone", mentionAll: true }), authority());
+    const set = (value: string) => f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
+      { ...target, action: "member-broadcast", operationId: crypto.randomUUID(), value, expectedRevision: BigInt(f.host.storage.get(roomId).revision) }), authority());
+    expect(f.joined.allowMemberMentionAll).toBe(false);
+    await expect(set("true")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(broadcast("original")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const direct = await f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { ...target, operationId: "direct", text: "@Owner", mentions: [f.room.selfId] }), authority());
+    expect(direct.mentions).toEqual([f.room.selfId]);
+    await f.manage("member-broadcast", "", "true");
+    const original = await broadcast("original");
+    expect(original.mentions).toEqual([f.room.selfId]);
+    expect(f.host.storage.executions(roomId).some(job => job.sourceMessageId === original.id)).toBe(false);
+    expect(f.host.storage.get(roomId).allowMentionAllPartners).toBeFalsy();
+    await f.manage("member-broadcast", "", "false");
+    expect(await broadcast("original")).toEqual(original);
+    await expect(broadcast("revoked")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await f.manage("set-role", f.joined.selfId, "admin");
+    expect((await broadcast("admin")).mentions).toEqual([f.room.selfId]);
+    expect((await set("true")).allowMemberMentionAll).toBe(true);
+    await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
+      { ...target, action: "partner-broadcast", operationId: "separate", value: "true",
+        expectedRevision: BigInt(f.host.storage.get(roomId).revision) }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+  });
+
   it("pins standard companion replies to the sending message across settings changes and lost receipts", async () => {
     const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
     const actor = f.room.members.find(member => member.kind === "partner")!;

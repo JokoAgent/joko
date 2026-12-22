@@ -324,6 +324,9 @@ export class PartnerNetworkHome {
       || request.action === "member-partners" && this.#public(row).allowMemberPartners === undefined) {
       throw new ConnectError("The group has not advertised invitation permissions.", Code.FailedPrecondition);
     }
+    if (request.action === "member-broadcast" && this.#public(row).allowMemberMentionAll === undefined) {
+      throw new ConnectError("The group has not advertised member broadcasts.", Code.FailedPrecondition);
+    }
     if (request.action === "partner-broadcast" && !contract.supportsNetworkMentionAudiences(this.#public(row))) throw new ConnectError("This room authority has not advertised companion broadcasts.", Code.FailedPrecondition);
     if (request.action === "member-avatar" && !this.#public(row).supportsMemberAvatar) throw new ConnectError("Member photos are unavailable in this room.", Code.FailedPrecondition);
     if (request.action === "group-avatar" && !this.#public(row).supportsGroupAvatar) throw new ConnectError("This room authority has not advertised group avatars.", Code.FailedPrecondition);

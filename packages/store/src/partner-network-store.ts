@@ -28,7 +28,7 @@ export interface NetworkRoom {
   format: 1; id: string; name: string; hostServerId: string; hostOrigin: string; revision: number;
   state: "active" | "archived" | "dissolved"; members: NetworkActor[]; latestSequence: number;
   replyMode: "all" | "mentioned"; speakingMode: "auto" | "sequential"; updatedAt: number; organizerId?: string;
-  singleSpeaker?: boolean; allowMentionAllPartners?: boolean; avatarSha256?: string;
+  singleSpeaker?: boolean; allowMemberMentionAll?: boolean; allowMentionAllPartners?: boolean; avatarSha256?: string;
   allowMemberInvites?: boolean; allowMemberPartners?: boolean;
   joinVerification?: "open" | "approval" | "closed";
   publicAddress?: string; publicAddressId?: string;
@@ -174,6 +174,7 @@ export class PartnerNetworkStore {
       || room.topicPostSlowmodeSeconds !== undefined && (!Number.isInteger(room.topicPostSlowmodeSeconds) || room.topicPostSlowmodeSeconds < 0 || room.topicPostSlowmodeSeconds > 86_400)
       || room.slowmodeSeconds !== undefined && (!Number.isInteger(room.slowmodeSeconds) || room.slowmodeSeconds < 0 || room.slowmodeSeconds > 86_400)
       || room.joinVerification !== undefined && !["open", "approval", "closed"].includes(room.joinVerification)
+      || room.allowMemberMentionAll !== undefined && typeof room.allowMemberMentionAll !== "boolean"
       || room.allowMemberInvites !== undefined && typeof room.allowMemberInvites !== "boolean"
       || room.allowMemberPartners !== undefined && typeof room.allowMemberPartners !== "boolean"
       || room.avatarSha256 !== undefined && !/^[a-f0-9]{64}$/u.test(room.avatarSha256)
@@ -576,6 +577,11 @@ export class PartnerNetworkStore {
           this.#put("host", `link:${link.digest}`, { ...link, state: "revoked" }); break; }
         case "reply-mode": this.#active(room); if (!["all", "mentioned"].includes(input.value)) throw new PartnerNetworkStoreError("invalid"); room.replyMode = input.value as NetworkRoom["replyMode"]; break;
         case "speaking-mode": if (room.singleSpeaker || !["auto", "sequential"].includes(input.value)) throw new PartnerNetworkStoreError("invalid"); room.speakingMode = input.value as NetworkRoom["speakingMode"]; break;
+        case "member-broadcast":
+          this.#active(room); this.#admin(actor);
+          if (input.value !== "true" && input.value !== "false") throw new PartnerNetworkStoreError("invalid");
+          room.allowMemberMentionAll = input.value === "true";
+          break;
         case "partner-broadcast":
           if (actor.role !== "owner") throw new PartnerNetworkStoreError("denied");
           this.#active(room);
@@ -665,6 +671,7 @@ export class PartnerNetworkStore {
       const text = networkText(input.text, 8_000, true); if (!text.trim() && !input.attachments.length || input.attachments.length > 20) throw new PartnerNetworkStoreError("invalid");
       const joined = room.members.filter(member => member.state === "joined");
       if (input.mentions.length > 100 || input.mentions.some(id => !joined.some(member => member.id === id))) throw new PartnerNetworkStoreError("changed", "A mentioned member has left. Edit the message before sending.");
+      if (input.mentionAll && !room.allowMemberMentionAll) this.#admin(actor);
       if (input.mentionAllPartners && !room.allowMentionAllPartners) throw new PartnerNetworkStoreError("invalid", "Mentioning all companions is disabled in this group.");
       const root = input.threadRootId ? this.message(room.id, input.threadRootId) : undefined;
       if (root && (root.deleted || root.threadRootId || input.forcePlan)) throw new PartnerNetworkStoreError("invalid");
