@@ -2859,7 +2859,10 @@ export class MobileClient {
         throw new Error("The group attachment owner changed.");
       }
     };
-    return { photoLibrary, pick: async (source, existing, signal, assets) => {
+    return { photoLibrary, profileId, shareOwner: this.#partnerPrivateCredentialKey(credential)!, adopt: (file, signal) => {
+      current(signal);
+      return new MobileNetworkFile(file, files, profileId, newId);
+    }, pick: async (source, existing, signal, assets) => {
       current(signal);
       const stage = async () => {
         if (typeof source !== "string") return new MobileComposerImagePaste(files).stage(profileId, existing, policy, source.images, newId, signal);

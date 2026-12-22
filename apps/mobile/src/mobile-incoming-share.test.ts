@@ -658,6 +658,28 @@ describe("mobile incoming-share plan and durable commit", () => {
     expect(acknowledge).not.toHaveBeenCalled();
   });
 
+  it("recovers a network share destination after an uncertain native acknowledgement without staging twice", async () => {
+    const groupId = "network_" + "a".repeat(64), owner = "profile/device/home";
+    const original = mobilePartnerGroupIncomingShareControls(profileId, groupId, owner);
+    const inbox = new MobileIncomingShareInbox(nativeDriver([{ ...rawBatch(batchOne), items: [readyItem(itemOne, 0)] }]));
+    await inbox.refresh(); await inbox.bind(batchOne, profileId);
+    const batch = inbox.snapshot.batch as MobileIncomingShareReadyBatch;
+    const plan = planMobileIncomingShare(batch, [], original.policy, []);
+    const destination = { kind: "partner_group" as const, targetId: groupId, groupId };
+    const claimed = await inbox.claim(batchOne, profileId, destination, original, plan);
+    const files = attachmentFiles(), store = composerStoreBoundary();
+    const request = { batch: claimed, profileId, destination, controls: original, newTaskDraftStore: storeBoundary(await draftStore()),
+      composerDraftStore: store, attachmentFiles: files, validateAuthority: async () => original,
+      acknowledge: async () => { throw new Error("Uncertain native reply"); }, allowFreshClaim: true };
+    await expect(commitMobileIncomingShare(request)).rejects.toThrow("Uncertain native reply");
+    expect(files.stageCandidates).toHaveBeenCalledOnce();
+    expect(mobileIncomingShareClaimMatches(claimed, destination, mobilePartnerGroupIncomingShareControls(profileId, groupId, "another"), plan)).toBe(false);
+    const recovered = await commitMobileIncomingShare({ ...request, composerDraftStore: new MobileComposerDraftStore(store.driver),
+      allowFreshClaim: false, acknowledge: () => inbox.acknowledge(batchOne, profileId, claimed.claim!.claimId) });
+    expect(recovered).toMatchObject({ destinationKind: "partner_group", groupId, replayed: true });
+    expect(files.stageCandidates).toHaveBeenCalledOnce(); expect(inbox.snapshot.batch).toBeUndefined();
+  });
+
   it("claims, durably commits, and acknowledges an incoming share targeting an authorized Partner group without leaking across profiles", async () => {
     const groupId = "group-design-1";
     const groupControls = mobilePartnerGroupIncomingShareControls(profileId, groupId, "owner-group-1");

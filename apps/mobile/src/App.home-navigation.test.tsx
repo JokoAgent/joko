@@ -3,7 +3,7 @@ import { act, createElement, forwardRef, useEffect, useImperativeHandle, useLayo
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { TimestampSchema } from "@bufbuild/protobuf/wkt";
-import { SessionSchema, SessionState, SessionSnoozeSchema, SessionPairedWorkerOriginSchema, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
+import { PartnerNetworkRoomSchema, SessionSchema, SessionState, SessionSnoozeSchema, SessionPairedWorkerOriginSchema, SnapshotSchema, SnapshotScopeSchema, OwnerSnapshotScopeSchema, SessionSnapshotScopeSchema,
   ServerInfoSchema, RevisionSchema, EventCursorSchema, EventSchema, MessageRole, PartnerLearningKind, PartnerLearningAction,
   SessionAttentionKind, SessionAttentionSchema, SessionTitleSuggestionStatus, SuggestSessionTitleResponseSchema, TaskTagColor, TaskTagSchema,
   ScheduleRunOutcome, ScheduleSchema, ScheduleState, SessionAutomationOriginSchema,
@@ -185,7 +185,7 @@ let learningProfileProps: ComponentProps<typeof import("./MobilePartnerProfileSh
 const client = new Proxy({
   get state() { return state; }, select, connectSaved, around, latest, taskReadingPosition, restoreTaskReadingPosition, sendRichAnswer, send: sendTask,
   searchHome, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, reconcile, dismissUnconfirmed, refresh,
-  partnerRosterSources: () => empty,
+  partnerRosterSources: () => empty, partnerNetworkApi: vi.fn<() => import("./mobile-partner-network").MobilePartnerNetworkApi | undefined>(),
   completeRetainedInboxTask, setSessionSnooze, canQueueOfflineInbox, queueOfflineInbox, offlineInboxProjection: () => state.owner,
   canOpenCachedTaskWhileConnecting: (sessionId: string) => sessionId === cachedConnectingTaskId,
   taskQueueItems: () => empty, taskRetryableQueueItems: () => empty, taskInteractions: () => empty, taskTimelineRows: () => empty,
@@ -344,7 +344,10 @@ beforeAll(async () => {
   vi.doMock("./mobile-file-share", () => ({ mobileFileShare: { maintain: hydrate } }));
   const incomingShare = { get snapshot() { return incomingShareSnapshot; }, subscribe, refresh: hydrate,
     bind: bindIncomingShare, claim: claimIncomingShare, canRemoveItems: true, removeItem: removeIncomingItem, discard: discardIncomingBatch };
-  vi.doMock("./mobile-incoming-share", () => new Proxy({ mobileIncomingShare: incomingShare }, {
+  const { mobilePartnerGroupDraftSessionId, mobilePartnerGroupIncomingShareControls, planMobileIncomingShare } =
+    await vi.importActual<typeof import("./mobile-incoming-share")>("./mobile-incoming-share");
+  vi.doMock("./mobile-incoming-share", () => new Proxy({ mobileIncomingShare: incomingShare,
+    mobilePartnerGroupDraftSessionId, mobilePartnerGroupIncomingShareControls, planMobileIncomingShare }, {
     get: (object, key) => key in object ? object[key as keyof typeof object] : {}, has: () => true,
     getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: {} }) }));
   vi.doMock("./mobile-push-controller", () => ({ MobilePushController: class {
@@ -872,6 +875,27 @@ function withIncomingTask(base: MobileState): MobileState {
   });
   return { ...base, owner, detail: owner };
 }
+
+it("revalidates the network share destination in the native chooser before making a claim", async () => {
+  const { a, batch, show } = prepareUnboundShare();
+  const room = create(PartnerNetworkRoomSchema, { id: "local", hostServerId: "home", selfId: "self", name: "Team",
+    joinId: "joining", state: "active", availability: "available", members: [{ id: "self", kind: "human", state: "joined" }] });
+  const get = vi.fn(async () => ({ snapshot: { room: { ...room, joinId: "replaced" } } }));
+  client.partnerNetworkApi.mockReturnValue({ ownerKey: "live:1", attachmentPicker: { profileId: "profile", shareOwner: "owner" },
+    listPartnerNetwork: async () => ({ rooms: [room] }), getPartnerNetwork: get } as unknown as import("./mobile-partner-network").MobilePartnerNetworkApi);
+  onTestFinished(() => { client.partnerNetworkApi.mockReset(); });
+  incomingShareSnapshot = { ...incomingShareSnapshot, batch: { ...batch, boundProfileId: "profile", batchId: "10000000-0000-4000-8000-000000000001",
+    items: [{ state: "ready", kind: "text", itemId: "20000000-0000-4000-8000-000000000002", ordinal: 0, text: "Review this", byteSize: 11,
+      sha256Hex: "b".repeat(64) }] } };
+  await show(a);
+  await press(message("incoming.groupDraft"));
+  await press("Team · home / local");
+  await press(message("incoming.addToGroup"));
+  expect(get).toHaveBeenCalledWith({ roomId: "local", joinId: "joining" }, expect.anything());
+  expect(claimIncomingShare).not.toHaveBeenCalled();
+  expect(host.textContent).toContain(message("incoming.authorityAdding"));
+  expect(host.textContent).toContain(message("incoming.actionFailed"));
+});
 
 it("discards a late existing-task selection after the share changes computers", async () => {
   const { a, b, batch, epoch, show } = prepareUnboundShare();

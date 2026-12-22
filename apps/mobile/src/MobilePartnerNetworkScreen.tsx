@@ -19,6 +19,8 @@ import { MobileImageLightbox } from "./MobileImageLightbox";
 import { MobileActionSheet } from "./MobileActionSheet";
 import { MobilePhotoLibrarySheet } from "./MobilePhotoLibrarySheet";
 import type { MobilePhotoLibraryAsset } from "./mobile-photo-library";
+import { useIncomingGroupDraft, type GroupShareStore } from "./use-incoming-group-draft";
+import { acceptsNetworkShare, networkShareId } from "./mobile-network-share";
 import { useMobileAnnotationBurn } from "./use-mobile-annotation-burn";
 import { MOBILE_MAXIMUM_ATTACHMENTS } from "./mobile-attachments";
 import { MobileComposerRichInput, type MobileComposerRichInputHandle } from "./MobileComposerRichInput";
@@ -130,7 +132,9 @@ function MobileHiddenGroups({ api, colors, m, refresh, foreground }: {
   </>;
 }
 
-export function MobilePartnerNetworkScreen({ api, directory, colors, locale, foreground, storage, onBack }: {
+export function MobilePartnerNetworkScreen({ api, directory, colors, locale, foreground, storage,
+  initialShareId, onShareOpened, incomingDraftStore, onBack }: {
+  initialShareId?: string; onShareOpened?(): void; incomingDraftStore?: GroupShareStore;
   api?: MobilePartnerNetworkApi; colors: MobilePartnersColors; locale: MobileSupportedLocale; foreground: boolean;
   directory?: MobilePartnerDirectoryTransport; storage: contract.PartnerNetworkOutboxStorage; onBack(): void;
 }) {
@@ -411,6 +415,14 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [sendDelay, setSendDelay] = useState(0);
   useEffect(() => contract.observePartnerNetworkCooldown(topic.until, setSendDelay), [topic.until]);
   const picker = api?.attachmentPicker;
+  useEffect(() => {
+    if (!initialShareId || !picker || !rooms || !foreground) return;
+    onShareOpened?.();
+    if (selected) return;
+    const matches = rooms.filter(row => acceptsNetworkShare(row) && networkShareId(picker.shareOwner, row) === initialShareId);
+    if (matches.length === 1) selectRoom(matches[0]);
+    else setError(m.unavailable);
+  }, [initialShareId, rooms, foreground, picker?.profileId, selected]);
   const [chooseSource, setChooseSource] = useState(false), [photos, setPhotos] = useState(false);
   const [picking, setPicking] = useState(false);
   const [editing, setEditing] = useState<{ file: MobileNetworkFile; session: MobileComposerImageEditorSession }>();
@@ -465,6 +477,20 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     finally { if (!roomSignal.aborted) setBusy(false); }
   };
   const sendFlight = useRef<AbortSignal | undefined>(undefined);
+  const shareGroupId = picker?.profileId && !thread && snapshot?.room && acceptsNetworkShare(snapshot.room)
+    && selected && networkShareId(picker.shareOwner, selected) === networkShareId(picker.shareOwner, snapshot.room)
+      ? networkShareId(picker.shareOwner, snapshot.room) : undefined;
+  const shareNotice = useIncomingGroupDraft(incomingDraftStore, picker?.profileId, shareGroupId,
+    foreground && canSend && !busy && !picking && !roomSignal.aborted, files.map(file => file.source), incoming => {
+      if (!picker || roomSignal.aborted || activeDraftKey.current !== draftKey) throw new Error("Group owner changed.");
+      const additions = incoming.files.map(file => picker.adopt(file, roomSignal));
+      if (incoming.text) {
+        const next = [draft, incoming.text].filter(Boolean).join("\n\n");
+        updateText(next);
+        position({ start: next.length, end: next.length });
+      }
+      if (additions.length) { draftVersion.current++; setFiles(current => [...current, ...additions]); }
+    }, locale);
   const shareEnabled = !!thread && room?.chatMode !== "topic";
   const postShare = async (operationId: string, messageId: string, cancel = false) => {
     if (!api || !target || !foreground || !canSend || !journal || !journalReady || roomSignal.aborted) return;
@@ -502,7 +528,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       return;
     }
     if (!api || !foreground || !target || !canSend || !journal || !journalReady || busy || picking || paste.current || pendingPick.current
-      || roomSignal.aborted || sendFlight.current === roomSignal || !previous && (topic.blocked || sendDelay > 0 || !draft.trim() && !files.length)) return;
+      || roomSignal.aborted || sendFlight.current === roomSignal || !previous && (draft.length > 8000 || topic.blocked || sendDelay > 0 || !draft.trim() && !files.length)) return;
     const { mentions: resolved, ambiguousLabels } = contract.inspectNetworkMentions(draft, mentionInput);
     const body = JSON.stringify([target, thread, draft, title, topic.post, resolved, quoteId, files.map(file => file.operationId)]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
     const version = draftVersion.current;
@@ -904,6 +930,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
             style={styles.touchTarget} onPress={() => { draftVersion.current++; setAlsoShare(value => !value); }}>
             <Text style={{ color: alsoShare ? colors.accent : colors.ink }}>{alsoShare ? "☑" : "☐"} {m.alsoShare}</Text>
           </Pressable>}
+          {shareNotice && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{shareNotice}</Text>}
+          {draft.length > 8000 && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{draft.length} / 8000</Text>}
           {sendDelay > 0 && <Text style={{ color: colors.muted }}>{m.slowmodeWait.replace("{seconds}", String(sendDelay))}</Text>}
           {!!quoteId && <View><Text style={{ color: colors.muted }}>{messages.find(row => row.id === quoteId && !row.deleted)?.text.slice(0, 120) || m.quote}</Text>
             {button(m.clearQuote, () => { draftVersion.current++; setQuoteId(""); }, busy)}</View>}
@@ -927,7 +955,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               placeholder: colors.muted, text: colors.ink, textSecondary: colors.muted }}
             onEdit={(result, source) => {
               if (source !== currentDocument.current || !canSend || picking || pickLifetime.signal.aborted) return;
-              editDraft(result.draft.text.slice(0, 8000), result.selection);
+              editDraft(result.draft.text.slice(0, Math.max(8000, draft.length)), result.selection);
             }}
             onSelectionChange={(next, source) => { if (source === currentDocument.current) position(next); }}
             onPasteText={request => {
@@ -938,7 +966,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
                 if (signal.aborted || !reactionOwner.current.canSend || request.draft !== currentDocument.current ||
                   version !== draftVersion.current || pendingPick.current || paste.current) return;
                 const { start, end } = request.selection;
-                const result = replaceMobileComposerRange(request.draft, request.selection, text.slice(0, 8000 - draft.length + end - start));
+                const result = replaceMobileComposerRange(request.draft, request.selection, text.slice(0, Math.max(0, 8000 - draft.length) + end - start));
                 editDraft(result.draft.text, result.selection, request.selection);
               })().catch(reason => { if (!signal.aborted) setError(failure(reason)); });
             }}
@@ -958,7 +986,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
                 setError(mobileMessage(locale, "composer.rich.imagePasteFailed")); return;
               }
               void pick({ images: request.images });
-            }} /><View style={styles.actions}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || topic.blocked || sendDelay > 0 || !journalReady || busy || picking || !draft.trim() && !files.length)}</View></View></>}
+            }} /><View style={styles.actions}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || draft.length > 8000 || topic.blocked || sendDelay > 0 || !journalReady || busy || picking || !draft.trim() && !files.length)}</View></View></>}
     <Modal visible={failureListVisible} animationType="slide" onRequestClose={() => setFailureList(false)}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
         <View style={styles.header}>

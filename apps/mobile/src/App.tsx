@@ -377,6 +377,7 @@ import { mobileOfflineAgeLabel } from "./mobile-offline-cache";
 import { MobileOfflineNotice } from "./MobileOfflineNotice";
 import { MobileAutomationsScreen } from "./MobileAutomationsScreen";
 import { MobilePartnersScreen } from "./MobilePartnersScreen";
+import { networkShareDestinations, verifyNetworkShare, type NetworkShareDestination } from "./mobile-network-share";
 import { MobilePartnerNetworkScreen } from "./MobilePartnerNetworkScreen";
 import { MobilePartnerIdentityScreen } from "./MobilePartnerIdentityScreen";
 import { MobilePartnerDirectoryScreen } from "./MobilePartnerDirectoryScreen";
@@ -731,6 +732,9 @@ export function App() {
   const handleReadingPosition = useCallback((position: MobileTaskReadingPosition) => {
     setHomeReadingPosition(current => current === position ? undefined : current);
   }, []);
+  const [incomingNetworkId, setIncomingNetworkId] = useState<string>();
+  const groupDraftStore = incomingShare.busy || incomingShare.batch?.status === "ready" && incomingShare.batch.claim?.destinationKind === "partner_group"
+    ? undefined : mobileComposerDrafts;
   const [nativeIntentGroupSelection, setNativeIntentGroupSelection] = useState<MobilePartnerGroupSelection>();
   const [pendingShortcutAction, setPendingShortcutAction] = useState<ShortcutForegroundAction>();
   const [shortcutNewTaskLaunch, setShortcutNewTaskLaunch] = useState<ShortcutLaunchComposerRequest>();
@@ -1245,11 +1249,16 @@ export function App() {
                   setFocusTaskComposer(true);
                   setPage("task");
                 }}
-                onImportedPartnerGroup={(groupId) => {
+                onImportedPartnerGroup={(groupId, network) => {
                   const nextBatch = mobileIncomingShare.snapshot.batch;
                   openedIncomingShareRef.current = nextBatch
                     ? `${nextBatch.batchId}\u001f${incomingShareRequestRevision}`
                     : `empty\u001f${incomingShareRequestRevision}`;
+                  if (network) {
+                    setIncomingNetworkId(groupId);
+                    setPage("partner-network");
+                    return;
+                  }
                   const source = client.partnerRosterSources().find(item => item.current);
                   const groupApi = client.partnerGroupApi();
                   const receiptScope = client.partnerGroupReceiptScope();
@@ -1316,7 +1325,10 @@ export function App() {
                     setFocusTaskComposer(true);
                     setPage("task");
                   }} /> :
-                page === "partner-network" ? <MobilePartnerNetworkScreen key={client.partnerNetworkPresentationKey() ?? "offline"} api={client.partnerNetworkApi()} directory={client.partnerDirectoryTransport()} colors={colors} locale={locale.effectiveLocale} foreground={foreground} storage={mobilePlainStorage} onBack={() => setPage("partner-directory")} /> :
+                page === "partner-network" ? <MobilePartnerNetworkScreen key={client.partnerNetworkPresentationKey() ?? "offline"} api={client.partnerNetworkApi()}
+                  initialShareId={incomingNetworkId} incomingDraftStore={groupDraftStore} onShareOpened={() => setIncomingNetworkId(undefined)}
+                  directory={client.partnerDirectoryTransport()} colors={colors} locale={locale.effectiveLocale} foreground={foreground}
+                  storage={mobilePlainStorage} onBack={() => { setIncomingNetworkId(undefined); setPage("partner-directory"); }} /> :
                 page === "partner-identities" ? <MobilePartnerIdentityScreen key={client.partnerIdentityApi()?.ownerKey ?? "offline"} api={client.partnerIdentityApi()} directory={client.partnerDirectoryTransport()} colors={colors} locale={locale.effectiveLocale} onBack={() => setPage("partner-directory")} onOpen={async joined => { await client.openJoinedTask(joined); setPage("task"); }} /> :
                 page === "partner-directory" ? <MobilePartnerDirectoryScreen colors={colors}
                   onOpenConversations={() => setPage("partner-network")}
@@ -1324,7 +1336,7 @@ export function App() {
                   roster={partnerRoster} rosterActive={foreground}
                   initialHomeEntry={homePartnerEntry} onHomeEntryConsumed={() => setHomePartnerEntry(undefined)}
                   groupRoster={partnerGroupRoster} groupApi={client.partnerGroupApi()} groupAttachments={client.partnerGroupAttachmentTransport()}
-                  incomingDraftStore={mobileComposerDrafts}
+                  incomingDraftStore={groupDraftStore}
                   groupCreationStorage={mobilePlainStorage} groupReceiptScope={client.partnerGroupReceiptScope()}
                   groupSourceKey={client.partnerRosterSources().find(source => source.current)?.key}
                   initialGroupSelection={nativeIntentGroupSelection} onGroupOpened={() => setNativeIntentGroupSelection(undefined)}
@@ -2835,7 +2847,7 @@ function incomingShareBindingKey(state: MobileClient["state"]): string | undefin
 export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImportedExistingTask, onImportedPartnerGroup,
   showIncomingShareEmpty, voiceSurfaceActive = true, shortcutLaunch, onShortcutLaunchConsumed }: ScreenProps & {
   onBack: () => void; onCreated: () => void; onImportedExistingTask: () => void;
-  onImportedPartnerGroup?: (groupId: string) => void;
+  onImportedPartnerGroup?: (groupId: string, network?: boolean) => void;
   showIncomingShareEmpty: boolean;
   voiceSurfaceActive?: boolean;
   shortcutLaunch?: ShortcutLaunchComposerRequest;
@@ -3322,6 +3334,20 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     ? incomingConnections.find((item) => item.profileId === incomingShareBatch.boundProfileId)
     : undefined;
   const incomingGroupApi = state.status === "connected" ? client.partnerGroupApi() : undefined;
+  const incomingNetworkApi = incomingShareBatch?.status === "ready" && profileId && incomingShareBatch.boundProfileId === profileId
+    && state.status === "connected" ? client.partnerNetworkApi() : undefined;
+  const networkSource = incomingNetworkApi?.ownerKey;
+  const [incomingNetwork, setIncomingNetwork] = useState<{ owner: string; groups: NetworkShareDestination[] }>();
+  useEffect(() => {
+    setIncomingNetwork(undefined);
+    const files = incomingNetworkApi?.attachmentPicker;
+    if (!profileId || !incomingNetworkApi || !networkSource || files?.profileId !== profileId) return;
+    const controller = new AbortController();
+    void incomingNetworkApi.listPartnerNetwork({}, { signal: controller.signal }).then(response => {
+      if (!controller.signal.aborted) setIncomingNetwork({ owner: networkSource, groups: networkShareDestinations(files.shareOwner, response.rooms) });
+    }).catch(() => { /* Keep local destinations available when the network directory is offline. */ });
+    return () => controller.abort();
+  }, [profileId, networkSource, incomingShareBatch?.batchId]);
   const incomingSourceKey = mobileHomeSourceKey(state);
   const incomingChooserPage = useMemo(() => ({ kind: incomingDestinationKind, batch: incomingShareBatch, source: incomingSourceKey }),
     [incomingDestinationKind, incomingShareBatch, incomingSourceKey]);
@@ -3331,10 +3357,14 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     () => mobileIncomingSharePartnerDestinations(incomingPartnerShards, state.owner, profileId, incomingSourceKey),
     [incomingPartnerShards, state.owner, profileId, incomingSourceKey]
   );
-  const incomingGroups = useMemo(
-    () => mobileIncomingShareGroupDestinations(incomingGroupShards, profileId, incomingGroupApi?.ownerKey, incomingSourceKey),
-    [incomingGroupShards, profileId, incomingGroupApi?.ownerKey, incomingSourceKey]
-  );
+  const incomingGroups = useMemo(() => {
+    const local = mobileIncomingShareGroupDestinations(incomingGroupShards, profileId, incomingGroupApi?.ownerKey, incomingSourceKey);
+    const network = incomingNetwork && incomingNetwork.owner === networkSource ? incomingNetwork.groups : [];
+    const distinct = new Map<string, number>();
+    for (const row of [...local, ...network]) distinct.set(row.groupId, (distinct.get(row.groupId) ?? 0) + 1);
+    return [...local, ...network.map(row => ({ ...row, name: row.name + " · " + row.source }))]
+      .filter(item => distinct.get(item.groupId) === 1);
+  }, [incomingGroupShards, profileId, incomingGroupApi?.ownerKey, incomingSourceKey, incomingNetwork, networkSource]);
   const incomingPartnerSessionIds = useMemo(
     () => new Set(incomingPartners.map((partner) => partner.sessionId).filter((id): id is string => id !== undefined)),
     [incomingPartners]
@@ -3352,10 +3382,17 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   const incomingTaskControls = (incomingDestinationKind === "existing_task" || incomingDestinationKind === "partner")
     && incomingSelectedSession && state.selectedId === incomingSelectedSession.sessionId && incomingExistingDraftReady
     ? client.taskIncomingShareControls() : undefined;
-  const incomingGroupControls = incomingDestinationKind === "partner_group" && incomingSelectedGroup
-    && profileId && incomingGroupApi && incomingExistingDraftReady
-    ? mobilePartnerGroupIncomingShareControls(profileId, incomingSelectedGroup.groupId, incomingGroupApi.ownerKey)
-    : undefined;
+  const networkDestination = incomingSelectedGroup && "network" in incomingSelectedGroup
+    ? incomingSelectedGroup as NetworkShareDestination : undefined;
+  const groupOwner = () => networkDestination ? client.partnerNetworkApi()?.ownerKey : client.partnerGroupApi()?.ownerKey;
+  const liveGroupControls = () => {
+    if (!profileId || !incomingSelectedGroup) return;
+    const expected = networkDestination ? networkSource : incomingGroupApi?.ownerKey;
+    if (!expected || expected !== groupOwner()) return;
+    const claimOwner = networkDestination ? incomingNetworkApi?.attachmentPicker?.shareOwner : expected;
+    return claimOwner ? mobilePartnerGroupIncomingShareControls(profileId, incomingSelectedGroup.groupId, claimOwner) : undefined;
+  };
+  const incomingGroupControls = incomingDestinationKind === "partner_group" && incomingExistingDraftReady ? liveGroupControls() : undefined;
   const incomingControls = incomingDestinationKind === "new_task"
     ? client.newTaskIncomingShareControls(draft.targetId)
     : incomingDestinationKind === "partner_group"
@@ -3882,7 +3919,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     const batch = incomingShareBatch;
     const candidate = incomingGroups.find((item) => item.groupId === groupId && item.online);
     if (currentChooserPage.current !== incomingChooserPage || !mountedRef.current || !batch || batch.status !== "ready" || batch.boundProfileId !== profileId
-      || !candidate || !incomingGroupApi || client.partnerGroupApi()?.ownerKey !== incomingGroupApi.ownerKey
+      || !candidate || ("network" in candidate ? !networkSource || client.partnerNetworkApi()?.ownerKey !== networkSource
+        : !incomingGroupApi || client.partnerGroupApi()?.ownerKey !== incomingGroupApi.ownerKey)
       || !incomingOwnerKey || incomingShareBindingKey(client.state) !== incomingOwnerKey
       || mobileIncomingShare.snapshot !== incomingShareState || incomingShareState.busy || AppState.currentState !== "active"
       || incomingSelection.current || incomingSwitchInFlight.current || attachmentNativeActivityRef.current
@@ -3959,8 +3997,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         && client.newTaskIncomingShareControls(destination.targetId)?.surfaceOwnerKey === controls?.surfaceOwnerKey
       : destination?.kind === "partner_group"
         ? incomingExistingDraftReady && incomingSelectedGroup?.groupId === destination.groupId
-          && client.partnerGroupApi() !== undefined
-          && mobilePartnerGroupIncomingShareControls(ownerProfileId ?? "", destination.groupId, client.partnerGroupApi()!.ownerKey).surfaceOwnerKey === controls?.surfaceOwnerKey
+          && liveGroupControls()?.surfaceOwnerKey === controls?.surfaceOwnerKey
         : destination?.kind === "existing_task"
           && incomingExistingDraftReady && state.selectedId === destination.sessionId
           && currentIncomingTask(destination.sessionId, destination.targetId, incomingPartnerId)
@@ -3986,6 +4023,13 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     setIncomingShareNotice("");
     const verifyGroup = async (): Promise<void> => {
       if (destination.kind !== "partner_group") return;
+      if (networkDestination) {
+        const network = client.partnerNetworkApi();
+        if (!network || network.ownerKey !== networkSource || !await verifyNetworkShare(network, networkDestination, ownerProfileId, controller.signal)) {
+          throw new Error(mobileMessage(locale, "incoming.authorityAdding"));
+        }
+        return;
+      }
       const api = client.partnerGroupApi();
       if (!api || api.ownerKey !== incomingGroupApi?.ownerKey) throw new Error(mobileMessage(locale, "incoming.authorityAdding"));
       const response = await api.get(destination.groupId, undefined, controller.signal);
@@ -4036,10 +4080,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
             () => destination.kind === "new_task"
               ? client.newTaskIncomingShareControls(destination.targetId)
               : destination.kind === "partner_group"
-                ? (() => {
-                    const api = client.partnerGroupApi();
-                    return api ? mobilePartnerGroupIncomingShareControls(ownerProfileId, destination.groupId, api.ownerKey) : undefined;
-                  })()
+                ? liveGroupControls()
                 : client.state.selectedId === destination.sessionId
                   ? client.taskIncomingShareControls() : undefined,
             (listener) => client.subscribe(() => listener()),
@@ -4056,7 +4097,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
                       && client.newTaskIncomingShareControls(destination.targetId) === undefined;
                 }
                 if (destination.kind === "partner_group") {
-                  return current.status === "connected" && client.partnerGroupApi() === undefined;
+                  return current.status === "connected" && !liveGroupControls();
                 }
                 const sessions = current.owner?.sessions.filter((session) => session.sessionId === destination.sessionId);
                 return current.selectedId !== destination.sessionId || sessions?.length !== 1
@@ -4071,8 +4112,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
             || profileIdRef.current !== ownerProfileId
             || destination.kind === "new_task" && (draftRef.current.targetId !== destination.targetId
               || client.newTaskIncomingShareControls(destination.targetId)?.surfaceOwnerKey !== controls.surfaceOwnerKey)
-            || destination.kind === "partner_group" && (client.partnerGroupApi() === undefined
-              || mobilePartnerGroupIncomingShareControls(ownerProfileId, destination.groupId, client.partnerGroupApi()!.ownerKey).surfaceOwnerKey !== controls.surfaceOwnerKey)
+            || destination.kind === "partner_group" && liveGroupControls()?.surfaceOwnerKey !== controls.surfaceOwnerKey
             || destination.kind === "existing_task" && (client.state.selectedId !== destination.sessionId
               || !currentIncomingTask(destination.sessionId, destination.targetId, incomingPartnerId)
               || client.taskIncomingShareControls()?.surfaceOwnerKey !== controls.surfaceOwnerKey)) {
@@ -4087,10 +4127,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       const currentControls = destination.kind === "new_task"
         ? client.newTaskIncomingShareControls(destination.targetId)
         : destination.kind === "partner_group"
-          ? (() => {
-              const api = client.partnerGroupApi();
-              return api ? mobilePartnerGroupIncomingShareControls(ownerProfileId, destination.groupId, api.ownerKey) : undefined;
-            })()
+          ? liveGroupControls()
           : client.state.selectedId === destination.sessionId ? client.taskIncomingShareControls() : undefined;
       if (client.state.activeProfileId !== ownerProfileId || client.state.status !== "connected"
         || !sameMobileAttachmentControls(currentControls, controls)
@@ -4104,7 +4141,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         setDraft(result.draft);
       } else if (result.destinationKind === "partner_group") {
         setIncomingExistingDraft(result.draft);
-        onImportedPartnerGroup?.(result.groupId);
+        onImportedPartnerGroup?.(result.groupId, !!networkDestination);
       } else {
         setIncomingExistingDraft(result.draft);
         onImportedExistingTask();
@@ -4123,7 +4160,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
           })
           : ""
       ].filter(Boolean).join(" "));
-    } catch {
+    } catch (reason) {
       if (destination.kind === "new_task") {
         const retainedDraft = mobileNewTaskDrafts.readSync({ profileId: ownerProfileId });
         if (mountedRef.current && profileIdRef.current === ownerProfileId && attachmentGenerationRef.current === generation && retainedDraft
@@ -4132,12 +4169,13 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
           draftRef.current = next;
           setDraft(next);
         }
-      } else if (destination.kind === "existing_task" && mountedRef.current && profileIdRef.current === ownerProfileId) {
+      } else if (mountedRef.current && profileIdRef.current === ownerProfileId && attachmentGenerationRef.current === generation) {
         setIncomingExistingDraft(mobileComposerDrafts.readSync({ profileId: ownerProfileId,
-          sessionId: destination.sessionId }) ?? emptyMobileComposerDraft());
+          sessionId: destination.kind === "partner_group" ? mobilePartnerGroupDraftSessionId(destination.groupId) : destination.sessionId }) ?? emptyMobileComposerDraft());
       }
       if (mountedRef.current && attachmentGenerationRef.current === generation) {
-        setError(mobileMessage(locale, "incoming.actionFailed"));
+        const authority = mobileMessage(locale, "incoming.authorityAdding");
+        setError([reason instanceof Error && reason.message === authority ? authority : "", mobileMessage(locale, "incoming.actionFailed")].filter(Boolean).join(" "));
       }
     } finally {
       if (attachmentAbortRef.current === controller) {

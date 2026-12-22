@@ -18,6 +18,9 @@ export type MobileNetworkSource = "files" | "camera" | "photos" | "paste";
 export type MobileNetworkPick = MobileNetworkSource | { readonly images: readonly MobileComposerPastedImagePayload[] };
 export interface MobileNetworkPicker {
   readonly photoLibrary: MobilePhotoLibrary;
+  readonly profileId: string;
+  readonly shareOwner: string;
+  adopt(file: MobileLocalComposerAttachment, signal: AbortSignal): MobileNetworkFile;
   pick(source: MobileNetworkPick, existing: readonly MobileLocalComposerAttachment[], signal: AbortSignal,
     assets?: readonly MobilePhotoLibraryAsset[]): Promise<MobileNetworkFile[]>;
 }

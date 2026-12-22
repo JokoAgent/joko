@@ -48,7 +48,7 @@ import { partnerGroupMessages, type PartnerGroupApi, type PartnerGroupSummary, t
 import { MobileGroupAction, MobilePartnerGroupChat, MobilePartnerGroupCreateSheet, MobilePartnerGroupRow, useMobilePartnerGroups } from "./MobilePartnerGroups";
 import { MobilePartnerGroupAvatar } from "./MobilePartnerGroupAvatar";
 import type { MobileGroupAttachmentTransport } from "./mobile-partner-groups";
-import type { MobileComposerDraftStore } from "./composer-draft-store";
+import type { GroupShareStore } from "./use-incoming-group-draft";
 import { MobileActionSheet } from "./MobileActionSheet";
 import type { MobilePartnerGroupRoster, MobilePartnerGroupRosterShard, MobilePartnerGroupDisplay, MobilePartnerGroupSelection } from "./mobile-partner-group-roster";
 import type { MobilePartnerOfflineConversation } from "./mobile-partner-offline-conversation";
@@ -72,7 +72,7 @@ export interface MobilePartnerDirectoryScreenProps {
   readonly memoryFactory?: (partner: MobilePartnerDirectoryProfile) => PartnerMemoryEditor | undefined;
   readonly groupApi?: PartnerGroupApi;
   readonly groupAttachments?: MobileGroupAttachmentTransport;
-  readonly incomingDraftStore?: Pick<MobileComposerDraftStore, "read" | "clear">;
+  readonly incomingDraftStore?: GroupShareStore;
   readonly groupCreationStorage?: RoutineReceiptStorage;
   readonly groupReceiptScope?: string;
   readonly groupSourceKey?: string;

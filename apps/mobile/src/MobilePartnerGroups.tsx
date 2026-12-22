@@ -24,9 +24,9 @@ import type { MobileComposerImageEditorSession } from "./mobile-composer-image-e
 import { MobileImageLightbox } from "./MobileImageLightbox";
 import { MobileGroupAttachments } from "./MobileGroupAttachments";
 import { MobileComposerRichInput, type MobileComposerRichInputHandle } from "./MobileComposerRichInput";
-import { mobileComposerInput, plainTextMobileComposerDraft, replaceMobileComposerRange, type MobileComposerSelection } from "./mobile-composer-document";
-import type { MobileComposerDraftStore } from "./composer-draft-store";
-import { mobilePartnerGroupDraftSessionId } from "./mobile-incoming-share-order";
+import { plainTextMobileComposerDraft, replaceMobileComposerRange, type MobileComposerSelection } from "./mobile-composer-document";
+import type { GroupShareStore } from "./use-incoming-group-draft";
+import { useIncomingGroupDraft } from "./use-incoming-group-draft";
 import { MobileActionSheet } from "./MobileActionSheet";
 import { MobileGroupIcon } from "./MobileGroupIcon";
 import { mobileRadius } from "./mobile-surface-style";
@@ -126,7 +126,7 @@ function useGroupOverlay(visible: boolean) {
 }
 
 export function MobilePartnerGroupChat({ view, partners, colors, locale, attachments, incomingDraftStore, onBack, onDeleted }: {
-  view: GroupView; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale; attachments?: MobileGroupAttachmentTransport; incomingDraftStore?: Pick<MobileComposerDraftStore, "read" | "clear">; onBack(): void; onDeleted?(groupId: string): void;
+  view: GroupView; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale; attachments?: MobileGroupAttachmentTransport; incomingDraftStore?: GroupShareStore; onBack(): void; onDeleted?(groupId: string): void;
 }) {
   const state = useSyncExternalStore(view.subscribe, () => view.state), m = wire.partnerGroupMessages(locale), group = state.detail?.detail?.group, detail = state.detail?.detail;
   const timeGroups = useMemo(() => wire.collectPartnerGroupMessageTimeGroups(detail?.messages ?? []), [detail?.messages]);
@@ -289,7 +289,7 @@ function MobileGroupPlanFollowUp({ plan, view, group, partners, colors, locale }
     <View style={styles.planActions}><View style={styles.grow}><MobileGroupAction label={m.stop} compact colors={colors} disabled={locked} onPress={() => act(wire.PartnerGroupPlanAction.DISMISS)} /></View><View style={styles.grow}><MobileGroupAction label={failed ? m.retry : m.next} compact primary colors={colors} disabled={locked} onPress={() => act(failed ? wire.PartnerGroupPlanAction.RETRY : wire.PartnerGroupPlanAction.CONTINUE)} /></View></View>
   </View>;
 }
-function MobileGroupComposer({ view, group, colors, locale, transport, incomingDraftStore, running, composerRef, onSent }: { view: GroupView; group: wire.PartnerGroupSummary; colors: MobilePartnersColors; locale: MobileSupportedLocale; transport?: MobileGroupAttachmentTransport; incomingDraftStore?: Pick<MobileComposerDraftStore, "read" | "clear">; running: boolean; composerRef: Ref<{ mentionPartner(id: string): void }>; onSent(): void }) {
+function MobileGroupComposer({ view, group, colors, locale, transport, incomingDraftStore, running, composerRef, onSent }: { view: GroupView; group: wire.PartnerGroupSummary; colors: MobilePartnersColors; locale: MobileSupportedLocale; transport?: MobileGroupAttachmentTransport; incomingDraftStore?: GroupShareStore; running: boolean; composerRef: Ref<{ mentionPartner(id: string): void }>; onSent(): void }) {
   const state = useSyncExternalStore(view.subscribe, () => view.state), m = wire.partnerGroupMessages(locale);
   const [text, setText] = useState(""), [selection, setSelection] = useState<MobileComposerSelection>({ start: 0, end: 0 }), [files, setFiles] = useState<readonly MobileLocalComposerAttachment[]>([]), [division, setDivision] = useState(false);
   const [picking, setPicking] = useState(false), [pickError, setPickError] = useState<string>(), [photos, setPhotos] = useState(false), [browsable, setBrowsable] = useState(false);
@@ -313,30 +313,13 @@ function MobileGroupComposer({ view, group, colors, locale, transport, incomingD
     nativePick.current?.abort(); nativePick.current = undefined; paste.current = undefined; setPicking(false);
   } }, [state.status, transport?.ownerKey]);
   useEffect(() => { let active = true; if (transport) void transport.photoLibrary.directlyBrowsable().then(value => { if (active) setBrowsable(value); }).catch(() => undefined); return () => { active = false; }; }, [transport?.ownerKey]);
-  useEffect(() => {
-    if (!incomingDraftStore || !transport?.profileId) return;
-    let active = true;
-    const identity = { profileId: transport.profileId, sessionId: mobilePartnerGroupDraftSessionId(group.id) };
-    void incomingDraftStore.read(identity).then(shared => {
-      if (!active || !shared) return;
-      const incomingFiles = shared.attachments.filter((item): item is MobileLocalComposerAttachment => item.state === "local");
-      const expandedText = mobileComposerInput({ ...shared, attachments: [] }).parts
-        .flatMap(part => part.content.case === "text" ? [part.content.value] : [])
-        .join("")
-        .trim();
-      if (expandedText) {
-        setText(current => (current ? `${current}\n${expandedText}` : expandedText).slice(0, 8000));
-      }
-      if (incomingFiles.length > 0) {
-        setFiles(current => {
-          const seen = new Set(current.map(item => item.attachmentId));
-          return [...current, ...incomingFiles.filter(item => !seen.has(item.attachmentId))].slice(0, 20);
-        });
-      }
-      void incomingDraftStore.clear(identity).catch(() => undefined);
-    }).catch(() => undefined);
-    return () => { active = false; };
-  }, [group.id, incomingDraftStore, transport?.profileId]);
+  const shareNotice = useIncomingGroupDraft(incomingDraftStore, transport?.profileId, group.id, !disabled, files, incoming => {
+    if (incoming.text) {
+      const next = [text, incoming.text].filter(Boolean).join("\n\n");
+      setText(next); setSelection({ start: next.length, end: next.length });
+    }
+    if (incoming.files.length) setFiles(current => [...current, ...incoming.files]);
+  }, locale);
   const pick = async (source: "files" | "photos" | "camera", assets?: readonly MobilePhotoLibraryAsset[]) => {
     if (disabled || !transport) return; const abort = nativePick.current = new AbortController(); setPicking(true); setPickError(undefined);
     try { const incoming = await transport.pick(group, files, abort.signal, source, assets); abort.signal.throwIfAborted(); setFiles(current => [...current, ...incoming]); setPhotos(false); }
@@ -387,7 +370,7 @@ function MobileGroupComposer({ view, group, colors, locale, transport, incomingD
     <View style={[styles.composerRow, { backgroundColor: colors.surface, borderColor: colors.border }]}><GroupIconAction label={m.more} name="plus" colors={colors} disabled={disabled} onPress={() => setMore(true)} /><View testID="partnerGroups.composer" style={styles.grow}><MobileComposerRichInput ref={input} draft={draft} selection={selection} locale={locale} editable={!disabled} ownerKey={`${view.api.ownerKey}:${group.id}:composer`}
       accessibilityLabel={m.placeholder} placeholder={m.placeholder} height={inputHeight} maxHeight={180} onHeightChange={setInputHeight} onError={setPickError}
       theme={{ background: colors.surface, border: colors.border, chip: colors.brandBackground, focus: colors.accent, placeholder: colors.muted, text: colors.ink, textSecondary: colors.muted }}
-      onEdit={(result, source) => { if (disabled || draftRef.current !== source) return; const next = result.draft.text.slice(0, 8000);
+      onEdit={(result, source) => { if (disabled || draftRef.current !== source) return; const next = result.draft.text.slice(0, Math.max(text.length, 8000));
         editText(next, { start: Math.min(selection.start, result.selection.start), end: selection.end });
         setSelection({ start: Math.min(next.length, result.selection.start), end: Math.min(next.length, result.selection.end) }); }}
       onSelectionChange={(next, source) => { if (draftRef.current === source) setSelection(next); }}
@@ -403,7 +386,9 @@ function MobileGroupComposer({ view, group, colors, locale, transport, incomingD
           setFiles(current => [...current, ...incoming]);
         }).catch(error => { if (!pending.abort.signal.aborted) setPickError(String(error)); }).finally(() => {
           if (paste.current === pending) { paste.current = undefined; if (nativePick.current === pending.abort) nativePick.current = undefined; setPicking(false); }
-        }); }} /></View><GroupIconAction label={showStop ? m.stop : m.send} name={showStop ? "stop" : "send"} primary colors={colors} disabled={disabled || !showStop && (!text.trim() && !files.length || division && divisionBlocked)} onPress={() => showStop ? void view.action(signal => view.api.stop(group.id, signal)) : send()} /></View>
+        }); }} /></View><GroupIconAction label={showStop ? m.stop : m.send} name={showStop ? "stop" : "send"} primary colors={colors} disabled={disabled || text.length > 8000 || !showStop && (!text.trim() && !files.length || division && divisionBlocked)} onPress={() => showStop ? void view.action(signal => view.api.stop(group.id, signal)) : send()} /></View>
+    {shareNotice && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{shareNotice}</Text>}
+    {text.length > 8000 && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{text.length} / 8000</Text>}
     {pickError && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{pickError}</Text>}
     <MobileActionSheet visible={more && state.status === "ready"} items={[...(transport ? [
       { id: "files", label: m.attach, disabled: disabled || files.length >= 20 }, { id: "camera", label: mobileMessage(locale, "composer.takePhoto"), disabled: disabled || files.length >= 20 },

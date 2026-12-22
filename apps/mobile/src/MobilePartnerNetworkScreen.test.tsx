@@ -8,6 +8,10 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
+import { MobileComposerDraftStore } from "./composer-draft-store";
+import { networkShareDestinations, networkShareId, verifyNetworkShare } from "./mobile-network-share";
+import { mobilePartnerGroupDraftSessionId } from "./mobile-incoming-share-order";
+import { plainTextMobileComposerDraft } from "./mobile-composer-document";
 import type { MobileComposerRichInputProps } from "./MobileComposerRichInput";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
 import { pickMobilePartnerPhoto } from "./mobile-partner-avatar";
@@ -105,9 +109,10 @@ function fixture() {
   const api = { ownerKey: "authority:browser:1", listPartnerNetwork: async () => create(contract.ListPartnerNetworkResponseSchema, { rooms: [room] }), getPartnerNetwork: async () => create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room, messages: rows } }), readPartnerNetworkFailures: async () => create(contract.ReadPartnerNetworkFailuresResponseSchema), sendPartnerNetwork: send, managePartnerNetwork: manage, mediaPartnerNetwork: media } as unknown as MobilePartnerNetworkApi;
   return { room, rows, disk, storage, send, manage, media, api };
 }
-async function mount(f: ReturnType<typeof fixture>, api = f.api, theme: typeof colors & { canvas?: string } = colors) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
+async function mount(f: ReturnType<typeof fixture>, api = f.api, theme: typeof colors & { canvas?: string } = colors,
+  share?: { initialShareId?: string; incomingDraftStore: MobileComposerDraftStore; onShareOpened?(): void }) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
   const setForeground = (foreground: boolean) => act(async () => {
-    root.render(<MobilePartnerNetworkScreen api={api} storage={f.storage} colors={theme} locale="en" foreground={foreground} onBack={() => {}} />);
+    root.render(<MobilePartnerNetworkScreen {...share} api={api} storage={f.storage} colors={theme} locale="en" foreground={foreground} onBack={() => {}} />);
     await pause();
   });
   await setForeground(true); return { root, container, setForeground }; }
@@ -132,7 +137,8 @@ function networkFiles() {
       fileName, bytes, byteSize: bytes.length, mediaType, sha256Hex: await digest(bytes)
     }, nextId), files, "profile", nextId);
   const pick = vi.fn<MobileNetworkPicker["pick"]>();
-  const attachmentPicker = { pick, photoLibrary: { directlyBrowsable: async () => false } } as unknown as MobileNetworkPicker;
+  const attachmentPicker = { pick, profileId: "profile", shareOwner: "paired-connection",
+    adopt: (file: MobileNetworkFile["source"]) => new MobileNetworkFile(file, files, "profile", nextId), photoLibrary: { directlyBrowsable: async () => false } } as unknown as MobileNetworkPicker;
   const offsets = new Map<string, bigint>(), intents = new Map<string, contract.PartnerNetworkAttachment>();
   const media = vi.fn<MobilePartnerNetworkApi["mediaPartnerNetwork"]>(async input => {
     const req = create(contract.MediaPartnerNetworkRequestSchema, input);
@@ -148,6 +154,58 @@ function networkFiles() {
   });
   return { stored, make, pick, attachmentPicker, media };
 }
+
+it("limits an incoming network share to its active original membership and revalidates the live group before import", async () => {
+  const f = fixture(), { attachmentPicker } = networkFiles();
+  const api = { ...f.api, attachmentPicker };
+  Object.assign(f.room, { joinId: "join", availability: "available" });
+  const other = { ...f.room, hostServerId: "other", joinId: "other" };
+  const rooms = [f.room, other, { ...f.room, removedFromList: true }, { ...f.room, availability: "denied" },
+    { ...f.room, state: "dissolved" }, { ...f.room, selfId: "gone" },
+    { ...f.room, chatMode: "topic", topicPostPermission: "managers", members: [{ ...f.room.members[0]!, role: "member" }] }];
+  const rows = networkShareDestinations(attachmentPicker.shareOwner, rooms);
+  expect(rows).toHaveLength(2);
+  expect(rows[0]!.groupId).not.toBe(rows[1]!.groupId);
+  expect(rows[0]!.groupId).not.toBe(networkShareId("another-pairing", f.room));
+  expect(networkShareDestinations(attachmentPicker.shareOwner, [f.room, f.room])).toEqual([]);
+  const signal = new AbortController().signal;
+  expect(await verifyNetworkShare(api, rows[0]!, "profile", signal)).toBe(true);
+  expect(await verifyNetworkShare(api, rows[0]!, "foreign", signal)).toBe(false);
+  f.room.joinId = "rejoined";
+  expect(await verifyNetworkShare(api, rows[0]!, "profile", signal)).toBe(false);
+  f.room.joinId = "join"; f.room.members[0]!.state = "removed";
+  expect(await verifyNetworkShare(api, rows[0]!, "profile", signal)).toBe(false);
+});
+
+it.each(["", "Shared note", "x".repeat(8001)])("opens an incoming network share in the main group after cold reopen without auto-sending (%#)", async text => {
+  const f = fixture(), { make, media, stored, attachmentPicker } = networkFiles();
+  Object.assign(f.room, { joinId: "join", availability: "available" });
+  const id = networkShareId(attachmentPicker.shareOwner, f.room);
+  const identity = { profileId: "profile", sessionId: mobilePartnerGroupDraftSessionId(id) };
+  const driver = { getItem: async (key: string) => f.storage.getItem(key), setItem: async (key: string, value: string) => f.storage.setItem(key, value),
+    removeItem: async (key: string) => { f.disk.delete(key); } };
+  const before = new MobileComposerDraftStore(driver);
+  const file = await make("review.txt", new Uint8Array([33]));
+  before.save(identity, { ...plainTextMobileComposerDraft(text), attachments: [file.source] });
+  await before.flush();
+  const incomingDraftStore = new MobileComposerDraftStore(driver), onShareOpened = vi.fn();
+  const { container } = await mount(f, { ...f.api, ownerKey: "incoming-network-" + text.length + ":3", attachmentPicker, mediaPartnerNetwork: media },
+    colors, { incomingDraftStore, initialShareId: id, onShareOpened });
+  await act(async () => { await pause(); });
+  expect(onShareOpened).toHaveBeenCalled();
+  expect(container.textContent).toContain("review.txt");
+  expect(native.composer!.draft.text).toBe(text);
+  expect(await incomingDraftStore.readDurable(identity)).toBeNull();
+  expect(f.send).not.toHaveBeenCalled(); expect(media).not.toHaveBeenCalled();
+  if (text.length > 8000) {
+    await click("Send"); expect(f.send).not.toHaveBeenCalled(); expect(media).not.toHaveBeenCalled();
+    await fill("Shortened");
+  }
+  await click("Send");
+  expect(f.send.mock.calls[0]![0]).toMatchObject({ roomId: "room", joinId: "join", threadRootId: "", text: text.length > 8000 ? "Shortened" : text });
+  expect(f.send.mock.calls[0]![0].attachments.map(row => row.name)).toEqual(["review.txt"]);
+  expect(stored.size).toBe(0);
+});
 
 it("pastes a network group draft at the selection and sends both native images in order only after confirmation", async () => {
   const f = fixture(), { make, pick, media, stored, attachmentPicker } = networkFiles();
