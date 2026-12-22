@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FileKind, isHtmlFilePath, isHtmlMediaType } from "@joko/contracts";
-import { FlatList, Linking, Platform, Pressable, StyleSheet, Text, View, type TextLayoutEvent } from "react-native";
+import { FlatList, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextLayoutEvent } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { WebView } from "react-native-webview";
 import { isMobileWorkspaceDrawio, isMobileWorkspaceMermaid, workspaceEntryRevisionKey, type MobileFilePreview } from "./workspace-files";
@@ -73,16 +73,40 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   const view = renderable ? selectedView : "source";
   useEffect(() => { onViewChange?.(view); }, [onViewChange, view]);
   const visibleSource = useMemo(() => mobileFileTextSource(preview.text), [preview.text]); const lines = visibleSource.lines;
-  const focusIndex = preview.startByte === 0n && preview.focusLine && Number.isSafeInteger(preview.focusLine)
+  const initialIndex = preview.startByte === 0n && preview.focusLine && Number.isSafeInteger(preview.focusLine)
     && preview.focusLine > 0 && preview.focusLine <= lines.length ? preview.focusLine - 1 : undefined;
+  const [query, setQuery] = useState<string>();
+  const [match, setMatch] = useState(0);
+  const [wrap, setWrap] = useState(true);
+  const [numbers, setNumbers] = useState(true);
+  const needle = view === "source" ? query?.toLowerCase() : undefined;
+  const hits = useMemo(() => {
+    const indexes: number[] = [];
+    if (needle) lines.forEach((line, index) => { if (line.toLowerCase().includes(needle)) indexes.push(index); });
+    return indexes;
+  }, [needle, lines]);
+  const active = hits.length ? match % hits.length : 0;
+  const focusIndex = needle ? hits[active] : initialIndex;
+  const move = (step: number) => { if (hits.length) setMatch((active + step + hits.length) % hits.length); };
+  const toggleFind = () => { setMatch(0); setQuery(previous => previous === undefined ? "" : undefined); };
   const list = useRef<FlatList<string>>(null); const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const alive = useRef(true); const jumped = useRef(false); const retries = useRef(0); const focusY = useRef(0);
   const focus = useCallback(() => { if (alive.current && focusIndex !== undefined) list.current?.scrollToIndex({
     index: focusIndex, animated: false, viewPosition: 0.3, viewOffset: -focusY.current }); }, [focusIndex]);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; timers.current.forEach(clearTimeout); }; }, []);
+  useEffect(() => {
+    alive.current = true;
+    if (needle && focusIndex !== undefined) focus();
+    return () => {
+      alive.current = false;
+      for (const timer of timers.current.splice(0)) clearTimeout(timer);
+      jumped.current = false;
+      retries.current = 0;
+      focusY.current = 0;
+    };
+  }, [focus, focusIndex, needle, numbers, view, wrap]);
   const onFocusLayout = (event: TextLayoutEvent) => {
     if (focusIndex === undefined || jumped.current) return;
-    const text = lines[focusIndex]!; const column = Math.min(text.length, Math.max(0, (preview.focusColumn ?? 1) - 1));
+    const text = lines[focusIndex]!; const column = needle ? text.toLowerCase().indexOf(needle) : Math.min(text.length, Math.max(0, (preview.focusColumn ?? 1) - 1));
     let cursor = 0;
     for (const line of event.nativeEvent.lines) {
       const start = line.text ? text.indexOf(line.text, cursor) : cursor;
@@ -91,11 +115,22 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
     }
     jumped.current = true; focus();
   };
+  const sourceList = <FlatList ref={list} data={lines} initialNumToRender={40} maxToRenderPerBatch={40} windowSize={9}
+    keyExtractor={(_line, index) => String(index)} style={styles.fill} contentContainerStyle={styles.sourceContent}
+    onLayout={() => { if (focusIndex !== undefined && !jumped.current) timers.current.push(setTimeout(focus, 60)); }}
+    onScrollToIndexFailed={(info) => {
+      if (!alive.current || retries.current >= 2 || info.index !== focusIndex) return;
+      retries.current += 1; list.current?.scrollToOffset({ animated: false, offset: info.averageItemLength * info.index });
+      timers.current.push(setTimeout(focus, 220));
+    }} renderItem={({ item, index }) => <View style={[styles.line, index === focusIndex && { backgroundColor: colors.surface }]}>
+      {numbers && <Text accessible={false} selectable={false} style={[styles.lineNumber, { color: colors.muted, minWidth: String(lines.length).length * 9 + 12 }]}>{index + 1}</Text>}
+      <Text selectable onTextLayout={index === focusIndex ? onFocusLayout : undefined} style={[styles.text, { color: colors.ink, flex: wrap ? 1 : 0 }]}>{item || " "}</Text>
+    </View>} />;
   return <View style={styles.fill}>
     {preview.truncated && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "preview.truncated")}</Text>}
     {visibleSource.shortenedLines && view === "source" && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.muted }]}>
       {mobileMessage(locale, "files.preview.longLines", { count: mobileFileTextLineCharacters })}</Text>}
-    {preview.focusLine && <Text accessibilityRole={focusIndex === undefined ? "alert" : "text"} style={[styles.notice, { color: colors.muted }]}>
+    {preview.focusLine && !needle && <Text accessibilityRole={focusIndex === undefined ? "alert" : "text"} style={[styles.notice, { color: colors.muted }]}>
       {mobileMessage(locale, focusIndex === undefined ? "preview.lineOutsideWindow" : "preview.focusLine", { line: preview.focusLine })}</Text>}
     {renderable && <View style={[styles.toolbar, { borderColor: colors.border }]}>
       {(["rendered", "source"] as const).map((mode) => <Pressable key={mode} accessibilityRole="button"
@@ -104,13 +139,42 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
         <Text style={{ color: view === mode ? colors.ink : colors.muted }}>{mobileMessage(locale, mode === "rendered" ? "files.preview.rendered" : "files.preview.source")}</Text>
       </Pressable>)}
     </View>}
-    {view === "source" && actions && <View style={styles.toolbar}>
-      <Pressable accessibilityRole="button" disabled={actions.busy || !preview.text} accessibilityState={{ disabled: actions.busy || !preview.text }}
-        accessibilityLabel={mobileMessage(locale, preview.truncated ? "files.preview.copyPreviewSource" : "files.preview.copySource")}
-        onPress={actions.copySource} style={styles.mode}>
-        <Text style={{ color: actions.busy ? colors.muted : colors.accent }}>{mobileMessage(locale, preview.truncated ? "files.preview.copyPreviewSource" : "files.preview.copySource")}</Text>
-      </Pressable>
-    </View>}
+    {view === "source" && lines.length > 0 && <>
+      <View style={[styles.toolbar, styles.sourceActions, { borderColor: colors.border }]}>
+        {([
+          ["files.preview.find", query !== undefined, toggleFind],
+          ["files.preview.wrap", wrap, () => setWrap(!wrap)],
+          ["files.preview.numbers", numbers, () => setNumbers(!numbers)]
+        ] as const).map(([label, selected, onPress]) => <Pressable key={label} accessibilityRole="button"
+          accessibilityLabel={mobileMessage(locale, label)} accessibilityState={{ selected }} onPress={onPress}
+          style={[styles.sourceAction, { backgroundColor: selected ? colors.surface : colors.background }]}>
+          <Text style={{ color: selected ? colors.ink : colors.muted }}>{mobileMessage(locale, label)}</Text>
+        </Pressable>)}
+        {actions && <Pressable accessibilityRole="button" disabled={actions.busy} accessibilityState={{ disabled: actions.busy }}
+          accessibilityLabel={mobileMessage(locale, preview.truncated ? "files.preview.copyPreviewSource" : "files.preview.copySource")}
+          onPress={actions.copySource} style={styles.sourceAction}>
+          <Text style={{ color: actions.busy ? colors.muted : colors.accent }}>
+            {mobileMessage(locale, preview.truncated ? "files.preview.copyPreviewSource" : "files.preview.copySource")}
+          </Text>
+        </Pressable>}
+      </View>
+      {query !== undefined && <View style={[styles.toolbar, styles.search, { borderColor: colors.border }]}>
+        <TextInput autoFocus accessibilityLabel={mobileMessage(locale, "files.preview.search")} value={query}
+          onChangeText={value => { setQuery(value); setMatch(0); }} onSubmitEditing={() => move(1)}
+          autoCapitalize="none" autoCorrect={false} returnKeyType="search" submitBehavior="submit"
+          placeholder={mobileMessage(locale, "files.preview.search")} placeholderTextColor={colors.muted}
+          style={[styles.findInput, { color: colors.ink, borderColor: colors.border }]} />
+        <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{hits.length ? active + 1 : 0}/{hits.length}</Text>
+        {([["files.preview.previousMatch", "↑", -1], ["files.preview.nextMatch", "↓", 1]] as const).map(([label, symbol, step]) =>
+          <Pressable key={label} accessibilityRole="button" accessibilityLabel={mobileMessage(locale, label)}
+            disabled={!hits.length} accessibilityState={{ disabled: !hits.length }} onPress={() => move(step)} style={styles.sourceAction}>
+            <Text style={{ color: hits.length ? colors.ink : colors.muted }}>{symbol}</Text>
+          </Pressable>)}
+        <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "common.close")} onPress={toggleFind} style={styles.sourceAction}>
+          <Text style={{ color: colors.ink }}>×</Text>
+        </Pressable>
+      </View>}
+    </>}
     {view === "rendered" && lines.length === 0 && <Text style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "preview.emptyFile")}</Text>}
     {view === "rendered" && diagramOwner && client ? <FileMermaidReader key={diagramOwner} owner={diagramOwner}
       preview={preview} colors={diagramColors} client={client} locale={locale} />
@@ -121,17 +185,8 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
       workspaceNavigation={workspaceHtmlNavigation} actionsDisabled={actions?.busy} /> : view === "rendered" ? <FileMarkdownReader preview={preview} text={visibleSource.normalizedText} locale={locale} colors={colors} client={client}
       actions={actions}
       focusLine={focusIndex === undefined ? undefined : preview.focusLine} /> : lines.length === 0 ? <Text style={[styles.notice, { color: colors.muted }]}>
-        {mobileMessage(locale, "preview.emptyFile")}</Text> : <FlatList ref={list} data={lines} initialNumToRender={40} maxToRenderPerBatch={40} windowSize={9}
-        keyExtractor={(_line, index) => String(index)} style={styles.fill} contentContainerStyle={styles.sourceContent}
-        onLayout={() => { if (focusIndex !== undefined && !jumped.current) timers.current.push(setTimeout(focus, 60)); }}
-        onScrollToIndexFailed={(info) => {
-          if (!alive.current || retries.current >= 2 || info.index !== focusIndex) return;
-          retries.current += 1; list.current?.scrollToOffset({ animated: false, offset: info.averageItemLength * info.index });
-          timers.current.push(setTimeout(focus, 220));
-        }} renderItem={({ item, index }) => <View style={[styles.line, index === focusIndex && { backgroundColor: colors.surface }]}>
-          <Text accessible={false} selectable={false} style={[styles.lineNumber, { color: colors.muted, minWidth: String(lines.length).length * 9 + 12 }]}>{index + 1}</Text>
-          <Text selectable onTextLayout={index === focusIndex ? onFocusLayout : undefined} style={[styles.text, { color: colors.ink }]}>{item || " "}</Text>
-        </View>} />}
+        {mobileMessage(locale, "preview.emptyFile")}</Text> : wrap ? sourceList : <ScrollView horizontal style={styles.fill} contentContainerStyle={styles.unwrapped}
+        keyboardShouldPersistTaps="handled">{sourceList}</ScrollView>}
   </View>;
 }
 
@@ -314,6 +369,11 @@ function FileMarkdownReader({ preview, text, colors, locale, client, focusLine, 
 const styles = StyleSheet.create({
   fill: { flex: 1 }, notice: { paddingHorizontal: 16, paddingVertical: 6 }, toolbar: { flexDirection: "row", gap: 6, paddingHorizontal: 16, borderBottomWidth: 1 },
   mode: { minHeight: 44, justifyContent: "center", paddingHorizontal: 14, borderRadius: mobileRadius.control, marginBottom: 8 },
+  sourceActions: { flexWrap: "wrap", alignItems: "center", paddingHorizontal: 8, gap: 2 },
+  sourceAction: { minWidth: 44, minHeight: 44, justifyContent: "center", alignItems: "center", paddingHorizontal: 6, borderRadius: mobileRadius.control },
+  search: { gap: 2, alignItems: "center", paddingHorizontal: 8, paddingVertical: 4 },
+  findInput: { flex: 1, minWidth: 48, minHeight: 44, paddingHorizontal: 8, borderRadius: mobileRadius.control, borderWidth: 1, marginRight: 4 },
+  unwrapped: { minWidth: "100%" },
   sourceContent: { paddingHorizontal: 12, paddingBottom: 36 }, line: { flexDirection: "row", alignItems: "flex-start", minHeight: 20 },
   lineNumber: { fontSize: 12, lineHeight: 20, textAlign: "right", paddingRight: 12, fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }) },
   text: { flex: 1, fontSize: 13, lineHeight: 20, fontFamily: Platform.select({ ios: "Menlo", android: "monospace" }) }

@@ -39,6 +39,8 @@ vi.mock("react-native-webview", () => ({ WebView: forwardRef((props: NonNullable
 vi.mock("react-native", () => {
   const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
   return { View: box,
+    ScrollView: ({ children, horizontal }: { children?: ReactNode; horizontal?: boolean }) =>
+      createElement("div", { "data-horizontal": horizontal }, children),
     FlatList: forwardRef((props: { data: readonly string[]; initialNumToRender?: number; renderItem(value: { item: string; index: number }): ReactNode;
       onScrollToIndexFailed(info: { averageItemLength: number; index: number }): void }, ref) => {
       native.list = props; useImperativeHandle(ref, () => ({ scrollToIndex: native.scrollToIndex, scrollToOffset: native.scrollToOffset }));
@@ -586,6 +588,40 @@ describe("native file reading", () => {
     expect(fileView.onShouldStartLoadWithRequest({ url: "about:blank#retired" })).toBe(false);
     await click("Previous page");
     expect(native.web?.source.html).toContain(childHtml);
+    await act(async () => { root.unmount(); });
+  });
+
+  it("finds distant rows in both directions and keeps the selected match as wrap and numbers change", async () => {
+    const container = document.createElement("div"); const root = createRoot(container);
+    const rows = ["a Match", ...Array.from({ length: 5_003 }, () => "b"), "MATCH"];
+    const preview = { ...base, text: rows.join("\n"), totalLines: rows.length };
+    await act(async () => { root.render(createElement(MobileFileTextPreview, { preview, colors, locale: "en" })); });
+    const button = (label: string) => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!;
+    const press = async (label: string) => { await act(async () => { button(label).click(); }); };
+    await press("Find");
+    expect(native.address!.accessibilityLabel).toBe("Find in file");
+    await act(async () => { native.address!.onChangeText("match"); });
+    expect(container.textContent).toContain("1/2");
+    expect(native.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+    await press("Previous match");
+    expect(container.textContent).toContain("2/2");
+    expect(native.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 5_004 }));
+    await press("Lines");
+    expect(button("Lines").getAttribute("aria-pressed")).toBe("false");
+    expect(container.querySelector('[data-selectable="false"]')).toBeNull();
+    await press("Wrap");
+    expect(container.querySelector('[data-horizontal="true"]')).not.toBeNull();
+    expect(native.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 5_004 }));
+    await press("Next match");
+    expect(native.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+    await act(async () => { native.address!.onSubmitEditing(); });
+    expect(native.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 5_004 }));
+    await act(async () => { native.address!.onChangeText("nothing"); });
+    expect(container.textContent).toContain("0/0");
+    expect(button("Next match").disabled).toBe(true);
+    await press("Close");
+    expect(container.querySelector("input")).toBeNull();
+    expect(native.list!.data).toEqual(rows);
     await act(async () => { root.unmount(); });
   });
 
