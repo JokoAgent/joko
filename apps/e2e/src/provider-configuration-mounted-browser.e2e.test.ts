@@ -47,7 +47,7 @@ describe("mounted Provider configuration", () => {
     vi.restoreAllMocks();
   });
 
-  mountedIt("copies an unused Provider invitation and retires only that link after another owner connection withdraws it", { timeout: 90_000 }, async () => {
+  mountedIt("copies an unused Provider invitation, retires only the withdrawn link and restores member limits and guest cleanup on the original host", { timeout: 90_000 }, async () => {
     const node = await RealPiSystemFixture.start({ workspaceTrusted: true, enableInternalServer: true, taskSharing: true,
       webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!) });
     try {
@@ -180,11 +180,14 @@ describe("mounted Provider configuration", () => {
         await days.fill("14");
         await captureRetention("before-save");
         await saveRetention.click();
+        await page.locator(".hosted-agent-settings").getByRole("status").filter({ hasText: "Remote Agent settings saved." }).waitFor();
         const readRetention = async () => (await hostedAgent.getHostedAgentSettings({})).settings?.guestHomeRetention;
         await waitFor(readRetention, value => value?.enabled === true && value.days === 14, "the current computer's guest retention");
         await page.setViewportSize({ width: 390, height: 844 });
         await page.emulateMedia({ colorScheme: "dark" });
         await page.reload({ waitUntil: "domcontentloaded" });
+        await reconnectSavedMountedNode(page, node.baseUrl);
+        await page.locator(".settings-page--mobile-detail .hosted-agent-settings").waitFor();
         await days.waitFor();
         expect(await days.inputValue()).toBe("14");
         expect(await toggle.getAttribute("aria-checked")).toBe("true");
@@ -192,6 +195,14 @@ describe("mounted Provider configuration", () => {
         await retention.getByRole("button", { name: "Turn off cleanup", exact: true }).click();
         await waitFor(readRetention, value => value?.enabled === false && value.days === -1, "disabling guest cleanup on the original host");
         await days.waitFor({ state: "detached" });
+        expect(await toggle.getAttribute("aria-checked")).toBe("false");
+        await page.evaluate(() => { location.hash = "#/settings/sharing"; });
+        await heading.getByText("Original recipient", { exact: true }).waitFor();
+        await editor.locator("summary").click();
+        expect(await rule.getByRole("spinbutton").inputValue()).toBe("35");
+        expect(await rule.getByRole("combobox").inputValue()).toBe(limited);
+        expect(await editor.getByRole("checkbox", { name: "Enforce model limits", exact: true }).isChecked()).toBe(true);
+        expect((await read()).memberBudgets).toMatchObject([{ memberId: received.memberId, policy: current.memberBudgets[0]!.policy }]);
       } finally { await recipient.close({ removeRoot: true }); }
     } finally { await node.close({ removeRoot: true }); }
   });
