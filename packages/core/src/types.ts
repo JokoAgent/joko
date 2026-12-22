@@ -694,8 +694,16 @@ export interface NativeModelUsage {
   readonly costComplete: boolean;
 }
 
+/** Reference rates per million tokens, with unquoted categories omitted. */
+export interface NativeRequestPrice {
+  readonly currencyCode: "USD" | "CNY";
+  readonly cost: Pick<ModelTokenPrices, "input" | "output" | "cacheRead" | "cacheWrite">;
+}
+
 /** Closed native requests whose counters are included in the same accounting stream. */
 export interface NativeUsageRequest {
+  /** Optional engine reference captured at dispatch. Never an actual charge. */
+  readonly referencePrice?: NativeRequestPrice;
   readonly requestId: string;
   readonly modelId: string;
   readonly inputTokens: number;

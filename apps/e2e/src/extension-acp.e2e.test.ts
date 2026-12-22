@@ -20,7 +20,7 @@ import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixtu
 import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
-const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "local tool refresh", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model"] as const;
+const scenarios = ["native resume", "owner verification", "service shutdown", "failed launch cleanup", "child reports", "local tool refresh", "engine rates", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota", "approved local model"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -82,7 +82,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     }));
     await writeFile(join(packageRoot, "extensions", "index.js"), "export default function setup() {}");
     await writeFile(join(packageRoot, "acp", "approved.mjs"), remote ? pairedAcpEngine(fixture.rootDirectory, shared)
-      : `const negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"};\n` + ENGINE_SOURCE, "utf8");
+      : `const engineRates = ${scenario === "engine rates" || scenario === "prompt receipts"}, negotiateSnapshot = ${scenario === "native resume"}, negotiateMcp = ${scenario === "local tool refresh"};\n` + ENGINE_SOURCE, "utf8");
     if (hasAccounts) await writeFile(join(packageRoot, "acp", "accounts.mjs"), scenario === "original login quota" ? originalLoginWorker(originalLogin) : ACCOUNT_ENGINE_WORKER);
     await writeFile(join(packageRoot, "acp", "unapproved.mjs"), "throw new Error('Unapproved engine ran');");
     const mutate = (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) =>
@@ -306,6 +306,22 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       expect(recorded).toEqual(["verify the original engine", "continued", "cancel verification",
         "repeat verification warning", "continued", "reject redirected verification"]);
       expect(JSON.stringify(await timeline(), (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain("private-challenge");
+      return;
+    }
+    if (scenario === "engine rates") {
+      const selected = await switchModel(sessionId, "beta");
+      expect(selected.state, selected.error?.message).toBe(OperationState.SUCCEEDED);
+      const { run } = await terminalRun(await send("priced-model-change"));
+      expect(run?.state, run?.error?.message).toBe(RunState.SUCCEEDED);
+      const usage = { inputTokens: 10n, outputTokens: 4n, cacheReadTokens: 5n, cacheWriteTokens: 2n,
+        totalTokens: 21n, currencyCode: "USD", costMicros: 66n };
+      expect(run?.usage).toMatchObject({ tokensComplete: true, costComplete: true, estimated: true, usage });
+      const { entries } = await clients.backend.getUsageReport({ group: UsageReportGroup.MODEL, backendId, sessionId, modelId: "beta" });
+      expect(entries).toMatchObject([{ modelId: "beta", summary: { usage, costComplete: true, estimated: true } }]);
+      // Alpha was reported twice in different groups, so neither quote is authoritative.
+      const duplicate = await terminalRun(await send("partial-cache"));
+      expect(duplicate.run?.usage).toMatchObject({ tokensComplete: true, costComplete: false });
+      await fixture.close();
       return;
     }
     if (scenario === "local tool refresh") {
@@ -754,7 +770,9 @@ async function callInstalled() {
   return result.content[0].text;
 }
 function options() {
-  const choice = value => ({ value, name: value });
+  const choice = value => ({ value, name: value, ...(engineRates ? { _meta: { joko: { referencePrice: {
+    currency: "USD", inputPerMtok: 3, outputPerMtok: 7, cacheReadPerMtok: 0, cacheWritePerMtok: 4
+  } } } } : {}) });
   const choices = nativeId === "managed-acp-session"
     ? [{ group: "general", name: "General", options: [choice("alpha")] }, { group: "special", name: "Special", options: [choice("beta"), choice("alpha")] }]
     : [choice("gamma"), choice("delta")];

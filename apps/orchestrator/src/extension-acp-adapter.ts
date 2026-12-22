@@ -29,7 +29,7 @@ import {
   assertHostedExecution, CAPABILITIES, CapabilityDrivenBackendAdapter, hostedExecutionEnvironmentNote, JokoError, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, redactSecrets,
   type AdapterContext, type BackendDescriptor, type BlobRef, type Capability, type CreateNativeSessionInput, type EventPayload,
   type HostedExecution, type MessageBlock, type NativeSessionBinding, type NativeSessionState, type PermissionMode, type PromptInput,
-  type ProviderModel, type TargetDescriptor, type ToolWorkDetails, type UsageSnapshot
+  parseNativeRequestPrice, type NativeRequestPrice, type ProviderModel, type TargetDescriptor, type ToolWorkDetails, type UsageSnapshot
 } from "@joko/core";
 
 type RpcValue = Parameters<RpcTransport["respond"]>[1];
@@ -121,7 +121,13 @@ interface ConfigOption {
   readonly id: string;
   readonly category: string;
   readonly value: string;
-  readonly choices: readonly { readonly value: string; readonly name: string }[];
+  readonly choices: readonly { readonly value: string; readonly name: string; readonly referencePrice?: NativeRequestPrice }[];
+}
+
+interface DispatchedModel {
+  modelId: string;
+  requestedAt: number;
+  referencePrice?: NativeRequestPrice;
 }
 
 interface AcpReply {
@@ -580,7 +586,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     catch (error) { session.owner.account?.idle(); throw error; }
     session.turn = turn;
     clearTimeout(session.openToolTimer);
-    let dispatchedModel: { modelId: string; requestedAt: number } | undefined;
+    let dispatchedModel: DispatchedModel | undefined;
     let finishModel: (() => UsageSnapshot | undefined) | undefined;
     const beginModel = () => {
       if (!session.owner.modelRelay || context.hostedExecution || context.runtimePolicy || context.target.remoteWorkspace
@@ -613,9 +619,11 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           // Transport may recheck admission more than once. Open one model
           // lease at the final write boundary, before marking native dispatch.
           beginModel();
-          const modelId = config(session, "model")?.value;
+          const selection = config(session, "model");
+          const modelId = selection?.value;
           if (modelId !== undefined && modelId !== DEFAULT_MODEL && !/[\u0000-\u0020\u007f]/u.test(modelId)) {
-            dispatchedModel = { modelId, requestedAt: Date.now() };
+            const referencePrice = selection?.choices.find(choice => choice.value === modelId)?.referencePrice;
+            dispatchedModel = { modelId, requestedAt: Date.now(), ...(referencePrice && { referencePrice }) };
           }
           context.onNativeTurnDispatch?.();
           session.legacyDispatched?.();
@@ -1761,7 +1769,7 @@ function verificationWarning(turn: AcpTurn): boolean {
 }
 
 function promptUsage(value: unknown, attemptId: string, context: UsageSnapshot | undefined,
-  dispatchedModel: { modelId: string; requestedAt: number } | undefined): UsageSnapshot | undefined {
+  dispatchedModel: DispatchedModel | undefined): UsageSnapshot | undefined {
   const usage = record(value);
   if (!usage) return undefined;
   const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
@@ -1797,6 +1805,17 @@ function safeIdentifier(value: unknown): string | undefined {
     value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value) ? value : undefined;
 }
 
+function optionPrice(choice: Readonly<Record<string, unknown>>): NativeRequestPrice | undefined {
+  const meta = record(choice["_meta"]);
+  const price = record(record(meta?.["joko"])?.["referencePrice"] ?? meta?.["referencePrice"]
+    ?? record(meta?.["cindy"])?.["referencePrice"]);
+  if (!price) return undefined;
+  return parseNativeRequestPrice({ currencyCode: price["currency"], cost: {
+    input: price["inputPerMtok"], output: price["outputPerMtok"],
+    cacheRead: price["cacheReadPerMtok"], cacheWrite: price["cacheWritePerMtok"]
+  } });
+}
+
 function configOptions(value: unknown): readonly ConfigOption[] {
   if (!Array.isArray(value)) return [];
   return value.slice(0, 20).flatMap(item => {
@@ -1805,16 +1824,26 @@ function configOptions(value: unknown): readonly ConfigOption[] {
     const selected = safeIdentifier(source?.["currentValue"]);
     if (source?.["type"] !== "select" || id === undefined || selected === undefined || !Array.isArray(source["options"])) return [];
     const category = safeIdentifier(source["category"]) ?? (id === "reasoning_effort" ? "thought_level" : id);
+    let complete = source["options"].length <= 100;
     const options = source["options"].slice(0, 100).flatMap(raw => {
       const group = record(raw)?.["options"];
+      if (Array.isArray(group) && group.length > 100) complete = false;
       return Array.isArray(group) ? group.slice(0, 100) : [raw];
     });
     const unique = new Map<string, ConfigOption["choices"][number]>();
     for (const raw of options) {
       const choice = record(raw), value = safeIdentifier(choice?.["value"]), name = safeIdentifier(choice?.["name"]);
-      if (value === undefined || name === undefined || unique.has(value)) continue;
-      unique.set(value, { value, name: redactSecrets(name) });
-      if (unique.size === 100) break;
+      if (!choice || value === undefined || name === undefined) continue;
+      const previous = unique.get(value);
+      if (previous) {
+        // A grouped list may repeat the selected model. Keep its label, but
+        // never select an ambiguous rate from either group.
+        if (previous.referencePrice) unique.set(value, { value, name: previous.name });
+        continue;
+      }
+      if (unique.size >= 100) continue;
+      const referencePrice = complete && category === "model" ? optionPrice(choice) : undefined;
+      unique.set(value, { value, name: redactSecrets(name), ...(referencePrice && { referencePrice }) });
     }
     return [{ id, category, value: selected, choices: [...unique.values()] }];
   });

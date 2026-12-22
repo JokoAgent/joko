@@ -21696,7 +21696,8 @@ export class SessionHost {
     runUsageId?: string,
     referencePricingKnown = true,
     childAccounting?: { readonly tokensComplete: boolean; readonly costComplete?: boolean; readonly costEstimated?: boolean },
-    nativeReferenceRequest = false
+    nativeReferenceRequest = false,
+    requestPrice?: import("@joko/core").NativeRequestPrice
   ): ReturnType<OperationalStore["recordUsageObservation"]> {
     const providerId = observedProviderId ?? session.descriptor.providerId ?? "";
     const modelId = observedModelId ?? session.descriptor.modelId ?? "";
@@ -21757,7 +21758,8 @@ export class SessionHost {
                 fastMode: request.fastMode, requestedAt: request.requestedAt,
                 ...(request.cacheWrite1hTokens === undefined ? {} : { cacheWrite1hTokens: request.cacheWrite1hTokens }) }
             }, measuredAt, requestSourceId,
-            providerId, request.modelId, false, scheduleUsage, runUsageId, true, { tokensComplete: true }, true));
+            providerId, request.modelId, false, scheduleUsage, runUsageId, true, { tokensComplete: true }, true,
+            backend.adapterKind === ACP_ENGINE_KIND && native.sourceId.startsWith("acp-prompt:") ? request.referencePrice : undefined));
           }
         }
         for (const part of parts) {
@@ -21808,7 +21810,10 @@ export class SessionHost {
       ? this.consumePiUsageRequests(store, session.descriptor.id, generation, usage, measuredAt, previousMeasuredAt)
       : undefined;
     const priceAt = usage.pricingContext?.requestedAt ?? (runUsageId === undefined ? measuredAt : store.getRun(runUsageId).descriptor.startedAt ?? measuredAt);
-    const priced = !canPriceReference ? undefined : modelUsageCostRates(model, priceOverride, usage, priceAt);
+    const priceModel = acpReferenceRequest && requestPrice ? {
+      cost: requestPrice.cost, pricing: { currencyCode: requestPrice.currencyCode, source: "upstream" as const }
+    } : model;
+    const priced = !canPriceReference ? undefined : modelUsageCostRates(priceModel, priceOverride, usage, priceAt);
     const currencies = new Set<string>();
     // Pi's stats cost is cumulative across model changes. A positive total
     // can coexist with closed requests that had no native quote.
@@ -25691,7 +25696,7 @@ function codexGapHasInputBands(model: ProviderModel | undefined, override: Model
   return hasBands(model?.pricing, at) || saved !== undefined && hasBands(saved.model.pricing, saved.at);
 }
 
-function modelUsageCostRates(model: ProviderModel | undefined, override: ModelPriceOverride | undefined, usage: UsageSnapshot, at: number) {
+function modelUsageCostRates(model: Pick<ProviderModel, "cost" | "pricing"> | undefined, override: ModelPriceOverride | undefined, usage: UsageSnapshot, at: number) {
   const selected = modelPricesWithOverride(model, override, { at, inputTokens: usage.pricingContext?.inputTokens,
     fastMode: usage.pricingContext?.fastMode,
     cacheWriteTtl: "5m" });

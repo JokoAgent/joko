@@ -1,4 +1,4 @@
-import type { NativeModelUsage, NativeUsageRequest, UsageSnapshot } from "./types.js";
+import type { NativeModelUsage, NativeRequestPrice, NativeUsageRequest, UsageSnapshot } from "./types.js";
 
 const counters = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"] as const;
 const fields = new Set<string>(["modelId", ...counters, "cost", "tokensComplete", "costComplete"]);
@@ -36,7 +36,24 @@ export function parseNativeModelUsage(value: unknown, total: UsageSnapshot): rea
   return result;
 }
 
-const requestFields = new Set<string>(["requestId", "modelId", ...counters, "fastMode", "requestedAt", "cacheWrite1hTokens"]);
+const rateFields = ["input", "output", "cacheRead", "cacheWrite"] as const;
+
+export function parseNativeRequestPrice(value: unknown): NativeRequestPrice | undefined {
+  if (!record(value) || Object.keys(value).some(key => key !== "cost" && key !== "currencyCode")
+    || (value["currencyCode"] !== "USD" && value["currencyCode"] !== "CNY") || !record(value["cost"])) return undefined;
+  const raw = value["cost"];
+  if (Object.keys(raw).some(key => !rateFields.some(field => field === key))) return undefined;
+  const cost: Partial<Record<typeof rateFields[number], number>> = {};
+  for (const key of rateFields) {
+    const rate = raw[key];
+    if (rate === undefined) continue;
+    if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0 || rate * 1_000_000 > Number.MAX_SAFE_INTEGER) return undefined;
+    cost[key] = rate;
+  }
+  return Object.keys(cost).length ? { currencyCode: value["currencyCode"], cost } : undefined;
+}
+
+const requestFields = new Set<string>(["referencePrice", "requestId", "modelId", ...counters, "fastMode", "requestedAt", "cacheWrite1hTokens"]);
 
 /** Request portions must remain a subset of their actual model's cumulative counters. */
 export function parseNativeUsageRequests(value: unknown, models: readonly NativeModelUsage[]): readonly NativeUsageRequest[] | undefined {
@@ -49,6 +66,8 @@ export function parseNativeUsageRequests(value: unknown, models: readonly Native
       || typeof row["modelId"] !== "string" || counters.some(key => !integer(row[key]))
       || typeof row["fastMode"] !== "boolean" || !integer(row["requestedAt"]) || row["requestedAt"] > 8_640_000_000_000_000
       || row["cacheWrite1hTokens"] !== undefined && (!integer(row["cacheWrite1hTokens"]) || row["cacheWrite1hTokens"] > (row["cacheWriteTokens"] as number))) return undefined;
+    const referencePrice = parseNativeRequestPrice(row["referencePrice"]);
+    if (row["referencePrice"] !== undefined && referencePrice === undefined) return undefined;
     const item = row as unknown as NativeUsageRequest, model = models.find(model => model.modelId === item.modelId);
     if (!model || !matchesNativeTotal(item, model)
       || !integer(item.inputTokens + item.cacheReadTokens + item.cacheWriteTokens)) return undefined;
@@ -58,6 +77,7 @@ export function parseNativeUsageRequests(value: unknown, models: readonly Native
     result.push({ requestId: item.requestId, modelId: item.modelId, inputTokens: item.inputTokens, outputTokens: item.outputTokens,
       cacheReadTokens: item.cacheReadTokens, cacheWriteTokens: item.cacheWriteTokens, totalTokens: item.totalTokens,
       fastMode: item.fastMode, requestedAt: item.requestedAt,
+      ...(referencePrice === undefined ? {} : { referencePrice }),
       ...(item.cacheWrite1hTokens === undefined ? {} : { cacheWrite1hTokens: item.cacheWrite1hTokens }) });
   }
   return result;
