@@ -315,6 +315,15 @@ function invitationOwner() {
   };
   return { ...f, invite, manage, issued, open };
 }
+it.each(["standard", "topic", ""])("offers thread replies only in supported standard chat (%s)", async mode => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.chatMode = mode; f.room.replyInThread = mode ? false : undefined;
+  const { container } = await mount(f); await click(f.room.name); await click(m.settings);
+  if (mode !== "standard") { expect(container.textContent).not.toContain(m.replyInThread); return; }
+  await click(m.replyInThread);
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "reply-in-thread", expectedRevision: 1n, value: "true" }), expect.anything());
+});
+
 it("confirms the topic switch on the original phone group and keeps its reply settings available", async () => {
   const f = fixture(), m = contract.partnerNetworkMessages("en");
   f.room.singleSpeaker = true; f.room.chatMode = "standard"; f.room.supportsTopicReplyRules = true;

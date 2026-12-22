@@ -31,7 +31,7 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
     ...(self?.state === "joined" && room.state === "active" ? { publicAddress: room.publicAddress ?? "" } : {}),
     ...(self?.state === "joined" && room.state === "active"
-      ? { supportsTopicReplyRules: true, chatMode: room.chatMode ?? "standard", topicPostPermission: room.topicPostPermission ?? "all",
+      ? { replyInThread: room.replyInThread === true, supportsTopicReplyRules: true, chatMode: room.chatMode ?? "standard", topicPostPermission: room.topicPostPermission ?? "all",
           topicPostSlowmodeSeconds: room.topicPostSlowmodeSeconds ?? 0, nextTopicAtMs: BigInt(networkNextMessageAt(room, self, true)),
           slowmodeSeconds: room.slowmodeSeconds ?? 0, nextMessageAtMs: BigInt(networkNextMessageAt(room, self)) } : {}),
     joinVerification: room.joinVerification ?? "open", allowMemberInvites: room.allowMemberInvites === true, allowMemberPartners: room.allowMemberPartners !== false,

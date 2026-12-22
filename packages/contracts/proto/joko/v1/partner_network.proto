@@ -110,6 +110,8 @@ message PartnerNetworkMessage {
   bool topic_root = 23;
   string topic_title = 24;
   bool locked = 25;
+  // Captured at send time. This standard message starts its own reply thread.
+  bool reply_in_thread = 26;
 }
 message PartnerNetworkRoom {
   string id = 1;
@@ -161,6 +163,8 @@ message PartnerNetworkRoom {
   uint64 next_topic_at_ms = 41;
   // Topic mode starts with mentions only. Automatic replies apply to new posts.
   bool supports_topic_reply_rules = 42;
+  // Absent when the authority cannot configure standard chat reply threads.
+  optional bool reply_in_thread = 43;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;

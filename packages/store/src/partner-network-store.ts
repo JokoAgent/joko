@@ -33,7 +33,7 @@ export interface NetworkRoom {
   joinVerification?: "open" | "approval" | "closed";
   publicAddress?: string; publicAddressId?: string;
   slowmodeSeconds?: number; topicPostSlowmodeSeconds?: number;
-  chatMode?: "standard" | "topic"; topicPostPermission?: "all" | "managers";
+  replyInThread?: boolean; chatMode?: "standard" | "topic"; topicPostPermission?: "all" | "managers";
 }
 export interface NetworkAttachment { id: string; name: string; mediaType: string; sizeBytes: number; }
 export interface NetworkTaskCard {
@@ -46,7 +46,7 @@ export interface NetworkMessage {
   threadRootId: string; quoteId: string; createdAt: number; deleted: boolean;
   reactions: { emoji: string; actorIds: string[] }[]; attachments: NetworkAttachment[];
   kind?: "message" | "member-joined" | "thread-share" | "task" | "plan" | "capability-notice";
-  topicRoot?: boolean; topicTitle?: string; locked?: boolean;
+  replyInThread?: boolean; topicRoot?: boolean; topicTitle?: string; locked?: boolean;
   eventActorId?: string; threadShareId?: string; task?: NetworkTaskCard; capabilityNoticeCode?: string;
   planId?: string; mentionAll?: boolean;
 }
@@ -99,8 +99,8 @@ export function partnerNetworkCanRequestReply(room: NetworkRoom, companion: Netw
       && (companion.guestRequests?.trustedOnly !== true || companion.guestRequests.trustedMemberIds.includes(requesterId)));
 }
 
-export function networkReplyThread(source: Pick<NetworkMessage, "topicRoot" | "id" | "threadRootId">): string {
-  return source.topicRoot ? source.id : source.threadRootId;
+export function networkReplyThread(source: Pick<NetworkMessage, "replyInThread" | "topicRoot" | "id" | "threadRootId">): string {
+  return source.topicRoot || source.replyInThread ? source.id : source.threadRootId;
 }
 
 export function networkNextMessageAt(room: NetworkRoom, actor?: NetworkActor, topicPost = false): number {
@@ -168,6 +168,7 @@ export class PartnerNetworkStore {
       || !["active", "archived", "dissolved"].includes(room.state) || !Number.isSafeInteger(room.latestSequence) || room.latestSequence < 0
       || (room.publicAddress !== undefined || room.publicAddressId !== undefined)
         && (!room.publicAddress || !room.publicAddressId || !publicGroupLinkIdentity(room.publicAddress, room.publicAddressId))
+      || room.replyInThread !== undefined && typeof room.replyInThread !== "boolean"
       || room.chatMode !== undefined && !["standard", "topic"].includes(room.chatMode)
       || room.topicPostPermission !== undefined && !["all", "managers"].includes(room.topicPostPermission)
       || room.topicPostSlowmodeSeconds !== undefined && (!Number.isInteger(room.topicPostSlowmodeSeconds) || room.topicPostSlowmodeSeconds < 0 || room.topicPostSlowmodeSeconds > 86_400)
@@ -468,6 +469,11 @@ export class PartnerNetworkStore {
           if (target.id === actor.id && input.value !== "owner" && room.members.filter(member => member.role === "owner" && member.state === "joined").length < 2) throw new PartnerNetworkStoreError("denied", "Transfer ownership or dissolve the group before leaving.");
           target.role = input.value as NetworkActor["role"]; if (input.value === "owner" && target.id !== actor.id) actor.role = "member"; break;
         case "nickname": if (!target || target.id !== actor.id && target.ownerId !== actor.id) throw new PartnerNetworkStoreError("denied"); target.nickname = networkText(input.value.trim(), 128, true); break;
+        case "reply-in-thread":
+          this.#active(room); this.#admin(actor);
+          if (room.chatMode === "topic" || input.value !== "true" && input.value !== "false") throw new PartnerNetworkStoreError("invalid");
+          room.replyInThread = input.value === "true";
+          break;
         case "chat-mode":
           this.#active(room); this.#admin(actor);
           if (input.value !== "topic" && input.value !== "standard") throw new PartnerNetworkStoreError("invalid");
@@ -684,6 +690,7 @@ export class PartnerNetworkStore {
       }
       const message = this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text, mentions, mentionAll: input.mentionAllPartners === true,
         threadRootId: input.threadRootId, quoteId: input.quoteId, attachments: [...input.attachments],
+        ...(!root && !topicRoot && room.replyInThread && !input.forcePlan ? { replyInThread: true } : {}),
         ...(topicRoot ? { topicRoot: true, ...(title ? { topicTitle: title } : {}) } : {}) });
       for (const companion of joined) if (companion.kind === "partner" && companion.ownerId === actor.id) delete companion.guestReplyCount;
       const specific = named.some(id => id !== actor.id && joined.some(member => member.id === id && member.kind === "partner"));
@@ -693,7 +700,7 @@ export class PartnerNetworkStore {
       if (room.singleSpeaker) {
         if (mayReply) this.#singleSpeakerSend(room, actor, message);
       } else if ((mayReply || input.forcePlan === true)
-        && (topicRoot || !this.plans.onSend(room, actor, message, { force: input.forcePlan === true, specific, directed }))) {
+        && (networkReplyThread(message) || !this.plans.onSend(room, actor, message, { force: input.forcePlan === true, specific, directed }))) {
         this.#cancel(room.id, undefined, false, networkReplyThread(message)); this.#queue(room, actor.id, message, message.id);
       }
       this.#save(room); return message;

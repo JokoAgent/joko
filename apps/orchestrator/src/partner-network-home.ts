@@ -317,6 +317,9 @@ export class PartnerNetworkHome {
       return this.#public(pending);
     }
     const row = this.#room(request.joinId, request.roomId);
+    if (request.action === "reply-in-thread" && this.#public(row).replyInThread === undefined) {
+      throw new ConnectError("The group has not advertised thread replies.", Code.FailedPrecondition);
+    }
     if (request.action === "member-invites" && this.#public(row).allowMemberInvites === undefined
       || request.action === "member-partners" && this.#public(row).allowMemberPartners === undefined) {
       throw new ConnectError("The group has not advertised invitation permissions.", Code.FailedPrecondition);

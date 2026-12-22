@@ -808,6 +808,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         </View>)}
       </>}
       {admin && room?.state === "active" && ([
+        ["reply-in-thread", room.chatMode === "topic" ? undefined : room.replyInThread, m.replyInThread],
         ["member-invites", room.allowMemberInvites, m.memberInvites], ["member-partners", room.allowMemberPartners, m.memberPartners]
       ] as const).map(([name, checked, label]) => checked === undefined ? null :
         <Pressable key={name} accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{ checked, disabled: busy }} disabled={busy}

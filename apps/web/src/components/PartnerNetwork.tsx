@@ -1194,6 +1194,7 @@ function NetworkSettings({ applications, total, api, target, room, partners, m, 
       </section>)}
     </>}
     {admin && room.state === "active" && ([
+      ["reply-in-thread", room.chatMode === "topic" ? undefined : room.replyInThread, m.replyInThread],
       ["member-invites", room.allowMemberInvites, m.memberInvites], ["member-partners", room.allowMemberPartners, m.memberPartners]
     ] as const).map(([action, checked, label]) => checked === undefined ? null :
       <label key={action} className="partner-group-check"><input type="checkbox" checked={checked} disabled={busy}

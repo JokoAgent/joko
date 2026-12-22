@@ -201,6 +201,37 @@ describe("Built-in conversation authority and execution", () => {
     await expect(post("stale-topic")).rejects.toMatchObject({ code: Code.Aborted });
   });
 
+  it("pins standard companion replies to the sending message across settings changes and lost receipts", async () => {
+    const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
+    const actor = f.room.members.find(member => member.kind === "partner")!;
+    const read = (threadRootId = "") => f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { ...target, threadRootId }), authority());
+    expect((await read()).room?.replyInThread).toBe(false);
+    await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, operationId: "foreign-toggle",
+      action: "reply-in-thread", value: "true", expectedRevision: BigInt(f.host.storage.get(roomId).revision) }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await f.network.tick(); await finished(f);
+    await f.manage("reply-in-thread", "", "true");
+    const send = (operationId: string, threadRootId = "") => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { ...target, operationId, threadRootId, text: operationId, mentions: [actor.id] }), authority());
+    const first = await send("original-message");
+    expect(first).toMatchObject({ threadRootId: "", topicRoot: false, replyInThread: true });
+    expect((await read(first.id)).executions).toMatchObject([{ sourceMessageId: first.id }]);
+    expect((await read()).executions).toHaveLength(0);
+    await f.manage("reply-in-thread", "", "false");
+    expect(await send("original-message")).toEqual(first);
+    await f.network.tick(); await finished(f);
+    await send("same-thread", first.id);
+    await f.network.tick(); await finished(f);
+    const messages = (await read(first.id)).messages;
+    expect(messages.filter(row => row.threadRootId === first.id && row.authorId === actor.id)).toHaveLength(2);
+    const latest = await send("back-on-main");
+    expect(latest.replyInThread).toBe(false);
+    await f.network.tick(); await finished(f);
+    expect((await read()).messages.filter(row => row.sequence > first.sequence && row.authorId === actor.id))
+      .toMatchObject([{ threadRootId: "" }]);
+    await f.manage("chat-mode", "", "topic");
+    await expect(f.manage("reply-in-thread", "", "true")).rejects.toMatchObject({ code: Code.InvalidArgument });
+  });
+
   it("changes reply rules with topics and only wakes explicit addressees on follow-ups", async () => {
     const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
     const actor = f.room.members.find(member => member.kind === "partner")!;

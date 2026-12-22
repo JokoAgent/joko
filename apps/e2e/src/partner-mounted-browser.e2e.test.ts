@@ -459,6 +459,43 @@ describe("mounted Partner collaboration product chain", () => {
     } finally { release(); }
   });
 
+  mountedIt("changes thread defaults, confirms the topic transition and reads both rules from the original host", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true, taskSharing: true });
+    const owner = (await fixture.pair("Group owner")).clients.partnerNetwork;
+    const room = required((await owner.createPartnerNetwork({ operationId: crypto.randomUUID(),
+      name: "Reply settings", displayName: "Owner" })).room, "group");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US" });
+    await pairPartnerBrowser(page, fixture, "Original group settings");
+    await page.locator(".partner-network-section .partner-group-directory-row").filter({ hasText: room.name }).click();
+    await page.getByRole("button", { name: "Group settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Group settings", exact: true });
+    const threads = settings.getByRole("checkbox", { name: "Have companions reply in threads" });
+    const get = () => owner.getPartnerNetwork({ roomId: room.id });
+    await settings.waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await threads.isChecked()).toBe(false);
+    await threads.click();
+    await waitFor(get, value => value.snapshot?.room?.replyInThread === true, "the current group thread preference");
+    const mode = settings.getByRole("combobox", { name: /^Conversation mode/ });
+    let dismissed = "";
+    page.once("dialog", async confirmation => { dismissed = confirmation.message(); await confirmation.dismiss(); });
+    await mode.selectOption("topic");
+    expect(dismissed).toContain("mentions and quotes only");
+    expect((await get()).snapshot?.room).toMatchObject({ chatMode: "standard", replyMode: "all" });
+    page.once("dialog", confirmation => confirmation.accept());
+    await mode.selectOption("topic");
+    await waitFor(get, value => value.snapshot?.room?.chatMode === "topic" && value.snapshot.room.replyMode === "mentioned", "the atomic topic switch");
+    await threads.waitFor({ state: "hidden" });
+    await settings.getByRole("combobox", { name: /^Reply mode/ }).selectOption("all");
+    await waitFor(get, value => value.snapshot?.room?.replyMode === "all", "new topic automatic replies");
+    await mode.selectOption("standard");
+    await threads.waitFor();
+    expect(await threads.isChecked()).toBe(true);
+    expect(await settings.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    expect((await get()).snapshot?.room?.chatMode).toBe("standard");
+  });
+
   mountedIt("copies and revokes the exact one-day group invitation and refuses its stale issuance receipt", { timeout: 90_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true, taskSharing: true });
     const owner = (await fixture.pair("Invitation owner")).clients.partnerNetwork;
