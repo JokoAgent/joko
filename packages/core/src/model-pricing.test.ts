@@ -105,6 +105,60 @@ describe("model reference pricing", () => {
     expect(catalogModelReferencePricing("google/gemini-4-neon", "cn")).toBeUndefined();
   });
 
+  it("selects the original Astra quote by UTC day, input tier and service class", () => {
+    const launch = Date.UTC(2026, 11, 11);
+    const route = { baseUrl: "https://api.openai.com/v1", api: "openai-responses", catalogPresetId: "openai-api",
+      modelId: "chatgpt/gpt-6.3-astra", backend: "codex" as const };
+    const pricing = providerRouteReferencePricing(route);
+    expect(pricing).toEqual(catalogModelReferencePricing("openai/gpt-6.3-astra"));
+    const entry = { cost: {}, pricing };
+    expect(modelTokenPricesAt(entry, { at: launch - 1, inputTokens: 272_000 })).toBeUndefined();
+    expect(modelTokenPricesAt(entry, { at: launch, inputTokens: 272_000 })).toEqual({
+      currencyCode: "USD", cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }
+    });
+    expect(modelTokenPricesAt(entry, { at: launch, inputTokens: 272_001 })).toMatchObject({ cost: { input: 16, output: 60 } });
+    expect(modelTokenPricesAt(entry, { at: launch, inputTokens: 272_001, fastMode: true }))
+      .toMatchObject({ cost: { input: 32, output: 120, cacheRead: 1.6, cacheWrite: 40 } });
+    expect(selectModelReferenceTariff(pricing!.tariffs!, { at: launch, inputTokens: 272_001, variant: "batch" }))
+      .toMatchObject({ cost: { input: 8, output: 30 } });
+    expect(providerRouteReferencePricing({ ...route, requestPath: "/alt/responses" })).toBeUndefined();
+    expect(providerRouteReferencePricing({ ...route, api: "openai-completions" })).toBeUndefined();
+  });
+
+  it("separates Model Studio regions, supported Responses models and long prompts", () => {
+    const route = { baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", api: "openai-responses",
+      catalogPresetId: "aliyun-model-studio-global", modelId: "qwen3.6-plus", backend: "codex" as const };
+    const pricing = providerRouteReferencePricing(route);
+    const launch = Date.UTC(2026, 11, 5);
+    expect(modelTokenPricesAt({ pricing, cost: {} }, { at: launch, inputTokens: 256_000 }))
+      .toEqual({ currencyCode: "USD", cost: { input: 0.5, output: 3 } });
+    expect(modelTokenPricesAt({ pricing, cost: {} }, { at: launch, inputTokens: 256_001 }))
+      .toEqual({ currencyCode: "USD", cost: { input: 2, output: 6 } });
+    const domestic = { ...route, baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" };
+    expect(providerRouteReferencePricing(domestic)).toBeUndefined();
+    expect(providerRouteReferencePricing({ ...domestic, catalogPresetId: "aliyun-model-studio-cn" })).toMatchObject({ currencyCode: "CNY" });
+    expect(providerRouteReferencePricing({ ...route, modelId: "qwen4-max" })).toBeUndefined();
+    expect(providerRouteReferencePricing({ ...route, modelId: "qwen4-max", api: "openai-completions" })).toMatchObject({ currencyCode: "USD" });
+  });
+
+  it.each([
+    ["https://api.minimaxi.com/v1", "openai-responses", "codex", "MiniMax-M4", "CNY", 5, 20],
+    ["https://api.minimax.io/v1", "openai-responses", "codex", "MiniMax-M4", "USD", 0.8, 3.1],
+    ["https://api.stepfun.com", "anthropic-messages", "claude-code", "step-5", "CNY", 7, 20],
+    ["https://maas-api.cn-huabei-1.xf-yun.com/v2", "openai-completions", "pi", "spark-x2.6-4b", "CNY", 0, 0],
+    ["https://ollama.com/v1", "openai-completions", "pi", "beam", "USD", 0.125, 0.4],
+    ["https://api.siliconflow.com/v1", "openai-completions", "pi", "deepseek-ai/DeepSeek-V4.1-Flash-1017", "USD", 0.15, 0.6],
+    ["https://api.longcat.chat/anthropic", "anthropic-messages", "claude-code", "LongCat-2.5", "CNY", 2, 8],
+    ["https://api.longcat.chat/openai/v1", "openai-responses", "codex", "LongCat-2.5", "CNY", 2, 8]
+  ] as const)("resolves only the matching published %s tariff for %s", (baseUrl, api, backend, modelId, currencyCode, input, output) => {
+    const route = { baseUrl, api, backend, modelId };
+    const pricing = providerRouteReferencePricing(route);
+    expect(modelTokenPricesAt({ cost: {}, pricing }, { at: Date.UTC(2026, 11, 18), inputTokens: 1 }))
+      .toMatchObject({ currencyCode, cost: { input, output } });
+    expect(providerRouteReferencePricing({ ...route, baseUrl: baseUrl + "/proxy" })).toBeUndefined();
+    expect(providerRouteReferencePricing({ ...route, requestPath: "/gateway" })).toBeUndefined();
+  });
+
   it("applies the GPT-6.2 Sol launch date and selects Standard, Fast and Batch independently", () => {
     const sol = model("openai/gpt-6.2-sol");
     const launch = Date.UTC(2026, 10, 17);
