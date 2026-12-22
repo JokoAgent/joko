@@ -1,3 +1,4 @@
+import { sep } from "node:path";
 import type { PartnerNetworkPlan, PartnerNetworkRoom } from "@joko/contracts";
 import type { PartnerGroupPlan, PartnerGroupRecord } from "@joko/core";
 import { networkHash, type OperationalStore, type PartnerGroupStore, type PartnerProfileRecord } from "@joko/store";
@@ -72,15 +73,15 @@ export class PartnerNetworkPlanWorkspaces {
   snapshot(path: string): Promise<ReadonlyMap<string, string>> { return this.work.snapshot(path); }
   changedFiles(path: string, before: ReadonlyMap<string, string>) { return this.work.changedFiles(path, before); }
   async outputs(path: string, before: ReadonlyMap<string, string>, artifacts: ArtifactStore, signal: AbortSignal, assertCurrent: () => void,
-    onUnavailable?: () => void): Promise<readonly { artifact: ArtifactRecord; name: string }[]> {
-    const files = await this.changedFiles(path, before), results: { artifact: ArtifactRecord; name: string }[] = [];
+    onUnavailable?: () => void): Promise<readonly { artifact: ArtifactRecord; name: string; relativeName: string }[]> {
+    const files = await this.changedFiles(path, before), results: { artifact: ArtifactRecord; name: string; relativeName: string }[] = [];
     let remaining = networkReplyBytes;
     for (const name of files.slice(0, 20)) {
       try {
         const file = await ingestNetworkReplyFile(path, name, artifacts, remaining, signal, assertCurrent);
         if (!file) continue;
         remaining -= file.artifact.byteLength;
-        results.push(file);
+        results.push({ ...file, relativeName: name.replaceAll("/", sep) });
       } catch (error) {
         signal.throwIfAborted(); assertCurrent();
         if (!onUnavailable) throw error;

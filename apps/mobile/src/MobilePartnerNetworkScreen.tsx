@@ -650,7 +650,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text></Pressable> : <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text>)}
           {item.kind === "member-joined" ? <Text style={{ color: colors.muted }}>{room?.members.find(actor => actor.id === item.eventActorId)?.name ?? item.authorName} {m.joinedEvent}</Text>
             : item.kind === "plan" ? <MobileNetworkPlan plan={snapshot?.plans.find(plan => plan.id === item.planId)} colors={colors} locale={locale} room={room!} busy={busy || !canSend} action={(...args) => { void actPlan(...args); }} />
-            : <MobileMarkdownMessage text={contract.partnerNetworkMessageBody(item, locale)} colors={colors} locale={locale} ownerKey={JSON.stringify([api?.ownerKey, room?.id, item.id])} messageId={item.id} answerStateKey={JSON.stringify([api?.ownerKey, room?.id, item.id])} />}
+            : <MobileMarkdownMessage text={contract.partnerNetworkMessageBody(item, locale)} resolveGroupAttachment={href => {
+              const attachment = contract.partnerNetworkInlineAttachment(item, href);
+              return attachment && canSend ? () => { void media(attachment); } : undefined;
+            }} colors={colors} locale={locale} ownerKey={JSON.stringify([api?.ownerKey, room?.id, item.id])} messageId={item.id} answerStateKey={JSON.stringify([api?.ownerKey, room?.id, item.id])} />}
           {item.task && <View><Text style={{ color: colors.ink }}>{item.task.title}</Text><Text style={{ color: colors.muted }}>{contract.partnerNetworkTaskStatus(item.task.status, locale)}</Text>{!!item.task.question && <Text style={{ color: colors.muted }}>{item.task.question}</Text>}</View>}
           {item.quoteId && <Text style={{ color: colors.muted }}>{messages.find(message => message.id === item.quoteId && !message.deleted)?.text.slice(0, 240) ?? m.sourceUnavailable}</Text>}
           {item.attachments.map(attachment => <View key={attachment.id}>{button(attachment.name, () => { void media(attachment); }, busy)}</View>)}

@@ -1247,6 +1247,13 @@ describe("Built-in conversation authority and execution", () => {
     expect(reply.text).toContain("[web](https://example.test/a)");
     expect(reply.text).not.toMatch(/\.env|\.txt|example\.ts|private-plan-fixture/);
     expect(reply.attachments.map(item => item.name)).toEqual(["public report.txt"]);
+    const joined = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema,
+      { roomId: f.room.id, joinId: f.joined.joinId }), authority());
+    const delivered = joined.messages.find(message => message.id === reply.id)!;
+    expect(delivered.attachmentLinks.map(link => [delivered.text.slice(link.start, link.end), link.attachmentId])).toEqual([
+      ["report", reply.attachments[0]!.id], ["again", reply.attachments[0]!.id]
+    ]);
+    expect(delivered.text).not.toContain("#joko-attachment-");
     const read = await f.foreign.media(create(contract.MediaPartnerNetworkRequestSchema,
       { roomId: f.room.id, joinId: f.joined.joinId, action: "read", mediaId: reply.attachments[0]!.id }), authority());
     expect(new TextDecoder().decode(read.data)).toBe("Public result");

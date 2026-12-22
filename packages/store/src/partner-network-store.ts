@@ -35,6 +35,7 @@ export interface NetworkTaskCard {
   revision: number; sessionId: string; execution: number; interactionKind: string; question: string;
 }
 export interface NetworkMessage {
+  attachmentLinks?: { attachmentId: string; start: number; end: number }[];
   id: string; sequence: number; authorId: string; authorName: string; text: string; mentions: string[];
   threadRootId: string; quoteId: string; createdAt: number; deleted: boolean;
   reactions: { emoji: string; actorIds: string[] }[]; attachments: NetworkAttachment[];
@@ -641,6 +642,16 @@ export class PartnerNetworkStore {
         if (receipt?.inputHash !== networkHash(input)) throw new PartnerNetworkStoreError("changed"); return old;
       }
       const { room, actor, job } = this.validateExecution(input.roomId, input.executionId, input.lease, input.ownerId);
+      if (input.attachmentLinks?.length) {
+        if (input.action !== "complete" || input.decision || input.attachmentLinks.length > 100) throw new PartnerNetworkStoreError("invalid");
+        let through = 0;
+        for (const link of input.attachmentLinks) {
+          if (!Number.isSafeInteger(link.start) || !Number.isSafeInteger(link.end) || link.start < through || link.end <= link.start
+            || link.end > input.text.length || /[\r\n\[\]\\]/u.test(input.text.slice(link.start, link.end))
+            || !input.attachments?.some(file => file.id === link.attachmentId)) throw new PartnerNetworkStoreError("invalid");
+          through = link.end;
+        }
+      }
       if (input.capabilityNoticeCode !== undefined) {
         const code = "READ_ONLY_ENGINE_UNSUPPORTED";
         const planStep = job.kind === "plan-step";
@@ -687,7 +698,7 @@ export class PartnerNetworkStore {
       if (published) {
         const source = this.message(room.id, job.sourceMessageId), owner = this.member(room, actor.ownerId);
         this.#append(room, { authorId: actor.id, authorName: `${actor.nickname || actor.name} (${owner.nickname || owner.name})`, text, mentions: [], threadRootId: source.threadRootId,
-          quoteId: "", attachments: [...input.attachments ?? []] });
+          quoteId: "", attachments: [...input.attachments ?? []], ...(input.attachmentLinks?.length ? { attachmentLinks: input.attachmentLinks } : {}) });
       }
       this.#put(room.id, `settlement:${job.id}:${job.lease}`, { inputHash: networkHash(input) }); this.#save(room);
       const ended = this.#end(job, input.action === "complete" ? "completed" : "failed", failureCode); this.#settleRound(room, ended, published); return ended;

@@ -21,6 +21,7 @@ export interface NetworkPlanAction {
 }
 export interface NetworkExecutionSettlement {
   roomId: string; ownerId: string; executionId: string; lease: number; action: string; text: string; failureCode: string;
+  attachmentLinks?: NetworkMessage["attachmentLinks"];
   decision?: NetworkPlanDecision; attachments?: readonly NetworkAttachment[]; seenNoteIds?: readonly string[]; completionId?: string;
   capabilityNoticeCode?: string;
 }
@@ -200,7 +201,8 @@ export class PartnerNetworkPlans {
       const text = networkText(input.text, 24_000, true);
       const publish = !suppressTalkReply && (plan.kind !== "talk" || text.trim() !== "NO_REPLY" && (!!text.trim() || !!input.attachments?.length));
       const message = publish ? this.port.append(room, { authorId: actor.id, authorName: `${actor.nickname || actor.name} (${owner.nickname || owner.name})`,
-        text, mentions: [], threadRootId: "", quoteId: "", attachments: [...input.attachments ?? []], planId: plan.id }) : undefined;
+        text, mentions: [], threadRootId: "", quoteId: "", attachments: [...input.attachments ?? []],
+        ...(input.attachmentLinks?.length ? { attachmentLinks: input.attachmentLinks } : {}), planId: plan.id }) : undefined;
       step.status = "completed"; step.resultMessageId = message?.id ?? ""; step.failureCode = ""; step.finishedAt = this.port.now();
       plan.status = step.position === plan.steps.length - 1 ? "completed" : "waiting";
     } else {

@@ -25,8 +25,9 @@ function localLink(url: string) {
 /** Parse rendered links only. Examples in code and ordinary web URLs never
  * request file access. Strip local targets even when export is unavailable. */
 export function networkReplyLinks(text: string) {
-  const links: string[] = [], edits: { start: number; end: number; value: string }[] = [];
-  if (!text.includes("]")) return { text, links };
+  const links: string[] = [], edits: { start: number; end: number; value: string; url?: string }[] = [];
+  const labels: { start: number; end: number; url: string }[] = [];
+  if (!text.includes("]")) return { text, links, labels };
   const nodes: Node[] = [], pending = [...markdown.parse(text).children].reverse() as Node[];
   while (pending.length) {
     const node = pending.pop()!;
@@ -48,15 +49,16 @@ export function networkReplyLinks(text: string) {
         if (!image || /\.(?:png|webp|gif|jpe?g)$/iu.test(url)) links.push(url);
       }
     }
-    edits.push({ start, end, value });
+    edits.push({ start, end, value, url: image || !value.trim() || /[\r\n\[\]\\]/u.test(value) ? undefined : url });
   }
   let cursor = 0, stripped = "";
   for (const edit of edits) {
     if (edit.start < cursor) continue;
     stripped += text.slice(cursor, edit.start) + edit.value;
+    if (edit.url && labels.length < 100) labels.push({ url: edit.url, start: stripped.length - edit.value.length, end: stripped.length });
     cursor = edit.end;
   }
-  return { text: stripped + text.slice(cursor), links: [...new Set(links)] };
+  return { text: stripped + text.slice(cursor), links: [...new Set(links)], labels };
 }
 
 function unavailable() { return new Error("input-unavailable"); }

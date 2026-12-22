@@ -254,6 +254,7 @@ export class PartnerNetworkRuntime {
       for (let pass = 0; !work.completed; pass++) {
         stage = "dispatch";
         this.#assert(work); let text = "", decision: contract.PartnerNetworkPlanDecision | undefined, attachments: readonly contract.PartnerNetworkAttachment[] = [];
+        const attachmentLinks: { attachmentId: string; start: number; end: number; label: string }[] = [];
         if (work.job.kind === "plan-step") await this.#observe(work);
         if (work.job.kind === "plan-decision") decision = await this.#decide(work, signal);
         else if (work.job.accessMode === "chat") text = await this.#chat(work, signal, admitGuestReply);
@@ -324,7 +325,7 @@ export class PartnerNetworkRuntime {
           const replyImageBatch = result.runId ? await this.#replyImages(work, result.runId, signal) : { items: [], omitted: 0 };
           omittedAttachments += replyImageBatch.omitted;
           const files = [...replyImageBatch.items], seen = new Set(files.map(item => item.artifact.sha256));
-          const linked = networkReplyLinks(text);
+          const linked = networkReplyLinks(text), linkedFiles = new Map<string, string>();
           text = linked.text;
           const check = () => { signal.throwIfAborted(); guarded.assertCurrent(); };
           const add = (file: { artifact: BlobRef; name: string }) => {
@@ -349,6 +350,7 @@ export class PartnerNetworkRuntime {
                 const file = await ingestNetworkReplyFile(root, name, this.options.artifacts, budget, signal, check);
                 if (!file) { omittedAttachments++; continue; }
                 budget -= file.artifact.byteLength;
+                linkedFiles.set(name, file.artifact.sha256);
                 add(file);
               } catch { check(); omittedAttachments++; }
             }
@@ -357,13 +359,22 @@ export class PartnerNetworkRuntime {
           if (prepared && before) {
             const outputs = await this.options.planWorkspaces!.outputs(prepared.path, before, this.options.artifacts, signal, check,
               () => { omittedAttachments++; });
-            for (const file of outputs) add(file);
+            for (const file of outputs) {
+              linkedFiles.set(file.relativeName, file.artifact.sha256);
+              add(file);
+            }
           }
           check();
           const uploaded = await this.#uploadOutputs(work, pass, files, signal, check);
           check();
           omittedAttachments += uploaded.omitted;
           attachments = uploaded.uploaded;
+          for (const { start, end, url } of linked.labels) {
+            let name: string;
+            try { name = networkReplyFileName(root, url); } catch { continue; }
+            const id = uploaded.byDigest.get(linkedFiles.get(name) ?? "");
+            if (id) attachmentLinks.push({ start, end, attachmentId: id, label: text.slice(start, end) });
+          }
           const privateRoots = [
             prepared?.path,
             work.readOnlyProjectDir,
@@ -372,6 +383,7 @@ export class PartnerNetworkRuntime {
           text = scrubPartnerNetworkOutboundText(text, privateRoots);
           if (omittedAttachments > 0) {
             const notice = "Some attachments could not be included with this reply.";
+            for (const link of attachmentLinks) { link.start += notice.length + 2; link.end += notice.length + 2; }
             text = text.trim() && text.trim() !== "NO_REPLY" ? `${notice}\n\n${text}` : notice;
           }
         }
@@ -385,8 +397,10 @@ export class PartnerNetworkRuntime {
           ].filter((value): value is string => Boolean(value));
           text = scrubPartnerNetworkOutboundText(networkReplyLinks(text).text, privateRoots);
         }
+        const publicText = redactSecrets(text).slice(0, 24_000);
         const request = create(contract.SettlePartnerNetworkRequestSchema, { roomId: work.job.roomId, executionId: work.job.id, lease: work.job.lease, action: "complete",
-          text: redactSecrets(text).slice(0, 24_000), completionId: String(pass), ...(decision ? { decision } : {}), attachments: [...attachments], seenNoteIds: [...this.#plan(work)?.noteMessageIds ?? []] });
+          text: publicText, attachmentLinks: attachmentLinks.filter(link => publicText.slice(link.start, link.end) === link.label)
+            .map(({ start, end, attachmentId }) => ({ start, end, attachmentId })), completionId: String(pass), ...(decision ? { decision } : {}), attachments: [...attachments], seenNoteIds: [...this.#plan(work)?.noteMessageIds ?? []] });
         const receiptKey = `completion:${networkHash([work.snapshot.room!.hostServerId, work.job.roomId, work.job.id, work.job.lease.toString(), request.completionId])}`;
         const completion: Completion = { version: 1, joinId: work.joinId, hostServerId: work.snapshot.room!.hostServerId, roomId: work.job.roomId, ownerId: work.snapshot.room!.selfId,
           request: toJsonString(contract.SettlePartnerNetworkRequestSchema, request), status: "ready" };
@@ -542,7 +556,8 @@ export class PartnerNetworkRuntime {
     }
     return { items: result, omitted };
   }
-  async #uploadOutputs(work: Work, pass: number, files: readonly { artifact: BlobRef; name: string }[], signal: AbortSignal, check: () => void): Promise<{ readonly uploaded: contract.PartnerNetworkAttachment[]; readonly omitted: number }> {
+  async #uploadOutputs(work: Work, pass: number, files: readonly { artifact: BlobRef; name: string }[], signal: AbortSignal, check: () => void): Promise<{ readonly uploaded: contract.PartnerNetworkAttachment[]; readonly omitted: number; byDigest: ReadonlyMap<string, string> }> {
+    const byDigest = new Map<string, string>();
     const result: contract.PartnerNetworkAttachment[] = [], authority = { signal, deviceId: this.options.host.options.serverId, assertCurrent: check };
     let omitted = 0;
     const media = async (request: contract.MediaPartnerNetworkRequest) => { signal.throwIfAborted(); check();
@@ -573,6 +588,7 @@ export class PartnerNetworkRuntime {
           continue;
         }
         result.push(attachment);
+        byDigest.set(file.artifact.sha256, attachment.id);
       } catch (error) {
         signal.throwIfAborted();
         check();
@@ -582,7 +598,7 @@ export class PartnerNetworkRuntime {
         omitted++;
       }
     }
-    return { uploaded: result, omitted };
+    return { uploaded: result, omitted, byDigest };
   }
   #prompt(work: Work): string {
     const source = work.snapshot.messages.find(message => message.id === work.job.sourceMessageId);

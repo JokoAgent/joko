@@ -16,6 +16,7 @@ import { showPartnerNetworkHtml } from "../partner-network-html-preview.js";
 import { PartnerNetworkEntryJournal } from "../partner-network-entry-journal.js";
 import type { PartnerProfileView, TimelineItemView, AttachmentDraft } from "../model.js";
 import type { Translator } from "./types.js";
+import { GroupAttachmentContext } from "./TimelineReferenceContent.js";
 import { StreamingMarkdown } from "./Timeline.js";
 import { Button, IconButton, Modal, Spinner } from "./ui.js";
 import { ShareSelectionBar } from "./ShareSelectionBar.js";
@@ -705,6 +706,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const shareable: TimelineItemView[] = messages.filter(message => !message.deleted && message.kind !== "member-joined" && message.kind !== "capability-notice").map(message => ({ id: message.id, sequence: message.sequence,
     createdAt: Number(message.createdAtMs), kind: message.authorId === room?.selfId ? "user" : "assistant", text: message.kind === "thread-share" ? message.sharedReply?.text ?? m.sourceUnavailable : message.text || message.task?.title || "" }));
   const toggleShare = (id: string) => setSharing(previous => ({ ...previous, [thread]: (previous[thread] ?? []).includes(id) ? previous[thread]!.filter(value => value !== id) : [...previous[thread] ?? [], id] }));
+  const inlineFiles = useRef(new Map<string, () => void>());
   const download = async (attachment: wire.PartnerNetworkAttachment) => {
     try { let offset = 0n; const chunks: Uint8Array<ArrayBuffer>[] = [];
       while (offset < attachment.sizeBytes) { const response = await api.mediaPartnerNetwork({ ...target, action: "read", mediaId: attachment.id, offset }, { signal: lifetime.current.signal }); if (response.offset !== offset + BigInt(response.data.byteLength) || !response.data.length) throw new Error(); chunks.push(Uint8Array.from(response.data)); offset = response.offset; }
@@ -818,9 +820,16 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         <div className="partner-group-message-body">{!(message.kind === "plan" && snapshot?.plans.some(plan => plan.id === message.planId && plan.kind === "talk")) && <header>{room && <MemberPhoto api={api} room={room} id={message.authorId} />}<strong>{message.authorName}</strong><time dateTime={new Date(Number(message.createdAtMs)).toISOString()}>{new Date(Number(message.createdAtMs)).toLocaleTimeString(controller.state.effectiveLocale, { hour: "2-digit", minute: "2-digit" })}</time></header>}
         {shareMode && <label data-rendered-share-exclude=""><input type="checkbox" aria-label={m.selectMessage} checked={shareIds.has(message.id)} onChange={() => toggleShare(message.id)} />{m.selectMessage}</label>}
         {message.quoteId && <blockquote>{messages.find(original => original.id === message.quoteId && !original.deleted)?.text.slice(0, 240) || m.quote}</blockquote>}
-        {message.kind === "plan" && room && snapshot?.plans.find(plan => plan.id === message.planId) ? <NetworkPlanCard plan={snapshot.plans.find(plan => plan.id === message.planId)!} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} /> : message.kind === "thread-share" ? <blockquote><strong>{message.sharedReply?.authorName ?? m.sourceUnavailable}</strong>{message.sharedReply ? <><StreamingMarkdown text={message.sharedReply.text} streaming={false} preserveGroupLines={room?.members.some(actor => actor.id === message.sharedReply?.authorId && actor.kind === "human")} t={t} />{message.sharedReply.attachments.map(attachment => <NetworkMedia key={attachment.id} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} previewAllowed={allowed} download={() => { void download(attachment); }} />)}<Button data-rendered-share-exclude="" onClick={() => setThread(message.sharedReply!.threadRootId, message.sharedReply!.id)}>{m.replies}</Button></> : null}</blockquote> : <StreamingMarkdown text={wire.partnerNetworkMessageBody(message, controller.state.effectiveLocale)} streaming={false} preserveGroupLines={room?.members.some(actor => actor.id === message.authorId && actor.kind === "human")} t={t} />}
+        {message.kind === "plan" && room && snapshot?.plans.find(plan => plan.id === message.planId) ? <NetworkPlanCard plan={snapshot.plans.find(plan => plan.id === message.planId)!} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} /> : message.kind === "thread-share" ? <blockquote><strong>{message.sharedReply?.authorName ?? m.sourceUnavailable}</strong>{message.sharedReply ? <><StreamingMarkdown text={message.sharedReply.text} streaming={false} preserveGroupLines={room?.members.some(actor => actor.id === message.sharedReply?.authorId && actor.kind === "human")} t={t} />{message.sharedReply.attachments.map(attachment => <NetworkMedia key={attachment.id} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} previewAllowed={allowed} download={() => { void download(attachment); }} />)}<Button data-rendered-share-exclude="" onClick={() => setThread(message.sharedReply!.threadRootId, message.sharedReply!.id)}>{m.replies}</Button></> : null}</blockquote> : <GroupAttachmentContext.Provider value={href => {
+          const file = wire.partnerNetworkInlineAttachment(message, href);
+          return file && allowed && !shareMode ? () => inlineFiles.current.get(JSON.stringify([message.id, file.id]))?.() : undefined;
+        }}><StreamingMarkdown text={wire.partnerNetworkMessageBody(message, controller.state.effectiveLocale)} streaming={false} preserveGroupLines={room?.members.some(actor => actor.id === message.authorId && actor.kind === "human")} t={t} /></GroupAttachmentContext.Provider>}
         {message.task && <section className="partner-network-task"><strong>{message.task.title}</strong><span>{wire.partnerNetworkTaskStatus(message.task.status, controller.state.effectiveLocale)}</span>{message.task.question && <p>{message.task.question}</p>}{message.task.ownerId === room?.selfId && message.task.homeServerId === profile?.serverId && message.task.sessionId && <Button data-rendered-share-exclude="" onClick={() => controller.navigate({ kind: "session", sessionId: message.task!.sessionId })}>{m.openTask}</Button>}</section>}
-        {message.attachments.map(attachment => <NetworkMedia key={attachment.id} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} previewAllowed={allowed} download={() => { void download(attachment); }} />)}
+        {message.attachments.map(attachment => <NetworkMedia key={attachment.id} register={open => {
+          const key = JSON.stringify([message.id, attachment.id]);
+          inlineFiles.current.set(key, open);
+          return () => { inlineFiles.current.delete(key); };
+        }} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} previewAllowed={allowed} download={() => { void download(attachment); }} />)}
         <NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale} />
         {message.threadPreview && !thread && <Button data-rendered-share-exclude="" tone="ghost" onClick={() => setThread(message.id)}>{message.threadPreview.replyCount.toString()} {m.replies} · {message.threadPreview.authorName}: {message.threadPreview.text}{snapshot?.readerStateSupported && snapshot.threads.find(value => value.rootId === message.id && value.unreadCount > 0n) && <span className="partner-network-thread-unread"> · {m.newReplies.replace("{count}", snapshot.threads.find(value => value.rootId === message.id)!.unreadCount.toString())}{snapshot.threads.find(value => value.rootId === message.id)?.mentioned ? ` · ${m.mentionedYou}` : ""}</span>}</Button>}
         <div className="partner-network-message-actions" data-rendered-share-exclude=""><Button tone="ghost" onClick={() => { void navigator.clipboard.writeText(message.kind === "thread-share" ? message.sharedReply?.text ?? m.sourceUnavailable : message.text); }}>{m.copy}</Button><Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!thread && <Button tone="ghost" disabled={!allowed || busy || message.deleted} onClick={() => quoteMessage(message)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
@@ -902,7 +911,7 @@ function NetworkDiagnostic({ details }: { details: NonNullable<ReturnType<typeof
     <span role="status">{status}</span>
   </details>;
 }
-function NetworkMedia({ api, target, attachment, owner, previewAllowed, m, t, download }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; attachment: wire.PartnerNetworkAttachment; owner: string; previewAllowed: boolean; m: Copy; t: Translator; download(): void }) {
+function NetworkMedia({ api, target, attachment, owner, previewAllowed, m, t, download, register }: { register?: (open: () => void) => () => void; api: PartnerNetworkApi; target: { roomId: string; joinId: string }; attachment: wire.PartnerNetworkAttachment; owner: string; previewAllowed: boolean; m: Copy; t: Translator; download(): void }) {
   const mediaOwner = JSON.stringify([owner, target.roomId, target.joinId, attachment.id, attachment.name, attachment.mediaType, attachment.sizeBytes.toString()]);
   const anchor = useRef<HTMLDivElement>(null), thumbnail = useRef<HTMLButtonElement>(null);
   const [loaded, setLoaded] = useState<{ owner: string; url: string }>(), [error, setError] = useState(false), [opened, setOpened] = useState<string>();
@@ -947,6 +956,12 @@ function NetworkMedia({ api, target, attachment, owner, previewAllowed, m, t, do
       return openNativeArtifactFileWithApplication(await loadNativeFile(context.signal), name, list, application, context);
     }
   } : undefined;
+  useLayoutEffect(() => register?.(() => {
+    if (!previewAllowed) return;
+    if (htmlViewer) void showHtml();
+    else if (image && source) setOpened(mediaOwner);
+    else download();
+  }));
   return <div ref={anchor} className="partner-network-media">{image && !htmlViewer ? source ? <button ref={thumbnail} type="button" className="partner-network-photo" onClick={() => setOpened(mediaOwner)}><img src={source} alt={attachment.name} /></button> : <span>{attachment.name} · {error ? m.unavailable : m.loading}</span> : <>
     {htmlViewer && <Button onClick={() => { void showHtml(); }}>{previewing ? t("common.close") : t("partnerNetwork.previewHtml", { name: attachment.name })}</Button>}
     <Button onClick={download}>{attachment.name} · {m.download}</Button>

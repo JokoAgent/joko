@@ -17,6 +17,7 @@ import type { WorkspacePathStyle } from "./workspace-tree-state.js";
 import "./timeline-references.css";
 
 export const TimelineLinkSourceContext = createContext("");
+export const GroupAttachmentContext = createContext<((href: string) => (() => void) | undefined) | undefined>(undefined);
 
 export interface TimelineWorkspaceAsset {
   readonly release: () => void;
@@ -161,6 +162,11 @@ export function TimelineMarkdownLink({ href, children, actions, anchorProps }: {
   readonly actions: TimelineReferenceActions;
   readonly anchorProps?: Omit<JSX.IntrinsicElements["a"], "children" | "href">;
 }): JSX.Element {
+  const resolveAttachment = useContext(GroupAttachmentContext);
+  if (href?.startsWith("#joko-attachment-")) {
+    const open = resolveAttachment?.(href);
+    return open ? <button className="partner-network-inline-file" type="button" onClick={open}>{children}</button> : <span>{children}</span>;
+  }
   const target = href === undefined ? undefined : resolveTimelineReference(href, actions.sessionId, actions.workspacePathStyle);
   if (target === undefined) return <span>{children}</span>;
   return <TimelineReferenceLink

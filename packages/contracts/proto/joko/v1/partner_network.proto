@@ -78,6 +78,12 @@ message PartnerNetworkTaskCard {
   string interaction_kind = 10;
   string question = 11;
 }
+message PartnerNetworkAttachmentLink {
+  string attachment_id = 1;
+  // Half-open UTF-16 offsets in the public message text.
+  uint32 start = 2;
+  uint32 end = 3;
+}
 message PartnerNetworkMessage {
   string id = 1;
   uint64 sequence = 2;
@@ -100,6 +106,7 @@ message PartnerNetworkMessage {
   string plan_id = 20;
   // Host-validated public notice for the original conversation execution.
   string capability_notice_code = 21;
+  repeated PartnerNetworkAttachmentLink attachment_links = 22;
 }
 message PartnerNetworkRoom {
   string id = 1;
@@ -279,6 +286,7 @@ message SettlePartnerNetworkRequest {
   repeated string seen_note_ids = 9;
   string completion_id = 10;
   string capability_notice_code = 11;
+  repeated PartnerNetworkAttachmentLink attachment_links = 12;
 }
 message SettlePartnerNetworkResponse { PartnerNetworkExecution execution = 1; }
 message PublishPartnerNetworkActorRequest { string room_id = 1; string actor_id = 2; string operation_id = 3; string text = 4; repeated PartnerNetworkAttachment attachments = 5; PartnerNetworkTaskCard task = 6; }

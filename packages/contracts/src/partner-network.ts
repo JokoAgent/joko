@@ -116,11 +116,32 @@ export function partnerNetworkTaskStatus(status: string, locale: string): string
   return ({ running: m.taskRunning, waiting: m.taskWaiting, completed: m.taskCompleted, failed: m.taskFailed,
     refused: m.taskRefused, "timed-out": m.taskTimedOut, cancelled: m.taskCancelled } as Record<string, string>)[status] ?? m.taskRunning;
 }
+const attachmentPrefix = "#joko-attachment-";
+export function partnerNetworkInlineAttachment(message: PartnerNetworkMessage, href: string) {
+  if (message.deleted || !href.startsWith(attachmentPrefix)) return;
+  const id = href.slice(attachmentPrefix.length);
+  if (!message.attachmentLinks?.some(link => link.attachmentId === id)) return;
+  return message.attachments.find(item => item.id === id);
+}
+
+function networkAttachmentMarkdown(message: PartnerNetworkMessage) {
+  if (message.deleted || !message.attachmentLinks?.length || message.attachmentLinks.length > 100) return message.text;
+  let result = "", cursor = 0;
+  for (const { start, end, attachmentId } of message.attachmentLinks) {
+    const label = message.text.slice(start, end);
+    if (start < cursor || end <= start || end > message.text.length || !label.trim() || /[\r\n\[\]\\]/u.test(label)
+      || !/^media:[a-f0-9]{64}$/u.test(attachmentId) || !message.attachments.some(attachment => attachment.id === attachmentId)) continue;
+    result += message.text.slice(cursor, start) + "[" + label + "](" + attachmentPrefix + attachmentId + ")";
+    cursor = end;
+  }
+  return result + message.text.slice(cursor);
+}
+
 export function partnerNetworkMessageBody(message: PartnerNetworkMessage, locale: string): string {
   if (!message.deleted && message.kind === "capability-notice" && message.capabilityNoticeCode === "READ_ONLY_ENGINE_UNSUPPORTED") {
     return partnerNetworkFailureMessage(message.capabilityNoticeCode, locale);
   }
-  return message.task && message.text === `${message.task.title} — ${partnerNetworkTaskStatus(message.task.status, locale)}` ? "" : message.text;
+  return message.task && message.text === `${message.task.title} — ${partnerNetworkTaskStatus(message.task.status, locale)}` ? "" : networkAttachmentMarkdown(message);
 }
 export function mergePartnerNetworkPlans(plans: readonly PartnerNetworkPlan[]): PartnerNetworkPlan[] {
   const latest = new Map<string, PartnerNetworkPlan>();

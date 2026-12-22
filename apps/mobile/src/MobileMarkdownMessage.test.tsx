@@ -95,6 +95,21 @@ vi.mock("react-native", () => {
 });
 
 describe("native message Markdown", () => {
+  it("opens a matching group attachment inline and leaves a missing one as plain text", async () => {
+    const container = document.createElement("div"), root = createRoot(container);
+    const colors = { surface: "#fff", background: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#f90", negative: "#c33" };
+    const open = vi.fn(), href = "#joko-attachment-media:" + "a".repeat(64);
+    try {
+      await act(async () => root.render(<MobileMarkdownMessage text={"[report](" + href + ") [missing](#joko-attachment-other)"}
+        colors={colors} locale="en" ownerKey="room" resolveGroupAttachment={value => value === href ? open : undefined} />));
+      const links = container.querySelectorAll<HTMLElement>('[role="link"]');
+      expect(links).toHaveLength(1);
+      expect(links[0]?.textContent).toBe("report");
+      expect(container.textContent).toContain("missing");
+      await act(async () => links[0]!.click());
+      expect(open).toHaveBeenCalledOnce();
+    } finally { await act(async () => root.unmount()); }
+  });
   it.each([false, true])("uses separate wallpaper fills for table, code, quote and equation in dark=%s", async dark => {
     const { wallpaperReadingFill, wallpaperSurfaces } = await import("./mobile-wallpaper");
     const container = document.createElement("div"), root = createRoot(container);

@@ -1100,7 +1100,7 @@ function findNextInlineToken(
       input,
       from,
       new RegExp(
-        `\\[([^\\]]+)\\]\\(((?:https?://|(?:${DEEP_LINK_SCHEME_GROUP})://(?:task|session|project)/)[^)\\s]+)\\)`,
+        `\\[([^\\]]+)\\]\\(((?:https?://|#joko-attachment-|(?:${DEEP_LINK_SCHEME_GROUP})://(?:task|session|project)/)[^)\\s]+)\\)`,
         'g',
       ),
       (match) => {

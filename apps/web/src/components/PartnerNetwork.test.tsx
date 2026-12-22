@@ -1056,6 +1056,20 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(sent); expect(uploadCount).toBe(1); expect(materialize).toHaveBeenCalledOnce();
     expect(resumed.element.querySelector("textarea")!.value).toBe("Keep this newer draft");
   });
+  it("opens only the exact inline file attached to this message through the original room", async () => {
+    const f = setup(), id = "media:" + "a".repeat(64), other = "media:" + "b".repeat(64);
+    const media = vi.fn(async () => { throw new Error("offline"); });
+    Object.assign(f.api, { mediaPartnerNetwork: media });
+    f.rows.push(create(wire.PartnerNetworkMessageSchema, { id: "reply", authorId: "partner", text: "Open report or missing", sequence: 1n,
+      attachments: [{ id, name: "result.pdf", mediaType: "application/pdf", sizeBytes: 16n }],
+      attachmentLinks: [{ attachmentId: id, start: 5, end: 11 }, { attachmentId: other, start: 15, end: 22 }] }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { await settle(); });
+    expect(view.element.querySelectorAll(".partner-network-inline-file")).toHaveLength(1);
+    expect(view.element.textContent).toContain("missing");
+    await act(async () => { button("report", view.element).click(); await settle(); });
+    expect(media).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: "read", roomId: room.id, joinId: "", mediaId: id }), expect.anything());
+  });
   it("anchors a short main timeline at the original incoming divider after the owner's earlier row", async () => {
     const f = setup();
     f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: {

@@ -54,6 +54,7 @@ interface Props {
   readonly onSendRichAnswer?: (text: string, receiptKey: string) => Promise<boolean>;
   readonly streaming?: boolean;
   readonly resourceText?: string;
+  readonly resolveGroupAttachment?: (href: string) => (() => void) | undefined;
   readonly onOpenImage?: (leaseId: string, key: string) => void;
   readonly onOpenPath?: (leaseId: string, key: string) => void;
   readonly onRetryPath?: (messageId: string, text: string, key: string) => void;
@@ -92,7 +93,7 @@ export const MobileMarkdownMessage = memo(function MobileMarkdownMessage(props: 
 });
 
 const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ text, colors, locale, ownerKey, selectable = true, streaming, tableCopyEnabled = true,
-  codeQuoteAction, preparedResources: resources, onOpenImage, onOpenPath, retryPath, onAnnotateDiagram }: Props & {
+  codeQuoteAction, preparedResources: resources, resolveGroupAttachment, onOpenImage, onOpenPath, retryPath, onAnnotateDiagram }: Props & {
     readonly preparedResources?: MobileMarkdownResourceDescriptor;
     readonly retryPath?: (key: string) => void;
   }) {
@@ -188,7 +189,8 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
       : inline.type === "math" ? latexToUnicodeApproximation(inline.text) : inline.text;
     const external = inline.type === "link" && /^(?:https?:\/\/|joko:\/\/(?:task|session|project)\/)/iu.test(inline.url);
     const pathCandidate = inline.type === "link" && !inline.bare && (openPath || retryPath) ? classifyChatPathLinkTarget(inline.url) : undefined;
-    const actionablePath = inline.type !== "image"
+    const attachment = inline.type === "link" && inline.url.startsWith("#joko-attachment-");
+    const actionablePath = attachment ? resolveGroupAttachment?.(inline.url) : inline.type !== "image"
       ? openPath ?? (key && pathCandidate && retryPath ? () => retryPath(key) : undefined)
       : undefined;
     const codeReference = inline.type === "code" || inline.type === "link" && !inline.bare && pathCandidate

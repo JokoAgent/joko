@@ -17,6 +17,7 @@
 .partner-network-photo { display: block; border: 0; padding: 0; background: transparent; cursor: zoom-in; }
 .partner-network-photo img { display: block; max-width: min(100%, 360px); max-height: 300px; border-radius: var(--radius-sm); }
 .partner-network-media { margin-top: 8px; }
+.partner-network-inline-file { display: inline; border: 0; padding: 0; background: none; font: inherit; color: var(--msg-link, var(--text)); text-decoration: underline; cursor: pointer; }
 .partner-network-task { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .partner-network-reaction { display: inline-flex; align-items: center; gap: 4px; }
 .partner-network-initial { display: inline-grid; place-items: center; min-width: 20px; height: 20px; border-radius: var(--radius-full); background: var(--surface-subtle); color: var(--text-soft); }
