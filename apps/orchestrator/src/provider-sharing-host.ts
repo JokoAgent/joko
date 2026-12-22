@@ -7,7 +7,7 @@ import { ProviderSharingStore, ProviderSharingStoreError, type OperationalStore,
 import type { HostedAgentPrincipal } from "./hosted-agent-host.js";
 import type { HostedAgentRuntime } from "./hosted-agent-runtime.js";
 import type { ProviderSharingRecipient } from "./provider-sharing-ports.js";
-import { assertMemberBudget, budgetSnapshot, checkBudgetModels, readBudget } from "./provider-sharing-budget.js";
+import { assertMemberBudget, budgetSnapshot, checkBudgetModels, readBudget, tokenLimitSnapshot } from "./provider-sharing-budget.js";
 import type { ProviderGroupUsageQuery, ProviderGroupUsageRow } from "@joko/store";
 
 export const PROVIDER_SHARING_SOURCE_DEVICE_HEADER = "x-joko-provider-source-device";
@@ -101,6 +101,17 @@ export class ProviderSharingHost {
       this.records.setMemberNote(body.shareId, body.memberId, body.generation, body.revision, body.note).id);
     return this.owned(this.records.get(result.value));
   }
+  setMemberTokenLimit(input: contract.SetProviderShareMemberTokenLimitRequest): contract.ProviderSharingOwned {
+    this.#assertOpen();
+    const { change } = input;
+    if (change.case === "maxTokens" ? change.value < 1n || change.value > contract.MAX_PROVIDER_MEMBER_TOKENS
+      : change.case !== "clear" || !change.value) throw invalid();
+    const body = { shareId: id(input.shareId), memberId: id(input.memberId), revision: integer(input.expectedRevision),
+      generation: integer(input.memberGeneration), limit: change.case === "maxTokens" ? Number(change.value) : null };
+    const result = this.options.store.runOperation({ id: id(input.operationId), kind: "provider_share_member_token_limit", body }, () =>
+      this.records.setMemberTokenLimit(body.shareId, body.memberId, body.revision, body.generation, body.limit).id);
+    this.#changed(); return this.owned(this.records.get(result.value));
+  }
   setModelAccess(input: contract.SetProviderShareModelAccessRequest): contract.ProviderSharingOwned {
     this.#assertOpen(); if (!input.access) throw invalid();
     const modelIds = contract.readRemoteModelAccess(input.access);
@@ -161,6 +172,7 @@ export class ProviderSharingHost {
       } catch { value.quotaStatus = "unavailable"; }
     }
     assertCurrent();
+    if (member.tokenLimit !== undefined) value.memberTokenLimit = this.#tokenLimits(share)(member);
     if (member.budget?.enabled) {
       const allowed = this.options.native.shareableProvider(share.backendId, share.providerId).models.map(model => model.modelId);
       value.memberBudget = this.#budgets(share)(member, allowed).status;
@@ -230,9 +242,9 @@ export class ProviderSharingHost {
     return { id: `provider-guest-${hash(JSON.stringify([this.options.serverId, proof.shareId, proof.memberId, deviceId, key])).slice(0, 48)}`,
       deviceId: `source-${hash(JSON.stringify([current.member.homeServerId, deviceId])).slice(0, 40)}`, trust: "guest", assertCurrent,
       providerGrant: { backendId: current.share.backendId, providerId: current.share.providerId,
-        ...(current.member.budget?.enabled ? { assertBudget: (modelId: string) => {
+        ...(current.member.tokenLimit !== undefined || current.member.budget?.enabled ? { assertBudget: (modelId: string) => {
           assertCurrent();
-          assertMemberBudget(current.member, modelId, () => this.#budgets(current.share));
+          assertMemberBudget(current.member, modelId, this.now(), memberWindow => this.#usage(current.share, { memberWindow }));
         } } : {}),
         modelIds: provider.models.filter(model => current.member.modelIds === undefined || current.member.modelIds.includes(model.modelId)).map(model => model.modelId), cleanupKey: credentialDigest, assertCurrent,
         ...(key === null ? {} : { reshare: true as const }),
@@ -296,12 +308,16 @@ export class ProviderSharingHost {
   #budgets(share: ProviderSharingShareRecord) {
     return budgetSnapshot(this.now(), memberWindow => this.#usage(share, { memberWindow }));
   }
+  #tokenLimits(share: ProviderSharingShareRecord) {
+    return tokenLimitSnapshot(this.now(), memberWindow => this.#usage(share, { memberWindow }));
+  }
   owned(share: ProviderSharingShareRecord): contract.ProviderSharingOwned {
     const members = share.members.filter(member => member.status === "active" || member.status === "paused");
     const { models: availableModels, supportsMemberLimits } = this.options.native.sharedModelAccess(share.backendId, share.providerId);
     const selected = this.options.native.settings.modelIds(share.backendId, share.providerId);
     const allowed = availableModels.flatMap(model => model.key && (!selected || selected.includes(model.key.modelId)) ? [model.key.modelId] : []);
     const preview = supportsMemberLimits && members.length ? this.#budgets(share) : undefined;
+    const limits = members.length ? this.#tokenLimits(share) : undefined;
     return create(contract.ProviderSharingOwnedSchema, { shareId: share.id, generation: BigInt(share.generation), backendId: share.backendId, providerId: share.providerId,
       providerName: share.providerName, owner: toPerson(share.owner), revision: BigInt(share.revision), members: members.map(publicMember),
       memberNotes: members.map(member => ({ memberId: member.id, text: member.ownerNote?.text ?? "", revision: BigInt(member.ownerNote?.revision ?? 0) })),
@@ -309,6 +325,7 @@ export class ProviderSharingHost {
       invitations: this.records.invitations(share.id).map(row => ({ linkId: row.digest, expiresAtMs: BigInt(row.expiresAt) })),
       reshares: this.records.reshares().filter(row => row.shareId === share.id).map(publicReshare),
       providerModelAccess: contract.toRemoteModelAccess(selected), availableModels,
+      memberTokenLimits: limits ? members.map(member => ({ memberId: member.id, status: limits(member) })) : [],
       memberBudgets: preview ? members.map(member => preview(member, allowed)) : members.flatMap(member => member.budget ? [{
         memberId: member.id, clearOnly: true, policy: { ...member.budget, rules: [...member.budget.rules] }
       }] : []),

@@ -36,6 +36,7 @@ export function createProviderSharingConnectService(options: ProviderSharingConn
     decideProviderShareRequest: (request, context) => owner(context, () => create(contract.DecideProviderShareRequestResponseSchema, { share: options.host.decide(request) })),
     setProviderShareMember: (request, context) => owner(context, () => create(contract.SetProviderShareMemberResponseSchema, { share: options.host.member(request) })),
     setProviderShareMemberNote: (request, context) => owner(context, () => create(contract.SetProviderShareMemberNoteResponseSchema, { share: options.host.setMemberNote(request) })),
+    setProviderShareMemberTokenLimit: (request, context) => owner(context, () => create(contract.SetProviderShareMemberTokenLimitResponseSchema, { share: options.host.setMemberTokenLimit(request) })),
     manageReceivedProviderShareNotes: (request, context) => owner(context, authority => options.home.manageReceivedNotes(request, authority), true),
     setProviderShareModelAccess: (request, context) => owner(context, () => create(contract.SetProviderShareModelAccessResponseSchema, { share: options.host.setModelAccess(request) })),
     setProviderShareVisibility: (request, context) => owner(context, () => create(contract.SetProviderShareVisibilityResponseSchema, { share: options.host.setVisibility(request) })),

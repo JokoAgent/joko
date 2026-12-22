@@ -5,6 +5,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProviderSharingSettings } from "./ProviderSharingSettings.js";
+import { memberTokenDraft, parseMemberTokens } from "./ProviderMemberTokenLimit.js";
 import { ProviderSharingOwnerSettings } from "./ProviderSharingOwnerSettings.js";
 import type { AppController } from "../controller.js";
 import { sha256HexSync } from "../web-crypto.js";
@@ -500,6 +501,68 @@ it("navigates sharing tabs with the keyboard and identifies the active panel", a
   expect(tabs.map(tab => tab.tabIndex)).toEqual([0, -1]);
 });
 
+it("round-trips whole tokens in scaled units without silently rounding or accepting an exponent", () => {
+  for (const n of [1n, 1234n, 1230n, 1_000_001n, 2_500_000n, 10_000_000_000n, 1_000_000_000_000n]) {
+    const { amount, unit } = memberTokenDraft(n);
+    expect(parseMemberTokens(amount, unit)).toBe(n);
+  }
+  expect(parseMemberTokens("0.0000000010", "B")).toBe(1n);
+  expect(parseMemberTokens(" 1.230 ", "K")).toBe(1230n);
+  for (const amount of ["1.0000001", "0", "1e2", "0x10", "+5", "1.", "1000000.000001"]) {
+    expect(parseMemberTokens(amount, "M")).toBeUndefined();
+  }
+});
+
+it("binds a total limit to the displayed member, previews the exact threshold and clears only a confirmed receipt", async () => {
+  const f = fixture();
+  f.value.owned[0]!.memberTokenLimits = create(contract.ProviderSharingOwnedSchema, {
+    memberTokenLimits: [{ memberId: "member", status: { state: "recorded", usedTokens: 10n,
+      windowStart: "2026-02-07", windowEnd: "2026-03-08", nextWindowAtMs: 1773028800000n } }]
+  }).memberTokenLimits;
+  const change = vi.fn<contract.ProviderSharingApi["memberTokenLimit"]>(async input => {
+    const saved = structuredClone(f.value.owned[0]!);
+    const status = saved.memberTokenLimits[0]!.status!;
+    status.limitTokens = input.change?.case === "maxTokens" ? input.change.value : undefined;
+    status.blocked = status.limitTokens !== undefined && status.usedTokens! >= status.limitTokens;
+    saved.revision++; saved.members[0]!.generation++;
+    f.value.owned[0] = saved;
+    return create(contract.SetProviderShareMemberTokenLimitResponseSchema, { share: saved });
+  });
+  Object.assign(f.api, { memberTokenLimit: change });
+  const { container } = await mount(f);
+  const trigger = button(container, "30-day token limit");
+  const open = async () => act(async () => { trigger.focus(); trigger.click(); });
+  const toggle = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
+  const field = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[inputmode="decimal"]')!;
+  const save = () => button(document.body, "Save limit");
+  await open();
+  expect(document.activeElement).toBe(toggle());
+  await act(async () => toggle().click());
+  expect(save().disabled).toBe(true);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field(), "0.000010");
+    field().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(document.body.textContent).toContain("immediately pause");
+  await act(async () => save().click());
+  expect(change).toHaveBeenCalledWith(expect.objectContaining({ shareId: "share", memberId: "member", expectedRevision: 0n,
+    memberGeneration: 1n, change: { case: "maxTokens", value: 10n } }), expect.any(AbortSignal));
+  expect(container.textContent).toContain("10 / 10 tokens");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await open();
+  expect(document.activeElement).toBe(field());
+  expect(field().value).toBe("10");
+  await act(async () => toggle().click());
+  change.mockResolvedValueOnce(create(contract.SetProviderShareMemberTokenLimitResponseSchema, { share: { shareId: "other" } }));
+  await act(async () => save().click());
+  expect(document.body.textContent).toContain("Could not confirm the limit");
+  expect(container.textContent).toContain("10 / 10 tokens");
+  await act(async () => save().click());
+  expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ memberGeneration: 2n, expectedRevision: 1n,
+    change: { case: "clear", value: true } }), expect.any(AbortSignal));
+  expect(container.textContent).not.toContain("10 / 10 tokens");
+});
+
 it("previews the member's seven-day model limits and saves only the current member's draft with access", async () => {
   const f = fixture(), share = f.value.owned[0]!;
   const modelAccess = vi.fn<contract.ProviderSharingApi["modelAccess"]>(async () => create(contract.SetProviderShareModelAccessResponseSchema));
@@ -582,6 +645,8 @@ it("shows only the active member's limits without requesting their optional usag
   f.list.mockResolvedValue(create(contract.ListProviderSharesResponseSchema, { received: [{ joinId: "accepted", providerName: "Shared engine", state: "active" }] }));
   const reply = create(contract.GetReceivedProviderShareInsightsResponseSchema, { insights: {
     visibility: {}, usageStatus: "disabled", quotaStatus: "disabled",
+    memberTokenLimit: { state: "recorded", usedTokens: 120n, limitTokens: 150n, windowStart: "2026-02-13",
+      windowEnd: "2026-03-14", nextWindowAtMs: BigInt(Date.parse("2026-03-15T04:00:00Z")) },
     memberBudget: { state: "recorded", enabled: true, totalTokens: 100n, windowStart: "2026-03-08", windowEnd: "2026-03-14",
       nextWindowAtMs: BigInt(Date.parse("2026-03-15T04:00:00Z")), recommendedModel: "small",
       rules: [{ rule: { id: "original", modelId: "large", maxPercent: 50 }, tokens: 80n, usedPercent: 80, wouldBlock: true, blocked: true }] }
@@ -592,6 +657,7 @@ it("shows only the active member's limits without requesting their optional usag
   await act(async () => button(container, "Quota and usage details").click());
   expect(f.insights).toHaveBeenCalledWith("accepted", false, expect.any(AbortSignal));
   expect(container.textContent).toContain("large · 80.0% / 50% · Paused");
+  expect(container.textContent).toContain("120 / 150 tokens");
   expect(container.textContent).toContain("Recommended model · small");
   reply.insights!.memberBudget!.rules[0]!.blocked = false;
   await act(async () => button(container, "Refresh details").click());

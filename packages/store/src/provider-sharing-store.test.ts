@@ -12,6 +12,33 @@ function setup() {
   return { database, store, issue, apply, advance: (ms: number) => { now += ms; } };
 }
 
+it("preserves member token limits across restarts, unrelated access edits and pauses, and retires them with the member", () => {
+  const s = setup();
+  try {
+    const { share } = s.issue("total"), request = s.apply("total");
+    const current = s.store.get(s.store.decide(request.id, "approve", "member").shareId);
+    const member = current.members[0]!;
+    const save = (limit: number | null) => s.store.setMemberTokenLimit(share.id, member.id, current.revision, member.generation, limit);
+    for (const limit of [0, -1, 0.1, 1_000_000_000_001, Number.NaN]) expect(() => save(limit)).toThrow();
+    const maximum = 1_000_000_000_000;
+    const saved = save(maximum);
+    expect(() => save(null)).toThrow();
+    const restarted = new ProviderSharingStore(s.database);
+    const revision = saved.revision, generation = saved.members[0]!.generation;
+    expect(generation).toBe(member.generation + 1);
+    expect(restarted.setMemberTokenLimit(share.id, member.id, revision, generation, maximum)).toEqual(saved);
+    const edited = restarted.setModelAccess(share.id, member.id, revision, generation, ["model"]);
+    expect(edited.members[0]?.tokenLimit).toBe(maximum);
+    const paused = restarted.setMember(share.id, member.id, edited.members[0]!.generation, "paused");
+    expect(paused.members[0]?.tokenLimit).toBe(maximum);
+    const removed = restarted.setMember(share.id, member.id, paused.members[0]!.generation, "removed");
+    expect(removed.members[0]?.tokenLimit).toBeUndefined();
+    expect(() => restarted.setMemberTokenLimit(share.id, member.id, removed.revision, removed.members[0]!.generation, 1)).toThrow();
+    s.database.setSetting("service", "provider-sharing.host.v1", `share:${share.id}`, { ...saved, members: [{ ...member, tokenLimit: "1" }] });
+    expect(() => restarted.get(share.id)).toThrow();
+  } finally { s.database.close(); }
+});
+
 it("saves member limits atomically with model access, fences stale writers and preserves drafts for older clients", () => {
   const s = setup();
   try {

@@ -173,6 +173,30 @@ describe("mounted Provider configuration", () => {
         const details = await home.getReceivedProviderShareInsights({ joinId: received.joinId, includeUsage: false });
         expect(details.insights).toMatchObject({ usageStatus: "disabled", days: [], memberBudget: { state: "empty", enabled: true,
           rules: [{ rule: { modelId: limited, maxPercent: 35 }, blocked: false }] } });
+        const total = panel.getByRole("button", { name: "30-day token limit", exact: true });
+        const enforce = dialog.getByRole("checkbox");
+        const amount = dialog.getByLabel("Amount", { exact: true });
+        const saveTotal = dialog.getByRole("button", { name: "Save limit", exact: true });
+        await total.click();
+        await enforce.waitFor();
+        await waitFor(() => enforce.evaluate(input => input === document.activeElement), Boolean, "focus on the total limit switch");
+        await enforce.press("Space");
+        await enforce.press("Tab");
+        expect(await amount.evaluate(input => input === document.activeElement && input.matches(":focus-visible"))).toBe(true);
+        await amount.fill("0.0000001");
+        expect(await saveTotal.isDisabled()).toBe(true);
+        await amount.fill("1.25");
+        expect(await dialog.getByRole("combobox").inputValue()).toBe("M");
+        await captureSettings(dialog, "member-token-limit", "before-save");
+        await saveTotal.click();
+        await dialog.waitFor({ state: "detached" });
+        const capped = await waitFor(read, row => row.memberTokenLimits.some(item => item.memberId === received.memberId
+          && item.status?.limitTokens === 1_250_000n), "the original member's account-wide limit");
+        expect(capped.memberBudgets[0]?.policy).toEqual(current.memberBudgets[0]!.policy);
+        await home.refreshProviderSharing({});
+        const cappedView = (await home.getReceivedProviderShareInsights({ joinId: received.joinId, includeUsage: false })).insights!;
+        expect(cappedView).toMatchObject({ usageStatus: "disabled", days: [],
+          memberTokenLimit: { state: "empty", usedTokens: 0n, limitTokens: 1_250_000n, blocked: false } });
         await page.evaluate(() => { location.hash = "#/settings/connections"; });
         const toggle = page.getByRole("switch", { name: "Clean up inactive guest data", exact: true });
         const retention = page.locator("form").filter({ has: toggle });
@@ -210,6 +234,20 @@ describe("mounted Provider configuration", () => {
         expect(await editor.getByRole("checkbox", { name: "Enforce model limits", exact: true }).isChecked()).toBe(true);
         await captureBudget("reloaded-390");
         expect((await read()).memberBudgets).toMatchObject([{ memberId: received.memberId, policy: current.memberBudgets[0]!.policy }]);
+        await total.click();
+        await amount.waitFor();
+        await waitFor(() => amount.evaluate(input => input === document.activeElement), Boolean, "focus on the existing limit");
+        expect(await amount.inputValue()).toBe("1.25");
+        expect(await dialog.getByRole("combobox").inputValue()).toBe("M");
+        await captureSettings(dialog, "member-token-limit", "reloaded-390");
+        await enforce.uncheck();
+        await saveTotal.click();
+        await dialog.waitFor({ state: "detached" });
+        const cleared = await read();
+        expect(cleared.memberTokenLimits[0]?.status?.limitTokens).toBeUndefined();
+        expect(cleared.memberBudgets[0]?.policy).toEqual(current.memberBudgets[0]!.policy);
+        await home.refreshProviderSharing({});
+        expect((await home.getReceivedProviderShareInsights({ joinId: received.joinId, includeUsage: false })).insights?.memberTokenLimit).toBeUndefined();
       } finally { await recipient.close({ removeRoot: true }); }
     } finally { await node.close({ removeRoot: true }); }
   });

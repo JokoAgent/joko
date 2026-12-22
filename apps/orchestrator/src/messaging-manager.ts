@@ -8564,6 +8564,9 @@ export function remoteDeviceFailureNotice(
 ): string | undefined {
   if (!error) return undefined;
   const commands = options.channel === "slack" ? "!model or !new" : "/model or /new";
+  if (error.code === "HOSTED_AGENT_MEMBER_TOKEN_LIMIT_PAUSED") {
+    return "The owner's 30-day token limit has paused this shared account. Check your usage in Account sharing or contact the owner.";
+  }
   if (error.code === "HOSTED_AGENT_MEMBER_BUDGET_PAUSED") {
     const model = options.modelId?.replace(/\s+/gu, " ").trim().slice(0, 120);
     return `${model || "This model"} is paused by your shared account limit. Switch to another model with ${commands} to continue.`;

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type JSX } from "react";
 import { projectProviderSharingInsights, type ProviderSharingApi, type ProviderSharingInsights as Insights } from "@joko/contracts";
 import { Button } from "./ui.js";
 import { ReceivedModelLimits } from "./ProviderMemberBudget.js";
+import { TokenLimitSummary } from "./ProviderMemberTokenLimit.js";
 
 export function ProviderSharingInsights({ api, joinId, language, disabled }: {
   readonly api: ProviderSharingApi; readonly joinId: string; readonly language?: string; readonly disabled?: boolean;
@@ -31,6 +32,7 @@ export function ProviderSharingInsights({ api, joinId, language, disabled }: {
       {loading && <p role="status">{zh ? "正在读取明细…" : "Loading details…"}</p>}
       {failed && <p role="alert">{zh ? "明细读取失败，可以重试。" : "Details could not be loaded. Retry to read them again."}</p>}
       {value && <>
+        {value.memberTokenLimit && <TokenLimitSummary status={value.memberTokenLimit} zh={!!zh} />}
         {value.memberBudget && <ReceivedModelLimits status={value.memberBudget} zh={!!zh} />}
         <p>{zh ? "额度" : "Quota"}: {state(value.quotaStatus)}{value.quotaPartial && (zh ? "（部分结果）" : " (partial)")}</p>
         {value.accounts.map((account, index) => {

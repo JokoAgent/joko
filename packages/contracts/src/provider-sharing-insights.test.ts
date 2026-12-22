@@ -19,6 +19,22 @@ function received(input: ProviderSharingInsights) {
   return fromBinary(ProviderSharingInsightsSchema, toBinary(ProviderSharingInsightsSchema, input));
 }
 
+it("publishes only a valid active 30-day limit even with usage details disabled", () => {
+  const source = original();
+  const limit = { state: "recorded", windowStart: "2026-02-07", windowEnd: "2026-03-08",
+    nextWindowAtMs: 1773028800000n, usedTokens: 10n, limitTokens: 10n, blocked: true };
+  const project = (change: Partial<typeof limit>) => projectProviderSharingInsights(received(create(ProviderSharingInsightsSchema,
+    { visibility: source.visibility, days: source.days, memberBudget: source.memberBudget, memberTokenLimit: { ...limit, ...change } })));
+  expect(project({})).toMatchObject({ days: [], accounts: [], memberTokenLimit: limit });
+  expect(project({ state: "empty", usedTokens: 0n, blocked: false }).memberTokenLimit?.usedTokens).toBe(0n);
+  expect(project({ state: "unavailable", usedTokens: undefined }).memberTokenLimit?.blocked).toBe(true);
+  for (const change of [{ windowStart: "2026-02-08" }, { windowEnd: "2026-02-30" }, { blocked: false }, { usedTokens: undefined },
+    { usedTokens: BigInt(Number.MAX_SAFE_INTEGER) + 1n }, { limitTokens: undefined }, { limitTokens: 0n },
+    { limitTokens: 1_000_000_000_001n, blocked: false }, { state: "unavailable", usedTokens: undefined, blocked: false }]) {
+    expect(() => project(change)).toThrow(/token limit/u);
+  }
+});
+
 it("keeps the original member's limit at equality without publishing hidden usage or changing the wire receipt", () => {
   const wire = received(original());
   const view = projectProviderSharingInsights(wire);

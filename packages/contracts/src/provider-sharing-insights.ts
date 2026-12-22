@@ -1,10 +1,11 @@
 import { clone, toBinary } from "@bufbuild/protobuf";
-import { ProviderSharingInsightsSchema, type ProviderSharingInsights, type ProviderSharingBudgetStatus } from "./gen/joko/v1/provider_sharing_pb.js";
+import { ProviderSharingInsightsSchema, type ProviderSharingInsights, type ProviderSharingBudgetStatus, type ProviderSharingTokenLimitStatus } from "./gen/joko/v1/provider_sharing_pb.js";
 import type { ProviderAccountUsageSnapshot, ProviderAccountUsageWindow } from "./gen/joko/v1/model_pb.js";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 
 export const PROVIDER_SHARING_INSIGHTS_MAX_BYTES = 512 * 1024;
 const MAX_COUNT = BigInt(Number.MAX_SAFE_INTEGER);
+export const MAX_PROVIDER_MEMBER_TOKENS = 1_000_000_000_000n;
 const timestamp = (value: Timestamp | undefined) => value === undefined || value.nanos >= 0 && value.nanos < 1_000_000_000
   && Number.isFinite(Number(value.seconds) * 1000 + value.nanos / 1_000_000)
   && Math.abs(Number(value.seconds) * 1000 + value.nanos / 1_000_000) <= 8.64e15;
@@ -15,6 +16,15 @@ const day = (value: string) => /^\d{4}-\d{2}-\d{2}$/u.test(value) && Number.isFi
   && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
 export function providerBudgetModelKey(id: string): string {
   return id.replace(/^(?:chatgpt|xai)\//u, "");
+}
+function validMemberTokenLimit(value: ProviderSharingTokenLimitStatus): boolean {
+  const { usedTokens, limitTokens } = value;
+  return day(value.windowStart) && day(value.windowEnd) && Date.parse(value.windowEnd) - Date.parse(value.windowStart) === 29 * 86400000
+    && value.nextWindowAtMs > 0n && value.nextWindowAtMs <= 8640000000000000n
+    && limitTokens !== undefined && limitTokens > 0n && limitTokens <= MAX_PROVIDER_MEMBER_TOKENS
+    && (usedTokens === undefined || usedTokens >= 0n && usedTokens <= MAX_COUNT)
+    && value.state === (usedTokens === undefined ? "unavailable" : usedTokens ? "recorded" : "empty")
+    && value.blocked === (usedTokens === undefined || usedTokens >= limitTokens);
 }
 function validMemberBudget(value: ProviderSharingBudgetStatus): boolean {
   const identifier = (id: string) => !!id && id.length <= 512 && id.trim() === id && !/[\0\r\n]/u.test(id);
@@ -59,6 +69,7 @@ export function projectProviderSharingInsights(input: ProviderSharingInsights): 
   const value = clone(ProviderSharingInsightsSchema, input);
   if (!value.visibility) throw new Error("Provider sharing visibility is missing.");
   if (value.memberBudget && !validMemberBudget(value.memberBudget)) throw new Error("Provider sharing member limits are invalid.");
+  if (value.memberTokenLimit && !validMemberTokenLimit(value.memberTokenLimit)) throw new Error("Shared account token limit is invalid.");
   if (!value.visibility.quota) { value.accounts = []; value.quotaPartial = false; value.quotaStatus = "disabled"; }
   if (!value.visibility.usage) { value.days = []; value.usagePartial = false; value.coverageStart = ""; value.usageStatus = "disabled"; }
   if (!["disabled", "ready", "unavailable", "offline", "unsupported"].includes(value.quotaStatus)

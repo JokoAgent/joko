@@ -10,7 +10,7 @@ import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-boots
 import type { AdapterContext, BackendAdapter, BackendDescriptor, CreateNativeSessionInput, EventPayload, NativeSessionBinding, PromptInput, ProviderModel } from "@joko/core";
 import { createPiAdapter } from "@joko/adapter-pi";
 import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
-import { HostedAgentStore, OperationalStore } from "@joko/store";
+import { HostedAgentStore, OperationalStore, ProviderGroupUsageStore, type ProviderSharingMemberRecord } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
 import { CredentialVault } from "./credential-vault.js";
@@ -29,7 +29,7 @@ import { encodeHostedAgentValue } from "./hosted-agent-wire.js";
 import { HostedAgentPoller } from "./hosted-agent-poller.js";
 import { createHostedAgentSourceController } from "./hosted-agent-source-controller.js";
 import { decideProviderGroupFailure, providerGroupFailureSignals } from "./provider-group-failure-policy.js";
-import { sharedModelSource } from "./provider-sharing-budget.js";
+import { budgetSnapshot, sharedModelSource, tokenLimitSnapshot } from "./provider-sharing-budget.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex"), signal = () => new AbortController().signal;
 async function fixture(options: { readonly backendId?: string; readonly origin?: string | (() => string); readonly createNative?: (creation: HostedAgentBackendCreation) => BackendAdapter | Promise<BackendAdapter>;
@@ -337,6 +337,98 @@ it("keeps isolated plugin model access independent of member limits and lets the
       budget: { ...budget, enabled: false, rules: [] } })).share!;
     expect(cleared.memberBudgets).toEqual([]);
     expect(contract.readRemoteModelAccess(cleared.members[0]!.modelAccess)).toEqual([]);
+  } finally { await f.close(); }
+});
+
+it("releases a 30-day total at local midnight without borrowing cache tokens or other members' usage", () => {
+  const db = new OperationalStore(":memory:");
+  try {
+    const usage = new ProviderGroupUsageStore(db, "owner"), group = { backendId: "native", providerId: "account" };
+    const member: ProviderSharingMemberRecord = { id: "original", generation: 1, incarnation: 1, homeServerId: "home",
+      person: { name: "Original", avatarUrl: null }, status: "active", credentialDigest: "a".repeat(64), devices: [], joinedAt: 1, tokenLimit: 20 };
+    const record = (id: string, partyId: string, at: number, complete = true) => {
+      usage.capture(id, [{ group, partyId, memberKey: "account", nodeId: "node", nodeName: "Computer", partyName: partyId,
+        agentKind: "native", backendId: "native", providerId: "account", modelId: id }]);
+      usage.finish(id, { inputTokens: 7, outputTokens: 3, cacheReadTokens: 800, cacheWriteTokens: 100, totalTokens: 910,
+        costMicros: 0, currencyCode: "USD", tokensComplete: complete, costComplete: false, estimated: false }, at);
+    };
+    const read = (memberWindow: { start: string; end: string }) => usage.rows({ group, memberWindow });
+    const boundary = new Date(2026, 2, 1).getTime(), tomorrow = new Date(2026, 2, 31).getTime();
+    record("expired", member.id, boundary - 1, false);
+    record("first", member.id, boundary);
+    record("last", member.id, tomorrow - 1);
+    record("elsewhere", "other", tomorrow - 1, false);
+    expect(tokenLimitSnapshot(tomorrow - 1, read)(member)).toMatchObject({ windowStart: "2026-03-01", windowEnd: "2026-03-30",
+      nextWindowAtMs: BigInt(tomorrow), usedTokens: 20n, blocked: true });
+    expect(budgetSnapshot(tomorrow - 1, read)(member, []).status?.totalTokens).toBe(10n);
+    expect(tokenLimitSnapshot(tomorrow, read)(member)).toMatchObject({ windowStart: "2026-03-02", usedTokens: 10n, blocked: false });
+    record("unknown", member.id, tomorrow, false);
+    expect(tokenLimitSnapshot(tomorrow, read)(member)).toMatchObject({ state: "unavailable", blocked: true });
+  } finally { db.close(); }
+});
+
+it("enforces the owner's 30-day total before model limits and allows only the current owner to clear it", async () => {
+  const f = await fixture();
+  try {
+    f.models.push({ ...f.models[0]!, modelId: "small" });
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const rpc = ownerClient(f, "Bearer private-owner-key");
+    const scope = (share: contract.ProviderSharingOwned) => ({ shareId: received.shareId, memberId: received.memberId,
+      expectedRevision: share.revision, memberGeneration: share.members[0]!.generation });
+    const original = (await rpc.listProviderShares({})).owned[0]!;
+    const restricted = (await rpc.setProviderShareModelAccess({ ...scope(original), operationId: "percent",
+      access: contract.toRemoteModelAccess(undefined), budget: { basis: "member-input-output-7d", enabled: true,
+        rules: [{ id: "original", modelId: "model", maxPercent: 35 }] } })).share!;
+    const request = { ...scope(restricted), operationId: "total", change: { case: "maxTokens", value: 10n } } as const;
+    await expect(ownerClient(f, "Bearer invalid").setProviderShareMemberTokenLimit(request)).rejects.toBeDefined();
+    for (const change of [undefined, { case: "clear", value: false }, { case: "maxTokens", value: 0n },
+      { case: "maxTokens", value: 1_000_000_000_001n }] as const) {
+      await expect(rpc.setProviderShareMemberTokenLimit({ ...request, change })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    }
+    const saved = (await rpc.setProviderShareMemberTokenLimit(request)).share!;
+    expect(saved.memberTokenLimits).toMatchObject([{ memberId: received.memberId, status: {
+      state: "empty", limitTokens: 10n, usedTokens: 0n, blocked: false } }]);
+    expect((await rpc.setProviderShareMemberTokenLimit(request)).share).toEqual(saved);
+    const clear = { case: "clear", value: true } as const;
+    await expect(rpc.setProviderShareMemberTokenLimit({ ...request, change: clear })).rejects.toBeDefined();
+    await expect(rpc.setProviderShareMemberTokenLimit({ ...request, operationId: "stale", change: clear })).rejects.toBeDefined();
+    await f.home().refresh(f.authority);
+    const current = f.home().listReceived()[0]!;
+    const { client } = f.home().captureNative(current, f.home().localSourceDeviceId);
+    const source = sharedModelSource(client);
+    const input = { kind: "send", durableFence: false, input: { text: "Work", images: [], files: [], mentions: [], disposition: "prompt" } } as const;
+    await source.open(f.open("total"), signal());
+    await source.call("total", "first", input, signal());
+    await f.captured()!.emit({ type: "usage", usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 500, cacheWriteTokens: 100,
+      totalTokens: 610, cost: 0, nativeAccounting: { sourceId: "one", tokensComplete: true, costComplete: false, costEstimated: true } } });
+    await f.captured()!.emit({ type: "done", outcome: "completed" });
+    const insights = () => f.home().insights(received.joinId, false, f.authority);
+    const status = (await insights()).memberTokenLimit!;
+    expect(status).toMatchObject({ state: "recorded", usedTokens: 10n, limitTokens: 10n, blocked: true });
+    expect((Date.parse(status.windowEnd) - Date.parse(status.windowStart)) / 86400000).toBe(29);
+    expect(await insights()).toMatchObject({ usageStatus: "disabled", days: [], memberBudget: { rules: [{ blocked: true }] } });
+    const denial = { publicError: { code: "HOSTED_AGENT_MEMBER_TOKEN_LIMIT_PAUSED", retryable: false, stateMayHaveChanged: false } };
+    await expect(source.call("total", "second", input, signal())).rejects.toMatchObject(denial);
+    await expect(source.call("total", "switch", { kind: "set_model", providerId: "provider", modelId: "small" }, signal())).rejects.toMatchObject(denial);
+    await expect(source.open({ ...f.open("new"), modelId: "small" }, signal())).rejects.toMatchObject(denial);
+    expect(await source.call("total", "read", { kind: "state" }, signal())).toMatchObject({ streaming: false });
+    expect(f.created()).toBe(1);
+    const read = vi.spyOn(f.native, "sharingUsage").mockImplementation(() => { throw new Error("ledger closed"); });
+    expect((await insights()).memberTokenLimit).toMatchObject({ state: "unavailable", blocked: true, limitTokens: 10n });
+    await expect(source.open({ ...f.open("unknown"), modelId: "small" }, signal())).rejects.toMatchObject(denial);
+    read.mockRestore();
+    // The first native open enrolled a device and advanced the share revision.
+    await expect(rpc.setProviderShareMemberTokenLimit({ ...scope(saved), operationId: "before-device", change: clear }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const enrolled = (await rpc.listProviderShares({})).owned[0]!;
+    expect(enrolled.members[0]?.generation).toBe(saved.members[0]?.generation);
+    const cleared = (await rpc.setProviderShareMemberTokenLimit({ ...scope(enrolled), operationId: "clear", change: clear })).share!;
+    expect(cleared.memberTokenLimits[0]?.status?.limitTokens).toBeUndefined();
+    expect(cleared.memberBudgets[0]?.status?.rules[0]?.blocked).toBe(true);
+    await f.home().refresh(f.authority);
+    expect((await insights()).memberTokenLimit).toBeUndefined();
+    const restored = f.home().captureNative(f.home().listReceived()[0]!, f.home().localSourceDeviceId);
+    await restored.client.open({ ...f.open("restored"), modelId: "small" }, signal());
   } finally { await f.close(); }
 });
 

@@ -10,6 +10,7 @@ import { moveTablistSelection } from "./tablist-navigation.js";
 import { RemoteModelAccessEditor } from "./RemoteModelAccessEditor.js";
 import { ProviderSharingInsights } from "./ProviderSharingInsights.js";
 import { ProviderShareNoteEditor } from "./ProviderShareNoteEditor.js";
+import { ProviderMemberTokenLimit, TokenLimitSummary } from "./ProviderMemberTokenLimit.js";
 import { ProviderShareRosterExport } from "./ProviderShareRosterExport.js";
 import { useReceivedProviderNotes, type LocalSharingOwner } from "./received-provider-notes.js";
 import "./provider-sharing.css";
@@ -220,6 +221,20 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
     });
     return confirmed;
   };
+  const saveTokenLimit = async (share: ProviderSharingOwned, member: ProviderSharingMember, limit?: bigint) => {
+    let confirmed = false;
+    await action(async signal => {
+      const { share: saved } = await api.memberTokenLimit({ operationId: randomUuid(), shareId: share.shareId,
+        memberId: member.memberId, memberGeneration: member.generation, expectedRevision: share.revision,
+        change: limit === undefined ? { case: "clear", value: true } : { case: "maxTokens", value: limit } }, signal);
+      if (signal.aborted || !saved || saved.shareId !== share.shareId || saved.backendId !== share.backendId || saved.providerId !== share.providerId
+        || saved.revision !== share.revision + 1n || !saved.members.some(row => row.memberId === member.memberId && row.generation === member.generation + 1n)
+        || !saved.memberTokenLimits.some(row => row.memberId === member.memberId && row.status && row.status.limitTokens === limit)) return;
+      confirmed = true;
+      setValue(previous => previous && { ...previous, owned: previous.owned.map(row => row.shareId === saved.shareId ? saved : row) });
+    });
+    return confirmed;
+  };
   const disabled = busy || loading;
   const remaining = issued ? Math.ceil((Number(issued.expiresAtMs) - now) / 1000) : 0;
   const localSharing = localOwner && window.jokoDesktop?.providerSharing;
@@ -260,13 +275,17 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, readCatalog, re
         {share.members.map(row => {
           const note = share.memberNotes.find(item => item.memberId === row.memberId);
           const budget = share.memberBudgets.find(item => item.memberId === row.memberId);
+          const limit = share.memberTokenLimits.find(item => item.memberId === row.memberId)?.status;
           const originalName = row.person?.name ?? row.memberId;
           return <div className="provider-sharing-person" key={row.memberId}>
           <div className="provider-sharing-person-heading"><strong>{note?.text || originalName}</strong>{note?.text && <small>{originalName}</small>}<Pill>{text.state(row.status)}</Pill></div>
           <div className="settings-actions"><Button disabled={disabled || (row.status === "paused" && !canGrant(share))} onClick={() => member(share, row, row.status === "paused" ? "resume" : "pause")}>{row.status === "paused" ? text.resume : text.pause}</Button>
             {note && <ProviderShareNoteEditor key={`${row.generation}:${note.revision}`} name={originalName} note={note.text}
               disabled={disabled || error} language={language} onSave={value => saveNote(share, row, note.revision, value)} />}
+            {limit && <ProviderMemberTokenLimit generation={row.generation} status={limit} name={note?.text || originalName}
+              disabled={disabled || error} language={language} onSave={value => saveTokenLimit(share, row, value)} />}
             <Button disabled={disabled} onClick={() => member(share, row, "remove")}>{text.remove}</Button></div>
+          {limit?.limitTokens !== undefined && <TokenLimitSummary status={limit} zh={!!language?.startsWith("zh")} />}
           <RemoteModelAccessEditor key={`${share.shareId}:${row.memberId}:${row.generation}:${budget?.clearOnly}`} member disabled={disabled} language={language}
             budget={budget}
             models={share.availableModels.flatMap(model => model.key ? [{ id: model.key.modelId, name: model.displayName || model.key.modelId }] : [])}

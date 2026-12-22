@@ -19,6 +19,8 @@ export interface ProviderSharingMemberRecord {
   readonly credentialDigest: string; readonly devices: readonly string[]; readonly joinedAt: number;
   readonly modelIds?: readonly string[];
   readonly budget?: ProviderSharingBudget;
+  /** Input and output tokens across all models over the last 30 local days. */
+  readonly tokenLimit?: number;
   readonly ownerNote?: { readonly text: string; readonly revision: number };
 }
 export interface ProviderSharingShareRecord {
@@ -204,7 +206,7 @@ export class ProviderSharingStore {
         const index = this.store.findSetting<{ shareId: string; memberId: string }>("service", SCOPE, key)?.value;
         if (index?.shareId === share.id && index.memberId === member.id) this.store.deleteSetting("service", SCOPE, key);
       }
-      const { ownerNote: _note, budget: _budget, ...retired } = member;
+      const { ownerNote: _note, budget: _budget, tokenLimit: _limit, ...retired } = member;
       const next = { ...(["removed", "left"].includes(status) ? retired : member), generation: member.generation + 1, status };
       return this.save({ ...share, members: share.members.map(row => row.id === member.id ? next : row) });
     });
@@ -226,6 +228,19 @@ export class ProviderSharingStore {
   }
   reshares(): readonly ProviderSharingReshareRecord[] {
     return this.store.listSettingsByKeyPrefix("service", SCOPE, "reshare:").map(row => parseReshare(row.value));
+  }
+  setMemberTokenLimit(shareId: string, memberId: string, expectedRevision: number, generation: number, limit: number | null): ProviderSharingShareRecord {
+    return this.store.transaction(() => {
+      const share = this.get(shareId), member = share.members.find(row => row.id === memberId);
+      if (share.revision !== expectedRevision || !member || member.generation !== generation) throw new ProviderSharingStoreError("STALE");
+      if (!["active", "paused"].includes(member.status)) throw new ProviderSharingStoreError("DENIED");
+      if (limit !== null) validateTokenLimit(limit);
+      if ((member.tokenLimit ?? null) === limit) return share;
+      if (!Number.isSafeInteger(member.generation + 1)) throw new ProviderSharingStoreError("INVALID");
+      const { tokenLimit: _limit, ...base } = member;
+      const next = { ...base, generation: generation + 1, ...(limit === null ? {} : { tokenLimit: limit }) };
+      return this.save({ ...share, members: share.members.map(row => row.id === memberId ? next : row) });
+    });
   }
   setModelAccess(shareId: string, memberId: string, expectedRevision: number, generation: number, modelIds: readonly string[] | undefined,
     policy?: ProviderSharingBudget): ProviderSharingShareRecord {
@@ -320,10 +335,14 @@ function parseShare(value: unknown): ProviderSharingShareRecord {
   for (const member of row.members) { identity(member.id); identity(member.homeServerId); validatedDigest(member.credentialDigest); person(member.person);
     validateModelIds(member.modelIds);
     if (member.budget !== undefined) validateProviderSharingBudget(member.budget);
+    if (member.tokenLimit !== undefined) validateTokenLimit(member.tokenLimit);
     if (member.ownerNote !== undefined) validateOwnerNote(member.ownerNote);
     if (!Number.isSafeInteger(member.generation) || member.generation < 1 || !Number.isSafeInteger(member.incarnation) || member.incarnation < 1
       || !["active", "paused", "removed", "left"].includes(member.status) || !Array.isArray(member.devices) || member.devices.length > 64) throw new ProviderSharingStoreError("INVALID"); }
   return row;
+}
+function validateTokenLimit(limit: number): void {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000_000_000_000) throw new ProviderSharingStoreError("INVALID");
 }
 export function sharingBudgetModelKey(id: string): string {
   return id.replace(/^(?:chatgpt|xai)\//u, "");

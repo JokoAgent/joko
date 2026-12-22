@@ -23,6 +23,7 @@ service ProviderSharingService {
   rpc GetReceivedProviderShareInsights(GetReceivedProviderShareInsightsRequest) returns (GetReceivedProviderShareInsightsResponse);
   rpc SetReceivedProviderShareTrust(SetReceivedProviderShareTrustRequest) returns (SetReceivedProviderShareTrustResponse);
   rpc SetProviderShareMemberNote(SetProviderShareMemberNoteRequest) returns (SetProviderShareMemberNoteResponse);
+  rpc SetProviderShareMemberTokenLimit(SetProviderShareMemberTokenLimitRequest) returns (SetProviderShareMemberTokenLimitResponse);
   // Requires the managed desktop's additional host proof. These labels belong
   // to the recipient, never to the issuing Home or an ordinary paired client.
   rpc ManageReceivedProviderShareNotes(ManageReceivedProviderShareNotesRequest) returns (ManageReceivedProviderShareNotesResponse);
@@ -78,6 +79,21 @@ message ProviderSharingOwned {
   repeated ProviderSharingMemberNote member_notes = 15;
   // Owner-only policy and preview. Absent on hosts without member limits.
   repeated ProviderSharingMemberBudget member_budgets = 16;
+  // Owner-only 30-day preview for each member. Absent on older hosts.
+  repeated ProviderSharingMemberTokenLimit member_token_limits = 17;
+}
+message ProviderSharingMemberTokenLimit {
+  string member_id = 1;
+  ProviderSharingTokenLimitStatus status = 2;
+}
+message ProviderSharingTokenLimitStatus {
+  string state = 1; // recorded, empty, unavailable
+  string window_start = 2;
+  string window_end = 3;
+  uint64 next_window_at_ms = 4;
+  optional uint64 used_tokens = 5; // input plus output, excluding cache
+  optional uint64 limit_tokens = 6; // absent if disabled
+  bool blocked = 7;
 }
 message ProviderSharingBudgetRule {
   string id = 1;
@@ -160,6 +176,16 @@ message SetProviderShareMemberNoteRequest {
   string note = 6;
 }
 message SetProviderShareMemberNoteResponse { ProviderSharingOwned share = 1; }
+message SetProviderShareMemberTokenLimitRequest {
+  string operation_id = 1; string share_id = 2; string member_id = 3;
+  uint64 expected_revision = 4; uint64 member_generation = 5;
+  // Rolling 30 local calendar days. Clearing requires explicit intent.
+  oneof change {
+    uint64 max_tokens = 6;
+    bool clear = 7;
+  }
+}
+message SetProviderShareMemberTokenLimitResponse { ProviderSharingOwned share = 1; }
 message ReceivedProviderShareNote {
   string join_id = 1;
   string share_id = 2;
@@ -260,6 +286,7 @@ message ProviderSharingInsights {
   string coverage_start = 8;
   // Only the authenticated member's own active limits. No per-model ledger.
   ProviderSharingBudgetStatus member_budget = 9;
+  ProviderSharingTokenLimitStatus member_token_limit = 10;
 }
 message ReadProviderShareInsightsRequest { string share_id = 1; bool include_usage = 2; }
 message ReadProviderShareInsightsResponse { ProviderSharingInsights insights = 1; }

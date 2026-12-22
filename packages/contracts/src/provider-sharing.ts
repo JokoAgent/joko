@@ -39,6 +39,7 @@ export function createProviderSharingApi(rpc: ProviderSharingRpc, assertCurrent:
     decide: (operationId: string, requestId: string, approve: boolean, signal: AbortSignal) => call(signal, active => rpc.decideProviderShareRequest({ operationId, requestId, approve }, { signal: active })),
     member: (input: Parameters<typeof rpc.setProviderShareMember>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareMember(input, { signal: active })),
     memberNote: (input: Parameters<typeof rpc.setProviderShareMemberNote>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareMemberNote(input, { signal: active })),
+    memberTokenLimit: (input: Parameters<typeof rpc.setProviderShareMemberTokenLimit>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareMemberTokenLimit(input, { signal: active })),
     modelAccess: (input: Parameters<typeof rpc.setProviderShareModelAccess>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareModelAccess(input, { signal: active })),
     visibility: (input: Parameters<typeof rpc.setProviderShareVisibility>[0], signal: AbortSignal) => call(signal, active => rpc.setProviderShareVisibility(input, { signal: active })),
     insights: (joinId: string, includeUsage: boolean, signal: AbortSignal) => call(signal, active => rpc.getReceivedProviderShareInsights({ joinId, includeUsage }, { signal: active })),

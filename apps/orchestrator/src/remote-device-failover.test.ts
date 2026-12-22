@@ -36,6 +36,13 @@ describe("remoteDeviceFailureNotice", () => {
     expect(notice).toContain("!model or !new");
   });
 
+  it("explains an account-wide pause without telling members to switch models or exposing their usage", () => {
+    const notice = remoteDeviceFailureNotice({ code: "HOSTED_AGENT_MEMBER_TOKEN_LIMIT_PAUSED", message: "private member 35%" },
+      { channel: "slack", deviceName: "Private host", modelId: "original-model" });
+    expect(notice).toContain("30-day token limit");
+    expect(notice).not.toMatch(/private|35|!model|original-model/iu);
+  });
+
   it("offers a model change for a member limit without declaring the device unavailable or exposing private usage", () => {
     for (const channel of ["slack", "telegram"] as const) {
       const notice = remoteDeviceFailureNotice({ code: "HOSTED_AGENT_MEMBER_BUDGET_PAUSED", message: "private member 35%" },
