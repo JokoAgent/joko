@@ -1416,7 +1416,7 @@ describe("Shared conversation UI receipts", () => {
   it("reviews the exact Home grant for an unconfirmed companion on the joined Web route", async () => {
     const f = setup(), group = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "joined",
       supportsGuestRequests: true, supportsGuestMemory: true,
-      members: [room.members[0]!, { ...room.members[1]!, homeAuthorizationRequired: true, guestRequests: { allowGuestMemory: true } }] });
+      members: [room.members[0]!, { ...room.members[1]!, homeAuthorizationRequired: true, guestRequests: create(wire.PartnerNetworkGuestRequestsSchema, { allowGuestMemory: true }) }] });
     f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: group } }));
     f.api.managePartnerNetwork.mockResolvedValue(create(wire.ManagePartnerNetworkResponseSchema, { room: group }));
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
