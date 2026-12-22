@@ -58,6 +58,7 @@ export interface RemoteHostRegistryOptions {
   readonly credentials?: RemoteHostCredentialResolverPort;
   readonly nodeKeys?: RemoteHostNodeKeyResolverPort;
   readonly connector?: ResolvedAgentAuthConnectorPort;
+  readonly pairedConnector?: (host: RemoteHostRecord, ordinary: AgentAuthConnectorPort) => AgentAuthConnectorPort;
   /** Optional service-owned OpenSSH catalog. No request may select its path. */
   readonly sshConfig?: SshConfigFilePort;
   readonly defaultSshUser?: string;
@@ -112,6 +113,7 @@ export class RemoteHostRegistry {
   readonly #ownerId: string;
   readonly #now: () => number;
   readonly #connector: AgentAuthConnectorPort;
+  readonly #pairedConnector: RemoteHostRegistryOptions["pairedConnector"];
   readonly #connectionTestSupported: boolean;
   readonly #commandExecutionSupported: boolean;
   readonly #processStreamingSupported: boolean;
@@ -154,6 +156,7 @@ export class RemoteHostRegistry {
     this.#defaultSshUser = options.sshConfig === undefined
       ? undefined
       : boundedIdentity(options.defaultSshUser ?? "", "default SSH user", 256);
+    this.#pairedConnector = options.pairedConnector;
     this.#connector = this.#connectionTestSupported
       ? new RuntimeCredentialAgentAuthConnector(options.credentials, options.nodeKeys, options.connector!)
       : new UnavailableAgentAuthConnector();
@@ -802,7 +805,7 @@ export class RemoteHostRegistry {
         ? {}
         : { credentialRef: { id: host.credentialReferenceId } })
     }, {
-      connector: this.#connector,
+      connector: this.#pairedConnector?.(host, this.#connector) ?? this.#connector,
       hostKeyVerifier: new TofuSshHostKeyVerifier(pinStore),
       now: this.#now
     });

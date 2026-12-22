@@ -1,3 +1,8 @@
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { create } from "@bufbuild/protobuf";
+import { PrepareDeviceSshIdentityRequestSchema } from "@joko/contracts";
+import { pairedSshConnector, prepareDeviceSshIdentity } from "./device-ssh-identity.js";
+import { deviceSshKey } from "./device-ssh-authorized-keys.js";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
@@ -35,6 +40,7 @@ import {
   type RemoteHostNodeKeyResolverPort,
   type RemoteHostCreate,
   type RemoteHostRegistryChange,
+  type RemoteHostRegistryOptions,
   type ResolvedAgentAuthConnectorPort,
   type ResolvedAgentAuthConnectorRequest
 } from "./remote-host-registry.js";
@@ -218,6 +224,74 @@ describe("RemoteHostRegistry owner-private catalog", () => {
     expect(catalog.read).not.toHaveBeenCalled();
     expect(catalog.upsert).not.toHaveBeenCalled();
     expect(catalog.remove).not.toHaveBeenCalled();
+  });
+
+  it("activates only a reviewed paired host and revokes signing and automatic connections across projects", async () => {
+    const fixture = createFixture();
+    const { store } = fixture;
+    store.createDevice({ id: "local", kind: "desktop", defaultName: "Local" });
+    const requested = { localDeviceId: "local", peerServerId: "peer", controllerDeviceId: "controller", targetDeviceId: "computer" };
+    const id = "device-" + createHash("sha256").update(JSON.stringify(["peer", "controller", "computer"])).digest("hex").slice(0, 24);
+    const pub = deviceSshKey("ssh-ed25519 " + Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"),
+      generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).subarray(-32)]).toString("base64"), "");
+    const key = Buffer.from("pinned host");
+    const pin = { algorithm: "ssh-ed25519", fingerprint: sshHostKeyFingerprint(key) };
+    const close = vi.fn(async () => {});
+    const connector: ResolvedAgentAuthConnectorPort = {
+      capabilities: { commandExecution: true, processStreaming: true, fileTransfer: false, tcpForwarding: false, interactiveTerminal: false },
+      connect: vi.fn(async () => { throw new Error("unrelated credential path"); })
+    };
+    const connectPaired = vi.fn<import("@joko/remote-ssh").SshKeyManager["connectPaired"]>(async (request, _connector, check) => {
+      check();
+      await request.verifyHostKey({ algorithm: pin.algorithm, key });
+      request.onAuthenticating();
+      return { close };
+    });
+    const registry = fixture.registry({ connector,
+      pairedConnector: (host, ordinary) => pairedSshConnector(store, { connectPaired }, connector, host, ordinary) });
+    const keys = {
+      readPublic: async () => pub.identity,
+      generate: async ({ name }: { name: string }) => ({
+        id: name, name, comment: "", sha256Fingerprint: pub.fingerprint, algorithm: "ssh-ed25519", inAgent: false, modifiedAt: 1
+      })
+    };
+    const prepare = (operation?: Parameters<typeof create<typeof PrepareDeviceSshIdentityRequestSchema>>[1]) =>
+      prepareDeviceSshIdentity(store, keys, create(PrepareDeviceSshIdentityRequestSchema, { ...requested, ...operation }),
+        new AbortController().signal, () => {}, registry);
+    const saved = await prepare();
+    if (!("keyId" in saved)) throw new Error("Missing paired key.");
+    const nodeKey = { id: saved.keyId, expectedFingerprint: pub.fingerprint };
+    for (const targetId of ["target-a", "target-b"]) {
+      let host = registry.create({ targetId, id, hostname: "computer.local", user: "fixture", source: "manual", authenticationMode: "node_key", nodeKey });
+      host = store.pinRemoteHostTrust({ ownerId: "owner-a", targetId, id, expectedRevision: host.revision, ...pin });
+      const binding = { projectId: targetId, expectedHostRevision: host.revision, hostname: host.hostname, user: host.user, port: host.port,
+        hostKey: pin, fingerprint: pub.fingerprint };
+      await expect(prepare({ operation: { case: "activate", value: { ...binding, user: "other" } } })).rejects.toThrow("verified SSH endpoint");
+      await expect(prepare({ operation: { case: "activate", value: binding } })).resolves.toMatchObject({ active: true });
+      host = registry.setAutoConnect({ id, targetId, expectedRevision: host.revision, expectedAutoConnectRevision: host.autoConnectRevision, enabled: true });
+      expect((await registry.connect(targetId, id, host.revision)).ok).toBe(true);
+    }
+    expect(connectPaired).toHaveBeenCalledTimes(2);
+    expect(await prepare({ projectId: "target-b" })).toMatchObject({ boundFingerprint: pub.fingerprint });
+    expect(await prepare({ projectId: "unrelated" })).toMatchObject({ boundFingerprint: "" });
+    expect(await prepare({ operation: { case: "withdrawFingerprint", value: pub.fingerprint } })).toMatchObject({ active: false, withdrawnHosts: 2 });
+    expect(close).toHaveBeenCalledTimes(2);
+    for (const targetId of ["target-a", "target-b"]) {
+      const current = registry.get(targetId, id);
+      expect(current).toMatchObject({ autoConnect: false, status: { state: "disconnected" } });
+      expect((await registry.connect(targetId, id, current.revision)).ok).toBe(false);
+    }
+    expect(connectPaired).toHaveBeenCalledTimes(2);
+    expect(connector.connect).not.toHaveBeenCalled();
+    const removed = registry.get("target-b", id);
+    registry.delete({ targetId: "target-b", id, expectedRevision: removed.revision });
+    const newHost = registry.create({ targetId: "target-b", id, hostname: "computer.local", user: "fixture",
+      source: "manual", authenticationMode: "node_key", nodeKey });
+    store.pinRemoteHostTrust({ ownerId: "owner-a", targetId: "target-b", id, expectedRevision: newHost.revision, ...pin });
+    expect(await prepare({ projectId: "target-b" })).toMatchObject({ boundFingerprint: "" });
+    const retry = registry.get("target-b", id);
+    expect((await registry.connect("target-b", id, retry.revision)).ok).toBe(false);
+    expect(connectPaired).toHaveBeenCalledTimes(2);
   });
 
   it("pins a catalog identity on import and never changes the active or saved identity on refresh", async () => {
@@ -1451,6 +1525,7 @@ interface Fixture {
     readonly credentials?: RemoteHostCredentialResolverPort;
     readonly nodeKeys?: RemoteHostNodeKeyResolverPort;
     readonly connector?: ResolvedAgentAuthConnectorPort;
+    readonly pairedConnector?: RemoteHostRegistryOptions["pairedConnector"];
     readonly sshConfig?: SshConfigFilePort;
     readonly defaultSshUser?: string;
     readonly now?: () => number;
@@ -1504,6 +1579,7 @@ function createFixture(): Fixture {
         ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
         ...(options.nodeKeys === undefined ? {} : { nodeKeys: options.nodeKeys }),
         ...(options.connector === undefined ? {} : { connector: options.connector }),
+        pairedConnector: options.pairedConnector,
         ...(options.sshConfig === undefined ? {} : { sshConfig: options.sshConfig }),
         ...(options.defaultSshUser === undefined ? {} : { defaultSshUser: options.defaultSshUser })
       });

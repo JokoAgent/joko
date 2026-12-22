@@ -57,11 +57,12 @@ export function PairedDeviceSsh({ api, controller, target, signal, t }: {
         return;
       }
       if (!review) throw new PairedSshError("changed");
+      const prepare = window.jokoDesktop?.prepareDeviceSshIdentity;
+      if (!prepare) throw new PairedSshError("unavailable");
       if (action === "withdraw") {
-        await withdrawPairedSsh(review);
+        await withdrawPairedSsh(review, api.localDeviceId, prepare);
       } else {
-        const prepare = window.jokoDesktop?.prepareDeviceSshIdentity;
-        if (!prepare || !pin) throw new PairedSshError("unavailable");
+        if (!pin) throw new PairedSshError("unavailable");
         await connectPairedSsh(review, { localDeviceId: api.localDeviceId, address, pin, prepare,
           replaceFingerprint: failure?.reason === "repair" ? failure.fingerprint : undefined });
       }

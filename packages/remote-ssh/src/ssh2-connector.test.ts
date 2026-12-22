@@ -15,6 +15,7 @@ import ssh2, {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RemoteSshConnectionController } from "./connection.js";
 import { isRemoteFileMissing, RemoteSshError } from "./errors.js";
+import { SshKeyManager } from "./keys.js";
 import { TofuSshHostKeyVerifier } from "./host-keys.js";
 import { SSH_UNICODE_CORPUS } from "./i18n/unicode.test-fixture.js";
 import { executeRemoteCheckoutProcess, RemoteGitCheckoutService, type RemoteGitCheckoutExecutionOptions } from "./remote-git-checkout.js";
@@ -140,6 +141,39 @@ describe("Ssh2ResolvedAgentAuthConnector", () => {
       expect(git("worktree", "list", "--porcelain")).toBe(original);
       expect(received).toEqual(["probe", "derive", "inspect", "release", "inspect"]);
     } finally { await fresh.close(); }
+  });
+
+  it("authenticates a dedicated paired key without a system agent and retires a stale grant", { timeout: 90_000 }, async () => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), "joko-paired-login-")));
+    agentDirectories.push(directory);
+    if (process.platform === "win32") execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; $acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true, $false); $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))); [System.IO.Directory]::SetAccessControl($env:JOKO_PAIRED_FIXTURE, $acl)"],
+      { windowsHide: true, env: { ...process.env, JOKO_PAIRED_FIXTURE: directory } });
+    const agentCommand = vi.fn(async () => { throw new Error("Unrelated agent"); });
+    const manager = new SshKeyManager({ directory, agentCommand });
+    const signal = new AbortController().signal;
+    try {
+      const key = await manager.generate({ name: "joko-device-" + "7".repeat(24), comment: "isolated" }, signal);
+      const allowedKey = parsedPrivateKey(Buffer.from(await manager.readPublic(key.id, key.sha256Fingerprint, signal)));
+      const server = await startSshServer({ allowedKey });
+      const connector = new Ssh2ResolvedAgentAuthConnector({ readyTimeoutMs: 3_000, keepaliveIntervalMs: 0 });
+      const verifyHostKey = vi.fn(async () => {});
+      const request = { hostname: "127.0.0.1", port: server.port, user: "maker", signal,
+        nodeKey: { id: key.id, expectedFingerprint: key.sha256Fingerprint }, verifyHostKey, onAuthenticating: vi.fn() };
+      const connection = await manager.connectPaired(request, connector, () => signal.throwIfAborted());
+      try {
+        expect(verifyHostKey).toHaveBeenCalledOnce();
+        expect(request.onAuthenticating).toHaveBeenCalledOnce();
+        expect(await connection.execute!({ command: "bounded-output", timeoutMs: 2_000, maxOutputBytes: 8, signal }))
+          .toMatchObject({ stdout: "abcdefgh", outputCapped: true });
+      } finally { await connection.close(); }
+      let revoked = false;
+      await expect(manager.connectPaired({ ...request, verifyHostKey: async () => { revoked = true; } },
+        connector, () => { if (revoked) throw new Error("revoked"); })).rejects.toThrow();
+      expect(revoked).toBe(true);
+      expect(request.onAuthenticating).toHaveBeenCalledOnce();
+      expect(agentCommand).not.toHaveBeenCalled();
+    } finally { manager.close(); }
   });
 
   it("performs a real private-key handshake, async host verification, bounded exec, streaming process, and close", async () => {
@@ -806,6 +840,7 @@ async function connect(port: number, options: Ssh2ResolvedAgentAuthConnectorOpti
 }
 
 async function startSshServer(options: {
+  allowedKey?: ReturnType<typeof parsedPrivateKey>;
   checkout?: (command: string, stream: ServerChannel) => void;
   deferTerminal?: boolean;
   confirmTerminalStop?: boolean;
@@ -832,10 +867,11 @@ async function startSshServer(options: {
         context.reject();
         return;
       }
-      const allowed = context.key.algo === allowedUserKey.type &&
-        context.key.data.equals(allowedUserKey.getPublicSSH()) &&
+      const authorized = options.allowedKey ?? allowedUserKey;
+      const allowed = context.key.algo === authorized.type &&
+        context.key.data.equals(authorized.getPublicSSH()) &&
         (context.signature === undefined ||
-          allowedUserKey.verify(context.blob!, context.signature, context.hashAlgo) === true);
+          authorized.verify(context.blob!, context.signature, context.hashAlgo) === true);
       if (allowed) context.accept();
       else context.reject();
     });

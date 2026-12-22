@@ -102,7 +102,7 @@ export async function connectPairedSsh(review: PairedSshReview, selection: {
 
   const bytes = toBinary(PrepareDeviceSshIdentityRequestSchema, create(PrepareDeviceSshIdentityRequestSchema, {
     localDeviceId, peerServerId: serverId, controllerDeviceId: deviceId, targetDeviceId: grant.targetDeviceId,
-    replaceFingerprint: selection.replaceFingerprint ?? ""
+    replaceFingerprint: selection.replaceFingerprint ?? "", projectId: target.id
   }));
   const key = fromBinary(PrepareDeviceSshIdentityResponseSchema, await selection.prepare(bytes));
   check();
@@ -117,8 +117,14 @@ export async function connectPairedSsh(review: PairedSshReview, selection: {
       reviewedTrust: { algorithm: pin.algorithm, sha256Fingerprint: pin.fingerprint, expectedTargetRevision: target.revision,
         requestId: randomUuid() } });
   } else if (!matchesIdentity(host)) {
-    if (!host.nodeKey?.id.startsWith(keyPrefix) || !grant.fingerprint || host.nodeKey.expectedFingerprint !== grant.fingerprint
-      || !["failed", "disconnected"].includes(host.status.state)) throw new PairedSshError("conflict");
+    // A replacement may have disconnected this host and changed its
+    // revision. Never derive ownership from a name or the peer's key alone.
+    const refreshed = (await hosts.listRemoteHosts(target.id, signal)).find(row => row.id === id);
+    check();
+    if (!refreshed || !compatible(refreshed) || !key.boundFingerprint
+      || !refreshed.nodeKey?.id.startsWith(keyPrefix) || refreshed.nodeKey.expectedFingerprint !== key.boundFingerprint
+      || !["failed", "disconnected"].includes(refreshed.status.state)) throw new PairedSshError("conflict");
+    host = refreshed;
     host = await hosts.updateRemoteHost(target.id, id, host.revision, { ...draft, displayName: host.displayName });
   }
   check();
@@ -134,6 +140,15 @@ export async function connectPairedSsh(review: PairedSshReview, selection: {
   }
   if (current.pendingReconciliation) throw new PairedSshError("pending");
   check();
+  const authorized = fromBinary(PrepareDeviceSshIdentityResponseSchema, await selection.prepare(
+    toBinary(PrepareDeviceSshIdentityRequestSchema, create(PrepareDeviceSshIdentityRequestSchema, {
+      localDeviceId, peerServerId: serverId, controllerDeviceId: deviceId, targetDeviceId: grant.targetDeviceId,
+      operation: { case: "activate", value: { projectId: target.id, expectedHostRevision: host.revision, user: host.user,
+        hostname: host.hostname, port: host.port, hostKey: pin, fingerprint: key.fingerprint } }
+    }))
+  ));
+  check();
+  if (!authorized.active || authorized.keyId !== key.keyId || authorized.fingerprint !== key.fingerprint) throw new PairedSshError("changed");
   if (!host.autoConnect) host = await hosts.setRemoteHostAutoConnect(target.id, id, host.revision, host.autoConnectRevision, true);
   check();
   if (!compatible(host) || !matchesIdentity(host) || !host.autoConnect) throw new PairedSshError("changed");
@@ -143,23 +158,24 @@ export async function connectPairedSsh(review: PairedSshReview, selection: {
   return host;
 }
 
-export async function withdrawPairedSsh({ session, grant, hosts, signal, target }: PairedSshReview): Promise<void> {
+export async function withdrawPairedSsh({ session, grant, signal }: PairedSshReview,
+  localDeviceId: string, prepare: (bytes: Uint8Array) => Promise<Uint8Array>): Promise<void> {
   signal.throwIfAborted();
   session.assertCurrent();
   if (!fingerprint.test(grant.fingerprint)) throw new PairedSshError("changed");
-  const id = pairedHostId(session.source, grant.targetDeviceId);
+  // Stop local signing and active project routes first. A failed remote
+  // withdrawal remains retryable with the original grant.
+  const receipt = fromBinary(PrepareDeviceSshIdentityResponseSchema, await prepare(
+    toBinary(PrepareDeviceSshIdentityRequestSchema, create(PrepareDeviceSshIdentityRequestSchema, {
+      localDeviceId, peerServerId: session.source.serverId, controllerDeviceId: session.source.deviceId,
+      targetDeviceId: grant.targetDeviceId, operation: { case: "withdrawFingerprint", value: grant.fingerprint }
+    }))
+  ));
+  signal.throwIfAborted();
+  session.assertCurrent();
+  if (receipt.active || receipt.fingerprint !== grant.fingerprint) throw new PairedSshError("changed");
   const saved = await session.request(grant.targetDeviceId, { authority: grant.authority });
   checkGrant(session, grant, saved);
   if (saved.fingerprint) throw new PairedSshError("changed");
-  let host = (await hosts.listRemoteHosts(target.id, signal)).find(row => row.id === id);
-  session.assertCurrent();
-  if (host?.nodeKey?.expectedFingerprint === grant.fingerprint && host.authentication === "nodeKey") {
-    if (host.autoConnect) host = await hosts.setRemoteHostAutoConnect(target.id, id, host.revision, host.autoConnectRevision, false);
-    session.assertCurrent();
-    if (host.nodeKey?.expectedFingerprint === grant.fingerprint && !["disconnected", "failed"].includes(host.status.state)) {
-      await hosts.disconnectRemoteHost(target.id, id, host.revision);
-      session.assertCurrent();
-    }
-  }
   if (saved.pendingReconciliation) throw new PairedSshError("pending");
 }

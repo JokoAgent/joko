@@ -349,6 +349,7 @@ import { PartnerToolBridgeProvider } from "./partner-tool-provider.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { DevicePeerWake } from "./device-peer-wake.js";
 import { readSshEndpoint } from "./device-ssh-endpoint.js";
+import { pairedSshConnector } from "./device-ssh-identity.js";
 import { DeviceSshOwner } from "./device-ssh-connect-service.js";
 import { DEVICE_TERMINAL_LIMITS, DeviceTerminalOwner } from "./device-terminal-connect-service.js";
 import { listMachineStatus } from "./machine-directory.js";
@@ -1099,6 +1100,8 @@ export async function createOrchestratorApplication(
     }
   });
   const sshKeys = dependencies.sshKeys ?? new SshKeyManager();
+  const pairedKeys = new SshKeyManager({ directory: join(config.dataDirectory, "device-ssh-identities") });
+  const sshConnector = dependencies.remoteSshConnector ?? new Ssh2ResolvedAgentAuthConnector();
   const remoteHosts = new RemoteHostRegistry({
     nodeKeys: sshKeys,
     store,
@@ -1108,7 +1111,8 @@ export async function createOrchestratorApplication(
       listKeys: async () => (await sshKeys.list(AbortSignal.timeout(15_000))).keys
     }),
     defaultSshUser: dependencies.defaultSshUser ?? userInfo().username,
-    connector: dependencies.remoteSshConnector ?? new Ssh2ResolvedAgentAuthConnector(),
+    connector: sshConnector,
+    pairedConnector: (host, ordinary) => pairedSshConnector(store, pairedKeys, sshConnector, host, ordinary),
     observeSleepDecision: sleepAware.observe
   });
   const devicePeers = new DevicePeerOwner({ store, localDesktopHostConnection: connection => connections.isLocalDesktopHostConnection(connection),
@@ -3739,7 +3743,7 @@ export async function createOrchestratorApplication(
   let closePromise: Promise<void> | undefined;
   const serviceCleanups = new Set<() => void>();
   const desktopHome = await realpath(homedir()).catch(() => undefined);
-  const deviceSsh = new DeviceSshOwner({ store, connections, peers: devicePeers, home: desktopHome, identities: sshKeys, endpoint: readSshEndpoint });
+  const deviceSsh = new DeviceSshOwner({ store, connections, peers: devicePeers, home: desktopHome, identities: pairedKeys, hosts: remoteHosts, endpoint: readSshEndpoint });
   serviceCleanups.add(() => deviceSsh.dispose());
   const deviceTerminals = new DeviceTerminalOwner({ store, connections, peers: devicePeers,
     terminals: new TerminalProvider({ maximumTerminals: DEVICE_TERMINAL_LIMITS.maximumTerminals,
@@ -4549,6 +4553,7 @@ export async function createOrchestratorApplication(
     await attempt(() => mcpRouter.dispose());
     await attempt(() => voiceInput.close());
     await attempt(() => sshKeys.close());
+    await attempt(() => pairedKeys.close());
     await attempt(() => workspaces.close());
     await attempt(() => remoteDesktop.close());
     await attempt(() => devicePeers.shutdown());
@@ -4903,6 +4908,7 @@ export async function createOrchestratorApplication(
         await attempt(() => mcpRouter.dispose());
         await attempt(() => voiceInput.close());
         sshKeys.close();
+        pairedKeys.close();
         await attempt(() => workspaces.close());
         await attempt(() => remoteDesktop.close());
         await attempt(() => devicePeers.shutdown());
@@ -4978,6 +4984,7 @@ export async function createOrchestratorApplication(
     await attempt(() => extensionMainViews.close());
     await attempt(() => extensionPackagePublisher.close());
     await attempt(() => sshKeys.close());
+    await attempt(() => pairedKeys.close());
     await attempt(() => runtimeActivity.close());
     await attempt(() => voiceDictionaryPeers.close());
     await attempt(closeVoiceDictionary);

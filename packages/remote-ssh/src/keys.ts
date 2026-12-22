@@ -5,6 +5,7 @@ import { lstat, mkdir, open, readdir, realpath, type FileHandle } from "node:fs/
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import ssh2 from "ssh2";
+import type { AgentAuthConnection, AgentAuthConnectorRequest, ResolvedAgentAuthConnectorPort } from "./types.js";
 import { encodeAgentPrivateKey } from "./agent-private-key.js";
 import { createPrivateFile, PrivateFileCreationError } from "./create-private-file.js";
 import { inspectKeyDirectoryPermissions, inspectPrivateKeyPermissions, KeyPermissionError, type PrivateKeyPermissionLease } from "./key-permissions.js";
@@ -135,6 +136,49 @@ export class SshKeyManager {
     const current = await this.#public(id);
     assertFingerprint(current.info, expectedFingerprint);
     return current.publicKey;
+  }
+
+  /** A service-owned, non-exportable paired key. The host owner must check
+   * its original project, endpoint and pin again before dispatch. Ordinary
+   * SSH catalog keys continue to use their selected system agent. */
+  async connectPaired(
+    request: AgentAuthConnectorRequest, connector: ResolvedAgentAuthConnectorPort, assertCurrent: () => void
+  ): Promise<AgentAuthConnection> {
+    const { nodeKey, credentialRef, ...route } = request;
+    if (!nodeKey || credentialRef || !/^joko-device-[a-f0-9]{24}(?:_\d+)?$/u.test(nodeKey.id)) throw new SshKeyError("invalid_name");
+    const { id, expectedFingerprint } = nodeKey;
+    const signal = AbortSignal.any([request.signal, this.#lifetime.signal]);
+    const check = () => { abortIfNeeded(signal); assertCurrent(); };
+    check();
+    await this.#assertDirectory(signal);
+    assertFingerprint((await this.#public(id)).info, expectedFingerprint);
+    const { handle, permissions } = await this.#openPrivate(id, signal);
+    let secret: Buffer | undefined;
+    let connection: Promise<AgentAuthConnection>;
+    try {
+      secret = await this.#readHandle(id, handle, MAXIMUM_KEY_BYTES);
+      try { assertSshPrivateKeyInput(secret); }
+      catch { throw new SshKeyError("invalid_key"); }
+      const parsed = ssh2.utils.parseKey(secret);
+      if (parsed instanceof Error || Array.isArray(parsed) || !parsed.isPrivateKey() || parsed.type !== "ssh-ed25519"
+        || fingerprint(parsed) !== expectedFingerprint) throw new SshKeyError("key_changed");
+      await this.#assertDirectory(signal);
+      assertFingerprint((await this.#public(id)).info, expectedFingerprint);
+      await this.#assertHandle(id, handle);
+      await verifyPermissions(permissions);
+      check();
+      // The resolved connector must copy these bytes synchronously.
+      connection = connector.connect({ ...route, signal, authentication: { kind: "private_key", privateKey: secret },
+        verifyHostKey: async key => { check(); await request.verifyHostKey(key); check(); } });
+      void connection.catch(() => undefined);
+    } finally {
+      secret?.fill(0);
+      await permissions.close();
+      await handle.close();
+    }
+    const connected = await connection;
+    try { check(); return connected; }
+    catch (error) { await connected.close().catch(() => undefined); throw error; }
   }
 
   async generate(input: { readonly name: string; readonly comment: string; readonly passphrase?: string }, signal: AbortSignal): Promise<SshKeyInfo> {

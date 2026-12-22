@@ -160,6 +160,22 @@ message PrepareDeviceSshIdentityRequest {
   string target_device_id = 4;
   // Empty reuses the saved identity. Repair must name the missing identity.
   string replace_fingerprint = 5;
+  // A prepared identity cannot sign for any host before explicit activation.
+  oneof operation {
+    DeviceSshHostBinding activate = 6;
+    string withdraw_fingerprint = 7;
+  }
+  string project_id = 8;
+}
+
+message DeviceSshHostBinding {
+  string project_id = 1;
+  uint64 expected_host_revision = 2;
+  string hostname = 3;
+  string user = 4;
+  uint32 port = 5;
+  DeviceSshHostKey host_key = 6;
+  string fingerprint = 7;
 }
 
 message PrepareDeviceSshIdentityResponse {
@@ -167,4 +183,8 @@ message PrepareDeviceSshIdentityResponse {
   string fingerprint = 2;
   string public_key = 3;
   bool needs_repair = 4;
+  bool active = 5;
+  uint32 withdrawn_hosts = 6;
+  // Only for a still-matching managed host in the requested project.
+  string bound_fingerprint = 7;
 }

@@ -1,35 +1,152 @@
 import { createHash } from "node:crypto";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { PrepareDeviceSshIdentityRequest } from "@joko/contracts";
-import { SshKeyError, type SshKeyManager } from "@joko/remote-ssh";
-import type { OperationalStore } from "@joko/store";
+import { RemoteSshError, SshKeyError, type SshKeyManager, type AgentAuthConnectorPort,
+  type ResolvedAgentAuthConnectorPort } from "@joko/remote-ssh";
+import type { OperationalStore, RemoteHostRecord } from "@joko/store";
+import type { RemoteHostRegistry } from "./remote-host-registry.js";
 import { deviceSshKey } from "./device-ssh-authorized-keys.js";
 
 const SCOPE = "device-ssh-identity";
+const HOSTS = "device-ssh-host";
+type Hosts = Pick<RemoteHostRegistry, "get" | "disconnect" | "setAutoConnect">;
+interface Binding extends Identity {
+  owner: string;
+  localDeviceId: string;
+  projectId: string;
+  hostId: string;
+  createdAt: number;
+  hostname: string;
+  user: string;
+  port: number;
+  algorithm: string;
+  pin: string;
+  active: boolean;
+}
+
+function digest(parts: string[]) {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+function matches(item: Binding, host: RemoteHostRecord) {
+  return item.projectId === host.targetId && item.hostId === host.id && host.createdAt === item.createdAt
+    && host.source === "manual" && host.authenticationMode === "node_key" && !host.agentProxy
+    && host.hostname === item.hostname && host.user === item.user && host.port === item.port
+    && host.trust?.algorithm === item.algorithm && host.trust.fingerprint === item.pin
+    && host.nodeKey?.id === item.keyId && host.nodeKey.expectedFingerprint === item.fingerprint;
+}
+
+export function pairedSshConnector(
+  store: OperationalStore, manager: Pick<SshKeyManager, "connectPaired">, connector: ResolvedAgentAuthConnectorPort,
+  host: RemoteHostRecord, ordinary: AgentAuthConnectorPort
+): AgentAuthConnectorPort {
+  if (!host.nodeKey?.id.startsWith("joko-device-")) return ordinary;
+  const key = digest([host.targetId, host.id]);
+  return { connect: async request => {
+    const saved = store.findSetting<Binding>("service", HOSTS, key);
+    if (!saved || saved.value.keyId !== request.nodeKey?.id) return ordinary.connect(request);
+    const binding = saved.value;
+    const check = () => {
+      const current = store.findSetting<Binding>("service", HOSTS, key);
+      const identity = store.findSetting<Identity>("service", SCOPE, binding.owner)?.value;
+      if (!binding.active || current?.revision !== saved.revision || identity?.keyId !== binding.keyId
+        || identity.fingerprint !== binding.fingerprint || store.getDevice(binding.localDeviceId).state !== "active"
+        || !matches(binding, host) || !matches(binding, store.getRemoteHost(host.ownerId, host.targetId, host.id))
+        || request.nodeKey?.expectedFingerprint !== binding.fingerprint || request.hostname !== binding.hostname
+        || request.user !== binding.user || request.port !== binding.port) {
+        throw new RemoteSshError("NODE_KEY_CHANGED", "Refresh paired SSH access.", false);
+      }
+    };
+    check();
+    try { return await manager.connectPaired(request, connector, check); }
+    catch (error) {
+      if (!(error instanceof SshKeyError)) throw error;
+      const changed = ["key_changed", "not_found", "invalid_key"].includes(error.code);
+      throw new RemoteSshError(changed ? "NODE_KEY_CHANGED" : "NODE_KEY_UNAVAILABLE", "Check the dedicated paired key.", false);
+    }
+  } };
+}
+
+async function withdraw(store: OperationalStore, hosts: Hosts, owner: string, fingerprint: string, check: () => void) {
+  const affected = store.listSettings("service", HOSTS).flatMap(row => {
+    const binding = row.value as Binding;
+    return binding.owner === owner && binding.fingerprint === fingerprint ? [{ binding, key: row.key }] : [];
+  });
+  // Revoke signing across all affected projects before waiting for a single
+  // disconnect. A stale record must never stop an unrelated replacement.
+  store.transaction(current => {
+    for (const { binding, key } of affected) {
+      current.setSetting("service", HOSTS, key, { ...binding, active: false });
+    }
+  });
+  const results = await Promise.allSettled(affected.map(async ({ binding }) => {
+    check();
+    const { projectId: targetId, hostId: id } = binding;
+    let host: RemoteHostRecord;
+    try { host = hosts.get(targetId, id); }
+    catch { return; }
+    if (!matches(binding, host)) return;
+    if (host.autoConnect) host = hosts.setAutoConnect({ targetId, id, expectedRevision: host.revision,
+      expectedAutoConnectRevision: host.autoConnectRevision, enabled: false });
+    if (host.status.state !== "disconnected") await hosts.disconnect(targetId, id, host.revision);
+  }));
+  check();
+  if (results.some(result => result.status === "rejected")) throw new ConnectError("Check the saved paired hosts.", Code.Aborted);
+  return { withdrawnHosts: affected.length, fingerprint, active: false };
+}
+
 interface Identity { readonly keyId: string; readonly fingerprint: string }
 
 // Only the private Desktop RPC calls this function. Key filenames, comments
 // and private material never come from the peer or renderer.
 export async function prepareDeviceSshIdentity(
   store: OperationalStore, keys: Pick<SshKeyManager, "generate" | "readPublic">,
-  input: PrepareDeviceSshIdentityRequest, signal: AbortSignal, check: () => void
+  input: PrepareDeviceSshIdentityRequest, signal: AbortSignal, check: () => void, hosts?: Hosts
 ) {
   check();
   const parts = [input.localDeviceId, input.peerServerId, input.controllerDeviceId, input.targetDeviceId];
   if (parts.some(id => !/^[A-Za-z0-9][A-Za-z0-9_:.-]{0,255}$/u.test(id)) || input.controllerDeviceId === input.targetDeviceId) {
     throw new ConnectError("Choose a paired SSH computer.", Code.InvalidArgument);
   }
-  const owner = createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  const owner = digest(parts);
   const saved = store.findSetting<Identity>("service", SCOPE, owner)?.value;
+  if (input.operation.case !== undefined) {
+    if (!hosts || input.replaceFingerprint) throw new ConnectError("Choose a paired SSH host.", Code.InvalidArgument);
+    if (input.operation.case === "withdrawFingerprint") {
+      const fingerprint = input.operation.value;
+      if (!/^SHA256:[A-Za-z0-9+/]{43}$/u.test(fingerprint)) throw new ConnectError("Invalid SSH key.", Code.InvalidArgument);
+      return withdraw(store, hosts, owner, fingerprint, check);
+    }
+    const selected = input.operation.value;
+    const hostId = "device-" + digest(parts.slice(1)).slice(0, 24);
+    const host = hosts.get(selected.projectId, hostId);
+    if (!saved || saved.fingerprint !== selected.fingerprint || !selected.hostKey || host.revision !== selected.expectedHostRevision) {
+      throw new ConnectError("Refresh the paired SSH identity.", Code.Aborted);
+    }
+    const binding: Binding = { ...saved, owner, localDeviceId: input.localDeviceId, projectId: selected.projectId,
+      hostId, createdAt: host.createdAt, hostname: selected.hostname, port: selected.port, user: selected.user,
+      algorithm: selected.hostKey.algorithm, pin: selected.hostKey.fingerprint, active: true };
+    if (!matches(binding, host)) throw new ConnectError("Refresh the verified SSH endpoint.", Code.Aborted);
+    store.setSetting("service", HOSTS, digest([selected.projectId, hostId]), binding);
+    return { keyId: saved.keyId, fingerprint: saved.fingerprint, active: true };
+  }
   if (input.replaceFingerprint && saved?.fingerprint !== input.replaceFingerprint) {
     throw new ConnectError("The SSH key changed. Refresh the paired computer.", Code.Aborted);
   }
 
+  const boundFingerprint = () => {
+    if (!hosts || !input.projectId) return "";
+    const hostId = "device-" + digest(parts.slice(1)).slice(0, 24);
+    const previous = store.findSetting<Binding>("service", HOSTS, digest([input.projectId, hostId]))?.value;
+    if (previous?.owner !== owner) return "";
+    try { return matches(previous, hosts.get(input.projectId, hostId)) ? previous.fingerprint : ""; }
+    catch { return ""; }
+  };
   const read = async (item: Identity) => {
     const key = deviceSshKey(await keys.readPublic(item.keyId, item.fingerprint, signal), "");
     check();
     if (key.fingerprint !== item.fingerprint) throw new SshKeyError("key_changed");
-    return { ...item, publicKey: key.identity, needsRepair: false };
+    return { ...item, publicKey: key.identity, needsRepair: false, boundFingerprint: boundFingerprint() };
   };
   if (saved) {
     try { return await read(saved); }
@@ -37,6 +154,7 @@ export async function prepareDeviceSshIdentity(
       check();
       if (!(error instanceof SshKeyError) || !["not_found", "key_changed", "invalid_key"].includes(error.code)) throw error;
       if (!input.replaceFingerprint) return { ...saved, publicKey: "", needsRepair: true };
+      if (hosts) await withdraw(store, hosts, owner, saved.fingerprint, check);
     }
   }
 

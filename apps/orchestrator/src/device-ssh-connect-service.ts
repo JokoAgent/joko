@@ -6,6 +6,7 @@ import type { OperationalStore } from "@joko/store";
 import { ConnectionAuthenticationError, type ConnectionManager } from "./connection-manager.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import type { SshEndpoint } from "./device-ssh-endpoint.js";
+import type { RemoteHostRegistry } from "./remote-host-registry.js";
 import { prepareDeviceSshIdentity } from "./device-ssh-identity.js";
 import { DeviceSshGrants, type SshPermission } from "./device-ssh-grants.js";
 import { DeviceSshSessions, type SshSessionCleanup } from "./device-ssh-sessions.js";
@@ -35,6 +36,7 @@ export class DeviceSshOwner {
     readonly connections: ConnectionManager;
     readonly peers: DevicePeerOwner;
     readonly home?: string;
+    readonly hosts?: Pick<RemoteHostRegistry, "get" | "disconnect" | "setAutoConnect">;
     readonly identities?: Pick<SshKeyManager, "generate" | "readPublic">;
     readonly endpoint?: () => Promise<SshEndpoint | undefined>;
     readonly platform?: NodeJS.Platform;
@@ -213,7 +215,7 @@ export class DeviceSshOwner {
         const { store, identities } = this.options;
         if (!identities) throw new ConnectError("The SSH key service is unavailable.", Code.Unimplemented);
         if (request.localDeviceId !== id) throw new ConnectError("Refresh the local Desktop.", Code.Aborted);
-        return this.#serial(() => prepareDeviceSshIdentity(store, identities, request, context.signal, check));
+        return this.#serial(() => prepareDeviceSshIdentity(store, identities, request, context.signal, check, this.options.hosts));
       },
       readDeviceSshGrant: async ({ targetDeviceId }, context) => {
         const id = targetDeviceId || this.options.peers.captureLocalDesktopController()?.connection.deviceId;

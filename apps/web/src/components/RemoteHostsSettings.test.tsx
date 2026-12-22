@@ -2,8 +2,8 @@
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { create } from "@bufbuild/protobuf";
-import { DeviceSshGrantSchema } from "@joko/contracts";
+import { create, toBinary } from "@bufbuild/protobuf";
+import { DeviceSshGrantSchema, PrepareDeviceSshIdentityResponseSchema } from "@joko/contracts";
 import { Code, ConnectError } from "@connectrpc/connect";
 
 import type { AppController } from "../controller.js";
@@ -26,6 +26,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await act(async () => root.unmount());
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it("uses one authoritative catalog stream and keeps an edited root through snapshots and late import ACKs", async () => {
@@ -50,6 +51,9 @@ it("reviews a paired computer without enrolling and confirms only an explicit wi
   const fixture = await mountSettings({ strict: true });
   const source = { id: "paired", name: "Named device", deviceId: "controller", origin: "https://example.test", serverId: "peer" };
   const fingerprint = "SHA256:" + "K".repeat(43);
+  const prepareDeviceSshIdentity = vi.fn(async () => toBinary(PrepareDeviceSshIdentityResponseSchema,
+    create(PrepareDeviceSshIdentityResponseSchema, { fingerprint, withdrawnHosts: 2 })));
+  vi.stubGlobal("jokoDesktop", { prepareDeviceSshIdentity });
   const grant = create(DeviceSshGrantSchema, { controllerDeviceId: source.deviceId, targetDeviceId: "studio", targetName: "Studio",
     authority: "approval", fingerprint, endpoint: { reachable: true, addresses: ["studio.local"], port: 2222, user: "fixture",
       hostKeys: [{ algorithm: "ssh-ed25519", fingerprint: "SHA256:" + "H".repeat(43) }] } });
@@ -71,6 +75,7 @@ it("reviews a paired computer without enrolling and confirms only an explicit wi
   expect(request).toHaveBeenCalledOnce();
   await act(async () => button("Withdraw key").click());
   await act(async () => button("Confirm").click());
+  expect(prepareDeviceSshIdentity).toHaveBeenCalledOnce();
   expect(request).toHaveBeenLastCalledWith("studio", { authority: "approval" });
   expect(controller.createRemoteHost).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain("Key withdrawn");
