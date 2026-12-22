@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { CreateTargetMutationSchema, OperationMutationSchema, OperationState, PermissionMode, PortableSessionService, PortableTaskCopyPartKind,
+import { CreateTargetMutationSchema, OperationMutationSchema, OperationState, PermissionMode, PortableSessionService, PortableTaskCopyPartKind, PortableTaskCopyTransferState,
   RunState, SetWorkspaceTrustMutationSchema, WorkspaceKind } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { chromium, type Browser, type Request } from "playwright-core";
@@ -138,6 +138,13 @@ it("copies a settled Pi Goal with distinct worker files and native history to an
     const cancelledSecret = Buffer.from(cancelled!.readSecret).toString("base64url");
     await expect(read(cancelled!, Buffer.alloc(32).toString("base64url"))).rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(read(cancelled!, cancelledSecret, source.application.serverId)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const stopRequest = { operationId: cancelledRequest.operationId };
+    const stopped = await receivingOwner.clients.portableSession.cancelPortableTaskCopyImport(stopRequest);
+    expect(stopped.state).toBe(PortableTaskCopyTransferState.CANCELLED);
+    await expect(receivingOwner.clients.portableSession.importPortableTaskCopy({
+      grant: cancelled!, sourceOrigin: source.baseUrl, backendId: "pi"
+    })).rejects.toMatchObject({ code: Code.Canceled });
+    expect((await receivingOwner.clients.portableSession.getPortableTaskCopyReceipt(stopRequest)).progress).toEqual(stopped.progress);
     await expect(originalOwner.clients.portableSession.cancelPortableTaskCopy({
       transferId: cancelled!.transferId, operationId: cancelledRequest.operationId
     })).resolves.toMatchObject({ cancelled: true });

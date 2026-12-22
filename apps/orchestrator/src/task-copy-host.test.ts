@@ -443,9 +443,9 @@ describe("TaskCopyHost progress, liveness, and cancellation settlement", () => {
     await expect(lstat(copiedDir)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("never drops a committed copy when cancellation races with or follows commit", async () => {
-    const source = await createNodeHarness("src-commit-race");
-    const destination = await createNodeHarness("dst-commit-race");
+  async function prepareDelivery(onImport?: (destination: NodeHarness, id: string, targetId: string) => Promise<void>) {
+    const source = await createNodeHarness("src-settlement");
+    const destination = await createNodeHarness("dst-settlement");
     await writeFile(join(source.workspaceDir, "notes.txt"), "committed copy\n");
 
     const sourceHost = new TaskCopyHost({
@@ -454,7 +454,10 @@ describe("TaskCopyHost progress, liveness, and cancellation settlement", () => {
       allowInsecureLoopback: true, allowInsecureLan: false
     });
     const destHost = new TaskCopyHost({
-      store: destination.store, host: createFakeSessionHost({ source, destination }), connections: destination.connections, artifacts: destination.artifacts,
+      store: destination.store,
+      host: createFakeSessionHost({ source, destination,
+        ...(onImport && { onImport: (id, targetId) => onImport(destination, id, targetId) }) }),
+      connections: destination.connections, artifacts: destination.artifacts,
       dataDirectory: destination.dataDir, serverId: "server-destination", applicationVersion: "0.1.0",
       allowInsecureLoopback: true, allowInsecureLan: false
     });
@@ -468,6 +471,55 @@ describe("TaskCopyHost progress, liveness, and cancellation settlement", () => {
       new AbortController().signal
     );
 
+    return { source, destination, server, destHost, grant, operationId };
+  }
+
+  it("remembers a cancellation ahead of the import across restart and rejects a late delivery before fetching", async () => {
+    const { source, destination, server, destHost, grant, operationId } = await prepareDelivery();
+    const cancelled = await destHost.cancelReceive(operationId, destination.owner);
+    expect(cancelled.state).toBe("cancelled");
+    await destHost.close();
+    destination.store.close();
+    const store = new OperationalStore(join(destination.dataDir, "store.sqlite"));
+    cleanups.push(async () => store.close());
+    const connections = new ConnectionManager(store);
+    const host = createFakeSessionHost({ source, destination: { ...destination, store, connections } });
+    const restarted = new TaskCopyHost({
+      store, host, connections, artifacts: destination.artifacts, dataDirectory: destination.dataDir,
+      serverId: "server-destination", applicationVersion: "0.1.0", allowInsecureLoopback: true, allowInsecureLan: false
+    });
+    cleanups.push(() => restarted.close());
+    const receive = async (owner: ConnectionRecord) =>
+      restarted.receive({ grant, sourceOrigin: server.origin, backendId: "pi" }, owner, new AbortController().signal);
+    expect(restarted.status(operationId, destination.owner).progress).toEqual(cancelled.progress);
+    await expect(restarted.cancelReceive(operationId, destination.owner)).resolves.toEqual(cancelled);
+    await expect(receive(destination.owner)).rejects.toMatchObject({ code: Code.Canceled });
+    expect(() => restarted.status(operationId, destination.otherOwner)).toThrow(expect.objectContaining({ code: Code.Aborted }));
+    await expect(restarted.cancelReceive(operationId, destination.otherOwner)).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(receive(destination.otherOwner)).rejects.toMatchObject({ code: Code.Aborted });
+    expect(store.listTargets()).toHaveLength(0);
+    expect(store.listSessions()).toHaveLength(0);
+    expect(store.getOperation(operationId)).toMatchObject({ connectionId: destination.owner.id, status: "completed" });
+  });
+
+  it("does not declare an unresolved staged import cancelled or accept a second transfer", async () => {
+    const { destination, destHost, server, grant, operationId } = await prepareDelivery(async (node, id, targetId) => {
+      node.store.claimAuthorizedDeferredEffectOperation(node.owner.id, node.owner.authKeyDigest,
+        { id, kind: "import_portable_session", body: { targetId } });
+      throw new Error("Missing native response");
+    });
+    const receive = async () =>
+      destHost.receive({ grant, sourceOrigin: server.origin, backendId: "pi" }, destination.owner, new AbortController().signal);
+    await expect(receive()).rejects.toThrow("Missing native response");
+    await expect(destHost.cancelReceive(operationId, destination.owner)).rejects.toMatchObject({ code: Code.Unavailable });
+    expect(() => destHost.status(operationId, destination.owner)).toThrow(expect.objectContaining({ code: Code.Unavailable }));
+    await expect(receive()).rejects.toMatchObject({ code: Code.Unavailable });
+    expect(destination.store.getOperation(operationId).status).toBe("started");
+    expect(destination.store.listTargets()).toHaveLength(1);
+  });
+
+  it("never drops a committed copy when cancellation races with or follows commit", async () => {
+    const { destination, destHost, server, grant, operationId } = await prepareDelivery();
     const committed = await destHost.receive(
       { grant, sourceOrigin: server.origin, backendId: "pi" },
       destination.owner,

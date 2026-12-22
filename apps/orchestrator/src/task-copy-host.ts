@@ -23,6 +23,7 @@ const CHUNK_BYTES = 256 * 1024;
 const MAXIMUM_ACTIVE_TRANSFERS = 12;
 const UNTIL_IMPORTED_MS = 60 * 60_000;
 const TARGET_SETTING = "portable-task-copy.v1";
+const CANCEL_OPERATION = "cancel_portable_task_copy_import";
 const checkedId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const sha256 = /^[a-f0-9]{64}$/u;
@@ -235,6 +236,10 @@ export class TaskCopyHost {
     const requestBinding = `${owner.id}:${binding}`;
     const active = this.#receiving.get(grant.operationId);
     if (active) { if (active.binding !== requestBinding) throw conflict(); return active.promise; }
+    if (this.#retiring.has(grant.operationId)) throw unsettledCopy();
+    if (!this.receipt(grant.operationId, owner) && this.#cancellation(grant.operationId, owner)) {
+      throw new ConnectError("The task copy was cancelled.", Code.Canceled);
+    }
     if (this.#receiving.size >= MAXIMUM_ACTIVE_TRANSFERS) throw new ConnectError("The node is receiving too many task copies.", Code.ResourceExhausted);
     this.#settledProgress.delete(grant.operationId);
     const totalBytes = grant.sessionPackage.size + grant.workspaceArchive.size;
@@ -261,6 +266,18 @@ export class TaskCopyHost {
     return task === undefined ? undefined : { operationId, targetId, workspace: prepared.workspace, task };
   }
 
+  // The import and a confirmed cancellation consume the same operation ID. A missing
+  // receipt is not evidence that an already claimed native import can be discarded.
+  #cancellation(operationId: string, owner: ConnectionRecord): TaskCopyProgress | undefined {
+    const operation = this.options.store.findOperation<TaskCopyProgress>(operationId);
+    if (!operation) return undefined;
+    if (operation.connectionId !== owner.id) throw conflict();
+    if (operation.kind === "import_portable_session") throw unsettledCopy();
+    if (operation.kind !== CANCEL_OPERATION || operation.status !== "completed"
+      || operation.response?.operationId !== operationId || operation.response.state !== "cancelled") throw conflict();
+    return operation.response;
+  }
+
   status(operationId: string, owner: ConnectionRecord): { readonly receipt?: TaskCopyReceipt; readonly progress?: TaskCopyProgress } {
     this.#fence(owner);
     if (!uuid.test(operationId)) throw invalidGrant();
@@ -276,6 +293,8 @@ export class TaskCopyHost {
       if (active.ownerId !== owner.id) throw conflict();
       return { progress: snapshotProgress(operationId, active) };
     }
+    const cancelled = this.#cancellation(operationId, owner);
+    if (cancelled) return { progress: cancelled };
     const settled = this.#settledProgress.get(operationId);
     if (settled) {
       if (settled.ownerId !== owner.id) throw conflict();
@@ -318,6 +337,8 @@ export class TaskCopyHost {
       const progress: TaskCopyProgress = { operationId, state: "completed", bytesTransferred: totalBytes, totalBytes };
       return { state: "completed", receipt: committed, progress };
     }
+    const previous = this.#cancellation(operationId, owner);
+    if (previous) return { state: "cancelled", progress: previous };
     const targetId = taskCopyTargetId(operationId);
     const staged = this.options.store.findSetting<DestinationCopy>("target", targetId, TARGET_SETTING);
     if (staged) {
@@ -333,18 +354,17 @@ export class TaskCopyHost {
         return { state: "completed", receipt: committedAfter, progress };
       }
     }
-    const settled = this.#settledProgress.get(operationId);
-    if (settled) {
-      if (settled.ownerId !== owner.id) throw conflict();
-      if (settled.progress.state === "failed" && !active && !staged) {
-        return { state: "failed", progress: settled.progress };
-      }
-      const progress: TaskCopyProgress = { ...settled.progress, state: "cancelled", errorMessage: undefined };
-      this.#recordSettled(owner.id, progress);
-      return { state: "cancelled", progress };
+    if (this.#receiving.has(operationId) || this.options.store.findSetting("target", targetId, TARGET_SETTING)) {
+      throw unsettledCopy();
     }
-    const progress: TaskCopyProgress = { operationId, state: "cancelled", bytesTransferred: lastBytes, totalBytes: lastTotal };
-    if (active || staged) this.#recordSettled(owner.id, progress);
+    const settled = this.#settledProgress.get(operationId);
+    if (settled && settled.ownerId !== owner.id) throw conflict();
+    const progress = this.options.store.runAuthorizedOperation<TaskCopyProgress>(owner.id, owner.authKeyDigest,
+      { id: operationId, kind: CANCEL_OPERATION, body: { operationId } }, () => ({
+        operationId, state: "cancelled", bytesTransferred: settled?.progress.bytesTransferred ?? lastBytes,
+        totalBytes: settled?.progress.totalBytes ?? lastTotal
+      })).value;
+    this.#settledProgress.delete(operationId);
     return { state: "cancelled", progress };
   }
 
@@ -838,6 +858,9 @@ function taskCopyTargetId(operationId: string): string { return `task-copy-${ope
 function isWithin(root: string, candidate: string): boolean {
   const child = relative(root, candidate);
   return child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
+function unsettledCopy(): ConnectError {
+  return new ConnectError("The destination has not resolved the original task copy yet.", Code.Unavailable);
 }
 function conflict(): ConnectError { return new ConnectError("The original task copy identity changed.", Code.Aborted); }
 function invalidGrant(): ConnectError { return new ConnectError("The task copy grant or its contents are invalid.", Code.InvalidArgument); }
