@@ -285,16 +285,43 @@ describe("ProviderSettings model advanced journey", () => {
     expect(mounted.api.updateBackendSettings).not.toHaveBeenCalled();
   });
 
-  it("preserves exact unedited K values and saves one grouped context above declared capacity", async () => {
+  it.each([
+    ["150.123k", 150_123], ["0.184321 M", 184_321], ["15.1234万", 151_234], ["12.3456 萬", 123_456],
+    ["123457 tokens", 123_457], ["111111", 111_111], ["100M", 100_000_000], ["100000.0 token", 100_000]
+  ] as const)("saves %s on blur and displays the exact token count", async (input, expected) => {
+    const mounted = await mount(); await open();
+    const field = contextInput();
+    await edit(field, input);
+    await act(async () => { field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    expect(mounted.api.setModelWorkingContext).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.anything(), expected, expect.any(AbortSignal));
+    expect(field.value).toBe(String(expected));
+  });
+
+  it("rejects fractional tokens, malformed values and out-of-range budgets, and allows clearing", async () => {
+    const mounted = await mount(); await open();
+    const field = contextInput();
+    for (const draft of ["1e6", "0.1000001M", "150.0001K", "100,123", "100000001", "99999", "-1"]) {
+      await edit(field, draft);
+      await act(async () => { field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+      expect(field.getAttribute("aria-invalid")).toBe("true");
+    }
+    expect(mounted.api.setModelWorkingContext).not.toHaveBeenCalled();
+    await edit(field, "");
+    await act(async () => { field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    expect(mounted.api.setModelWorkingContext).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.anything(), undefined, expect.any(AbortSignal));
+    expect(field.value).toBe("100123");
+  });
+
+  it("preserves exact unedited token counts and saves one grouped context above declared capacity", async () => {
     const mounted = await mount(); await open();
     const input = contextInput();
-    expect(input.value).toBe("100");
+    expect(input.value).toBe("100123");
     await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
     expect(mounted.api.setModelWorkingContext).not.toHaveBeenCalled();
     await edit(input, "100.5"); await clickText("Save", ".model-working-context");
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(mounted.api.setModelWorkingContext).not.toHaveBeenCalled();
-    await edit(input, "150"); await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await edit(input, "150K"); await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(mounted.api.setModelWorkingContext).toHaveBeenCalledTimes(1);
     expect(mounted.api.setModelWorkingContext).toHaveBeenCalledWith({ backendId: "a", providerId: "provider", modelId: "model-primary", relatedTargets: [{ backendId: "b", providerId: "provider", modelId: "model-secondary" }] }, expect.objectContaining({ revision: 7n, sourceRevision: "source-7" }), 150_000, expect.any(AbortSignal));
     expect(document.body.textContent).toContain("exceeds the reported model capacity");
@@ -306,9 +333,9 @@ describe("ProviderSettings model advanced journey", () => {
   it("reads back the committed context after a failed write and keeps a visible retry", async () => {
     let reads = 0;
     const mounted = await mount({ getModelWorkingContext: vi.fn(async () => ++reads === 1 ? context() : context({ limitTokens: 120_000, effectiveContextWindowTokens: 120_000, revision: 8n })), setModelWorkingContext: vi.fn(async () => { throw new Error("Refresh failed"); }) });
-    await open(); await edit(contextInput(), "150"); await clickText("Save", ".model-working-context");
+    await open(); await edit(contextInput(), "150000"); await clickText("Save", ".model-working-context");
     expect(mounted.api.getModelWorkingContext).toHaveBeenCalledTimes(2);
-    expect(contextInput().value).toBe("120");
+    expect(contextInput().value).toBe("120000");
     expect(document.querySelector(".model-working-context [role='alert']")?.textContent).toContain("could not be saved or loaded");
     await clickText("Retry", ".model-working-context");
     expect(mounted.api.getModelWorkingContext).toHaveBeenCalledTimes(3);
@@ -319,7 +346,7 @@ describe("ProviderSettings model advanced journey", () => {
     let finish!: (value: ModelWorkingContextView) => void;
     const write = vi.fn<AppController["setModelWorkingContext"]>(() => new Promise(resolve => { finish = resolve; }));
     const mounted = await mount({ setModelWorkingContext: write });
-    await open(); await edit(contextInput(), "150"); await clickText("Save", ".model-working-context");
+    await open(); await edit(contextInput(), "150000"); await clickText("Save", ".model-working-context");
     const signal = write.mock.calls[0]![3]!;
     const refreshed = { ...mounted.api, state: { ...mounted.api.state } } as unknown as AppController;
     await act(async () => mounted.root.render(mounted.element(refreshed)));
@@ -327,7 +354,7 @@ describe("ProviderSettings model advanced journey", () => {
     expect(mounted.api.getModelWorkingContext).toHaveBeenCalledOnce();
     expect(contextInput().disabled).toBe(true);
     await act(async () => finish(context({ limitTokens: 150_000, effectiveContextWindowTokens: 150_000, revision: 8n })));
-    expect(contextInput().value).toBe("150");
+    expect(contextInput().value).toBe("150000");
     expect(contextInput().disabled).toBe(false);
   });
 
@@ -336,10 +363,10 @@ describe("ProviderSettings model advanced journey", () => {
     expect(document.body.textContent).toContain("Maximum context capacity");
     expect(document.body.textContent).toContain("256,000");
     expect(document.body.textContent).toContain("Estimated");
-    expect(contextInput().value).toBe("100");
-    await edit(contextInput(), "200");
+    expect(contextInput().value).toBe("100123");
+    await edit(contextInput(), "200000");
     expect(document.body.textContent).not.toContain("exceeds the reported model capacity");
-    await edit(contextInput(), "300");
+    await edit(contextInput(), "300000");
     expect(document.body.textContent).toContain("exceeds the reported model capacity");
   });
 
@@ -371,7 +398,7 @@ describe("ProviderSettings model advanced journey", () => {
     const route = { backendId: kind === "pi" ? "a" : "b", providerId: "provider", modelId: kind === "pi" ? "model-primary" : "model-secondary" };
     expect(setThreshold).toHaveBeenCalledWith(route, expect.objectContaining({ revision: 7n, limitTokens: 100_000 }), pct, expect.any(AbortSignal));
     expect(picker.textContent).toContain(`${pct}%`);
-    await edit(contextInput(), "120");
+    await edit(contextInput(), "120000");
     await clickText("Save", ".model-working-context");
     expect(setWindow).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({ revision: 8n }), 120_000, expect.any(AbortSignal));
     await selectProtocol(picker, "Use Backend setting (90%)");
@@ -445,7 +472,7 @@ describe("ProviderSettings model advanced journey", () => {
     const delayed = vi.fn((_target: unknown, _observedOrSignal: unknown, _tokens?: number, requestSignal?: AbortSignal) => { signal = kind === "read" ? _observedOrSignal as AbortSignal : requestSignal; return new Promise<ModelWorkingContextView>(resolve => { finish = resolve; }); });
     const mounted = await mount(kind === "read" ? { getModelWorkingContext: delayed } : { setModelWorkingContext: delayed });
     await open();
-    if (kind === "write") { await edit(contextInput(), "150"); await clickText("Save", ".model-working-context"); }
+    if (kind === "write") { await edit(contextInput(), "150000"); await clickText("Save", ".model-working-context"); }
     await act(async () => { mounted.api.state.connectionGeneration = 2; mounted.root.render(mounted.element()); });
     expect(signal?.aborted).toBe(true);
     expect(document.querySelector(".model-advanced-drawer")).toBeNull();
@@ -477,15 +504,15 @@ describe("ProviderSettings model advanced journey", () => {
     let finish!: (value: ModelWorkingContextView) => void;
     let signal: AbortSignal | undefined;
     const mounted = await mount({ setModelWorkingContext: vi.fn((_target: unknown, _observed: unknown, _tokens: number, requestSignal: AbortSignal) => { signal = requestSignal; return new Promise<ModelWorkingContextView>(resolve => { finish = resolve; }); }) });
-    await open(); await edit(contextInput(), "150"); await clickText("Save", ".model-working-context");
+    await open(); await edit(contextInput(), "150000"); await clickText("Save", ".model-working-context");
     await act(async () => window.dispatchEvent(new Event("pagehide")));
     expect(signal?.aborted).toBe(true);
     expect(contextInput().disabled).toBe(true);
     await act(async () => finish(context({ limitTokens: 180_000 })));
-    expect(contextInput().value).toBe("150");
+    expect(contextInput().value).toBe("150000");
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     expect(mounted.api.getModelWorkingContext).toHaveBeenCalledTimes(2);
-    expect(contextInput().value).toBe("150");
+    expect(contextInput().value).toBe("150000");
     expect(contextInput().disabled).toBe(false);
     expect(mounted.api.setModelWorkingContext).toHaveBeenCalledTimes(1);
   });

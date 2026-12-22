@@ -1,3 +1,4 @@
+import { contextTokens } from "./context-token-input.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { Check, CircleHelp, Minus, SlidersHorizontal } from "lucide-react";
 import { contextBudgetOptions, formatWorkingContextPresetTokens, preferredPublicProviderInterface, publicModelNativeApi, publicModelRecommendedBackend, publicProviderCatalogId } from "@joko/contracts";
@@ -247,7 +248,13 @@ function WorkingContextSettings({ controller, target, routes, contextRoutes, pro
   const observedTarget = useRef(`${ownerKey}:${targetKey}`);
   const current = useRef({ controller, target, onDefaultContextChange });
   current.current = { controller, target, onDefaultContextChange };
-  const display = (value: ModelWorkingContextView, preserveDraft = false): void => { setContext(value); current.current.onDefaultContextChange?.(value.defaultContextWindowTokens); if (preserveDraft && dirty.current) return; setDraft(value.limitTokens === undefined ? value.defaultContextWindowTokens === undefined ? "" : String(Math.max(1, Math.floor(value.defaultContextWindowTokens / 1_000))) : String(Math.max(1, Math.floor(value.limitTokens / 1_000)))); dirty.current = false; };
+  const display = (value: ModelWorkingContextView, preserveDraft = false): void => {
+    setContext(value);
+    current.current.onDefaultContextChange?.(value.defaultContextWindowTokens);
+    if (preserveDraft && dirty.current) return;
+    setDraft(String(value.limitTokens ?? value.defaultContextWindowTokens ?? ""));
+    dirty.current = false;
+  };
   useLayoutEffect(() => {
     const abort = new AbortController(); lifetime.current = abort;
     flight.current = false; setWriting(false); setLoading(true); setError(false);
@@ -260,16 +267,16 @@ function WorkingContextSettings({ controller, target, routes, contextRoutes, pro
     return () => { abort.abort(); document.removeEventListener("visibilitychange", retire); window.removeEventListener("pagehide", retire); };
   }, [ownerKey, targetKey, revision, disabled, refreshRevision]);
   const windows = routes.map(route => route.contextWindow).filter(value => value > 0);
-  const min = windows.length === 0 ? 1 : Math.max(1, Math.floor(Math.min(100_000, ...windows) / 1_000));
-  const k = Number(draft); const tokens = k * 1_000;
-  const valid = draft.trim() === "" || Number.isSafeInteger(k) && k >= min && Number.isSafeInteger(tokens) && tokens <= 100_000_000;
+  const min = Math.max(1_000, Math.floor(Math.min(100_000, ...windows) / 1_000) * 1_000);
+  const tokens = contextTokens(draft);
+  const valid = draft.trim() === "" || tokens !== undefined && tokens >= min && tokens <= 100_000_000;
   const write = async (reset = false, explicitTokens?: number): Promise<void> => {
     const signal = lifetime.current?.signal;
     if (flight.current || loading || context === undefined || !context.canConfigure || disabled || signal === undefined || signal.aborted || (!reset && explicitTokens === undefined && (!dirty.current || !valid))) return;
     flight.current = true; setWriting(true); setError(false);
     try {
       const next = reset ? await controller.resetModelWorkingContext(target, context, signal)
-        : await controller.setModelWorkingContext(target, context, explicitTokens !== undefined ? explicitTokens : (draft.trim() === "" ? undefined : tokens), signal);
+        : await controller.setModelWorkingContext(target, context, explicitTokens ?? tokens, signal);
       if (!signal.aborted) { display(next); onCommitted?.(); }
     }
     catch {
@@ -328,13 +335,13 @@ function WorkingContextSettings({ controller, target, routes, contextRoutes, pro
               if (preset.isDefault) {
                 dirty.current = false;
                 if (context.defaultContextWindowTokens !== undefined) {
-                  setDraft(String(Math.max(1, Math.floor(context.defaultContextWindowTokens / 1_000))));
+                  setDraft(String(context.defaultContextWindowTokens));
                 }
                 if (context.customized || context.mixed) void write(true);
                 return;
               }
               dirty.current = false;
-              setDraft(String(Math.max(1, Math.floor(preset.tokens / 1_000))));
+              setDraft(String(preset.tokens));
               void write(false, preset.tokens);
             }}
           >
@@ -342,9 +349,22 @@ function WorkingContextSettings({ controller, target, routes, contextRoutes, pro
           </Button>;
         })}
       </div>}
-      <label className="field"><span>{t("settings.modelAdvanced.contextK")}</span><input inputMode="numeric" value={draft} min={min} max={100_000} aria-invalid={dirty.current && !valid} disabled={disabled || !context.canConfigure || loading || writing} onChange={event => { dirty.current = true; setDraft(event.target.value); }} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void write(); } }} /></label>
+      <label className="field">
+        <span>{t("settings.modelAdvanced.contextTokens")}</span>
+        <input inputMode="text" maxLength={32} placeholder={t("settings.modelAdvanced.contextExample")}
+          value={draft} aria-invalid={dirty.current && !valid}
+          disabled={disabled || !context.canConfigure || loading || writing}
+          onChange={event => { dirty.current = true; setDraft(event.target.value); }}
+          onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              void write();
+              if (valid) event.currentTarget.blur();
+            }
+          }} />
+      </label>
       <div className="model-advanced-context-actions"><Button disabled={disabled || !context.canConfigure || loading || writing || !dirty.current || !valid} onClick={() => void write()}>{t("common.save")}</Button>{(context.customized || context.mixed) && <Button disabled={disabled || !context.canConfigure || loading || writing} onMouseDown={event => event.preventDefault()} onClick={() => { dirty.current = false; void write(true); }}>{t("settings.modelAdvanced.resetContext")}</Button>}</div>
-      {dirty.current && !valid && <p className="danger-text" role="alert">{t("settings.modelAdvanced.contextInvalid", { min })}</p>}
+      {dirty.current && !valid && <p className="danger-text" role="alert">{t("settings.modelAdvanced.contextInvalid", { min: exact(min) })}</p>}
       {shown !== undefined && capacity > 0 && shown > capacity && <p>{t("settings.modelAdvanced.overCapacity")}</p>}
       {context.nativeContext?.contextWindowTokens !== undefined && <Fact label={t("settings.modelAdvanced.nativeContext")}>{exact(context.nativeContext.contextWindowTokens)}</Fact>}
       {context.nativeContext?.autoCompactLimitTokens !== undefined && <Fact label={t("settings.modelAdvanced.compactContext")}>{exact(context.nativeContext.autoCompactLimitTokens)}</Fact>}

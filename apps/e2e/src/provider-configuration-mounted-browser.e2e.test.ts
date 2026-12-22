@@ -367,9 +367,9 @@ describe("mounted Provider configuration", () => {
 
     const open = row.getByRole("button", { name: "Advanced settings for Shared model" });
     const drawer = page.locator(".model-advanced-drawer");
-    const context = drawer.getByLabel("Context budget (K tokens)");
+    const context = drawer.getByLabel("Context budget (tokens)");
     await open.click();
-    await context.fill("192");
+    await context.fill("192K");
     await context.press("Enter");
     await expect.poll(async () => Promise.all(targets.map(async target => (await readBudget(target)).limitTokens)), { timeout: 10_000 }).toEqual([192_000n, 192_000n]);
     await drawer.getByRole("button", { name: "Close", exact: true }).click();
@@ -377,6 +377,14 @@ describe("mounted Provider configuration", () => {
     expect(await budget.getAttribute("title")).toBe("Effective budget · 192,000");
 
     await open.click();
+    await expect.poll(() => context.inputValue()).toBe("192000");
+    await context.fill("19.2123万");
+    await context.press("Enter");
+    await expect.poll(async () => Promise.all(targets.map(async target => (await readBudget(target)).limitTokens)), { timeout: 10_000 }).toEqual([192_123n, 192_123n]);
+    await drawer.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.poll(() => budget.getAttribute("title")).toBe("Effective budget · 192,123");
+    await open.click();
+    await expect.poll(() => context.inputValue()).toBe("192123");
     await drawer.getByRole("button", { name: "Restore default context" }).click();
     await expect.poll(async () => Promise.all(targets.map(async target => (await readBudget(target)).customized)), { timeout: 10_000 }).toEqual([false, false]);
     await drawer.getByRole("button", { name: "Close", exact: true }).click();

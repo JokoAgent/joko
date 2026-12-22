@@ -1,3 +1,4 @@
+import { contextTokens } from "./context-token-input.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
 import {
   Check,
@@ -371,19 +372,19 @@ function ModelContextSettings({ controller, runtime, modelId, repositoryModel, d
     setError(false);
     void controllerRef.current.getManagedModelContext(runtime.id, target, abort.signal).then((next) => {
       if (!current()) return;
-      setContext(next); setValue(String(next.effectiveContextWindowTokens / 1_000)); setLoading(false);
+      setContext(next); setValue(String(next.effectiveContextWindowTokens)); setLoading(false);
     }, () => { if (current()) { setError(true); setLoading(false); } });
     return () => abort.abort();
   }, [connection, runtime.id, target, readRevision, runtime.capabilities.canConfigure, advertisedContext]);
-  const tokens = Number(value) * 1_000;
-  const valid = value.trim() !== "" && Number.isSafeInteger(tokens) && tokens >= 1_000 && tokens <= (context?.maximumContextWindowTokens ?? 0);
+  const tokens = contextTokens(value) ?? 0;
+  const valid = tokens >= 1_000 && tokens <= (context?.maximumContextWindowTokens ?? 0);
   const write = async (operation: "save" | "reset", preset?: number): Promise<void> => {
     if (disabled || loading || writingRef.current || !context?.canConfigure || operation === "save" && preset === undefined && !valid) return;
     const signal = lifetime.current?.signal;
     writingRef.current = true; setWriting(true); setError(false);
     try {
       const next = operation === "reset" ? await controller.resetManagedModelContext(runtime.id, target) : await controller.setManagedModelContext(runtime.id, target, preset ?? tokens);
-      if (!signal?.aborted) { setContext(next); setValue(String(next.effectiveContextWindowTokens / 1_000)); }
+      if (!signal?.aborted) { setContext(next); setValue(String(next.effectiveContextWindowTokens)); }
     } catch { if (!signal?.aborted) setError(true); }
     finally { if (!signal?.aborted) { writingRef.current = false; setWriting(false); } }
   };
@@ -392,7 +393,7 @@ function ModelContextSettings({ controller, runtime, modelId, repositoryModel, d
     {loading ? <span role="status">{text.contextLoading}</span> : context !== undefined && <>
       <span>{text.contextSummary(context.defaultContextWindowTokens, context.effectiveContextWindowTokens, context.maximumContextWindowTokens)}</span>
       {context.mixed && <p>{text.contextMixed}</p>}
-      <div className="managed-model-runtime-context__field"><label htmlFor={`context-${runtime.id}-${modelId}`}>{text.contextK}</label><input id={`context-${runtime.id}-${modelId}`} inputMode="decimal" value={value} aria-invalid={!valid} disabled={disabled || !context.canConfigure || writing} onChange={(event) => setValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void write("save"); }} /><Button disabled={disabled || !context.canConfigure || writing || !valid} onClick={() => void write("save")}>{text.save}</Button><Button disabled={disabled || !context.canConfigure || writing || !context.customized && !context.mixed} onClick={() => void write("reset")}>{text.contextReset}</Button></div>
+      <div className="managed-model-runtime-context__field"><label htmlFor={`context-${runtime.id}-${modelId}`}>{text.contextTokens}</label><input id={`context-${runtime.id}-${modelId}`} inputMode="text" maxLength={32} placeholder={text.contextExample} value={value} aria-invalid={!valid} disabled={disabled || !context.canConfigure || writing} onChange={(event) => setValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) void write("save"); }} /><Button disabled={disabled || !context.canConfigure || writing || !valid} onClick={() => void write("save")}>{text.save}</Button><Button disabled={disabled || !context.canConfigure || writing || !context.customized && !context.mixed} onClick={() => void write("reset")}>{text.contextReset}</Button></div>
       {!valid && <p className="managed-model-runtime-warning">{text.contextInvalid(context.maximumContextWindowTokens)}</p>}
       {context.presets.length > 0 && <div className="managed-model-runtime-actions">{context.presets.map((preset) => <Button key={preset} disabled={disabled || !context.canConfigure || writing} onClick={() => void write("save", preset)}>{new Intl.NumberFormat(locale === "zh-CN" ? "zh-CN" : "en").format(preset)} {text.tokens}</Button>)}</div>}
       {context.pendingApply && <p role="status">{text.contextPending}</p>}
@@ -541,7 +542,8 @@ interface Copy {
   readonly contextLoading: string;
   readonly contextSummary: (defaultTokens: number, effective: number, maximum: number) => string;
   readonly contextMixed: string;
-  readonly contextK: string;
+  readonly contextTokens: string;
+  readonly contextExample: string;
   readonly contextReset: string;
   readonly contextInvalid: (max: number) => string;
   readonly contextPending: string;
@@ -599,7 +601,7 @@ function copy(locale: Locale): Copy {
     hostSummary: (memory, chip) => t("settings.localRuntime.hostSummary", { memory, chip }),
     blocked: { ownedElsewhere: t("settings.localRuntime.ownedElsewhere"), ownerUnknown: t("settings.localRuntime.ownerUnknown"), busy: t("settings.localRuntime.busy"), stopUnconfirmed: t("settings.localRuntime.stopUnconfirmed") },
     repositoryDownload: t("settings.localRuntime.repositoryDownload"), repositoryBody: t("settings.localRuntime.repositoryBody"), loadingFiles: t("settings.localRuntime.loadingFiles"), queryFiles: t("settings.localRuntime.queryFiles"), filesFailed: t("settings.localRuntime.filesFailed"), noFiles: t("settings.localRuntime.noFiles"), fileSelection: t("settings.localRuntime.fileSelection"),
-    contextWindow: t("settings.localRuntime.contextWindow"), contextLoading: t("settings.localRuntime.contextLoading"), contextSummary: (defaultTokens, effective, maximum) => t("settings.localRuntime.contextSummary", { defaultTokens, effective, maximum }), contextMixed: t("settings.localRuntime.contextMixed"), contextK: t("settings.localRuntime.contextK"), contextReset: t("settings.localRuntime.contextReset"), contextInvalid: (max) => t("settings.localRuntime.contextInvalid", { max }), contextPending: t("settings.localRuntime.contextPending"), contextFailed: t("settings.localRuntime.contextFailed"), save: t("common.save"), tokens: t("settings.localRuntime.tokens"),
+    contextWindow: t("settings.localRuntime.contextWindow"), contextLoading: t("settings.localRuntime.contextLoading"), contextSummary: (defaultTokens, effective, maximum) => t("settings.localRuntime.contextSummary", { defaultTokens, effective, maximum }), contextMixed: t("settings.localRuntime.contextMixed"), contextTokens: t("settings.localRuntime.contextTokens"), contextExample: t("settings.modelAdvanced.contextExample"), contextReset: t("settings.localRuntime.contextReset"), contextInvalid: (max) => t("settings.localRuntime.contextInvalid", { max }), contextPending: t("settings.localRuntime.contextPending"), contextFailed: t("settings.localRuntime.contextFailed"), save: t("common.save"), tokens: t("settings.localRuntime.tokens"),
     sectionLabel: t("settings.localRuntime.sectionLabel"),
     localModels: t("settings.localRuntime.localModels"),
     dismiss: t("settings.localRuntime.dismiss"),
