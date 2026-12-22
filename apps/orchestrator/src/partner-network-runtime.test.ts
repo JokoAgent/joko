@@ -2,7 +2,7 @@ import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/pro
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { create } from "@bufbuild/protobuf";
+import { create, toJsonString } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import sharp from "sharp";
@@ -96,7 +96,7 @@ async function fixture(options: {
   }) : undefined;
   const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces, planWorkspaces,
     network: network = new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => allAdapters, artifacts,
-      memory: new MakerMemoryController({ store, partnerProfiles: profiles }), ...(planWorkspaces ? { planWorkspaces } : {}) }),
+      companionModels: id => partners.routineModels(id), memory: new MakerMemoryController({ store, partnerProfiles: profiles }), ...(planWorkspaces ? { planWorkspaces } : {}) }),
     server: undefined as Awaited<ReturnType<typeof createPublicServer>> | undefined };
   sessions.setExtensionNativeToolAuthorization(id => f.network.nativeToolAuthorization(id));
   cleanups.push(async () => { await f.server?.close(); await f.network.close(); await sessions.dispose(); profiles.close(); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -127,6 +127,50 @@ async function upload(f: Awaited<ReturnType<typeof fixture>>, data: Uint8Array, 
 async function finished(f: Awaited<ReturnType<typeof fixture>>) { await vi.waitFor(() => expect(f.host.storage.executions(f.room.id).every(job => !["queued", "running"].includes(job.status))).toBe(true), { timeout: 6_000 }); }
 
 describe("Built-in conversation authority and execution", () => {
+  it("keeps group instructions and a chosen model on the original companion Home across replay, edits and reset", async () => {
+    const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
+    const target = { roomId: f.room.id, hostServerId: f.room.hostServerId, actorId: actor.id, partnerId: actor.partnerId, accessRevision: actor.accessRevision };
+    const read = await f.owner.configurePartnerNetworkCompanion(target);
+    expect(read).toMatchObject({ revision: 0n, settings: { systemPrompt: "" } });
+    const modelOverride = read.models[0]?.route;
+    expect(modelOverride?.selection?.model?.modelId).toBeTruthy();
+    const update = { ...target, operationId: "customize-actor", expectedRevision: read.revision,
+      replacement: { systemPrompt: "  Use room abbreviations.  ", modelOverride } };
+    const saved = await f.owner.configurePartnerNetworkCompanion(update);
+    expect(saved).toMatchObject({ revision: 1n, settings: { systemPrompt: "Use room abbreviations.", modelOverride } });
+    expect(await f.owner.configurePartnerNetworkCompanion(update)).toEqual(saved);
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...update, operationId: "stale" })).rejects.toThrow();
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...update, replacement: { systemPrompt: "Different" } })).rejects.toThrow();
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...target, hostServerId: "other" })).rejects.toThrow();
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...target, actorId: f.joined.selfId })).rejects.toThrow();
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...target, accessRevision: actor.accessRevision + 1n })).rejects.toThrow();
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...update, operationId: "invalid-model", expectedRevision: 1n,
+      replacement: { modelOverride: { backendId: "missing", selection: modelOverride?.selection } } })).rejects.toThrow();
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...update, operationId: "too-long", expectedRevision: 1n,
+      replacement: { systemPrompt: "x".repeat(8001) } })).rejects.toThrow();
+    const other = (await f.owner.createPartnerNetwork({ operationId: "other-room", name: "Other", displayName: "Owner", partnerIds: [f.partner.id] })).room!;
+    const otherActor = other.members.find(member => member.kind === "partner")!;
+    expect((await f.owner.configurePartnerNetworkCompanion({ ...target, roomId: other.id, actorId: otherActor.id,
+      accessRevision: otherActor.accessRevision })).settings?.systemPrompt).toBe("");
+    await f.network.tick(); await finished(f);
+    await f.foreignSend("Please answer here.");
+    await f.network.tick(); await finished(f);
+    const input = f.adapter.infer.mock.calls.at(-1)![0];
+    expect(input.system).toContain("Use room abbreviations.");
+    expect(input.system).not.toContain(f.partner.identitySource);
+    expect(input.modelId).toBe(modelOverride!.selection!.model!.modelId);
+    expect(input.user).not.toContain("Use room abbreviations.");
+    const shared = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId }), authority());
+    expect(toJsonString(contract.PartnerNetworkSnapshotSchema, shared)).not.toContain("Use room abbreviations.");
+    expect(f.partners.getPartner(f.partner.id).identitySource).toBe(f.partner.identitySource);
+    const cleared = await f.owner.configurePartnerNetworkCompanion({ ...target, expectedRevision: 1n, operationId: "reset-companion", replacement: {} });
+    expect(cleared.revision).toBe(2n); expect(cleared.settings?.modelOverride).toBeUndefined();
+    expect((await f.owner.configurePartnerNetworkCompanion(update)).revision).toBe(1n);
+    expect((await f.owner.configurePartnerNetworkCompanion(target)).revision).toBe(2n);
+    await f.foreignSend("Again"); await f.network.tick(); await finished(f);
+    expect(f.adapter.infer.mock.calls.at(-1)![0].system).not.toContain("Use room abbreviations.");
+  }, 20_000);
+
   it("serves the current room avatar to joined readers and fences writes by revision and live role", async () => {
     const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
     const jpeg = await sharp({ create: { width: 512, height: 512, channels: 3, background: "orange" } }).jpeg().toBuffer();

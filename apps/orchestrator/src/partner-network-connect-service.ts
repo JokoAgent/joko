@@ -10,6 +10,7 @@ import type { PartnerNetworkHome } from "./partner-network-home.js";
 export function createPartnerNetworkService(options: { readonly host: PartnerNetworkHost; readonly home: PartnerNetworkHome; readonly connections: ConnectionManager;
   readonly localFailureDiagnostics?: (request: contract.ReadPartnerNetworkFailuresRequest,
     rows: readonly contract.PartnerNetworkExecution[]) => contract.PartnerNetworkLocalDiagnostic[];
+  readonly configureCompanion?: (request: contract.ConfigurePartnerNetworkCompanionRequest, auth: PartnerNetworkAuthority) => Promise<contract.ConfigurePartnerNetworkCompanionResponse>;
   readonly configureProject?: (request: contract.ConfigurePartnerNetworkProjectRequest, auth: PartnerNetworkAuthority) => Promise<contract.ConfigurePartnerNetworkProjectResponse>;
   readonly ownerControls?: (request: contract.GetPartnerNetworkOwnerControlsRequest, auth: PartnerNetworkAuthority) => Promise<contract.GetPartnerNetworkOwnerControlsResponse>;
   readonly respondOwnerInteraction?: (request: contract.RespondPartnerNetworkOwnerInteractionRequest, auth: PartnerNetworkAuthority) => Promise<contract.RespondPartnerNetworkOwnerInteractionResponse> }): ServiceImpl<typeof contract.PartnerNetworkService> {
@@ -52,6 +53,10 @@ export function createPartnerNetworkService(options: { readonly host: PartnerNet
     readPartnerNetworkAvatar: (request, context) => owner(context, async auth => create(contract.ReadPartnerNetworkAvatarResponseSchema, {
       jpeg: request.joinId ? await options.home.readAvatar(request, auth) : options.host.readAvatar(request, options.host.selfId) })),
     planPartnerNetwork: (request, context) => owner(context, auth => request.joinId ? options.home.plan(request, auth) : options.host.plan(request, options.host.selfId)),
+    configurePartnerNetworkCompanion: (request, context) => owner(context, auth => {
+      if (!options.configureCompanion) throw new ConnectError("Local companion settings are unavailable.", Code.Unimplemented);
+      return options.configureCompanion(request, auth);
+    }),
     configurePartnerNetworkProject: (request, context) => owner(context, auth => { if (!options.configureProject) throw new ConnectError("Local project settings are unavailable.", Code.Unimplemented);
       return options.configureProject(request, auth); }),
     getPartnerNetworkOwnerControls: (request, context) => owner(context, auth => options.ownerControls?.(request, auth) ?? create(contract.GetPartnerNetworkOwnerControlsResponseSchema)),

@@ -1572,6 +1572,30 @@ it.each(["dissolved", "archived", "denied"] as const)("stops 2s room polling whe
   }
 });
 
+it("saves and resets only the owned companion model and group instructions on the phone", async () => {
+  const f = fixture(), c = contract.companionLabels("en");
+  f.room.id = "companion-room"; f.room.joinId = "original";
+  Object.assign(f.room.members[1]!, { partnerId: "nova", accessRevision: 2n });
+  f.room.members.push({ ...f.room.members[1]!, id: "other", ownerId: "another" });
+  const configure = vi.fn(async (request: contract.ConfigurePartnerNetworkCompanionRequest) =>
+    create(contract.ConfigurePartnerNetworkCompanionResponseSchema, {
+      revision: request.replacement ? request.expectedRevision + 1n : 7n, settings: request.replacement ?? { systemPrompt: "" },
+      models: [{ name: "Team model", efforts: ["low", "high"], supportsUltrafastMode: true,
+        route: { backendId: "local", selection: { model: { modelId: "one", providerId: "provider" }, effortId: "low" } } }] }));
+  Object.assign(f.api, { configurePartnerNetworkCompanion: configure });
+  await mount(f); await click("Shared room"); await click("Group settings");
+  expect(Array.from(document.querySelectorAll("button")).filter(node => node.textContent === c.open)).toHaveLength(1);
+  await click(c.open); await click(c.model); await click("Team model"); await click("high"); await click(c.ultra);
+  await fill("Group only", c.prompt); await click(c.save);
+  expect(configure.mock.calls[1]![0]).toMatchObject({ roomId: f.room.id, hostServerId: "authority", joinId: "original", actorId: "partner", partnerId: "nova",
+    accessRevision: 2n, expectedRevision: 7n, replacement: { systemPrompt: "Group only", modelOverride: { backendId: "local", selection: { effortId: "high", ultrafastMode: true } } } });
+  expect(document.body.textContent).toContain(c.saved);
+  await click(c.reset); await click(c.save);
+  expect(configure.mock.calls[2]![0].expectedRevision).toBe(8n);
+  expect(configure.mock.calls[2]![0].replacement?.systemPrompt).toBe("");
+  expect(configure.mock.calls[2]![0].replacement?.modelOverride).toBeUndefined();
+});
+
 it("reviews the exact Home grant after confirmation on a joined phone group", async () => {
   const f = fixture();
   f.room.joinId = "review"; f.room.supportsGuestRequests = true;

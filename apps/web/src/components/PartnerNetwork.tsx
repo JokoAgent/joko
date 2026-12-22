@@ -1218,6 +1218,8 @@ function NetworkSettings({ applications, total, api, target, room, partners, m, 
         : <MemberPhoto api={api} room={room} id={actor.id} />}
       {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><label>{m.nickname}<input aria-label={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChange={event => setNicknames(previous => ({ ...previous, [actor.id]: event.target.value }))} /></label><Button disabled={busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname} onClick={() => { void manage("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }}>{m.save}</Button></>}
       {actor.kind === "partner" && <label>{m.access}<select disabled={busy || actor.ownerId !== room.selfId} value={actor.guestAccess} onChange={event => event.target.value === "tools" ? confirm("set-access", actor.id, "tools", m.accessWarning) : event.target.value === "auto" ? confirm("set-access", actor.id, "auto", m.accessAutoWarning) : event.target.value === "read-only-project" ? confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning) : void manage("set-access", actor.id, event.target.value)}><option value="none">{m.accessNone}</option><option value="chat">{m.accessChat}</option><option value="read-only-project">{m.accessReadOnlyProject}</option>{(room.supportsAutoGuestAccess || actor.guestAccess === "auto") && <option value="auto">{m.accessAuto}</option>}<option value="tools">{m.accessTools}</option></select></label>}
+      {wire.localCompanionKey(room, actor) && <NetworkCompanionSettings key={wire.localCompanionKey(room, actor)}
+        api={api} room={room} actor={actor} busy={busy} locale={locale} labels={m} />}
       {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId
         && <NetworkGuestRequestSettings room={room} actor={actor} busy={busy} labels={m}
           save={policy => { void manage("set-guest-requests", actor.id, "", policy); }}
@@ -1238,6 +1240,45 @@ function NetworkSettings({ applications, total, api, target, room, partners, m, 
     {self?.state === "joined" && (self.role !== "owner" || room.members.filter(actor => actor.kind === "human" && actor.role === "owner" && actor.state === "joined").length > 1 || room.state === "dissolved") && <Button disabled={busy} onClick={() => confirm("leave")}>{m.leave}</Button>}
     <Button disabled={busy} onClick={() => { void manage("remove-list"); }}>{m.removeList}</Button>
   </div></Modal>;
+}
+
+function NetworkCompanionSettings({ api, room, actor, busy, locale, labels }: {
+  api: PartnerNetworkApi; room: wire.PartnerNetworkRoom; actor: wire.PartnerNetworkActor; busy: boolean; locale: string; labels: Copy
+}) {
+  const [open, setOpen] = useState(false), [, update] = useState(0);
+  const editor = useMemo(() => new wire.NetworkCompanionEditor(api, room, actor, randomUuid, () => update(n => n + 1)), [api]);
+  useEffect(() => { if (open) void editor.load(); return () => editor.close(); }, [editor, open]);
+  const c = wire.companionLabels(locale), disabled = busy || editor.busy;
+  return <>
+    <Button tone="ghost" aria-expanded={open} disabled={busy} onClick={() => setOpen(value => !value)}>{c.open}</Button>
+    {open && <div className="partner-group-form">
+      <small>{c.hint}</small>
+      {editor.busy && <Spinner />}
+      {editor.failed && <div role="alert">{c.failed} <Button disabled={disabled} onClick={() => void editor.load()}>{labels.refresh}</Button></div>}
+      {editor.draft && <>
+        <label>{c.model}<select aria-label={c.model} disabled={disabled} value={editor.missing ? -2 : editor.selected}
+          onChange={event => editor.setModel(Number(event.currentTarget.value))}>
+          {editor.missing && <option disabled value={-2}>{c.missing}</option>}
+          <option value={-1}>{c.follow}</option>
+          {editor.models.map((model, index) => <option key={index} value={index}>{model.name}</option>)}
+        </select></label>
+        {!!editor.choice?.efforts.length && <label>{c.effort}<select aria-label={c.effort} disabled={disabled} value={editor.selection?.effortId ?? ""}
+          onChange={event => editor.setEffort(event.currentTarget.value)}>
+          {editor.choice.efforts.map(value => <option value={value} key={value}>{value}</option>)}
+        </select></label>}
+        {editor.speeds.length > 1 && <label>{c.speed}<select aria-label={c.speed} disabled={disabled} value={String(editor.speed)}
+          onChange={event => editor.setSpeed(event.currentTarget.value === "ultrafast" ? "ultrafast" : event.currentTarget.value === "true")}>
+          {editor.speeds.map(speed => <option key={String(speed)} value={String(speed)}>{speed === "ultrafast" ? c.ultra : speed ? c.fast : c.standard}</option>)}
+        </select></label>}
+        <label>{c.prompt}<textarea aria-label={c.prompt} maxLength={8000} rows={4} disabled={disabled}
+          value={editor.draft.systemPrompt} onChange={event => editor.setPrompt(event.currentTarget.value)} /></label>
+        <small>{editor.draft.systemPrompt.length} / 8000</small>
+        <Button tone="ghost" disabled={disabled} onClick={() => editor.reset()}>{c.reset}</Button>
+        <Button disabled={disabled || !editor.dirty || editor.missing} onClick={() => void editor.save()}>{c.save}</Button>
+        {editor.saved && <small role="status">{c.saved}</small>}
+      </>}
+    </div>}
+  </>;
 }
 
 function NetworkGuestRequestSettings({ room, actor, busy, labels, save, resume }: { room: wire.PartnerNetworkRoom; actor: wire.PartnerNetworkActor;

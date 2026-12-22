@@ -8,6 +8,7 @@
 .partner-network-message-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--text-soft); font-size: var(--text-12); }
 .partner-network-message-actions .button { min-height: 28px; padding: 4px 8px; font-size: var(--text-12); }
 .partner-network-composer { padding: 16px; border-top: 1px solid var(--line); display: grid; gap: 12px; }
+.partner-network-member textarea,
 .partner-network-composer textarea { width: 100%; min-height: 80px; max-height: 220px; resize: vertical; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); padding: 12px; font: inherit; }
 .partner-network-composer > div { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 .partner-network-composer input[type=file] { width: 1px; height: 1px; position: absolute; opacity: 0; }

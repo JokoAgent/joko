@@ -3,6 +3,7 @@ syntax = "proto3";
 package joko.v1;
 
 import "joko/v1/partner_network_plan.proto";
+import "joko/v1/partner_routine.proto";
 import "joko/v1/interaction.proto";
 import "joko/v1/partner_group.proto";
 
@@ -441,6 +442,30 @@ message PartnerNetworkGuestServicePlanPartnerNetworkRequest {
 }
 message PartnerNetworkGuestServicePlanPartnerNetworkResponse { PartnerNetworkPlan plan = 1; PartnerNetworkSnapshot snapshot = 2; }
 
+// These settings are kept exclusively on the companion Home. The room
+// authority cannot read or replace them through membership credentials.
+message PartnerNetworkCompanionSettings {
+  string system_prompt = 1;
+  RoutineModel model_override = 2;
+}
+message ConfigurePartnerNetworkCompanionRequest {
+  string room_id = 1;
+  string join_id = 2;
+  string host_server_id = 3;
+  string actor_id = 4;
+  string partner_id = 5;
+  uint64 access_revision = 6;
+  // Omit replacement and operation_id to read the current local settings.
+  PartnerNetworkCompanionSettings replacement = 7;
+  string operation_id = 8;
+  uint64 expected_revision = 9;
+}
+message ConfigurePartnerNetworkCompanionResponse {
+  PartnerNetworkCompanionSettings settings = 1;
+  uint64 revision = 2;
+  repeated RoutineModelChoice models = 3;
+}
+
 service PartnerNetworkService {
   rpc ListPartnerNetwork(ListPartnerNetworkRequest) returns (ListPartnerNetworkResponse);
   rpc CreatePartnerNetwork(CreatePartnerNetworkRequest) returns (CreatePartnerNetworkResponse);
@@ -455,6 +480,7 @@ service PartnerNetworkService {
   rpc MediaPartnerNetwork(MediaPartnerNetworkRequest) returns (MediaPartnerNetworkResponse);
   rpc ReadPartnerNetworkAvatar(ReadPartnerNetworkAvatarRequest) returns (ReadPartnerNetworkAvatarResponse);
   rpc PlanPartnerNetwork(PlanPartnerNetworkRequest) returns (PlanPartnerNetworkResponse);
+  rpc ConfigurePartnerNetworkCompanion(ConfigurePartnerNetworkCompanionRequest) returns (ConfigurePartnerNetworkCompanionResponse);
   rpc ConfigurePartnerNetworkProject(ConfigurePartnerNetworkProjectRequest) returns (ConfigurePartnerNetworkProjectResponse);
   rpc GetPartnerNetworkOwnerControls(GetPartnerNetworkOwnerControlsRequest) returns (GetPartnerNetworkOwnerControlsResponse);
   rpc RespondPartnerNetworkOwnerInteraction(RespondPartnerNetworkOwnerInteractionRequest) returns (RespondPartnerNetworkOwnerInteractionResponse);

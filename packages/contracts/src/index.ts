@@ -104,6 +104,7 @@ export * from "./gen/joko/v1/partner_home_pb.js";
 export * from "./gen/joko/v1/partner_network_pb.js";
 export * from "./gen/joko/v1/partner_network_plan_pb.js";
 export * from "./partner-network.js";
+export * from "./partner-network-companion.js";
 export * from "./partner-network-reading.js";
 export * from "./partner-network-hidden.js";
 export * from "./partner-network-entry-journal.js";

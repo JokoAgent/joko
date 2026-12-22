@@ -2482,6 +2482,7 @@ export async function createOrchestratorApplication(
       }, routeDeviceId: ({ backendId }) => hostedAgentSources?.source(backendId)?.targetDeviceId };
       const task = partnerSessionTasks?.fallback(fallback, localGroupRoutes);
       if (task?.owned) return task;
+      if (partnerNetwork?.usesExplicitModel(fallback.sessionId)) return { owned: true };
       const group = partnerGroupRuntime?.fallback(fallback, localGroupRoutes);
       if (group?.owned) return group;
       const routine = partners.routineFallback(fallback, localGroupRoutes);
@@ -3679,7 +3680,7 @@ export async function createOrchestratorApplication(
     vault: credentialVault, partner: networkPartner, allowInsecureLan: config.allowInsecureLan });
   partnerNetwork = new PartnerNetworkRuntime({ host: networkHost, home: networkHome, profiles: partnerStore, store,
     laneStore: networkLaneStore, lanes: partnerNetworkLanes, routes: modelRoutes, adapters: () => backendInstances.availableAdapters(), artifacts,
-    modelRouteEnabled: configuredModelRouteEnabled, memory: makerMemory,
+    companionModels: id => partners.routineModels(id), modelRouteEnabled: configuredModelRouteEnabled, memory: makerMemory,
     planWorkspaces: new PartnerNetworkPlanWorkspaces(store, networkLaneStore, partnerGroupWorkspaces),
     decidePlan: async (input, signal, stillCurrent) => {
       const plan = auxiliaryText.capture(), members = new Set(input.members.map(member => member.partnerId));

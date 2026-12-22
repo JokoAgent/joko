@@ -14,6 +14,8 @@ import { PartnerGroupSessionRuntime, ReadOnlyProjectEngineUnsupported } from "./
 import type { PartnerGroupSession } from "./partner-group-manager.js";
 import { buildPlanStepBrief, type PlanDecision, type PlanDecisionInput } from "./partner-group-division.js";
 import type { PartnerNetworkAuthority } from "./partner-network-host.js";
+import { checkCompanionRoute, companionKey, configureLocalCompanion, localCompanion, type LocalCompanionSettings } from "./partner-network-companion.js";
+import type { PartnerManager } from "./partner-manager.js";
 import type { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.js";
 import { toProtoInteraction } from "./proto-mapper.js";
 import { PartnerNetworkFailureDiagnostics, partnerNetworkRuntimeFailureCode } from "./partner-network-failure.js";
@@ -23,7 +25,7 @@ import type { MakerMemoryController } from "./maker-memory.js";
 interface Work {
   readonly key: string; readonly joinId: string; readonly job: contract.PartnerNetworkExecution;
   snapshot: contract.PartnerNetworkSnapshot; readonly abort: AbortController;
-  readonly partner: PartnerProfileRecord; readonly authorization: string; readonly laneKey: string;
+  readonly companion: LocalCompanionSettings; readonly partner: PartnerProfileRecord; readonly authorization: string; readonly laneKey: string;
   sessionId?: string; lastLease: number; completed: boolean;
   planBefore?: ReadonlyMap<string, string>;
   lanePlanId?: string | null;
@@ -61,6 +63,7 @@ export class PartnerNetworkRuntime {
     readonly profiles: PartnerStore; readonly store: OperationalStore; readonly laneStore: PartnerGroupStore;
     readonly lanes: PartnerGroupSessionRuntime; readonly routes: ModelRouteCatalog; readonly adapters: () => readonly BackendAdapter[];
     readonly memory?: Pick<MakerMemoryController, "groupGuestMemorySnapshot">;
+    readonly companionModels?: PartnerManager["routineModels"];
     readonly modelRouteEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
     readonly artifacts: ArtifactStore; readonly planWorkspaces?: PartnerNetworkPlanWorkspaces;
     readonly decidePlan?: (input: PlanDecisionInput, signal: AbortSignal, stillCurrent: () => boolean) => Promise<PlanDecision | null> }) {}
@@ -116,6 +119,20 @@ export class PartnerNetworkRuntime {
     });
     if (retired) throw retired;
     auth.assertCurrent(); return create(contract.RespondPartnerNetworkOwnerInteractionResponseSchema);
+  }
+  async configureCompanion(request: contract.ConfigurePartnerNetworkCompanionRequest, auth: PartnerNetworkAuthority) {
+    const assertCurrent = () => { auth.assertCurrent(); auth.signal.throwIfAborted(); };
+    assertCurrent();
+    const query = create(contract.GetPartnerNetworkRequestSchema, { roomId: request.roomId, joinId: request.joinId });
+    const snapshot = request.joinId ? await this.options.home.snapshot(query, auth) : this.options.host.snapshot(query, this.options.host.selfId);
+    assertCurrent();
+    if (!snapshot.room) throw new ConnectError("The original room is unavailable.", Code.FailedPrecondition);
+    const profile = this.options.profiles.getPartner(request.partnerId);
+    return configureLocalCompanion(this.options.store, this.options.host.options.serverId, snapshot.room, request,
+      profile, this.options.companionModels?.(profile.id) ?? [], assertCurrent);
+  }
+  usesExplicitModel(sessionId: string): boolean {
+    return this.#sessions.get(sessionId)?.companion.route !== undefined;
   }
   async configureProject(request: contract.ConfigurePartnerNetworkProjectRequest, auth: PartnerNetworkAuthority): Promise<contract.ConfigurePartnerNetworkProjectResponse> {
     auth.assertCurrent(); auth.signal.throwIfAborted();
@@ -179,8 +196,10 @@ export class PartnerNetworkRuntime {
               if (room.joinId) await this.options.home.settle(room.joinId, failure); else this.options.host.settle(failure, room.selfId);
               continue;
             }
-            const laneKey = networkHash([room.hostServerId, room.id, actor.id, topic, job.accessMode, job.accessRevision.toString(), profile.revision.toString()]);
-            const abort = new AbortController(), work: Work = { key, joinId: room.joinId, job, snapshot: claimed.snapshot, partner: profile, abort, laneKey,
+            const companion = localCompanion(this.options.store, companionKey(room, actor, room.joinId));
+            const laneKey = networkHash([room.hostServerId, room.id, actor.id, topic, job.accessMode, job.accessRevision.toString(), profile.revision.toString(),
+              ...(companion.revision ? [room.joinId, companion.revision] : [])]);
+            const abort = new AbortController(), work: Work = { key, joinId: room.joinId, job, snapshot: claimed.snapshot, partner: profile, companion, abort, laneKey,
               authorization: networkHash([laneKey, job.id, job.lease.toString()]), lastLease: Date.now(), completed: false };
             this.#active.set(key, work); const flight = this.#run(work).finally(() => { this.#active.delete(key); if (work.sessionId) this.#sessions.delete(work.sessionId);
               for (const [groupId, source] of this.#laneWorks) if (source === work) this.#laneWorks.delete(groupId); this.#flights.delete(flight); });
@@ -255,7 +274,13 @@ export class PartnerNetworkRuntime {
     try {
       for (let pass = 0; !work.completed; pass++) {
         stage = "dispatch";
-        this.#assert(work); let text = "", decision: contract.PartnerNetworkPlanDecision | undefined, attachments: readonly contract.PartnerNetworkAttachment[] = [];
+        this.#assert(work);
+        const { route, systemPrompt: groupPrompt } = work.companion;
+        if (route) checkCompanionRoute(route, this.options.companionModels?.(work.partner.id) ?? []);
+        // Only this lane sees the local override. Task ownership and grants stay on the original profile.
+        const partner = { ...work.partner, identitySource: [work.partner.identitySource, groupPrompt].filter(Boolean).join("\n\n"),
+          capabilities: route ? { ...work.partner.capabilities, modelChain: [route] } : work.partner.capabilities };
+        let text = "", decision: contract.PartnerNetworkPlanDecision | undefined, attachments: readonly contract.PartnerNetworkAttachment[] = [];
         const attachmentLinks: { attachmentId: string; start: number; end: number; label: string }[] = [];
         if (work.job.kind === "plan-step") await this.#observe(work);
         if (work.job.kind === "plan-decision") decision = await this.#decide(work, signal);
@@ -274,9 +299,9 @@ export class PartnerNetworkRuntime {
             const group = this.options.laneStore.createExecutionGroup({ requestId: `network-lane:${roLaneKey}`, partnerId: work.partner.id });
             work.lanePlanId = null;
             this.#laneWorks.set(group.id, work);
-            const systemPrompt = [`Your public name is ${JSON.stringify(actor.name)}. ${actor.description}\nYou have read-only project access in this group for the configured project directory only. Owner-private identity, memory, skills, MCP tools, file edits, shell commands and workspace file exports are unavailable.`, memory].filter(Boolean).join("\n\n");
+            const systemPrompt = [`Your public name is ${JSON.stringify(actor.name)}. ${actor.description}\nYou have read-only project access in this group for the configured project directory only. Owner-private identity, memory, skills, MCP tools, file edits, shell commands and workspace file exports are unavailable.`, groupPrompt, memory].filter(Boolean).join("\n\n");
             const lane = await this.options.lanes.ensureLane({
-              group, partner: work.partner, readOnlyProject: { projectDir: canonicalProject, systemPrompt },
+              group, partner, readOnlyProject: { projectDir: canonicalProject, systemPrompt },
               signal, assertCurrent: () => this.#assert(work)
             });
             work.sessionId = lane.sessionId; this.#sessions.set(lane.sessionId, work); this.#assert(work);
@@ -305,7 +330,7 @@ export class PartnerNetworkRuntime {
           const group = prepared?.group ?? this.options.laneStore.createExecutionGroup({ requestId: `network-lane:${laneKey}`, partnerId: work.partner.id });
           work.lanePlanId = prepared?.plan.id ?? null;
           this.#laneWorks.set(group.id, work);
-          const lane = await this.options.lanes.ensureLane({ group, partner: work.partner, ...(prepared ? { plan: prepared.plan } : {}),
+          const lane = await this.options.lanes.ensureLane({ group, partner, ...(prepared ? { plan: prepared.plan } : {}),
             ...(work.job.accessMode === "auto" ? { guestAutoPermission: true } : {}),
             sharedGuestMemory, signal, assertCurrent: () => this.#assert(work) });
           work.sessionId = lane.sessionId; this.#sessions.set(lane.sessionId, work); this.#assert(work);
@@ -645,9 +670,9 @@ export class PartnerNetworkRuntime {
     const inputs = await this.#chatAttachments(work, signal);
     const user = `${this.#prompt(work)}${work.job.kind === "plan-step" ? `\n\n${this.#stepPrompt(work)}` : ""}\n\n<attachment-data>${JSON.stringify(inputs.files).replace(/</gu, "\\u003c").replace(/>/gu, "\\u003e")}</attachment-data>`;
     const memory = await this.#guestMemory(work, signal);
-    const system = [`Your public name is ${JSON.stringify(actor.name)}. ${actor.description}\nYou have no tools, private memory, private skills or owner context in this conversation.`, memory].filter(Boolean).join("\n\n");
+    const system = [`Your public name is ${JSON.stringify(actor.name)}. ${actor.description}\nYou have no tools, private memory, private skills or owner context in this conversation.`, work.companion.systemPrompt, memory].filter(Boolean).join("\n\n");
     let routeAcceptsImages = inputs.images.length === 0, lastFailure: unknown;
-    for (const route of work.partner.capabilities.modelChain) {
+    for (const route of work.companion.route ? [work.companion.route] : work.partner.capabilities.modelChain) {
       this.#assert(work);
       const { backendId, providerId, modelId } = route;
       const routeEnabled = () => backendRoutingEnabled(this.options.store, backendId)

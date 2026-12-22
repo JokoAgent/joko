@@ -1413,6 +1413,40 @@ describe("Shared conversation UI receipts", () => {
     expect(names()).toEqual(["Beta Room", "Alpha Room"]);
     expect(view.element.querySelector('button[aria-label="Unpin Beta Room"]')?.getAttribute("aria-pressed")).toBe("true");
   });
+  it("saves only the owned companion model and group instructions and reuses a lost Web receipt", async () => {
+    const f = setup(), c = wire.companionLabels("en");
+    const group = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "joined",
+      members: [room.members[0]!, { ...room.members[1]!, partnerId: "nova" }, { ...room.members[1]!, partnerId: "other", id: "guest", ownerId: "another" }] });
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: group } }));
+    let lost = true;
+    const configure = vi.fn(async (request: wire.ConfigurePartnerNetworkCompanionRequest) => {
+      if (request.replacement && lost) { lost = false; throw new Error("ack lost"); }
+      return create(wire.ConfigurePartnerNetworkCompanionResponseSchema, {
+        revision: request.replacement ? 5n : 4n, settings: request.replacement ?? { systemPrompt: "Keep it short" },
+        models: [{ name: "Team model", efforts: ["low", "high"], supportsFastMode: true,
+          route: { backendId: "local", selection: { model: { modelId: "one", providerId: "provider" }, effortId: "low" } } }] });
+    });
+    Object.assign(f.api, { configurePartnerNetworkCompanion: configure });
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:joined:room" t={t} onOpenNavigation={() => {}} />);
+    const click = async (label: string) => act(async () => { button(label).click(); await settle(); });
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    expect(Array.from(document.querySelectorAll("button")).filter(node => node.textContent === c.open)).toHaveLength(1);
+    await click(c.open);
+    const select = async (label: string, value: string) => act(async () => {
+      const field = document.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
+      field.value = value; field.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="' + c.prompt + '"]')!;
+    expect(input.value).toBe("Keep it short");
+    await fill(input, "Only in this room"); await select(c.model, "0"); await select(c.effort, "high"); await select(c.speed, "true");
+    await click(c.save); expect(document.body.textContent).toContain(c.failed);
+    await click(c.save);
+    expect(configure.mock.calls[1]![0]).toMatchObject({ roomId: "room", hostServerId: "authority", joinId: "joined", actorId: "partner", partnerId: "nova",
+      accessRevision: 1n, expectedRevision: 4n, replacement: { systemPrompt: "Only in this room", modelOverride: { backendId: "local", selection: { effortId: "high", fastMode: true } } } });
+    expect(configure.mock.calls[2]![0]).toEqual(configure.mock.calls[1]![0]); expect(document.body.textContent).toContain(c.saved);
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalledWith(expect.objectContaining({ value: "Only in this room" }), expect.anything());
+  });
+
   it("reviews the exact Home grant for an unconfirmed companion on the joined Web route", async () => {
     const f = setup(), group = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "joined",
       supportsGuestRequests: true, supportsGuestMemory: true,
