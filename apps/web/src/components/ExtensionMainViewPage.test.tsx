@@ -272,6 +272,92 @@ describe("Extension main view", () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
+  it("retains a local page for a minute, checks its identity before reuse and opens a fresh page after expiry", async () => {
+    const extension = readyExtension(EXTENSION_A, "Review"), surface = mainViewSurface(extension);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const resume = deferred<ExtensionMainViewSurfaceView>();
+    const read = vi.fn<AppController["getExtensionMainViewSurface"]>(async (_id, _signal, action) =>
+      action === "resume" ? resume.promise : surface);
+    const close = vi.fn(async () => true), open = vi.fn(async () => surface);
+    const controller = controllerFor({ getExtension: vi.fn(async () => catalog(extension)),
+      openExtensionMainView: open, getExtensionMainViewSurface: read, closeExtensionMainView: close });
+    Object.assign(controller.state.activeProfile!, { managedLocal: true });
+    const rendered = await renderMainView(controller, EXTENSION_A);
+    const frame = required(rendered.container.querySelector("iframe"));
+    await act(async () => { frame.dispatchEvent(new Event("load")); });
+    const change = async (value: "hidden" | "visible") => act(async () => {
+      visibility.mockReturnValue(value);
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    vi.useFakeTimers();
+    try {
+      await change("hidden");
+      expect(frame.inert).toBe(true);
+      await act(async () => { vi.advanceTimersByTime(59_999); });
+      await change("visible");
+      expect(read.mock.calls.map(call => call[2])).toEqual(["hidden", "resume"]);
+      expect(frame.inert).toBe(true);
+      await act(async () => { resume.resolve(surface); });
+      expect(frame.inert).toBe(false);
+      expect(rendered.container.querySelector("iframe")).toBe(frame);
+      expect(close).not.toHaveBeenCalled();
+      await change("hidden");
+      await act(async () => { vi.advanceTimersByTime(30_000); });
+      await change("hidden");
+      await act(async () => { vi.advanceTimersByTime(30_000); });
+      expect(close).toHaveBeenCalledExactlyOnceWith(surface.id);
+      expect(rendered.container.querySelector("iframe")).toBeNull();
+      expect(open).toHaveBeenCalledOnce();
+      await change("visible");
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(required(rendered.container.querySelector("iframe"))).not.toBe(frame);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("blocks background form requests and releases only the sending plugin page", async () => {
+    const extension = readyExtension(EXTENSION_A, "Review"), surface = mainViewSurface(extension);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const close = vi.fn(async () => true), request = vi.fn<AppController["requestExtensionForm"]>();
+    const controller = controllerFor({ getExtension: vi.fn(async () => catalog(extension)),
+      openExtensionMainView: vi.fn(async () => surface), getExtensionMainViewSurface: vi.fn(async () => surface),
+      requestExtensionForm: request, closeExtensionMainView: close });
+    Object.assign(controller.state.activeProfile!, { managedLocal: true });
+    const rendered = await renderMainView(controller, EXTENSION_A);
+    const frame = required(rendered.container.querySelector("iframe"));
+    await act(async () => { frame.dispatchEvent(new Event("load")); });
+    await act(async () => { visibility.mockReturnValue("hidden"); document.dispatchEvent(new Event("visibilitychange")); });
+    const send = async (source: Window) => act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { source, origin: "null",
+        data: { type: "joko:extension-form", version: 1, id: "form_" + "1".repeat(32) } }));
+    });
+    await send(window);
+    expect(close).not.toHaveBeenCalled();
+    await send(frame.contentWindow!);
+    expect(close).toHaveBeenCalledExactlyOnceWith(surface.id);
+    expect(rendered.container.querySelector("iframe")).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("retires the retained page when its original permission changes while hidden", async () => {
+    const extension = readyExtension(EXTENSION_A, "Review"), surface = mainViewSurface(extension);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const close = vi.fn(async () => true);
+    const read = vi.fn<AppController["getExtensionMainViewSurface"]>(async (_id, _signal, action) =>
+      action === "resume" ? { ...surface, backendGeneration: surface.backendGeneration + 1 } : surface);
+    const controller = controllerFor({ getExtension: vi.fn(async () => catalog(extension)),
+      openExtensionMainView: vi.fn(async () => surface), getExtensionMainViewSurface: read, closeExtensionMainView: close });
+    Object.assign(controller.state.activeProfile!, { managedLocal: true });
+    const rendered = await renderMainView(controller, EXTENSION_A);
+    const frame = required(rendered.container.querySelector("iframe"));
+    await act(async () => { frame.dispatchEvent(new Event("load")); });
+    for (const value of ["hidden", "visible"] as const) {
+      await act(async () => { visibility.mockReturnValue(value); document.dispatchEvent(new Event("visibilitychange")); });
+    }
+    expect(rendered.container.querySelector("iframe")).toBeNull();
+    expect(rendered.container.textContent).toContain("extensions.mainView.revoked");
+    expect(close).toHaveBeenCalledExactlyOnceWith(surface.id);
+  });
+
   it("closes a surface returned after its route request became stale", async () => {
     const extensionA = readyExtension(EXTENSION_A, "Review");
     const extensionB = readyExtension(EXTENSION_B, "Build");

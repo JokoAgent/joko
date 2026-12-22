@@ -8,6 +8,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, ListToolsResultSchema, R
 import { afterEach, expect, it, vi } from "vitest";
 import { AppConnection } from "./connection.js";
 import type { PluginAppConfig } from "./plugin.js";
+import { PluginViewRetention } from "../plugin-view-retention.js";
 import { McpAppsHost } from "./host.js";
 import { SdkMcpClientFactory } from "../mcp-router.js";
 import type { McpAppMessageGuard } from "./message.js";
@@ -194,7 +195,7 @@ await server.connect(new StdioServerTransport());`;
   await expect(host.poll("viewer", "task", second.viewId, 0)).rejects.toThrow("MCP_APP_SERVER_CHANGED");
 });
 
-function pluginFixture() {
+function pluginFixture(retention?: PluginViewRetention) {
   const uri = "ui://plugin/chart";
   const owner = {}, authorizeTool = vi.fn(async () => {});
   const read = vi.fn(async () => "<h1>Original chart</h1>");
@@ -209,7 +210,7 @@ function pluginFixture() {
   const asset = vi.fn(async (): Promise<{ body: Buffer; mimeType: string }> => ({ body: Buffer.from("body{}"), mimeType: "text/css" }));
   config.readAsset = asset;
   let current = config, record: McpAppRecord;
-  const host = new McpAppsHost({ owner: () => owner, config: (id, session) => id === config.id && session === "task" ? current : undefined,
+  const host = new McpAppsHost({ retention, owner: () => owner, config: (id, session) => id === config.id && session === "task" ? current : undefined,
     readCard: async () => record, writeCard: async () => {}, authorizeTool, sendMessage: async () => {} });
   cleanup.push(() => host.reset());
   record = { version: 1, serverId: config.id, serverRevision: host.serverRevision(config), resourceUri: uri,
@@ -252,6 +253,23 @@ it("suspends a live plugin card in the background without replaying hidden work 
   await suspend();
   replace({ ...config, revision: "replaced" });
   await expect(host.setSuspended(caller, "task", doc.viewId, false)).rejects.toThrow("MCP_APP_SERVER_CHANGED");
+});
+
+it("shares two background slots with plugin pages and releases a resumed card's slot", async () => {
+  const retention = new PluginViewRetention(), { host } = pluginFixture(retention);
+  const first = { since: 1, lastInteraction: 0, close: vi.fn() };
+  const page = { since: 2, lastInteraction: 1, close: vi.fn() };
+  retention.retain(first);
+  retention.retain(page);
+  const caller = "window:desktop:original";
+  const doc = await host.open(caller, "task", "card", {});
+  await host.setSuspended(caller, "task", doc.viewId, true,
+    { windowHidden: false, offscreenAgeMs: 0, interactionAgeMs: 50 });
+  expect(first.close).toHaveBeenCalledOnce();
+  expect(page.close).not.toHaveBeenCalled();
+  await host.setSuspended(caller, "task", doc.viewId, false);
+  expect(retention.retain(first)).toBeUndefined();
+  await host.assertViewAuthorized(caller, "task", doc.viewId);
 });
 
 it("limits retained plugin cards across windows and expires the original offscreen deadline without client teardown", async () => {

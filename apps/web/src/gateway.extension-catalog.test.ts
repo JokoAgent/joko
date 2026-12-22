@@ -398,7 +398,8 @@ describe("Extension catalog gateway", () => {
       requests.push({ method, input });
       if (method === "getSnapshot") return { snapshot: {} };
       if (method === "openExtensionMainView") return { surface };
-      if (method === "getExtensionMainViewSurface") return { surface };
+      if (method === "getExtensionMainViewSurface") return input.interactionAgeMs === 1000 ? { surface }
+        : { surface, windowHidden: input.windowHidden };
       if (method === "closeExtensionMainView") return { closed: true };
       throw new Error(`Unexpected method: ${method}`);
     });
@@ -415,6 +416,11 @@ describe("Extension catalog gateway", () => {
       backendGeneration: 3
     });
     await expect(gateway.getExtensionMainViewSurface(surfaceId)).resolves.toMatchObject({ id: surfaceId });
+    await expect(gateway.getExtensionMainViewSurface(surfaceId, undefined, "hidden")).resolves.toMatchObject({ id: surfaceId });
+    await expect(gateway.getExtensionMainViewSurface(surfaceId, undefined, "resume")).resolves.toMatchObject({ id: surfaceId });
+    expect(requests.filter(row => row.method === "getExtensionMainViewSurface").map(row => row.input.windowHidden))
+      .toEqual([undefined, true, false]);
+    await expect(gateway.getExtensionMainViewSurface(surfaceId, undefined, "hidden", 1000)).rejects.toThrow(/did not acknowledge/u);
     await expect(gateway.closeExtensionMainView(surfaceId)).resolves.toBe(true);
     expect(requests.find((request) => request.method === "openExtensionMainView")?.input)
       .toEqual({ extensionId, expectedRevision: { value: 7n } });

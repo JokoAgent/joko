@@ -9,6 +9,7 @@ import { sameExtensionSettingsOperation, type PendingExtensionSettingsOperation 
 import { mountIsolatedSurface } from "../isolated-surface.js";
 import { bindExtensionSurfaceResources } from "../extension-main-view-resource-bridge.js";
 import { bindExtensionViewClose, registerExtensionPageClose } from "../extension-view-lifecycle.js";
+import { forgetOffscreen, keepOffscreen } from "./mcp-app-layout.js";
 import { isLoopbackHostname } from "../connection-origin.js";
 
 import type { AppController } from "../controller.js";
@@ -149,6 +150,13 @@ export function ExtensionMainViewPage({
     releaseSurface(previous);
     setFrameLoaded(false);
     setState({ phase: "loading" });
+    if (ownerDocument.visibilityState === "hidden") {
+      const wake = () => {
+        if (ownerDocument.visibilityState !== "hidden" && request === requestRevision.current) setRetryRevision(value => value + 1);
+      };
+      ownerDocument.addEventListener("visibilitychange", wake);
+      return () => ownerDocument.removeEventListener("visibilitychange", wake);
+    }
     void controller.getExtension(extensionId, undefined, abort.signal).then(async (catalog) => {
       if (disposed || request !== requestRevision.current || liveOwnerRef.current !== controllerOwner || abort.signal.aborted) return;
       const entry = catalog.extensions[0];
@@ -197,22 +205,70 @@ export function ExtensionMainViewPage({
     if (state.phase !== "ready") return undefined;
     const expected = state.surface;
     const abort = new AbortController();
-    let probing = false;
+    const frame = frameRef.current;
+    if (!frame) return;
+    let probing = false, hidden = false, transition = 0, lastInteraction = 0;
+    let changes = Promise.resolve();
+    const current = () => !abort.signal.aborted && surfaceRef.current === expected && frameRef.current === frame;
+    const retire = (retry: boolean) => {
+      if (!current()) return;
+      releaseSurface(expected);
+      setFrameLoaded(false);
+      if (retry) setRetryRevision(value => value + 1);
+      else setState({ phase: "revoked", extension: state.extension });
+    };
+    const rememberFocus = () => {
+      if (ownerDocument.activeElement === frame && ownerDocument.defaultView?.navigator.userActivation?.isActive && !frame.inert) {
+        lastInteraction = Date.now();
+      }
+    };
+    const visibility = () => {
+      const next = ownerDocument.visibilityState === "hidden";
+      if (!current() || next === hidden) return;
+      hidden = next;
+      frame.inert = true;
+      if (next) {
+        if (!frameLoaded || !controller.state.activeProfile?.managedLocal) { retire(true); return; }
+        if (!keepOffscreen(frame, true, lastInteraction, () => retire(true), "page")) return;
+      } else {
+        const held = forgetOffscreen(frame);
+        if (!held || Date.now() >= held.expiresAt) { retire(true); return; }
+      }
+      const round = ++transition;
+      // Preserve order even when the owner switches back before the hide RPC settles.
+      changes = changes.then(async () => {
+        if (!current()) return;
+        const checked = await controller.getExtensionMainViewSurface(expected.id, abort.signal, next ? "hidden" : "resume",
+          next && lastInteraction ? Math.min(0xffffffff, Math.max(0, Date.now() - lastInteraction)) : undefined);
+        if (!current()) return;
+        if (!sameExtensionMainViewSurface(expected, checked)) { retire(false); return; }
+        if (!next && round === transition) frame.inert = false;
+      }).catch(() => retire(next));
+    };
+    const backgroundRequest = (event: MessageEvent) => {
+      if (!frame.inert || event.source !== frame.contentWindow || event.origin !== "null") return;
+      if (event.data?.type === "joko:extension-resource" || event.data?.type === "joko:extension-form"
+        || parseExtensionSettingsBridgeRequest(event.data) || parseExtensionLibraryBridgeRequest(event.data)) retire(true);
+    };
     const timer = window.setInterval(() => {
-      if (probing || (!settings && ownerDocument.visibilityState === "hidden")) return;
-      const request = requestRevision.current;
+      if (probing || ownerDocument.visibilityState === "hidden" || frame.inert || !current()) return;
+      const round = transition;
       probing = true;
-      void controller.getExtensionMainViewSurface(expected.id, abort.signal, settings ? undefined : true).then((current) => {
-        if (!sameExtensionMainViewSurface(expected, current)) throw new Error("Extension main view changed.");
-      }).catch(() => {
-        if (abort.signal.aborted || request !== requestRevision.current || surfaceRef.current?.id !== expected.id) return;
-        releaseSurface(expected);
-        setState({ phase: "revoked", extension: state.extension });
-        setFrameLoaded(false);
-      }).finally(() => { probing = false; });
+      void controller.getExtensionMainViewSurface(expected.id, abort.signal, settings ? undefined : true).then((checked) => {
+        if (round === transition && !sameExtensionMainViewSurface(expected, checked)) retire(false);
+      }).catch(() => { if (round === transition) retire(false); }).finally(() => { probing = false; });
     }, 15_000);
-    return () => { abort.abort(); window.clearInterval(timer); };
-  }, [controller, ownerDocument, releaseSurface, settings, state]);
+    ownerDocument.addEventListener("visibilitychange", visibility);
+    ownerDocument.defaultView?.addEventListener("blur", rememberFocus);
+    ownerDocument.defaultView?.addEventListener("message", backgroundRequest);
+    visibility();
+    return () => {
+      abort.abort(); window.clearInterval(timer); forgetOffscreen(frame);
+      ownerDocument.removeEventListener("visibilitychange", visibility);
+      ownerDocument.defaultView?.removeEventListener("blur", rememberFocus);
+      ownerDocument.defaultView?.removeEventListener("message", backgroundRequest);
+    };
+  }, [controller, frameLoaded, frameRevision, ownerDocument, releaseSurface, settings, state]);
 
   const surfaceUrl = useMemo(() => {
     if (state.phase !== "ready") return undefined;
@@ -240,7 +296,7 @@ export function ExtensionMainViewPage({
       if (abort.signal.aborted || surfaceRef.current?.id !== state.surface.id) return;
       releaseSurface(state.surface); setFrameLoaded(false); setState({ phase: "error", extension: state.extension });
     };
-    const current = () => liveOwnerRef.current === controllerOwner && surfaceRef.current?.id === state.surface.id && controller.state.activeProfile?.id === profile?.id
+    const current = () => !frame.inert && liveOwnerRef.current === controllerOwner && surfaceRef.current?.id === state.surface.id && controller.state.activeProfile?.id === profile?.id
       && controller.state.activeProfile?.serverId === profile?.serverId && controller.state.activeProfile?.endpointPublicKey === profile?.endpointPublicKey
       && controller.state.activeProfile?.origin === profile?.origin;
     let fetcher: typeof globalThis.fetch | undefined;
@@ -287,7 +343,7 @@ export function ExtensionMainViewPage({
     const desktopLibrary = window.jokoDesktop?.capabilities.includes("extension.libraryGestures") === true
       ? window.jokoDesktop.extensionLibraries
       : undefined;
-    const current = (): boolean => bridgeEpoch.current === epoch && surfaceRef.current?.id === state.surface.id
+    const current = (): boolean => !frame.inert && bridgeEpoch.current === epoch && surfaceRef.current?.id === state.surface.id
       && frameRef.current === frame && frame.isConnected && liveOwnerRef.current === controllerOwner && !abort.signal.aborted;
     const ensureLibrary = async (): Promise<ExtensionLibrarySessionView> => {
       const existing = libraryRef.current;
@@ -490,7 +546,7 @@ export function ExtensionMainViewPage({
     const profile = controller.state.activeProfile, seen = new Set<string>(), pending = new Set<AbortController>();
     let closed = false, faulted = false, queue: Promise<unknown> = Promise.resolve();
     let faultedRouting: PendingExtensionSettingsOperation | undefined;
-    const current = () => !closed && liveOwnerRef.current === controllerOwner && frameRef.current === frame && frame.isConnected && surfaceRef.current?.id === state.surface.id
+    const current = () => !frame.inert && !closed && liveOwnerRef.current === controllerOwner && frameRef.current === frame && frame.isConnected && surfaceRef.current?.id === state.surface.id
       && controller.state.activeProfile?.id === profile?.id && controller.state.activeProfile?.serverId === profile?.serverId
       && controller.state.activeProfile?.origin === profile?.origin && controller.state.activeProfile?.endpointPublicKey === profile?.endpointPublicKey;
     const resume = (original: PendingExtensionSettingsOperation) => {
@@ -593,7 +649,7 @@ export function ExtensionMainViewPage({
     const frame = frameRef.current, owner = ownerDocument.defaultView;
     if (state.phase !== "ready" || !frame || !owner) return;
     const abort = new AbortController(), seen = new Set<string>();
-    const current = () => !abort.signal.aborted && liveOwnerRef.current === controllerOwner && frameRef.current === frame
+    const current = () => !frame.inert && !abort.signal.aborted && liveOwnerRef.current === controllerOwner && frameRef.current === frame
       && frame.isConnected && surfaceRef.current?.id === state.surface.id;
     const listener = async (event: MessageEvent) => {
       const msg = event.data;
@@ -637,7 +693,7 @@ export function ExtensionMainViewPage({
     });
   };
   const reload = (): void => {
-    if (state.phase !== "ready") return;
+    if (state.phase !== "ready" || frameRef.current?.inert) return;
     const expected = state.surface;
     void controller.getExtensionMainViewSurface(expected.id).then((current) => {
       if (surfaceRef.current?.id !== expected.id) return;

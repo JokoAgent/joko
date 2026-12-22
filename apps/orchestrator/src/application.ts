@@ -176,6 +176,7 @@ import { defaultAcpGlobalSkillDirs } from "./extension-acp-skills.js";
 import { readSharedEngineQuota } from "./extension-engine-shared-quota.js";
 import { ExtensionProjectPolicies } from "./extension-project-policy.js";
 import { ExtensionLibraryManager } from "./extension-library-manager.js";
+import { PluginViewRetention } from "./plugin-view-retention.js";
 import { ExtensionMainViewManager } from "./extension-main-view-manager.js";
 import { ExtensionTaskViewDispatcher, extensionTaskViewInstallation, localExtensionTaskViewSession } from "./extension-task-view-dispatcher.js";
 import { ExtensionSettingsManager } from "./extension-settings.js";
@@ -1383,7 +1384,9 @@ export async function createOrchestratorApplication(
   const stopExtensionLibraryAuthorityNotifications = extensionCatalog.onAuthorityChanged((extensionIds) => {
     extensionLibraries.signalAuthorityChanges(extensionIds);
   });
+  const pluginViewRetention = new PluginViewRetention();
   const extensionMainViews = new ExtensionMainViewManager({
+    retention: pluginViewRetention,
     resources: piResources,
     rootDirectory: join(config.dataDirectory, "extension-main-views"),
     onSurfaceRevoked: (surfaceId, connectionId) => {
@@ -2895,7 +2898,7 @@ export async function createOrchestratorApplication(
     suppressSessionNotifications: (sessionId) => suppressPrivateSessionNotifications(sessionId)
   });
   let partnerRoutines: PartnerRoutineManager | undefined;
-  mcpApps = new McpAppsManager({ store, vault: credentialVault, config: (id, sessionId) => mcpRouter.appServerConfig(id, sessionId),
+  mcpApps = new McpAppsManager({ store, retention: pluginViewRetention, vault: credentialVault, config: (id, sessionId) => mcpRouter.appServerConfig(id, sessionId),
     redact: value => credentials.redactText(value),
     authorizeTool: (sessionId, serverId, toolName, args, signal) => sessionHost.authorizeMcpAppTool(sessionId, serverId, toolName, args, signal),
     sendMessage: (sessionId, serverId, content, guard) => sessionHost.enqueueMcpAppMessage(sessionId, serverId, content, guard),

@@ -1292,6 +1292,14 @@ describe("Connect Extension catalog boundary", () => {
     const heartbeat = context({ [contract.EXTENSION_MAIN_VIEW_KEEPALIVE_HEADER]: "1" });
     await invoke(services.extension.getExtensionMainViewSurface, { surfaceId: nativeSurface.id }, heartbeat);
     expect(getSurface).toHaveBeenCalledWith(nativeSurface.id, connection.id, "visible", heartbeat.signal);
+    for (const windowHidden of [true, false]) {
+      const transition = context({});
+      const response = await invoke<contract.GetExtensionMainViewSurfaceResponse>(services.extension.getExtensionMainViewSurface, {
+        surfaceId: nativeSurface.id, windowHidden, interactionAgeMs: 42
+      }, transition);
+      expect(response.windowHidden).toBe(windowHidden);
+      expect(getSurface).toHaveBeenCalledWith(nativeSurface.id, connection.id, windowHidden ? "hidden" : "resume", transition.signal, 42);
+    }
     const closed = await invoke<contract.CloseExtensionMainViewResponse>(services.extension.closeExtensionMainView, {
       surfaceId: nativeSurface.id
     });

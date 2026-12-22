@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { PluginViewRetention } from "./plugin-view-retention.js";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -80,6 +81,7 @@ export class ExtensionMainViewError extends Error {
 }
 
 export interface ExtensionMainViewManagerOptions {
+  readonly retention?: PluginViewRetention;
   readonly resources: Pick<PiResourceManager, "acquireInstalledPackage">;
   readonly rootDirectory: string;
   readonly now?: () => number;
@@ -103,6 +105,7 @@ interface ActiveSurface {
   readonly lease: PiInstalledPackageLease;
   readonly assertAuthorityCurrent: () => void | Promise<void>;
   expiresAt: number;
+  background?: { expiresAt: number; release(): void };
   readonly lifetime: AbortController;
 }
 
@@ -198,6 +201,7 @@ export class ExtensionMainViewManager {
   readonly #maximumSurfaces: number;
   readonly #maximumAssetBytes: number;
   readonly #onSurfaceRevoked: ExtensionMainViewManagerOptions["onSurfaceRevoked"];
+  readonly #retention: PluginViewRetention;
   readonly #surfaces = new Map<string, ActiveSurface>();
   #tail: Promise<void> = Promise.resolve();
   #expirationTimer?: NodeJS.Timeout;
@@ -209,6 +213,7 @@ export class ExtensionMainViewManager {
       throw new Error("Extension main-view root must be a normalized absolute path.");
     }
     this.#resources = options.resources;
+    this.#retention = options.retention ?? new PluginViewRetention();
     this.#rootDirectory = options.rootDirectory;
     this.#now = options.now ?? Date.now;
     this.#ttlMs = positiveInteger(options.ttlMs ?? DEFAULT_TTL_MS, "Extension main-view TTL");
@@ -409,7 +414,7 @@ export class ExtensionMainViewManager {
     return new TextDecoder("utf-8", { fatal: true }).decode(html);
   }
 
-  async getSurface(surfaceId: string, connectionId: string, renew?: "publisher" | "visible", signal?: AbortSignal): Promise<ExtensionMainViewSurface> {
+  async getSurface(surfaceId: string, connectionId: string, renew?: "publisher" | "visible" | "hidden" | "resume", signal?: AbortSignal, interactionAgeMs?: number): Promise<ExtensionMainViewSurface> {
     this.#assertReady();
     if (!SURFACE_ID.test(surfaceId) || !SAFE_CONNECTION_ID.test(connectionId)) {
       throw new ExtensionMainViewError(404, "Extension main view not found.");
@@ -430,12 +435,42 @@ export class ExtensionMainViewManager {
       }
       signal?.throwIfAborted();
       const publisher = surface.authority.routineEvents !== undefined || surface.authority.runtime !== undefined;
-      if (renew === "visible" && !publisher && surface.authority.settings === undefined) {
-        const now = this.#now();
-        if (this.#closed || surface.expiresAt <= now) {
-          await this.#destroy(surface);
-          throw new ExtensionMainViewError(410, "Extension main view was revoked.");
+      const now = this.#now();
+      if (this.#closed || surface.expiresAt <= now || (surface.background && surface.background.expiresAt <= now)) {
+        await this.#destroy(surface);
+        throw new ExtensionMainViewError(410, "Extension main view was revoked.");
+      }
+      if (publisher && (renew === "hidden" || renew === "resume")) {
+        throw new ExtensionMainViewError(404, "Extension main view not found.");
+      }
+      if (renew === "hidden") {
+        if (!surface.background) {
+          // A repeated transition or a late foreground probe cannot extend the deadline.
+          const expiresAt = Math.min(now + 60_000, surface.expiresAt);
+          const timer = setTimeout(() => { void this.#expire(); }, expiresAt - now);
+          timer.unref();
+          const entry = {
+            since: now, lastInteraction: interactionAgeMs === undefined ? 0 : now - interactionAgeMs,
+            close: () => {
+              // Expiration runs after the current surface mutation releases its turn.
+              if (surface.background) surface.background.expiresAt = 0;
+              void this.#expire();
+            }
+          };
+          surface.background = { expiresAt, release: () => { clearTimeout(timer); this.#retention.release(entry); } };
+          const oldest = this.#retention.retain(entry);
+          if (oldest === entry) {
+            await this.#destroy(surface);
+            throw new ExtensionMainViewError(410, "Extension main view was released.");
+          }
+          if (oldest) await oldest.close();
         }
+      } else if (surface.background) {
+        if (renew !== "resume") throw new ExtensionMainViewError(404, "Extension main view not found.");
+        surface.background.release();
+        delete surface.background;
+      }
+      if ((renew === "visible" || renew === "resume") && !publisher && surface.authority.settings === undefined) {
         surface.expiresAt = Math.max(surface.expiresAt, now + this.#ttlMs);
       } else if (renew === "publisher" && publisher) {
         surface.expiresAt = this.#now() + this.#ttlMs;
@@ -460,7 +495,7 @@ export class ExtensionMainViewManager {
   isSurfaceCurrent(surfaceId: string, connectionId: string): boolean {
     const surface = this.#surfaces.get(surfaceId);
     return !this.#closed && surface !== undefined && surface.connectionId === connectionId
-      && !surface.lifetime.signal.aborted && surface.expiresAt > this.#now();
+      && !surface.background && !surface.lifetime.signal.aborted && surface.expiresAt > this.#now();
   }
 
   async serve(input: {
@@ -480,7 +515,7 @@ export class ExtensionMainViewManager {
       await this.#destroyExpired(now);
       if (!SURFACE_ID.test(input.surfaceId) || !TOKEN.test(input.token)) throw new ExtensionMainViewError(404, "Extension main view not found.");
       const surface = this.#surfaces.get(input.surfaceId);
-      if (surface === undefined || !timingSafeEqual(surface.tokenDigest, tokenDigest(input.token))) {
+      if (surface === undefined || surface.background || !timingSafeEqual(surface.tokenDigest, tokenDigest(input.token))) {
         throw new ExtensionMainViewError(404, "Extension main view not found.");
       }
       if (surface.lifetime.signal.aborted) throw new ExtensionMainViewError(410, "Extension main view was revoked.");
@@ -639,10 +674,13 @@ export class ExtensionMainViewManager {
   }
 
   async #destroyExpired(now: number): Promise<void> {
-    for (const surface of [...this.#surfaces.values()]) if (surface.expiresAt <= now) await this.#destroy(surface);
+    for (const surface of [...this.#surfaces.values()]) {
+      if (surface.expiresAt <= now || (surface.background && surface.background.expiresAt <= now)) await this.#destroy(surface);
+    }
   }
 
   async #destroy(surface: ActiveSurface): Promise<void> {
+    surface.background?.release();
     surface.lifetime.abort();
     if (this.#surfaces.get(surface.id) === surface) {
       this.#surfaces.delete(surface.id);

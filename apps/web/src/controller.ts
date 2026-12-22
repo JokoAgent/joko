@@ -5956,7 +5956,7 @@ export function useAppController(): AppController {
       catalogGateway().openExtensionTaskView(extensionId, expectedRevision, sessionId, signal),
     watchExtensionTaskViews: async (focusedSessionId, signal, onOpen) =>
       catalogGateway().watchExtensionTaskViews(focusedSessionId, signal, onOpen),
-    getExtensionMainViewSurface: async (surfaceId, signal, keepAlive) => catalogGateway().getExtensionMainViewSurface(surfaceId, signal, keepAlive),
+    getExtensionMainViewSurface: async (surfaceId, signal, keepAlive, interactionAgeMs) => catalogGateway().getExtensionMainViewSurface(surfaceId, signal, keepAlive, interactionAgeMs),
     requestExtensionForm: (surfaceId, spec, signal) => catalogGateway().requestExtensionForm(surfaceId, spec, signal),
     closeExtensionMainView: async (surfaceId, signal) => catalogGateway().closeExtensionMainView(surfaceId, signal),
     getExtensionLibraryOverview: async (extensionId, expectedRevision, signal) =>

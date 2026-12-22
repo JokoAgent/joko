@@ -8180,13 +8180,17 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return mapExtensionMainViewSurface(response.surface);
   }
 
-  async getExtensionMainViewSurface(surfaceId: string, signal?: AbortSignal, keepAlive?: true): Promise<ExtensionMainViewSurfaceView> {
+  async getExtensionMainViewSurface(surfaceId: string, signal?: AbortSignal, keepAlive?: true | "hidden" | "resume", interactionAgeMs?: number): Promise<ExtensionMainViewSurfaceView> {
     const scope = this.captureActionScope(signal);
+    const windowHidden = typeof keepAlive === "string" ? keepAlive === "hidden" : undefined;
     const response = await createClient(ExtensionService, scope.transport).getExtensionMainViewSurface(
-      { surfaceId },
-      { signal: scope.signal, ...(keepAlive ? { headers: { [EXTENSION_MAIN_VIEW_KEEPALIVE_HEADER]: "1" } } : {}) }
+      { surfaceId, windowHidden, interactionAgeMs },
+      { signal: scope.signal, ...(keepAlive === true ? { headers: { [EXTENSION_MAIN_VIEW_KEEPALIVE_HEADER]: "1" } } : {}) }
     );
     scope.signal.throwIfAborted();
+    if (windowHidden !== undefined && response.windowHidden !== windowHidden) {
+      throw new GatewayError("The host did not acknowledge the plugin page visibility change.");
+    }
     if (response.surface === undefined) throw new GatewayError("Orchestrator returned an empty Extension main-view probe.");
     return mapExtensionMainViewSurface(response.surface);
   }

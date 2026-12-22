@@ -14,6 +14,7 @@ import type { McpAppRecord, McpAppDocument } from './types.js';
 import { MCP_APP_LINK_GRANT_MS, type McpAppLinkAuthorization } from './types.js';
 import type { McpAppMessageGuard } from './message.js';
 import { AppConnection, type AppServerConfig } from './connection.js';
+import { PluginViewRetention } from '../plugin-view-retention.js';
 import { readPluginPage } from './plugin.js';
 import { withAppTheme } from './theme.js';
 import { stateKey, stateLimits, stateSnapshot, StateError, type ViewStateStorage } from './view-state.js';
@@ -29,6 +30,7 @@ import {
 } from './protocol.js';
 
 export interface McpAppsHostDeps {
+  readonly retention?: PluginViewRetention;
   owner(): object | undefined;
   config(id: string, sessionId: string): AppServerConfig | undefined;
   /** Desktop injects an owner-scoped vault key so revisions survive restarts. */
@@ -130,7 +132,7 @@ interface View {
   stateEnabled?: boolean;
   suspended?: {
     active: Promise<void>; release(): void; count: number; bytes: number;
-    hidden: boolean; since: number; expiresAt: number; lastInteraction: number;
+    hidden: boolean; expiresAt: number;
   };
   assets?: { used: number; pending: number; generation: number };
   lifetime: AbortController;
@@ -191,7 +193,10 @@ export class McpAppsHost {
   >();
   private readonly connectionIds = new WeakMap<AppConnection, string>();
   private sweepTimer?: ReturnType<typeof setInterval>;
-  constructor(private readonly deps: McpAppsHostDeps) {}
+  private readonly retention: PluginViewRetention;
+  constructor(private readonly deps: McpAppsHostDeps) {
+    this.retention = deps.retention ?? new PluginViewRetention();
+  }
 
   serverRevision(config: AppServerConfig): string {
     return appServerRevision(config, this.deps.revisionKey?.());
@@ -803,17 +808,13 @@ export class McpAppsHost {
     const active = new Promise<void>(resolve => { resume = resolve; });
     const expiry = setTimeout(() => { void this.disposeView(id, view, true).catch(() => {}); }, expiresAt - now);
     expiry.unref();
-    view.suspended = { active, hidden, since, expiresAt, lastInteraction, count: 0, bytes: 0,
-      release: () => { clearTimeout(expiry); resume(); } };
-    if (!plugin) return;
-    // The host applies the same two-card bound across windows of this owner.
-    const retained = [...this.views].flatMap(([key, item]) =>
-      item.owner === view.owner && !item.disposal && item.suspended && item.connection.config.transport === 'plugin'
-        ? [{ key, item, held: item.suspended }] : []);
-    if (retained.length > 2) {
-      const oldest = retained.sort((a, b) => a.held.lastInteraction - b.held.lastInteraction || a.held.since - b.held.since)[0]!;
-      await this.disposeView(oldest.key, oldest.item, true);
-      if (oldest.item === view) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
+    const entry = { since, lastInteraction, close: () => this.disposeView(id, view, true) };
+    view.suspended = { active, hidden, expiresAt, count: 0, bytes: 0,
+      release: () => { clearTimeout(expiry); this.retention.release(entry); resume(); } };
+    if (plugin) {
+      const oldest = this.retention.retain(entry);
+      if (oldest) await oldest.close();
+      if (oldest === entry) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
     }
   }
 

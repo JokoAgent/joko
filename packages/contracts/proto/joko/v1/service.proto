@@ -3305,10 +3305,14 @@ message SetDesktopExtensionHostLocaleResponse {}
 
 message GetExtensionMainViewSurfaceRequest {
   string surface_id = 1;
+  // Presence identifies a foreground/background transition, not a periodic probe.
+  optional bool window_hidden = 2;
+  optional uint32 interaction_age_ms = 3;
 }
 
 message GetExtensionMainViewSurfaceResponse {
   ExtensionMainViewSurface surface = 1;
+  optional bool window_hidden = 2;
 }
 
 message CloseExtensionMainViewRequest {

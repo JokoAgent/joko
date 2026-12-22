@@ -7227,7 +7227,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   openExtensionTaskView(extensionId: string, expectedRevision: bigint, sessionId: string, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   watchExtensionTaskViews(focusedSessionId: string | undefined, signal: AbortSignal,
     onOpen: (event: ExtensionTaskViewOpenView) => void): Promise<void>;
-  getExtensionMainViewSurface(surfaceId: string, signal?: AbortSignal, keepAlive?: true): Promise<ExtensionMainViewSurfaceView>;
+  getExtensionMainViewSurface(surfaceId: string, signal?: AbortSignal, keepAlive?: true | "hidden" | "resume", interactionAgeMs?: number): Promise<ExtensionMainViewSurfaceView>;
   requestExtensionForm(surfaceId: string, spec: import("@joko/contracts").ExtensionFormSpec, signal: AbortSignal): Promise<import("@joko/contracts").RequestExtensionFormResponse>;
   closeExtensionMainView(surfaceId: string, signal?: AbortSignal): Promise<boolean>;
   getExtensionLibraryOverview(extensionId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<ExtensionLibraryOverviewView>;

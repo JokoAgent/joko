@@ -6384,15 +6384,17 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
       const surfaceId = nonBlankRequest(request.surfaceId, "surface_id");
       const renew = context.requestHeader.get(contract.EXTENSION_MAIN_VIEW_KEEPALIVE_HEADER) === "1";
-      const surface = await extensionMainViewEffect(() => renew
-        ? views.getSurface(surfaceId, connection.id, "visible", context.signal)
-        : views.getSurface(surfaceId, connection.id));
+      const transition = request.windowHidden === undefined ? undefined : request.windowHidden ? "hidden" : "resume";
+      const surface = await extensionMainViewEffect(() => transition
+        ? views.getSurface(surfaceId, connection.id, transition, context.signal, request.interactionAgeMs)
+        : renew ? views.getSurface(surfaceId, connection.id, "visible", context.signal)
+          : views.getSurface(surfaceId, connection.id));
       const projected = mapExtensionMainViewSurface(surface);
       if (projected.settings && projected.mobileSettings) {
         context.signal.throwIfAborted(); dependencies.connections.fence(connection);
         projected.hostLocale = application.desktopExtensionContext?.desktopHostLocale;
       }
-      return { surface: projected };
+      return { surface: projected, windowHidden: request.windowHidden };
     },
     closeExtensionMainView: async (request, context) => {
       const connection = authenticate(context);

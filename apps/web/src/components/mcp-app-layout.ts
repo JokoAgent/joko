@@ -92,11 +92,11 @@ export function reserveAppFrame(element: HTMLElement, owner: string) {
 }
 
 export function keepOffscreen(
-  element: HTMLElement, hidden: boolean, lastInteraction: number, release: () => void,
+  element: HTMLElement, hidden: boolean, lastInteraction: number, release: () => void, kind: "card" | "page" = "card",
 ): RetainedFrame | undefined {
   const prior = invisible.get(element);
   if (prior) return prior;
-  const since = Date.now(), duration = hidden ? 30_000 : 5_000;
+  const since = Date.now(), duration = !hidden ? 5_000 : kind === "page" ? 60_000 : 30_000;
   const expire = () => { forgetOffscreen(element); release(); };
   const timer = setTimeout(expire, duration);
   const entry: RetainedFrame = { since, hidden, lastInteraction, expiresAt: since + duration,

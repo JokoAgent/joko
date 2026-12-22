@@ -246,6 +246,63 @@ describe("ExtensionMainViewManager", () => {
       expect(revoked).toHaveBeenLastCalledWith(first.id, "connection-a");
     } finally { await f.manager.close(); }
   });
+  it("retains the original hidden page for at most a minute and denies background reads and renewal", async () => {
+    let now = 1_000_000;
+    const revoked = vi.fn(), f = await fixture({ now: () => now, ttlMs: 180_000, onSurfaceRevoked: revoked });
+    try {
+      const first = await f.manager.open({ authority, connectionId: "connection-a", assertAuthorityCurrent: () => undefined });
+      const probe = (mode?: "visible" | "resume" | "hidden") => f.manager.getSurface(first.id, "connection-a", mode);
+      const [, surfaceId, token, entry] = /main-views\/([^/]+)\/([^/]+)\/(.+)$/u.exec(first.endpoint)!;
+      const asset = () => f.manager.serve({ surfaceId: surfaceId!, token: token!, assetPath: entry!, method: "GET" });
+      await expect(probe("hidden")).resolves.toEqual(first);
+      expect(f.manager.isSurfaceCurrent(first.id, "connection-a")).toBe(false);
+      await expect(asset()).rejects.toMatchObject({ statusCode: 404 });
+      await expect(probe()).rejects.toMatchObject({ statusCode: 404 });
+      await expect(probe("visible")).rejects.toMatchObject({ statusCode: 404 });
+      await expect(f.manager.getSurface(first.id, "connection-b", "resume")).rejects.toMatchObject({ statusCode: 404 });
+      now += 59_999;
+      await expect(probe("resume")).resolves.toEqual({ ...first, expiresAt: now + 180_000 });
+      expect(f.manager.isSurfaceCurrent(first.id, "connection-a")).toBe(true);
+      await expect(asset()).resolves.toMatchObject({ status: 200 });
+      await probe("hidden");
+      now += 59_999;
+      await probe("hidden");
+      now += 1;
+      await expect(probe("resume")).rejects.toMatchObject({ statusCode: 404 });
+      expect(revoked).toHaveBeenCalledExactlyOnceWith(first.id, "connection-a");
+      await expect(asset()).rejects.toMatchObject({ statusCode: 404 });
+    } finally { await f.manager.close(); }
+  });
+
+  it("evicts only the least recently used hidden page when the Home spans several windows", async () => {
+    const revoked = vi.fn(), f = await fixture({ onSurfaceRevoked: revoked });
+    try {
+      const open = async (connectionId: string, age: number) => {
+        const surface = await f.manager.open({ authority, connectionId, assertAuthorityCurrent: () => undefined });
+        await f.manager.getSurface(surface.id, connectionId, "hidden", undefined, age);
+        return surface.id;
+      };
+      const recent = await open("connection-a", 5);
+      const older = await open("connection-b", 90_000);
+      const third = await open("connection-c", 200);
+      await expect(f.manager.getSurface(older, "connection-b", "resume")).rejects.toMatchObject({ statusCode: 404 });
+      await expect(f.manager.getSurface(recent, "connection-a", "resume")).resolves.toMatchObject({ id: recent });
+      await expect(f.manager.getSurface(third, "connection-c", "resume")).resolves.toMatchObject({ id: third });
+      expect(revoked).toHaveBeenCalledExactlyOnceWith(older, "connection-b");
+    } finally { await f.manager.close(); }
+  });
+
+  it("does not restore a hidden surface after its original package is revoked", async () => {
+    const f = await fixture();
+    try {
+      const first = await f.manager.open({ authority, connectionId: "connection-a", assertAuthorityCurrent: () => undefined });
+      await f.manager.getSurface(first.id, "connection-a", "hidden");
+      f.setCurrent(false);
+      await expect(f.manager.getSurface(first.id, "connection-a", "resume")).rejects.toMatchObject({ statusCode: 410 });
+      expect(f.manager.surfaceLifetime(first.id, "connection-a")).toBeUndefined();
+    } finally { await f.manager.close(); }
+  });
+
   it("allows independent surfaces only on the exact declared multiple-view generation", async () => {
     const f = await fixture(), multi = { ...authority, mainView: { ...authority.mainView, open: "sidebar" as const, side: "left" as const, multiple: true as const } };
     f.setSurfaceManifest(multi.mainView);

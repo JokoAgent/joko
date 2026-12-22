@@ -35,6 +35,7 @@ const LEGACY_CARD_SCOPE = "mcp-app-cards";
 const CARD_ID = /^mcp-app:[a-f0-9-]{36}$/u;
 const cardSettingKey = (cardId: string): string => `runtime.mcp-app-card.${cardId}`;
 interface Options {
+  readonly retention?: import("../plugin-view-retention.js").PluginViewRetention;
   readonly store: OperationalStore;
   readonly vault: CredentialVault;
   readonly config: (serverId: string, sessionId: string) => AppServerConfig | undefined;
@@ -64,6 +65,7 @@ export class McpAppsManager {
     const revisionKey = options.vault.open(key, reference);
     this.#migrateCards();
     this.host = new McpAppsHost({
+      retention: options.retention,
       owner: () => this.#closed ? undefined : this.#owner,
       revisionKey: () => revisionKey,
       config: options.config,

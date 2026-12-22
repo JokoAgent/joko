@@ -79,6 +79,19 @@ describe("mounted Extension Library main-view bridge", () => {
       const abandoned = ask(); expect((await nextWatch.next()).value?.spec?.title).toBe("Review settings");
       stopNext.abort(); expect(await abandoned).toEqual({ ok: true, outcome: "cancel" });
     } finally { stop.abort(); stopNext.abort(); }
+
+    const { surface } = await api.openExtensionMainView({ extensionId: extension.extensionId, expectedRevision: extension.revision });
+    if (!surface) throw new Error("Missing Desktop plugin page.");
+    const surfaceId = surface.surfaceId;
+    try {
+      await expect(api.getExtensionMainViewSurface({ surfaceId, windowHidden: true, interactionAgeMs: 200 }))
+        .resolves.toMatchObject({ surface: { surfaceId }, windowHidden: true });
+      await expect(api.getExtensionMainViewSurface({ surfaceId })).rejects.toMatchObject({ code: Code.NotFound });
+      await expect(manager.clients.extension.getExtensionMainViewSurface({ surfaceId, windowHidden: false }))
+        .rejects.toMatchObject({ code: Code.NotFound });
+      await expect(api.getExtensionMainViewSurface({ surfaceId, windowHidden: false }))
+        .resolves.toMatchObject({ surface: { surfaceId, endpoint: surface.endpoint }, windowHidden: false });
+    } finally { await api.closeExtensionMainView({ surfaceId }); }
   }, 60_000);
 
   mountedIt("can choose a fresh Library location after cancelling a pending location check", async () => {
