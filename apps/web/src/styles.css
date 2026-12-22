@@ -5631,6 +5631,9 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 /* Remote Host settings */
 .remote-host-target-card { display: grid; gap: 16px; padding-block: 14px; }
 .remote-host-target-card > .field { max-width: 320px; }
+.paired-device-ssh { display: grid; min-width: 0; gap: 12px; }
+.paired-device-ssh .field { max-width: min(100%, 400px); }
+.paired-device-ssh .ssh-key-fingerprint { overflow-wrap: anywhere; color: var(--text-muted); }
 .remote-host-target-card .select-control,
 .remote-workspace-binding input,
 .remote-workspace-binding .select-control {

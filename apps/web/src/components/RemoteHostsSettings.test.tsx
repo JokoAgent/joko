@@ -2,6 +2,8 @@
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
+import { DeviceSshGrantSchema } from "@joko/contracts";
 import { Code, ConnectError } from "@connectrpc/connect";
 
 import type { AppController } from "../controller.js";
@@ -42,6 +44,37 @@ it("uses one authoritative catalog stream and keeps an edited root through snaps
   await act(async () => fixture.importResult.resolve([ready]));
   expect(document.querySelectorAll(".remote-host-row")).toHaveLength(0);
   expect(root.value).toBe("/home/joko/unsaved");
+});
+
+it("reviews a paired computer without enrolling and confirms only an explicit withdrawal", async () => {
+  const fixture = await mountSettings({ strict: true });
+  const source = { id: "paired", name: "Named device", deviceId: "controller", origin: "https://example.test", serverId: "peer" };
+  const fingerprint = "SHA256:" + "K".repeat(43);
+  const grant = create(DeviceSshGrantSchema, { controllerDeviceId: source.deviceId, targetDeviceId: "studio", targetName: "Studio",
+    authority: "approval", fingerprint, endpoint: { reachable: true, addresses: ["studio.local"], port: 2222, user: "fixture",
+      hostKeys: [{ algorithm: "ssh-ed25519", fingerprint: "SHA256:" + "H".repeat(43) }] } });
+  const request = vi.fn(async (_id: string, change?: { authority: string; publicKey?: string }) =>
+    change ? { ...grant, fingerprint: "" } : grant);
+  const controller = { ...fixture.controller, pairedSsh: { sources: [source], localDeviceId: "local", open: () => ({
+    source, request, assertCurrent: vi.fn()
+  }) } };
+  await fixture.render(controller);
+  await fixture.publish([]);
+  await act(async () => button("Review access").click());
+  expect(request).toHaveBeenCalledWith("");
+  expect(document.body.textContent).toContain("Account fixture · Port 2222");
+  expect(document.body.textContent).toContain(grant.endpoint!.hostKeys[0]!.fingerprint);
+  expect(button("Register and connect").disabled).toBe(false);
+  await act(async () => button("Withdraw key").click());
+  expect(button("Register and connect").disabled).toBe(true);
+  await act(async () => button("Cancel").click());
+  expect(request).toHaveBeenCalledOnce();
+  await act(async () => button("Withdraw key").click());
+  await act(async () => button("Confirm").click());
+  expect(request).toHaveBeenLastCalledWith("studio", { authority: "approval" });
+  expect(controller.createRemoteHost).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("Key withdrawn");
+  expect(document.body.textContent).not.toContain(fingerprint);
 });
 
 it("shows both SSH fingerprints and submits the observed key only after confirmation", async () => {

@@ -386,6 +386,7 @@ import {
   RemoteHostChangeKind,
   RemoteHostFailureCode,
   RemoteHostService,
+  DeviceSshService,
   RemoteHostSource,
   RemoteHostStatus,
   RetryState,
@@ -1223,6 +1224,8 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   watchPairedDraftPresence?(onChange: (state: PairedDraftPresenceState) => void, signal: AbortSignal): (() => void) | undefined;
   externalSessionImport?(signal?: AbortSignal): ExternalSessionImportClient | undefined;
   taskCopyChannel?(signal?: AbortSignal): import("./task-copy-ui.js").TaskCopyChannel;
+  deviceSshGrant?(targetDeviceId: string, signal: AbortSignal,
+    change?: { authority: string; publicKey?: string }): Promise<import("@joko/contracts").DeviceSshGrant>;
   readSetupOverrides?(signal: AbortSignal, requireSetupItems?: boolean, receiving?: boolean): Promise<import("@joko/contracts").SetupSettingsOverrides | undefined>;
   readSetupGlobalSkills?(signal: AbortSignal): Promise<readonly SkillDescriptorView[] | undefined>;
   readSetupExtensionPackages?(receiving: boolean, signal: AbortSignal): Promise<readonly SetupExtensionPackage[] | undefined>;
@@ -12834,6 +12837,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       ...(draft.agentProxy ? { agentProxy: protoRemoteHostAgentProxy(draft.agentProxy) } : {})
     }, remoteHostRpcOptions(this.#abort?.signal));
     return requireRemoteHost(response.host);
+  }
+
+  async deviceSshGrant(targetDeviceId: string, signal: AbortSignal,
+    change?: { authority: string; publicKey?: string }) {
+    const client = createClient(DeviceSshService, this.setupTransport());
+    const options = { signal, timeoutMs: 15_000 };
+    const { grant } = change
+      ? await client.changeDeviceSshGrant({ targetDeviceId, expectedAuthority: change.authority,
+        change: change.publicKey === undefined ? { case: "withdraw", value: true } : { case: "publicKey", value: change.publicKey } }, options)
+      : await client.readDeviceSshGrant({ targetDeviceId }, options);
+    if (!grant || !grant.authority || !grant.targetDeviceId || grant.controllerDeviceId !== this.#profile?.deviceId
+      || targetDeviceId && targetDeviceId !== grant.targetDeviceId) throw new GatewayError("The paired SSH computer changed.");
+    return grant;
   }
 
   async listSetupSshEnrollments(targetId: string, signal: AbortSignal) {

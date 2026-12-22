@@ -1,7 +1,8 @@
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
-import type { Transport } from "@connectrpc/connect";
+import { createRouterTransport, type Transport } from "@connectrpc/connect";
 import {
   CapabilitySupport,
+  DeviceSshService,
   BeginCredentialUploadResponseSchema,
   CreateRemoteHostResponseSchema,
   EntityKind,
@@ -38,6 +39,38 @@ import type { AppSnapshot } from "./model.js";
 
 describe("Remote Host gateway", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("binds discovery, enrollment and withdrawal to the paired profile and original SSH target over Connect", async () => {
+    let controllerDeviceId = "controller", targetDeviceId = "desktop";
+    const grant = () => ({ controllerDeviceId, targetDeviceId, authority: "approval" });
+    const edits: unknown[] = [];
+    const transport = createRouterTransport(router => router.service(DeviceSshService, {
+      readDeviceSshGrant: request => {
+        expect(request.targetDeviceId === "" || request.targetDeviceId === "desktop").toBe(true);
+        return { grant: grant() };
+      },
+      changeDeviceSshGrant: request => {
+        expect(request.targetDeviceId).toBe("desktop");
+        expect(request.expectedAuthority).toBe("approval");
+        edits.push(request.change);
+        return { grant: grant() };
+      }
+    }));
+    const paired = createOrchestratorGateway(
+      { id: "paired", deviceId: "controller", name: "Desktop", origin: "http://127.0.0.1:4318", serverId: "paired-server" },
+      "test-pairing", {}, () => transport
+    );
+    const signal = new AbortController().signal;
+    expect(await paired.deviceSshGrant!("", signal)).toMatchObject(grant());
+    await paired.deviceSshGrant!("desktop", signal, { authority: "approval", publicKey: "public" });
+    await paired.deviceSshGrant!("desktop", signal, { authority: "approval" });
+    expect(edits).toEqual([{ case: "publicKey", value: "public" }, { case: "withdraw", value: true }]);
+    controllerDeviceId = "other";
+    await expect(paired.deviceSshGrant!("", signal)).rejects.toThrow("paired SSH computer changed");
+    controllerDeviceId = "controller"; targetDeviceId = "swapped";
+    await expect(paired.deviceSshGrant!("desktop", signal)).rejects.toThrow("paired SSH computer changed");
+    paired.disconnect();
+  });
 
   it("uses the generated SSH directory contract and rejects a listing for another Host revision", async () => {
     const requests: any[] = [];

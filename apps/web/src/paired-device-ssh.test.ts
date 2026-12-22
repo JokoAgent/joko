@@ -1,0 +1,139 @@
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { createHash } from "node:crypto";
+import { DeviceSshGrantSchema, PrepareDeviceSshIdentityRequestSchema, PrepareDeviceSshIdentityResponseSchema } from "@joko/contracts";
+import { describe, expect, it, vi } from "vitest";
+import type { RemoteHostDraft, RemoteHostView } from "./model.js";
+import { connectPairedSsh, withdrawPairedSsh, type PairedSshReview } from "./paired-device-ssh.js";
+
+const source = { id: "profile", name: "Desktop", serverId: "server", deviceId: "controller", origin: "https://example.test" };
+const target = { id: "project", revision: 17n };
+const publicKey = "ssh-ed25519 " + "A".repeat(68);
+const keyId = "joko-device-" + createHash("sha256").update(JSON.stringify(["local", "server", "controller", "desktop"])).digest("hex").slice(0, 24);
+const keyFingerprint = "SHA256:" + "K".repeat(43);
+const hostFingerprint = "SHA256:" + "H".repeat(43);
+
+function fixture() {
+  const events: string[] = [];
+  let active = true;
+  const abort = new AbortController();
+  const original = create(DeviceSshGrantSchema, { targetDeviceId: "desktop", targetName: "Studio",
+    authority: "approval", controllerDeviceId: source.deviceId, endpoint: { reachable: true, user: "fixture", port: 2222,
+      addresses: ["studio.local"], hostKeys: [{ algorithm: "ssh-ed25519", fingerprint: hostFingerprint }] } });
+  let current = original;
+  const request = vi.fn(async (_id: string, change?: { authority: string; publicKey?: string }) => {
+    if (change) {
+      expect(change.authority).toBe(current.authority);
+      if (change.publicKey) expect(change.publicKey).toBe(publicKey);
+      events.push(change.publicKey ? "enroll" : "withdraw");
+      current = create(DeviceSshGrantSchema, { ...current, authority: "saved-" + current.authority,
+        fingerprint: change.publicKey ? keyFingerprint : "" });
+    }
+    return current;
+  });
+  const session = { source, request, assertCurrent() { if (!active) throw new Error("retired"); } };
+  const prepare = vi.fn(async (bytes: Uint8Array) => {
+    expect(fromBinary(PrepareDeviceSshIdentityRequestSchema, bytes)).toMatchObject({
+      localDeviceId: "local", peerServerId: source.serverId, controllerDeviceId: source.deviceId, targetDeviceId: "desktop"
+    });
+    events.push("identity");
+    return toBinary(PrepareDeviceSshIdentityResponseSchema, create(PrepareDeviceSshIdentityResponseSchema, {
+      keyId, fingerprint: keyFingerprint, publicKey
+    }));
+  });
+  let host: RemoteHostView | undefined;
+  const hosts = {
+    listRemoteHosts: vi.fn(async () => host ? [host] : []),
+    createRemoteHost: vi.fn(async (project: string, draft: RemoteHostDraft): Promise<RemoteHostView> => {
+      events.push("create");
+      expect(project).toBe(target.id);
+      expect(draft.reviewedTrust?.expectedTargetRevision).toBe(17n);
+      host = { ...draft, agentProxy: undefined, targetId: project, source: "manual", revision: 1n, autoConnect: false,
+        autoConnectRevision: 1n, trust: { ...draft.reviewedTrust!, pinnedAt: 1 }, status: { state: "disconnected", changedAt: 1 } };
+      return host;
+    }),
+    updateRemoteHost: vi.fn(async () => { throw new Error("unexpected update"); }),
+    setRemoteHostAutoConnect: vi.fn(async (_project: string, _id: string, revision: bigint, auto: bigint, enabled: boolean) => {
+      events.push(enabled ? "enable" : "disable");
+      expect([revision, auto]).toEqual([host!.revision, host!.autoConnectRevision]);
+      host = { ...host!, autoConnect: enabled, revision: revision + 1n, autoConnectRevision: auto + 1n };
+      return host;
+    }),
+    connectRemoteHost: vi.fn(async (_project: string, _id: string, revision: bigint) => {
+      events.push("connect");
+      expect(revision).toBe(host!.revision);
+      host = { ...host!, status: { state: "ready", changedAt: 3 }, revision: revision + 1n };
+      return host;
+    }),
+    disconnectRemoteHost: vi.fn(async () => { events.push("disconnect"); return host!; })
+  };
+  const review: PairedSshReview = { hosts, grant: original, signal: abort.signal, session, target };
+  const selection = { localDeviceId: "local", address: "studio.local", pin: original.endpoint!.hostKeys[0]!, prepare };
+  return { review, selection, hosts, events, request, abort,
+    change: (data: Partial<typeof original>) => { current = create(DeviceSshGrantSchema, { ...current, ...data }); },
+    retired: () => { active = false; },
+    current: () => current, setHost: (value: RemoteHostView) => { host = value; } };
+}
+
+describe("paired computer SSH enrollment", () => {
+  it("pins the reviewed host first, enrolls only the public key and reuses the saved identity on retry", async () => {
+    const f = fixture();
+    const host = await connectPairedSsh(f.review, f.selection);
+    expect(f.events).toEqual(["identity", "create", "enroll", "enable", "connect"]);
+    expect(host).toMatchObject({ hostname: "studio.local", port: 2222, user: "fixture", displayName: "Studio",
+      nodeKey: { id: keyId, expectedFingerprint: keyFingerprint }, trust: { sha256Fingerprint: hostFingerprint } });
+    const retry = { ...f.review, grant: f.current() };
+    expect(await connectPairedSsh(retry, f.selection)).toEqual(host);
+    expect(f.events.slice(5)).toEqual(["identity"]);
+    await withdrawPairedSsh(retry);
+    expect(f.events.slice(-3)).toEqual(["withdraw", "disable", "disconnect"]);
+  });
+
+  it("refuses an alias with changed trust and never overwrites a different owner", async () => {
+    const f = fixture();
+    const host = await connectPairedSsh(f.review, f.selection);
+    f.setHost({ ...host, trust: { ...host.trust!, sha256Fingerprint: "SHA256:" + "A".repeat(43) } });
+    await expect(connectPairedSsh({ ...f.review, grant: f.current() }, f.selection)).rejects.toMatchObject({ reason: "conflict" });
+    expect(f.selection.prepare).toHaveBeenCalledOnce();
+    f.setHost({ ...host, nodeKey: { id: "personal", expectedFingerprint: keyFingerprint } });
+    await expect(connectPairedSsh({ ...f.review, grant: f.current() }, f.selection)).rejects.toMatchObject({ reason: "conflict" });
+    expect(f.hosts.updateRemoteHost).not.toHaveBeenCalled();
+  });
+
+  it("stops a stale selection or owner before enrollment", async () => {
+    const f = fixture();
+    f.change({ authority: "new" });
+    await expect(connectPairedSsh(f.review, f.selection)).rejects.toMatchObject({ reason: "changed" });
+    expect(f.events).toEqual([]);
+    const g = fixture();
+    const make = g.selection.prepare.getMockImplementation()!;
+    g.selection.prepare.mockImplementationOnce(async bytes => { g.retired(); return make(bytes); });
+    await expect(connectPairedSsh(g.review, g.selection)).rejects.toThrow("retired");
+    expect(g.events).toEqual(["identity"]);
+  });
+
+  it("requires explicit key repair and refuses an address or key absent from the fresh grant", async () => {
+    const f = fixture();
+    f.selection.prepare.mockResolvedValueOnce(toBinary(PrepareDeviceSshIdentityResponseSchema,
+      create(PrepareDeviceSshIdentityResponseSchema, { needsRepair: true, fingerprint: keyFingerprint, keyId })));
+    await expect(connectPairedSsh(f.review, f.selection)).rejects.toMatchObject({ reason: "repair", fingerprint: keyFingerprint });
+    const endpoint = f.review.grant.endpoint!;
+    f.change({ endpoint: { ...endpoint, addresses: ["other.local"] } });
+    await expect(connectPairedSsh(f.review, f.selection)).rejects.toMatchObject({ reason: "unavailable" });
+    f.change({ endpoint: { ...endpoint, hostKeys: [] } });
+    await expect(connectPairedSsh(f.review, f.selection)).rejects.toMatchObject({ reason: "unavailable" });
+    expect(f.events).toEqual([]);
+  });
+
+  it("does not grant access after local admission failure or connect while remote publication is pending", async () => {
+    const f = fixture();
+    f.hosts.createRemoteHost.mockRejectedValueOnce(new Error("project changed"));
+    await expect(connectPairedSsh(f.review, f.selection)).rejects.toThrow("project changed");
+    expect(f.events).toEqual(["identity"]);
+    f.change({ pendingReconciliation: true });
+    await expect(connectPairedSsh(f.review, f.selection)).rejects.toMatchObject({ reason: "pending" });
+    expect(f.events).toEqual(["identity", "identity", "create", "enroll"]);
+    f.change({ pendingReconciliation: false });
+    expect((await connectPairedSsh({ ...f.review, grant: f.current() }, f.selection)).autoConnect).toBe(true);
+    expect(f.events.slice(-3)).toEqual(["identity", "enable", "connect"]);
+  });
+});

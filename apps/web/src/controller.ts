@@ -423,6 +423,7 @@ export interface AppController extends OperationApi {
     signal: AbortSignal): Promise<import("@joko/contracts").Operation | undefined>;
   deleteRemoteSession?(profileId: string, sessionId: string, deleteNative?: boolean): Promise<void>;
   readonly taskCopy?: TaskCopyApi;
+  readonly pairedSsh?: import("./paired-device-ssh.js").PairedSshApi;
   readonly setupMigration?: SetupMigrationApi;
   readonly setupSshHost?: ReviewedSetupSshHost;
   finishSetupSshHost?(selection: ReviewedSetupSshHost): void;
@@ -3735,6 +3736,62 @@ export function useAppController(): AppController {
   const finishSetupSshHost = useCallback((selection: ReviewedSetupSshHost) => {
     setSetupSshSelection(current => current?.selection === selection ? undefined : current);
   }, []);
+  const withPairedSource = useCallback(async <T,>(source: ConnectionProfile, requestSignal: AbortSignal,
+    assertCurrent: () => void, read: (remote: OrchestratorGateway) => Promise<T>) => {
+    const local = requireLocal(localRef.current);
+    const current = () => { requestSignal.throwIfAborted(); assertCurrent(); };
+    current(); await local.loadEndpointTransport(source); current();
+    rememberEndpointTrust(source);
+    const identity = await probeOrchestratorOrigin(source.origin, AbortSignal.any([requestSignal, AbortSignal.timeout(15_000)]));
+    current();
+    if (identity.serverId !== source.serverId) throw new Error("The selected address belongs to a different node.");
+    const key = await local.readAuthKey(source); current();
+    if (!key) throw new Error("Pair the source node again to read its settings.");
+    const remote = createOrchestratorGateway(source, key, {});
+    try {
+      const value = await read(remote);
+      current(); return value;
+    } catch (error) {
+      current();
+      if (isUnauthenticatedError(error)) await revokeMachineCache(source, local);
+      throw error;
+    } finally { remote.disconnect(); }
+  }, [revokeMachineCache]);
+
+  const pairedSsh = useMemo<import("./paired-device-ssh.js").PairedSshApi | undefined>(() => {
+    const destination = state.activeProfile;
+    if (!destination?.managedLocal || state.sessionAccess || state.connectionState !== "connected"
+      || !artifactGateway || !window.jokoDesktop?.prepareDeviceSshIdentity) return undefined;
+    const owner = remoteMachineProfileKey(destination);
+    const sources = state.profiles.filter(profile => !profile.managedLocal && profile.serverId !== destination.serverId
+      && !machineCacheRevoked(profile));
+    if (!sources.length) return undefined;
+    return {
+      sources, localDeviceId: destination.deviceId,
+      open(sourceId, signal) {
+        const source = sources.find(item => item.id === sourceId);
+        if (!source) throw new Error("Choose a paired computer.");
+        const authority = machineCacheAuthorityRef.current.get(source.id);
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          catalogGateway();
+          if (!activeProfileRef.current?.managedLocal || remoteMachineProfileKey(activeProfileRef.current) !== owner
+            || !currentMachineCacheOwner(source, authority) || machineCacheRevoked(source)) {
+            throw new Error("The paired SSH connection changed.");
+          }
+        };
+        assertCurrent();
+        return {
+          source, assertCurrent,
+          request: (target, change) => withPairedSource(source, signal, assertCurrent, async remote => {
+            if (!remote.deviceSshGrant) throw new Error("The paired node does not support device SSH.");
+            return remote.deviceSshGrant(target, signal, change);
+          })
+        };
+      }
+    };
+  }, [state.activeProfile, state.connectionState, state.profiles, state.sessionAccess, artifactGateway, catalogGateway,
+    machineCacheRevoked, currentMachineCacheOwner, withPairedSource]);
   const setupMigration = useMemo<SetupMigrationApi | undefined>(() => {
     const destination = state.activeProfile;
     if (!destination || state.sessionAccess || state.connectionState !== "connected" || !state.snapshot.settings.setupOverrides
@@ -3868,25 +3925,8 @@ export function useAppController(): AppController {
           assertDestination();
           if (!currentMachineCacheOwner(source, authority) || machineCacheRevoked(source)) throw new Error("The selected source connection changed.");
         };
-        const fromSource = async <T,>(requestSignal: AbortSignal, read: (remote: OrchestratorGateway) => Promise<T>) => {
-          const current = () => { requestSignal.throwIfAborted(); assertCurrent(); };
-          current(); await local.loadEndpointTransport(source); current();
-          rememberEndpointTrust(source);
-          const identity = await probeOrchestratorOrigin(source.origin, AbortSignal.any([requestSignal, AbortSignal.timeout(15_000)]));
-          current();
-          if (identity.serverId !== source.serverId) throw new Error("The selected address belongs to a different node.");
-          const key = await local.readAuthKey(source); current();
-          if (!key) throw new Error("Pair the source node again to read its settings.");
-          const remote = createOrchestratorGateway(source, key, {});
-          try {
-            const value = await read(remote);
-            current(); return value;
-          } catch (error) {
-            current();
-            if (isUnauthenticatedError(error)) await revokeMachineCache(source, local);
-            throw error;
-          } finally { remote.disconnect(); }
-        };
+        const fromSource = <T,>(requestSignal: AbortSignal, read: (remote: OrchestratorGateway) => Promise<T>) =>
+          withPairedSource(source, requestSignal, assertCurrent, read);
         const readSource = (requestSignal: AbortSignal, inspect = false) => fromSource(requestSignal, async remote => {
           const value = await remote.readSetupOverrides!(requestSignal, inspect);
           if (!value) throw new Error("The source node does not support portable settings.");
@@ -4141,7 +4181,7 @@ export function useAppController(): AppController {
       } };
     return api;
   }, [state.activeProfile, state.connectionState, state.profiles, state.sessionAccess, state.setupEntryGeneration, state.machinePresenceByProfile, Boolean(state.snapshot.settings.setupOverrides),
-    artifactGateway, catalogGateway, linkGatewayGeneration, machineCacheRevoked, currentMachineCacheOwner, navigate, revokeMachineCache]);
+    artifactGateway, catalogGateway, linkGatewayGeneration, machineCacheRevoked, currentMachineCacheOwner, navigate, withPairedSource]);
   const modelPriceApi = useMemo<Pick<AppController, "getModelPriceOverride" | "setModelPriceOverride" | "resetModelPriceOverride">>(() => ({
     getModelPriceOverride: async (...args) => {
       const value = await catalogGateway().getModelPriceOverride(...args);
@@ -5570,6 +5610,7 @@ export function useAppController(): AppController {
     remoteInboxOperation,
     deleteRemoteSession,
     taskCopy,
+    pairedSsh,
     setupMigration,
     setupSshHost: setupSshSelection !== undefined && state.connectionState === "connected" && state.activeProfile !== undefined
       && setupSshSelection.owner === remoteMachineProfileKey(state.activeProfile) && setupSshSelection.generation === linkGatewayGeneration
@@ -6492,7 +6533,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, testProviderConnection, localProviderImport, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, openSourcePartnerTask, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, applyRemoteInboxChoice, remoteInboxOperation, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, pairedSsh, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, testProviderConnection, localProviderImport, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, openSourcePartnerTask, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, applyRemoteInboxChoice, remoteInboxOperation, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function omitRecordKey<T>(record: Readonly<Record<string, T>> | undefined, key: string): Readonly<Record<string, T>> | undefined {

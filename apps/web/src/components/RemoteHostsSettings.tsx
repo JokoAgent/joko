@@ -17,6 +17,7 @@ import type {
 import { randomUuid } from "../web-crypto.js";
 import type { RunAction, Translator } from "./types.js";
 import { Button, ErrorBanner, IconButton, Modal, ModalBackButton, Pill, SelectControl, SwitchControl } from "./ui.js";
+import { PairedDeviceSsh } from "./PairedDeviceSsh.js";
 import { RemoteHostKeySetup } from "./RemoteHostKeySetup.js";
 import { ReceivingSshEnrollment, SourceSshEnrollments } from "./SetupSshEnrollment.js";
 import type { ReviewedSetupSshHost } from "../setup-migration.js";
@@ -218,6 +219,8 @@ export function RemoteHostsSettings({ controller, snapshot, activeTargetId, show
           {targets.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
         </SelectControl>
       </label>
+      {target && ready && capabilities.management && capabilities.connectionControl && controller.pairedSsh &&
+        <PairedDeviceSsh key={scope.id} api={controller.pairedSsh} controller={controller} target={target} signal={scope.abort.signal} t={t} />}
       {setupHost && target && <div>
         <p>{t("settings.setupSsh.receiving", { host: setupHost.hostId, project: target.name })}</p>
         {hosts.some(host => host.id === setupHost.hostId) ? <p>{t("settings.setupSsh.existing")}</p> : <Button
