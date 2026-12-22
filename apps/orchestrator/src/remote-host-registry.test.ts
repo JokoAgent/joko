@@ -231,16 +231,20 @@ describe("RemoteHostRegistry owner-private catalog", () => {
     });
     writeFileSync(filePath, ["Host work", "  IdentityFile ~/.ssh/id_work", "  IdentitiesOnly yes",
       "Host legacy", "  IdentityFile ~/.ssh/id_work", "Host manual", "  IdentityFile ~/.ssh/id_work"].join("\n"));
-    const readPublic = vi.fn(async () => "selected public key");
+    const readPublic = vi.fn(async (key: string, expected: string) => {
+      if (key !== id || expected !== fingerprint) throw new SshKeyError("key_changed");
+      return "selected public key";
+    });
     const connect = vi.fn(async (request: ResolvedAgentAuthConnectorRequest) => {
       expect(request.authentication).toEqual({ kind: "agent_key", publicKey: Buffer.from("selected public key") });
       await request.verifyHostKey({ algorithm: "ssh-ed25519", key: Uint8Array.of(1, 2, 3) });
       request.onAuthenticating();
       return { close: async () => undefined };
     });
-    const registry = fixture.registry({ sshConfig, defaultSshUser: "maker", nodeKeys: { readPublic },
+    const options = { sshConfig, defaultSshUser: "maker", nodeKeys: { readPublic },
       connector: { capabilities: { commandExecution: false, processStreaming: false, fileTransfer: false,
-        tcpForwarding: false, interactiveTerminal: false }, connect } });
+        tcpForwarding: false, interactiveTerminal: false }, connect } };
+    const registry = fixture.registry(options);
     registry.create(hostCreate({ id: "legacy", source: "ssh_config", hostname: "legacy", user: "maker" }));
     const manual = registry.create(hostCreate({ id: "manual" }));
     await registry.refresh("target-a");
@@ -256,6 +260,29 @@ describe("RemoteHostRegistry owner-private catalog", () => {
     expect(registry.get("target-a", "work")).toMatchObject(pinned);
     expect(registry.get("target-a", "legacy")).toMatchObject(pinned);
     expect(connect).toHaveBeenCalledTimes(1);
+
+    const connected = registry.get(work.targetId, work.id);
+    registry.setAutoConnect({ id: work.id, targetId: work.targetId, expectedRevision: connected.revision,
+      expectedAutoConnectRevision: connected.autoConnectRevision, enabled: true });
+    await registry.close();
+
+    const changed = fixture.registry(options);
+    await changed.startAutoConnect();
+    expect(changed.get(work.targetId, work.id)).toMatchObject({
+      ...pinned, autoConnect: true, status: { failure: { code: "node_key_changed", retryable: false } }
+    });
+    expect(readPublic).toHaveBeenLastCalledWith(id, original, expect.any(AbortSignal));
+    expect(connect).toHaveBeenCalledTimes(1);
+    await changed.close();
+
+    fingerprint = original;
+    const restored = fixture.registry(options);
+    await restored.startAutoConnect();
+    expect(restored.get(work.targetId, work.id)).toMatchObject({
+      ...pinned, autoConnect: true, trust: connected.trust, status: { state: "ready" }
+    });
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(connect.mock.calls[1]![0].hostname).toBe("work");
   });
 
   it("imports clean and unconditionally included aliases from a mixed ~/.ssh/config while excluding disabled-agent and proxied hosts", async () => {
