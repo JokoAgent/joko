@@ -2862,6 +2862,7 @@ export class MobileClient {
     return { photoLibrary, pick: async (source, existing, signal, assets) => {
       current(signal);
       const stage = async () => {
+        if (typeof source !== "string") return new MobileComposerImagePaste(files).stage(profileId, existing, policy, source.images, newId, signal);
         if (source === "camera") return new MobileAttachmentCamera(files).captureAndStage(profileId, existing, policy, newId, signal);
         if (source === "photos") return assets ? photoLibrary.stageSelectedAssets(profileId, existing, policy, assets, newId, signal)
           : photoLibrary.pickSystemAndStage(profileId, existing, policy, newId, signal);

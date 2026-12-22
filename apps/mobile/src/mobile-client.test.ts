@@ -3132,7 +3132,7 @@ describe("shared task source on the native task client", () => {
 });
 
 describe("paired Partner group sources", () => {
-  function fixture(files?: MobileAttachmentFiles) {
+  function fixture(files?: MobileAttachmentFiles, newId?: () => string) {
     const network = fakeNetwork(), saved = memoryStorage([credential, otherCredential], credential.profileId);
     const partners = [profilePartner, { ...profilePartner, partnerId: "partner-b", displayName: "Bea", lifecycle: "paused" as const, pauseCleanupPending: false }];
     network.listPartnerCatalog = vi.fn(async () => ({ directory: { revision: 4n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1_000 }, partners }));
@@ -3161,11 +3161,12 @@ describe("paired Partner group sources", () => {
         file: vi.fn(async () => { throw new Error("Mobile cannot read host handoff files."); }), respond: vi.fn(async () => undefined) };
       calls.set(value.profileId, [...calls.get(value.profileId) ?? [], api]); return api;
     });
-    return { network, saved, groups, calls, app: client(network, saved.storage, undefined, undefined, undefined, undefined, undefined, files) };
+    return { network, saved, groups, calls, app: client(network, saved.storage, undefined, undefined, newId, undefined, undefined, files) };
   }
   it("binds a network group draft picker across foreground renewal and releases a stale paired selection", async () => {
     const { files, driver } = attachmentFileFixture();
-    const { network, app } = fixture(files);
+    let id = 0;
+    const { network, app } = fixture(files, () => `network-${++id}`);
     network.partnerNetworkApi = (_credential, ownerKey) => ({ ownerKey }) as import("./mobile-partner-network").MobilePartnerNetworkApi;
     await app.start();
     vi.mocked(driver.pick).mockResolvedValue({ canceled: false, files: [{
@@ -3173,6 +3174,15 @@ describe("paired Partner group sources", () => {
     }] });
     vi.mocked(driver.stage).mockImplementation(async (profile, id) => driver.stageBytes(profile, id, new Uint8Array([2, 3])));
     const picker = app.partnerNetworkApi()!.attachmentPicker!;
+    const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const images = ["first.png", "second.png"].map(name => ({ name, base64, mediaType: "image/png" as const }));
+    await expect(picker.pick({ images: [images[0]!, { ...images[1]!, base64: "bm90IHBuZw==" }] }, [], new AbortController().signal)).rejects.toThrow();
+    expect(driver.stageBytes).not.toHaveBeenCalled();
+    const staged = await picker.pick({ images }, [], new AbortController().signal);
+    expect(staged.map(file => file.source.fileName)).toEqual(["pasted-image-1.png", "pasted-image-2.png"]);
+    expect(driver.stageBytes).toHaveBeenCalledTimes(2);
+    staged.forEach(file => file.release());
+    vi.mocked(driver.stageBytes).mockClear(); vi.mocked(driver.remove).mockClear();
     const pending = picker.pick("files", [], new AbortController().signal);
     app.setForeground(false);
     await vi.waitFor(() => expect(driver.stageBytes).toHaveBeenCalledOnce());

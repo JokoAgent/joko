@@ -1,4 +1,5 @@
 import type { PartnerNetworkAttachment } from "@joko/contracts";
+import type { MobileComposerPastedImagePayload } from "./mobile-composer-image-paste";
 import type { MobileAttachmentFiles } from "./mobile-attachment-files";
 import { MOBILE_MAXIMUM_ATTACHMENTS, MOBILE_MAXIMUM_ATTACHMENT_BYTES, type MobileAttachmentPolicy, type MobileLocalComposerAttachment } from "./mobile-attachments";
 import { mobileAnnotatedImageFileName } from "./mobile-composer-image-editor";
@@ -14,9 +15,10 @@ export const mobileNetworkAttachmentPolicy: MobileAttachmentPolicy = {
   fileMediaTypes: [], imageMediaTypes: []
 };
 export type MobileNetworkSource = "files" | "camera" | "photos" | "paste";
+export type MobileNetworkPick = MobileNetworkSource | { readonly images: readonly MobileComposerPastedImagePayload[] };
 export interface MobileNetworkPicker {
   readonly photoLibrary: MobilePhotoLibrary;
-  pick(source: MobileNetworkSource, existing: readonly MobileLocalComposerAttachment[], signal: AbortSignal,
+  pick(source: MobileNetworkPick, existing: readonly MobileLocalComposerAttachment[], signal: AbortSignal,
     assets?: readonly MobilePhotoLibraryAsset[]): Promise<MobileNetworkFile[]>;
 }
 

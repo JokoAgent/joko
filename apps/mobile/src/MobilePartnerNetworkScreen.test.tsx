@@ -8,6 +8,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
+import type { MobileComposerRichInputProps } from "./MobileComposerRichInput";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
 import { pickMobilePartnerPhoto } from "./mobile-partner-avatar";
 import { MobileAttachmentFiles, type MobileAttachmentFileSnapshot } from "./mobile-attachment-files";
@@ -16,7 +17,7 @@ import { wallpaperReadingFill } from "./mobile-wallpaper";
 type ViewItem = Pick<contract.PartnerNetworkMessage, "id" | "sequence">;
 type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }[] }) => void;
 const hardware = vi.hoisted(() => ({ back: undefined as (() => boolean) | undefined, keyboardVisible: false }));
-const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn(),
+const native = vi.hoisted(() => ({ composer: undefined as MobileComposerRichInputProps | undefined, id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn(),
   scrollToIndex: vi.fn(), viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
 const copyInvitation = vi.hoisted(() => vi.fn(async (_link: string) => true));
@@ -30,6 +31,21 @@ vi.mock("./MobileActionSheet", () => ({ MobileActionSheet: ({ visible, items, on
 }) => visible ? createElement("div", {}, items.map(item => createElement("button", { key: item.id, onClick() {
   onClose(); onAction(item.id);
 } }, item.label))) : null }));
+vi.mock("./MobileComposerRichInput", async () => {
+  const React = await import("react");
+  return { MobileComposerRichInput: React.forwardRef((props: MobileComposerRichInputProps, ref) => {
+    native.composer = props;
+    React.useImperativeHandle(ref, () => ({ focus() {}, blur() {} }));
+    return React.createElement("input", { "aria-label": props.accessibilityLabel, value: props.draft.text, disabled: !props.editable,
+      onMouseUp: (event: React.MouseEvent<HTMLInputElement>) => props.onSelectionChange({
+        start: event.currentTarget.selectionStart!, end: event.currentTarget.selectionEnd!
+      }, props.draft),
+      onInput: (event: React.FormEvent<HTMLInputElement>) => {
+        const text = event.currentTarget.value;
+        props.onEdit({ draft: { ...props.draft, text }, selection: { start: text.length, end: text.length } }, props.draft);
+      } });
+  }) };
+});
 vi.mock("./MobilePhotoLibrarySheet", () => ({ MobilePhotoLibrarySheet: () => null }));
 vi.mock("./MobileImageLightbox", () => ({ MobileImageLightbox: ({ onSaveDrawing }: {
   onSaveDrawing?: (strokes: { points: { x: number; y: number }[] }[], size: { width: number; height: number }, signal: AbortSignal) => Promise<void>;
@@ -132,6 +148,31 @@ function networkFiles() {
   });
   return { stored, make, pick, attachmentPicker, media };
 }
+
+it("pastes a network group draft at the selection and sends both native images in order only after confirmation", async () => {
+  const f = fixture(), { make, pick, media, stored, attachmentPicker } = networkFiles();
+  const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const images = ["left.png", "right.png"].map(name => ({ name, base64, mediaType: "image/png" as const }));
+  pick.mockResolvedValue(await Promise.all(images.map(image => make(image.name, base64Decode(base64), image.mediaType))));
+  await mount(f, { ...f.api, ownerKey: "multi-paste:1", attachmentPicker, mediaPartnerNetwork: media });
+  await click("Shared room"); await fill("Try # here");
+  await act(async () => { const ui = native.composer!; ui.onPasteText({ draft: ui.draft, text: "two", selection: { start: 4, end: 5 } }); });
+  const draft = native.composer!.draft;
+  expect(draft.text).toBe("Try two here");
+  const start = () => native.composer!.onPasteImagesStart!({ draft, count: 2 });
+  await act(async () => { expect(start()).toBe(true); expect(start()).toBe(false); });
+  await click("Send"); expect(f.send).not.toHaveBeenCalled();
+  await act(async () => { native.composer!.onPasteImagesCancel!(draft); });
+  await act(async () => { native.composer!.onPasteImages!({ draft, count: 2, images }); });
+  expect(pick).not.toHaveBeenCalled();
+  await act(async () => { expect(start()).toBe(true); });
+  await act(async () => { native.composer!.onPasteImages!({ draft, count: 2, images }); await pause(); });
+  expect(pick.mock.calls[0]?.[0]).toEqual({ images });
+  expect(media).not.toHaveBeenCalled();
+  await click("Send");
+  expect(f.send.mock.calls[0]![0].attachments.map(row => row.name)).toEqual(["left.png", "right.png"]);
+  expect(stored.size).toBe(0);
+});
 
 it("resumes a network group draft at the acknowledged byte and retries a lost send without repeating uploads", async () => {
   const f = fixture(), { make, pick, media, stored, attachmentPicker } = networkFiles();

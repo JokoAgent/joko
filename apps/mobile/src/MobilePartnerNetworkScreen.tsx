@@ -21,7 +21,9 @@ import { MobilePhotoLibrarySheet } from "./MobilePhotoLibrarySheet";
 import type { MobilePhotoLibraryAsset } from "./mobile-photo-library";
 import { useMobileAnnotationBurn } from "./use-mobile-annotation-burn";
 import { MOBILE_MAXIMUM_ATTACHMENTS } from "./mobile-attachments";
-import type { MobileNetworkFile, MobileNetworkSource } from "./mobile-network-attachments";
+import { MobileComposerRichInput, type MobileComposerRichInputHandle } from "./MobileComposerRichInput";
+import { plainTextMobileComposerDraft, replaceMobileComposerRange, type MobileComposerSelection } from "./mobile-composer-document";
+import type { MobileNetworkFile, MobileNetworkPick, MobileNetworkSource } from "./mobile-network-attachments";
 import { MobilePartnerNetworkInvite, MobilePartnerNetworkInviteSettings } from "./MobilePartnerNetworkInvite";
 import { inspectMobileImageGalleryBytes, mobileImageGalleryPreviewUri } from "./mobile-image-gallery";
 import { encodeMobileBase64 } from "./mobile-image-annotation";
@@ -157,9 +159,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const pendingPlans = useRef(new Map<string, contract.PlanPartnerNetworkRequest>());
   const trackedMentions = useRef<contract.NetworkTrackedMention[]>([]);
   const mentionSelection = useRef<{ start: number; end: number } | undefined>(undefined);
-  const editor = useRef<TextInput>(null);
+  const editor = useRef<MobileComposerRichInputHandle>(null);
+  const [composerHeight, setComposerHeight] = useState(44);
   const [caret, setCaret] = useState<number>();
-  const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number }>();
+  const [selection, setSelection] = useState<MobileComposerSelection>({ start: 0, end: 0 });
   const [memberQuery, setMemberQuery] = useState("");
   const apiRef = useRef(api), following = useRef(true), list = useRef<FlatList<TimelineRow>>(null), request = useRef<{ body: string; id: string } | undefined>(undefined), lastRead = useRef(new Map<string, bigint>()), pages = useRef<bigint[]>([]), draftVersion = useRef(0);
   const activeRead = useRef<{ signal: AbortSignal } | undefined>(undefined);
@@ -231,6 +234,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (draftKey) mobileNetworkDrafts.delete(draftKey);
     if (activeDraftKey.current) parkMobileNetworkDraft(activeDraftKey.current, activeDraft.current);
     activeDraftKey.current = draftKey;
+    const end = restored?.text.length ?? 0;
+    setSelection({ start: end, end }); setCaret(undefined); setComposerHeight(44);
     setAlsoShare(restored?.alsoShare ?? false);
     setTopicTitle(restored?.topicTitle ?? ""); setDraft(restored?.text ?? ""); setQuoteId(restored?.quoteId ?? "");
     setMentions(restored?.mentions ?? []); setFiles(restored?.files ?? []);
@@ -241,19 +246,21 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     draftVersion.current++;
     setDraft(value); setMentions(contract.resolveNetworkMentions(value, { ...mentionInput, tracked: trackedMentions.current }).actorIds);
   };
-  const editDraft = (value: string) => {
-    const selection = mentionSelection.current; mentionSelection.current = undefined;
+  const position = (next: MobileComposerSelection) => {
+    mentionSelection.current = next;
+    setSelection(next);
+    setCaret(next.start === next.end ? next.end : undefined);
+  };
+  const editDraft = (value: string, next: MobileComposerSelection, selection = mentionSelection.current) => {
     trackedMentions.current = contract.retainNetworkTrackedMentions(draft, value, { ...mentionInput, tracked: trackedMentions.current,
       editStart: selection?.start, editEnd: selection?.end });
-    setForcedSelection(undefined);
-    setCaret(selection ? Math.max(0, selection.end + value.length - draft.length) : value.length);
+    position({ start: Math.min(value.length, next.start), end: Math.min(value.length, next.end) });
     updateText(value);
   };
   const applyMention = (next: ReturnType<typeof contract.pickNetworkMention>) => {
     if (next.text.length > 8000) return;
-    trackedMentions.current = next.tracked; updateText(next.text); setCaret(next.caret);
-    const selection = { start: next.caret, end: next.caret };
-    mentionSelection.current = selection; setForcedSelection(selection); editor.current?.focus();
+    trackedMentions.current = next.tracked; updateText(next.text);
+    position({ start: next.caret, end: next.caret }); editor.current?.focus();
   };
   const pickMention = (actorId?: string, audience = m.everyone, append = false) => {
     const label = actorId ? mentionMembers.find(member => member.actorId === actorId)?.name : audience;
@@ -281,7 +288,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (replyId) entryTarget.current = { id: replyId, attempts: 0 };
     setVisibleNotices([]); setFailureFocus(focus); focusRetries.current = 0;
     setBusy(false); setError(undefined); setDenied(false); setMembers(false); setImage(undefined); setNicknames({}); setOwned([]);
-    setCaret(undefined); setForcedSelection(undefined); setMemberQuery("");
+    setCaret(undefined); setMemberQuery("");
     setReactionPicker("");
     setSnapshot(undefined); setMessages([]); setSelected(next);
   };
@@ -410,15 +417,25 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const { burnIn, host: burnHost } = useMobileAnnotationBurn();
   const pickLifetime = useMemo(() => new AbortController(), [visit, draftKey]);
   const pendingPick = useRef<AbortSignal | undefined>(undefined);
+  const document = useMemo(() => plainTextMobileComposerDraft(draft), [draft, draftKey, visit]);
+  const currentDocument = useRef(document); currentDocument.current = document;
+  const paste = useRef<{ document: typeof document; count: number } | undefined>(undefined);
+  const cancelPaste = (source: typeof document) => {
+    if (paste.current?.document !== source) return;
+    paste.current = undefined; setPicking(false);
+  };
   useLayoutEffect(() => {
-    pendingPick.current = undefined;
+    pendingPick.current = undefined; paste.current = undefined;
     setPicking(false); setChooseSource(false); setPhotos(false); setEditing(undefined);
     return () => pickLifetime.abort();
   }, [pickLifetime]);
   useLayoutEffect(() => { setEditing(undefined); }, [roomSignal]);
-  const pick = async (source: MobileNetworkSource, assets?: readonly MobilePhotoLibraryAsset[]) => {
+  useLayoutEffect(() => {
+    if (paste.current && (!canSend || !foreground || paste.current.document !== document)) cancelPaste(paste.current.document);
+  }, [canSend, foreground, document]);
+  const pick = async (source: MobileNetworkPick, assets?: readonly MobilePhotoLibraryAsset[]) => {
     const signal = pickLifetime.signal;
-    if (!picker || !canSend || !foreground || busy || pendingPick.current || signal.aborted || files.length >= MOBILE_MAXIMUM_ATTACHMENTS) return;
+    if (!picker || !canSend || !foreground || busy || paste.current || pendingPick.current || signal.aborted || files.length >= MOBILE_MAXIMUM_ATTACHMENTS) return;
     pendingPick.current = signal;
     setPicking(true); setError(undefined);
     try {
@@ -428,13 +445,14 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       }
       signal.throwIfAborted();
       const incoming = await picker.pick(source, files.map(file => file.source), signal, assets);
-      if (signal.aborted || !reactionOwner.current.canSend || activeDraftKey.current !== draftKey) {
+      if (signal.aborted || !reactionOwner.current.canSend || activeDraftKey.current !== draftKey
+        || typeof source !== "string" && currentDocument.current !== document) {
         incoming.forEach(file => file.release()); return;
       }
       if (incoming.length) { draftVersion.current++; setFiles(current => [...current, ...incoming]); }
       setPhotos(false);
     } catch (reason) {
-      if (!signal.aborted) setError(source === "paste" ? mobileMessage(locale, "composer.rich.imagePasteFailed") : failure(reason));
+      if (!signal.aborted) setError(typeof source !== "string" || source === "paste" ? mobileMessage(locale, "composer.rich.imagePasteFailed") : failure(reason));
     } finally { if (pendingPick.current === signal) { pendingPick.current = undefined; setPicking(false); } }
   };
   const editImage = async (file: MobileNetworkFile) => {
@@ -483,7 +501,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       if (previous.shareToMain) await shareReply(previous.messageId, previous.request.operationId);
       return;
     }
-    if (!api || !foreground || !target || !canSend || !journal || !journalReady || busy || picking || pendingPick.current
+    if (!api || !foreground || !target || !canSend || !journal || !journalReady || busy || picking || paste.current || pendingPick.current
       || roomSignal.aborted || sendFlight.current === roomSignal || !previous && (topic.blocked || sendDelay > 0 || !draft.trim() && !files.length)) return;
     const { mentions: resolved, ambiguousLabels } = contract.inspectNetworkMentions(draft, mentionInput);
     const body = JSON.stringify([target, thread, draft, title, topic.post, resolved, quoteId, files.map(file => file.operationId)]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
@@ -522,7 +540,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       if (request.current?.id === input.operationId) request.current = undefined;
       if (matchesDraft(input)) {
         files.forEach(file => file.release()); setFiles([]);
-        if (draftVersion.current === version) { setAlsoShare(false); setTopicTitle(""); setQuoteId(""); setDraft(""); setMentions([]); trackedMentions.current = []; }
+        if (draftVersion.current === version) { setAlsoShare(false); setTopicTitle(""); setQuoteId(""); setDraft(""); setMentions([]); trackedMentions.current = []; position({ start: 0, end: 0 }); }
       }
       if (share) await postShare(input.operationId, result.message.id);
       if (!roomSignal.aborted) await load();
@@ -902,9 +920,45 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {picker && button(m.upload, () => setChooseSource(true), busy || picking || !canSend || files.length >= MOBILE_MAXIMUM_ATTACHMENTS)}
           {contract.canMentionEveryoneInNetwork(room) && button(`@${m.everyone}`, () => pickMention(), !canSend)}
           {room?.allowMentionAllPartners && button(`@${m.allPartners}`, () => pickMention(undefined, m.allPartners), !canSend)}
-          {searchMembers(mentionQuery?.query ?? "").filter(actor => actor.id !== room?.selfId).map(actor => <Pressable accessibilityRole="button" accessibilityState={{ selected: mentions.includes(actor.id) }} key={actor.id} disabled={!canSend || busy} onPress={() => pickMention(actor.id)} style={[styles.button, { borderColor: mentions.includes(actor.id) ? colors.accent : colors.border }]}><Text style={{ color: colors.ink }}>@{contract.partnerNetworkActorName(actor, room!)}</Text></Pressable>)}</ScrollView><TextInput ref={editor} selection={forcedSelection} accessibilityLabel={m.message} multiline maxLength={8000} value={draft} onChangeText={editDraft}
-            onSelectionChange={event => { const selection = event.nativeEvent.selection; mentionSelection.current = selection;
-              setCaret(selection.start === selection.end ? selection.end : undefined); setForcedSelection(undefined); }} editable={canSend} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /><View style={styles.actions}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || topic.blocked || sendDelay > 0 || !journalReady || busy || picking || !draft.trim() && !files.length)}</View></View></>}
+          {searchMembers(mentionQuery?.query ?? "").filter(actor => actor.id !== room?.selfId).map(actor => <Pressable accessibilityRole="button" accessibilityState={{ selected: mentions.includes(actor.id) }} key={actor.id} disabled={!canSend || busy} onPress={() => pickMention(actor.id)} style={[styles.button, { borderColor: mentions.includes(actor.id) ? colors.accent : colors.border }]}><Text style={{ color: colors.ink }}>@{contract.partnerNetworkActorName(actor, room!)}</Text></Pressable>)}</ScrollView><MobileComposerRichInput key={draftKey} ref={editor} ownerKey={draftKey ?? ""} draft={document}
+            selection={selection} editable={canSend && !picking} locale={locale} accessibilityLabel={m.message} placeholder={m.message}
+            height={composerHeight} maxHeight={180} onHeightChange={setComposerHeight} onError={setError}
+            theme={{ background: colors.surface, border: colors.border, chip: colors.brandBackground, focus: colors.accent,
+              placeholder: colors.muted, text: colors.ink, textSecondary: colors.muted }}
+            onEdit={(result, source) => {
+              if (source !== currentDocument.current || !canSend || picking || pickLifetime.signal.aborted) return;
+              editDraft(result.draft.text.slice(0, 8000), result.selection);
+            }}
+            onSelectionChange={(next, source) => { if (source === currentDocument.current) position(next); }}
+            onPasteText={request => {
+              const signal = pickLifetime.signal;
+              const version = draftVersion.current;
+              void (async () => {
+                const text = request.text ?? await Clipboard.getStringAsync();
+                if (signal.aborted || !reactionOwner.current.canSend || request.draft !== currentDocument.current ||
+                  version !== draftVersion.current || pendingPick.current || paste.current) return;
+                const { start, end } = request.selection;
+                const result = replaceMobileComposerRange(request.draft, request.selection, text.slice(0, 8000 - draft.length + end - start));
+                editDraft(result.draft.text, result.selection, request.selection);
+              })().catch(reason => { if (!signal.aborted) setError(failure(reason)); });
+            }}
+            onPasteImagesStart={request => {
+              if (!picker || !foreground || !canSend || busy || picking || pendingPick.current || paste.current || pickLifetime.signal.aborted
+                || request.draft !== currentDocument.current || request.count < 1 || files.length + request.count > MOBILE_MAXIMUM_ATTACHMENTS) return false;
+              paste.current = { document: request.draft, count: request.count };
+              setPicking(true); setError(undefined);
+              return true;
+            }}
+            onPasteImagesCancel={cancelPaste}
+            onPasteImages={request => {
+              const pending = paste.current;
+              if (pending?.document !== request.draft) return;
+              cancelPaste(request.draft);
+              if (request.draft !== currentDocument.current || pending.count !== request.images.length || request.count !== pending.count) {
+                setError(mobileMessage(locale, "composer.rich.imagePasteFailed")); return;
+              }
+              void pick({ images: request.images });
+            }} /><View style={styles.actions}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || topic.blocked || sendDelay > 0 || !journalReady || busy || picking || !draft.trim() && !files.length)}</View></View></>}
     <Modal visible={failureListVisible} animationType="slide" onRequestClose={() => setFailureList(false)}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
         <View style={styles.header}>
