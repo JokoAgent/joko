@@ -48,7 +48,7 @@ vi.mock("./MobileKeyboardAvoidingView", () => ({
     createElement("div", { "data-keyboard-behavior": behavior }, children)
 }));
 
-const native = vi.hoisted(() => ({ width: 390, platform: "android", version: "36", alert: vi.fn() }));
+const native = vi.hoisted(() => ({ width: 390, platform: "android", version: "36", alert: vi.fn(), back: new Set<() => boolean>() }));
 
 vi.mock("react-native", async () => {
   const React = await import("react");
@@ -75,6 +75,11 @@ vi.mock("react-native", async () => {
   return {
     ActivityIndicator: () => React.createElement("span", { "data-loading": true }),
     Alert: { alert: native.alert },
+    BackHandler: { addEventListener(event: string, handler: () => boolean) {
+      expect(event).toBe("hardwareBackPress");
+      native.back.add(handler);
+      return { remove() { native.back.delete(handler); } };
+    } },
     Platform: { get OS() { return native.platform; }, get Version() { return native.version; } },
     Pressable: element("button"),
     ScrollView: element("div"),
@@ -603,6 +608,57 @@ describe("MobileAutomationsScreen", () => {
       worktreeSourceRef: undefined,
       refreshWorktreeRemote: false
     }), undefined);
+  });
+
+  it("routes Android Back through the original dirty editor and ignores repeated or stale discard requests", async () => {
+    native.width = 900;
+    const client = mobileClient();
+    const connected = mobileState({}, { owner: authoringOwner() });
+    const mounted = mount(connected, client);
+    const back = () => {
+      expect(native.back.size).toBe(1);
+      expect([...native.back][0]!()).toBe(true);
+    };
+    expect(native.back.size).toBe(0);
+    act(() => button(mounted.container, "Edit").click());
+    act(back);
+    expect(native.alert).not.toHaveBeenCalled();
+    expect(native.back.size).toBe(0);
+    act(() => button(mounted.container, "Edit").click());
+    act(() => changeInput(input(mounted.container, "Automation name"), "Unsent name"));
+    mounted.rerender(mobileState({ status: "offline" }, { status: "offline", owner: authoringOwner(), offlineSnapshotAt: 1_000 }));
+    act(() => { back(); back(); });
+    expect(native.alert).toHaveBeenCalledTimes(1);
+    const choices = native.alert.mock.calls[0]![2] as { style: string; onPress(): void }[];
+    expect(choices.map(choice => choice.style)).toEqual(["cancel", "destructive"]);
+    act(() => choices[0]!.onPress());
+    expect(input(mounted.container, "Automation name").value).toBe("Unsent name");
+    act(back);
+    const discard = native.alert.mock.calls[1]![2][1].onPress;
+    act(() => discard());
+    expect(native.back.size).toBe(0);
+    mounted.rerender(connected);
+    act(() => button(mounted.container, "Edit").click());
+    act(() => discard());
+    expect(input(mounted.container, "Automation name").value).toBe(projectSchedule.displayName);
+    expect(client.saveAutomation).not.toHaveBeenCalled();
+  });
+
+  it("consumes Android Back while saving and keeps the editor after an uncertain result", async () => {
+    native.width = 900;
+    const client = mobileClient();
+    let settle!: () => void;
+    vi.mocked(client.saveAutomation).mockImplementationOnce(() => new Promise(resolve => { settle = () => resolve(undefined); }));
+    const mounted = mount(mobileState({}, { owner: authoringOwner() }), client);
+    act(() => button(mounted.container, "Edit").click());
+    act(() => changeInput(input(mounted.container, "Automation name"), "Keep during save"));
+    act(() => button(mounted.container, "Save Automation").click());
+    act(() => { expect([...native.back][0]!()).toBe(true); });
+    expect(native.alert).not.toHaveBeenCalled();
+    await act(async () => { settle(); });
+    expect(input(mounted.container, "Automation name").value).toBe("Keep during save");
+    act(() => { expect([...native.back][0]!()).toBe(true); });
+    expect(native.alert).toHaveBeenCalledTimes(1);
   });
 
   it("retains a dirty edit read-only across offline rerender and confirms close", async () => {

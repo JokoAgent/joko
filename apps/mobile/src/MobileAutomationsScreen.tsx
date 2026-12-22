@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { timedPullRequestCheck, type ProjectAutomationPreview } from "@joko/contracts";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -7,6 +7,7 @@ import { usesBottomMobileSearch } from "./keyboard-layout";
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   Platform,
   Pressable,
   ScrollView,
@@ -555,15 +556,30 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
   const set = <K extends keyof MobileAutomationDraft>(key: K, value: MobileAutomationDraft[K]): void => {
     setDraft((current) => ({ ...current, [key]: value }));
   };
-  const close = (): void => {
+  const savingRef = useRef(false);
+  const confirming = useRef(false);
+  const close = useCallback(() => {
+    if (savingRef.current || confirming.current) return;
     if (!dirty) { onClose(); return; }
+    confirming.current = true;
+    const keep = () => { confirming.current = false; };
     Alert.alert(
       mobileMessage(locale, "automation.editor.discardTitle"),
       mobileMessage(locale, "automation.editor.discardBody"),
-      [{ text: mobileMessage(locale, "automation.editor.keepEditing"), style: "cancel" },
-        { text: mobileMessage(locale, "common.discard"), style: "destructive", onPress: onClose }]
+      [{ text: mobileMessage(locale, "automation.editor.keepEditing"), style: "cancel", onPress: keep },
+        { text: mobileMessage(locale, "common.discard"), style: "destructive", onPress: () => {
+          if (!confirming.current) return;
+          keep();
+          if (!savingRef.current) onClose();
+        } }]
     );
-  };
+  }, [dirty, locale, onClose]);
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => { close(); return true; });
+    return () => subscription.remove();
+  }, [close]);
+  useEffect(() => () => { confirming.current = false; }, []);
   const chooseTarget = (targetId: string): void => {
     const target = targets.find((candidate) => candidate.targetId === targetId);
     if (!target) return;
@@ -689,7 +705,9 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     catch (cause) { setError(errorText(cause)); }
   };
   const save = async (): Promise<void> => {
-    if (!editable) return;
+    if (!editable || savingRef.current) return;
+    savingRef.current = true;
+    confirming.current = false;
     setError("");
     setSaving(true);
     try {
@@ -700,7 +718,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
       }
       onClose();
     } catch (cause) { setError(errorText(cause)); }
-    finally { setSaving(false); }
+    finally { savingRef.current = false; setSaving(false); }
   };
   const recurrenceLabel = draft.recurrence === "once" ? mobileMessage(locale, "automation.recurrence.field.once")
     : draft.recurrence === "interval" ? mobileMessage(locale, "automation.recurrence.field.interval")
