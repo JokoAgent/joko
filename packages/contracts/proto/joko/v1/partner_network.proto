@@ -107,6 +107,9 @@ message PartnerNetworkMessage {
   // Host-validated public notice for the original conversation execution.
   string capability_notice_code = 21;
   repeated PartnerNetworkAttachmentLink attachment_links = 22;
+  bool topic_root = 23;
+  string topic_title = 24;
+  bool locked = 25;
 }
 message PartnerNetworkRoom {
   string id = 1;
@@ -151,6 +154,11 @@ message PartnerNetworkRoom {
   // Absent on older authorities. The deadline belongs only to the current viewer.
   optional uint32 slowmode_seconds = 36;
   uint64 next_message_at_ms = 37;
+  // Empty on older authorities. Modes are standard or topic.
+  string chat_mode = 38;
+  string topic_post_permission = 39;
+  uint32 topic_post_slowmode_seconds = 40;
+  uint64 next_topic_at_ms = 41;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;
@@ -284,6 +292,8 @@ message SendPartnerNetworkRequest {
   bool force_plan = 10;
   // Broadcast to joined companions when the room owner has enabled it.
   bool mention_all_partners = 11;
+  string topic_title = 12;
+  optional bool topic_post = 13;
 }
 message SendPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
 message ManagePartnerNetworkRequest {
@@ -375,6 +385,8 @@ message PartnerNetworkGuestServiceSendPartnerNetworkRequest {
   repeated PartnerNetworkAttachment attachments = 9;
   bool force_plan = 10;
   bool mention_all_partners = 11;
+  string topic_title = 12;
+  optional bool topic_post = 13;
 }
 message PartnerNetworkGuestServiceSendPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
 message PartnerNetworkGuestServiceManagePartnerNetworkRequest {

@@ -156,6 +156,51 @@ describe("Built-in conversation authority and execution", () => {
     await f.manage("set-role", f.joined.selfId, "member");
     await expect(f.foreign.manage(reset, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
+  it("isolates topic openings from replies, manager locks, and companion execution scopes", async () => {
+    const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
+    const actor = f.room.members.find(member => member.kind === "partner")!;
+    let now = Date.now(); vi.spyOn(f.host.storage, "now").mockImplementation(() => now);
+    const change = (action: string, value: string) => f.manage(action, "", value);
+    const post = (operationId: string, threadRootId = "") => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { ...target, operationId, topicPost: !threadRootId, threadRootId, text: operationId, topicTitle: threadRootId ? "" : " Notes   from   the meeting ",
+        mentions: [actor.id] }), authority());
+    // Finish the initial membership event on the main lane before the first independent topic.
+    await f.network.tick(); await finished(f);
+    await change("chat-mode", "topic"); await change("topic-post-permission", "managers");
+    await change("topic-slowmode", "60"); await change("slowmode", "10");
+    const read = (threadRootId = "") => f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { ...target, threadRootId }), authority());
+    expect((await read()).room).toMatchObject({ chatMode: "topic", topicPostSlowmodeSeconds: 60, topicPostPermission: "managers" });
+    await expect(post("restricted")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await change("topic-post-permission", "all");
+    const root = await post("start-topic");
+    expect(root).toMatchObject({ topicRoot: true, topicTitle: "Notes from the meeting", threadRootId: "" });
+    await expect(post("second-topic")).rejects.toMatchObject({ code: Code.ResourceExhausted });
+    const main = (await read()).room!;
+    expect(main.nextTopicAtMs).toBe(BigInt(now + 60000)); expect(main.nextMessageAtMs).toBe(0n);
+    await f.network.tick(); await finished(f);
+    expect((await read(root.id)).messages.some(message => message.authorId === actor.id && message.threadRootId === root.id)).toBe(true);
+    expect((await read()).messages.some(message => message.sequence > root.sequence && message.authorId === actor.id)).toBe(false);
+    const reply = await post("reply-now", root.id);
+    await expect(post("second-reply", root.id)).rejects.toMatchObject({ code: Code.ResourceExhausted });
+    await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, operationId: "lock-as-member",
+      expectedRevision: BigInt(f.host.storage.get(roomId).revision), action: "lock-topic", value: root.id }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(change("lock-topic", reply.id)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await change("lock-topic", root.id);
+    expect((await read(root.id)).messages.find(message => message.id === root.id)?.locked).toBe(true);
+    expect(f.host.storage.executions(roomId).find(job => job.sourceMessageId === reply.id)?.status).toBe("cancelled");
+    now += 60_000;
+    await expect(post("after-lock", root.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await post("second-topic");
+    await change("chat-mode", "standard");
+    await expect(post("still-locked", root.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await change("unlock-topic", root.id);
+    // Standard chat shares the interval with the last topic post on this authority.
+    await expect(post("after-unlock", root.id)).rejects.toMatchObject({ code: Code.ResourceExhausted });
+    now += 10_000;
+    await post("after-unlock", root.id);
+    await expect(post("stale-topic")).rejects.toMatchObject({ code: Code.Aborted });
+  });
+
   it("enforces the original room interval across main and reply sends without consuming rejected operations", async () => {
     const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
     let now = Date.now();

@@ -899,6 +899,24 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Group settings", view.element).click(); await settle(); });
     return async () => { await act(async () => { button("Invite people").click(); await settle(); }); };
   };
+  it("posts a named topic and locks only its original root", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: { ...room, chatMode: "topic", topicPostPermission: "all" }, messages: [
+        { id: "original-topic", topicRoot: true, topicTitle: "Original topic", text: "Meeting", authorId: "human", sequence: 1n }
+      ]
+    } }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    expect(view.element.textContent).toContain("Original topic");
+    await fill(view.element.querySelector<HTMLInputElement>('input[aria-label="Topic title (optional)"]')!, "  New   title ");
+    await fill(view.element.querySelector("textarea")!, "Body");
+    await act(async () => { button(m.newTopic, view.element).click(); await settle(); });
+    await vi.waitFor(() => expect(f.api.sendPartnerNetwork.mock.calls[0]?.[0]).toMatchObject({ topicPost: true, topicTitle: "New title", text: "Body" }));
+    await act(async () => { button(m.lockTopic, view.element).click(); await settle(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({
+      action: "lock-topic", value: "original-topic", roomId: room.id, expectedRevision: 1n
+    }), expect.anything());
+  });
   it("retains a writable draft while the original room send interval is active", async () => {
     const f = setup();
     f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {

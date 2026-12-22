@@ -169,7 +169,7 @@ export class PartnerNetworkRuntime {
             if (job.actorId !== actor.id || job.accessRevision !== actor.accessRevision || job.roomId !== room.id || job.status !== "running") throw new Error("Execution owner changed.");
             const source = claimed.snapshot.messages.find(message => message.id === job.sourceMessageId);
             if (!source || source.deleted) throw new Error('The original conversation message is unavailable.');
-            const topic = job.planId ? `plan:${job.planId}` : source.threadRootId || '';
+            const topic = job.planId ? `plan:${job.planId}` : source.topicRoot ? source.id : source.threadRootId || '';
             const key = networkHash([room.hostServerId, room.id, actor.id, topic]);
             if (this.#active.has(key)) throw new Error('This conversation already has a live execution.');
             let profile: PartnerProfileRecord | undefined; try { profile = this.options.profiles.getPartner(actor.partnerId); } catch { /* Claim closes an unavailable member instead of blocking the room. */ }
@@ -711,7 +711,7 @@ export class PartnerNetworkRuntime {
     return new Set(work.snapshot.messages.filter(message => ids.has(message.id) && !message.deleted).flatMap(message => message.attachments.map(attachment => attachment.id)));
   }
   async #attachments(work: Work, signal: AbortSignal, delivery?: { unavailable: { name: string; status: string }[] }, chatOnly = false): Promise<PartnerGroupAttachment[]> {
-    const source = work.snapshot.messages.find(message => message.id === work.job.sourceMessageId), rootId = source?.threadRootId;
+    const source = work.snapshot.messages.find(message => message.id === work.job.sourceMessageId), rootId = source?.topicRoot ? source.id : source?.threadRootId;
     const relevant = rootId ? work.snapshot.messages.filter(message => message.id === rootId || message.threadRootId === rootId) : work.snapshot.messages;
     const available = [...new Map(relevant.flatMap(message => message.attachments).map(attachment => [attachment.id, attachment])).values()], requested = this.#requestedAttachments(work);
     const result: PartnerGroupAttachment[] = [], attachments: contract.PartnerNetworkAttachment[] = [];

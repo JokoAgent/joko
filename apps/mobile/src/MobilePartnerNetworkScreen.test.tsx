@@ -315,6 +315,27 @@ function invitationOwner() {
   };
   return { ...f, invite, manage, issued, open };
 }
+it("separates manager-only topic posting from replies and respects a locked root", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.chatMode = "topic"; f.room.topicPostPermission = "managers"; f.room.members[0]!.role = "member";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema,
+    { id: "root", authorId: "partner", topicRoot: true, topicTitle: "Planning", text: "Body", locked: true, sequence: 1n }));
+  const { container } = await mount(f); await click(f.room.name);
+  expect(container.textContent).toContain(m.topicRestricted);
+  expect(container.textContent).toContain("Planning");
+  await fill("Cannot publish"); await click(m.newTopic); expect(f.send).not.toHaveBeenCalled();
+  await click(m.thread);
+  expect(container.textContent).toContain(m.topicLocked);
+  expect(container.textContent).not.toContain(m.unlockTopic);
+  await fill("Cannot reply"); await click(m.send); expect(f.send).not.toHaveBeenCalled();
+});
+it("sends a normalized topic title from the original phone composer", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.chatMode = "topic"; f.room.topicPostPermission = "managers";
+  await mount(f); await click(f.room.name);
+  await fill("  Meeting   notes ", m.topicTitle); await fill("Body"); await click(m.newTopic);
+  expect(f.send.mock.calls[0]?.[0]).toMatchObject({ topicPost: true, topicTitle: "Meeting notes", text: "Body" });
+});
 it("keeps a member draft while the original room send interval is active", async () => {
   const f = fixture();
   f.room.members[0]!.role = "member";

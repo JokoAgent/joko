@@ -32,7 +32,8 @@ export interface NetworkRoom {
   allowMemberInvites?: boolean; allowMemberPartners?: boolean;
   joinVerification?: "open" | "approval" | "closed";
   publicAddress?: string; publicAddressId?: string;
-  slowmodeSeconds?: number;
+  slowmodeSeconds?: number; topicPostSlowmodeSeconds?: number;
+  chatMode?: "standard" | "topic"; topicPostPermission?: "all" | "managers";
 }
 export interface NetworkAttachment { id: string; name: string; mediaType: string; sizeBytes: number; }
 export interface NetworkTaskCard {
@@ -45,6 +46,7 @@ export interface NetworkMessage {
   threadRootId: string; quoteId: string; createdAt: number; deleted: boolean;
   reactions: { emoji: string; actorIds: string[] }[]; attachments: NetworkAttachment[];
   kind?: "message" | "member-joined" | "thread-share" | "task" | "plan" | "capability-notice";
+  topicRoot?: boolean; topicTitle?: string; locked?: boolean;
   eventActorId?: string; threadShareId?: string; task?: NetworkTaskCard; capabilityNoticeCode?: string;
   planId?: string; mentionAll?: boolean;
 }
@@ -97,10 +99,15 @@ export function partnerNetworkCanRequestReply(room: NetworkRoom, companion: Netw
       && (companion.guestRequests?.trustedOnly !== true || companion.guestRequests.trustedMemberIds.includes(requesterId)));
 }
 
-export function networkNextMessageAt(room: NetworkRoom, actor?: NetworkActor): number {
-  if (!actor || actor.kind !== "human" || actor.state !== "joined" || actor.role !== "member" || !room.slowmodeSeconds) return 0;
-  const sent = Math.max(actor.lastPostAt ?? 0, actor.lastReplyAt ?? 0);
-  return sent ? sent + room.slowmodeSeconds * 1000 : 0;
+export function networkReplyThread(source: Pick<NetworkMessage, "topicRoot" | "id" | "threadRootId">): string {
+  return source.topicRoot ? source.id : source.threadRootId;
+}
+
+export function networkNextMessageAt(room: NetworkRoom, actor?: NetworkActor, topicPost = false): number {
+  const interval = topicPost ? room.topicPostSlowmodeSeconds : room.slowmodeSeconds;
+  if (!actor || actor.kind !== "human" || actor.state !== "joined" || actor.role !== "member" || !interval) return 0;
+  const sent = room.chatMode === "topic" ? topicPost ? actor.lastPostAt : actor.lastReplyAt : Math.max(actor.lastPostAt ?? 0, actor.lastReplyAt ?? 0);
+  return sent ? sent + interval * 1000 : 0;
 }
 
 export function partnerNetworkIdleGuestRepliesPaused(actor: NetworkActor): boolean {
@@ -161,6 +168,9 @@ export class PartnerNetworkStore {
       || !["active", "archived", "dissolved"].includes(room.state) || !Number.isSafeInteger(room.latestSequence) || room.latestSequence < 0
       || (room.publicAddress !== undefined || room.publicAddressId !== undefined)
         && (!room.publicAddress || !room.publicAddressId || !publicGroupLinkIdentity(room.publicAddress, room.publicAddressId))
+      || room.chatMode !== undefined && !["standard", "topic"].includes(room.chatMode)
+      || room.topicPostPermission !== undefined && !["all", "managers"].includes(room.topicPostPermission)
+      || room.topicPostSlowmodeSeconds !== undefined && (!Number.isInteger(room.topicPostSlowmodeSeconds) || room.topicPostSlowmodeSeconds < 0 || room.topicPostSlowmodeSeconds > 86_400)
       || room.slowmodeSeconds !== undefined && (!Number.isInteger(room.slowmodeSeconds) || room.slowmodeSeconds < 0 || room.slowmodeSeconds > 86_400)
       || room.joinVerification !== undefined && !["open", "approval", "closed"].includes(room.joinVerification)
       || room.allowMemberInvites !== undefined && typeof room.allowMemberInvites !== "boolean"
@@ -458,10 +468,34 @@ export class PartnerNetworkStore {
           if (target.id === actor.id && input.value !== "owner" && room.members.filter(member => member.role === "owner" && member.state === "joined").length < 2) throw new PartnerNetworkStoreError("denied", "Transfer ownership or dissolve the group before leaving.");
           target.role = input.value as NetworkActor["role"]; if (input.value === "owner" && target.id !== actor.id) actor.role = "member"; break;
         case "nickname": if (!target || target.id !== actor.id && target.ownerId !== actor.id) throw new PartnerNetworkStoreError("denied"); target.nickname = networkText(input.value.trim(), 128, true); break;
+        case "chat-mode":
+          this.#active(room); this.#admin(actor);
+          if (input.value !== "topic" && input.value !== "standard") throw new PartnerNetworkStoreError("invalid");
+          room.chatMode = input.value;
+          break;
+        case "topic-post-permission":
+          this.#active(room); this.#admin(actor);
+          if (room.chatMode !== "topic" || input.value !== "all" && input.value !== "managers") throw new PartnerNetworkStoreError("invalid");
+          room.topicPostPermission = input.value;
+          break;
+        case "lock-topic":
+        case "unlock-topic": {
+          this.#active(room); this.#admin(actor);
+          const root = this.message(room.id, input.value);
+          if (root.deleted || root.threadRootId || root.kind && root.kind !== "message" || room.chatMode !== "topic" && !root.locked) throw new PartnerNetworkStoreError("invalid");
+          root.locked = input.action === "lock-topic";
+          if (root.locked) this.#cancel(room.id, undefined, false, root.id);
+          this.#put(room.id, "message:" + root.id, root);
+          break;
+        }
+        case "topic-slowmode":
         case "slowmode":
           this.#active(room); this.#admin(actor);
           if (!/^(?:0|[1-9]\d{0,4})$/u.test(input.value) || Number(input.value) > 86_400) throw new PartnerNetworkStoreError("invalid");
-          room.slowmodeSeconds = Number(input.value);
+          if (input.action === "topic-slowmode") {
+            if (room.chatMode !== "topic") throw new PartnerNetworkStoreError("invalid");
+            room.topicPostSlowmodeSeconds = Number(input.value);
+          } else room.slowmodeSeconds = Number(input.value);
           break;
         case "public-address":
           this.#active(room);
@@ -546,14 +580,14 @@ export class PartnerNetworkStore {
             this.plans.stop(room.id); this.#cancel(room.id); break;
           }
           const all = input.value === "all"; if (all) this.#admin(actor);
-          for (const job of this.executions(room.id)) if ((input.threadRootId === undefined || this.message(room.id, job.sourceMessageId).threadRootId === input.threadRootId)
+          for (const job of this.executions(room.id)) if ((input.threadRootId === undefined || networkReplyThread(this.message(room.id, job.sourceMessageId)) === input.threadRootId)
             && (all || job.requesterId === actor.id || room.members.some(member => member.id === job.actorId && member.ownerId === actor.id))) this.#end(job, "cancelled");
           if (!input.threadRootId) for (const plan of this.plans.list(room.id)) if (["running", "waiting", "proposed"].includes(plan.status) && (all || plan.requesterId === actor.id)) this.plans.stop(room.id, plan.id);
           break;
         }
         case "continue": { this.#active(room); const source = this.messages(room.id).findLast(message => room.members.some(member => member.id === message.authorId && member.kind === "human") && !message.deleted
-          && (!message.kind || message.kind === "message") && message.threadRootId === input.value);
-          if (!source || !this.canContinue(room.id, input.value)) throw new PartnerNetworkStoreError("not_found"); this.#cancel(room.id); this.#queue(room, actor.id, source, randomUUID()); break; }
+          && (!message.kind || message.kind === "message") && networkReplyThread(message) === input.value);
+          if (!source || !this.canContinue(room.id, input.value)) throw new PartnerNetworkStoreError("not_found"); this.#cancel(room.id, undefined, false, input.value); this.#queue(room, actor.id, source, randomUUID()); break; }
         default: throw new PartnerNetworkStoreError("invalid");
       }
       if (["member-invites", "set-role", "leave", "remove-member"].includes(input.action)) this.#withdrawMemberLinks(room);
@@ -606,7 +640,7 @@ export class PartnerNetworkStore {
     if (!message.kind || message.kind === "message" || message.kind === "thread-share") {
       const sender = room.members.find(member => member.id === message.authorId && member.kind === "human");
       if (sender) {
-        if (networkNextMessageAt(room, sender) > now) throw new PartnerNetworkStoreError("cooldown", "Wait for the group message interval before sending again.");
+        if (networkNextMessageAt(room, sender, message.topicRoot) > now) throw new PartnerNetworkStoreError("cooldown", "Wait for the group message interval before sending again.");
         if (message.threadRootId) sender.lastReplyAt = now;
         else sender.lastPostAt = now;
       }
@@ -615,7 +649,7 @@ export class PartnerNetworkStore {
     for (const actor of room.members) if (actor.kind === "human" && actor.state === "joined" && actor.id !== value.authorId) actor.unreadSequence = value.sequence;
     this.#put(room.id, `message:${value.id}`, value); return value;
   }
-  send(input: { operationId: string; roomId: string; actorId: string; text: string; mentions: readonly string[]; mentionAll: boolean; mentionAllPartners?: boolean; threadRootId: string; quoteId: string; attachments: readonly NetworkAttachment[]; forcePlan?: boolean }): NetworkMessage {
+  send(input: { operationId: string; roomId: string; actorId: string; text: string; mentions: readonly string[]; mentionAll: boolean; mentionAllPartners?: boolean; threadRootId: string; quoteId: string; attachments: readonly NetworkAttachment[]; forcePlan?: boolean; topicTitle?: string; topicPost?: boolean }): NetworkMessage {
     this.assertJoined(input.roomId, input.actorId);
     return this.operation(input.roomId, input.actorId, input.operationId, input, () => {
       const { room, actor } = this.assertJoined(input.roomId, input.actorId); this.#active(room);
@@ -625,6 +659,11 @@ export class PartnerNetworkStore {
       if (input.mentionAllPartners && !room.allowMentionAllPartners) throw new PartnerNetworkStoreError("invalid", "Mentioning all companions is disabled in this group.");
       const root = input.threadRootId ? this.message(room.id, input.threadRootId) : undefined;
       if (root && (root.deleted || root.threadRootId || input.forcePlan)) throw new PartnerNetworkStoreError("invalid");
+      const topicRoot = room.chatMode === "topic" && !root;
+      if (input.topicPost !== undefined && input.topicPost !== topicRoot) throw new PartnerNetworkStoreError("changed");
+      if (root?.locked || topicRoot && room.topicPostPermission === "managers" && actor.role === "member") throw new PartnerNetworkStoreError("denied");
+      if (input.topicTitle && !topicRoot || topicRoot && input.forcePlan) throw new PartnerNetworkStoreError("invalid");
+      const title = Array.from(networkText(input.topicTitle ?? "", 512, true).replace(/\s+/gu, " ").trim()).slice(0, 80).join("").trimEnd();
       const quote = input.quoteId ? this.message(room.id, input.quoteId) : undefined;
       if (quote && (quote.deleted || quote.threadRootId)) throw new PartnerNetworkStoreError("changed", "The quoted message is unavailable.");
       const reply = root ?? quote;
@@ -639,7 +678,8 @@ export class PartnerNetworkStore {
         if (!saved?.complete || saved.actorId !== actor.id || networkHash(saved.attachment) !== networkHash(attachment)) throw new PartnerNetworkStoreError("denied");
       }
       const message = this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text, mentions, mentionAll: input.mentionAllPartners === true,
-        threadRootId: input.threadRootId, quoteId: input.quoteId, attachments: [...input.attachments] });
+        threadRootId: input.threadRootId, quoteId: input.quoteId, attachments: [...input.attachments],
+        ...(topicRoot ? { topicRoot: true, ...(title ? { topicTitle: title } : {}) } : {}) });
       for (const companion of joined) if (companion.kind === "partner" && companion.ownerId === actor.id) delete companion.guestReplyCount;
       const specific = named.some(id => id !== actor.id && joined.some(member => member.id === id && member.kind === "partner"));
       const directed = named.length > 0 || broadcast;
@@ -647,8 +687,8 @@ export class PartnerNetworkStore {
       if (room.singleSpeaker) {
         if (mayReply) this.#singleSpeakerSend(room, actor, message);
       } else if ((mayReply || input.forcePlan === true)
-        && !this.plans.onSend(room, actor, message, { force: input.forcePlan === true, specific, directed })) {
-        this.#cancel(room.id, undefined, false, message.threadRootId); this.#queue(room, actor.id, message, message.id);
+        && (topicRoot || !this.plans.onSend(room, actor, message, { force: input.forcePlan === true, specific, directed }))) {
+        this.#cancel(room.id, undefined, false, networkReplyThread(message)); this.#queue(room, actor.id, message, message.id);
       }
       this.#save(room); return message;
     });
@@ -656,9 +696,9 @@ export class PartnerNetworkStore {
   #singleSpeakerSend(room: NetworkRoom, requester: NetworkActor, message: NetworkMessage): void {
     const eligible = this.plans.eligible(room, requester.id), explicit = message.mentions.length > 0;
     const responders = explicit ? message.mentions.flatMap(id => eligible.filter(actor => actor.id === id)) : eligible;
-    if (!message.threadRootId && this.plans.onTalkSend(room, requester, message, responders, explicit)) return;
+    if (!networkReplyThread(message) && this.plans.onTalkSend(room, requester, message, responders, explicit)) return;
     // A Thread and an interruption of an active queue are ordinary, sequential replies.
-    if (!message.threadRootId) this.#cancel(room.id, undefined, false, "");
+    if (!networkReplyThread(message)) this.#cancel(room.id, undefined, false, "");
     this.#queue(room, requester.id, message, message.id, explicit ? responders.map(actor => actor.id) : responders.slice(0, 1).map(actor => actor.id));
   }
   #queue(room: NetworkRoom, requesterId: string, message: NetworkMessage, roundId: string, selected?: readonly string[]): void {
@@ -706,7 +746,7 @@ export class PartnerNetworkStore {
     this.assertJoined(input.roomId, input.ownerId);
     return this.operation(input.roomId, input.ownerId, input.operationId, input, () => {
       const { room, actor } = this.assertJoined(input.roomId, input.ownerId); this.#active(room); const reply = this.message(room.id, input.sourceId);
-      if (reply.deleted || !reply.threadRootId || this.message(room.id, reply.threadRootId).deleted) throw new PartnerNetworkStoreError("denied");
+      if (room.chatMode === "topic" || reply.deleted || !reply.threadRootId || this.message(room.id, reply.threadRootId).deleted) throw new PartnerNetworkStoreError("denied");
       this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text: `↪ ${reply.authorName}: ${reply.text.slice(0, 240)}`,
         mentions: [], threadRootId: "", quoteId: "", attachments: [], kind: "thread-share", threadShareId: reply.id });
       return this.#save(room);
@@ -748,8 +788,8 @@ export class PartnerNetworkStore {
   }
   canContinue(roomId: string, threadRootId = ""): boolean {
     const room = this.get(roomId); if (room.singleSpeaker || room.state !== "active" || this.executions(roomId).some(job => ["queued", "running"].includes(job.status))) return false;
-    const source = this.messages(roomId).findLast(message => !message.deleted && (!message.kind || message.kind === "message") && message.threadRootId === threadRootId && room.members.some(actor => actor.kind === "human" && actor.id === message.authorId));
-    return !!source && this.rounds.canContinue(roomId, source.id);
+    const source = this.messages(roomId).findLast(message => !message.deleted && (!message.kind || message.kind === "message") && networkReplyThread(message) === threadRootId && room.members.some(actor => actor.kind === "human" && actor.id === message.authorId));
+    return !!source && (!threadRootId || !this.message(roomId, threadRootId).locked) && this.rounds.canContinue(roomId, source.id);
   }
   #end(job: NetworkExecution, status: NetworkExecution["status"], failureCode = ""): NetworkExecution {
     if (!["queued", "running"].includes(job.status)) return job;
@@ -758,8 +798,8 @@ export class PartnerNetworkStore {
     if (["unknown", "failed", "cancelled"].includes(status)) this.plans.interrupted(job, failureCode || "outcome-unknown");
     return ended;
   }
-  #cancel(roomId: string, actorId?: string, includePlans = true, threadRootId?: string): void { if (!actorId) this.rounds.stopRoom(roomId, threadRootId === undefined ? undefined : this.messages(roomId).filter(message => message.threadRootId === threadRootId).map(message => message.id)); for (const job of this.executions(roomId)) if ((!actorId || job.actorId === actorId)
-    && (threadRootId === undefined || this.message(roomId, job.sourceMessageId).threadRootId === threadRootId)
+  #cancel(roomId: string, actorId?: string, includePlans = true, threadRootId?: string): void { if (!actorId) this.rounds.stopRoom(roomId, threadRootId === undefined ? undefined : this.messages(roomId).filter(message => networkReplyThread(message) === threadRootId).map(message => message.id)); for (const job of this.executions(roomId)) if ((!actorId || job.actorId === actorId)
+    && (threadRootId === undefined || networkReplyThread(this.message(roomId, job.sourceMessageId)) === threadRootId)
     && (includePlans || job.kind !== "plan-step")) this.#end(job, "cancelled"); }
   validateExecution(roomId: string, executionId: string, lease: number, ownerId: string): { room: NetworkRoom; actor: NetworkActor; job: NetworkExecution } {
     const { room } = this.assertJoined(roomId, ownerId); this.#active(room); const job = this.#get<NetworkExecution>(room.id, `execution:${networkIdentity(executionId)}`);
@@ -779,7 +819,7 @@ export class PartnerNetworkStore {
       jobs = this.executions(room.id);
       for (const ended of jobs.filter(job => ["completed", "failed", "cancelled", "unknown"].includes(job.status) && !["plan-decision", "plan-step"].includes(job.kind ?? ""))) this.#settleRound(room, ended, false);
       jobs = this.executions(room.id);
-      const scope = (job: NetworkExecution) => job.planId ? `plan:${job.planId}` : this.message(room.id, job.sourceMessageId).threadRootId;
+      const scope = (job: NetworkExecution) => job.planId ? `plan:${job.planId}` : networkReplyThread(this.message(room.id, job.sourceMessageId));
       const busy = new Set(jobs.filter(job => job.actorId === actorId
         && (occupied.has(job.id) || job.status === "running" && job.leaseExpiresAt > this.now())).map(scope));
       const queued = jobs.filter(item => item.actorId === actorId && item.status === "queued" && item.accessRevision === actor.accessRevision
@@ -842,7 +882,7 @@ export class PartnerNetworkStore {
         }
         const source = this.message(room.id, job.sourceMessageId);
         this.#append(room, { kind: "capability-notice", capabilityNoticeCode: code, authorId: actor.id,
-          authorName: actor.nickname || actor.name, eventActorId: actor.id, threadRootId: source.threadRootId,
+          authorName: actor.nickname || actor.name, eventActorId: actor.id, threadRootId: networkReplyThread(source),
           text: "Read-only project access requires a supported local engine.", mentions: [], quoteId: "", attachments: [] });
       }
       if (input.action === "renew") return this.#put(room.id, `execution:${job.id}`, { ...job, leaseExpiresAt: this.now() + 30_000 });
@@ -876,7 +916,7 @@ export class PartnerNetworkStore {
         && text.trim() !== "NO_REPLY" && this.rounds.mayPublish(job);
       if (published) {
         const source = this.message(room.id, job.sourceMessageId), owner = this.member(room, actor.ownerId);
-        this.#append(room, { authorId: actor.id, authorName: `${actor.nickname || actor.name} (${owner.nickname || owner.name})`, text, mentions: [], threadRootId: source.threadRootId,
+        this.#append(room, { authorId: actor.id, authorName: `${actor.nickname || actor.name} (${owner.nickname || owner.name})`, text, mentions: [], threadRootId: networkReplyThread(source),
           quoteId: "", attachments: [...input.attachments ?? []], ...(input.attachmentLinks?.length ? { attachmentLinks: input.attachmentLinks } : {}) });
       }
       this.#put(room.id, `settlement:${job.id}:${job.lease}`, { inputHash: networkHash(input) }); this.#save(room);

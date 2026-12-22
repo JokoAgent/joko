@@ -56,6 +56,25 @@ export function readPartnerMemberPhoto(owner: object, room: PartnerNetworkRoom, 
   return current.result;
 }
 
+export function partnerNetworkTopicTitle(title: string): string {
+  return Array.from(title.replace(/\s+/gu, " ").trim()).slice(0, 80).join("").trimEnd();
+}
+
+export function partnerNetworkTopicAccess(room: PartnerNetworkRoom | undefined, thread: string, root?: PartnerNetworkMessage) {
+  const post = !thread && room?.chatMode === "topic";
+  const member = room?.members.find(actor => actor.id === room.selfId && actor.state === "joined");
+  const manager = member?.role === "owner" || member?.role === "admin";
+  const locked = !!thread && root?.id === thread && !!root.locked;
+  const restricted = post && room?.topicPostPermission === "managers" && !manager;
+  return { post, locked, restricted, blocked: locked || restricted, until: post ? room?.nextTopicAtMs : room?.nextMessageAtMs };
+}
+
+export function canLockPartnerNetworkTopic(room: PartnerNetworkRoom, message: PartnerNetworkMessage) {
+  return !!room.chatMode && room.state === "active" && !message.threadRootId && !message.deleted
+    && (!message.kind || message.kind === "message") && (room.chatMode === "topic" || message.locked)
+    && room.members.some(actor => actor.id === room.selfId && actor.state === "joined" && (actor.role === "owner" || actor.role === "admin"));
+}
+
 export function partnerNetworkSlowmodeChoices(current: number) {
   return [...new Set([0, 10, 30, 60, 300, 900, 3600, current])].sort((a, b) => a - b);
 }
@@ -194,6 +213,9 @@ export function partnerNetworkQueueWindow(steps: readonly { readonly status: str
 export function partnerNetworkMessages(locale: string) {
   return locale === "zh-CN" ? {
     hiddenGroups: "已隐藏的群聊", hiddenEmpty: "没有已隐藏的群聊", restoreList: "恢复到列表",
+    chatMode: "群聊模式", standardMode: "普通群聊", topicMode: "话题群聊", topicTitle: "话题标题（选填）", newTopic: "发布话题",
+    postPermission: "谁能发布话题", allMembers: "全体成员", managersOnly: "仅管理员", topicRestricted: "仅管理员可发布新话题。你可以回复已有话题。",
+    topicInterval: "发布话题间隔", replyInterval: "回复间隔", topicLocked: "话题已锁定", lockTopic: "锁定话题", unlockTopic: "解锁话题",
     slowmode: "成员消息间隔", slowmodeOff: "不限速", slowmodeSeconds: "{seconds} 秒", slowmodeWait: "{seconds} 秒后可以再次发送",
     groupAddress: "公开群地址", publishGroupAddress: "发布群地址", disableGroupAddress: "停用公开地址",
     addressHelp: "3 至 24 位小写字母或数字，可在中间使用连字符。任何取得链接的人都能按当前入群规则加入或申请。更换地址会令旧链接失效。",
@@ -221,6 +243,9 @@ export function partnerNetworkMessages(locale: string) {
     addPartner: "邀请我的伙伴", removePartner: "带走我的伙伴", access: "伙伴群授权", accessNone: "仅主人使用", accessChat: "仅聊天", accessReadOnlyProject: "项目只读", accessAuto: "自动权限（不含完全免审批）", accessTools: "使用已有工具与私人资料", accessReadOnlyProjectWarning: "本群成员可让这个伙伴只读查看本群已绑定的本地项目目录，不能修改文件、执行命令、访问私人资料或导出工作区文件；回复对全群可见。", accessAutoWarning: "本群成员可让这个伙伴在自动权限上限内使用工具（不会继承主人的完全免审批），结果对全群可见。已经完成的外部操作无法撤销。", accessWarning: "本群成员可使用这个伙伴已有的工具与私人资料，结果对全群可见。原有审批仍有效，已经完成的外部操作无法撤销。", revoke: "撤销此链接", linkRevoked: "邀请链接已撤销", expires: "到期时间", reusable: "允许多次加入", oneDay: "一天", thirtyDays: "30 天", permanent: "有效期", stopped: "已停止", stop: "停止", continue: "继续讨论", quote: "引用回复", thread: "创建话题", replies: "话题", copy: "复制", reaction: "表情回应", attachment: "附件", upload: "添加附件", download: "下载", clearQuote: "取消引用", everyone: "所有人", mentions: "点名成员", replyMode: "回复方式", all: "大家都可以接话", mentioned: "只回复被点名的消息", speakingMode: "发言方式", auto: "同时想", sequential: "轮流说", executionFailed: "伙伴未能完成回复，可重新发消息或继续讨论。", destructive: "此操作会停止相关执行。历史按成员权限保留。", removed: "已退出", privateContext: "只有伙伴的主人能修改它的群授权。", joining: "加入结果待确认，请使用原邀请与同一次请求重试。"
   } : {
     hiddenGroups: "Hidden groups", hiddenEmpty: "No hidden groups", restoreList: "Restore to list",
+    chatMode: "Conversation mode", standardMode: "Standard chat", topicMode: "Topics", topicTitle: "Topic title (optional)", newTopic: "Post topic",
+    postPermission: "Who can post topics", allMembers: "All members", managersOnly: "Managers only", topicRestricted: "Only managers can post topics. You can reply to existing topics.",
+    topicInterval: "Topic post interval", replyInterval: "Reply interval", topicLocked: "Topic locked", lockTopic: "Lock topic", unlockTopic: "Unlock topic",
     slowmode: "Member message interval", slowmodeOff: "No limit", slowmodeSeconds: "{seconds} s", slowmodeWait: "Send again in {seconds} s",
     groupAddress: "Public group address", publishGroupAddress: "Publish group address", disableGroupAddress: "Disable public address",
     addressHelp: "Use 3–24 lowercase letters or digits, with optional internal hyphens. Anyone with the link may join or apply under the current rules. Changing it retires the previous link.",

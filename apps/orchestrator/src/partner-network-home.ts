@@ -288,6 +288,7 @@ export class PartnerNetworkHome {
   }
   async send(request: contract.SendPartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkMessage> {
     const row = this.#room(request.joinId, request.roomId);
+    if ((request.topicPost || request.topicTitle) && !this.#public(row).chatMode) throw new ConnectError("This room does not support topics.", Code.FailedPrecondition);
     if (request.mentionAllPartners && !contract.supportsNetworkMentionAudiences(this.#public(row))) throw new ConnectError("This room authority has not advertised companion broadcasts.", Code.FailedPrecondition);
     const response = await this.#client(row, auth).client.sendPartnerNetwork({ ...request, $typeName: undefined }, { signal: auth.signal }); this.#check(auth);
     if (!response.message) throw new ConnectError("The group send receipt is unavailable.", Code.Unavailable);

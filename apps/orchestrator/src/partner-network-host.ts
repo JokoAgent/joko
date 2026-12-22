@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { PartnerNetworkStore, PartnerNetworkStoreError, networkNextMessageAt, publicGroupLinkIdentity, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
+import { PartnerNetworkStore, PartnerNetworkStoreError, networkNextMessageAt, networkReplyThread, publicGroupLinkIdentity, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
   partnerNetworkIdleGuestRepliesPaused,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
@@ -31,7 +31,9 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
     ...(self?.state === "joined" && room.state === "active" ? { publicAddress: room.publicAddress ?? "" } : {}),
     ...(self?.state === "joined" && room.state === "active"
-      ? { slowmodeSeconds: room.slowmodeSeconds ?? 0, nextMessageAtMs: BigInt(networkNextMessageAt(room, self)) } : {}),
+      ? { chatMode: room.chatMode ?? "standard", topicPostPermission: room.topicPostPermission ?? "all",
+          topicPostSlowmodeSeconds: room.topicPostSlowmodeSeconds ?? 0, nextTopicAtMs: BigInt(networkNextMessageAt(room, self, true)),
+          slowmodeSeconds: room.slowmodeSeconds ?? 0, nextMessageAtMs: BigInt(networkNextMessageAt(room, self)) } : {}),
     joinVerification: room.joinVerification ?? "open", allowMemberInvites: room.allowMemberInvites === true, allowMemberPartners: room.allowMemberPartners !== false,
     supportsOccupiedExecutionClaims: true, supportsAutoGuestAccess: true, supportsGroupAvatar: true, supportsMemberAvatar: true,
     ...(self?.state === "joined" && room.state !== "dissolved" && room.avatarSha256 ? { avatarSha256: room.avatarSha256 } : {}) });
@@ -189,7 +191,7 @@ export class PartnerNetworkHost {
       nextAfterSequence: forward && forward.length > page.length ? BigInt(page.at(-1)!.sequence) : undefined,
       canContinue: this.storage.canContinue(room.id, request.threadRootId),
       readerStateSupported: true, threadReadSequence: BigInt(reader.readSequence), threadFollowing: reader.following, threads: this.#threads(room.id, actorId),
-      executions: this.storage.executions(room.id).filter(job => ["queued", "running", "failed", "unknown"].includes(job.status) && this.storage.message(room.id, job.sourceMessageId).threadRootId === request.threadRootId).slice(-100).map(networkExecution),
+      executions: this.storage.executions(room.id).filter(job => ["queued", "running", "failed", "unknown"].includes(job.status) && networkReplyThread(this.storage.message(room.id, job.sourceMessageId)) === request.threadRootId).slice(-100).map(networkExecution),
       plans: request.threadRootId ? [] : this.storage.plans.list(room.id).filter(plan => page.some(message => message.planId === plan.id) || ["proposed", "running", "waiting"].includes(plan.status)).map(networkPlan) });
   }
   #threads(roomId: string, actorId: string): contract.PartnerNetworkThread[] {
@@ -225,6 +227,8 @@ export class PartnerNetworkHost {
     return networkMessage(this.storage.send({ operationId: request.operationId, roomId: request.roomId, actorId, text: request.text,
       mentions: request.mentions, mentionAll: request.mentionAll, threadRootId: request.threadRootId, quoteId: request.quoteId, forcePlan: request.forcePlan,
       ...(request.mentionAllPartners ? { mentionAllPartners: true } : {}),
+      ...(request.topicPost !== undefined ? { topicPost: request.topicPost } : {}),
+      ...(request.topicTitle ? { topicTitle: request.topicTitle } : {}),
       attachments: request.attachments.map(attachment => ({ id: attachment.id, name: attachment.name, mediaType: attachment.mediaType, sizeBytes: networkInteger(attachment.sizeBytes) })) }));
   }
   readAvatar(request: { readonly roomId: string; readonly sha256: string; readonly actorId?: string }, actorId: string): Uint8Array {
@@ -276,7 +280,9 @@ export class PartnerNetworkHost {
     const plan = job.planId ? this.storage.plans.get(roomId, job.planId) : undefined;
     const groupBackground = plan?.kind === "talk" ? [] : available.filter(message => !message.threadRootId).slice(room.singleSpeaker ? -12 : -30).map(message =>
       room.singleSpeaker && message.id !== source.id ? { ...message, text: message.text.slice(0, 600) } : message);
-    const messages = source.threadRootId ? [...groupBackground, this.storage.message(roomId, source.threadRootId), ...available.filter(message => message.threadRootId === source.threadRootId).slice(-100)] : groupBackground;
+    const topic = networkReplyThread(source);
+    const messages = topic ? [...groupBackground.filter(message => message.id !== topic), this.storage.message(roomId, topic),
+      ...available.filter(message => message.threadRootId === topic).slice(-100)] : groupBackground;
     if (!messages.some(message => message.id === source.id)) messages.push(source);
     if (source.quoteId && !messages.some(message => message.id === source.quoteId)) messages.push(this.storage.message(roomId, source.quoteId));
     if (plan) for (const id of [plan.sourceMessageId, ...plan.requestMessageIds, ...plan.noteMessageIds, ...plan.steps.filter(step => plan.kind !== "talk" || step.position < job.planPosition!).flatMap(step => step.resultMessageId ? [step.resultMessageId] : [])]) {

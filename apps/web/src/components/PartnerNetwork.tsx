@@ -370,15 +370,16 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
 }) {
   const draftScope = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId, target.roomId, target.joinId]), initialDraft = useMemo(() => readNetworkDraft(draftScope, thread), []);
   const [snapshot, setSnapshot] = useState<wire.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<wire.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [busy, setBusy] = useState(false), [settings, setSettings] = useState(false);
+  const [topicTitle, setTopicTitle] = useState(initialDraft.topicTitle ?? "");
   const [draft, setDraft] = useState(initialDraft.text), [mentions, setMentions] = useState<string[]>([...initialDraft.mentions]), [quote, setQuote] = useState(initialDraft.quoteId), [attachments, setAttachments] = useState<wire.PartnerNetworkAttachment[]>([...initialDraft.attachments]), [pending, setPending] = useState<Pending[]>([]), [partners, setPartners] = useState<PartnerProfileView[]>([]);
   const [journalReady, setJournalReady] = useState(false);
   const [editing, setEditing] = useState(initialDraft.editing);
   const [picked, setPicked] = useState<readonly AttachmentDraft[]>(initialDraft.localAttachments ?? []);
   const [division, setDivision] = useState(initialDraft.forcePlan), [mentionAll, setMentionAll] = useState(initialDraft.mentionAll);
   const tracked = useRef<wire.NetworkTrackedMention[]>([...initialDraft.tracked]), activeThread = useRef(thread), currentDraft = useRef<NetworkComposerDraft>(initialDraft), selection = useRef({ start: 0, end: 0 });
-  currentDraft.current = { text: draft, mentions, mentionAll, forcePlan: division, quoteId: quote, attachments, tracked: tracked.current, localAttachments: picked, editing };
+  currentDraft.current = { topicTitle, text: draft, mentions, mentionAll, forcePlan: division, quoteId: quote, attachments, tracked: tracked.current, localAttachments: picked, editing };
   useEffect(() => { if (activeThread.current === thread) return; writeNetworkDraft(draftScope, activeThread.current, currentDraft.current); const restored = readNetworkDraft(draftScope, thread); activeThread.current = thread;
-    setDraft(restored.text); setMentions([...restored.mentions]); setMentionAll(restored.mentionAll); setDivision(restored.forcePlan); setQuote(restored.quoteId); setAttachments([...restored.attachments]); tracked.current = [...restored.tracked]; setPicked(restored.localAttachments ?? []); setEditing(restored.editing); attempt.current = undefined; }, [thread]);
+    setTopicTitle(restored.topicTitle ?? ""); setDraft(restored.text); setMentions([...restored.mentions]); setMentionAll(restored.mentionAll); setDivision(restored.forcePlan); setQuote(restored.quoteId); setAttachments([...restored.attachments]); tracked.current = [...restored.tracked]; setPicked(restored.localAttachments ?? []); setEditing(restored.editing); attempt.current = undefined; }, [thread]);
   useEffect(() => () => writeNetworkDraft(draftScope, activeThread.current, currentDraft.current), []);
   const [sharing, setSharing] = useState<Record<string, readonly string[]>>({});
   const pickedRef = useRef(picked); pickedRef.current = picked;
@@ -396,8 +397,9 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const [failureList, setFailureList] = useState(false);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
   const pollingStopped = room?.state === "dissolved" || room?.state === "archived";
+  const topic = wire.partnerNetworkTopicAccess(room, thread, messages.find(item => item.id === thread));
   const [sendDelay, setSendDelay] = useState(0);
-  useEffect(() => wire.observePartnerNetworkCooldown(room?.nextMessageAtMs, setSendDelay), [room?.nextMessageAtMs]);
+  useEffect(() => wire.observePartnerNetworkCooldown(topic.until, setSendDelay), [topic.until]);
   const allowedRef = useRef(allowed); allowedRef.current = allowed;
   const [, refreshReactions] = useState(0);
   const recentScope = JSON.stringify([profile?.serverId, profile?.id, profile?.deviceId]);
@@ -647,7 +649,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     finally { pendingActions.current.delete(id); if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const send = async () => {
-    if (!allowed || sendDelay > 0 || !journalReady || busy || preparingSend.current || !draft.trim() && !attachments.length && !picked.length) return;
+    if (!allowed || topic.blocked || sendDelay > 0 || !journalReady || busy || preparingSend.current || !draft.trim() && !attachments.length && !picked.length) return;
     const source = currentDraft.current;
     const original = source.editing?.request;
     const parsed = wire.inspectNetworkMentions(source.text, mentionInput);
@@ -679,7 +681,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       }
       assertMediaCurrent();
       const request = create(wire.SendPartnerNetworkRequestSchema, { ...target, text: source.text, mentions: targetIds, mentionAll: all,
-        mentionAllPartners: resolved.allPartners, forcePlan: source.forcePlan, quoteId: source.quoteId, threadRootId: thread, attachments: sentAttachments });
+        ...(room?.chatMode ? { topicPost: topic.post, topicTitle: topic.post ? wire.partnerNetworkTopicTitle(source.topicTitle ?? "") : "" } : {}),
+        mentionAllPartners: resolved.allPartners, forcePlan: !topic.post && source.forcePlan, quoteId: source.quoteId, threadRootId: thread, attachments: sentAttachments });
       const matching = [original, attempt.current].find(previous => previous && equals(wire.SendPartnerNetworkRequestSchema,
         previous, { ...request, operationId: previous.operationId }));
       request.operationId = matching?.operationId ?? randomUuid();
@@ -692,10 +695,10 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       for (const local of source.localAttachments ?? []) materializedUploads.current.delete(local.id);
       setPending(previous => [...previous.filter(old => old.request.operationId !== item.request.operationId && old.request.operationId !== replaceRejected), item]);
       const current = currentDraft.current;
-      if (current.text === source.text && current.mentions === source.mentions && current.mentionAll === source.mentionAll
+      if (current.topicTitle === source.topicTitle && current.text === source.text && current.mentions === source.mentions && current.mentionAll === source.mentionAll
         && current.forcePlan === source.forcePlan && current.quoteId === source.quoteId && current.attachments === source.attachments
         && pickedRef.current === source.localAttachments && tracked.current === source.tracked) {
-        setDraft(""); setMentions([]); setMentionAll(false); setDivision(false); setQuote(""); setAttachments([]); setPicked([]); tracked.current = [];
+        setTopicTitle(""); setDraft(""); setMentions([]); setMentionAll(false); setDivision(false); setQuote(""); setAttachments([]); setPicked([]); tracked.current = [];
       }
       setEditing(previous => previous?.request === original ? undefined : previous);
       attempt.current = undefined; submit(item);
@@ -854,6 +857,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         {showUnreadDivider && index === unreadStart && <p className="partner-network-unread-divider" role="separator">{thread ? m.newRepliesDivider : m.newMessagesDivider}</p>}
         <div className="partner-group-message-body">{!(message.kind === "plan" && snapshot?.plans.some(plan => plan.id === message.planId && plan.kind === "talk")) && <header>{room && <MemberPhoto api={api} room={room} id={message.authorId} />}<strong>{message.authorName}</strong><time dateTime={new Date(Number(message.createdAtMs)).toISOString()}>{new Date(Number(message.createdAtMs)).toLocaleTimeString(controller.state.effectiveLocale, { hour: "2-digit", minute: "2-digit" })}</time></header>}
         {shareMode && <label data-rendered-share-exclude=""><input type="checkbox" aria-label={m.selectMessage} checked={shareIds.has(message.id)} onChange={() => toggleShare(message.id)} />{m.selectMessage}</label>}
+        {message.topicTitle && <h3>{message.topicTitle}</h3>}
+        {message.locked && <small>{m.topicLocked}</small>}
         {message.quoteId && <blockquote>{messages.find(original => original.id === message.quoteId && !original.deleted)?.text.slice(0, 240) || m.quote}</blockquote>}
         {message.kind === "plan" && room && snapshot?.plans.find(plan => plan.id === message.planId) ? <NetworkPlanCard plan={snapshot.plans.find(plan => plan.id === message.planId)!} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} /> : message.kind === "thread-share" ? <blockquote><strong>{message.sharedReply?.authorName ?? m.sourceUnavailable}</strong>{message.sharedReply ? <><StreamingMarkdown text={message.sharedReply.text} streaming={false} preserveGroupLines={room?.members.some(actor => actor.id === message.sharedReply?.authorId && actor.kind === "human")} t={t} />{message.sharedReply.attachments.map(attachment => <NetworkMedia key={attachment.id} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} previewAllowed={allowed} download={() => { void download(attachment); }} />)}<Button data-rendered-share-exclude="" onClick={() => setThread(message.sharedReply!.threadRootId, message.sharedReply!.id)}>{m.replies}</Button></> : null}</blockquote> : <GroupAttachmentContext.Provider value={href => {
           const file = wire.partnerNetworkInlineAttachment(message, href);
@@ -868,7 +873,9 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         <NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale} />
         {message.threadPreview && !thread && <Button data-rendered-share-exclude="" tone="ghost" onClick={() => setThread(message.id)}>{message.threadPreview.replyCount.toString()} {m.replies} · {message.threadPreview.authorName}: {message.threadPreview.text}{snapshot?.readerStateSupported && snapshot.threads.find(value => value.rootId === message.id && value.unreadCount > 0n) && <span className="partner-network-thread-unread"> · {m.newReplies.replace("{count}", snapshot.threads.find(value => value.rootId === message.id)!.unreadCount.toString())}{snapshot.threads.find(value => value.rootId === message.id)?.mentioned ? ` · ${m.mentionedYou}` : ""}</span>}</Button>}
         <div className="partner-network-message-actions" data-rendered-share-exclude=""><Button tone="ghost" onClick={() => { void navigator.clipboard.writeText(message.kind === "thread-share" ? message.sharedReply?.text ?? m.sourceUnavailable : message.text); }}>{m.copy}</Button><Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!thread && <Button tone="ghost" disabled={!allowed || busy || message.deleted} onClick={() => quoteMessage(message)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
-          {!!thread && message.threadRootId && <Button tone="ghost" disabled={!allowed} onClick={() => { void manage("share-thread", "", message.id); }}>{m.shareToMain}</Button>}
+          {room && wire.canLockPartnerNetworkTopic(room, message) && <Button tone="ghost" disabled={busy}
+            onClick={() => { void manage(message.locked ? "unlock-topic" : "lock-topic", "", message.id); }}>{message.locked ? m.unlockTopic : m.lockTopic}</Button>}
+          {room?.chatMode !== "topic" && !!thread && message.threadRootId && <Button tone="ghost" disabled={!allowed} onClick={() => { void manage("share-thread", "", message.id); }}>{m.shareToMain}</Button>}
           <details open={reactionPicker === message.id} onToggle={event => {
             const open = event.currentTarget.open;
             if (open) setFullPicker("");
@@ -884,11 +891,11 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       </div>}
       {room && pending.filter(item => item.request.threadRootId === thread && item.request.operationId !== editing?.request.operationId && (!item.messageId || !messages.some(message => message.id === item.messageId))).map(item =>
         <article className="partner-group-message is-user" key={item.request.operationId}><div className="partner-group-message-body">
-          <p>{item.request.text}</p><small>{item.status === "failed" ? item.rejected ? m.sendRejected : m.failed : m.sending}</small>
+          {item.request.topicTitle && <strong>{item.request.topicTitle}</strong>}<p>{item.request.text}</p><small>{item.status === "failed" ? item.rejected ? m.sendRejected : m.failed : m.sending}</small>
           {item.status === "failed" && !item.messageId && <div className="partner-network-message-actions">
             {!item.rejected && <Button disabled={!allowed || !journalReady || busy} onClick={() => { if (allowedRef.current && journalReady && !busy) submit(item); }}>{m.retry}</Button>}
             <Button disabled={!allowed || busy || !!draft || !!attachments.length || !!picked.length} onClick={() => {
-              setDraft(item.request.text); setMentions(item.request.mentions); setMentionAll(item.request.mentionAll); setDivision(item.request.forcePlan); setQuote(item.request.quoteId);
+              setTopicTitle(item.request.topicTitle); setDraft(item.request.text); setMentions(item.request.mentions); setMentionAll(item.request.mentionAll); setDivision(item.request.forcePlan); setQuote(item.request.quoteId);
               setAttachments(item.request.attachments); tracked.current = []; setEditing({ request: item.request, useOriginalAudience: true });
             }}>{m.edit}</Button>
             <Button disabled={!journalReady || busy} onClick={() => { void discard(item); }}>{m.discardSend}</Button>
@@ -906,6 +913,9 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     {!thread && threadList && <Modal open showClose closeLabel={m.close} title={m.threadList} onClose={() => setThreadList(false)}><div className="partner-group-form">{snapshot?.threads.map(value => <Button key={value.rootId} tone="ghost" onClick={() => { setThreadList(false); setThread(value.rootId); }}>{value.rootText || value.text} · {value.unreadCount > 0n ? m.newReplies.replace("{count}", value.unreadCount.toString()) : value.replyCount.toString()}{value.mentioned ? ` · ${m.mentionedYou}` : ""}</Button>)}</div></Modal>}
     {shareMode && <ShareSelectionBar ownerKey={`${journal.scope}:${thread}`} sessionId={timelineId} sessionName={room?.name ?? m.title} messages={shareable} selectedIds={shareIds} locale={controller.state.effectiveLocale} t={t} getTimelineRoot={() => list.current} onToggleAll={() => setSharing(previous => ({ ...previous, [thread]: shareIds.size === shareable.length ? [] : shareable.map(message => message.id) }))} onCancel={() => setSharing(previous => { const value = { ...previous }; delete value[thread]; return value; })} />}
     {room && <form className="partner-network-composer" onDrop={event => { event.preventDefault(); void upload(Array.from(event.dataTransfer.files)); }} onDragOver={event => event.preventDefault()} onSubmit={event => { event.preventDefault(); void send(); }}>
+      {topic.blocked ? <p role="status">{topic.locked ? m.topicLocked : m.topicRestricted}</p> : topic.post &&
+        <input aria-label={m.topicTitle} placeholder={m.topicTitle} value={topicTitle} disabled={!allowed || busy}
+          onChange={event => setTopicTitle(Array.from(event.currentTarget.value).slice(0, 80).join(""))} />}
       {sendDelay > 0 && <p role="status">{m.slowmodeWait.replace("{seconds}", String(sendDelay))}</p>}
       {quote && <p>{m.quote}: {messages.find(message => message.id === quote)?.text.slice(0, 120)} <Button type="button" onClick={() => setQuote("")}>{m.clearQuote}</Button></p>}
       {division && <p>{planCopy.divisionTag}<Button type="button" onClick={() => setDivision(false)}>{planCopy.removeDivision}</Button></p>}
@@ -917,8 +927,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       <textarea ref={editor} aria-label={m.message} placeholder={speakingName ? m.notesForSpeaker : m.message} value={draft} maxLength={8000} disabled={!allowed} onBeforeInput={event => { selection.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; }} onSelect={event => { const { selectionStart: start, selectionEnd: end } = event.currentTarget; selection.current = { start, end }; setCaret(start === end ? end : undefined); }} onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); void upload(Array.from(event.clipboardData.files)); } }} onChange={event => { editDraft(event.target.value); setCaret(event.target.selectionEnd); }} />
       <details open={mentionQuery ? true : undefined}><summary>{m.mentions}</summary>{searchMentions(mentionQuery?.query ?? "").map(member => <Button type="button" key={member.id} onClick={() => pickMention(member.id)}>{`@${wire.partnerNetworkActorName(member, room!)}`}</Button>)}<Button type="button" onClick={() => pickMention()}>{m.everyone}</Button>
         {room?.allowMentionAllPartners && <Button type="button" onClick={() => pickMention(undefined, m.allPartners)}>{m.allPartners}</Button>}</details>
-      {!thread && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
-      <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || sendDelay > 0 || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{m.send}</Button></div>
+      {!thread && !topic.post && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
+      <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || topic.blocked || sendDelay > 0 || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{topic.post ? m.newTopic : m.send}</Button></div>
     </form>}
     {settings && room && <NetworkSettings applications={snapshot?.pendingApplications ?? []} total={snapshot?.pendingApplicationCount ?? 0} api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage}
       changeAvatar={(value, signal, actorId) => manage(actorId ? "member-avatar" : "group-avatar", actorId ?? "", "", undefined, { value, signal })} onClose={() => setSettings(false)} />}
@@ -1135,7 +1145,22 @@ function NetworkSettings({ applications, total, api, target, room, partners, m, 
     {admin && room.state === "active" && room.supportsGroupAvatar && <PartnerGroupAvatarSettings m={wire.partnerGroupMessages(locale)} busy={busy} avatar={room.avatarSha256}
       picture={<NetworkAvatar api={api} room={room} />} update={changeAvatar} />}
     <label>{m.name}<input value={name} disabled={!admin || room.state === "dissolved" || busy} onChange={event => setName(event.target.value)} /></label><Button disabled={!admin || busy || name === room.name} onClick={() => { void manage("rename", "", name); }}>{m.save}</Button>
-    {admin && room.state === "active" && room.slowmodeSeconds !== undefined && <label>{m.slowmode}
+    {admin && room.state === "active" && !!room.chatMode && <>
+      <label>{m.chatMode}<select value={room.chatMode} disabled={busy} onChange={event => { void manage("chat-mode", "", event.currentTarget.value); }}>
+        <option value="standard">{m.standardMode}</option><option value="topic">{m.topicMode}</option>
+      </select></label>
+      {room.chatMode === "topic" && <>
+        <label>{m.postPermission}<select value={room.topicPostPermission} disabled={busy} onChange={event => { void manage("topic-post-permission", "", event.currentTarget.value); }}>
+          <option value="all">{m.allMembers}</option><option value="managers">{m.managersOnly}</option>
+        </select></label>
+        <label>{m.topicInterval}<select value={room.topicPostSlowmodeSeconds} disabled={busy} onChange={event => { void manage("topic-slowmode", "", event.currentTarget.value); }}>
+          {wire.partnerNetworkSlowmodeChoices(room.topicPostSlowmodeSeconds).map(seconds => <option value={seconds} key={seconds}>
+            {seconds ? m.slowmodeSeconds.replace("{seconds}", String(seconds)) : m.slowmodeOff}
+          </option>)}
+        </select></label>
+      </>}
+    </>}
+    {admin && room.state === "active" && room.slowmodeSeconds !== undefined && <label>{room.chatMode === "topic" ? m.replyInterval : m.slowmode}
       <select value={room.slowmodeSeconds} disabled={busy} onChange={event => { void manage("slowmode", "", event.currentTarget.value); }}>
         {wire.partnerNetworkSlowmodeChoices(room.slowmodeSeconds).map(seconds => <option value={seconds} key={seconds}>
           {seconds ? m.slowmodeSeconds.replace("{seconds}", String(seconds)) : m.slowmodeOff}
