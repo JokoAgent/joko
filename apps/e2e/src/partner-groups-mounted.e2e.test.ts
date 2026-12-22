@@ -109,7 +109,8 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   expect(receipt.rooms[0]!.singleSpeaker).toBe(true);
   await page.getByRole("button", { name: "Group settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Group settings", exact: true });
-  expect(await settings.getByRole("combobox", { name: /^Reply mode/ }).count()).toBe(0);
+  expect(await settings.getByRole("combobox", { name: /^Reply mode/ }).inputValue()).toBe("all");
+  expect(await settings.getByRole("combobox", { name: /^Speaking mode/ }).count()).toBe(0);
   await settings.getByLabel("Group name", { exact: true }).fill("Shared conversation");
   await settings.locator(".partner-group-form > button").filter({ hasText: /^Save$/u }).click();
   await waitFor(() => manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId }), value => value.snapshot?.room?.name === "Shared conversation", "the shared group name setting");

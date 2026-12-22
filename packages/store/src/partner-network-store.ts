@@ -471,6 +471,7 @@ export class PartnerNetworkStore {
         case "chat-mode":
           this.#active(room); this.#admin(actor);
           if (input.value !== "topic" && input.value !== "standard") throw new PartnerNetworkStoreError("invalid");
+          if (input.value === "topic" && room.chatMode !== "topic") room.replyMode = "mentioned";
           room.chatMode = input.value;
           break;
         case "topic-post-permission":
@@ -567,7 +568,7 @@ export class PartnerNetworkStore {
           if (link.publicAddress) throw new PartnerNetworkStoreError("denied");
           if (link.issuerId !== actor.id || link.issuerRevision !== actor.accessRevision) this.#admin(actor);
           this.#put("host", `link:${link.digest}`, { ...link, state: "revoked" }); break; }
-        case "reply-mode": if (room.singleSpeaker || !["all", "mentioned"].includes(input.value)) throw new PartnerNetworkStoreError("invalid"); room.replyMode = input.value as NetworkRoom["replyMode"]; break;
+        case "reply-mode": this.#active(room); if (!["all", "mentioned"].includes(input.value)) throw new PartnerNetworkStoreError("invalid"); room.replyMode = input.value as NetworkRoom["replyMode"]; break;
         case "speaking-mode": if (room.singleSpeaker || !["auto", "sequential"].includes(input.value)) throw new PartnerNetworkStoreError("invalid"); room.speakingMode = input.value as NetworkRoom["speakingMode"]; break;
         case "partner-broadcast":
           if (actor.role !== "owner") throw new PartnerNetworkStoreError("denied");
@@ -577,7 +578,7 @@ export class PartnerNetworkStore {
         case "organizer": if (room.singleSpeaker || input.value && !room.members.some(member => member.id === input.value && member.kind === "partner" && member.state === "joined")) throw new PartnerNetworkStoreError("denied"); room.organizerId = input.value; break;
         case "stop": {
           if (!room.singleSpeaker && (actor.role === "owner" || actor.role === "admin") && !input.threadRootId) {
-            this.plans.stop(room.id); this.#cancel(room.id); break;
+            this.plans.stop(room.id); this.#cancel(room.id, undefined, true, ""); break;
           }
           const all = input.value === "all"; if (all) this.#admin(actor);
           for (const job of this.executions(room.id)) if ((input.threadRootId === undefined || networkReplyThread(this.message(room.id, job.sourceMessageId)) === input.threadRootId)
@@ -585,7 +586,9 @@ export class PartnerNetworkStore {
           if (!input.threadRootId) for (const plan of this.plans.list(room.id)) if (["running", "waiting", "proposed"].includes(plan.status) && (all || plan.requesterId === actor.id)) this.plans.stop(room.id, plan.id);
           break;
         }
-        case "continue": { this.#active(room); const source = this.messages(room.id).findLast(message => room.members.some(member => member.id === message.authorId && member.kind === "human") && !message.deleted
+        case "continue": { this.#active(room);
+          if (input.threadRootId && input.threadRootId !== input.value) throw new PartnerNetworkStoreError("invalid");
+          const source = this.messages(room.id).findLast(message => room.members.some(member => member.id === message.authorId && member.kind === "human") && !message.deleted
           && (!message.kind || message.kind === "message") && networkReplyThread(message) === input.value);
           if (!source || !this.canContinue(room.id, input.value)) throw new PartnerNetworkStoreError("not_found"); this.#cancel(room.id, undefined, false, input.value); this.#queue(room, actor.id, source, randomUUID()); break; }
         default: throw new PartnerNetworkStoreError("invalid");
@@ -665,8 +668,10 @@ export class PartnerNetworkStore {
       if (input.topicTitle && !topicRoot || topicRoot && input.forcePlan) throw new PartnerNetworkStoreError("invalid");
       const title = Array.from(networkText(input.topicTitle ?? "", 512, true).replace(/\s+/gu, " ").trim()).slice(0, 80).join("").trimEnd();
       const quote = input.quoteId ? this.message(room.id, input.quoteId) : undefined;
-      if (quote && (quote.deleted || quote.threadRootId)) throw new PartnerNetworkStoreError("changed", "The quoted message is unavailable.");
-      const reply = root ?? quote;
+      if (quote && (quote.deleted || topicRoot || (root ? quote.id !== root.id && quote.threadRootId !== root.id : !!quote.threadRootId))) {
+        throw new PartnerNetworkStoreError("changed", "The quoted message is unavailable.");
+      }
+      const reply = quote ?? (room.chatMode === "topic" ? undefined : root);
       const broadcast = input.mentionAll || input.mentionAllPartners === true;
       const replyTo = !broadcast && reply && (!reply.kind || reply.kind === "message")
         ? joined.find(member => member.kind === "partner" && member.id === reply.authorId) : undefined;
@@ -683,7 +688,8 @@ export class PartnerNetworkStore {
       for (const companion of joined) if (companion.kind === "partner" && companion.ownerId === actor.id) delete companion.guestReplyCount;
       const specific = named.some(id => id !== actor.id && joined.some(member => member.id === id && member.kind === "partner"));
       const directed = named.length > 0 || broadcast;
-      const mayReply = specific || input.mentionAllPartners === true || (!directed && room.replyMode === "all");
+      const automatic = !directed && room.replyMode === "all" && (!root || room.chatMode !== "topic");
+      const mayReply = specific || input.mentionAllPartners === true || automatic;
       if (room.singleSpeaker) {
         if (mayReply) this.#singleSpeakerSend(room, actor, message);
       } else if ((mayReply || input.forcePlan === true)

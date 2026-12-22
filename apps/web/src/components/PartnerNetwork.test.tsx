@@ -899,6 +899,26 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Group settings", view.element).click(); await settle(); });
     return async () => { await act(async () => { button("Invite people").click(); await settle(); }); };
   };
+  it("confirms the atomic topic switch and allows reply rules on a single-speaker group", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: { ...room, singleSpeaker: true, chatMode: "standard", supportsTopicReplyRules: true }
+    } }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button(m.settings, view.element).click(); await settle(); });
+    const select = Array.from(view.element.querySelectorAll("select")).find(item => item.value === "standard")!;
+    const change = () => act(async () => { select.value = "topic"; select.dispatchEvent(new Event("change", { bubbles: true })); await settle(); });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    expect(view.element.textContent).toContain(m.replyMode);
+    expect(view.element.textContent).not.toContain(m.speakingMode);
+    await change();
+    expect(confirm).toHaveBeenCalledWith(m.switchToTopics);
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+    await change();
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({
+      action: "chat-mode", value: "topic", expectedRevision: 1n
+    }), expect.anything());
+  });
   it("posts a named topic and locks only its original root", async () => {
     const f = setup(), m = wire.partnerNetworkMessages("en");
     f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {

@@ -232,7 +232,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     applyMention(contract.pickNetworkMention(draft, range, label, actorId, { ...mentionInput, tracked: trackedMentions.current }));
   };
   const quoteMessage = (item: contract.PartnerNetworkMessage) => {
-    if (!foreground || !canSend || busy || thread || item.deleted) return;
+    if (!foreground || !canSend || busy || topic.blocked || topic.post || thread && !room?.supportsTopicReplyRules || item.deleted) return;
     const next = contract.quoteNetworkAuthor(draft, trackedMentions.current, mentionMembers.find(member => member.actorId === item.authorId));
     if (next && next.text.length > 8000) return;
     draftVersion.current++;
@@ -702,7 +702,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               accessibilityLabel={row.emoji + " " + row.actorIds.length} accessibilityState={{ selected: row.actorIds.includes(room!.selfId), disabled: !canSend }}
               disabled={!canSend} onPress={() => { void react(item, row.emoji); }} style={[styles.button, { borderColor: colors.border }]}>
               <Text style={{ color: colors.ink }}>{row.emoji} {row.actorIds.length}</Text></Pressable>)}
-              {!thread && canSend && button(m.quote, () => quoteMessage(item), busy)}
+              {!topic.post && (!thread || room?.supportsTopicReplyRules) && canSend && button(m.quote, () => quoteMessage(item), busy || topic.blocked)}
               {canSend && button(m.reaction, () => setReactionPicker(open => open === item.id ? "" : item.id))}</View>
             {canSend && reactionPicker === item.id && <View style={styles.actions}>{(fullPicker ? contract.partnerNetworkReactionChoices : recents?.choices ?? contract.partnerNetworkReactionChoices.slice(0, 6)).map(emoji =>
               <Pressable key={emoji} accessibilityRole="button" onPress={() => { setReactionPicker(""); void react(item, emoji); }}
@@ -721,7 +721,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {room?.allowMentionAllPartners && button(`@${m.allPartners}`, () => pickMention(undefined, m.allPartners), !canSend)}
           {searchMembers(mentionQuery?.query ?? "").filter(actor => actor.id !== room?.selfId).map(actor => <Pressable accessibilityRole="button" accessibilityState={{ selected: mentions.includes(actor.id) }} key={actor.id} disabled={!canSend || busy} onPress={() => pickMention(actor.id)} style={[styles.button, { borderColor: mentions.includes(actor.id) ? colors.accent : colors.border }]}><Text style={{ color: colors.ink }}>@{contract.partnerNetworkActorName(actor, room!)}</Text></Pressable>)}</ScrollView><TextInput ref={editor} selection={forcedSelection} accessibilityLabel={m.message} multiline maxLength={8000} value={draft} onChangeText={editDraft}
             onSelectionChange={event => { const selection = event.nativeEvent.selection; mentionSelection.current = selection;
-              setCaret(selection.start === selection.end ? selection.end : undefined); setForcedSelection(undefined); }} editable={canSend} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /><View style={styles.actions}>{button(m.continue, () => { void action("continue"); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || topic.blocked || sendDelay > 0 || !journalReady || busy || !draft.trim())}</View></View></>}
+              setCaret(selection.start === selection.end ? selection.end : undefined); setForcedSelection(undefined); }} editable={canSend} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /><View style={styles.actions}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || topic.blocked || sendDelay > 0 || !journalReady || busy || !draft.trim())}</View></View></>}
     <Modal visible={failureListVisible} animationType="slide" onRequestClose={() => setFailureList(false)}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
         <View style={styles.header}>
@@ -754,7 +754,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       {admin && room?.state === "active" && !!room.chatMode && <>
         <Text style={{ color: colors.ink }}>{m.chatMode}</Text>
         <View style={styles.actions}>{button(m.standardMode, () => { void action("chat-mode", "", "standard"); }, busy || room.chatMode === "standard")}
-          {button(m.topicMode, () => { void action("chat-mode", "", "topic"); }, busy || room.chatMode === "topic")}</View>
+          {button(m.topicMode, () => {
+            if (room.supportsTopicReplyRules && room.replyMode === "all") confirm("chat-mode", "", "topic", m.switchToTopics);
+            else void action("chat-mode", "", "topic");
+          }, busy || room.chatMode === "topic")}</View>
         {room.chatMode === "topic" && <>
           <Text style={{ color: colors.ink }}>{m.postPermission}</Text>
           <View style={styles.actions}>{button(m.allMembers, () => { void action("topic-post-permission", "", "all"); }, busy || room.topicPostPermission === "all")}
@@ -813,7 +816,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       {self?.role === "owner" && self.state === "joined" && room?.state === "active" && contract.supportsNetworkMentionAudiences(room) && <Pressable accessibilityRole="switch" accessibilityState={{ checked: room.allowMentionAllPartners, disabled: busy }} disabled={busy}
         style={[styles.button, { borderColor: room.allowMentionAllPartners ? colors.accent : colors.border }]}
         onPress={() => { void action("partner-broadcast", "", String(!room.allowMentionAllPartners)); }}><Text style={{ color: colors.ink }}>{m.allowMentionAllPartners}</Text></Pressable>}
-      {admin && !room?.singleSpeaker && room?.state !== "dissolved" && <><Text style={{ color: colors.muted }}>{m.replyMode}</Text><View style={styles.actions}>{button(m.all, () => { void action("reply-mode", "", "all"); }, busy || room?.replyMode === "all")}{button(m.mentioned, () => { void action("reply-mode", "", "mentioned"); }, busy || room?.replyMode === "mentioned")}</View><Text style={{ color: colors.muted }}>{m.speakingMode}</Text><View style={styles.actions}>{button(m.auto, () => { void action("speaking-mode", "", "auto"); }, busy || room?.speakingMode === "auto")}{button(m.sequential, () => { void action("speaking-mode", "", "sequential"); }, busy || room?.speakingMode === "sequential")}</View></>}
+      {admin && room?.state === "active" && (!room.singleSpeaker || room.supportsTopicReplyRules) && <><Text style={{ color: colors.muted }}>{m.replyMode}</Text><View style={styles.actions}>{button(m.all, () => { void action("reply-mode", "", "all"); }, busy || room?.replyMode === "all")}{button(m.mentioned, () => { void action("reply-mode", "", "mentioned"); }, busy || room?.replyMode === "mentioned")}</View>
+        {room.supportsTopicReplyRules && room.chatMode === "topic" && room.replyMode === "all" && <Text style={{ color: colors.muted }}>{m.topicReplies}</Text>}</>}
+      {admin && !room?.singleSpeaker && room?.state !== "dissolved" && <><Text style={{ color: colors.muted }}>{m.speakingMode}</Text><View style={styles.actions}>{button(m.auto, () => { void action("speaking-mode", "", "auto"); }, busy || room?.speakingMode === "auto")}{button(m.sequential, () => { void action("speaking-mode", "", "sequential"); }, busy || room?.speakingMode === "sequential")}</View></>}
       <TextInput accessibilityLabel={m.searchMembers} placeholder={m.searchMembers} placeholderTextColor={colors.muted} value={memberQuery} onChangeText={setMemberQuery} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
       {visibleMembers.length === 0 && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{m.noMatchingMembers}</Text>}
       {room && visibleMembers.map(actor => <View style={[styles.row, { borderColor: colors.border }]} key={actor.id}><Text style={{ color: colors.ink }}>{contract.partnerNetworkActorName(actor, room!)}</Text><Text style={{ color: colors.muted }}>{actor.role === "owner" ? m.owner : actor.role === "admin" ? m.admin : m.member}</Text>{actor.kind === "partner" && <Text style={{ color: colors.muted }}>{actor.guestAccess === "tools" ? m.accessTools : actor.guestAccess === "auto" ? m.accessAuto : actor.guestAccess === "read-only-project" ? m.accessReadOnlyProject : actor.guestAccess === "chat" ? m.accessChat : m.accessNone}</Text>}

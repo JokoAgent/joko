@@ -443,7 +443,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     applyMention(wire.pickNetworkMention(draft, range, label, actorId, { ...mentionInput, tracked: tracked.current }));
   };
   const quoteMessage = (message: wire.PartnerNetworkMessage) => {
-    if (!allowed || busy || thread || message.deleted) return;
+    if (!allowed || busy || topic.blocked || topic.post || thread && !room?.supportsTopicReplyRules || message.deleted) return;
     const author = room?.members.some(actor => actor.id === message.authorId && actor.state === "joined")
       ? mentionMembers.find(member => member.actorId === message.authorId) : undefined;
     const next = wire.quoteNetworkAuthor(draft, tracked.current, author);
@@ -872,7 +872,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         }} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} previewAllowed={allowed} download={() => { void download(attachment); }} />)}
         <NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale} />
         {message.threadPreview && !thread && <Button data-rendered-share-exclude="" tone="ghost" onClick={() => setThread(message.id)}>{message.threadPreview.replyCount.toString()} {m.replies} · {message.threadPreview.authorName}: {message.threadPreview.text}{snapshot?.readerStateSupported && snapshot.threads.find(value => value.rootId === message.id && value.unreadCount > 0n) && <span className="partner-network-thread-unread"> · {m.newReplies.replace("{count}", snapshot.threads.find(value => value.rootId === message.id)!.unreadCount.toString())}{snapshot.threads.find(value => value.rootId === message.id)?.mentioned ? ` · ${m.mentionedYou}` : ""}</span>}</Button>}
-        <div className="partner-network-message-actions" data-rendered-share-exclude=""><Button tone="ghost" onClick={() => { void navigator.clipboard.writeText(message.kind === "thread-share" ? message.sharedReply?.text ?? m.sourceUnavailable : message.text); }}>{m.copy}</Button><Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!thread && <Button tone="ghost" disabled={!allowed || busy || message.deleted} onClick={() => quoteMessage(message)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
+        <div className="partner-network-message-actions" data-rendered-share-exclude=""><Button tone="ghost" onClick={() => { void navigator.clipboard.writeText(message.kind === "thread-share" ? message.sharedReply?.text ?? m.sourceUnavailable : message.text); }}>{m.copy}</Button><Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!topic.post && (!thread || room?.supportsTopicReplyRules) && <Button tone="ghost" disabled={!allowed || busy || topic.blocked || message.deleted} onClick={() => quoteMessage(message)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
           {room && wire.canLockPartnerNetworkTopic(room, message) && <Button tone="ghost" disabled={busy}
             onClick={() => { void manage(message.locked ? "unlock-topic" : "lock-topic", "", message.id); }}>{message.locked ? m.unlockTopic : m.lockTopic}</Button>}
           {room?.chatMode !== "topic" && !!thread && message.threadRootId && <Button tone="ghost" disabled={!allowed} onClick={() => { void manage("share-thread", "", message.id); }}>{m.shareToMain}</Button>}
@@ -1146,7 +1146,11 @@ function NetworkSettings({ applications, total, api, target, room, partners, m, 
       picture={<NetworkAvatar api={api} room={room} />} update={changeAvatar} />}
     <label>{m.name}<input value={name} disabled={!admin || room.state === "dissolved" || busy} onChange={event => setName(event.target.value)} /></label><Button disabled={!admin || busy || name === room.name} onClick={() => { void manage("rename", "", name); }}>{m.save}</Button>
     {admin && room.state === "active" && !!room.chatMode && <>
-      <label>{m.chatMode}<select value={room.chatMode} disabled={busy} onChange={event => { void manage("chat-mode", "", event.currentTarget.value); }}>
+      <label>{m.chatMode}<select value={room.chatMode} disabled={busy} onChange={event => {
+        const mode = event.currentTarget.value;
+        if (mode === "topic" && room.supportsTopicReplyRules && room.replyMode === "all" && !window.confirm(m.switchToTopics)) return;
+        void manage("chat-mode", "", mode);
+      }}>
         <option value="standard">{m.standardMode}</option><option value="topic">{m.topicMode}</option>
       </select></label>
       {room.chatMode === "topic" && <>
@@ -1196,7 +1200,9 @@ function NetworkSettings({ applications, total, api, target, room, partners, m, 
         onChange={event => { void manage(action, "", String(event.currentTarget.checked)); }} />{label}</label>)}
     {owner && self?.state === "joined" && room.state === "active" && wire.supportsNetworkMentionAudiences(room) && <label className="partner-group-check"><input type="checkbox" checked={room.allowMentionAllPartners} disabled={busy}
       onChange={event => { void manage("partner-broadcast", "", String(event.currentTarget.checked)); }} />{m.allowMentionAllPartners}</label>}
-    {admin && !room.singleSpeaker && <><label>{m.replyMode}<select value={room.replyMode} disabled={busy} onChange={event => { void manage("reply-mode", "", event.target.value); }}><option value="all">{m.all}</option><option value="mentioned">{m.mentioned}</option></select></label><label>{m.speakingMode}<select value={room.speakingMode} disabled={busy} onChange={event => { void manage("speaking-mode", "", event.target.value); }}><option value="auto">{m.auto}</option><option value="sequential">{m.sequential}</option></select></label></>}
+    {admin && room.state === "active" && (!room.singleSpeaker || room.supportsTopicReplyRules) && <><label>{m.replyMode}<select value={room.replyMode} disabled={busy} onChange={event => { void manage("reply-mode", "", event.target.value); }}><option value="all">{m.all}</option><option value="mentioned">{m.mentioned}</option></select></label>
+      {room.supportsTopicReplyRules && room.chatMode === "topic" && room.replyMode === "all" && <p>{m.topicReplies}</p>}</>}
+    {admin && !room.singleSpeaker && <><label>{m.speakingMode}<select value={room.speakingMode} disabled={busy} onChange={event => { void manage("speaking-mode", "", event.target.value); }}><option value="auto">{m.auto}</option><option value="sequential">{m.sequential}</option></select></label></>}
     {admin && !room.singleSpeaker && <label>{wire.partnerGroupMessages(locale).organizer}<select value={room.organizerId} disabled={busy} onChange={event => { void manage("organizer", "", event.target.value); }}><option value="">{wire.partnerGroupMessages(locale).automatic}</option>{room.members.filter(actor => actor.kind === "partner" && actor.state === "joined").map(actor => <option key={actor.id} value={actor.id}>{wire.partnerNetworkActorName(actor, room)}</option>)}</select></label>}
     {self?.state === "joined" && !room.singleSpeaker && <NetworkProjectSetting api={api} target={target} locale={locale} room={room} />}
     <h3>{m.members}</h3><input type="search" aria-label={m.searchMembers} placeholder={m.searchMembers} value={memberQuery} onChange={event => setMemberQuery(event.target.value)} />

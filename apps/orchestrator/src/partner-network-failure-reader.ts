@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { isPartnerNetworkFailureCode, PartnerNetworkFailurePointerSchema, type PartnerNetworkFailurePointer } from "@joko/contracts";
-import { networkHash, networkIdentity, PartnerNetworkStoreError, type PartnerNetworkStore, type NetworkExecution } from "@joko/store";
+import { networkReplyThread, networkHash, networkIdentity, PartnerNetworkStoreError, type PartnerNetworkStore, type NetworkExecution } from "@joko/store";
 import { partnerNetworkRuntimeFailureCode } from "./partner-network-failure.js";
 
 export function networkFailureReadKey(row: PartnerNetworkFailurePointer): string {
@@ -19,7 +19,7 @@ export function pendingNetworkFailures(storage: PartnerNetworkStore, roomId: str
     if (!job) return [];
     const row = create(PartnerNetworkFailurePointerSchema, {
       executionId: job.id, lease: BigInt(job.lease), sourceMessageId: job.sourceMessageId,
-      threadRootId: storage.message(roomId, job.sourceMessageId).threadRootId, actorId: job.actorId, failureCode: job.failureCode
+      threadRootId: networkReplyThread(storage.message(roomId, job.sourceMessageId)), actorId: job.actorId, failureCode: job.failureCode
     });
     return reader.dismissed.includes(networkFailureReadKey(row)) ? [] : [row];
   });

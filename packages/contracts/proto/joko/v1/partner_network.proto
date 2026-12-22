@@ -159,6 +159,8 @@ message PartnerNetworkRoom {
   string topic_post_permission = 39;
   uint32 topic_post_slowmode_seconds = 40;
   uint64 next_topic_at_ms = 41;
+  // Topic mode starts with mentions only. Automatic replies apply to new posts.
+  bool supports_topic_reply_rules = 42;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;

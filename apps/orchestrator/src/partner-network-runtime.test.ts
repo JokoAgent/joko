@@ -201,6 +201,42 @@ describe("Built-in conversation authority and execution", () => {
     await expect(post("stale-topic")).rejects.toMatchObject({ code: Code.Aborted });
   });
 
+  it("changes reply rules with topics and only wakes explicit addressees on follow-ups", async () => {
+    const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
+    const actor = f.room.members.find(member => member.kind === "partner")!;
+    const post = (operationId: string, threadRootId = "", quoteId = "") => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { ...target, operationId, topicPost: !threadRootId, threadRootId, text: operationId, quoteId }), authority());
+    const jobs = (source: string) => f.host.storage.executions(roomId).filter(job => job.sourceMessageId === source);
+    await f.network.tick(); await finished(f);
+    expect((await f.manage("chat-mode", "", "topic")).room).toMatchObject({
+      supportsTopicReplyRules: true, singleSpeaker: true, chatMode: "topic", replyMode: "mentioned"
+    });
+    const quiet = await post("quiet");
+    expect(jobs(quiet.id)).toHaveLength(0);
+    await f.manage("reply-mode", "", "all");
+    const root = await post("automatic");
+    expect(jobs(root.id)).toHaveLength(1);
+    await f.network.tick(); await finished(f);
+    const answer = f.host.storage.messages(roomId).find(row => row.threadRootId === root.id && row.authorId === actor.id)!;
+    expect(answer.text).toBeTruthy();
+    expect(jobs((await post("ordinary", root.id)).id)).toHaveLength(0);
+    await expect(post("cross-thread", quiet.id, answer.id)).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(post("quote-in-feed", "", root.id)).rejects.toMatchObject({ code: Code.Aborted });
+    await f.manage("reply-mode", "", "mentioned");
+    const reply = await post("quoted", root.id, answer.id);
+    expect(reply.mentions).toEqual([actor.id]);
+    expect(jobs(reply.id)).toMatchObject([{ actorId: actor.id, status: "queued" }]);
+    await f.network.tick(); await finished(f);
+    await f.manage("reply-mode", "", "all");
+    const failed = await post("failed-topic");
+    const job = f.host.claim(create(contract.ClaimPartnerNetworkRequestSchema, { roomId, actorId: actor.id }), actor.ownerId).execution!;
+    f.host.settle(create(contract.SettlePartnerNetworkRequestSchema, { roomId, executionId: job.id, lease: job.lease,
+      action: "fail", failureCode: "NETWORK_ERROR" }), actor.ownerId);
+    const snapshot = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { ...target, threadRootId: failed.id }), authority());
+    expect(snapshot.room?.pendingFailures).toMatchObject([{ sourceMessageId: failed.id, threadRootId: failed.id }]);
+    expect(snapshot.executions).toMatchObject([{ id: job.id, status: "failed" }]);
+  });
+
   it("enforces the original room interval across main and reply sends without consuming rejected operations", async () => {
     const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
     let now = Date.now();

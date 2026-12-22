@@ -315,6 +315,38 @@ function invitationOwner() {
   };
   return { ...f, invite, manage, issued, open };
 }
+it("confirms the topic switch on the original phone group and keeps its reply settings available", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.singleSpeaker = true; f.room.chatMode = "standard"; f.room.supportsTopicReplyRules = true;
+  const { container } = await mount(f); await click(f.room.name); await click(m.settings);
+  expect(container.textContent).toContain(m.replyMode);
+  expect(container.textContent).not.toContain(m.speakingMode);
+  await click(m.topicMode);
+  expect(native.alert).toHaveBeenCalledWith(m.settings, m.switchToTopics, expect.any(Array));
+  expect(f.manage).not.toHaveBeenCalled();
+  const buttons = native.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[];
+  await act(async () => { buttons.find(item => item.text === m.confirm)?.onPress?.(); await pause(); });
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "chat-mode", value: "topic", expectedRevision: 1n }), expect.anything());
+});
+
+it("quotes the selected reply inside its own topic without offering a quote on the topic feed", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.chatMode = "topic"; f.room.supportsTopicReplyRules = true;
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "root", authorId: "owner", text: "Question", topicRoot: true, sequence: 1n }));
+  const get = vi.fn(async (request: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema, {
+    snapshot: { room: f.room, messages: request.threadRootId ? [...f.rows, {
+      id: "answer", threadRootId: "root", authorId: "partner", authorName: "Nova", text: "Ready?", sequence: 2n
+    }] : f.rows }
+  }));
+  const { container } = await mount(f, { ...f.api, getPartnerNetwork: get }); await click(f.room.name);
+  expect(container.textContent).not.toContain(m.quote);
+  await click(m.thread);
+  await fill("yes");
+  await click(m.quote, container.querySelector('[data-message-id="answer"]')!.parentElement!);
+  await click(m.send);
+  expect(f.send.mock.calls[0]?.[0]).toMatchObject({ threadRootId: "root", quoteId: "answer", mentions: ["partner"] });
+});
+
 it("separates manager-only topic posting from replies and respects a locked root", async () => {
   const f = fixture(), m = contract.partnerNetworkMessages("en");
   f.room.chatMode = "topic"; f.room.topicPostPermission = "managers"; f.room.members[0]!.role = "member";
