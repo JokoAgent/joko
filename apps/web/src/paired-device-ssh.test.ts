@@ -130,7 +130,8 @@ describe("paired computer SSH enrollment", () => {
     const peer = { ...source, transportKind, endpointPublicKey: "ed25519:" + "2".repeat(64) };
     const session = { ...f.review.session, source: peer };
     const address = pairedTunnelHost(session, f.review.grant)!;
-    expect(address).toMatch(/^device-[a-f0-9]{24}\\.invalid$/u);
+    const digest = createHash("sha256").update(JSON.stringify(["server", "controller", "desktop"])).digest("hex");
+    expect(address).toBe("device-" + digest.slice(0, 24) + ".invalid");
     const host = await connectPairedSsh({ ...f.review, session }, { ...f.selection, address });
     expect(host.hostname).toBe(address);
     const { operation } = fromBinary(PrepareDeviceSshIdentityRequestSchema, f.selection.prepare.mock.calls[1]![0]);
