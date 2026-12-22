@@ -6,7 +6,7 @@ import { providerGroupDefaultMember, type ProviderGroupDirectory, type ProviderG
 import type { ProviderDescriptor } from "./credential-manager.js";
 import { currentProviderCredentialHold, providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
 
-export type LocalOpenAiAccountIdentity = { kind: "subscription" | "key"; generation: string };
+export type LocalOpenAiAccountIdentity = { kind: "subscription" | "key"; generation: string; holdGeneration?: string };
 // Reserved internal routing identity. The owner-facing API only accepts actual connections.
 const poolBackend = "__joko_local_openai_accounts__";
 export const isLocalOpenAiPool = (key: ProviderGroupKey) => key.backendId === poolBackend;
@@ -59,7 +59,7 @@ export class LocalOpenAiPools {
         const keyAccount = type === "key" ? source.models.map(model => source.openAiAccount?.(model.modelId)).find(item => item?.kind === "key") : undefined;
         const hold = keyAccount === undefined ? undefined : currentProviderCredentialHold(
           this.store.store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(source.backendId, source.providerId))?.value,
-          keyAccount.generation
+          keyAccount.holdGeneration ?? keyAccount.generation
         );
         return {
           key: { backendId: source.backendId, providerId: source.providerId },

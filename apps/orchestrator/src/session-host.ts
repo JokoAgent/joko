@@ -20035,7 +20035,7 @@ export class SessionHost {
                   store,
                   session.descriptor.backendId,
                   failedProviderId,
-                  failedAccount.generation,
+                  failedAccount.holdGeneration ?? failedAccount.generation,
                   durablePayload.error,
                   emittedAt
                 );

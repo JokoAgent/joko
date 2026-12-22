@@ -149,7 +149,7 @@ export class TaskModelGroups {
           const hold = openAiKey?.kind === "key"
             ? currentProviderCredentialHold(
                 this.options.store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(source.backendId, source.providerId))?.value,
-                openAiKey.generation
+                openAiKey.holdGeneration ?? openAiKey.generation
               )
             : undefined;
           const paused = hold !== undefined;

@@ -5751,7 +5751,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
     },
     testProviderConnection: async (request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
       const backendId = nonBlankRequest(request.backendId, "backend_id");
       const providerId = nonBlankRequest(request.providerId, "provider_id");
       const providers = dependencies.providers;
@@ -5763,7 +5763,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
         providerId,
         request.modelId || undefined,
         undefined,
-        context.signal
+        context.signal,
+        () => fenceConnection(connection)
       );
       return create(contract.TestProviderConnectionResponseSchema, {
         ok: result.ok,

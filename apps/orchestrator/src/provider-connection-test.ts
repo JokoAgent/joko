@@ -12,6 +12,12 @@ export type ProviderConnectionTestCode =
   | "timeout"
   | "network_error"
   | "unsafe_endpoint"
+  | "wire_incompatible"
+  | "invalid_probe_response"
+  | "probe_refused"
+  | "probe_no_output"
+  | "upstream_error"
+  | "stale_probe"
   | "unknown";
 
 export interface ProviderConnectionTestSpec {
@@ -24,6 +30,8 @@ export interface ProviderConnectionTestSpec {
   readonly modelsEndpoint?: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  readonly requireGeneration?: boolean;
+  readonly disableReasoning?: boolean;
 }
 
 export interface ProviderConnectionTestResult {
@@ -170,6 +178,85 @@ function classifyHttpFailure(status: number, bodyText: string): ProviderConnecti
   return "unknown";
 }
 
+type ProbeFailure = Pick<ProviderConnectionTestResult, "code" | "detail">;
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function checkGeneration(body: string): ProbeFailure | undefined {
+  const invalid = { code: "invalid_probe_response", detail: "Invalid generation response." } as const;
+  const refused = { code: "probe_refused", detail: "The provider refused the probe." } as const;
+  let data: unknown;
+  try { data = JSON.parse(body); } catch { return invalid; }
+  if (!object(data) || !Array.isArray(data.output)) return invalid;
+  if (data.status === "failed") return { code: "upstream_error", detail: "Generation failed." };
+  if (data.error != null) return invalid;
+  let text = false;
+  for (const item of data.output) {
+    if (!object(item)) return invalid;
+    if (item.type !== "message" && item.content === undefined) continue;
+    if (!Array.isArray(item.content)) return invalid;
+    for (const part of item.content) {
+      if (!object(part)) return invalid;
+      if (part.type === "refusal") return refused;
+      if (part.type === "output_text" && typeof part.text === "string" && part.text.trim()) text = true;
+    }
+  }
+  if (data.status === "completed" && text) return;
+  if (data.status === "incomplete" && object(data.incomplete_details)) {
+    const reason = data.incomplete_details.reason;
+    if (reason === "content_filter") return refused;
+    const count = object(data.usage) && data.usage.output_tokens;
+    if (reason === "max_output_tokens" && typeof count === "number" && Number.isSafeInteger(count) && count > 0) return;
+  }
+  if (!["completed", "incomplete", "queued", "in_progress", "cancelled"].includes(String(data.status))) return invalid;
+  return { code: "probe_no_output", detail: "The probe produced no usable output." };
+}
+
+function checkChatPayload(payload: string, secrets: readonly string[]): ProbeFailure | undefined {
+  if (payload === "[DONE]") return;
+  let event: unknown;
+  try { event = JSON.parse(payload); } catch {
+    return { code: "wire_incompatible", detail: "Invalid Chat stream data." };
+  }
+  if (!object(event) || !object(event.error)) return;
+  const error = event.error;
+  const tag = [error.code, error.type, error.message].filter(value => typeof value === "string").join(" ");
+  const code = BILLING_BODY_RE.test(tag) ? "quota_exceeded"
+    : /invalid_api_key|authentication_error|unauthorized/iu.test(tag) ? "unauthorized"
+    : /rate[_ -]?limit/iu.test(tag) ? "rate_limited"
+    : /model_not_found/iu.test(tag) ? "model_not_found" : "upstream_error";
+  return { code, detail: typeof error.message === "string" ? sanitizeDetail(error.message, secrets) : "Chat stream error." };
+}
+
+async function checkChatStream(response: Response, secrets: readonly string[]): Promise<ProbeFailure | undefined> {
+  if (response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "text/event-stream" || !response.body) {
+    await response.body?.cancel().catch(() => undefined);
+    return { code: "wire_incompatible", detail: "Expected a Chat event stream." };
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  let remaining = MAX_ERROR_BODY_BYTES;
+  try {
+    while (remaining > 0) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value.subarray(0, remaining), { stream: true });
+      remaining -= value.length;
+      const lines = pending.split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (payload) return checkChatPayload(payload, secrets);
+      }
+    }
+    return { code: "wire_incompatible", detail: "Missing Chat stream data." };
+  } finally { await reader.cancel().catch(() => undefined); }
+}
+
 export async function testProviderEndpointConnection(
   spec: ProviderConnectionTestSpec,
   fetchImpl: typeof fetch = fetch,
@@ -203,6 +290,7 @@ export async function testProviderEndpointConnection(
 
   const api = spec.api?.trim() || "openai-completions";
   let targetUrl: URL | undefined;
+  let streamChat = false;
   let method: "GET" | "POST" = "POST";
   let body: string | undefined;
 
@@ -240,6 +328,9 @@ export async function testProviderEndpointConnection(
     body = JSON.stringify({
       model: modelId,
       max_output_tokens: 16,
+      stream: false,
+      store: false,
+      ...(spec.disableReasoning ? { reasoning: { effort: "none" } } : {}),
       input: "ping"
     });
   } else if (api === "google-generative-ai") {
@@ -253,12 +344,15 @@ export async function testProviderEndpointConnection(
       generationConfig: { maxOutputTokens: 1 }
     });
   } else {
+    streamChat = true;
     targetUrl = joinEndpoint(base, "/chat/completions", spec.requestPath);
     headers["content-type"] = "application/json";
     if (spec.apiKey && !hasHeader("authorization")) headers["authorization"] = `Bearer ${spec.apiKey}`;
     body = JSON.stringify({
       model: modelId,
-      max_tokens: 1,
+      max_tokens: 16,
+      stream: true,
+      stream_options: { include_usage: true },
       messages: [{ role: "user", content: "ping" }]
     });
   }
@@ -292,7 +386,12 @@ export async function testProviderEndpointConnection(
     });
     const latencyMs = Math.max(0, now() - startedAt);
     if (response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+      let failure: ProbeFailure | undefined;
+      if (streamChat) failure = await checkChatStream(response, secrets);
+      else if (spec.requireGeneration) failure = checkGeneration(await readBoundedErrorText(response));
+      else await response.body?.cancel().catch(() => undefined);
+      signal.throwIfAborted();
+      if (failure) return { ok: false, ...failure, httpStatus: response.status, latencyMs, modelId };
       return {
         ok: true,
         code: "ok",

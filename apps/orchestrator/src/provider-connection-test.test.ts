@@ -55,6 +55,53 @@ describe("testProviderEndpointConnection", () => {
     expect(seen[2]?.url).toBe("https://api.deepseek.com/v1/models");
   });
 
+  it("requires a streamed Chat frame and handles split fields, keepalives and streamed errors", async () => {
+    const probe = async (parts: string[], type = "text/event-stream; charset=utf-8") =>
+      testProviderEndpointConnection({ baseUrl: "https://example.com/v1", api: "openai-completions",
+        modelId: "chat", apiKey: "test-secret-value" }, async (_url, init) => {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ model: "chat", max_tokens: 16, stream: true, stream_options: { include_usage: true } });
+        return new Response(new ReadableStream({
+          start(controller) {
+            for (const part of parts) controller.enqueue(new TextEncoder().encode(part));
+            controller.close();
+          }
+        }), { headers: { "content-type": type } });
+      });
+    expect(await probe([": alive\r\n\r\nevent: next\r\nda", 'ta: {"choices":[', ']}\r\n\r\n'])).toMatchObject({ ok: true });
+    expect(await probe(["data: [DONE]\n\n"])).toMatchObject({ ok: true });
+    expect(await probe(["{}"], "application/json")).toMatchObject({ ok: false, code: "wire_incompatible" });
+    for (const parts of [[], [": keepalive\n\n"], ["data: {broken\n\n"], [":".repeat(20_000), "\ndata: {}\n\n"]]) {
+      expect(await probe(parts)).toMatchObject({ ok: false, code: "wire_incompatible" });
+    }
+    const error = await probe(['data: {"error":{"code":"insufficient_quota","message":"test-secret-value"}}\n\n']);
+    expect(error).toMatchObject({ ok: false, code: "quota_exceeded" });
+    expect(error.detail).not.toContain("test-secret-value");
+    expect(await probe(['data: {"error":{"code":"invalid_api_key"}}\n\n'])).toMatchObject({ ok: false, code: "unauthorized" });
+    expect(await probe(['data: {"error":{"code":"rate_limit_exceeded"}}\n\n'])).toMatchObject({ ok: false, code: "rate_limited" });
+  });
+
+  it("checks generation, refusal and truncation without disclosing response contents", async () => {
+    const probe = (data: unknown) => testProviderEndpointConnection({
+      baseUrl: "https://api.openai.com/v1", api: "openai-responses", modelId: "gpt-5.4",
+      requireGeneration: true, disableReasoning: true
+    }, async (_url, init) => {
+      expect(JSON.parse(String(init?.body))).toMatchObject({ stream: false, store: false, reasoning: { effort: "none" } });
+      return new Response(JSON.stringify(data));
+    });
+    const output = [{ type: "message", content: [{ type: "output_text", text: "pong" }] }];
+    const incomplete = { status: "incomplete", output: [], incomplete_details: { reason: "max_output_tokens" } };
+    expect(await probe({ status: "completed", output })).toMatchObject({ ok: true });
+    expect(await probe({ ...incomplete, usage: { output_tokens: 16 } })).toMatchObject({ ok: true });
+    for (const data of [{}, { status: "completed", output: [] }, { status: "completed", output, error: "private" },
+      { status: "completed", output: [{ type: "message", content: [{ type: "refusal", refusal: "private" }] }] },
+      { status: "failed", output }, { status: "queued", output }, { status: "incomplete", output, incomplete_details: { reason: "content_filter" } },
+      { ...incomplete, usage: { output_tokens: 0 } }, { ...incomplete, usage: { output_tokens: 0.1 } }]) {
+      const result = await probe(data);
+      expect(result.ok).toBe(false);
+      expect(result.detail).not.toContain("private");
+    }
+  });
+
   it("classifies auth, quota, rate-limit with Retry-After, unsafe endpoints, and redacts secrets from error detail", async () => {
     const unsafe = await testProviderEndpointConnection({
       baseUrl: "http://example.com/v1",
@@ -137,6 +184,13 @@ describe("testProviderEndpointConnection", () => {
             maxTokens: 16_384,
             reasoning: true,
             input: ["text"]
+          }, {
+            id: "fixture-chat",
+            name: "Fixture Chat",
+            contextWindow: 128_000,
+            maxTokens: 16_384,
+            reasoning: false,
+            input: ["text"]
           }]
         }
       });
@@ -148,6 +202,13 @@ describe("testProviderEndpointConnection", () => {
 
       // Record an independent OpenAI key credential hold and verify TaskModelGroups projects paused + pauseReason
       const credGen = credentials.find("cred_custom_openai")!.generation;
+      const account = (model: string) => providers.openAiKeyAccount("codex", "custom-openai", model);
+      const primary = account("gpt-5.4")!;
+      const other = account("fixture-chat")!;
+      expect(primary.generation).not.toBe(other.generation);
+      expect(primary.holdGeneration).toBe(credGen);
+      expect(other.holdGeneration).toBe(credGen);
+      expect(account("absent")).toBeUndefined();
       recordProviderCredentialHold(store, "codex", "custom-openai", credGen, {
         code: "BILLING_ERROR",
         message: "insufficient_quota",
@@ -181,7 +242,7 @@ describe("testProviderEndpointConnection", () => {
             thinkingLevels: [],
             cost: {}
           }],
-          openAiAccount: () => ({ kind: "key", generation: credGen }),
+          openAiAccount: account,
           assertCurrent: () => undefined
         }],
         quotas: new ProviderGroupQuotaReader({ readLocal: async () => undefined, readRemote: async () => undefined }),
@@ -199,17 +260,68 @@ describe("testProviderEndpointConnection", () => {
       const pausedSource = listedPaused.sources.find(item => item.source?.providerId === "custom-openai");
       expect(pausedSource).toMatchObject({ available: false, paused: true, pauseReason: "QUOTA_EXCEEDED" });
 
+      const generated = () => new Response(JSON.stringify({
+        status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "pong" }] }]
+      }));
+      const paused = () => groups.list().sources.find(item => item.source?.providerId === "custom-openai")?.paused;
+      expect(await providers.testProviderConnection("codex", "custom-openai", "gpt-5.4",
+        async () => new Response(JSON.stringify({ id: "resp_1" })))).toMatchObject({ ok: false, code: "invalid_probe_response" });
+      expect(paused()).toBe(true);
+      // A newer failure on the same credential wins over an older successful probe.
+      const late = await providers.testProviderConnection("codex", "custom-openai", "gpt-5.4", async () => {
+        recordProviderCredentialHold(store, "codex", "custom-openai", credGen, {
+          code: "BILLING_ERROR", message: "insufficient_quota", phase: "dispatch",
+          retryable: false, stateMayHaveChanged: false, recovery: "Check billing"
+        }, Date.now() + 1);
+        return generated();
+      });
+      expect(late).toMatchObject({ ok: false, code: "stale_probe" });
+      expect(paused()).toBe(true);
+
+      let live = true;
+      await expect(providers.testProviderConnection("codex", "custom-openai", undefined, async () => {
+        live = false;
+        return generated();
+      }, undefined, () => { if (!live) throw new Error("Connection retired"); })).rejects.toThrow("Connection retired");
+      expect(paused()).toBe(true);
+
+      // A hold from a previous build belongs to this same key even when a different model failed.
+      recordProviderCredentialHold(store, "codex", "custom-openai", other.generation, {
+        code: "BILLING_ERROR", message: "insufficient_quota", phase: "dispatch",
+        retryable: false, stateMayHaveChanged: false, recovery: "Check billing"
+      });
+      expect(paused()).toBe(true);
+      expect(account("gpt-5.4")?.holdGeneration).toBe(other.generation);
       // Passing live testProviderConnection clears the credential hold so the source becomes usable again
       const probed = await providers.testProviderConnection(
         "codex",
         "custom-openai",
         "gpt-5.4",
-        async () => new Response(JSON.stringify({ id: "resp_1" }), { status: 200 })
+        async () => generated()
       );
       expect(probed).toMatchObject({ ok: true, code: "ok", httpStatus: 200, modelId: "gpt-5.4" });
       const listedActive = groups.list();
       const activeSource = listedActive.sources.find(item => item.source?.providerId === "custom-openai");
       expect(activeSource).toMatchObject({ available: true, paused: false, pauseReason: "" });
+
+      let selected = "";
+      const auto = await providers.testProviderConnection("codex", "custom-openai", undefined, async (_url, init) => {
+        selected = JSON.parse(String(init?.body)).model;
+        return generated();
+      });
+      expect(selected).toBe("fixture-chat");
+      expect(auto).toMatchObject({ ok: true, modelId: "fixture-chat" });
+      const rotated = await providers.testProviderConnection("codex", "custom-openai", "gpt-5.4", async () => {
+        const next = await credentials.replaceSecret("cred_custom_openai", "sk-new-openai-key-123456");
+        expect(next.generation).not.toBe(credGen);
+        recordProviderCredentialHold(store, "codex", "custom-openai", next.generation, {
+          code: "BILLING_ERROR", message: "insufficient_quota", phase: "dispatch",
+          retryable: false, stateMayHaveChanged: false, recovery: "Check billing"
+        });
+        return generated();
+      });
+      expect(rotated).toMatchObject({ ok: false, code: "stale_probe" });
+      expect(paused()).toBe(true);
 
       // logoutManaged clears credentialBindings while retaining endpoint and model configuration
       const afterLogout = await providers.logoutManaged("codex", "custom-openai");
@@ -217,7 +329,7 @@ describe("testProviderEndpointConnection", () => {
       expect(afterLogout.credentialReferenceIds).toEqual([]);
       expect(afterLogout.supportsLogout).toBe(false);
       expect(afterLogout.provider.baseUrl).toBe("https://api.openai.com/v1");
-      expect(afterLogout.provider.models.map(m => m.id)).toEqual(["gpt-5.4"]);
+      expect(afterLogout.provider.models.map(m => m.id)).toEqual(["gpt-5.4", "fixture-chat"]);
     } finally {
       store.close();
       rmSync(root, { recursive: true, force: true });

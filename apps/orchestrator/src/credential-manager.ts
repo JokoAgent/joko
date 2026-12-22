@@ -37,7 +37,8 @@ import {
   testProviderEndpointConnection,
   type ProviderConnectionTestResult
 } from "./provider-connection-test.js";
-import { clearProviderCredentialHold } from "./provider-rate-limit.js";
+import { clearProviderCredentialHold, currentProviderCredentialHold, providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
+import { isOfficialOpenAiKeyModel, type LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
 import { materializeDiscoveredModel, publicDiscoveryDefaults, refreshDiscoveredModel, saveDiscoveredModelConfiguration } from "./provider-model-metadata.js";
 import { videoGenerationBaseUrl } from "./video-generation-protocol.js";
 import { GLM_API_BASE, GLM_REALTIME_MODEL, glmVoiceBase, realtimeModelAllowed } from "./voice-conversation/realtime-protocol.js";
@@ -1937,6 +1938,33 @@ export class ProviderCatalogManager {
     return safeEmbeddingBaseUrl(entry.provider.baseUrl);
   }
 
+  /** Keep dispatch fenced to its model while a billing/auth hold covers all models on the same key. */
+  openAiKeyAccount(backendId: string, providerId: string, modelId: string): LocalOpenAiAccountIdentity | undefined {
+    if (!this.hasManagedProvider(backendId, providerId)) return undefined;
+    const descriptor = this.get(backendId, providerId);
+    if (!isOfficialOpenAiKeyModel(descriptor, modelId)) return undefined;
+    const generation = this.describeInferenceRoute(backendId, providerId, modelId)?.generationId;
+    if (!generation) return undefined;
+    const entry = this.#entries.get(managedProviderKey(backendId, providerId));
+    const key = entry?.credentialBindings[descriptor.provider.apiKeyEnv!];
+    if (!entry || !key) return undefined;
+    const bindings = [key, ...Object.values(entry.provider.headers ?? {}).map(item => entry.credentialBindings[item.env]!)];
+    const credentials = bindings.map(ref => this.#credentials.find(ref)?.generation);
+    if (credentials.some(value => !value)) return undefined;
+    const holdGeneration = credentials.length === 1 ? credentials[0]!
+      : createHash("sha256").update(JSON.stringify(credentials)).digest("hex");
+    const stored = this.#store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(backendId, providerId));
+    // Older holds used the failing route's generation. Only honor them while that exact route still exists.
+    if (stored && !currentProviderCredentialHold(stored.value, holdGeneration)) {
+      for (const candidate of descriptor.provider.models) {
+        if (!isOfficialOpenAiKeyModel(descriptor, candidate.id)) continue;
+        const previous = this.describeInferenceRoute(backendId, providerId, candidate.id)?.generationId;
+        if (previous && currentProviderCredentialHold(stored.value, previous)) return { kind: "key", generation, holdGeneration: previous };
+      }
+    }
+    return { kind: "key", generation, holdGeneration };
+  }
+
   /** Describe readiness and all credential replacements without opening any secret. */
   describeInferenceRoute(backendId: string, providerId: string, modelId: string,
     options: ProviderInferenceOptions = {}): ProviderInferenceIdentity | undefined {
@@ -2829,7 +2857,8 @@ export class ProviderCatalogManager {
     providerId: string,
     modelId?: string,
     fetchImpl: typeof fetch = fetch,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    assertCurrent?: () => void
   ): Promise<ProviderConnectionTestResult> {
     this.#assertInitialized();
     const entry = this.#entries.get(managedProviderKey(backendId, providerId));
@@ -2845,9 +2874,17 @@ export class ProviderCatalogManager {
       };
     }
     const requestedModel = modelId?.trim() ?? "";
+    const descriptor = this.get(backendId, providerId);
+    const canProbeAccount = ["pi", "codex"].includes(this.#catalogBackendKind(backendId));
+    const probeChoices = canProbeAccount && !requestedModel ? descriptor.provider.models.flatMap(model => {
+      if (!isOfficialOpenAiKeyModel(descriptor, model.id) || !this.hasInferenceModel(backendId, providerId, model.id)) return [];
+      const avoidsReasoning = model.reasoning === false || model.thinkingLevelMap?.off === "none";
+      return [{ id: model.id, avoidsReasoning, cost: model.cost ? model.cost.input * 8 + model.cost.output * 16 : Infinity }];
+    }).sort((a, b) => Number(b.avoidsReasoning) - Number(a.avoidsReasoning) || a.cost - b.cost) : [];
     const configuredModel = requestedModel.length > 0
       ? entry.provider.models.find(model => model.id === requestedModel)
-      : entry.provider.models.find(model => this.#modelEnabled(entry.backendId, entry.provider.id, model.id) !== false)
+      : entry.provider.models.find(model => model.id === probeChoices[0]?.id)
+        ?? entry.provider.models.find(model => this.#modelEnabled(entry.backendId, entry.provider.id, model.id) !== false)
         ?? entry.provider.models[0];
     const selectedModel = configuredModel && this.#publicModelDefaults(entry, configuredModel);
     if (configuredModel && !selectedModel) return {
@@ -2907,8 +2944,17 @@ export class ProviderCatalogManager {
     }
     const probeBaseUrl = selectedModel?.baseUrl ?? entry.provider.baseUrl;
     const probeApi = selectedModel?.api ?? entry.provider.api;
+    const account = canProbeAccount && selectedModel ? this.openAiKeyAccount(backendId, providerId, selectedModel.id) : undefined;
+    const readHold = () => this.#store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(backendId, providerId));
+    const hold = readHold();
+    const currentHold = currentProviderCredentialHold(hold?.value, account?.holdGeneration);
+    const bindings = Object.values(entry.credentialBindings).map(reference => ({ reference, generation: this.#credentials.find(reference)?.generation }));
+    signal?.throwIfAborted();
+    assertCurrent?.();
     const result = await testProviderEndpointConnection({
       baseUrl: probeBaseUrl,
+      requireGeneration: !!account,
+      disableReasoning: !!account && selectedModel?.reasoning !== false && selectedModel?.thinkingLevelMap?.off === "none",
       ...(probeApi === undefined ? {} : { api: probeApi }),
       modelId: requestedModel.length > 0 ? requestedModel : (selectedModel?.id ?? ""),
       ...(apiKey === undefined ? {} : { apiKey }),
@@ -2917,9 +2963,16 @@ export class ProviderCatalogManager {
       ...(entry.modelsEndpoint === undefined ? {} : { modelsEndpoint: entry.modelsEndpoint }),
       ...(signal === undefined ? {} : { signal })
     }, fetchImpl);
-    if (result.ok) {
-      clearProviderCredentialHold(this.#store, backendId, providerId);
+    signal?.throwIfAborted();
+    assertCurrent?.();
+    const latest = readHold();
+    if (entry !== this.#entries.get(managedProviderKey(backendId, providerId))
+      || bindings.some(item => this.#credentials.find(item.reference)?.generation !== item.generation)
+      || hold?.revision !== latest?.revision || hold?.updatedAt !== latest?.updatedAt
+      || (account && this.openAiKeyAccount(backendId, providerId, selectedModel!.id)?.generation !== account.generation)) {
+      return { ...result, ok: false, code: "stale_probe", detail: "The provider or its credential status changed. Test again." };
     }
+    if (result.ok && currentHold) clearProviderCredentialHold(this.#store, backendId, providerId);
     return result;
   }
 
