@@ -1,6 +1,8 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { JokoError } from "@joko/core";
+import type { HostedAgentConnectClient } from "./hosted-agent-connect-client.js";
 import { sharingBudgetModelKey, usageLocalDay, validateProviderSharingBudget,
   type ProviderGroupUsageRow, type ProviderSharingBudget, type ProviderSharingMemberRecord } from "@joko/store";
 
@@ -75,4 +77,22 @@ export function assertMemberBudget(member: ProviderSharingMemberRecord, modelId:
     throw new ConnectError("This model is paused by your shared account limit. Choose another model and check your usage in Account sharing.",
       Code.PermissionDenied, { "x-joko-share-limit": "member-input-output-7d" });
   }
+}
+
+// Keep the generated guest API's PermissionDenied contract. Only the original
+// Source translates the typed admission failure into a task recovery action.
+type ModelCommands = Pick<HostedAgentConnectClient, "open" | "call" | "infer">;
+export function sharedModelSource(client: ModelCommands): ModelCommands {
+  const denied = (phase: "session_start" | "dispatch") => (error: unknown): never => {
+    if (!(error instanceof ConnectError) || error.code !== Code.PermissionDenied
+      || error.metadata.get("x-joko-share-limit") !== "member-input-output-7d") throw error;
+    throw new JokoError({ code: "HOSTED_AGENT_MEMBER_BUDGET_PAUSED", phase, retryable: false, stateMayHaveChanged: false,
+      message: "This model is paused by your shared account limit.",
+      recovery: "Choose another model and check your usage in Account sharing." }, { cause: error });
+  };
+  return {
+    open: (input, signal) => client.open(input, signal).catch(denied("session_start")),
+    call: (runId, callId, command, signal) => client.call(runId, callId, command, signal).catch(denied("dispatch")),
+    infer: (request, signal) => client.infer(request, signal).catch(denied("dispatch"))
+  };
 }

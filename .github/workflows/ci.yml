@@ -1276,6 +1276,7 @@ jobs:
           src/objective-manager.test.ts src/objective-connect-service.test.ts src/personal-development-coordinator.test.ts
           src/personal-development-doctor.test.ts src/personal-development-doctor-environment.test.ts src/personal-development-native-broker.test.ts
           src/hosted-agent-guest-peer-workflow.test.ts src/provider-group-hosted-lifecycle.test.ts src/provider-group-session-host.test.ts src/provider-group-source-native.test.ts src/provider-sharing-service.test.ts
+          src/remote-device-failover.test.ts src/provider-group-failure-policy.test.ts
           src/remote-claude-runtime.test.ts src/remote-codex-read-runtime.test.ts src/remote-codex-mcp-bridge.test.ts src/remote-codex-installation.test.ts
           src/remote-pi-broker-source.test.ts src/remote-pi-process.test.ts
           src/input-handoff/askpass/__tests__/host.test.ts src/input-handoff/askpass/__tests__/nativeProbe.test.ts src/input-handoff/askpass/__tests__/processChain.test.ts

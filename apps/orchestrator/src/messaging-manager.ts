@@ -8563,6 +8563,11 @@ export function remoteDeviceFailureNotice(
   options: { readonly channel: SupportedMessagingChannel; readonly deviceName?: string; readonly modelId?: string }
 ): string | undefined {
   if (!error) return undefined;
+  const commands = options.channel === "slack" ? "!model or !new" : "/model or /new";
+  if (error.code === "HOSTED_AGENT_MEMBER_BUDGET_PAUSED") {
+    const model = options.modelId?.replace(/\s+/gu, " ").trim().slice(0, 120);
+    return `${model || "This model"} is paused by your shared account limit. Switch to another model with ${commands} to continue.`;
+  }
   const bracketCode = /\[([A-Z][A-Z0-9_]+)\]/u.exec(error.message ?? "")?.[1];
   const code = REMOTE_DEVICE_OFFLINE_CODES.has(error.code) || REMOTE_DEVICE_ACCESS_DENIED_CODES.has(error.code)
     ? error.code
@@ -8578,7 +8583,6 @@ export function remoteDeviceFailureNotice(
   if (options.modelId?.trim()) {
     lines.push(`Current model: ${options.modelId.trim().slice(0, 120)}`);
   }
-  const commands = options.channel === "slack" ? "!model or !new" : "/model or /new";
   lines.push(`Switch to an online model with ${commands} to continue.`);
   return lines.join("\n");
 }

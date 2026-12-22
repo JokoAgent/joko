@@ -28,6 +28,8 @@ import { HOSTED_AGENT_SETTING_KEY } from "./hosted-agent-settings.js";
 import { encodeHostedAgentValue } from "./hosted-agent-wire.js";
 import { HostedAgentPoller } from "./hosted-agent-poller.js";
 import { createHostedAgentSourceController } from "./hosted-agent-source-controller.js";
+import { decideProviderGroupFailure, providerGroupFailureSignals } from "./provider-group-failure-policy.js";
+import { sharedModelSource } from "./provider-sharing-budget.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex"), signal = () => new AbortController().signal;
 async function fixture(options: { readonly backendId?: string; readonly origin?: string | (() => string); readonly createNative?: (creation: HostedAgentBackendCreation) => BackendAdapter | Promise<BackendAdapter>;
@@ -379,18 +381,58 @@ it("enforces the original shared member limit on another send, a switch and onwa
     await expect(client.call("limited", "first", input, signal())).resolves.toBeNull();
     expect(await client.call("limited", "after-limit", { kind: "state" }, signal())).toMatchObject({ streaming: false });
     await expect(client.call("limited", "next", input, signal())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const source = sharedModelSource(client);
+    const rejection = await source.call("limited", "from-source", input, signal()).catch((error: unknown) => error);
+    expect(rejection).toMatchObject({ publicError: { code: "HOSTED_AGENT_MEMBER_BUDGET_PAUSED", phase: "dispatch",
+      retryable: false, stateMayHaveChanged: false, recovery: expect.stringContaining("another model") } });
+    expect(decideProviderGroupFailure(providerGroupFailureSignals(rejection), "run")).toMatchObject({
+      action: "switch", cool: false, connection: null
+    });
     const onward = f.home().captureNative(current, f.home().localSourceDeviceId, recipient);
     await expect(onward.client.open(f.open("onward"), signal())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(sharedModelSource(onward.client).open(f.open("source-onward"), signal())).rejects.toMatchObject({
+      publicError: { code: "HOSTED_AGENT_MEMBER_BUDGET_PAUSED", phase: "session_start", retryable: false, stateMayHaveChanged: false }
+    });
+    const target = { id: "original-target", backendId: current.backendId, displayName: "Original Source", workspaceRoot: f.root, trusted: true, managed: true };
+    const close = vi.fn((runId: string) => onward.close(runId, signal()));
+    const adapter = new HostedAgentSourceAdapter({ id: current.backendId,
+      source: { targetDeviceId: current.hostServerId, controllerDeviceId: f.home().localSourceDeviceId, backendId: current.nativeBackendId },
+      describe: () => ({ id: current.backendId, adapterKind: "hosted", instanceGeneration: 1, displayName: "Received", health: "healthy",
+        version: "1", installationState: "installed", authenticationState: "not_required", capabilities: new Map(), models: current.models, tools: [], diagnostics: [] }),
+      assertContext: () => onward.assertCurrent(), readPolicy: () => ({ permissionMode: "ask", fastMode: false }),
+      workspace: async () => ({ platform: process.platform as "win32" | "linux" | "darwin", shell: "bash", isGitRepository: false }),
+      capture: async runId => ({ client: sharedModelSource(onward.client), assertCurrent: onward.assertCurrent, close: () => close(runId),
+        createController: () => { throw new Error("A paused model must not open a controller."); } }) });
+    try {
+      await expect(adapter.createSession({ target, providerId: "provider", modelId: "model", permissionMode: "ask", fastMode: false },
+        { sessionId: "paused", target, generation: 1, backendInstanceGeneration: 1, operationId: "create-paused", signal: signal(),
+          emit: async () => {}, requestInteraction: async () => ({ kind: "cancelled" }), artifactCapacityBytes: 1024,
+          storeArtifact: async () => { throw new Error("No artifacts."); } })).rejects.toMatchObject({
+        publicError: { code: "HOSTED_AGENT_MEMBER_BUDGET_PAUSED", phase: "session_start", retryable: false, stateMayHaveChanged: false }
+      });
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally { await adapter.dispose(); }
     expect(f.created()).toBe(1);
-    const switchTo = (id: string, modelId: string) => client.call("limited", id, { kind: "set_model", providerId: "provider", modelId }, signal());
+    const switchTo = (id: string, modelId: string) => source.call("limited", id, { kind: "set_model", providerId: "provider", modelId }, signal());
     await switchTo("switch-small", "small");
     await settle("second", 10);
     expect(f.sharing.list()[0]!.memberBudgets[0]!.status).toMatchObject({ totalTokens: 20n, rules: [{ usedPercent: 50, blocked: true }] });
-    await expect(switchTo("still-at-limit", "model")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.call("limited", "still-at-limit", { kind: "set_model", providerId: "provider", modelId: "model" }, signal())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(switchTo("source-still-at-limit", "model")).rejects.toMatchObject({ publicError: { code: "HOSTED_AGENT_MEMBER_BUDGET_PAUSED" } });
     await settle("third", 20);
     await switchTo("restored", "model");
     expect(f.sharing.list()[0]!.memberBudgets[0]!.status).toMatchObject({ totalTokens: 40n, rules: [{ usedPercent: 25, blocked: false }] });
   } finally { await f.close(); }
+});
+
+it("does not mistake generic denials, transport errors or quoted limit messages for member policy decisions", async () => {
+  for (const error of [new ConnectError("This model is paused by your shared account limit.", Code.PermissionDenied),
+    new ConnectError("Disconnected", Code.Unavailable, { "x-joko-share-limit": "member-input-output-7d" }),
+    new ConnectError("Access changed", Code.PermissionDenied, { "x-joko-share-limit": "other" })]) {
+    const fail = async (): Promise<never> => { throw error; };
+    const source = sharedModelSource({ open: fail, call: fail, infer: fail });
+    await expect(source.call("original", "read", { kind: "state" }, signal())).rejects.toBe(error);
+  }
 });
 
 it("keeps unavailable model drafts private and limits only matching models when the ledger cannot be read", async () => {

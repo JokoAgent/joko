@@ -36,6 +36,17 @@ describe("remoteDeviceFailureNotice", () => {
     expect(notice).toContain("!model or !new");
   });
 
+  it("offers a model change for a member limit without declaring the device unavailable or exposing private usage", () => {
+    for (const channel of ["slack", "telegram"] as const) {
+      const notice = remoteDeviceFailureNotice({ code: "HOSTED_AGENT_MEMBER_BUDGET_PAUSED", message: "private member 35%" },
+        { channel, deviceName: "Private host", modelId: "original-model" });
+      expect(notice).toContain("shared account limit");
+      expect(notice).toContain("original-model");
+      expect(notice).toContain(channel === "slack" ? "!model or !new" : "/model or /new");
+      expect(notice).not.toMatch(/35%|private|offline|unreachable|revoked/iu);
+    }
+  });
+
   it("returns undefined for ordinary non-remote failures", () => {
     expect(remoteDeviceFailureNotice({
       code: "UPSTREAM_OVERLOADED",

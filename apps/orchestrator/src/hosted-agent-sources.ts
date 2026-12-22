@@ -45,6 +45,7 @@ import type { HostedAgentClaudeWebFetchOptions } from "./hosted-agent-claude-web
 import { nativeTextInferenceImages, type BlobRef } from "@joko/core";
 import type { ProviderSharingDirectoryPort, ProviderSharingReceivedEntry, ProviderSharingReceivedIdentity, ProviderSharingRecipient } from "./provider-sharing-ports.js";
 import { providerSharingBackendId } from "./provider-sharing-ports.js";
+import { sharedModelSource } from "./provider-sharing-budget.js";
 import { createProviderGroupPeerTransport } from "./provider-group-peer.js";
 import { fromGroupAccountUsage } from "./provider-group-wire.js";
 import { createHostedAgentGuestPeerCapture } from "./hosted-agent-guest-peer-capture.js";
@@ -584,7 +585,8 @@ export class HostedAgentSources {
           try {
             // A paired Source continues to enforce its own v1 per-request deadline.
             const timeoutMs = input.purpose === "memory_tidy" ? Math.min(input.timeoutMs, NATIVE_TEXT_INFERENCE_STANDARD_MAX_TIMEOUT_MS) : input.timeoutMs;
-            const result = await captured.client.infer({ requestId, backendId: entry.record.source.backendId,
+            const client = entry.record.received ? sharedModelSource(captured.client) : captured.client;
+            const result = await client.infer({ requestId, backendId: entry.record.source.backendId,
               backendInstanceGeneration: nativeGeneration, providerId: providerId!, modelId: modelId!, system: input.system, user: input.user, timeoutMs,
               ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
               ...(images.length ? { images: images.map(image => ({ data: Buffer.from(image.data).toString("base64"), mimeType: image.mimeType })) } : {}) }, signal);
@@ -732,7 +734,7 @@ export class HostedAgentSources {
               }
             } : {})
           };
-          return { client: pool.client, assertCurrent: pool.assertCurrent, close: captured.close,
+          return { client: received ? sharedModelSource(pool.client) : pool.client, assertCurrent: pool.assertCurrent, close: captured.close,
             createController: input => createHostedAgentSourceController({ ...input, poller: pool.poller, temporaryRoot: this.#options.temporaryRoot,
               allowClaudeBackgroundCommand: entry.catalog.nativeAdapterKind === "claude-agent-sdk-stdio",
               // Ordinary inputs and resources can append aliases between turns.
