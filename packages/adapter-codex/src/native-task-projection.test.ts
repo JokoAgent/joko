@@ -71,6 +71,83 @@ describe("CodexNativeTaskProjection", () => {
     expect(latestRun(completed)?.children?.[0]?.usage?.toolUses).toBe(1);
   });
 
+  it("tracks child image generation by turn through updates, retries and final-only notifications", () => {
+    const tasks = projection();
+    tasks.observeRootNotification("item/completed", { item: delegatedSpawn("spawn", "child", "running") });
+    const start = (id: string) => tasks.observeDescendantNotification("child", "turn/started", {
+      threadId: "child", turn: { id, status: "inProgress", items: [] }
+    });
+    const item = { type: "imageGeneration", id: "sensitive-image-call", result: "raw image bytes" };
+    const observe = (method: string, turnId: string, extra: Record<string, string> = {}) =>
+      tasks.observeDescendantNotification("child", method, { threadId: "child", turnId, item: { ...item, ...extra } });
+    const tool = (effects: CodexNativeTaskEffects) =>
+      effects.emissions.find(event => event.type === "subagent_transcript")?.entry;
+    start("first");
+    expect(observe("item/started", "invalid-turn").emissions).toEqual([]);
+    const first = observe("item/started", "first");
+    expect(tool(first)).toMatchObject({ toolName: "image_generation", toolPhase: "start" });
+    expect(observe("item/started", "first").emissions).toEqual([]);
+    const update = observe("item/updated", "first", { revisedPrompt: "Clouds over hills" });
+    expect(tool(update)).toMatchObject({ toolPhase: "update", toolCallId: tool(first)!.toolCallId,
+      content: "image_generation updated (Clouds over hills)." });
+    const failed = observe("item/completed", "first", { status: "failed" });
+    expect(tool(failed)).toMatchObject({ toolPhase: "end", isError: true, toolCallId: tool(first)!.toolCallId,
+      content: "image_generation failed (Clouds over hills)." });
+    expect(latestRun(failed)?.children?.[0]?.usage?.toolUses).toBe(1);
+    expect(observe("item/completed", "first").emissions).toEqual([]);
+    expect(observe("item/started", "first").emissions).toEqual([]);
+    start("second");
+    expect(observe("item/completed", "first").emissions).toEqual([]);
+    const completed = observe("item/completed", "second");
+    expect(tool(completed)?.toolCallId).not.toBe(tool(first)?.toolCallId);
+    expect(latestRun(completed)?.children?.[0]?.usage?.toolUses).toBe(2);
+    expect(JSON.stringify([first, update, failed, completed])).not.toMatch(/sensitive-image-call|raw image bytes/u);
+  });
+
+  it.each<[NativeThreadItem, string, boolean]>([
+    [{ type: "commandExecution", id: "1", command: "git status", exitCode: -1 }, "command failed (git status).", true],
+    [{ type: "fileChange", id: "1", status: "declined", changes: [
+      { path: "C:\\private-dir\\one" }, { path: "/private-dir/two" }, { path: "one" }, { path: "three" }
+    ] }, "file_change failed (one, two (+1)).", true],
+    [{ type: "mcpToolCall", id: "1", server: "docs", tool: "search",
+      arguments: { query: "outline", body: "private-body" }, error: { message: "private-error" } }, "docs/search failed (outline).", true],
+    [{ type: "dynamicToolCall", id: "1", tool: "inspect", arguments: { path: "/private-dir/report.md" } },
+      "inspect completed (report.md).", false],
+    [{ type: "imageView", id: "1", path: "C:\\private-dir\\plot.png" }, "view_image completed (plot.png).", false],
+    [{ type: "webSearch", id: "1", action: { queries: ["weather", "private-others"] } }, "web_search completed (weather).", false]
+  ])("counts a final-only $type once and limits details to safe fields", (item, content, failed) => {
+    const tasks = projection();
+    tasks.observeRootNotification("item/completed", { item: delegatedSpawn("spawn", "child", "running") });
+    tasks.observeDescendantNotification("child", "turn/started", { threadId: "child", turn: { id: "turn", status: "inProgress", items: [] } });
+    const notice = { threadId: "child", turnId: "turn", item };
+    expect(tasks.observeDescendantNotification("child", "item/started", { ...notice, threadId: "other" }).emissions).toEqual([]);
+    const effects = tasks.observeDescendantNotification("child", "item/completed", notice);
+    expect(latestRun(effects)?.children?.[0]?.usage?.toolUses).toBe(1);
+    expect(latestRun(effects)?.activity?.at(-1)?.summary).toBe(content);
+    expect(effects.emissions.find(event => event.type === "subagent_transcript")?.entry).toMatchObject({ content, isError: failed, toolPhase: "end" });
+    expect(JSON.stringify(effects)).not.toContain("private-");
+    expect(tasks.observeDescendantNotification("child", "item/completed", notice).emissions).toEqual([]);
+  });
+
+  it("keeps memory searches, credentials and opaque payloads out of native child activity", () => {
+    const tasks = projection();
+    tasks.observeRootNotification("item/completed", { item: delegatedSpawn("spawn", "child", "running") });
+    tasks.observeDescendantNotification("child", "turn/started", { threadId: "child", turn: { id: "turn", status: "inProgress", items: [] } });
+    const items: NativeThreadItem[] = [
+      { id: "1", type: "mcpToolCall", server: "joko_joko_memory_0123456789ab", tool: "memory_search", arguments: { query: "private-memory" } },
+      { id: "2", type: "commandExecution", command: "curl --token private-key -u foo:private-pass https://example.test",
+        aggregatedOutput: "private-result", exitCode: 1 },
+      { id: "3", type: "webSearch", action: { url: "https://user:private-pass@example.test/search?token=private-token" } },
+      { id: "4", type: "imageGeneration", revisedPrompt: "sky\napi_key=private-secret " + "x".repeat(150), result: "private-result" }
+    ];
+    const effects = items.map(item => tasks.observeDescendantNotification("child", "item/completed", {
+      threadId: "child", turnId: "turn", item
+    }));
+    expect(latestRun(effects.at(-1)!)?.children?.[0]?.usage?.toolUses).toBe(4);
+    expect(JSON.stringify(effects)).not.toMatch(/private-|x{100}/u);
+    expect(JSON.stringify(effects)).toContain("sky");
+  });
+
   it("counts independent child requests and missed frames once, without the fork parent's history or cached input twice", () => {
     let tasks = projection();
     const spawn = delegatedSpawn("spawn", "child", "running");

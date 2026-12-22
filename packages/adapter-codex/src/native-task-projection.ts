@@ -17,6 +17,7 @@ import { codexTokenCounts, codexTokenKeys } from "./token-usage.js";
 const MAXIMUM_RUNS = 2_048;
 const MAXIMUM_CHILDREN = 4_096;
 const MAXIMUM_ACTIVITY_ENTRIES = 512;
+const MAXIMUM_TOOL_CALLS = 4096;
 const MAXIMUM_TEXT_CHARACTERS = 64 * 1024;
 const MAXIMUM_SUMMARY_CHARACTERS = 4 * 1024;
 const MAXIMUM_IDENTIFIER_CHARACTERS = 512;
@@ -108,7 +109,7 @@ export class CodexNativeTaskProjection {
   readonly #runs = new Map<string, RunRecord>();
   readonly #children = new Map<string, ChildLocation>();
   readonly #pendingMessages = new Map<string, PendingMessage>();
-  readonly #sleepCalls = new Map<string, { duration: ReturnType<typeof sleepDuration>; completed: boolean }>();
+  readonly #toolCalls = new Map<string, ToolActivity>();
 
   constructor(options: {
     readonly sessionId: string;
@@ -227,7 +228,7 @@ export class CodexNativeTaskProjection {
       }
     }
     this.#pendingMessages.clear();
-    this.#sleepCalls.clear();
+    this.#toolCalls.clear();
     return [...this.#children].map(([childThreadId, { run }]) => ({ childThreadId, parentThreadId: run.parentThreadId }));
   }
 
@@ -299,7 +300,7 @@ export class CodexNativeTaskProjection {
       emissions.push(...this.#snapshot(run, [entry]));
     }
     this.#pendingMessages.clear();
-    this.#sleepCalls.clear();
+    this.#toolCalls.clear();
     return emissions;
   }
 
@@ -314,14 +315,15 @@ export class CodexNativeTaskProjection {
     if (method !== "item/started" && method !== "item/completed" && method !== "item/updated") return emptyEffects();
     const item = isJsonObject(params["item"]) ? params["item"] : undefined;
     if (item === undefined) return emptyEffects();
-    if (item["type"] === "sleep") {
+    const tool = threadId === this.#rootThreadId ? undefined : toolDescriptor(item);
+    if (tool) {
       const location = this.#children.get(threadId);
       const turnId = nativeIdentity(params["turnId"]);
       const itemId = nativeIdentity(item["id"]);
       if (location === undefined || params["threadId"] !== threadId || turnId === undefined || itemId === undefined
         || !this.ownsActiveTurn(threadId, turnId)) return emptyEffects();
       const callId = opaqueId("codex-tool", JSON.stringify([threadId, turnId, itemId]));
-      return this.#observeSleep(location, callId, item, method === "item/completed", occurredAt);
+      return this.#observeTool(location, callId, tool, method === "item/completed", occurredAt);
     }
     if (method === "item/updated") return emptyEffects();
     return this.#observeItem(
@@ -333,28 +335,34 @@ export class CodexNativeTaskProjection {
     );
   }
 
-  #observeSleep(location: ChildLocation, callId: string, item: JsonObject, completed: boolean, occurredAt: number): CodexNativeTaskEffects {
-    const previous = this.#sleepCalls.get(callId);
-    const duration = sleepDuration(item) ?? previous?.duration;
-    if (previous?.completed || (previous !== undefined && !completed && previous.duration?.durationMs === duration?.durationMs)) {
-      return emptyEffects();
-    }
+  #observeTool(location: ChildLocation, callId: string, tool: ToolActivity, completed: boolean, occurredAt: number): CodexNativeTaskEffects {
+    const previous = this.#toolCalls.get(callId);
+    if (previous?.completed || previous && previous.type !== tool.type) return emptyEffects();
+    const detail = tool.detail ?? previous?.detail;
+    const duration = tool.duration ?? previous?.duration;
+    const failed = tool.failed || previous?.failed === true;
+    const name = previous?.name ?? tool.name;
+    if (previous && !completed && previous.detail === detail && previous.failed === failed
+      && previous.duration?.durationMs === duration?.durationMs) return emptyEffects();
+
     const { run, child } = location;
-    if (previous === undefined) {
-      if (this.#sleepCalls.size >= MAXIMUM_ACTIVITY_ENTRIES) this.#sleepCalls.delete(this.#sleepCalls.keys().next().value!);
+    if (!previous) {
+      if (this.#toolCalls.size >= MAXIMUM_TOOL_CALLS) this.#toolCalls.delete(this.#toolCalls.keys().next().value!);
       child.usage = mergeToolUses(child.usage, ++child.toolUses);
     }
-    this.#sleepCalls.set(callId, { duration, completed });
-    child.lastToolName = "sleep";
+    this.#toolCalls.set(callId, { type: tool.type, name, detail, duration, completed, failed });
+    child.lastToolName = name;
     child.updatedAt = occurredAt;
     this.#refreshRun(run, occurredAt);
-    const phase = completed ? "completed" : previous === undefined ? "started" : "updated";
-    const content = duration === undefined ? `sleep ${phase}.` : `sleep ${phase} (${duration.text}).`;
-    this.#activity(run, "progress", run.state, content, occurredAt, "sleep");
+    const phase = failed ? "failed" : completed ? "completed" : previous ? "updated" : "started";
+    const text = duration?.text ?? detail;
+    const content = `${name} ${phase}${text ? ` (${text})` : ""}.`;
+    this.#activity(run, "progress", run.state, content, occurredAt, name);
     const entry = this.#transcript(run, {
       role: "tool", childId: child.id, childTitle: child.title, content, occurredAt,
-      toolName: "sleep", toolCallId: callId, toolPhase: completed ? "end" : previous === undefined ? "start" : "update",
-      toolInputJson: JSON.stringify({ durationMs: duration?.durationMs }), isError: false
+      toolName: name, toolCallId: callId, toolPhase: completed ? "end" : previous ? "update" : "start",
+      ...(tool.type === "sleep" ? { toolInputJson: JSON.stringify({ durationMs: duration?.durationMs }) } : {}),
+      isError: failed
     });
     return { emissions: this.#snapshot(run, [entry]), lineages: [] };
   }
@@ -480,28 +488,7 @@ export class CodexNativeTaskProjection {
     if (threadId === this.#rootThreadId) return emptyEffects();
     const location = this.#children.get(threadId);
     if (location === undefined) return emptyEffects();
-    if (type === "agentMessage") return this.#observeAgentMessage(location, item, phase, occurredAt, emit);
-    const tool = toolDescriptor(item);
-    if (tool === undefined) return emptyEffects();
-    location.child.lastToolName = tool.name;
-    location.child.updatedAt = occurredAt;
-    if (phase === "started") location.child.toolUses += 1;
-    location.child.usage = mergeToolUses(location.child.usage, location.child.toolUses);
-    this.#refreshRun(location.run, occurredAt);
-    if (!emit) return emptyEffects();
-    this.#activity(location.run, "progress", location.run.state, `${tool.name} ${phase}.`, occurredAt, tool.name);
-    const entry = this.#transcript(location.run, {
-      role: "tool",
-      childId: location.child.id,
-      childTitle: location.child.title,
-      content: phase === "started" ? `${tool.name} started.` : `${tool.name} completed.`,
-      occurredAt,
-      toolName: tool.name,
-      toolCallId: opaqueId("codex-tool", nativeIdentity(item["id"]) ?? `${threadId}:${occurredAt}`),
-      toolPhase: phase === "started" ? "start" : "end",
-      isError: phase === "completed" && tool.failed
-    });
-    return { emissions: this.#snapshot(location.run, [entry]), lineages: [] };
+    return type === "agentMessage" ? this.#observeAgentMessage(location, item, phase, occurredAt, emit) : emptyEffects();
   }
 
   #observeCollaboration(
@@ -1073,34 +1060,82 @@ function mergeToolUses(usage: SubagentUsage | undefined, toolUses: number): Suba
   return { ...(usage ?? {}), toolUses };
 }
 
-function toolDescriptor(item: JsonObject): { readonly name: string; readonly failed: boolean } | undefined {
-  switch (item["type"]) {
-    case "commandExecution":
-      return { name: "command", failed: item["status"] === "failed" || numberValue(item["exitCode"]) > 0 };
-    case "fileChange":
-      return { name: "file_change", failed: item["status"] === "failed" };
+interface ToolActivity {
+  readonly type: string;
+  readonly name: string;
+  readonly failed: boolean;
+  readonly completed?: boolean;
+  readonly duration?: ReturnType<typeof sleepDuration>;
+  readonly detail?: string;
+}
+
+// Activity is persisted on the parent. Never forward output blobs, whole arguments or raw diagnostics.
+function activityText(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 16_384) return undefined;
+  const text = value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "").replace(/\s+/gu, " ").trim();
+  if (!text || /(?:^|\s)(?:-[uUpH]|--[\w-]*(?:user|password|passwd|secret|token|key|header|auth|credential)\b)/iu.test(text)
+    || /\b(?:data:|file:|blob:)/iu.test(text)) return undefined;
+  const clean = safeText(text, 16_384).trim();
+  return clean.length > 100 ? clean.slice(0, 99).replace(/[\ud800-\udbff]$/u, "") + "…" : clean || undefined;
+}
+
+function activityFilename(path: unknown): string | undefined {
+  return typeof path === "string" && path.length <= 16_384 ? activityText(path.split(/[\\/]/u).at(-1)) : undefined;
+}
+
+function toolArgumentDetail(item: JsonObject): string | undefined {
+  const args = item["arguments"];
+  if (!isJsonObject(args) || typeof item["tool"] !== "string" || /memory_/iu.test(item["tool"])) return undefined;
+  if (item["tool"] === "ghost_call" && typeof args["ghost_id"] === "string") {
+    return activityText([args["ghost_id"], args["tool"]].filter(value => typeof value === "string").join(" · "));
+  }
+  for (const key of ["description", "title", "name", "path", "file_path", "query", "url", "command"]) {
+    if (typeof args[key] !== "string" || !args[key].trim()) continue;
+    return key === "path" || key === "file_path" ? activityFilename(args[key]) : activityText(args[key]);
+  }
+  return undefined;
+}
+
+function toolDescriptor(item: JsonObject): ToolActivity | undefined {
+  const type = item["type"];
+  const failed = item["status"] === "failed" || item["status"] === "declined" || item["status"] === "interrupted";
+  switch (type) {
+    case "commandExecution": {
+      const code = item["exitCode"];
+      return { type, name: "command", detail: activityText(item["command"]),
+        failed: failed || (typeof code === "number" && Number.isFinite(code) && code !== 0) };
+    }
+    case "fileChange": {
+      const names = new Set<string>();
+      if (Array.isArray(item["changes"])) for (const change of item["changes"]) {
+        const name = isJsonObject(change) ? activityFilename(change["path"]) : undefined;
+        if (name) names.add(name);
+      }
+      const extra = names.size > 2 ? " (+" + (names.size - 2) + ")" : "";
+      return { type, name: "file_change", failed, detail: activityText([...names].slice(0, 2).join(", ") + extra) };
+    }
     case "mcpToolCall": {
       const server = boundedText(item["server"], 96) ?? "mcp";
       const tool = boundedText(item["tool"], 96) ?? "tool";
-      return { name: `${server}/${tool}`, failed: item["status"] === "failed" };
+      return { type, name: server + "/" + tool, failed: failed || (item["error"] !== null && item["error"] !== undefined), detail: toolArgumentDetail(item) };
     }
-    case "dynamicToolCall": {
-      const tool = boundedText(item["tool"], 128) ?? "tool";
-      return { name: tool, failed: item["success"] === false || item["status"] === "failed" };
+    case "dynamicToolCall":
+      return { type, name: boundedText(item["tool"], 128) ?? "tool", failed: item["success"] === false || failed, detail: toolArgumentDetail(item) };
+    case "webSearch": {
+      const action = isJsonObject(item["action"]) ? item["action"] : undefined;
+      const queries = action?.["queries"];
+      return { type, name: "web_search", failed, detail: activityText(action?.["query"] ?? action?.["url"] ?? action?.["pattern"]
+        ?? (Array.isArray(queries) ? queries.find(value => typeof value === "string" && value.trim()) : undefined) ?? item["query"]) };
     }
-    case "webSearch":
-      return { name: "web_search", failed: item["status"] === "failed" };
     case "imageView":
-      return { name: "view_image", failed: item["status"] === "failed" };
+      return { type, name: "view_image", failed, detail: activityFilename(item["path"]) };
+    case "imageGeneration":
+      return { type, name: "image_generation", failed, detail: activityText(item["revisedPrompt"]) };
     case "sleep":
-      return { name: "sleep", failed: item["status"] === "failed" };
+      return { type, name: "sleep", failed, duration: sleepDuration(item) };
     default:
       return undefined;
   }
-}
-
-function numberValue(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 function nativeState(value: unknown): SubagentRunState | undefined {

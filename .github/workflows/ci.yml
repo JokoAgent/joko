@@ -870,6 +870,8 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/native-task-projection.test.ts src/native-history.test.ts
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'projects buffered, nested native child threads'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/history-maintenance.test.ts src/artifact-maintenance.test.ts src/partner-workbench-manager.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/history.log"
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/maintenance.e2e.test.ts -t 'prunes archived and explicitly included active task history' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/history-http.log"
       - name: Check global memory and skill tidy across local Partner Homes

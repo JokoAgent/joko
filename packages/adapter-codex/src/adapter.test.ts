@@ -5856,6 +5856,10 @@ describe("CodexBackendAdapter", () => {
       threadId: grandchildThreadId,
       turn: { id: "grandchild-turn", status: "inProgress", items: [], error: null }
     });
+    const generated = { threadId: grandchildThreadId, turnId: "grandchild-turn",
+      item: { type: "imageGeneration", id: "image-sensitive-id", status: "completed", revisedPrompt: "Mountain valley", result: "raw-image-bytes" } };
+    await transport.emitNotification("item/completed", generated);
+    await transport.emitNotification("item/completed", generated);
     const grandchildMessage = { type: "agentMessage", id: "grandchild-message", text: "Nested result" };
     await transport.emitNotification("item/started", {
       threadId: grandchildThreadId,
@@ -5939,6 +5943,10 @@ describe("CodexBackendAdapter", () => {
     expect(serialized).not.toContain(childThreadId);
     expect(serialized).not.toContain(grandchildThreadId);
     expect(serialized).not.toContain("spawn-call-sensitive-id");
+    expect(taskEvents.flatMap(event => event.type === "subagent_transcript" && event.entry.toolName === "image_generation"
+      ? [event.entry.content] : [])).toEqual(["image_generation completed (Mountain valley)."]);
+    expect(nestedRun.children?.[0]?.usage?.toolUses).toBe(1);
+    expect(serialized).not.toMatch(/image-sensitive-id|raw-image-bytes/u);
     expect(serialized).not.toContain("nested-spawn-sensitive-id");
 
     const rootThread = setup.fake.threads.get(rootThreadId)!;
