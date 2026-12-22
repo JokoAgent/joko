@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type JSX } from "react";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { DeviceTerminalSettingsSchema, SetDeviceTerminalSettingsRequestSchema, type DeviceTerminalSettings } from "@joko/contracts";
 
+import { DeviceSshSettings } from "./DeviceSshSettings.js";
 import { useDesktopRemoteDesktop, type DesktopRemoteDesktopError } from "../desktop-remote-desktop.js";
 import type { Translator } from "./types.js";
 import { Button, Pill, Spinner, SwitchControl } from "./ui.js";
@@ -27,6 +28,7 @@ export function DesktopRemoteDesktopSettings({ t }: { readonly t: Translator }):
           />}
     </div>
     <DeviceTerminalSetting remoteControlEnabled={state.enabled} t={t} />
+    <DeviceSshSettings remoteControlEnabled={state.enabled} t={t} />
     {state.enabled && state.windowsSupport !== undefined && <div className="setting-row">
       <div>
         <strong>{t("settings.remoteDesktop.windowsTitle")}</strong>

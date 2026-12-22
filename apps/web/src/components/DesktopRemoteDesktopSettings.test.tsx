@@ -3,7 +3,7 @@ import { act, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { DeviceTerminalSettingsSchema, SetDeviceTerminalSettingsRequestSchema } from "@joko/contracts";
+import { DeviceSshAccessSchema, ChangeDeviceSshAccessRequestSchema, DeviceTerminalSettingsSchema, SetDeviceTerminalSettingsRequestSchema } from "@joko/contracts";
 
 import { translate } from "../i18n.js";
 import { DesktopRemoteDesktopSettings } from "./DesktopRemoteDesktopSettings.js";
@@ -65,6 +65,64 @@ describe("DesktopRemoteDesktopSettings", () => {
     const disconnect = requireElement<HTMLButtonElement>(host, 'button[aria-label="Disconnect Remote Desktop"]');
     await act(async () => disconnect.click());
     expect(fixture.api.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it("gates SSH independently and confirms targeted removal and retry against the last Desktop receipt", async () => {
+    const fixture = remoteDesktopFixture(snapshot());
+    const publicKey = "ssh-ed25519 " + "A".repeat(68);
+    const received: string[] = [];
+    let revision = 6n;
+    let enabled = false, added = false, pending = false;
+    const bridge = vi.fn(async (value?: Uint8Array) => {
+      if (value) {
+        const request = fromBinary(ChangeDeviceSshAccessRequestSchema, value);
+        expect(request.targetDeviceId).toBe("original");
+        expect(request.expectedRevision).toBe(revision);
+        revision++;
+        const change = request.change;
+        received.push(change.case!);
+        if (change.case === "enabled") enabled = change.value;
+        if (change.case === "add") {
+          expect(change.value).toMatchObject({ publicKey, label: "desktop" });
+          added = true;
+        }
+        if (change.case === "removeFingerprint") {
+          expect(change.value).toBe("SHA256:original");
+          pending = true;
+          added = false;
+        }
+        if (change.case === "retry") pending = false;
+      }
+      return toBinary(DeviceSshAccessSchema, create(DeviceSshAccessSchema, {
+        supported: true, targetDeviceId: "original", enabled, revision, remoteControlEnabled: (await fixture.api.getState()).enabled,
+        pendingReconciliation: pending, keys: added ? [{ fingerprint: "SHA256:original", label: "desktop" }] : []
+      }));
+    });
+    installDesktop(fixture.api, ["remote.desktopHost"], undefined, bridge);
+    const { host } = await render(<DesktopRemoteDesktopSettings t={t} />);
+    const toggle = () => requireElement<HTMLButtonElement>(host, 'button[aria-label="Allow SSH access"]');
+    expect(toggle().disabled).toBe(true);
+    await act(async () => switchControl(host).click());
+    await act(async () => toggle().click());
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await act(async () => button(host, "Add public key").click());
+    const input = requireElement<HTMLInputElement>(host, 'input[name="publicKey"]');
+    input.value = "private key";
+    await act(async () => button(host, "Add").click());
+    expect(host.textContent).toContain("Paste a single public key");
+    expect(received).toEqual(["enabled"]);
+    input.value = publicKey;
+    requireElement<HTMLInputElement>(host, 'input[name="label"]').value = "desktop";
+    await act(async () => button(host, "Add").click());
+    expect(host.textContent).toContain("SHA256:original");
+    expect(host.textContent).not.toContain(publicKey);
+    await act(async () => button(host, "Remove").click());
+    expect(received).toEqual(["enabled", "add"]);
+    await act(async () => button(host, "Remove this key").click());
+    expect(host.textContent).toContain("Removed keys may still work");
+    await act(async () => button(host, "Retry").click());
+    expect(received).toEqual(["enabled", "add", "removeFingerprint", "retry"]);
+    expect(host.textContent).not.toContain("Removed keys may still work");
   });
 
   it("uses the independent native opt-in revision and only enables terminals after Remote Desktop is enabled", async () => {
@@ -205,11 +263,12 @@ async function render(element: JSX.Element, settle = true): Promise<{ readonly h
 function installDesktop(
   remoteDesktop: JokoDesktopApi["remoteDesktop"],
   capabilities: readonly JokoDesktopCapability[] = ["remote.desktopHost"],
-  deviceTerminalSettings?: JokoDesktopApi["deviceTerminalSettings"]
+  deviceTerminalSettings?: JokoDesktopApi["deviceTerminalSettings"],
+  deviceSshAccess?: JokoDesktopApi["deviceSshAccess"]
 ): void {
   Object.defineProperty(window, "jokoDesktop", {
     configurable: true,
-    value: { capabilities, remoteDesktop, deviceTerminalSettings } as unknown as JokoDesktopApi
+    value: { capabilities, remoteDesktop, deviceTerminalSettings, deviceSshAccess } as unknown as JokoDesktopApi
   });
 }
 

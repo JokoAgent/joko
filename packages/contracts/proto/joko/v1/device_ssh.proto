@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package joko.v1;
+
+// Target-side controls require the local Desktop host proof. A paired
+// connection alone cannot enable access, register a manual key or revoke it.
+service DeviceSshService {
+  rpc ReadDeviceSshAccess(ReadDeviceSshAccessRequest) returns (DeviceSshAccess);
+  rpc ChangeDeviceSshAccess(ChangeDeviceSshAccessRequest) returns (DeviceSshAccess);
+}
+
+message ReadDeviceSshAccessRequest {}
+
+message DeviceSshAccess {
+  string target_device_id = 1;
+  uint64 revision = 2;
+  bool supported = 3;
+  bool remote_control_enabled = 4;
+  bool enabled = 5;
+  bool pending_reconciliation = 6;
+  repeated DeviceSshAccessKey keys = 7;
+}
+
+message DeviceSshAccessKey {
+  string fingerprint = 1;
+  string label = 2;
+  // Empty only for keys added manually by the local Desktop user.
+  string controller_device_id = 3;
+}
+
+message AddDeviceSshKey {
+  string public_key = 1;
+  string label = 2;
+}
+
+message ChangeDeviceSshAccessRequest {
+  string target_device_id = 1;
+  uint64 expected_revision = 2;
+  oneof change {
+    bool enabled = 3;
+    AddDeviceSshKey add = 4;
+    string remove_fingerprint = 5;
+    bool retry = 6;
+  }
+}

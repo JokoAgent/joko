@@ -348,6 +348,7 @@ import { CodeHostProjectProvider } from "@joko/code-host";
 import { PartnerToolBridgeProvider } from "./partner-tool-provider.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { DevicePeerWake } from "./device-peer-wake.js";
+import { DeviceSshOwner } from "./device-ssh-connect-service.js";
 import { DEVICE_TERMINAL_LIMITS, DeviceTerminalOwner } from "./device-terminal-connect-service.js";
 import { listMachineStatus } from "./machine-directory.js";
 import {
@@ -555,6 +556,7 @@ export interface OrchestratorApplication {
   readonly devicePeers?: DevicePeerOwner;
   readonly devicePeerWake?: DevicePeerWake;
   readonly deviceTerminals?: DeviceTerminalOwner;
+  readonly deviceSsh?: DeviceSshOwner;
   readonly hostedAgentSources?: HostedAgentSources;
   /** Ephemeral, peer-fenced Remote Desktop lease and signaling authority. */
   readonly remoteDesktop?: RemoteDesktopCoordinator;
@@ -3735,11 +3737,14 @@ export async function createOrchestratorApplication(
   let maintenanceTail: Promise<void> = Promise.resolve();
   let closePromise: Promise<void> | undefined;
   const serviceCleanups = new Set<() => void>();
+  const desktopHome = await realpath(homedir()).catch(() => undefined);
+  const deviceSsh = new DeviceSshOwner({ store, connections, peers: devicePeers, home: desktopHome });
+  serviceCleanups.add(() => deviceSsh.dispose());
   const deviceTerminals = new DeviceTerminalOwner({ store, connections, peers: devicePeers,
     terminals: new TerminalProvider({ maximumTerminals: DEVICE_TERMINAL_LIMITS.maximumTerminals,
       maximumTerminalsPerSession: DEVICE_TERMINAL_LIMITS.maximumTerminalsPerSession, maximumSettledTerminals: DEVICE_TERMINAL_LIMITS.maximumTerminals,
       scrollbackLines: 1_000, onActivity: () => runtimeActivity.markBlockingActivity() }),
-    home: await realpath(homedir()).catch(() => undefined), registerCleanup: cleanup => { serviceCleanups.add(cleanup); } });
+    home: desktopHome, registerCleanup: cleanup => { serviceCleanups.add(cleanup); } });
   serviceCleanups.add(() => deviceTerminals.dispose());
   let refreshTail: Promise<void> = Promise.resolve();
   const refreshPiAdapterGeneration = async (
@@ -4611,6 +4616,7 @@ export async function createOrchestratorApplication(
     remoteDesktop,
     devicePeerWake,
     deviceTerminals,
+    deviceSsh,
     remoteExecution,
     remoteHosts,
     remoteBackendRuntimeSetup,

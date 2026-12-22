@@ -606,6 +606,13 @@ const desktopApi = Object.freeze({
       });
     }
   }) }),
+  ...(mainDocumentOccurrence === undefined ? {} : { deviceSshAccess: (bytes?: Uint8Array): Promise<Uint8Array> => {
+    if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.byteLength > 4_096)) return Promise.reject(new Error("Invalid SSH access request."));
+    return ipcRenderer.invoke("joko:device-ssh:access", mainDocumentOccurrence, bytes === undefined ? undefined : new Uint8Array(bytes)).then((result: unknown) => {
+      if (!(result instanceof Uint8Array) || result.byteLength > 64 * 1024) throw new Error("Invalid SSH access response.");
+      return new Uint8Array(result);
+    });
+  } }),
   ...(mainDocumentOccurrence === undefined ? {} : { deviceTerminalSettings: (bytes?: Uint8Array): Promise<Uint8Array> => {
     if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.byteLength > 1_024)) return Promise.reject(new Error("Invalid device terminal request."));
     return ipcRenderer.invoke("joko:device-terminal:settings", mainDocumentOccurrence, bytes === undefined ? undefined : new Uint8Array(bytes)).then((result: unknown) => {

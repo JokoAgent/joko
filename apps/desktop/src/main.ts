@@ -274,6 +274,7 @@ import { DesktopRegionCapture, type RegionCaptureNode } from "./region-capture.j
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "./menu-bar.js";
 import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
 import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
+import { ChangeDeviceSshAccessRequestSchema, DeviceSshAccessSchema, DeviceSshService } from "@joko/contracts";
 import { DesktopLocalAgentService, DevicePeerService, DeviceTerminalService, DeviceTerminalSettingsSchema, HelpService,
   ManageReceivedProviderShareNotesRequestSchema, ManageReceivedProviderShareNotesResponseSchema, ProviderSharingService,
   ManageProductFeedbackRequestSchema, ManageProductFeedbackResponseSchema, ProductFeedbackAction, SetDeviceTerminalSettingsRequestSchema,
@@ -9572,6 +9573,17 @@ function registerIpc(): void {
     return withLocalDesktopHostTransport(event, document, async (transport, signal) => {
       const response = await createClient(HelpService, transport).manageProductFeedback(request, { signal });
       return toBinary(ManageProductFeedbackResponseSchema, response);
+    });
+  });
+  ipcMain.handle("joko:device-ssh:access", async (event, occurrence: unknown, bytes: unknown) => {
+    const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
+    if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.byteLength > 4_096)) throw new Error("Invalid SSH access request.");
+    if (bytes !== undefined) assertFocusedTrustedIpcSender(event);
+    return withLocalDesktopHostTransport(event, document, async (transport, signal) => {
+      const client = createClient(DeviceSshService, transport);
+      const state = bytes === undefined ? await client.readDeviceSshAccess({}, { signal })
+        : await client.changeDeviceSshAccess(fromBinary(ChangeDeviceSshAccessRequestSchema, bytes), { signal });
+      return toBinary(DeviceSshAccessSchema, state);
     });
   });
   ipcMain.handle("joko:device-terminal:settings", async (event, occurrence: unknown, bytes: unknown) => {

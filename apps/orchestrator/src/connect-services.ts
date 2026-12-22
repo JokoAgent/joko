@@ -720,6 +720,7 @@ export interface ConnectServiceDependencies {
   readonly remoteDesktopCoordinator?: RemoteDesktopCoordinator;
   readonly devicePeerWake?: OrchestratorApplication["devicePeerWake"];
   readonly deviceTerminals?: OrchestratorApplication["deviceTerminals"];
+  readonly deviceSsh?: OrchestratorApplication["deviceSsh"];
   readonly remoteHosts?: RemoteHostRegistry;
   readonly remoteBackendRuntimeSetup?: RemoteBackendRuntimeSetupManager;
   readonly sshKeys?: OrchestratorApplication["sshKeys"];
@@ -1446,6 +1447,7 @@ export function registerConnectServices(router: ConnectRouter, application: Orch
   router.service(contract.SshKeyService, withConnectErrors(services.sshKey));
   router.service(contract.VoiceInputService, withConnectErrors(services.voiceInput));
   router.service(contract.TerminalService, withConnectErrors(services.terminal));
+  if (application.deviceSsh) router.service(contract.DeviceSshService, withConnectErrors(application.deviceSsh.service()));
   if (application.deviceTerminals) router.service(contract.DeviceTerminalService, withConnectErrors(application.deviceTerminals.service()));
   router.service(contract.PiService, withConnectErrors(services.pi));
 }
@@ -1495,6 +1497,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     remoteDesktopCoordinator,
     devicePeerWake: application.devicePeerWake,
     deviceTerminals: application.deviceTerminals,
+    deviceSsh: application.deviceSsh,
     ...(application.hostedAgentSources === undefined ? {} : { hostedAgentSources: application.hostedAgentSources }),
     adapters: () => application.adapters,
     restartBackend: application.restartBackend,
@@ -19218,6 +19221,7 @@ async function dispatchMutation(
       });
       if (!execution.replayed) {
         releaseRevokedBrowserTakeovers(dependencies, revokedConnectionIds);
+        dependencies.deviceSsh?.reconcileAuthorities();
         void dependencies.hostedAgentSources?.reconcileDeviceAuthority(payload.value.deviceId).catch(() => undefined);
       }
       return presented(execution);
@@ -19264,6 +19268,7 @@ async function dispatchMutation(
             dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities();
             dependencies.devicePeerWake?.reconcileAuthorities();
             dependencies.deviceTerminals?.reconcileAuthorities();
+            dependencies.deviceSsh?.reconcileAuthorities();
             void dependencies.hostedAgentSources?.reconcileDeviceAuthority(connection.deviceId).catch(() => undefined);
           });
           return { accepted: true, resultCase: "device", entityId: device.id } satisfies OperationOutcome;
@@ -19291,6 +19296,7 @@ async function dispatchMutation(
             dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities();
             dependencies.devicePeerWake?.reconcileAuthorities();
             dependencies.deviceTerminals?.reconcileAuthorities();
+            dependencies.deviceSsh?.reconcileAuthorities();
             void dependencies.hostedAgentSources?.reconcileDeviceAuthority(targetDeviceId).catch(() => undefined);
           });
           return {
@@ -19323,6 +19329,7 @@ async function dispatchMutation(
             dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities();
             dependencies.devicePeerWake?.reconcileAuthorities();
             dependencies.deviceTerminals?.reconcileAuthorities();
+            dependencies.deviceSsh?.reconcileAuthorities();
             void dependencies.hostedAgentSources?.reconcileDeviceAuthority(connection.deviceId).catch(() => undefined);
           });
           return {

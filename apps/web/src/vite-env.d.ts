@@ -540,6 +540,7 @@ interface JokoDesktopApi {
     cancelRoster(requestId: string): Promise<void>;
     receivedNotes(profileId: string, serverId: string, bytes: Uint8Array): Promise<Uint8Array>;
   };
+  readonly deviceSshAccess?: (bytes?: Uint8Array) => Promise<Uint8Array>;
   readonly deviceTerminalSettings?: (bytes?: Uint8Array) => Promise<Uint8Array>;
   readonly linkspan?: {
     readonly backends: readonly ('iroh' | 'tailcat')[];
