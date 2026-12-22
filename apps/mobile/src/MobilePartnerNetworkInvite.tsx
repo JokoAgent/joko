@@ -36,6 +36,7 @@ function errorText(reason: unknown, m: Copy) {
 export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close, open }: InviteProps) {
   const m = contract.partnerNetworkMessages(locale), keyboard = useMobileKeyboardState(), { bottom } = useSafeAreaInsets();
   const [link, setLink] = useState(""), [name, setName] = useState("");
+  const [note, setNote] = useState("");
   const [preview, setPreview] = useState<contract.PreviewPartnerNetworkResponse>();
   const [retry, setRetry] = useState<string>(), [error, setError] = useState<string>();
   const [busy, setBusy] = useState<"reading" | "joining">(), [expired, setExpired] = useState(false);
@@ -45,10 +46,11 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
   const invitation = link.trim(), displayName = name.trim();
   const body = JSON.stringify(["join", "", displayName, [], invitation]);
   const room = preview?.room, member = !!room?.joinId;
+  const approval = room?.joinVerification === "approval" && !member;
   const until = member || retry ? 0 : Number(preview?.link?.expiresAtMs ?? 0n);
   const disabled = !!busy || !invitation || expired || (!!room || !!retry) && !member && !displayName;
   // A native press can arrive after editing, even if the user restored the same text.
-  const action = useMemo(() => Symbol(), [journal, link, name, preview, retry, busy, expired]);
+  const action = useMemo(() => Symbol(), [journal, link, name, note, preview, retry, busy, expired]);
   const activeAction = useRef<symbol | undefined>(undefined);
   useLayoutEffect(() => {
     activeAction.current = action;
@@ -70,7 +72,7 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
   const edit = (value: string) => {
     if (busy === "joining") return;
     flight.current?.abort(); flight.current = undefined;
-    setBusy(undefined); setPreview(undefined); setRetry(undefined); setError(undefined); setExpired(false); setLink(value);
+    setBusy(undefined); setPreview(undefined); setRetry(undefined); setError(undefined); setExpired(false); setLink(value); setNote("");
   };
   const act = async () => {
     if (activeAction.current !== action || flight.current || disabled) return;
@@ -89,9 +91,11 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
         if (signal.aborted) return;
         const group = result.room;
         if (!group?.id || !group.hostServerId || group.state !== "active" || result.link?.roomId !== group.id
-          || result.link.state !== "active" || group.joinId && (!group.selfId || group.availability !== "available")) {
+          || result.link.state !== "active" || group.joinId && !contract.partnerNetworkApplication(group) && (!group.selfId || group.availability !== "available")) {
           setError(m.inviteInvalid); return;
         }
+        if (contract.partnerNetworkApplication(group)) { open(group); return; }
+        if (!group.joinId && group.joinVerification === "closed") { setError(m.joinClosed); return; }
         setPreview(result);
         return;
       }
@@ -102,7 +106,8 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
       }
       operationId = retry ?? await journal.prepare(body);
       if (signal.aborted) return;
-      const response = await api.joinPartnerNetwork({ invitation, displayName, operationId }, { signal });
+      const response = await api.joinPartnerNetwork({ invitation, displayName, operationId,
+        ...(approval ? { requestApproval: true, note: note.trim() } : {}) }, { signal });
       if (signal.aborted) return;
       const group = response.room;
       if (!group?.joinId || !group.selfId || !group.id || !group.hostServerId
@@ -111,7 +116,7 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
       }
       await journal.confirm(body, operationId);
       if (signal.aborted) return;
-      if (!contract.isJoinedPartnerNetworkGroup(group)) {
+      if (!contract.partnerNetworkApplication(group) && !contract.isJoinedPartnerNetworkGroup(group)) {
         setRetry(undefined); setPreview(undefined); setError(m.denied); return;
       }
       open(group);
@@ -130,7 +135,7 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
     }
   };
   const inputStyle = [styles.field, { borderColor: colors.border, color: colors.ink }];
-  const label = retry ? m.retryJoin : member ? m.openGroup : room ? m.accept : m.preview;
+  const label = retry ? m.retryJoin : member ? m.openGroup : approval ? m.requestJoin : room ? m.accept : m.preview;
   return <Modal visible animationType="slide" onRequestClose={close}>
     <SafeAreaView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}>
       <MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={bottom} behavior="padding">
@@ -147,6 +152,11 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
             <Text style={{ color: colors.ink }}>{m.yourName}</Text>
             <TextInput accessibilityLabel={m.yourName} style={inputStyle} value={name} onChangeText={setName}
               maxLength={128} autoComplete="off" editable={!busy && !retry} />
+            {approval && <>
+              <Text style={{ color: colors.ink }}>{m.joinNote}</Text>
+              <TextInput accessibilityLabel={m.joinNote} style={inputStyle} value={note} onChangeText={setNote}
+                maxLength={200} multiline autoComplete="off" editable={!busy && !retry} />
+            </>}
           </>}
           {!!until && !expired && <Text style={{ color: colors.muted }}>{m.inviteUntil.replace("{date}", new Date(until).toLocaleString(locale))}</Text>}
           {(expired || error || retry) && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{expired ? m.inviteExpired : error ?? m.joining}</Text>}

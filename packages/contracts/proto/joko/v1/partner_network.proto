@@ -142,6 +142,10 @@ message PartnerNetworkRoom {
   bool supports_member_avatar = 30;
   optional bool allow_member_invites = 31;
   optional bool allow_member_partners = 32;
+  // Empty on older authorities. New authorities advertise open, approval or closed.
+  string join_verification = 33;
+  // Only for the original applicant's local directory entry.
+  PartnerNetworkJoinApplication my_application = 34;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;
@@ -167,6 +171,8 @@ message PartnerNetworkSnapshot {
   // Present for a forward main-timeline window, including a zero read cursor.
   optional uint64 reading_after_sequence = 12;
   optional uint64 next_after_sequence = 13;
+  repeated PartnerNetworkJoinApplication pending_applications = 14;
+  uint32 pending_application_count = 15;
 }
 message PartnerNetworkExecution {
   string id = 1;
@@ -200,7 +206,36 @@ message InvitePartnerNetworkRequest { string operation_id = 1; string room_id = 
 message InvitePartnerNetworkResponse { PartnerNetworkLink link = 1; string invitation = 2; }
 message PreviewPartnerNetworkRequest { string invitation = 1; }
 message PreviewPartnerNetworkResponse { PartnerNetworkRoom room = 1; PartnerNetworkLink link = 2; }
-message JoinPartnerNetworkRequest { string operation_id = 1; string invitation = 2; string display_name = 3; }
+message JoinPartnerNetworkRequest {
+  string operation_id = 1;
+  string invitation = 2;
+  string display_name = 3;
+  bool request_approval = 4;
+  string note = 5;
+}
+message PartnerNetworkJoinApplication {
+  string id = 1;
+  string room_id = 2;
+  string display_name = 3;
+  string note = 4;
+  string state = 5;
+  uint64 created_at_ms = 6;
+  uint64 expires_at_ms = 7;
+  string inviter_name = 8;
+}
+message ReviewPartnerNetworkJoinRequest {
+  string action = 1;
+  string application_id = 2;
+  string room_id = 3;
+  string home_server_id = 4;
+  string invitation = 5;
+  string display_name = 6;
+  string note = 7;
+}
+message ReviewPartnerNetworkJoinResponse {
+  PartnerNetworkJoinApplication application = 1;
+  PartnerNetworkRoom room = 2;
+}
 message JoinPartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message GetPartnerNetworkRequest {
   string room_id = 1;
@@ -396,6 +431,7 @@ service PartnerNetworkService {
 service PartnerNetworkGuestService {
   rpc InspectPartnerNetwork(InspectPartnerNetworkRequest) returns (InspectPartnerNetworkResponse);
   rpc AcceptPartnerNetwork(AcceptPartnerNetworkRequest) returns (AcceptPartnerNetworkResponse);
+  rpc ReviewPartnerNetworkJoin(ReviewPartnerNetworkJoinRequest) returns (ReviewPartnerNetworkJoinResponse);
   rpc InvitePartnerNetwork(PartnerNetworkGuestServiceInvitePartnerNetworkRequest) returns (PartnerNetworkGuestServiceInvitePartnerNetworkResponse);
   rpc GetPartnerNetwork(PartnerNetworkGuestServiceGetPartnerNetworkRequest) returns (PartnerNetworkGuestServiceGetPartnerNetworkResponse);
   rpc ReadPartnerNetworkFailures(PartnerNetworkGuestServiceReadPartnerNetworkFailuresRequest) returns (PartnerNetworkGuestServiceReadPartnerNetworkFailuresResponse);

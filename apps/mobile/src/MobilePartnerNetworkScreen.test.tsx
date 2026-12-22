@@ -401,6 +401,39 @@ it("retires the original phone group invitation request and queued actions on ba
   expect(view.container.textContent).not.toContain(f.issued.invitation);
 });
 
+it("requests admission without opening a room and lets the applicant withdraw on this Home", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  const pending = create(contract.PartnerNetworkRoomSchema, { ...f.room, joinId: "request", availability: "requested", members: [],
+    removedFromList: true, myApplication: create(contract.PartnerNetworkJoinApplicationSchema, { id: "request", roomId: f.room.id, note: "For review", state: "pending" }) });
+  const preview = vi.fn(async () => create(contract.PreviewPartnerNetworkResponseSchema, {
+    room: { ...f.room, selfId: "", joinVerification: "approval" }, link: { roomId: f.room.id, state: "active" } }));
+  const join = vi.fn(async () => create(contract.JoinPartnerNetworkResponseSchema, { room: pending }));
+  const read = vi.fn(f.api.getPartnerNetwork);
+  const { container } = await mount(f, { ...f.api, previewPartnerNetwork: preview, joinPartnerNetwork: join,
+    listPartnerNetwork: async () => create(contract.ListPartnerNetworkResponseSchema, { rooms: join.mock.calls.length ? [pending] : [] }),
+    getPartnerNetwork: read });
+  await click(m.join); await fill("joko://conversation/join#request", m.invitation); await click(m.preview);
+  await fill("Third", m.yourName); await fill(" For review ", m.joinNote); await click(m.requestJoin);
+  expect(join).toHaveBeenCalledWith(expect.objectContaining({ requestApproval: true, note: "For review" }), expect.anything());
+  expect(container.textContent).toContain(m.joinPending); expect(read).not.toHaveBeenCalled();
+  await click(m.withdrawJoin);
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "withdraw-join", roomId: f.room.id,
+    joinId: "request", value: "request" }), expect.anything());
+});
+it("reviews join applications from the manager settings on the current room", async () => {
+  const f = fixture(), m = contract.partnerNetworkMessages("en");
+  f.room.joinVerification = "approval"; f.room.revision = 8n;
+  const { container } = await mount(f, { ...f.api, getPartnerNetwork: async () => create(contract.GetPartnerNetworkResponseSchema,
+    { snapshot: { room: f.room, pendingApplicationCount: 1, pendingApplications: [
+      { id: "current", roomId: f.room.id, displayName: "Third", note: "Review this note", state: "pending" }
+    ] } }) });
+  await click(f.room.name); await click(m.settings);
+  expect(container.textContent).toContain("Review this note");
+  await click(m.rejectJoin);
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "reject-join", roomId: f.room.id,
+    expectedRevision: 8n, value: "current" }), expect.anything());
+});
+
 it("previews a hidden membership and opens only its original join after a separate tap", async () => {
   const f = fixture();
   const group = create(contract.PartnerNetworkRoomSchema, { ...f.room, joinId: "original", availability: "available", removedFromList: true });

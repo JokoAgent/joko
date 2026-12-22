@@ -156,6 +156,102 @@ describe("Built-in conversation authority and execution", () => {
     await f.manage("set-role", f.joined.selfId, "member");
     await expect(f.foreign.manage(reset, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
+  it("recovers a lost join application without conferring membership or revealing it to other guests", async () => {
+    const f = await fixture(), { id: roomId } = f.room;
+    const revision = () => BigInt(f.host.storage.get(roomId).revision);
+    const list = async () => (await f.owner.getPartnerNetwork({ roomId })).snapshot!;
+    await f.manage("join-verification", "", "approval");
+    const { invitation } = await f.owner.invitePartnerNetwork({ operationId: "approval-link", roomId, expectedRevision: revision() });
+    let lost = true;
+    const connect = (options: PartnerNetworkRemoteOptions) => {
+      const remote = createPartnerNetworkRemote(options);
+      return { ...remote, client: { ...remote.client,
+        reviewPartnerNetworkJoin: async (...args: Parameters<typeof remote.client.reviewPartnerNetworkJoin>) => {
+          const result = await remote.client.reviewPartnerNetworkJoin(...args);
+          if (lost) { lost = false; throw new ConnectError("reply lost", Code.Unavailable); }
+          return result;
+        }
+      } };
+    };
+    const options = { ...f.foreignOptions, directory: join(f.root, "applicant"), serverId: "applicant", connect };
+    const first = new PartnerNetworkHome(options); await first.initialize();
+    const request = create(contract.JoinPartnerNetworkRequestSchema,
+      { operationId: "request-third", invitation, displayName: "Third", requestApproval: true, note: "Request from a third home" });
+    await expect(first.join({ ...request, note: "x".repeat(201) }, authority())).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(first.join({ ...request, requestApproval: false, note: "" }, authority())).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(() => f.host.accept(create(contract.AcceptPartnerNetworkRequestSchema, { invitation, operationId: "direct-join",
+      homeServerId: "applicant", displayName: "Third", credentialSha256: "a".repeat(64) }))).toThrow();
+    const stale = revision();
+    await expect(first.join(request, authority())).rejects.toMatchObject({ code: Code.Unavailable });
+    expect(first.directory()).toEqual([]);
+    await first.close();
+    const home = new PartnerNetworkHome(options); await home.initialize(); cleanups.push(() => home.close());
+    const [replay, changed] = await Promise.allSettled([home.join({ ...request, note: "", requestApproval: false }, authority()),
+      home.join({ ...request, note: "Changed in another window" }, authority())]);
+    expect(changed).toMatchObject({ status: "rejected", reason: { code: Code.AlreadyExists } });
+    expect(replay).toMatchObject({ status: "fulfilled", value: { members: [], removedFromList: true, availability: "requested" } });
+    const [pending] = home.directory(), target = { roomId, joinId: pending!.joinId };
+    expect(contract.partnerNetworkApplication(pending!)).toMatchObject({ id: target.joinId, state: "pending", note: request.note });
+    expect((await home.preview(invitation, authority())).room?.myApplication?.id).toBe(target.joinId);
+    const disk = await readFile(join(options.directory, "memberships.json"), "utf8");
+    expect(disk).not.toContain(invitation); expect(disk).not.toContain(request.note);
+    await expect(home.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority())).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const manager = await list();
+    expect(manager.pendingApplicationCount).toBe(1);
+    expect(manager.pendingApplications).toMatchObject([{ id: target.joinId, inviterName: "Owner", note: request.note, displayName: "Third" }]);
+    expect(manager.room?.members.some(actor => actor.homeServerId === "applicant")).toBe(false);
+    const guest = { roomId, joinId: f.joined.joinId };
+    expect(await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, guest), authority()))
+      .toMatchObject({ pendingApplicationCount: 0, pendingApplications: [] });
+    const decision = { roomId, operationId: "approve-third", action: "approve-join", value: target.joinId, expectedRevision: revision() };
+    await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...decision, ...guest }), authority()))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(() => f.host.reviewJoin(create(contract.ReviewPartnerNetworkJoinRequestSchema, {
+      roomId, applicationId: target.joinId, homeServerId: "applicant", action: "read"
+    }), "Bearer joko-conversation-" + "b".repeat(43))).toThrow();
+    await expect(f.owner.managePartnerNetwork({ ...decision, operationId: "stale", expectedRevision: stale })).rejects.toMatchObject({ code: Code.Aborted });
+    await f.owner.managePartnerNetwork(decision);
+    await f.owner.managePartnerNetwork(decision);
+    expect((await list()).pendingApplicationCount).toBe(0);
+    expect(() => f.host.inspect(invitation)).toThrow();
+    expect((await home.refresh(authority()))[0]).toMatchObject({ availability: "available", joinId: target.joinId });
+    const approved = await home.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority());
+    expect(approved.room?.members.filter(actor => actor.homeServerId === "applicant")).toHaveLength(1);
+    expect(approved.room?.myApplication).toBeUndefined();
+  });
+
+  it("keeps withdrawn, rejected, closed and revoked applications distinct from a new invitation", async () => {
+    const f = await fixture(), { id: roomId } = f.room;
+    await f.manage("join-verification", "", "approval");
+    const { invitation, link } = await f.owner.invitePartnerNetwork({ operationId: "approval-link", roomId,
+      expectedRevision: BigInt(f.host.storage.get(roomId).revision), reusable: true });
+    const home = new PartnerNetworkHome({ ...f.foreignOptions, directory: join(f.root, "other"), serverId: "other" });
+    await home.initialize(); cleanups.push(() => home.close());
+    const apply = () => home.join(create(contract.JoinPartnerNetworkRequestSchema, { operationId: crypto.randomUUID(),
+      invitation, displayName: "Other", requestApproval: true }), authority());
+    const manage = (joinId: string, action: string) => home.manage(create(contract.ManagePartnerNetworkRequestSchema,
+      { roomId, joinId, value: joinId, action, operationId: crypto.randomUUID() }), authority());
+    const one = await apply();
+    await expect(manage(one.joinId, "dismiss-join")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await manage(one.joinId, "withdraw-join")).myApplication?.state).toBe("withdrawn");
+    await manage(one.joinId, "dismiss-join");
+    expect(home.directory()).toEqual([]);
+    const two = await apply();
+    await expect(f.manage("approve-join", "", one.joinId)).rejects.toMatchObject({ code: Code.Aborted });
+    await f.manage("reject-join", "", two.joinId);
+    expect((await home.refresh(authority()))[0]?.myApplication?.state).toBe("rejected");
+    const three = await apply();
+    await f.manage("join-verification", "", "closed");
+    await expect(apply()).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await f.manage("join-verification", "", "approval");
+    await expect(f.manage("approve-join", "", three.joinId)).rejects.toMatchObject({ code: Code.Aborted });
+    const four = await apply();
+    await f.manage("revoke-link", "", link!.id);
+    await expect(f.manage("approve-join", "", four.joinId)).rejects.toMatchObject({ code: Code.Aborted });
+    expect((await home.refresh(authority())).map(item => item.myApplication?.state)).toEqual(["rejected", "expired", "expired"]);
+    expect(f.host.storage.get(roomId).members.some(actor => actor.homeServerId === "other")).toBe(false);
+  });
+
   it("separates inviting people from adding companions and revokes member links without affecting manager links", async () => {
     const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
     const revision = () => BigInt(f.host.storage.get(roomId).revision);

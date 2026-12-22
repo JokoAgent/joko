@@ -15,6 +15,11 @@ export interface PartnerNetworkAuthority { readonly signal: AbortSignal; readonl
 export const networkInteger = (value: bigint): number => { const result = Number(value); if (!Number.isSafeInteger(result) || result < 0) throw new PartnerNetworkStoreError("invalid"); return result; };
 export const networkDigest = (secret: string): string => networkHash(secret);
 
+function networkApplication(row: ReturnType<PartnerNetworkStore["reviewJoin"]>["application"]) {
+  return create(contract.PartnerNetworkJoinApplicationSchema, { id: row.id, roomId: row.roomId,
+    displayName: row.displayName, note: row.note, state: row.state, createdAtMs: BigInt(row.createdAt),
+    expiresAtMs: BigInt(row.expiresAt), inviterName: row.inviterName });
+}
 export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): contract.PartnerNetworkRoom {
   const self = room.members.find(member => member.id === selfId);
   return create(contract.PartnerNetworkRoomSchema, { id: room.id, name: room.name, hostServerId: room.hostServerId, hostOrigin: room.hostOrigin,
@@ -24,7 +29,7 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt), unread: self !== undefined && self.unreadSequence > self.readSequence,
     organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
-    allowMemberInvites: room.allowMemberInvites === true, allowMemberPartners: room.allowMemberPartners !== false,
+    joinVerification: room.joinVerification ?? "open", allowMemberInvites: room.allowMemberInvites === true, allowMemberPartners: room.allowMemberPartners !== false,
     supportsOccupiedExecutionClaims: true, supportsAutoGuestAccess: true, supportsGroupAvatar: true, supportsMemberAvatar: true,
     ...(self?.state === "joined" && room.state !== "dissolved" && room.avatarSha256 ? { avatarSha256: room.avatarSha256 } : {}) });
 }
@@ -84,11 +89,24 @@ export class PartnerNetworkHost {
   }
   get storage(): PartnerNetworkStore { return this.options.storage; }
   get selfId(): string { return networkHumanId(this.options.serverId); }
-  actor(roomId: string, authorization?: string): string {
+  #credential(authorization?: string): string {
     if (!authorization) throw new ConnectError("A conversation membership is required.", Code.Unauthenticated);
     const match = /^Bearer joko-conversation-([A-Za-z0-9_-]{43})$/u.exec(authorization);
     if (!match) throw new ConnectError("A conversation membership is required.", Code.Unauthenticated);
-    return this.storage.authenticate(roomId, networkDigest(match[1]!)).id;
+    return networkDigest(match[1]!);
+  }
+  actor(roomId: string, authorization?: string): string {
+    return this.storage.authenticate(roomId, this.#credential(authorization)).id;
+  }
+  reviewJoin(request: contract.ReviewPartnerNetworkJoinRequest, authorization?: string) {
+    const credentialDigest = this.#credential(authorization);
+    const parsed = request.action === "submit" ? parsePartnerNetworkInvitation(request.invitation) : undefined;
+    if (parsed && (parsed.serverId !== this.options.serverId || parsed.endpointPublicKey !== this.options.endpointPublicKey)) throw new PartnerNetworkStoreError("denied");
+    const { room, application } = this.storage.reviewJoin({ action: request.action, roomId: request.roomId, id: request.applicationId,
+      homeServerId: request.homeServerId, credentialDigest, displayName: request.displayName, note: request.note,
+      ...(parsed ? { linkDigest: networkDigest(parsed.secret) } : {}) });
+    return create(contract.ReviewPartnerNetworkJoinResponseSchema, { application: networkApplication(application),
+      ...(application.state === "approved" ? { room: this.#room(room, networkHumanId(application.homeServerId)) } : {}) });
   }
   assertActor(roomId: string, actorId: string): void { this.storage.assertJoined(roomId, actorId); }
   list(): contract.PartnerNetworkRoom[] {
@@ -121,7 +139,7 @@ export class PartnerNetworkHost {
     if (parsed.serverId !== this.options.serverId || parsed.endpointPublicKey !== this.options.endpointPublicKey) throw new PartnerNetworkStoreError("denied");
     const link = this.storage.link(networkDigest(parsed.secret)), room = this.storage.get(link.roomId);
     // Preview reveals the group name and inviter only; no history or other members.
-    const preview = this.#room({ ...room, members: room.members.filter(member => member.kind === "human" && member.role === "owner") }, "");
+    const preview = this.#room({ ...room, members: room.members.filter(member => member.kind === "human" && (link.issuerId ? member.id === link.issuerId : member.role === "owner")) }, "");
     return create(contract.PreviewPartnerNetworkResponseSchema, { room: preview, link: networkLink(link) });
   }
   accept(request: contract.AcceptPartnerNetworkRequest): contract.AcceptPartnerNetworkResponse {
@@ -138,6 +156,8 @@ export class PartnerNetworkHost {
       const root = this.storage.message(room.id, request.threadRootId); if (root.deleted || root.threadRootId) throw new PartnerNetworkStoreError("not_found");
       messages = messages.filter(message => message.id === root.id || message.threadRootId === root.id);
     } else messages = messages.filter(message => !message.threadRootId);
+    const applications = request.threadRootId
+      ? [] : this.storage.pendingApplications(room, actorId);
     const reader = this.storage.reader(room.id, actorId, request.threadRootId);
     if ((request.afterSequence !== undefined || request.fromUnread) && (before || request.threadRootId)
       || request.fromUnread && request.afterSequence !== undefined) throw new PartnerNetworkStoreError("invalid");
@@ -150,6 +170,7 @@ export class PartnerNetworkHost {
     const hasMore = forward ? forward.length < messages.length : messages.filter(message => !request.threadRootId || message.id !== request.threadRootId).length > 100;
     if (request.threadRootId && !page.some(message => message.id === request.threadRootId)) page.unshift(this.storage.message(room.id, request.threadRootId));
     return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: this.#projectMessages(room.id, page, actorId), hasMore,
+      pendingApplicationCount: applications.length, pendingApplications: applications.slice(0, 50).map(networkApplication),
       readingAfterSequence: after === undefined ? undefined : BigInt(after),
       nextAfterSequence: forward && forward.length > page.length ? BigInt(page.at(-1)!.sequence) : undefined,
       canContinue: this.storage.canContinue(room.id, request.threadRootId),

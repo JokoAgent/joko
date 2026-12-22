@@ -145,7 +145,9 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
     <label className="partner-group-check"><input type="checkbox" checked={history} onChange={event => setHistory(event.target.checked)} />{m.showArchived}</label>
     {directory.error !== undefined && <p role="alert">{errorText(directory.error, m)} <Button onClick={directory.refresh}>{m.refresh}</Button></p>}
     {!directory.rooms && !directory.error && <Spinner />}
-    {rooms?.length === 0 && <p>{m.empty}</p>}
+    {directory.rooms?.map(room => wire.partnerNetworkApplication(room) && <NetworkApplication key={networkPinId(room)}
+      room={room} api={api} m={m} refresh={directory.refresh} />)}
+    {rooms?.length === 0 && !directory.rooms?.some(wire.partnerNetworkApplication) && <p>{m.empty}</p>}
     <div className="partner-group-directory">{rooms?.map(room => <div className="partner-group-pin-row" key={networkPinId(room)}>
       <button type="button" className="partner-group-directory-row"
         {...partnerConversationDragProps(room.state === "active" ? profile : undefined, "group", partnerNetworkRoute(room), room.name, dragHint)}
@@ -155,7 +157,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
         <GroupPinButton profile={pinProfile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} />
       )}
     </div>)}</div>
-    {dialog && dialog.api === api && dialog.owner === owner && <NetworkEntry api={api} m={m} kind={dialog.kind} partners={partners} owner={owner} onClose={() => setDialog(undefined)} onJoined={room => { setDialog(undefined); directory.refresh(); controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); }} />}
+    {dialog && dialog.api === api && dialog.owner === owner && <NetworkEntry api={api} m={m} kind={dialog.kind} partners={partners} owner={owner} onClose={() => setDialog(undefined)} onJoined={room => { setDialog(undefined); directory.refresh(); if (!wire.partnerNetworkApplication(room)) controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); }} />}
   </section>;
 }
 function HiddenGroupsAction({ api, m, refresh, visible }: {
@@ -185,11 +187,36 @@ function HiddenGroupsAction({ api, m, refresh, visible }: {
     </Modal>}
   </>;
 }
+function NetworkApplication({ room, api, m, refresh }: { room: wire.PartnerNetworkRoom; api: PartnerNetworkApi; m: Copy; refresh(): void }) {
+  const request = wire.partnerNetworkApplication(room), [busy, setBusy] = useState(false), [error, setError] = useState(false);
+  const scope = useRef(new AbortController());
+  useLayoutEffect(() => { const controller = new AbortController(); scope.current = controller; return () => controller.abort(); }, [api]);
+  if (!request) return null;
+  const pending = request.state === "pending";
+  const update = async () => {
+    const { signal } = scope.current;
+    if (busy || signal.aborted) return;
+    setBusy(true); setError(false);
+    try {
+      await api.managePartnerNetwork({ operationId: randomUuid(), roomId: room.id, joinId: room.joinId, value: request.id,
+        action: pending ? "withdraw-join" : "dismiss-join" }, { signal });
+      if (!signal.aborted) refresh();
+    } catch { if (!signal.aborted) setError(true); }
+    finally { if (!signal.aborted) setBusy(false); }
+  };
+  return <section className="partner-group-form">
+    <strong>{room.name}</strong><p role="status">{wire.networkJoinStatus(request.state, m)}</p>
+    {request.note && <p>{request.note}</p>}
+    <Button disabled={busy} onClick={() => { void update(); }}>{pending ? m.withdrawJoin : m.dismissJoin}</Button>
+    {error && <p role="alert">{m.unavailable}</p>}
+  </section>;
+}
 function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { api: PartnerNetworkApi; m: Copy; kind: "create" | "join"; partners: readonly PartnerProfileView[]; owner: string; onClose(): void; onJoined(room: wire.PartnerNetworkRoom): void }) {
   const [name, setName] = useState(""), [displayName, setDisplayName] = useState(""), [selected, setSelected] = useState<string[]>([]), [invitation, setInvitation] = useState(""), [preview, setPreview] = useState<wire.PreviewPartnerNetworkResponse>(), [error, setError] = useState<string>(), [busy, setBusy] = useState(false);
   const lifetime = useRef(new AbortController());
   const invitationVersion = useRef(0);
-  const [retryJoin, setRetryJoin] = useState<string>();
+  const [retryJoin, setRetryJoin] = useState<string>(), [note, setNote] = useState("");
+  const approval = preview?.room?.joinVerification === "approval";
   const journal = useMemo(() => new PartnerNetworkEntryJournal(window.localStorage, owner), [owner]);
   const expiresAt = retryJoin ? 0n : preview?.link?.expiresAtMs ?? 0n;
   useEffect(() => {
@@ -232,6 +259,8 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
           || result.link?.roomId !== result.room.id || result.link.state !== "active") {
           setError(m.inviteInvalid); return;
         }
+        if (wire.partnerNetworkApplication(result.room)) { onJoined(result.room); return; }
+        if (!result.room.joinId && result.room.joinVerification === "closed") { setError(m.joinClosed); return; }
         if (result.room.joinId) {
           if (!result.room.selfId || result.room.availability !== "available") throw new Error(m.unavailable);
           onJoined(result.room);
@@ -249,7 +278,7 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
       let room: wire.PartnerNetworkRoom | undefined;
       try {
         const result = kind === "create" ? await api.createPartnerNetwork({ operationId, name, displayName, partnerIds: selected }, { signal })
-          : await api.joinPartnerNetwork({ operationId, invitation, displayName }, { signal });
+          : await api.joinPartnerNetwork({ operationId, invitation, displayName, ...(approval ? { requestApproval: true, note: note.trim() } : {}) }, { signal });
         room = result.room;
       } catch (reason) {
         if (kind === "join" && wire.partnerMutationWasRejected(reason)) {
@@ -268,7 +297,7 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
       if (!current() || !room) return;
       setRetryJoin(undefined);
       // Home can replay a confirmed join after this membership was left.
-      if (kind === "join" && !wire.isJoinedPartnerNetworkGroup(room)) {
+      if (kind === "join" && !wire.partnerNetworkApplication(room) && !wire.isJoinedPartnerNetworkGroup(room)) {
         setPreview(undefined); setError(m.denied); return;
       }
       onJoined(room);
@@ -278,13 +307,14 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
   return <Modal open showClose closeLabel={m.close} title={kind === "create" ? m.create : m.join} onClose={() => { if (!busy) onClose(); }}><form className="partner-group-form" onSubmit={event => { event.preventDefault(); void act(); }}>
     {kind === "create" ? <><label>{m.name}<input autoFocus value={name} maxLength={120} onChange={event => setName(event.target.value)} /></label><fieldset><legend>{m.addPartner}</legend>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready").map(partner =>
       <label className="partner-group-check" key={partner.id}><input type="checkbox" checked={selected.includes(partner.id)} disabled={selected.length >= 6 && !selected.includes(partner.id)} onChange={event => setSelected(value => event.target.checked ? [...value, partner.id] : value.filter(id => id !== partner.id))} />{partner.displayName}</label>)}</fieldset></>
-      : <label>{m.invitation}<input autoFocus value={invitation} onChange={event => { invitationVersion.current++; setInvitation(event.target.value); setPreview(undefined); setRetryJoin(undefined); setError(undefined); }} /></label>}
+      : <label>{m.invitation}<input autoFocus value={invitation} onChange={event => { invitationVersion.current++; setNote(""); setInvitation(event.target.value); setPreview(undefined); setRetryJoin(undefined); setError(undefined); }} /></label>}
     <label>{m.yourName}<input value={displayName} maxLength={128} onChange={event => {
       if (kind === "join") { invitationVersion.current++; setRetryJoin(undefined); setError(undefined); }
       setDisplayName(event.target.value);
     }} /></label>
+    {approval && <label>{m.joinNote}<textarea maxLength={200} disabled={busy || !!retryJoin} value={note} onChange={event => setNote(event.currentTarget.value)} /></label>}
     {preview?.room && <p>{preview.room.name} · {preview.room.members.map(member => member.name).join(" · ")}</p>}
-    {error && <p role="alert">{error}</p>}<Button type="submit" tone="primary" disabled={busy || kind === "create" && (!name.trim() || !displayName.trim()) || kind === "join" && (!invitation.trim() || (!!preview || !!retryJoin) && !displayName.trim())}>{busy ? <Spinner /> : kind === "create" ? m.create : retryJoin ? m.retryJoin : preview ? m.accept : m.preview}</Button>
+    {error && <p role="alert">{error}</p>}<Button type="submit" tone="primary" disabled={busy || kind === "create" && (!name.trim() || !displayName.trim()) || kind === "join" && (!invitation.trim() || (!!preview || !!retryJoin) && !displayName.trim())}>{busy ? <Spinner /> : kind === "create" ? m.create : retryJoin ? m.retryJoin : approval ? m.requestJoin : preview ? m.accept : m.preview}</Button>
   </form></Modal>;
 }
 export function PartnerNetworkPage({ controller, route, t, onOpenNavigation }: { controller: AppController; route: string; t: Translator; onOpenNavigation(): void }): JSX.Element {
@@ -884,7 +914,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       {!thread && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
       <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{m.send}</Button></div>
     </form>}
-    {settings && room && <NetworkSettings api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage}
+    {settings && room && <NetworkSettings applications={snapshot?.pendingApplications ?? []} total={snapshot?.pendingApplicationCount ?? 0} api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage}
       changeAvatar={(value, signal, actorId) => manage(actorId ? "member-avatar" : "group-avatar", actorId ?? "", "", undefined, { value, signal })} onClose={() => setSettings(false)} />}
   </section>;
 }
@@ -1080,7 +1110,7 @@ function NetworkInvitations({ api, target, room, m, busy }: {
   </>;
 }
 
-function NetworkSettings({ api, target, room, partners, m, locale, busy, manage, changeAvatar, onClose }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>;
+function NetworkSettings({ applications, total, api, target, room, partners, m, locale, busy, manage, changeAvatar, onClose }: { applications: readonly wire.PartnerNetworkJoinApplication[]; total: number; api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>;
   changeAvatar(value: wire.PartnerGroupAvatarSelection["value"], signal: AbortSignal, actorId?: string): Promise<void>; onClose(): void }) {
   const self = room.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), owner = self?.role === "owner";
   const [name, setName] = useState(room.name);
@@ -1094,6 +1124,20 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
     {admin && room.state === "active" && room.supportsGroupAvatar && <PartnerGroupAvatarSettings m={wire.partnerGroupMessages(locale)} busy={busy} avatar={room.avatarSha256}
       picture={<NetworkAvatar api={api} room={room} />} update={changeAvatar} />}
     <label>{m.name}<input value={name} disabled={!admin || room.state === "dissolved" || busy} onChange={event => setName(event.target.value)} /></label><Button disabled={!admin || busy || name === room.name} onClick={() => { void manage("rename", "", name); }}>{m.save}</Button>
+    {admin && room.state === "active" && !!room.joinVerification && <>
+      <label>{m.joinVerification}<select value={room.joinVerification} disabled={busy}
+        onChange={event => { void manage("join-verification", "", event.currentTarget.value); }}>
+        <option value="open">{m.joinOpen}</option><option value="approval">{m.joinApproval}</option><option value="closed">{m.joinClosed}</option>
+      </select></label>
+      {total > 0 && <strong>{m.joinRequests} ({total})</strong>}
+      {total > applications.length && <small>{m.reviewJoin}</small>}
+      {applications.map(application => <section key={application.id} className="partner-group-form">
+        <strong>{application.displayName}</strong>{application.inviterName && <small>{m.invitedBy} · {application.inviterName}</small>}
+        {application.note && <p>{application.note}</p>}
+        <div><Button disabled={busy} onClick={() => { void manage("approve-join", "", application.id); }}>{m.approveJoin}</Button>
+          <Button disabled={busy} onClick={() => { void manage("reject-join", "", application.id); }}>{m.rejectJoin}</Button></div>
+      </section>)}
+    </>}
     {admin && room.state === "active" && ([
       ["member-invites", room.allowMemberInvites, m.memberInvites], ["member-partners", room.allowMemberPartners, m.memberPartners]
     ] as const).map(([action, checked, label]) => checked === undefined ? null :
@@ -1123,7 +1167,7 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
       {actor.kind === "human" && admin && actor.id !== room.selfId && actor.role !== "owner" && <Button disabled={busy} onClick={() => confirm("remove-member", actor.id)}>{m.remove}</Button>}
     </div>)}
     {self?.state === "joined" && (admin || room.allowMemberPartners !== false) && room.state === "active" && <label>{m.addPartner}<select value="" disabled={busy} onChange={event => { if (event.target.value) void manage("add-partner", event.target.value); }}><option value="">—</option>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready" && !room.members.some(actor => actor.ownerId === room.selfId && actor.partnerId === partner.id && actor.state === "joined")).map(partner => <option key={partner.id} value={partner.id}>{partner.displayName}</option>)}</select></label>}
-    {self?.state === "joined" && (admin || room.allowMemberInvites) && room.state === "active" && room.availability === "available" &&
+    {self?.state === "joined" && (admin || room.allowMemberInvites) && room.joinVerification !== "closed" && room.state === "active" && room.availability === "available" &&
       <NetworkInvitations key={room.selfId} api={api} target={target} room={room} m={m} busy={busy} />}
     {admin && room.state !== "dissolved" && <Button disabled={busy} onClick={() => confirm(room.state === "archived" ? "restore" : "archive")}>{room.state === "archived" ? m.restore : m.archive}</Button>}
     {owner && room.state !== "dissolved" && <Button disabled={busy} onClick={() => confirm("dissolve")}>{m.dissolve}</Button>}

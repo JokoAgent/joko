@@ -379,6 +379,43 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.previewPartnerNetwork).toHaveBeenCalledTimes(1); expect(f.api.joinPartnerNetwork).toHaveBeenCalledTimes(2); expect(f.api.joinPartnerNetwork.mock.calls[1]?.[0]).toEqual(original?.[0]);
     expect(f.controller.navigate).toHaveBeenCalledTimes(1);
   });
+  it("requests admission from the preview and withdraws using only the original application", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    const pending = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "pending", removedFromList: true, members: [],
+      availability: "requested", myApplication: create(wire.PartnerNetworkJoinApplicationSchema, { id: "pending", roomId: room.id, note: "Please review", state: "pending" }) });
+    f.api.previewPartnerNetwork.mockResolvedValue(create(wire.PreviewPartnerNetworkResponseSchema, {
+      room: { ...room, selfId: "", joinVerification: "approval" }, link: { roomId: room.id, state: "active" } }));
+    f.api.joinPartnerNetwork.mockImplementation(async () => {
+      f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: [pending] }));
+      return create(wire.JoinPartnerNetworkResponseSchema, { room: pending });
+    });
+    const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+    await act(async () => button(m.join, view.element).click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!, inputs = dialog.querySelectorAll<HTMLInputElement>("input");
+    await fill(inputs[0]!, "joko://conversation/join#review"); await fill(inputs[1]!, "Guest");
+    await act(async () => { button(m.preview, dialog).click(); await settle(); });
+    await fill(dialog.querySelector("textarea")!, " Please review ");
+    await act(async () => { button(m.requestJoin, dialog).click(); await settle(); });
+    await vi.waitFor(() => expect(view.element.textContent).toContain(m.joinPending));
+    expect(f.api.joinPartnerNetwork.mock.calls[0]?.[0]).toMatchObject({ note: "Please review", requestApproval: true });
+    expect(f.controller.navigate).not.toHaveBeenCalled(); expect(f.api.getPartnerNetwork).not.toHaveBeenCalled();
+    await act(async () => { button(m.withdrawJoin, view.element).click(); await settle(); });
+    expect(f.api.managePartnerNetwork.mock.calls[0]?.[0]).toMatchObject({ action: "withdraw-join", joinId: "pending", value: "pending", roomId: room.id });
+  });
+  it("reviews join applications at the exact displayed settings revision", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: { ...room, revision: 6n, joinVerification: "approval" }, pendingApplicationCount: 1,
+      pendingApplications: [{ id: "application", roomId: room.id, note: "Review this note", displayName: "Third", state: "pending" }]
+    } }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button(m.settings, view.element).click(); await settle(); });
+    expect(document.body.textContent).toContain("Review this note");
+    await act(async () => { button(m.approveJoin).click(); await settle(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({
+      action: "approve-join", roomId: room.id, expectedRevision: 6n, value: "application"
+    }), expect.anything());
+  });
   it("retires an explicitly rejected invitation operation and requires a new preview before joining again", async () => {
     const f = setup();
     f.api.joinPartnerNetwork.mockRejectedValueOnce(new ConnectError("invitation retired", Code.FailedPrecondition));

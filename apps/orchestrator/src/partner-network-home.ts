@@ -23,7 +23,10 @@ interface Joined {
   readonly id: string; readonly operationId: string; readonly fingerprint: string; readonly origin: string; readonly serverId: string;
   readonly endpointPublicKey: string;
   readonly roomId: string; readonly memberId: string; readonly deviceId: string; readonly secret: EncryptedCredential;
-  readonly displayName: string; status: "prepared" | "unknown" | "joined" | "left"; room: string;
+  readonly displayName: string; status: "prepared" | "unknown" | "joined" | "left" | "requested"; room: string;
+  readonly approval?: boolean;
+  application?: string;
+  dismissed?: boolean;
 }
 interface HomeDisk { readonly format: 1; readonly serverId: string; readonly joined: readonly Joined[]; }
 
@@ -45,7 +48,7 @@ export class PartnerNetworkHome {
     for (const row of disk.joined) {
       [row.id, row.operationId, row.serverId, row.roomId, row.memberId, row.deviceId].forEach(networkIdentity); partnerNetworkOrigin(row.origin, this.options.allowInsecureLan);
       contract.taskShareEndpointPublicKey(row.endpointPublicKey);
-      if (this.#joined.has(row.id) || !/^[a-f0-9]{64}$/u.test(row.fingerprint) || !["prepared", "unknown", "joined", "left"].includes(row.status)) throw invalid();
+      if (this.#joined.has(row.id) || !/^[a-f0-9]{64}$/u.test(row.fingerprint) || !["prepared", "unknown", "joined", "left", "requested"].includes(row.status)) throw invalid();
       const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
       if (row.status === "joined" && (room.availability === "denied" || room.availability === "unavailable") && room.pendingFailures.length) {
         // Older refreshes changed only availability. Validate the original active
@@ -55,13 +58,14 @@ export class PartnerNetworkHome {
       } else {
         this.#validateRoom(room, row);
       }
+      if (row.status === "requested" && (!row.approval || !row.application || this.#application(row).id !== row.id)) throw invalid();
       this.#joined.set(row.id, { ...row, status: row.status === "prepared" ? "unknown" : row.status });
     }
   }
   get signal(): AbortSignal { return this.#lifetime.signal; }
   #check(auth?: Pick<PartnerNetworkAuthority, "signal" | "assertCurrent">): void { this.#lifetime.signal.throwIfAborted(); auth?.signal.throwIfAborted(); auth?.assertCurrent(); }
   #reference(row: Pick<Joined, "id" | "serverId" | "roomId" | "memberId" | "origin" | "endpointPublicKey">): string { return `conversation:${this.options.serverId}:${row.id}:${row.serverId}:${row.roomId}:${row.memberId}:${row.origin}:${contract.taskShareEndpointPublicKey(row.endpointPublicKey)}`; }
-  #get(joinId: string): Joined { const row = this.#joined.get(networkIdentity(joinId)); if (!row || row.status === "prepared" || row.status === "unknown") throw new ConnectError("Read the original join result before continuing.", Code.FailedPrecondition); return row; }
+  #get(joinId: string): Joined { const row = this.#joined.get(networkIdentity(joinId)); if (!row || row.status === "prepared" || row.status === "unknown" || row.status === "requested") throw new ConnectError("Read the original join result before continuing.", Code.FailedPrecondition); return row; }
   #client(row: Joined, auth?: Pick<PartnerNetworkAuthority, "signal" | "assertCurrent">, terminal = false): PartnerNetworkRemote {
     const check = () => { this.#check(auth); if (this.#joined.get(row.id) !== row || row.status !== "joined" && !(terminal && row.status === "left")) throw denied(); };
     partnerNetworkOrigin(row.origin, this.options.allowInsecureLan);
@@ -79,6 +83,7 @@ export class PartnerNetworkHome {
     if (!result.room || result.room.hostServerId !== parsed.serverId || !result.link || result.link.roomId !== result.room.id
       || result.room.state !== "active" || result.link.state !== "active" || result.room.joinId || result.room.selfId) throw invalid();
     contract.taskShareOrigin(result.room.hostOrigin);
+    if (result.room.myApplication || result.room.joinVerification && !["open", "approval", "closed"].includes(result.room.joinVerification)) throw invalid();
     const preview = create(contract.PreviewPartnerNetworkResponseSchema, { link: result.link, room: { ...result.room, hostOrigin: parsed.origin } });
     // Only Home can supply a local route. Keep the public preview's limited roster, even on a successful membership read.
     for (const row of this.#joined.values()) {
@@ -104,25 +109,58 @@ export class PartnerNetworkHome {
         name: current.name, revision: current.revision });
       break;
     }
+    if (!preview.room?.joinId) {
+      const row = [...this.#joined.values()].find(item => item.status === "requested" && item.serverId === parsed.serverId
+        && item.origin === parsed.origin && item.endpointPublicKey === parsed.endpointPublicKey && item.roomId === result.room!.id
+        && this.#application(item).state === "pending");
+      if (row) {
+        const current = await this.#review(row, "read", auth);
+        if (current.myApplication?.state === "pending") preview.room = current;
+        else if (current.availability === "available") Object.assign(preview.room!, {
+          joinId: row.id, selfId: row.memberId, availability: current.availability, removedFromList: current.removedFromList,
+          name: current.name, revision: current.revision
+        });
+      }
+    }
     return preview;
   }
-  join(request: contract.JoinPartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkRoom> {
+  async join(request: contract.JoinPartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkRoom> {
     const fingerprint = networkHash([request.invitation, request.displayName, auth.deviceId]), key = networkIdentity(request.operationId);
+    const note = request.note.trim();
+    if (note.length > 200 || note && !request.requestApproval) throw invalid();
     return this.#single(key, async () => {
       this.#check(auth); let row = [...this.#joined.values()].find(item => item.operationId === key);
       if (row && row.fingerprint !== fingerprint) throw new ConnectError("This join operation has different input.", Code.AlreadyExists);
-      if (row?.status === "joined" || row?.status === "left") return this.#public(row);
+      if (row && request.requestApproval) {
+        const original = JSON.parse(this.options.vault.open(row.secret, this.#reference(row))) as { note?: string };
+        if (!row.approval || original.note !== note) throw new ConnectError("The original application has different input.", Code.AlreadyExists);
+      }
+      if (row?.status === "joined" || row?.status === "left" || row?.status === "requested") return this.#public(row);
       if (!row) {
         const preview = await this.preview(request.invitation, auth); this.#check(auth); const room = preview.room!;
         if (room.joinId) throw new ConnectError("Open the existing group from the invitation preview.", Code.AlreadyExists);
+        if (room.joinVerification === "closed" || (room.joinVerification === "approval") !== request.requestApproval) {
+          throw new ConnectError("Review the current admission setting.", Code.FailedPrecondition);
+        }
         const id = randomUUID(), memberId = networkHumanId(this.options.serverId), credential = randomBytes(32).toString("base64url");
         const identity = { id, serverId: room.hostServerId, roomId: room.id, memberId, origin: room.hostOrigin, endpointPublicKey: parsePartnerNetworkInvitation(request.invitation).endpointPublicKey };
         row = { ...identity, operationId: key, fingerprint, deviceId: auth.deviceId, origin: room.hostOrigin, displayName: request.displayName,
           endpointPublicKey: parsePartnerNetworkInvitation(request.invitation).endpointPublicKey,
-          secret: this.options.vault.seal(JSON.stringify({ credential, invitation: request.invitation }), this.#reference(identity)), status: "prepared", room: toJsonString(contract.PartnerNetworkRoomSchema, room) };
+          ...(request.requestApproval ? { approval: true } : {}),
+          secret: this.options.vault.seal(JSON.stringify({ credential, invitation: request.invitation, ...(request.requestApproval ? { note } : {}) }), this.#reference(identity)), status: "prepared", room: toJsonString(contract.PartnerNetworkRoomSchema, room) };
         this.#joined.set(id, row); await this.#save(); this.#check(auth);
       }
       row.status = "unknown"; await this.#save(); this.#check(auth);
+      if (row.approval) {
+        try { return await this.#review(row, "submit", auth); }
+        catch (error) {
+          this.#check(auth);
+          if (row.status === "unknown" && error instanceof ConnectError && contract.partnerMutationWasRejected(error)) {
+            this.#joined.delete(row.id); await this.#save();
+          }
+          throw error;
+        }
+      }
       const selected = row;
       const remote = (this.options.connect ?? createPartnerNetworkRemote)({ origin: row.origin, serverId: row.serverId, endpointPublicKey: row.endpointPublicKey, allowInsecureLan: this.options.allowInsecureLan === true, assertCurrent: () => this.#check(auth) });
       await remote.verify(auth.signal); this.#check(auth);
@@ -133,17 +171,66 @@ export class PartnerNetworkHome {
       selected.room = toJsonString(contract.PartnerNetworkRoomSchema, result.room); selected.status = "joined"; await this.#save(); this.#check(auth); return this.#public(selected);
     });
   }
+  #application(row: Joined) {
+    const value = fromJsonString(contract.PartnerNetworkJoinApplicationSchema, row.application ?? "{}");
+    if (value.id !== row.id || value.roomId !== row.roomId || value.displayName !== row.displayName.trim() || value.note.length > 200
+      || !["pending", "withdrawn", "expired", "rejected"].includes(value.state)) throw invalid();
+    const secret = JSON.parse(this.options.vault.open(row.secret, this.#reference(row))) as { note: string };
+    if (typeof secret.note !== "string" || secret.note.length > 200) throw invalid();
+    value.note = secret.note;
+    return value;
+  }
+  async #review(row: Joined, action: "submit" | "read" | "withdraw", auth?: Pick<PartnerNetworkAuthority, "signal" | "assertCurrent">) {
+    const observed = row.application;
+    const check = () => { this.#check(auth); if (this.#joined.get(row.id) !== row || !row.approval || row.dismissed) throw denied(); };
+    check();
+    const secret = JSON.parse(this.options.vault.open(row.secret, this.#reference(row))) as { credential: string; invitation: string; note: string };
+    if (!/^[A-Za-z0-9_-]{43}$/u.test(secret.credential)) throw denied();
+    const remote = (this.options.connect ?? createPartnerNetworkRemote)({ origin: row.origin, serverId: row.serverId, endpointPublicKey: row.endpointPublicKey,
+      allowInsecureLan: this.options.allowInsecureLan === true, assertCurrent: check,
+      authorization: () => { check(); return "Bearer joko-conversation-" + secret.credential; } });
+    const signal = auth?.signal ?? this.signal;
+    await remote.verify(signal); check();
+    const { room, application } = await remote.client.reviewPartnerNetworkJoin({
+      action, applicationId: row.id, roomId: row.roomId, homeServerId: this.options.serverId,
+      ...(action === "submit" ? { displayName: row.displayName, note: secret.note, invitation: secret.invitation } : {})
+    }, { signal });
+    check();
+    if (row.status === "joined" || row.status === "left" || observed !== row.application && row.status === "requested" && this.#application(row).state !== "pending") return this.#public(row);
+    if (!application || application.id !== row.id || application.roomId !== row.roomId || application.note !== secret.note
+      || application.displayName !== row.displayName.trim()) throw invalid();
+    if (application.state === "approved") {
+      if (!room || room.joinId || room.myApplication || room.selfId !== row.memberId || !contract.isJoinedPartnerNetworkGroup(room)
+        || !room.members.some(actor => actor.id === row.memberId && actor.homeServerId === this.options.serverId)) throw invalid();
+      this.#validateRoom(room, row);
+      row.room = toJsonString(contract.PartnerNetworkRoomSchema, room);
+      row.status = "joined"; delete row.application;
+    } else {
+      if (room || !["pending", "withdrawn", "expired", "rejected"].includes(application.state)
+        || action === "withdraw" && application.state === "pending") throw invalid();
+      row.application = toJsonString(contract.PartnerNetworkJoinApplicationSchema, { ...application, note: "" }); row.status = "requested";
+    }
+    await this.#save(); check();
+    return this.#public(row);
+  }
   #public(row: Joined): contract.PartnerNetworkRoom {
+    if (row.status === "requested") {
+      const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
+      return create(contract.PartnerNetworkRoomSchema, { id: row.roomId, joinId: row.id, hostServerId: row.serverId, hostOrigin: row.origin,
+        name: room.name, state: "active", revision: room.revision, selfId: row.memberId, availability: "requested", removedFromList: true,
+        myApplication: this.#application(row) });
+    }
     const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room); return create(contract.PartnerNetworkRoomSchema, { ...room, hostOrigin: row.origin, selfId: row.memberId, joinId: row.id,
       availability: row.status === "joined" ? room.availability : row.status === "left" ? "denied" : "joining" });
   }
   currentRoom(joinId: string, roomId: string) { return this.#public(this.#room(joinId, roomId)); }
   directory(): contract.PartnerNetworkRoom[] {
-    return [...this.#joined.values()].map(row => contract.partnerNetworkDirectoryRoom(this.#public(row)));
+    return [...this.#joined.values()].filter(row => !row.dismissed && (!row.approval || !["prepared", "unknown"].includes(row.status))).map(row => contract.partnerNetworkDirectoryRoom(this.#public(row)));
   }
   async refresh(auth?: Pick<PartnerNetworkAuthority, "signal" | "assertCurrent">): Promise<contract.PartnerNetworkRoom[]> {
     this.#check(auth);
     const rows = [...this.#joined.values()].filter((row) => {
+      if (row.status === "requested") return !row.dismissed && this.#application(row).state === "pending";
       if (row.status !== "joined") return false;
       const cached = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
       return !["archived", "dissolved", "denied"].includes(cached.state)
@@ -153,7 +240,10 @@ export class PartnerNetworkHome {
     await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {
       for (;;) { const row = rows[next++]; if (!row) break;
         const observed = row.room;
-        try { await this.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: row.roomId, joinId: row.id }), auth); }
+        try {
+          if (row.status === "requested") await this.#review(row, "read", auth);
+          else await this.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: row.roomId, joinId: row.id }), auth);
+        }
         catch (error) { this.#check(auth);
           if (row.status !== "joined" || row.room !== observed) continue;
           const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
@@ -173,6 +263,9 @@ export class PartnerNetworkHome {
     if (!room) throw invalid();
     this.#validateRoom(room, row);
     if (row.status !== "joined") throw denied();
+    if (snapshot.pendingApplications.length && (snapshot.pendingApplications.length > 50
+      || !room.members.some(actor => actor.id === row.memberId && actor.state === "joined" && ["owner", "admin"].includes(actor.role))
+      || snapshot.pendingApplications.some(item => item.roomId !== room.id || !item.id || item.state !== "pending" || item.note.length > 200))) throw invalid();
     const current = this.#public(row);
     if (room.revision < current.revision || room.revision === current.revision && room.removedFromList !== current.removedFromList) {
       throw new ConnectError("Refresh this conversation.", Code.Aborted);
@@ -211,6 +304,16 @@ export class PartnerNetworkHome {
     return create(contract.InvitePartnerNetworkResponseSchema, { ...result, $typeName: undefined });
   }
   async manage(request: contract.ManagePartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkRoom> {
+    if (request.action === "withdraw-join" || request.action === "dismiss-join") {
+      const pending = this.#joined.get(request.joinId);
+      this.#check(auth);
+      if (!pending || pending.roomId !== request.roomId || pending.status !== "requested" || request.value !== pending.id) throw denied();
+      const application = this.#application(pending);
+      if (request.action === "withdraw-join") return application.state === "pending" ? this.#review(pending, "withdraw", auth) : this.#public(pending);
+      if (application.state === "pending") throw denied();
+      pending.dismissed = true; await this.#save(); this.#check(auth);
+      return this.#public(pending);
+    }
     const row = this.#room(request.joinId, request.roomId);
     if (request.action === "member-invites" && this.#public(row).allowMemberInvites === undefined
       || request.action === "member-partners" && this.#public(row).allowMemberPartners === undefined) {
@@ -279,7 +382,7 @@ export class PartnerNetworkHome {
   #room(joinId: string, roomId: string): Joined { const row = this.#get(joinId); if (row.roomId !== roomId) throw denied(); return row; }
   #validateRoom(room: contract.PartnerNetworkRoom, row: Pick<Joined, "roomId" | "serverId" | "origin" | "memberId">): void {
     contract.taskShareOrigin(room.hostOrigin);
-    if (room.id !== row.roomId || room.hostServerId !== row.serverId || room.revision < 1n
+    if (room.myApplication || room.id !== row.roomId || room.hostServerId !== row.serverId || room.revision < 1n
       || room.selfId && room.selfId !== row.memberId || !["active", "archived", "dissolved"].includes(room.state)) throw invalid();
     if (room.avatarSha256 !== undefined && (!room.supportsGroupAvatar || !/^[a-f0-9]{64}$/u.test(room.avatarSha256))) throw invalid();
     if (room.members.some(actor => actor.avatarSha256 !== undefined && (!room.supportsMemberAvatar || room.state === "dissolved"
@@ -292,8 +395,15 @@ export class PartnerNetworkHome {
       if (failure.actorId !== undefined) networkIdentity(failure.actorId);
     }
   }
-  #single<T>(key: string, task: () => Promise<T>): Promise<T> { const old = this.#flights.get(key); if (old) return old as Promise<T>;
-    const pending = task().finally(() => this.#flights.delete(key)); this.#flights.set(key, pending); return pending; }
+  #single<T>(key: string, task: () => Promise<T>): Promise<T> {
+    // Recheck each caller's authority and original inputs after the preceding operation settles.
+    const old = this.#flights.get(key);
+    const pending = (old ? old.then(task, task) : task()).finally(() => {
+      if (this.#flights.get(key) === pending) this.#flights.delete(key);
+    });
+    this.#flights.set(key, pending);
+    return pending;
+  }
   #save(): Promise<void> {
     const value: HomeDisk = { format: 1, serverId: this.options.serverId, joined: [...this.#joined.values()].map(row => ({ ...row })) }, bytes = JSON.stringify(value);
     if (Buffer.byteLength(bytes) > 8 * 1024 * 1024) throw invalid();

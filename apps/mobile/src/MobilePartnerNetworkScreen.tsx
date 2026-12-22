@@ -550,6 +550,18 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const firstReply = thread ? messages.findIndex(message => message.threadRootId === thread) : -1;
   const unreadIndex = !thread ? messages.findIndex(message => !message.deleted && message.id === unreadEntry.current) : openedRead.current !== undefined ? messages.findIndex(message => !message.deleted && message.kind !== "member-joined" && message.threadRootId === thread
     && message.authorId !== room?.selfId && message.sequence > openedRead.current!) : -1;
+  const review = async (item: contract.PartnerNetworkRoom) => {
+    const current = apiRef.current, application = contract.partnerNetworkApplication(item);
+    if (!current || !application || !foreground || busy || roomSignal.aborted) return;
+    setBusy(true); setError(undefined);
+    try {
+      await current.managePartnerNetwork({ roomId: item.id, joinId: item.joinId, value: application.id,
+        action: application.state === "pending" ? "withdraw-join" : "dismiss-join", operationId: randomUUID() }, { signal: roomSignal });
+      if (!roomSignal.aborted) await load();
+    } catch (reason) { if (!roomSignal.aborted) setError(failure(reason)); }
+    finally { if (!roomSignal.aborted) setBusy(false); }
+  };
+  const applications = rooms?.filter(contract.partnerNetworkApplication);
   const visibleRooms = useMemo(() => {
     const filtered = rooms?.filter(item => !item.removedFromList && (history || item.state === "active"));
     return filtered ? orderMobilePinnedGroups(filtered, pins, federatedPartnerNetworkPinId) : undefined;
@@ -590,8 +602,17 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       {api && rooms !== undefined && button(m.join, () => setInviteOwner(api.ownerKey), !foreground)}
     </View>
     {api && rooms !== undefined && foreground && inviteOwner === api.ownerKey && <MobilePartnerNetworkInvite api={api} storage={storage}
-      colors={colors} locale={locale} close={() => setInviteOwner(undefined)} open={room => { setInviteOwner(undefined); selectRoom(room); }} />}
-    <FlatList<contract.PartnerNetworkRoom> data={visibleRooms} keyExtractor={federatedPartnerNetworkPinId} ListEmptyComponent={!rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={[readingSurface, { color: colors.muted }]}>{m.empty}</Text>}
+      colors={colors} locale={locale} close={() => setInviteOwner(undefined)} open={room => { setInviteOwner(undefined); if (contract.partnerNetworkApplication(room)) void load(); else selectRoom(room); }} />}
+    <FlatList<contract.PartnerNetworkRoom> data={visibleRooms} keyExtractor={federatedPartnerNetworkPinId}
+      ListHeaderComponent={applications?.length ? <>{applications.map(item => {
+        const application = contract.partnerNetworkApplication(item)!;
+        return <View style={[styles.notice, readingSurface]} key={federatedPartnerNetworkPinId(item)}>
+          <Text style={{ color: colors.ink }}>{item.name} · {contract.networkJoinStatus(application.state, m)}</Text>
+          {!!application.note && <Text style={{ color: colors.muted }}>{application.note}</Text>}
+          {button(application.state === "pending" ? m.withdrawJoin : m.dismissJoin, () => { void review(item); }, busy || !foreground || !api)}
+        </View>;
+      })}</> : null}
+      ListEmptyComponent={applications?.length ? null : !rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={[readingSurface, { color: colors.muted }]}>{m.empty}</Text>}
       renderItem={({ item }) => {
         const pinId = federatedPartnerNetworkPinId(item);
         const pinned = pins.has(pinId);
@@ -704,10 +725,30 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       {members && admin && !denied && room?.state === "active" && room.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={JSON.stringify([federatedPartnerNetworkPinId(room), room.selfId])}
         m={contract.partnerGroupMessages(locale)} colors={colors} busy={busy || !foreground || !api} revision={room.revision} avatar={room.avatarSha256} picture={picture(room)}
         update={(value, signal) => action("group-avatar", "", "", undefined, { value, signal })} />}
-      {members && api && foreground && room && (admin || room.allowMemberInvites) && snapshot?.room && contract.isJoinedPartnerNetworkGroup(room) &&
+      {members && api && foreground && room && (admin || room.allowMemberInvites) && room.joinVerification !== "closed" && snapshot?.room && contract.isJoinedPartnerNetworkGroup(room) &&
         <MobilePartnerNetworkInviteSettings key={JSON.stringify([api.ownerKey, federatedPartnerNetworkPinId(room), room.selfId])}
           api={api} room={room} colors={colors} locale={locale} busy={busy} refresh={() => { void load(); }} />}
       <TextInput accessibilityLabel={m.name} value={name} maxLength={120} onChangeText={setName} editable={admin && !busy && room?.state !== "dissolved"} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{admin && button(m.save, () => { void action("rename", "", name); }, busy || !name.trim() || name === room?.name)}
+      {admin && room?.state === "active" && !!room.joinVerification && <>
+        <Text style={{ color: colors.ink }}>{m.joinVerification}</Text>
+        {([["open", m.joinOpen], ["approval", m.joinApproval], ["closed", m.joinClosed]] as const).map(([value, label]) =>
+          <Pressable key={value} accessibilityRole="radio" accessibilityLabel={label} accessibilityState={{ checked: room.joinVerification === value, disabled: busy }}
+            style={[styles.button, { borderColor: room.joinVerification === value ? colors.accent : colors.border }]}
+            disabled={busy || room.joinVerification === value} onPress={() => { void action("join-verification", "", value); }}>
+            <Text style={{ color: colors.ink }}>{label}</Text>
+          </Pressable>)}
+        {!!snapshot?.pendingApplicationCount && <Text style={{ color: colors.ink }}>{m.joinRequests} ({snapshot.pendingApplicationCount})</Text>}
+        {snapshot && snapshot.pendingApplicationCount > snapshot.pendingApplications.length && <Text style={{ color: colors.muted }}>{m.reviewJoin}</Text>}
+        {snapshot?.pendingApplications.map(application => <View key={application.id}>
+          <Text style={{ color: colors.ink }}>{application.displayName}</Text>
+          {!!application.inviterName && <Text style={{ color: colors.muted }}>{m.invitedBy} · {application.inviterName}</Text>}
+          {!!application.note && <Text style={{ color: colors.ink }}>{application.note}</Text>}
+          <View style={styles.actions}>
+            {button(m.approveJoin, () => { void action("approve-join", "", application.id); }, busy)}
+            {button(m.rejectJoin, () => { void action("reject-join", "", application.id); }, busy)}
+          </View>
+        </View>)}
+      </>}
       {admin && room?.state === "active" && ([
         ["member-invites", room.allowMemberInvites, m.memberInvites], ["member-partners", room.allowMemberPartners, m.memberPartners]
       ] as const).map(([name, checked, label]) => checked === undefined ? null :

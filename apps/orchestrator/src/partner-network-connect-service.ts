@@ -67,6 +67,7 @@ export function createPartnerNetworkGuestService(host: PartnerNetworkHost): Serv
   return {
     inspectPartnerNetwork: (request, context) => invoke(context, () => create(contract.InspectPartnerNetworkResponseSchema, { ...host.inspect(request.invitation), $typeName: undefined })),
     acceptPartnerNetwork: (request, context) => invoke(context, () => host.accept(request)),
+    reviewPartnerNetworkJoin: (request, context) => invoke(context, () => host.reviewJoin(request, context.requestHeader.get("authorization") ?? undefined)),
     invitePartnerNetwork: (request, context) => invoke(context, () => create(contract.PartnerNetworkGuestServiceInvitePartnerNetworkResponseSchema,
       { ...host.invite(create(contract.InvitePartnerNetworkRequestSchema, { ...request, $typeName: undefined }), actor(request.roomId, context)), $typeName: undefined })),
     getPartnerNetwork: (request, context) => invoke(context, () => create(contract.PartnerNetworkGuestServiceGetPartnerNetworkResponseSchema,
