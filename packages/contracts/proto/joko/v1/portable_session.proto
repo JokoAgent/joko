@@ -215,6 +215,48 @@ enum PortableTaskCopyPartKind {
   PORTABLE_TASK_COPY_PART_KIND_WORKSPACE = 2;
 }
 
+// Source-side routing metadata only. Read grants and connection credentials are never journaled.
+message OutgoingTaskCopyRoute {
+  string backend_id = 1;
+  string destination_device_id = 2;
+  optional string parent_target_id = 3;
+  optional Revision expected_parent_revision = 4;
+}
+
+message OutgoingTaskCopy {
+  string operation_id = 1;
+  string session_id = 2;
+  uint64 session_generation = 3;
+  string destination_server_id = 4;
+  OutgoingTaskCopyRoute route = 5;
+}
+
+message TrackOutgoingTaskCopyRequest {
+  string transfer_id = 1;
+  string operation_id = 2;
+  OutgoingTaskCopyRoute route = 3;
+}
+
+message TrackOutgoingTaskCopyResponse {}
+
+message GetOutgoingTaskCopyRequest {
+  string session_id = 1;
+  string destination_server_id = 2;
+}
+
+message GetOutgoingTaskCopyResponse {
+  OutgoingTaskCopy copy = 1;
+}
+
+// Acknowledging a settled outcome releases only this connection's matching source record.
+message AcknowledgeOutgoingTaskCopyRequest {
+  string session_id = 1;
+  string destination_server_id = 2;
+  string operation_id = 3;
+}
+
+message AcknowledgeOutgoingTaskCopyResponse {}
+
 message PreparePortableTaskCopyRequest {
   string operation_id = 1;
   string session_id = 2;

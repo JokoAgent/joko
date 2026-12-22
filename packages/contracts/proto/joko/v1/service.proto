@@ -211,6 +211,9 @@ service PortableSessionService {
   rpc ImportPortableTaskCopy(ImportPortableTaskCopyRequest) returns (ImportPortableTaskCopyResponse);
   rpc GetPortableTaskCopyReceipt(GetPortableTaskCopyReceiptRequest) returns (GetPortableTaskCopyReceiptResponse);
   rpc CancelPortableTaskCopyImport(CancelPortableTaskCopyImportRequest) returns (CancelPortableTaskCopyImportResponse);
+  rpc TrackOutgoingTaskCopy(TrackOutgoingTaskCopyRequest) returns (TrackOutgoingTaskCopyResponse);
+  rpc GetOutgoingTaskCopy(GetOutgoingTaskCopyRequest) returns (GetOutgoingTaskCopyResponse);
+  rpc AcknowledgeOutgoingTaskCopy(AcknowledgeOutgoingTaskCopyRequest) returns (AcknowledgeOutgoingTaskCopyResponse);
 }
 
 service RunService {

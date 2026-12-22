@@ -156,6 +156,11 @@ it("copies a settled Pi Goal with distinct worker files and native history to an
     const targetRevision = destination.application.store.getTarget(project).revision;
     const transfer = { grant: grant!, sourceOrigin: source.baseUrl, backendId: "pi", parentTargetId: project,
       expectedParentRevision: { value: targetRevision } };
+    const journal = originalOwner.clients.portableSession;
+    const outgoing = { sessionId: lead, destinationServerId: original.destinationServerId };
+    const route = { backendId: "pi", destinationDeviceId: "paired-receiver", parentTargetId: project,
+      expectedParentRevision: { value: targetRevision } };
+    await journal.trackOutgoingTaskCopy({ operationId: original.operationId, transferId: grant!.transferId, route });
     const lostResponse = createClient(PortableSessionService, createConnectTransport({
       baseUrl: destination.baseUrl, useBinaryFormat: true, httpVersion: "1.1",
       interceptors: [(next) => async incoming => {
@@ -165,7 +170,11 @@ it("copies a settled Pi Goal with distinct worker files and native history to an
       }]
     }));
     await expect(lostResponse.importPortableTaskCopy(transfer)).rejects.toMatchObject({ code: Code.Unavailable });
-    const { receipt } = await receivingOwner.clients.portableSession.getPortableTaskCopyReceipt({ operationId: original.operationId });
+    const { copy } = await journal.getOutgoingTaskCopy(outgoing);
+    expect(copy).toMatchObject({ ...outgoing, route, sessionGeneration: sourceGeneration, operationId: original.operationId });
+    const { receipt } = await receivingOwner.clients.portableSession.getPortableTaskCopyReceipt({ operationId: copy!.operationId });
+    await journal.acknowledgeOutgoingTaskCopy({ ...outgoing, operationId: receipt!.operationId });
+    expect((await journal.getOutgoingTaskCopy(outgoing)).copy).toBeUndefined();
     expect(receipt?.task).toMatchObject({ workerCount: 1n, replacedSessionIds: [] });
     const copiedLead = receipt!.task!.sessionId;
     expect(copiedLead).not.toBe(lead);

@@ -22,9 +22,12 @@ import type { Translator } from "./types.js";
 import {
   cancelPortableTaskImport,
   copyPortableTask,
+  taskCopyLookup,
+  pendingTaskCopy,
   type TaskCopyApi,
   type TaskCopyChannel,
   type TaskCopyDestination,
+  type TaskCopySelection,
   type TaskCopyProgressView
 } from "../task-copy-ui.js";
 import { TaskCopyDialog } from "./TaskCopyDialog.js";
@@ -221,6 +224,82 @@ describe("TaskCopyDialog progress and server-side cancellation settlement", () =
     })).resolves.toEqual({ state: "unknown" });
   });
 
+  const operationId = "87654321-4321-4321-8321-123456789012";
+  const selection = { profile: destinationProfile, backendId: "pi" };
+  async function reopen(lookup: Awaited<ReturnType<TaskCopyApi["receipt"]>>, generation = session.generation, original: TaskCopySelection = selection) {
+    const api: TaskCopyApi = {
+      owner: "owner-1", machines: [destinationProfile],
+      loadDestination: async () => ({ ...destination, pending: { selection: original, operationId, generation } }),
+      receipt: vi.fn(async () => lookup), copy: vi.fn(async () => receiptFor(operationId)),
+      acknowledge: vi.fn(async () => undefined), cancel: vi.fn(async () => ({ state: "cancelled" as const }))
+    };
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    await act(async () => {
+      root.render(<TaskCopyDialog api={api} session={session} t={t} onClose={vi.fn()} openTask={vi.fn(async () => undefined)} />);
+    });
+    await flush();
+    expect(api.receipt).toHaveBeenCalledWith(original, operationId, expect.any(AbortSignal));
+    return api;
+  }
+
+  it("checks the original receipt on reopening and releases only that source record", async () => {
+    const api = await reopen(receiptFor(operationId));
+    expect(api.copy).not.toHaveBeenCalled();
+    expect(api.acknowledge).toHaveBeenCalledWith(selection, session.id, operationId, expect.any(AbortSignal));
+    expect(document.body.textContent).toContain("Task copied.");
+  });
+
+  it("retries the same original selection only after the destination has no receipt", async () => {
+    const api = await reopen(undefined);
+    expect(api.acknowledge).not.toHaveBeenCalled();
+    const retry = [...document.querySelectorAll("button")].find(button => button.textContent === "Retry this copy")!;
+    await act(async () => retry.click());
+    expect(api.copy).toHaveBeenCalledWith(selection, session, operationId, expect.anything(), expect.anything(), expect.anything());
+    expect(api.acknowledge).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["active", "changed"] as const)("does not resend an %s copy and permits server-side cancellation", async state => {
+    const api = await reopen(state === "active" ? "active" : undefined, state === "active" ? session.generation : session.generation + 1n);
+    const buttons = [...document.querySelectorAll("button")];
+    expect(buttons.some(button => button.textContent === "Retry this copy" && !button.disabled)).toBe(false);
+    await act(async () => buttons.find(button => button.textContent === "Stop transfer")!.click());
+    expect(api.cancel).toHaveBeenCalledWith(selection, operationId, expect.anything());
+    expect(api.copy).not.toHaveBeenCalled();
+    expect(api.acknowledge).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain("Transfer stopped");
+  });
+
+  it("never substitutes a new directory when the selected parent project has disappeared", async () => {
+    const api = await reopen(undefined, session.generation, { ...selection, parent: { id: "original-parent", revision: 3n } });
+    expect(document.body.textContent).toContain("The original task or destination changed.");
+    expect([...document.querySelectorAll("button")].find(button => button.textContent === "Retry this copy")?.disabled).toBe(true);
+    expect(api.copy).not.toHaveBeenCalled();
+  });
+
+  it("accepts an older source without a journal but does not hide a lookup failure", async () => {
+    const source = (code: Code) => ({ signal: new AbortController().signal,
+      portable: { getOutgoingTaskCopy: async () => { throw new ConnectError("lookup", code); } }
+    }) as unknown as TaskCopyChannel;
+    await expect(pendingTaskCopy(source(Code.Unimplemented), session.id, destinationProfile)).resolves.toBeUndefined();
+    await expect(pendingTaskCopy(source(Code.Unavailable), session.id, destinationProfile)).rejects.toMatchObject({ code: Code.Unavailable });
+  });
+
+  it("keeps an active destination distinct from an absent receipt and refuses another paired device", async () => {
+    const progress = create(PortableTaskCopyProgressSchema, { operationId, state: PortableTaskCopyTransferState.IMPORTING });
+    expect(taskCopyLookup(operationId, { progress })).toBe("active");
+    expect(taskCopyLookup(operationId, {})).toBeUndefined();
+    progress.state = PortableTaskCopyTransferState.CANCELLED;
+    expect(taskCopyLookup(operationId, { progress })).toBe("cancelled");
+    expect(() => taskCopyLookup("other", { progress })).toThrow();
+    const source = { signal: new AbortController().signal, portable: { getOutgoingTaskCopy: async () => ({ copy: {
+      operationId, sessionId: session.id, sessionGeneration: session.generation, destinationServerId: destinationProfile.serverId,
+      route: { backendId: "pi", destinationDeviceId: destinationProfile.deviceId }
+    } }) } } as unknown as TaskCopyChannel;
+    await expect(pendingTaskCopy(source, session.id, destinationProfile)).resolves.toEqual({ operationId, generation: session.generation, selection });
+    await expect(pendingTaskCopy(source, session.id, { ...destinationProfile, deviceId: "another" })).rejects.toThrow("destination changed");
+  });
+
   it("polls destination progress during copyPortableTask and stops polling on completion", async () => {
     const operationId = "22222222-2222-4222-8222-222222222222";
     const grant = create(PortableTaskCopyGrantSchema, {
@@ -243,7 +322,7 @@ describe("TaskCopyDialog progress and server-side cancellation settlement", () =
     const sourceChannel = {
       signal: controller.signal,
       connection: {},
-      portable: { preparePortableTaskCopy: vi.fn(async () => ({ grant })) }
+      portable: { preparePortableTaskCopy: vi.fn(async () => ({ grant })), trackOutgoingTaskCopy: vi.fn(async () => ({})) }
     } as unknown as TaskCopyChannel;
     const destinationChannel = {
       signal: controller.signal,
@@ -293,6 +372,10 @@ describe("TaskCopyDialog progress and server-side cancellation settlement", () =
     await expect(pending).resolves.toEqual(expectedReceipt);
     expect(progressUpdates.at(-1)).toEqual({ state: "completed", bytesTransferred: 1000, totalBytes: 1000 });
     expect(cancelSource).toHaveBeenCalledTimes(1);
+    expect(sourceChannel.portable.trackOutgoingTaskCopy).toHaveBeenCalledWith({
+      transferId: grant.transferId, operationId, route: { backendId: "pi", destinationDeviceId: destinationProfile.deviceId }
+    }, expect.anything());
+    expect(sourceChannel.portable.trackOutgoingTaskCopy).toHaveBeenCalledBefore(vi.mocked(destinationChannel.portable.importPortableTaskCopy));
     const settledPollCalls = pollCalls;
     await new Promise(resolve => setTimeout(resolve, 40));
     expect(pollCalls).toBe(settledPollCalls);

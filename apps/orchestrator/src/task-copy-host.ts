@@ -72,6 +72,7 @@ interface SourceLease {
   readonly owner: ConnectionRecord; readonly stop: AbortController; readonly timer: NodeJS.Timeout; readonly revoke: () => void;
   expiresAt: number;
   readonly renew: () => void;
+  readonly assertCurrent: () => void;
 }
 interface ActiveReceive {
   readonly ownerId: string;
@@ -102,6 +103,17 @@ interface DestinationCopy {
 }
 interface DestinationCopyWorker extends CopiedWorker { readonly targetId: string; readonly operationId: string; readonly package: BlobRef }
 interface SourceRequest { readonly operationId: string; readonly sessionId: string; readonly generation: number; readonly destinationServerId: string }
+interface OutgoingRoute {
+  readonly backendId: string;
+  readonly destinationDeviceId: string;
+  readonly parent?: { readonly id: string; readonly revision: string };
+}
+interface OutgoingCopy extends SourceRequest { readonly route: OutgoingRoute }
+
+function outgoingKey(owner: ConnectionRecord, destinationServerId: string): string {
+  return "task-copy.outgoing." + operationBodyHash([owner.id, destinationServerId]);
+}
+
 interface DestinationRequest {
   readonly grant: PreparedTaskCopy; readonly sourceOrigin: string; readonly sourceInvitation?: string;
   readonly backendId: string; readonly parentTarget?: { readonly id: string; readonly revision: bigint };
@@ -214,6 +226,37 @@ export class TaskCopyHost {
       check();
       lease.renew();
     } finally { stream.destroy(); }
+  }
+
+  outgoing(sessionId: string, destinationServerId: string, owner: ConnectionRecord): OutgoingCopy | undefined {
+    this.#fence(owner);
+    if (!checkedId.test(sessionId) || !checkedId.test(destinationServerId) || destinationServerId === this.options.serverId) throw invalidGrant();
+    return this.options.store.findSetting<OutgoingCopy>("session", sessionId, outgoingKey(owner, destinationServerId))?.value;
+  }
+
+  trackOutgoing(transferId: string, operationId: string, route: OutgoingRoute, owner: ConnectionRecord): void {
+    this.#fence(owner);
+    const lease = this.#transfers.get(transferId);
+    if (!lease || lease.owner.id !== owner.id || lease.owner.authKeyDigest !== owner.authKeyDigest
+      || lease.grant.operationId !== operationId || lease.stop.signal.aborted || Date.now() >= lease.expiresAt) throw conflict();
+    if (!checkedId.test(route.backendId) || !checkedId.test(route.destinationDeviceId)
+      || (route.parent && (!checkedId.test(route.parent.id) || !/^[1-9][0-9]{0,19}$/u.test(route.parent.revision)))) throw invalidGrant();
+    lease.assertCurrent();
+    const { sourceSessionId: sessionId, sourceSessionGeneration: generation, destinationServerId } = lease.grant;
+    const value: OutgoingCopy = { operationId, sessionId, generation, destinationServerId, route };
+    const previous = this.outgoing(sessionId, destinationServerId, owner);
+    if (previous) {
+      if (operationBodyHash(previous) !== operationBodyHash(value)) throw conflict();
+      return;
+    }
+    this.options.store.setSetting("session", sessionId, outgoingKey(owner, destinationServerId), value);
+  }
+
+  acknowledgeOutgoing(sessionId: string, destinationServerId: string, operationId: string, owner: ConnectionRecord): void {
+    const previous = this.outgoing(sessionId, destinationServerId, owner);
+    if (!previous) return;
+    if (previous.operationId !== operationId) throw conflict();
+    this.options.store.deleteSetting("session", sessionId, outgoingKey(owner, destinationServerId));
   }
 
   cancel(transferId: string, operationId: string, owner: ConnectionRecord): boolean {
@@ -561,7 +604,7 @@ export class TaskCopyHost {
       const timer = setTimeout(() => { const current = this.#transfers.get(grant.transferId); if (current) this.#retire(current); }, idleTimeoutMs);
       timer.unref();
       const lease: SourceLease = {
-        grant, directory, archive, package: exported.artifact, owner, stop, timer, revoke, expiresAt,
+        grant, directory, archive, package: exported.artifact, owner, stop, timer, revoke, expiresAt, assertCurrent: capture.assertCurrent,
         renew() {
           if (stop.signal.aborted) return;
           lease.expiresAt = Date.now() + idleTimeoutMs;

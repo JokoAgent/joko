@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type JSX } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { PortableSessionImportStatus, type PortableTaskCopyReceipt } from "@joko/contracts";
 import type { SessionView } from "../model.js";
-import { TaskCopyOutcomeUnknownError, type TaskCopyApi, type TaskCopyDestination, type TaskCopyProgressView, type TaskCopySelection } from "../task-copy-ui.js";
+import { TaskCopyOutcomeUnknownError, type TaskCopyApi, type TaskCopyDestination, type TaskCopyProgressView, type OutgoingTaskCopyView } from "../task-copy-ui.js";
 import { randomUuid } from "../web-crypto.js";
 import type { Translator } from "./types.js";
 import { Button, Modal, SelectControl } from "./ui.js";
@@ -28,7 +28,8 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
   const [receipt, setReceipt] = useState<PortableTaskCopyReceipt>();
   const [opening, setOpening] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
-  const attempt = useRef<{ readonly operationId: string; readonly selection: TaskCopySelection } | undefined>(undefined);
+  const attempt = useRef<OutgoingTaskCopyView | undefined>(undefined);
+  const mayHaveDispatched = useRef(false);
   const apiRef = useRef(api);
   apiRef.current = api;
   useEffect(() => () => request.current?.abort(), []);
@@ -43,6 +44,13 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
     void apiRef.current.loadDestination(profileId, session, pending.signal).then((loaded) => {
       if (pending.signal.aborted) return;
       setDestination(loaded);
+      if (loaded.pending && !attempt.current) {
+        attempt.current = loaded.pending;
+        setBackendId(loaded.pending.selection.backendId);
+        setParentId(loaded.pending.selection.parent?.id ?? "");
+        void run(true, loaded);
+        return;
+      }
       setBackendId(loaded.backends.find(backend => backend.id === session.backendId)?.id ?? loaded.backends[0]?.id ?? "");
     }).catch((cause: unknown) => {
       if (!pending.signal.aborted) setError(copyError(cause, t));
@@ -53,15 +61,24 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
   const busy = status === "preparing" || status === "transferring" || status === "cancelling" || status === "checking";
   const uncertain = status === "unknown" || status === "retry";
   const close = () => { if (!busy && !opening) onClose(); };
-  const run = async (checkOnly: boolean) => {
+  const finishCancellation = (loaded: TaskCopyDestination | undefined) => {
+    attempt.current = undefined;
+    setParentId("");
+    setBackendId(loaded?.backends.find(backend => backend.id === session.backendId)?.id ?? loaded?.backends[0]?.id ?? "");
+    setCancelledNotice(true);
+    setStatus("ready");
+  };
+  const run = async (checkOnly: boolean, loaded = destination) => {
     if (request.current !== undefined) return;
     let original = attempt.current;
     if (original === undefined) {
       if (checkOnly || destination === undefined || !backendId) return;
       const parent = destination.parentProjects.find(project => project.id === parentId);
-      original = { operationId: randomUuid(), selection: { profile: destination.profile, backendId, parent } };
+      original = { operationId: randomUuid(), generation: session.generation, selection: { profile: destination.profile, backendId, parent } };
       attempt.current = original;
     }
+    const resuming = checkOnly || status === "retry";
+    mayHaveDispatched.current = resuming;
     const pending = new AbortController();
     request.current = pending;
     const current = () => request.current === pending && !pending.signal.aborted;
@@ -77,18 +94,29 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
           session,
           operationId,
           pending.signal,
-          phase => { if (current()) setStatus(phase); },
+          phase => {
+            if (!current()) return;
+            if (phase === "transferring") mayHaveDispatched.current = true;
+            setStatus(phase);
+          },
           update => { if (current()) setProgress(update); }
         );
       if (!current()) return;
       setProgress(undefined);
+      if (result === "active") { setStatus("unknown"); return; }
       if (result === undefined) { setStatus("retry"); return; }
+      await apiRef.current.acknowledge?.(selection, session.id, operationId, pending.signal);
+      if (!current()) return;
+      if (result === "cancelled") {
+        finishCancellation(loaded);
+        return;
+      }
       setReceipt(result);
       setStatus("complete");
     } catch (cause) {
       if (!current()) return;
       setProgress(undefined);
-      if (checkOnly || cause instanceof TaskCopyOutcomeUnknownError) {
+      if (mayHaveDispatched.current || cause instanceof TaskCopyOutcomeUnknownError) {
         setStatus("unknown");
       } else {
         attempt.current = undefined;
@@ -105,7 +133,7 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
     const original = attempt.current;
     request.current?.abort();
     request.current = undefined;
-    if (activeStatus === "preparing") {
+    if (activeStatus === "preparing" && !mayHaveDispatched.current) {
       attempt.current = undefined;
       setProgress(undefined);
       setStatus("ready");
@@ -121,17 +149,19 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
     const current = () => request.current === cancelling && !cancelling.signal.aborted;
     setError(undefined);
     setStatus("cancelling");
-    void apiRef.current.cancel(original.selection, original.operationId, cancelling.signal).then(outcome => {
+    void apiRef.current.cancel(original.selection, original.operationId, cancelling.signal).then(async outcome => {
       if (!current()) return;
+      if (outcome.state === "cancelled" || (outcome.state === "completed" && outcome.receipt?.task)) {
+        await apiRef.current.acknowledge?.(original.selection, session.id, original.operationId, cancelling.signal);
+        if (!current()) return;
+      }
       request.current = undefined;
       setProgress(undefined);
       if (outcome.state === "completed" && outcome.receipt?.task) {
         setReceipt(outcome.receipt);
         setStatus("complete");
       } else if (outcome.state === "cancelled") {
-        attempt.current = undefined;
-        setCancelledNotice(true);
-        setStatus("ready");
+        finishCancellation(destination);
       } else {
         setStatus("unknown");
       }
@@ -154,7 +184,12 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
     finally { setOpening(false); }
   };
 
-  const progressHint = status === "transferring"
+  const saved = attempt.current;
+  const routeChanged = status === "retry" && saved !== undefined && (saved.generation !== session.generation
+    || !destination?.backends.some(backend => backend.id === saved.selection.backendId)
+    || (saved.selection.parent !== undefined && !destination.parentProjects.some(project =>
+      project.id === saved.selection.parent?.id && project.revision === saved.selection.parent.revision)));
+  const progressHint = routeChanged ? t("taskCopy.routeChanged") : status === "transferring"
     ? progress?.state === "restoring"
       ? t("taskCopy.restoring")
       : progress?.state === "importing"
@@ -186,6 +221,7 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
             {t("taskCopy.backend")}
             <SelectControl aria-label={t("taskCopy.backend")} value={backendId} disabled={busy || uncertain}
               onChange={(event) => { attempt.current = undefined; setCancelledNotice(false); setBackendId(event.target.value); }}>
+              {uncertain && !destination.backends.some(backend => backend.id === backendId) && <option value={backendId}>{backendId}</option>}
               {destination.backends.map(backend => <option key={backend.id} value={backend.id}>{backend.name}</option>)}
             </SelectControl>
           </label>
@@ -194,6 +230,7 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
             <SelectControl aria-label={t("taskCopy.project")} value={parentId} disabled={busy || uncertain}
               onChange={(event) => { attempt.current = undefined; setCancelledNotice(false); setParentId(event.target.value); }}>
               <option value="">{t("taskCopy.newDirectory")}</option>
+              {uncertain && parentId && !destination.parentProjects.some(project => project.id === parentId) && <option value={parentId}>{parentId}</option>}
               {destination.parentProjects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
             </SelectControl>
           </label>
@@ -231,8 +268,9 @@ export function TaskCopyDialog({ api, session, t, onClose, openTask }: {
       <div className="modal__actions">
         {busy ? <Button disabled={status === "cancelling"} onClick={stop}>{t(status === "cancelling" ? "taskCopy.cancellingAction" : "taskCopy.stop")}</Button>
           : <Button disabled={opening} onClick={close}>{t(status === "ready" ? "common.cancel" : "common.close")}</Button>}
+        {uncertain && api.cancel && <Button onClick={stop}>{t("taskCopy.stop")}</Button>}
         {uncertain && <Button tone={status === "unknown" ? "primary" : undefined} onClick={() => void run(true)}>{t("taskCopy.checkReceipt")}</Button>}
-        {(status === "ready" || status === "retry") && <Button tone="primary" disabled={!destination || !backendId}
+        {(status === "ready" || status === "retry") && <Button tone="primary" disabled={!destination || !backendId || routeChanged}
           onClick={() => void run(false)}>{t(status === "retry" ? "taskCopy.retryCopy" : "taskCopy.start")}</Button>}
         {status === "complete" && <Button tone="primary" disabled={opening} onClick={() => void open()}>{t("portable.openTask")}</Button>}
       </div>

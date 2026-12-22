@@ -471,8 +471,36 @@ describe("TaskCopyHost progress, liveness, and cancellation settlement", () => {
       new AbortController().signal
     );
 
-    return { source, destination, server, destHost, grant, operationId };
+    return { source, sourceHost, destination, server, destHost, grant, operationId };
   }
+
+  it("recovers only the original owner's outgoing route without persisting the grant or accepting stale acknowledgements", async () => {
+    const { source, sourceHost, grant, operationId } = await prepareDelivery();
+    const route = { backendId: "pi", destinationDeviceId: "device", parent: { id: "project", revision: "5" } };
+    const identify = (owner: ConnectionRecord) => sourceHost.outgoing("session-1", "server-destination", owner);
+    expect(() => sourceHost.trackOutgoing(grant.transferId, operationId, route, source.otherOwner)).toThrow();
+    expect(() => sourceHost.trackOutgoing(grant.transferId, randomUUID(), route, source.owner)).toThrow();
+    sourceHost.trackOutgoing(grant.transferId, operationId, route, source.owner);
+    sourceHost.trackOutgoing(grant.transferId, operationId, route, source.owner);
+    expect(() => sourceHost.trackOutgoing(grant.transferId, operationId, { ...route, backendId: "different" }, source.owner)).toThrow();
+    expect(identify(source.otherOwner)).toBeUndefined();
+    expect(identify(source.owner)).toEqual({ operationId, generation: 1, sessionId: "session-1", destinationServerId: "server-destination", route });
+    await sourceHost.close();
+    source.store.close();
+    const store = new OperationalStore(join(source.dataDir, "store.sqlite"));
+    cleanups.push(async () => store.close());
+    const restarted = new TaskCopyHost({
+      store, host: createFakeSessionHost({ source }), connections: new ConnectionManager(store), artifacts: source.artifacts,
+      dataDirectory: source.dataDir, serverId: "server-source", applicationVersion: "0.1.0", allowInsecureLoopback: true, allowInsecureLan: false
+    });
+    cleanups.push(() => restarted.close());
+    const scope = ["session-1", "server-destination"] as const;
+    expect(() => restarted.acknowledgeOutgoing(...scope, randomUUID(), source.owner)).toThrow();
+    restarted.acknowledgeOutgoing(...scope, operationId, source.otherOwner);
+    expect(restarted.outgoing(...scope, source.owner)).toMatchObject({ operationId, route });
+    restarted.acknowledgeOutgoing(...scope, operationId, source.owner);
+    expect(restarted.outgoing(...scope, source.owner)).toBeUndefined();
+  });
 
   it("remembers a cancellation ahead of the import across restart and rejects a late delivery before fetching", async () => {
     const { source, destination, server, destHost, grant, operationId } = await prepareDelivery();

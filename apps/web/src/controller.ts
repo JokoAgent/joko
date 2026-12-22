@@ -24,7 +24,7 @@ import type { NativeTaskStatusCompletionSource } from "./native-task-status-comp
 import { nativeTaskStatusAvatar } from "./native-task-status-avatar.js";
 import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
 import { bindPortableSessionImportApi } from "./portable-session-import-connection.js";
-import { cancelPortableTaskImport, copyPortableTask, taskCopyDestination, taskCopySourceSupported, type TaskCopyApi, type TaskCopyChannel, type TaskCopySelection } from "./task-copy-ui.js";
+import { cancelPortableTaskImport, copyPortableTask, pendingTaskCopy, taskCopyDestination, taskCopyLookup, taskCopySourceSupported, type TaskCopyApi, type TaskCopyChannel, type TaskCopySelection } from "./task-copy-ui.js";
 import { createSetupMigrationPlan, hasDesktopSetupSettings, isDesktopSetupGroupId, rendererPreferenceReview, setupCredentialChecklist, setupGroupReceipt, setupLocalPermissionChecklist, type ReviewedSetupSshHost, type SetupGroupOperation, type SetupMigrationApi } from "./setup-migration.js";
 import { desktopRemoteDesktopApi } from "./desktop-remote-desktop.js";
 import { createSetupSkillOperations, createSetupSkillsPreview } from "./setup-skill-migration.js";
@@ -3639,10 +3639,12 @@ export function useAppController(): AppController {
         assertTask(task);
         const target = machines.find(candidate => candidate.id === profileId);
         if (!target) throw new Error("Choose a saved destination node.");
-        const snapshot = await loadMachineSnapshot(target);
+        const [snapshot, pending] = await Promise.all([
+          loadMachineSnapshot(target), pendingTaskCopy(sourceGateway.taskCopyChannel!(signal), task.id, target)
+        ]);
         signal.throwIfAborted();
         assertTask(task);
-        return taskCopyDestination(target, snapshot, task);
+        return { ...taskCopyDestination(target, snapshot, task), ...(pending && { pending }) };
       },
       async copy(selection, task, operationId, signal, onPhase, onProgress) {
         assertSource();
@@ -3662,11 +3664,18 @@ export function useAppController(): AppController {
         return withDestination(selection, signal, async (_source, destination, current) => {
           const result = await destination.portable.getPortableTaskCopyReceipt({ operationId }, { signal: destination.signal, timeoutMs: 15_000 });
           current();
-          if (result.receipt && (result.receipt.operationId !== operationId || !result.receipt.task)) {
-            throw new Error("The destination returned an invalid task copy receipt.");
-          }
-          return result.receipt;
+          return taskCopyLookup(operationId, result);
         });
+      },
+      async acknowledge(selection, sessionId, operationId, signal) {
+        assertSource();
+        const source = sourceGateway.taskCopyChannel!(signal);
+        await source.portable.acknowledgeOutgoingTaskCopy({
+          sessionId, destinationServerId: selection.profile.serverId, operationId
+        }, { signal: source.signal, timeoutMs: 15_000 }).catch(error => {
+          if (ConnectError.from(error).code !== Code.Unimplemented) throw error;
+        });
+        assertSource();
       },
       async cancel(selection, operationId, signal) {
         return withDestination(selection, signal, (_source, destination, assertCurrent) => cancelPortableTaskImport({

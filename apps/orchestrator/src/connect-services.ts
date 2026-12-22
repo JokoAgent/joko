@@ -3696,6 +3696,36 @@ export function createConnectServices(application: OrchestratorApplication, proj
   } satisfies ServiceImpl<typeof contract.SessionService>;
 
   const portableSession = {
+    trackOutgoingTaskCopy: (request, context) => {
+      const connection = stableConnection(authenticate(context));
+      const route = request.route;
+      if (!route || (route.parentTargetId === undefined) !== (route.expectedParentRevision === undefined)) {
+        throw invalidArgument("Choose a destination backend and a matching project revision.");
+      }
+      requiredTaskCopyHost(dependencies).trackOutgoing(request.transferId, request.operationId, {
+        backendId: route.backendId, destinationDeviceId: route.destinationDeviceId,
+        ...(route.parentTargetId === undefined ? {} : {
+          parent: { id: route.parentTargetId, revision: route.expectedParentRevision!.value.toString() }
+        })
+      }, connection);
+      return {};
+    },
+    getOutgoingTaskCopy: (request, context) => {
+      const connection = stableConnection(authenticate(context));
+      const copy = requiredTaskCopyHost(dependencies).outgoing(request.sessionId, request.destinationServerId, connection);
+      if (!copy) return {};
+      const { operationId, sessionId, generation, destinationServerId, route } = copy;
+      return { copy: { operationId, sessionId, sessionGeneration: BigInt(generation), destinationServerId,
+        route: { backendId: route.backendId, destinationDeviceId: route.destinationDeviceId,
+          ...(route.parent ? { parentTargetId: route.parent.id, expectedParentRevision: { value: BigInt(route.parent.revision) } } : {})
+        }
+      } };
+    },
+    acknowledgeOutgoingTaskCopy: (request, context) => {
+      const connection = stableConnection(authenticate(context));
+      requiredTaskCopyHost(dependencies).acknowledgeOutgoing(request.sessionId, request.destinationServerId, request.operationId, connection);
+      return {};
+    },
     preparePortableTaskCopy: async (request, context) => {
       const connection = authenticate(context);
       const owner = requiredTaskCopyHost(dependencies);
