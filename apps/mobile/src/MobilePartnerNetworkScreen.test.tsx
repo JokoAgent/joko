@@ -315,6 +315,21 @@ function invitationOwner() {
   };
   return { ...f, invite, manage, issued, open };
 }
+it("copies a permanent public group address without granting members a revocation action", async () => {
+  const f = invitationOwner(), m = contract.partnerNetworkMessages("en");
+  f.room.members[0]!.role = "member";
+  f.room.publicAddress = "project-team"; f.room.allowMemberInvites = false;
+  const invitation = "joko://conversation/g/project-team#original";
+  f.invite.mockResolvedValue(create(contract.InvitePartnerNetworkResponseSchema, { invitation,
+    link: { roomId: f.room.id, id: "public", state: "active", publicAddress: "project-team", reusable: true } }));
+  const { container } = await f.open();
+  await click(m.invite);
+  expect(f.invite.mock.calls[0]![0]).toMatchObject({ publicAddress: "project-team", reusable: true, lifetimeMs: 0n });
+  expect(container.textContent).toContain(invitation);
+  expect(container.textContent).not.toContain(m.revoke);
+  expect(container.textContent).not.toContain(m.publishGroupAddress);
+  await click(m.copy); expect(copyInvitation).toHaveBeenCalledWith(invitation);
+});
 it("issues a phone group invitation on the original node, copies only on request, and confirms the exact revocation", async () => {
   const f = invitationOwner(), { container } = await f.open();
   f.invite.mockRejectedValueOnce(new ConnectError("reply lost", Code.Unavailable));

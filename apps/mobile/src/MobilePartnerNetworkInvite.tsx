@@ -147,7 +147,7 @@ export function MobilePartnerNetworkInvite({ api, storage, colors, locale, close
           <Text style={{ color: colors.ink }}>{m.invitation}</Text>
           <TextInput autoFocus accessibilityLabel={m.invitation} autoCorrect={false} autoCapitalize="none" style={inputStyle}
             autoComplete="off" editable={busy !== "joining"} value={link} onChangeText={edit} />
-          {room && <Text style={{ color: colors.ink }}>{[room.name, ...room.members.map(actor => actor.name)].join(" · ")}</Text>}
+          {room && <Text style={{ color: colors.ink }}>{[room.name, ...(preview?.link?.publicAddress ? [m.groupAddress, preview.link.publicAddress] : room.members.map(actor => actor.name))].join(" · ")}</Text>}
           {member ? <Text style={{ color: colors.muted }}>{m.alreadyJoined}</Text> : <>
             <Text style={{ color: colors.ink }}>{m.yourName}</Text>
             <TextInput accessibilityLabel={m.yourName} style={inputStyle} value={name} onChangeText={setName}
@@ -194,7 +194,7 @@ export function MobilePartnerNetworkInviteSettings({ api, colors, locale, room, 
     setIssued(undefined); setConfirming(false); setError(undefined); setNotice(message);
   };
   useEffect(() => {
-    if (!link) return;
+    if (!link?.expiresAtMs) return;
     let timer: ReturnType<typeof setTimeout>;
     const check = () => {
       const remaining = link.expiresAtMs - BigInt(Date.now());
@@ -206,7 +206,7 @@ export function MobilePartnerNetworkInviteSettings({ api, colors, locale, room, 
   }, [link, m.issuedExpired]);
   const act = async (choice: "invite" | "copy" | "close" | "revoke" | "cancel" | "confirm") => {
     if (disabled || flight.current || current.current !== action) return;
-    if (link && link.expiresAtMs <= BigInt(Date.now())) { retire(m.issuedExpired); return; }
+    if (link?.expiresAtMs && link.expiresAtMs <= BigInt(Date.now())) { retire(m.issuedExpired); return; }
     if (choice === "close") { retire(); return; }
     setNotice(undefined); setError(undefined);
     if (choice === "revoke" || choice === "cancel") { setConfirming(choice === "revoke"); return; }
@@ -217,16 +217,17 @@ export function MobilePartnerNetworkInviteSettings({ api, colors, locale, room, 
     try {
       if (choice === "invite") {
         const request = issuing.current ??= create(contract.InvitePartnerNetworkRequestSchema,
-          { ...target, operationId: randomUUID(), reusable: false, lifetimeMs: 86_400_000n });
+          { ...target, operationId: randomUUID(), ...(room.publicAddress ? { publicAddress: room.publicAddress, reusable: true, lifetimeMs: 0n }
+            : { reusable: false, lifetimeMs: 86_400_000n }) });
         const result = await api.invitePartnerNetwork(request, { signal });
         if (signal.aborted) return;
         if (!result.link || !contract.matchesPartnerNetworkInvitation(request, result)) { setError(m.inviteInvalid); return; }
         issuing.current = undefined;
-        if (result.link.expiresAtMs <= BigInt(Date.now())) { retire(m.issuedExpired); return; }
+        if (result.link.expiresAtMs && result.link.expiresAtMs <= BigInt(Date.now())) { retire(m.issuedExpired); return; }
         setIssued(result);
       } else if (choice === "copy" && issued && link) {
         const copied = await Clipboard.setStringAsync(issued.invitation);
-        if (signal.aborted || link.expiresAtMs <= BigInt(Date.now())) return;
+        if (signal.aborted || link.expiresAtMs && link.expiresAtMs <= BigInt(Date.now())) return;
         if (copied) setNotice(m.inviteCopied);
         else setError(m.inviteCopyFailed);
       } else if (choice === "confirm" && confirming && link) {
@@ -257,13 +258,14 @@ export function MobilePartnerNetworkInviteSettings({ api, colors, locale, room, 
       <Text style={{ color: colors.ink }}>{label}</Text>
     </Pressable>;
   return <View style={styles.invitation}>
+    {!!room.publicAddress && <Text style={{ color: colors.ink }}>{m.groupAddress} · {room.publicAddress}</Text>}
     {issued && link ? <>
-      <Text style={{ color: colors.ink }}>{m.singleUseInvite.replace("{date}", new Date(Number(link.expiresAtMs)).toLocaleString(locale))}</Text>
+      <Text style={{ color: colors.ink }}>{link.publicAddress ? m.permanent : m.singleUseInvite.replace("{date}", new Date(Number(link.expiresAtMs)).toLocaleString(locale))}</Text>
       <Text style={{ color: colors.muted }} numberOfLines={2} ellipsizeMode="middle">{issued.invitation}</Text>
       {confirming ? <>
         <Text style={{ color: colors.ink }}>{m.revokeInvitePrompt}</Text>
         {button(m.cancel, "cancel")}{button(m.confirm, "confirm")}
-      </> : <>{button(m.copy, "copy")}{button(m.revoke, "revoke")}{button(m.close, "close")}</>}
+      </> : <>{button(m.copy, "copy")}{!link.publicAddress && button(m.revoke, "revoke")}{button(m.close, "close")}</>}
     </> : button(m.invite, "invite")}
     {pending && <ActivityIndicator color={colors.accent} />}
     {notice && <Text accessibilityLiveRegion="polite" style={{ color: colors.ink }}>{notice}</Text>}

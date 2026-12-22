@@ -156,6 +156,50 @@ describe("Built-in conversation authority and execution", () => {
     await f.manage("set-role", f.joined.selfId, "member");
     await expect(f.foreign.manage(reset, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
+  it("pins a public group address to its original Host and retires requests when it is republished", async () => {
+    const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
+    const revision = () => BigInt(f.host.storage.get(roomId).revision);
+    const publish = (name: string) => f.manage("public-address", "", name);
+    const request = () => create(contract.InvitePartnerNetworkRequestSchema,
+      { ...target, expectedRevision: revision(), operationId: crypto.randomUUID(), reusable: true, publicAddress: "project-team" });
+    await expect(publish("-invalid")).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, expectedRevision: revision(),
+      action: "public-address", value: "project-team", operationId: "foreign-address" }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await f.manage("join-verification", "", "approval");
+    await publish("project-team");
+    const other = (await f.owner.createPartnerNetwork({ operationId: "second-room", name: "Another", displayName: "Owner",
+      partnerIds: [f.partner.id] })).room!;
+    await expect(f.owner.managePartnerNetwork({ roomId: other.id, expectedRevision: other.revision, operationId: "duplicate-address",
+      action: "public-address", value: "project-team" })).rejects.toMatchObject({ code: Code.Aborted });
+    const first = request(), result = await f.foreign.invite(first, authority());
+    expect(contract.matchesPartnerNetworkInvitation(first, result)).toBe(true);
+    expect(result.invitation).toMatch(/^joko:\/\/conversation\/g\/project-team#/u);
+    expect(f.host.inspect(result.invitation).room?.members).toEqual([]);
+    expect(() => f.host.inspect(result.invitation.replace("project-team", "project-two"))).toThrow();
+    await expect(f.manage("revoke-link", "", result.link!.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const home = new PartnerNetworkHome({ ...f.foreignOptions, directory: join(f.root, "third"), serverId: "third" });
+    await home.initialize(); cleanups.push(() => home.close());
+    const pending = await home.join(create(contract.JoinPartnerNetworkRequestSchema, { operationId: "request",
+      invitation: result.invitation, displayName: "Other", requestApproval: true }), authority());
+    expect(pending.myApplication).toMatchObject({ publicAddress: "project-team", inviterName: "", state: "pending" });
+    await publish("");
+    await publish("project-team");
+    expect(() => f.host.inspect(result.invitation)).toThrow();
+    expect((await home.refresh(authority()))[0]?.myApplication?.state).toBe("expired");
+    await expect(f.manage("approve-join", "", pending.joinId)).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(f.foreign.invite(first, authority())).rejects.toMatchObject({ code: Code.Aborted });
+    await f.manage("join-verification", "", "open");
+    const next = await f.foreign.invite(request(), authority());
+    expect(next.invitation).not.toBe(result.invitation);
+    const entered = await home.join(create(contract.JoinPartnerNetworkRequestSchema,
+      { operationId: "fresh", invitation: next.invitation, displayName: "Other" }), authority());
+    expect(contract.isJoinedPartnerNetworkGroup(entered)).toBe(true);
+    expect(f.host.inspect(next.invitation).link?.reusable).toBe(true);
+    f.host.storage.revokeForeignAccess(f.room.hostServerId);
+    expect(() => f.host.inspect(next.invitation)).toThrow();
+    expect(f.host.storage.get(roomId).publicAddress).toBeUndefined();
+  });
+
   it("recovers a lost join application without conferring membership or revealing it to other guests", async () => {
     const f = await fixture(), { id: roomId } = f.room;
     const revision = () => BigInt(f.host.storage.get(roomId).revision);

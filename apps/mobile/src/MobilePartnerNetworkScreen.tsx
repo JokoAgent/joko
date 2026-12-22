@@ -122,6 +122,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const m = contract.partnerNetworkMessages(locale), [rooms, setRooms] = useState<contract.PartnerNetworkRoom[]>(), [selected, setSelected] = useState<contract.PartnerNetworkRoom>();
   const [snapshot, setSnapshot] = useState<contract.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<contract.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [denied, setDenied] = useState(false), [busy, setBusy] = useState(false), [draft, setDraft] = useState(""), [mentions, setMentions] = useState<string[]>([]), [members, setMembers] = useState(false), [history, setHistory] = useState(false), [image, setImage] = useState<MobileComposerImageEditorSession>();
   const [retained, setRetained] = useState<readonly contract.PartnerNetworkOutboxEntry[]>([]), [journalReady, setJournalReady] = useState(false);
+  const [address, setAddress] = useState("");
   const [name, setName] = useState(""), [owned, setOwned] = useState<readonly MobilePartnerDirectoryProfile[]>([]);
   const [inviteOwner, setInviteOwner] = useState<string>();
   useLayoutEffect(() => {
@@ -593,7 +594,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={[styles.header, readingSurface]}>
     {button(mobileMessage(locale, "common.back"), back, false, backLabel)}
     {room?.avatarSha256 && picture(room, 32)}<Text accessibilityRole="header" testID={room && !room.joinId && !thread ? "partnerNetwork.hostedTitle." + room.id : undefined}
-      style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setName(room?.name ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>
+      style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setName(room?.name ?? ""); setAddress(room?.publicAddress ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>
     {error && <Text accessibilityRole="alert" style={[styles.notice, readingSurface, { color: colors.negative }]}>{error}</Text>}
     {failures.error && !error && <Text style={[styles.notice, readingSurface, { color: colors.muted }]}>{m.unavailable}</Text>}
     {!api && <Text style={[styles.notice, readingSurface, { color: colors.muted }]}>{m.unavailable}</Text>}
@@ -725,10 +726,19 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       {members && admin && !denied && room?.state === "active" && room.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={JSON.stringify([federatedPartnerNetworkPinId(room), room.selfId])}
         m={contract.partnerGroupMessages(locale)} colors={colors} busy={busy || !foreground || !api} revision={room.revision} avatar={room.avatarSha256} picture={picture(room)}
         update={(value, signal) => action("group-avatar", "", "", undefined, { value, signal })} />}
-      {members && api && foreground && room && (admin || room.allowMemberInvites) && room.joinVerification !== "closed" && snapshot?.room && contract.isJoinedPartnerNetworkGroup(room) &&
-        <MobilePartnerNetworkInviteSettings key={JSON.stringify([api.ownerKey, federatedPartnerNetworkPinId(room), room.selfId])}
+      {members && api && foreground && room && (admin || room.allowMemberInvites || room.publicAddress) && room.joinVerification !== "closed" && snapshot?.room && contract.isJoinedPartnerNetworkGroup(room) &&
+        <MobilePartnerNetworkInviteSettings key={JSON.stringify([api.ownerKey, federatedPartnerNetworkPinId(room), room.selfId, room.publicAddress])}
           api={api} room={room} colors={colors} locale={locale} busy={busy} refresh={() => { void load(); }} />}
       <TextInput accessibilityLabel={m.name} value={name} maxLength={120} onChangeText={setName} editable={admin && !busy && room?.state !== "dissolved"} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{admin && button(m.save, () => { void action("rename", "", name); }, busy || !name.trim() || name === room?.name)}
+      {admin && self?.role === "owner" && room?.state === "active" && room.publicAddress !== undefined && <>
+        <Text style={{ color: colors.ink }}>{m.groupAddress}</Text>
+        <TextInput accessibilityLabel={m.groupAddress} value={address} onChangeText={setAddress} maxLength={24} autoCapitalize="none"
+          autoCorrect={false} editable={!busy && room.joinVerification !== "closed"} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
+        <Text style={{ color: colors.muted }}>{m.addressHelp}</Text>
+        {button(m.publishGroupAddress, () => confirm("public-address", "", address, m.addressHelp),
+          busy || room.joinVerification === "closed" || address === room.publicAddress || !contract.validPartnerGroupAddress(address))}
+        {!!room.publicAddress && button(m.disableGroupAddress, () => confirm("public-address"), busy)}
+      </>}
       {admin && room?.state === "active" && !!room.joinVerification && <>
         <Text style={{ color: colors.ink }}>{m.joinVerification}</Text>
         {([["open", m.joinOpen], ["approval", m.joinApproval], ["closed", m.joinClosed]] as const).map(([value, label]) =>
@@ -741,6 +751,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         {snapshot && snapshot.pendingApplicationCount > snapshot.pendingApplications.length && <Text style={{ color: colors.muted }}>{m.reviewJoin}</Text>}
         {snapshot?.pendingApplications.map(application => <View key={application.id}>
           <Text style={{ color: colors.ink }}>{application.displayName}</Text>
+          {!!application.publicAddress && <Text style={{ color: colors.muted }}>{m.groupAddress} · {application.publicAddress}</Text>}
           {!!application.inviterName && <Text style={{ color: colors.muted }}>{m.invitedBy} · {application.inviterName}</Text>}
           {!!application.note && <Text style={{ color: colors.ink }}>{application.note}</Text>}
           <View style={styles.actions}>

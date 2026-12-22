@@ -146,6 +146,8 @@ message PartnerNetworkRoom {
   string join_verification = 33;
   // Only for the original applicant's local directory entry.
   PartnerNetworkJoinApplication my_application = 34;
+  // Empty means supported but not published. Missing on older authorities.
+  optional string public_address = 35;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;
@@ -197,12 +199,13 @@ message PartnerNetworkLink {
   string state = 3;
   uint64 expires_at_ms = 4;
   bool reusable = 5;
+  string public_address = 6;
 }
 message ListPartnerNetworkRequest {}
 message ListPartnerNetworkResponse { repeated PartnerNetworkRoom rooms = 1; }
 message CreatePartnerNetworkRequest { string operation_id = 1; string name = 2; string display_name = 3; repeated string partner_ids = 4; }
 message CreatePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
-message InvitePartnerNetworkRequest { string operation_id = 1; string room_id = 2; uint64 expected_revision = 3; bool reusable = 4; uint64 lifetime_ms = 5; string join_id = 6; }
+message InvitePartnerNetworkRequest { string operation_id = 1; string room_id = 2; uint64 expected_revision = 3; bool reusable = 4; uint64 lifetime_ms = 5; string join_id = 6; string public_address = 7; }
 message InvitePartnerNetworkResponse { PartnerNetworkLink link = 1; string invitation = 2; }
 message PreviewPartnerNetworkRequest { string invitation = 1; }
 message PreviewPartnerNetworkResponse { PartnerNetworkRoom room = 1; PartnerNetworkLink link = 2; }
@@ -222,6 +225,7 @@ message PartnerNetworkJoinApplication {
   uint64 created_at_ms = 6;
   uint64 expires_at_ms = 7;
   string inviter_name = 8;
+  string public_address = 9;
 }
 message ReviewPartnerNetworkJoinRequest {
   string action = 1;
@@ -343,7 +347,7 @@ message InspectPartnerNetworkResponse { PartnerNetworkRoom room = 1; PartnerNetw
 message GetPartnerNetworkOwnerControlsRequest { string room_id = 1; string join_id = 2; uint64 before_sequence = 3; string thread_root_id = 4; }
 message PublishPartnerNetworkActorResponse { PartnerNetworkMessage message = 1; }
 message GetPartnerNetworkExecutionResponse { PartnerNetworkExecution execution = 1; PartnerNetworkSnapshot snapshot = 2; }
-message PartnerNetworkGuestServiceInvitePartnerNetworkRequest { string operation_id = 1; string room_id = 2; uint64 expected_revision = 3; bool reusable = 4; uint64 lifetime_ms = 5; string join_id = 6; }
+message PartnerNetworkGuestServiceInvitePartnerNetworkRequest { string operation_id = 1; string room_id = 2; uint64 expected_revision = 3; bool reusable = 4; uint64 lifetime_ms = 5; string join_id = 6; string public_address = 7; }
 message PartnerNetworkGuestServiceInvitePartnerNetworkResponse { PartnerNetworkLink link = 1; string invitation = 2; }
 message PartnerNetworkGuestServiceGetPartnerNetworkRequest {
   string room_id = 1;

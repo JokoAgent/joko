@@ -81,6 +81,7 @@ export class PartnerNetworkHome {
     await remote.verify(auth.signal); this.#check(auth);
     const result = await remote.client.inspectPartnerNetwork({ invitation }, { signal: auth.signal }); this.#check(auth);
     if (!result.room || result.room.hostServerId !== parsed.serverId || !result.link || result.link.roomId !== result.room.id
+      || result.link.publicAddress !== (parsed.publicAddress ?? "") || parsed.publicAddress && (!result.link.reusable || result.link.expiresAtMs || result.room.members.length)
       || result.room.state !== "active" || result.link.state !== "active" || result.room.joinId || result.room.selfId) throw invalid();
     contract.taskShareOrigin(result.room.hostOrigin);
     if (result.room.myApplication || result.room.joinVerification && !["open", "approval", "closed"].includes(result.room.joinVerification)) throw invalid();
@@ -382,6 +383,7 @@ export class PartnerNetworkHome {
   #room(joinId: string, roomId: string): Joined { const row = this.#get(joinId); if (row.roomId !== roomId) throw denied(); return row; }
   #validateRoom(room: contract.PartnerNetworkRoom, row: Pick<Joined, "roomId" | "serverId" | "origin" | "memberId">): void {
     contract.taskShareOrigin(room.hostOrigin);
+    if (room.publicAddress && !contract.validPartnerGroupAddress(room.publicAddress)) throw invalid();
     if (room.myApplication || room.id !== row.roomId || room.hostServerId !== row.serverId || room.revision < 1n
       || room.selfId && room.selfId !== row.memberId || !["active", "archived", "dissolved"].includes(room.state)) throw invalid();
     if (room.avatarSha256 !== undefined && (!room.supportsGroupAvatar || !/^[a-f0-9]{64}$/u.test(room.avatarSha256))) throw invalid();

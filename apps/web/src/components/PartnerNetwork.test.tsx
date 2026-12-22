@@ -900,6 +900,20 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Group settings", view.element).click(); await settle(); });
     return async () => { await act(async () => { button("Invite people").click(); await settle(); }); };
   };
+  it("shares the published group address as a regular member without private link controls", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: { ...room, publicAddress: "project-team", allowMemberInvites: false, members: [{ ...room.members[0]!, role: "member" }, room.members[1]!] }
+    } }));
+    const invitation = "joko://conversation/g/project-team#original";
+    f.api.invitePartnerNetwork.mockResolvedValue(create(wire.InvitePartnerNetworkResponseSchema, {
+      invitation, link: { roomId: room.id, id: "original", publicAddress: "project-team", state: "active", reusable: true } }));
+    const invite = await openInvitations(f); await invite();
+    expect(f.api.invitePartnerNetwork.mock.calls[0]?.[0]).toMatchObject({ publicAddress: "project-team", reusable: true, lifetimeMs: 0n });
+    expect(document.querySelector<HTMLInputElement>("input[readonly]")?.value).toBe(invitation);
+    expect(document.body.textContent).not.toContain(m.revoke);
+    expect(document.body.textContent).not.toContain(m.publishGroupAddress);
+  });
   it("exposes only the original member invitation permission and hides companion enrollment", async () => {
     const f = setup();
     f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: {

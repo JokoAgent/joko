@@ -56,8 +56,18 @@ export function readPartnerMemberPhoto(owner: object, room: PartnerNetworkRoom, 
   return current.result;
 }
 
+export function validPartnerGroupAddress(value: string) {
+  return /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/u.test(value);
+}
+
 export function matchesPartnerNetworkInvitation(request: InvitePartnerNetworkRequest, result: InvitePartnerNetworkResponse): boolean {
   const link = result.link;
+  if (request.publicAddress || link?.publicAddress) {
+    return !!link?.id && link.roomId === request.roomId && link.state === "active" && validPartnerGroupAddress(request.publicAddress)
+      && link.publicAddress === request.publicAddress && link.reusable && !link.expiresAtMs && request.reusable && !request.lifetimeMs
+      && result.invitation.length <= 2048 && result.invitation.startsWith("joko://conversation/g/" + request.publicAddress + "#")
+      && /^[A-Za-z0-9_-]+$/u.test(result.invitation.split("#")[1]!) && result.invitation.split("#").length === 2;
+  }
   return !!link?.id && link.roomId === request.roomId && link.state === "active" && link.reusable === request.reusable
     && (link.expiresAtMs > 0n && link.expiresAtMs <= 8_640_000_000_000_000n || link.expiresAtMs === 0n && request.reusable && !request.lifetimeMs)
     && result.invitation.length <= 2048 && /^joko:\/\/conversation\/join#[A-Za-z0-9_-]+$/u.test(result.invitation);
@@ -169,6 +179,8 @@ export function partnerNetworkQueueWindow(steps: readonly { readonly status: str
 export function partnerNetworkMessages(locale: string) {
   return locale === "zh-CN" ? {
     hiddenGroups: "已隐藏的群聊", hiddenEmpty: "没有已隐藏的群聊", restoreList: "恢复到列表",
+    groupAddress: "公开群地址", publishGroupAddress: "发布群地址", disableGroupAddress: "停用公开地址",
+    addressHelp: "3 至 24 位小写字母或数字，可在中间使用连字符。任何取得链接的人都能按当前入群规则加入或申请。更换地址会令旧链接失效。",
     joinVerification: "入群验证", joinOpen: "持邀请可直接加入", joinApproval: "需要管理员批准", joinClosed: "暂停入群",
     joinRequests: "入群申请", requestJoin: "申请加入", joinNote: "申请说明（选填）", withdrawJoin: "撤回申请", dismissJoin: "移除申请记录",
     joinPending: "等待管理员批准", joinRejected: "入群申请已被拒绝", joinExpired: "入群申请已失效", joinWithdrawn: "已撤回入群申请",
@@ -193,6 +205,8 @@ export function partnerNetworkMessages(locale: string) {
     addPartner: "邀请我的伙伴", removePartner: "带走我的伙伴", access: "伙伴群授权", accessNone: "仅主人使用", accessChat: "仅聊天", accessReadOnlyProject: "项目只读", accessAuto: "自动权限（不含完全免审批）", accessTools: "使用已有工具与私人资料", accessReadOnlyProjectWarning: "本群成员可让这个伙伴只读查看本群已绑定的本地项目目录，不能修改文件、执行命令、访问私人资料或导出工作区文件；回复对全群可见。", accessAutoWarning: "本群成员可让这个伙伴在自动权限上限内使用工具（不会继承主人的完全免审批），结果对全群可见。已经完成的外部操作无法撤销。", accessWarning: "本群成员可使用这个伙伴已有的工具与私人资料，结果对全群可见。原有审批仍有效，已经完成的外部操作无法撤销。", revoke: "撤销此链接", linkRevoked: "邀请链接已撤销", expires: "到期时间", reusable: "允许多次加入", oneDay: "一天", thirtyDays: "30 天", permanent: "有效期", stopped: "已停止", stop: "停止", continue: "继续讨论", quote: "引用回复", thread: "创建话题", replies: "话题", copy: "复制", reaction: "表情回应", attachment: "附件", upload: "添加附件", download: "下载", clearQuote: "取消引用", everyone: "所有人", mentions: "点名成员", replyMode: "回复方式", all: "大家都可以接话", mentioned: "只回复被点名的消息", speakingMode: "发言方式", auto: "同时想", sequential: "轮流说", executionFailed: "伙伴未能完成回复，可重新发消息或继续讨论。", destructive: "此操作会停止相关执行。历史按成员权限保留。", removed: "已退出", privateContext: "只有伙伴的主人能修改它的群授权。", joining: "加入结果待确认，请使用原邀请与同一次请求重试。"
   } : {
     hiddenGroups: "Hidden groups", hiddenEmpty: "No hidden groups", restoreList: "Restore to list",
+    groupAddress: "Public group address", publishGroupAddress: "Publish group address", disableGroupAddress: "Disable public address",
+    addressHelp: "Use 3–24 lowercase letters or digits, with optional internal hyphens. Anyone with the link may join or apply under the current rules. Changing it retires the previous link.",
     joinVerification: "Joining the group", joinOpen: "Anyone with an invitation", joinApproval: "Manager approval required", joinClosed: "Joining paused",
     joinRequests: "Join requests", requestJoin: "Request to join", joinNote: "Note for managers (optional)", withdrawJoin: "Withdraw request", dismissJoin: "Dismiss request",
     joinPending: "Waiting for manager approval", joinRejected: "Join request declined", joinExpired: "Join request expired", joinWithdrawn: "Join request withdrawn",

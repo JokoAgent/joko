@@ -30,6 +30,7 @@ export interface NetworkRoom {
   singleSpeaker?: boolean; allowMentionAllPartners?: boolean; avatarSha256?: string;
   allowMemberInvites?: boolean; allowMemberPartners?: boolean;
   joinVerification?: "open" | "approval" | "closed";
+  publicAddress?: string; publicAddressId?: string;
 }
 export interface NetworkAttachment { id: string; name: string; mediaType: string; sizeBytes: number; }
 export interface NetworkTaskCard {
@@ -47,10 +48,10 @@ export interface NetworkMessage {
 }
 interface JoinIdentity { homeServerId: string; displayName: string; credentialDigest: string; }
 interface JoinApplication extends JoinIdentity {
-  id: string; roomId: string; linkDigest: string; note: string; inviterName: string;
+  id: string; roomId: string; linkDigest: string; note: string; publicAddress?: string; inviterName: string;
   state: "pending" | "approved" | "rejected" | "expired" | "withdrawn"; createdAt: number; expiresAt: number;
 }
-export interface NetworkLink { issuerId?: string; issuerRevision?: number; id: string; roomId: string; state: "active" | "revoked" | "consumed"; digest: string; expiresAt: number | null; reusable: boolean; }
+export interface NetworkLink { publicAddress?: string; issuerId?: string; issuerRevision?: number; id: string; roomId: string; state: "active" | "revoked" | "consumed"; digest: string; expiresAt: number | null; reusable: boolean; }
 export interface NetworkReader { format: 1; actorId: string; threadRootId: string; readSequence: number; following: boolean; }
 interface NetworkFailureReader { baseline: number; dismissed: string[]; }
 export interface NetworkExecution {
@@ -70,6 +71,11 @@ const SCOPE = "partner-network.v1";
 const DEFAULT_IDLE_GUEST_REPLIES = 5;
 const MAX_IDLE_GUEST_REPLIES = 50;
 const clone = <T>(value: T): T => structuredClone(value);
+const groupAddress = /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/u;
+export function publicGroupLinkIdentity(address: string, id: string) {
+  if (!groupAddress.test(address) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(id)) throw new PartnerNetworkStoreError("invalid");
+  return "group-address:" + address + ":" + id;
+}
 export const networkHash = (value: unknown): string => operationBodyHash(value).slice("sha256:".length);
 export function networkIdentity(value: string): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(value)) throw new PartnerNetworkStoreError("invalid"); return value;
@@ -126,6 +132,7 @@ export class PartnerNetworkStore {
         if (room.hostServerId !== serverId) throw new PartnerNetworkStoreError("invalid");
         const foreign = new Set(room.members.filter(actor => actor.homeServerId !== serverId).map(actor => actor.id));
         let changed = false;
+        if (room.publicAddress) { delete room.publicAddress; delete room.publicAddressId; changed = true; }
         for (const actor of room.members) if (foreign.has(actor.id) && (actor.state === "joined" || actor.credentialDigest)) {
           actor.state = "removed"; actor.credentialDigest = ""; actor.guestAccess = "none"; actor.accessRevision++;
           members++; changed = true;
@@ -144,6 +151,8 @@ export class PartnerNetworkStore {
   #check(room: NetworkRoom): NetworkRoom {
     if (room.format !== 1 || !Number.isSafeInteger(room.revision) || room.revision < 1 || !Array.isArray(room.members)
       || !["active", "archived", "dissolved"].includes(room.state) || !Number.isSafeInteger(room.latestSequence) || room.latestSequence < 0
+      || (room.publicAddress !== undefined || room.publicAddressId !== undefined)
+        && (!room.publicAddress || !room.publicAddressId || !publicGroupLinkIdentity(room.publicAddress, room.publicAddressId))
       || room.joinVerification !== undefined && !["open", "approval", "closed"].includes(room.joinVerification)
       || room.allowMemberInvites !== undefined && typeof room.allowMemberInvites !== "boolean"
       || room.allowMemberPartners !== undefined && typeof room.allowMemberPartners !== "boolean"
@@ -231,6 +240,28 @@ export class PartnerNetworkStore {
       return this.#put("host", `room:${room.id}`, room);
     });
   }
+  publicLink(roomId: string, actorId: string, expectedRevision: number, address: string): NetworkLink {
+    const { room } = this.assertJoined(roomId, actorId);
+    this.#active(room); this.#revision(room, expectedRevision);
+    if (!room.publicAddressId || !address || room.publicAddress !== address || room.joinVerification === "closed") throw new PartnerNetworkStoreError("denied");
+    return this.link(networkHash(publicGroupLinkIdentity(address, room.publicAddressId)));
+  }
+  #publish(room: NetworkRoom, address: string) {
+    if (address && !groupAddress.test(address)) throw new PartnerNetworkStoreError("invalid");
+    if (room.publicAddress === address) return;
+    if (address && this.list().some(item => item.publicAddress === address && item.id !== room.id)) throw new PartnerNetworkStoreError("changed");
+    if (room.publicAddress && room.publicAddressId) {
+      const digest = networkHash(publicGroupLinkIdentity(room.publicAddress, room.publicAddressId));
+      const link = this.#get<NetworkLink>("host", "link:" + digest);
+      if (link) this.#put("host", "link:" + digest, { ...link, state: "revoked" });
+      delete room.publicAddress; delete room.publicAddressId;
+    }
+    if (!address) return;
+    room.publicAddress = address; room.publicAddressId = randomUUID();
+    const digest = networkHash(publicGroupLinkIdentity(address, room.publicAddressId));
+    this.#put("host", "link:" + digest, { id: room.publicAddressId, roomId: room.id, publicAddress: address,
+      digest, state: "active", reusable: true, expiresAt: null } satisfies NetworkLink);
+  }
   assertCanInvite(roomId: string, actorId: string) {
     const { room, actor } = this.assertJoined(roomId, actorId);
     this.#active(room);
@@ -260,7 +291,10 @@ export class PartnerNetworkStore {
     const link = this.#get<NetworkLink>("host", `link:${digest}`); if (!link || !/^[a-f0-9]{64}$/u.test(digest)) throw new PartnerNetworkStoreError("not_found");
     if (link.state !== "active") throw new PartnerNetworkStoreError("denied", "This invitation has been used or revoked.");
     if (link.expiresAt !== null && link.expiresAt <= this.now()) throw new PartnerNetworkStoreError("expired", "This invitation has expired.");
-    this.#active(this.get(link.roomId)); return clone(link);
+    const room = this.get(link.roomId); this.#active(room);
+    if (link.publicAddress && (room.publicAddress !== link.publicAddress || room.publicAddressId !== link.id
+      || room.joinVerification === "closed")) throw new PartnerNetworkStoreError("denied");
+    return clone(link);
   }
   accept(input: { operationId: string; linkDigest: string; homeServerId: string; displayName: string; credentialDigest: string }): { room: NetworkRoom; memberId: string } {
     const actorId = networkHumanId(input.homeServerId), oldLink = this.#get<NetworkLink>("host", `link:${input.linkDigest}`);
@@ -333,6 +367,7 @@ export class PartnerNetworkStore {
       const now = this.now();
       const application: JoinApplication = { id: input.id, roomId: room.id, linkDigest: link.digest, homeServerId: input.homeServerId,
         credentialDigest: input.credentialDigest, state: "pending", createdAt: now, expiresAt: link.expiresAt ?? 0,
+        ...(link.publicAddress ? { publicAddress: link.publicAddress } : {}),
         inviterName: room.members.find(member => member.id === link.issuerId)?.name ?? "",
         displayName: networkText(input.displayName.trim(), 128), note: networkText(input.note.trim(), 200, true) };
       this.#put(room.id, key, application);
@@ -406,13 +441,18 @@ export class PartnerNetworkStore {
           break;
         case "archive": room.state = "archived"; this.plans.stop(room.id); this.#cancel(room.id); break;
         case "restore": room.state = "active"; break;
-        case "dissolve": if (actor.role !== "owner") throw new PartnerNetworkStoreError("denied"); room.state = "dissolved"; this.plans.stop(room.id); this.#cancel(room.id); break;
+        case "dissolve": if (actor.role !== "owner") throw new PartnerNetworkStoreError("denied"); this.#publish(room, ""); room.state = "dissolved"; this.plans.stop(room.id); this.#cancel(room.id); break;
         case "leave": this.#remove(room, actor); break;
         case "remove-member": if (!target || target.kind !== "human" || target.role === "owner" || actor.role === "admin" && target.role === "admin") throw new PartnerNetworkStoreError("denied"); this.#remove(room, target); target.state = "removed"; target.credentialDigest = ""; target.guestAccess = "none"; break;
         case "set-role": if (actor.role !== "owner" || !target || target.kind !== "human" || target.state !== "joined" || !["owner", "admin", "member"].includes(input.value)) throw new PartnerNetworkStoreError("denied");
           if (target.id === actor.id && input.value !== "owner" && room.members.filter(member => member.role === "owner" && member.state === "joined").length < 2) throw new PartnerNetworkStoreError("denied", "Transfer ownership or dissolve the group before leaving.");
           target.role = input.value as NetworkActor["role"]; if (input.value === "owner" && target.id !== actor.id) actor.role = "member"; break;
         case "nickname": if (!target || target.id !== actor.id && target.ownerId !== actor.id) throw new PartnerNetworkStoreError("denied"); target.nickname = networkText(input.value.trim(), 128, true); break;
+        case "public-address":
+          this.#active(room);
+          if (actor.role !== "owner" || input.value && room.joinVerification === "closed") throw new PartnerNetworkStoreError("denied");
+          this.#publish(room, input.value);
+          break;
         case "join-verification":
           this.#active(room); this.#admin(actor);
           if (input.value !== "open" && input.value !== "approval" && input.value !== "closed") throw new PartnerNetworkStoreError("invalid");
@@ -475,6 +515,7 @@ export class PartnerNetworkStore {
         }
         case "revoke-link": { const link = this.#rows<NetworkLink>("host", "link:").find(item => item.roomId === room.id && item.id === input.value);
           if (!link) throw new PartnerNetworkStoreError("not_found");
+          if (link.publicAddress) throw new PartnerNetworkStoreError("denied");
           if (link.issuerId !== actor.id || link.issuerRevision !== actor.accessRevision) this.#admin(actor);
           this.#put("host", `link:${link.digest}`, { ...link, state: "revoked" }); break; }
         case "reply-mode": if (room.singleSpeaker || !["all", "mentioned"].includes(input.value)) throw new PartnerNetworkStoreError("invalid"); room.replyMode = input.value as NetworkRoom["replyMode"]; break;

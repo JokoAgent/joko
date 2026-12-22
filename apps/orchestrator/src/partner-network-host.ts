@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { PartnerNetworkStore, PartnerNetworkStoreError, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
+import { PartnerNetworkStore, PartnerNetworkStoreError, publicGroupLinkIdentity, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
   partnerNetworkIdleGuestRepliesPaused,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
@@ -18,7 +18,7 @@ export const networkDigest = (secret: string): string => networkHash(secret);
 function networkApplication(row: ReturnType<PartnerNetworkStore["reviewJoin"]>["application"]) {
   return create(contract.PartnerNetworkJoinApplicationSchema, { id: row.id, roomId: row.roomId,
     displayName: row.displayName, note: row.note, state: row.state, createdAtMs: BigInt(row.createdAt),
-    expiresAtMs: BigInt(row.expiresAt), inviterName: row.inviterName });
+    expiresAtMs: BigInt(row.expiresAt), inviterName: row.inviterName, publicAddress: row.publicAddress ?? "" });
 }
 export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): contract.PartnerNetworkRoom {
   const self = room.members.find(member => member.id === selfId);
@@ -29,6 +29,7 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt), unread: self !== undefined && self.unreadSequence > self.readSequence,
     organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
+    ...(self?.state === "joined" && room.state === "active" ? { publicAddress: room.publicAddress ?? "" } : {}),
     joinVerification: room.joinVerification ?? "open", allowMemberInvites: room.allowMemberInvites === true, allowMemberPartners: room.allowMemberPartners !== false,
     supportsOccupiedExecutionClaims: true, supportsAutoGuestAccess: true, supportsGroupAvatar: true, supportsMemberAvatar: true,
     ...(self?.state === "joined" && room.state !== "dissolved" && room.avatarSha256 ? { avatarSha256: room.avatarSha256 } : {}) });
@@ -62,12 +63,16 @@ export function buildPartnerNetworkInvitation(input: { origin: string; serverId:
   if (!/^[A-Za-z0-9_-]{43}$/u.test(input.secret)) throw new PartnerNetworkStoreError("invalid");
   return `joko://conversation/join#${Buffer.from(JSON.stringify([origin, input.serverId, input.secret, contract.taskShareEndpointPublicKey(input.endpointPublicKey)])).toString("base64url")}`;
 }
-export function parsePartnerNetworkInvitation(input: string): { origin: string; serverId: string; secret: string; endpointPublicKey: string } {
+export function parsePartnerNetworkInvitation(input: string): { origin: string; serverId: string; secret: string; endpointPublicKey: string; publicAddress?: string } {
   try {
-    if (input.length > 2048 || !/^joko:\/\/conversation\/join#[A-Za-z0-9_-]+$/u.test(input)) throw new Error();
+    if (input.length > 2048) throw new Error();
+    const match = /^joko:\/\/conversation\/(?:join|g\/([a-z0-9-]{3,24}))#[A-Za-z0-9_-]+$/u.exec(input);
+    if (!match) throw new Error();
+    const publicAddress = match[1];
     const parsed = JSON.parse(Buffer.from(input.slice(input.indexOf("#") + 1), "base64url").toString("utf8")) as unknown;
-    if (!Array.isArray(parsed) || parsed.length !== 4 || !parsed.every(value => typeof value === "string") || !/^[A-Za-z0-9_-]{43}$/u.test(parsed[2]!)) throw new Error();
-    return { origin: contract.taskShareOrigin(parsed[0]!), serverId: networkIdentity(parsed[1]!), secret: parsed[2]!, endpointPublicKey: contract.taskShareEndpointPublicKey(parsed[3]!) };
+    if (!Array.isArray(parsed) || parsed.length !== 4 || !parsed.every(value => typeof value === "string") || !publicAddress && !/^[A-Za-z0-9_-]{43}$/u.test(parsed[2]!)) throw new Error();
+    const secret = publicAddress ? publicGroupLinkIdentity(publicAddress, parsed[2]!) : parsed[2]!;
+    return { origin: contract.taskShareOrigin(parsed[0]!), serverId: networkIdentity(parsed[1]!), secret, ...(publicAddress ? { publicAddress } : {}), endpointPublicKey: contract.taskShareEndpointPublicKey(parsed[3]!) };
   } catch { throw new ConnectError("The invitation is incomplete or invalid.", Code.InvalidArgument); }
 }
 
@@ -118,6 +123,13 @@ export class PartnerNetworkHost {
       serverId: this.options.serverId, origin: this.#origin(), partners: request.partnerIds.map(id => this.options.partner(id)) }), this.selfId);
   }
   invite(request: contract.InvitePartnerNetworkRequest, actorId: string): contract.InvitePartnerNetworkResponse {
+    if (request.publicAddress) {
+      if (!request.reusable || request.lifetimeMs) throw new PartnerNetworkStoreError("invalid");
+      const link = this.storage.publicLink(request.roomId, actorId, networkInteger(request.expectedRevision), request.publicAddress);
+      const target = [this.#origin(), this.options.serverId, link.id, this.options.endpointPublicKey];
+      const invitation = "joko://conversation/g/" + request.publicAddress + "#" + Buffer.from(JSON.stringify(target)).toString("base64url");
+      return create(contract.InvitePartnerNetworkResponseSchema, { link: networkLink(link), invitation });
+    }
     this.storage.assertCanInvite(request.roomId, actorId);
     const key = networkHash([request.roomId, actorId, request.operationId]), fingerprint = networkHash([request.roomId, actorId, request.expectedRevision.toString(), request.reusable, request.lifetimeMs.toString()]);
     const old = this.#invites.get(key);
@@ -139,7 +151,7 @@ export class PartnerNetworkHost {
     if (parsed.serverId !== this.options.serverId || parsed.endpointPublicKey !== this.options.endpointPublicKey) throw new PartnerNetworkStoreError("denied");
     const link = this.storage.link(networkDigest(parsed.secret)), room = this.storage.get(link.roomId);
     // Preview reveals the group name and inviter only; no history or other members.
-    const preview = this.#room({ ...room, members: room.members.filter(member => member.kind === "human" && (link.issuerId ? member.id === link.issuerId : member.role === "owner")) }, "");
+    const preview = this.#room({ ...room, members: link.publicAddress ? [] : room.members.filter(member => member.kind === "human" && (link.issuerId ? member.id === link.issuerId : member.role === "owner")) }, "");
     return create(contract.PreviewPartnerNetworkResponseSchema, { room: preview, link: networkLink(link) });
   }
   accept(request: contract.AcceptPartnerNetworkRequest): contract.AcceptPartnerNetworkResponse {
