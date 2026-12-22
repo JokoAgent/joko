@@ -77,7 +77,8 @@ type HomeListProps = {
 };
 let homeListProps: HomeListProps;
 let showTaskTimelineRows: (() => void) | undefined;
-const setSessionPinned = vi.fn(async () => true);
+const setSessionPinned = vi.fn<MobileClient["setSessionPinned"]>(async () => true);
+const playTaskFeedback = vi.fn(async (_kind: string) => true);
 const acknowledgeSessionAttention = vi.fn<MobileClient["acknowledgeSessionAttention"]>(async () => true);
 const completeRetainedInboxTask = vi.fn<MobileClient["completeRetainedInboxTask"]>(async () => true);
 const setSessionSnooze = vi.fn<MobileClient["setSessionSnooze"]>(async () => true);
@@ -317,7 +318,7 @@ beforeAll(async () => {
     "expo-media-library", "expo-audio", "expo-network", "expo-secure-store", "expo-notifications", "expo-application"])
     vi.doMock(name, () => new Proxy({}, { get: (_object, key) => key === "then" ? undefined : () => undefined }));
   vi.doMock("expo-modules-core", () => ({ requireNativeModule: () => ({}),
-    requireOptionalNativeModule: (name: string) => name === "JokoHandheld" ? null : {},
+    requireOptionalNativeModule: (name: string) => name === "JokoHaptics" ? { play: playTaskFeedback } : name === "JokoHandheld" ? null : {},
     NativeModule: class {}, EventEmitter: class {} }));
   vi.doMock("expo", () => ({ requireOptionalNativeModule: () => null }));
   vi.doMock("./mobile-client", () => ({ MobileClient: class { constructor() { return client; } } }));
@@ -443,7 +444,7 @@ beforeEach(async () => {
   taskModelGroupTransport.mockReset();
   await newTaskDrafts.clear({ profileId: "profile" });
   vi.useFakeTimers();
-  for (const spy of [select, searchHome, scrollToIndex, scrollHomeTo, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, alert, reconcile, dismissUnconfirmed, refresh,
+  for (const spy of [select, playTaskFeedback, searchHome, scrollToIndex, scrollHomeTo, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, alert, reconcile, dismissUnconfirmed, refresh,
     writeClipboard, onNew, onSelect, onMenu, onOpenShare, runNavigation, onBack, onSearchFocus, onNavigated, newTaskFlush]) spy.mockClear();
   dimensions = { width: 390, height: 844, scale: 1, fontScale: 1 }; taskNavigationPort = undefined; finishDrawerClose = undefined;
   draftFlush.mockReset().mockImplementation(originalDraftFlush);
@@ -2295,10 +2296,16 @@ describe("actual Home navigation hosts", () => {
     expect(host.textContent).toContain("pin-receipt"); await press(message("receipt.check"));
     expect(reconcile).toHaveBeenCalledOnce();
     await option(message("common.unpin"));
-    expect(setSessionPinned).toHaveBeenCalledExactlyOnceWith("current", false);
+    expect(setSessionPinned).toHaveBeenCalledExactlyOnceWith("current", false, expect.any(Function));
+    expect(playTaskFeedback).not.toHaveBeenCalled();
+    const confirmPin = setSessionPinned.mock.calls[0]![2]!;
+    confirmPin();
+    confirmPin();
+    expect(playTaskFeedback).toHaveBeenCalledExactlyOnceWith("selection");
     await option(message("common.archive"));
     expect(prepareSessionArchive).toHaveBeenCalledExactlyOnceWith("current");
     expect(setSessionArchived).toHaveBeenCalledExactlyOnceWith("current", true, archiveConfirmation);
+    expect(playTaskFeedback.mock.calls).toEqual([["selection"], ["commit"]]);
     await option(message("common.rename"));
     await type(message("home.taskName"), "Renamed"); await press(message("common.rename"));
     expect(renameSession).toHaveBeenCalledExactlyOnceWith("current", "Renamed");
@@ -2306,6 +2313,15 @@ describe("actual Home navigation hosts", () => {
     expect(writeClipboard).toHaveBeenCalledExactlyOnceWith("joko://task/current?server=node");
     expect(host.textContent).toContain(message("actions.taskLinkCopied"));
     expect(runNavigation).not.toHaveBeenCalled(); expect(select).not.toHaveBeenCalled();
+  });
+
+  it("ignores a confirmed Home pin after switching connections", async () => {
+    await render();
+    await option(message("common.unpin"));
+    const confirmPin = setSessionPinned.mock.calls[0]![2]!;
+    await render({ state: { ...state, activeProfileId: "another-profile" } });
+    confirmPin();
+    expect(playTaskFeedback).not.toHaveBeenCalled();
   });
 
   it("keeps offline Home read-only and restores its original controls on reconnect", async () => {
