@@ -2,10 +2,26 @@ import { describe, expect, it } from "vitest";
 
 import { curatedModelsForHost, modelPreflight, recommendedModelsForHost } from "./curated-catalog.js";
 import { LLAMA_CPP_CATALOG, llamaCppCatalog, llamaCppRecommendation } from "./llama-cpp-catalog.js";
+import { publicModelReferenceForAlias } from "./public-model-reference.js";
+import { isPublicLocalModelReference } from "./local-catalog-registry.js";
 
 const GIB = 1024 ** 3;
 
 describe("curated local model catalog", () => {
+  it.each([
+    ["gpt-6.3-astra", "openai/gpt-6.3-astra"],
+    ["MiniMax-M4-Highspeed", "minimax/minimax-m4-highspeed"],
+    ["claude-mythos-5-2", "anthropic/claude-mythos-5-2"],
+    ["qwen4-35b-a3b", "qwen/qwen4-35b-a3b"],
+    ["muse-ember-1.1", "meta/muse-ember-1.1"]
+  ])("recognizes %s in display and local catalog settings without accepting a private namespace", (alias, ref) => {
+    expect(isPublicLocalModelReference(ref)).toBe(true);
+    expect(isPublicLocalModelReference(alias)).toBe(false);
+    expect(publicModelReferenceForAlias(ref)).toBe(ref);
+    expect(publicModelReferenceForAlias(alias)).toBe(ref);
+    expect(publicModelReferenceForAlias("private/" + alias)).toBeUndefined();
+  });
+
   it("uses the public base name before an explicit local name and preserves both native package catalogs", () => {
     const host = { platform: "linux" as const, arch: "x64" as const, totalMemoryBytes: 32 * GIB };
     const settings = { baseNames: { "qwen/qwen3.5-4b": "Public four" } };
