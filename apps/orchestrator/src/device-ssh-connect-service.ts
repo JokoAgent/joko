@@ -1,10 +1,10 @@
-import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import type { OperationalStore } from "@joko/store";
 import { ConnectionAuthenticationError, type ConnectionManager } from "./connection-manager.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
+import { DeviceSshSessions, type SshSessionCleanup } from "./device-ssh-sessions.js";
 import { deviceSshKey, publishDeviceSshKeys, type DeviceSshKey } from "./device-ssh-authorized-keys.js";
 
 const SCOPE = "device-ssh-access";
@@ -13,6 +13,7 @@ interface Settings {
   readonly enabled: boolean;
   readonly keys: readonly DeviceSshKey[];
   readonly pending: boolean;
+  readonly published?: readonly string[];
 }
 
 export class DeviceSshOwner {
@@ -20,6 +21,8 @@ export class DeviceSshOwner {
   #closed = false;
   readonly #unwatch: () => void;
   readonly #home?: string;
+  readonly #sessions: Pick<DeviceSshSessions, "end" | "byKey" | "supported">;
+  readonly #reports = new Map<string, SshSessionCleanup>();
 
   constructor(private readonly options: {
     readonly store: OperationalStore;
@@ -27,9 +30,11 @@ export class DeviceSshOwner {
     readonly peers: DevicePeerOwner;
     readonly home?: string;
     readonly platform?: NodeJS.Platform;
+    readonly sessions?: Pick<DeviceSshSessions, "end" | "byKey" | "supported">;
   }) {
     const platform = options.platform ?? process.platform;
     if (platform === "darwin" || platform === "linux") this.#home = options.home;
+    this.#sessions = options.sessions ?? new DeviceSshSessions();
     this.#unwatch = options.peers.onLocalDesktopRouteChanged(() => this.reconcileAuthorities());
   }
 
@@ -74,11 +79,12 @@ export class DeviceSshOwner {
 
   #view(id: string) {
     const { revision, state, remote } = this.#read(id);
-    return create(contract.DeviceSshAccessSchema, {
+    return {
       targetDeviceId: id, revision, supported: this.#home !== undefined, remoteControlEnabled: remote,
       enabled: state.enabled, pendingReconciliation: state.pending,
+      canEndSessions: this.#sessions.supported, canEndKeySessions: this.#sessions.byKey, lastCleanup: this.#reports.get(id),
       keys: state.keys.map(key => ({ label: key.label, fingerprint: key.fingerprint, controllerDeviceId: key.deviceId ?? "" }))
-    });
+    };
   }
 
   async #publish(id: string, revision: bigint, check: () => void): Promise<void> {
@@ -91,8 +97,11 @@ export class DeviceSshOwner {
         throw new ConnectError("SSH access changed during publication.", Code.Aborted);
       }
     };
+    const next = remote && state.enabled ? state.keys : [];
+    const published = next.map(key => key.fingerprint);
+    const lost = new Set(state.published?.filter(value => !published.includes(value)));
     try {
-      await publishDeviceSshKeys(this.#home, id, remote && state.enabled ? state.keys : [], current);
+      await publishDeviceSshKeys(this.#home, id, next, current);
       current();
     } catch (error) {
       if (this.#read(id).revision === revision && !state.pending) {
@@ -101,7 +110,15 @@ export class DeviceSshOwner {
       if (error instanceof ConnectError || error instanceof ConnectionAuthenticationError) throw error;
       return;
     }
-    if (state.pending) this.options.store.setSetting("service", SCOPE, id, { ...state, pending: false });
+    if (state.pending || lost.size || published.length !== (state.published?.length ?? 0)) {
+      this.options.store.setSetting("service", SCOPE, id, { ...state, published, pending: false });
+    }
+    if (lost.size && this.#sessions.byKey) {
+      this.#reports.set(id, await this.#sessions.end(lost, () => {
+        check();
+        if (this.#closed || this.#read(id).remote !== remote) throw new ConnectError("SSH access changed.", Code.Aborted);
+      }));
+    }
   }
 
   reconcileAuthorities(): void {
@@ -156,13 +173,20 @@ export class DeviceSshOwner {
               keys = keys.filter(key => key.fingerprint !== change.value);
               if (keys.length === state.keys.length) throw new ConnectError("Refresh the SSH key list.", Code.NotFound);
               break;
+            case "endAllSessions": {
+              if (!change.value || !this.#sessions.supported) throw new ConnectError("Session cleanup is unavailable.", Code.FailedPrecondition);
+              this.#reports.set(id, await this.#sessions.end("all", check));
+              check();
+              this.options.store.setSetting("service", SCOPE, id, state);
+              return this.#view(id);
+            }
             case "retry":
               if (!change.value) throw new ConnectError("Confirm the SSH retry.", Code.InvalidArgument);
               break;
             default: throw new ConnectError("Choose an SSH access change.", Code.InvalidArgument);
           }
           // Persist intent before touching authorized_keys. A failed removal must survive restart.
-          const saved = this.options.store.setSetting("service", SCOPE, id, { enabled, keys, pending: true });
+          const saved = this.options.store.setSetting("service", SCOPE, id, { ...state, enabled, keys, pending: true });
           await this.#publish(id, saved.revision, check);
           check();
           return this.#view(id);

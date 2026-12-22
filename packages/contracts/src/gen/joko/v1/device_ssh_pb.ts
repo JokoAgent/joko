@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/device_ssh.proto.
  */
 export const file_joko_v1_device_ssh: GenFile = /*@__PURE__*/
-  fileDesc("Chhqb2tvL3YxL2RldmljZV9zc2gucHJvdG8SB2pva28udjEiHAoaUmVhZERldmljZVNzaEFjY2Vzc1JlcXVlc3QizAEKD0RldmljZVNzaEFjY2VzcxIYChB0YXJnZXRfZGV2aWNlX2lkGAEgASgJEhAKCHJldmlzaW9uGAIgASgEEhEKCXN1cHBvcnRlZBgDIAEoCBIeChZyZW1vdGVfY29udHJvbF9lbmFibGVkGAQgASgIEg8KB2VuYWJsZWQYBSABKAgSHgoWcGVuZGluZ19yZWNvbmNpbGlhdGlvbhgGIAEoCBIpCgRrZXlzGAcgAygLMhsuam9rby52MS5EZXZpY2VTc2hBY2Nlc3NLZXkiVgoSRGV2aWNlU3NoQWNjZXNzS2V5EhMKC2ZpbmdlcnByaW50GAEgASgJEg0KBWxhYmVsGAIgASgJEhwKFGNvbnRyb2xsZXJfZGV2aWNlX2lkGAMgASgJIjQKD0FkZERldmljZVNzaEtleRISCgpwdWJsaWNfa2V5GAEgASgJEg0KBWxhYmVsGAIgASgJIsgBChxDaGFuZ2VEZXZpY2VTc2hBY2Nlc3NSZXF1ZXN0EhgKEHRhcmdldF9kZXZpY2VfaWQYASABKAkSGQoRZXhwZWN0ZWRfcmV2aXNpb24YAiABKAQSEQoHZW5hYmxlZBgDIAEoCEgAEicKA2FkZBgEIAEoCzIYLmpva28udjEuQWRkRGV2aWNlU3NoS2V5SAASHAoScmVtb3ZlX2ZpbmdlcnByaW50GAUgASgJSAASDwoFcmV0cnkYBiABKAhIAEIICgZjaGFuZ2UywgEKEERldmljZVNzaFNlcnZpY2USVAoTUmVhZERldmljZVNzaEFjY2VzcxIjLmpva28udjEuUmVhZERldmljZVNzaEFjY2Vzc1JlcXVlc3QaGC5qb2tvLnYxLkRldmljZVNzaEFjY2VzcxJYChVDaGFuZ2VEZXZpY2VTc2hBY2Nlc3MSJS5qb2tvLnYxLkNoYW5nZURldmljZVNzaEFjY2Vzc1JlcXVlc3QaGC5qb2tvLnYxLkRldmljZVNzaEFjY2Vzc2IGcHJvdG8z");
+  fileDesc("Chhqb2tvL3YxL2RldmljZV9zc2gucHJvdG8SB2pva28udjEiHAoaUmVhZERldmljZVNzaEFjY2Vzc1JlcXVlc3QivAIKD0RldmljZVNzaEFjY2VzcxIYChB0YXJnZXRfZGV2aWNlX2lkGAEgASgJEhAKCHJldmlzaW9uGAIgASgEEhEKCXN1cHBvcnRlZBgDIAEoCBIeChZyZW1vdGVfY29udHJvbF9lbmFibGVkGAQgASgIEg8KB2VuYWJsZWQYBSABKAgSHgoWcGVuZGluZ19yZWNvbmNpbGlhdGlvbhgGIAEoCBIpCgRrZXlzGAcgAygLMhsuam9rby52MS5EZXZpY2VTc2hBY2Nlc3NLZXkSGAoQY2FuX2VuZF9zZXNzaW9ucxgIIAEoCBIcChRjYW5fZW5kX2tleV9zZXNzaW9ucxgJIAEoCBI2CgxsYXN0X2NsZWFudXAYCiABKAsyIC5qb2tvLnYxLkRldmljZVNzaFNlc3Npb25DbGVhbnVwIsgCChtSZWFkRGV2aWNlU3NoQWNjZXNzUmVzcG9uc2USGAoQdGFyZ2V0X2RldmljZV9pZBgBIAEoCRIQCghyZXZpc2lvbhgCIAEoBBIRCglzdXBwb3J0ZWQYAyABKAgSHgoWcmVtb3RlX2NvbnRyb2xfZW5hYmxlZBgEIAEoCBIPCgdlbmFibGVkGAUgASgIEh4KFnBlbmRpbmdfcmVjb25jaWxpYXRpb24YBiABKAgSKQoEa2V5cxgHIAMoCzIbLmpva28udjEuRGV2aWNlU3NoQWNjZXNzS2V5EhgKEGNhbl9lbmRfc2Vzc2lvbnMYCCABKAgSHAoUY2FuX2VuZF9rZXlfc2Vzc2lvbnMYCSABKAgSNgoMbGFzdF9jbGVhbnVwGAogASgLMiAuam9rby52MS5EZXZpY2VTc2hTZXNzaW9uQ2xlYW51cCLKAgodQ2hhbmdlRGV2aWNlU3NoQWNjZXNzUmVzcG9uc2USGAoQdGFyZ2V0X2RldmljZV9pZBgBIAEoCRIQCghyZXZpc2lvbhgCIAEoBBIRCglzdXBwb3J0ZWQYAyABKAgSHgoWcmVtb3RlX2NvbnRyb2xfZW5hYmxlZBgEIAEoCBIPCgdlbmFibGVkGAUgASgIEh4KFnBlbmRpbmdfcmVjb25jaWxpYXRpb24YBiABKAgSKQoEa2V5cxgHIAMoCzIbLmpva28udjEuRGV2aWNlU3NoQWNjZXNzS2V5EhgKEGNhbl9lbmRfc2Vzc2lvbnMYCCABKAgSHAoUY2FuX2VuZF9rZXlfc2Vzc2lvbnMYCSABKAgSNgoMbGFzdF9jbGVhbnVwGAogASgLMiAuam9rby52MS5EZXZpY2VTc2hTZXNzaW9uQ2xlYW51cCJ4ChdEZXZpY2VTc2hTZXNzaW9uQ2xlYW51cBINCgVlbmRlZBgBIAEoDRIQCgh1bm1hcHBlZBgCIAEoDRIRCglyZW1haW5pbmcYAyABKA0SEwoLdW5hdmFpbGFibGUYBCABKAgSFAoMYWxsX3Nlc3Npb25zGAUgASgIIlYKEkRldmljZVNzaEFjY2Vzc0tleRITCgtmaW5nZXJwcmludBgBIAEoCRINCgVsYWJlbBgCIAEoCRIcChRjb250cm9sbGVyX2RldmljZV9pZBgDIAEoCSI0Cg9BZGREZXZpY2VTc2hLZXkSEgoKcHVibGljX2tleRgBIAEoCRINCgVsYWJlbBgCIAEoCSLkAQocQ2hhbmdlRGV2aWNlU3NoQWNjZXNzUmVxdWVzdBIYChB0YXJnZXRfZGV2aWNlX2lkGAEgASgJEhkKEWV4cGVjdGVkX3JldmlzaW9uGAIgASgEEhEKB2VuYWJsZWQYAyABKAhIABInCgNhZGQYBCABKAsyGC5qb2tvLnYxLkFkZERldmljZVNzaEtleUgAEhwKEnJlbW92ZV9maW5nZXJwcmludBgFIAEoCUgAEg8KBXJldHJ5GAYgASgISAASGgoQZW5kX2FsbF9zZXNzaW9ucxgHIAEoCEgAQggKBmNoYW5nZTLcAQoQRGV2aWNlU3NoU2VydmljZRJgChNSZWFkRGV2aWNlU3NoQWNjZXNzEiMuam9rby52MS5SZWFkRGV2aWNlU3NoQWNjZXNzUmVxdWVzdBokLmpva28udjEuUmVhZERldmljZVNzaEFjY2Vzc1Jlc3BvbnNlEmYKFUNoYW5nZURldmljZVNzaEFjY2VzcxIlLmpva28udjEuQ2hhbmdlRGV2aWNlU3NoQWNjZXNzUmVxdWVzdBomLmpva28udjEuQ2hhbmdlRGV2aWNlU3NoQWNjZXNzUmVzcG9uc2ViBnByb3RvMw");
 
 /**
  * @generated from message joko.v1.ReadDeviceSshAccessRequest
@@ -26,6 +26,8 @@ export const ReadDeviceSshAccessRequestSchema: GenMessage<ReadDeviceSshAccessReq
   messageDesc(file_joko_v1_device_ssh, 0);
 
 /**
+ * Keep these fields wire-compatible with the original Desktop settings snapshot.
+ *
  * @generated from message joko.v1.DeviceSshAccess
  */
 export type DeviceSshAccess = Message<"joko.v1.DeviceSshAccess"> & {
@@ -63,6 +65,21 @@ export type DeviceSshAccess = Message<"joko.v1.DeviceSshAccess"> & {
    * @generated from field: repeated joko.v1.DeviceSshAccessKey keys = 7;
    */
   keys: DeviceSshAccessKey[];
+
+  /**
+   * @generated from field: bool can_end_sessions = 8;
+   */
+  canEndSessions: boolean;
+
+  /**
+   * @generated from field: bool can_end_key_sessions = 9;
+   */
+  canEndKeySessions: boolean;
+
+  /**
+   * @generated from field: joko.v1.DeviceSshSessionCleanup last_cleanup = 10;
+   */
+  lastCleanup?: DeviceSshSessionCleanup | undefined;
 };
 
 /**
@@ -71,6 +88,167 @@ export type DeviceSshAccess = Message<"joko.v1.DeviceSshAccess"> & {
  */
 export const DeviceSshAccessSchema: GenMessage<DeviceSshAccess> = /*@__PURE__*/
   messageDesc(file_joko_v1_device_ssh, 1);
+
+/**
+ * @generated from message joko.v1.ReadDeviceSshAccessResponse
+ */
+export type ReadDeviceSshAccessResponse = Message<"joko.v1.ReadDeviceSshAccessResponse"> & {
+  /**
+   * @generated from field: string target_device_id = 1;
+   */
+  targetDeviceId: string;
+
+  /**
+   * @generated from field: uint64 revision = 2;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: bool supported = 3;
+   */
+  supported: boolean;
+
+  /**
+   * @generated from field: bool remote_control_enabled = 4;
+   */
+  remoteControlEnabled: boolean;
+
+  /**
+   * @generated from field: bool enabled = 5;
+   */
+  enabled: boolean;
+
+  /**
+   * @generated from field: bool pending_reconciliation = 6;
+   */
+  pendingReconciliation: boolean;
+
+  /**
+   * @generated from field: repeated joko.v1.DeviceSshAccessKey keys = 7;
+   */
+  keys: DeviceSshAccessKey[];
+
+  /**
+   * @generated from field: bool can_end_sessions = 8;
+   */
+  canEndSessions: boolean;
+
+  /**
+   * @generated from field: bool can_end_key_sessions = 9;
+   */
+  canEndKeySessions: boolean;
+
+  /**
+   * @generated from field: joko.v1.DeviceSshSessionCleanup last_cleanup = 10;
+   */
+  lastCleanup?: DeviceSshSessionCleanup | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ReadDeviceSshAccessResponse.
+ * Use `create(ReadDeviceSshAccessResponseSchema)` to create a new message.
+ */
+export const ReadDeviceSshAccessResponseSchema: GenMessage<ReadDeviceSshAccessResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_device_ssh, 2);
+
+/**
+ * @generated from message joko.v1.ChangeDeviceSshAccessResponse
+ */
+export type ChangeDeviceSshAccessResponse = Message<"joko.v1.ChangeDeviceSshAccessResponse"> & {
+  /**
+   * @generated from field: string target_device_id = 1;
+   */
+  targetDeviceId: string;
+
+  /**
+   * @generated from field: uint64 revision = 2;
+   */
+  revision: bigint;
+
+  /**
+   * @generated from field: bool supported = 3;
+   */
+  supported: boolean;
+
+  /**
+   * @generated from field: bool remote_control_enabled = 4;
+   */
+  remoteControlEnabled: boolean;
+
+  /**
+   * @generated from field: bool enabled = 5;
+   */
+  enabled: boolean;
+
+  /**
+   * @generated from field: bool pending_reconciliation = 6;
+   */
+  pendingReconciliation: boolean;
+
+  /**
+   * @generated from field: repeated joko.v1.DeviceSshAccessKey keys = 7;
+   */
+  keys: DeviceSshAccessKey[];
+
+  /**
+   * @generated from field: bool can_end_sessions = 8;
+   */
+  canEndSessions: boolean;
+
+  /**
+   * @generated from field: bool can_end_key_sessions = 9;
+   */
+  canEndKeySessions: boolean;
+
+  /**
+   * @generated from field: joko.v1.DeviceSshSessionCleanup last_cleanup = 10;
+   */
+  lastCleanup?: DeviceSshSessionCleanup | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ChangeDeviceSshAccessResponse.
+ * Use `create(ChangeDeviceSshAccessResponseSchema)` to create a new message.
+ */
+export const ChangeDeviceSshAccessResponseSchema: GenMessage<ChangeDeviceSshAccessResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_device_ssh, 3);
+
+/**
+ * @generated from message joko.v1.DeviceSshSessionCleanup
+ */
+export type DeviceSshSessionCleanup = Message<"joko.v1.DeviceSshSessionCleanup"> & {
+  /**
+   * @generated from field: uint32 ended = 1;
+   */
+  ended: number;
+
+  /**
+   * @generated from field: uint32 unmapped = 2;
+   */
+  unmapped: number;
+
+  /**
+   * @generated from field: uint32 remaining = 3;
+   */
+  remaining: number;
+
+  /**
+   * @generated from field: bool unavailable = 4;
+   */
+  unavailable: boolean;
+
+  /**
+   * @generated from field: bool all_sessions = 5;
+   */
+  allSessions: boolean;
+};
+
+/**
+ * Describes the message joko.v1.DeviceSshSessionCleanup.
+ * Use `create(DeviceSshSessionCleanupSchema)` to create a new message.
+ */
+export const DeviceSshSessionCleanupSchema: GenMessage<DeviceSshSessionCleanup> = /*@__PURE__*/
+  messageDesc(file_joko_v1_device_ssh, 4);
 
 /**
  * @generated from message joko.v1.DeviceSshAccessKey
@@ -99,7 +277,7 @@ export type DeviceSshAccessKey = Message<"joko.v1.DeviceSshAccessKey"> & {
  * Use `create(DeviceSshAccessKeySchema)` to create a new message.
  */
 export const DeviceSshAccessKeySchema: GenMessage<DeviceSshAccessKey> = /*@__PURE__*/
-  messageDesc(file_joko_v1_device_ssh, 2);
+  messageDesc(file_joko_v1_device_ssh, 5);
 
 /**
  * @generated from message joko.v1.AddDeviceSshKey
@@ -121,7 +299,7 @@ export type AddDeviceSshKey = Message<"joko.v1.AddDeviceSshKey"> & {
  * Use `create(AddDeviceSshKeySchema)` to create a new message.
  */
 export const AddDeviceSshKeySchema: GenMessage<AddDeviceSshKey> = /*@__PURE__*/
-  messageDesc(file_joko_v1_device_ssh, 3);
+  messageDesc(file_joko_v1_device_ssh, 6);
 
 /**
  * @generated from message joko.v1.ChangeDeviceSshAccessRequest
@@ -164,6 +342,12 @@ export type ChangeDeviceSshAccessRequest = Message<"joko.v1.ChangeDeviceSshAcces
      */
     value: boolean;
     case: "retry";
+  } | {
+    /**
+     * @generated from field: bool end_all_sessions = 7;
+     */
+    value: boolean;
+    case: "endAllSessions";
   } | { case: undefined; value?: undefined };
 };
 
@@ -172,7 +356,7 @@ export type ChangeDeviceSshAccessRequest = Message<"joko.v1.ChangeDeviceSshAcces
  * Use `create(ChangeDeviceSshAccessRequestSchema)` to create a new message.
  */
 export const ChangeDeviceSshAccessRequestSchema: GenMessage<ChangeDeviceSshAccessRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_device_ssh, 4);
+  messageDesc(file_joko_v1_device_ssh, 7);
 
 /**
  * Target-side controls require the local Desktop host proof. A paired
@@ -187,7 +371,7 @@ export const DeviceSshService: GenService<{
   readDeviceSshAccess: {
     methodKind: "unary";
     input: typeof ReadDeviceSshAccessRequestSchema;
-    output: typeof DeviceSshAccessSchema;
+    output: typeof ReadDeviceSshAccessResponseSchema;
   },
   /**
    * @generated from rpc joko.v1.DeviceSshService.ChangeDeviceSshAccess
@@ -195,7 +379,7 @@ export const DeviceSshService: GenService<{
   changeDeviceSshAccess: {
     methodKind: "unary";
     input: typeof ChangeDeviceSshAccessRequestSchema;
-    output: typeof DeviceSshAccessSchema;
+    output: typeof ChangeDeviceSshAccessResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_joko_v1_device_ssh, 0);

@@ -5,12 +5,13 @@ package joko.v1;
 // Target-side controls require the local Desktop host proof. A paired
 // connection alone cannot enable access, register a manual key or revoke it.
 service DeviceSshService {
-  rpc ReadDeviceSshAccess(ReadDeviceSshAccessRequest) returns (DeviceSshAccess);
-  rpc ChangeDeviceSshAccess(ChangeDeviceSshAccessRequest) returns (DeviceSshAccess);
+  rpc ReadDeviceSshAccess(ReadDeviceSshAccessRequest) returns (ReadDeviceSshAccessResponse);
+  rpc ChangeDeviceSshAccess(ChangeDeviceSshAccessRequest) returns (ChangeDeviceSshAccessResponse);
 }
 
 message ReadDeviceSshAccessRequest {}
 
+// Keep these fields wire-compatible with the original Desktop settings snapshot.
 message DeviceSshAccess {
   string target_device_id = 1;
   uint64 revision = 2;
@@ -19,6 +20,43 @@ message DeviceSshAccess {
   bool enabled = 5;
   bool pending_reconciliation = 6;
   repeated DeviceSshAccessKey keys = 7;
+  bool can_end_sessions = 8;
+  bool can_end_key_sessions = 9;
+  DeviceSshSessionCleanup last_cleanup = 10;
+}
+
+message ReadDeviceSshAccessResponse {
+  string target_device_id = 1;
+  uint64 revision = 2;
+  bool supported = 3;
+  bool remote_control_enabled = 4;
+  bool enabled = 5;
+  bool pending_reconciliation = 6;
+  repeated DeviceSshAccessKey keys = 7;
+  bool can_end_sessions = 8;
+  bool can_end_key_sessions = 9;
+  DeviceSshSessionCleanup last_cleanup = 10;
+}
+
+message ChangeDeviceSshAccessResponse {
+  string target_device_id = 1;
+  uint64 revision = 2;
+  bool supported = 3;
+  bool remote_control_enabled = 4;
+  bool enabled = 5;
+  bool pending_reconciliation = 6;
+  repeated DeviceSshAccessKey keys = 7;
+  bool can_end_sessions = 8;
+  bool can_end_key_sessions = 9;
+  DeviceSshSessionCleanup last_cleanup = 10;
+}
+
+message DeviceSshSessionCleanup {
+  uint32 ended = 1;
+  uint32 unmapped = 2;
+  uint32 remaining = 3;
+  bool unavailable = 4;
+  bool all_sessions = 5;
 }
 
 message DeviceSshAccessKey {
@@ -41,5 +79,6 @@ message ChangeDeviceSshAccessRequest {
     AddDeviceSshKey add = 4;
     string remove_fingerprint = 5;
     bool retry = 6;
+    bool end_all_sessions = 7;
   }
 }

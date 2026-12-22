@@ -94,7 +94,9 @@ describe("DesktopRemoteDesktopSettings", () => {
         if (change.case === "retry") pending = false;
       }
       return toBinary(DeviceSshAccessSchema, create(DeviceSshAccessSchema, {
-        supported: true, targetDeviceId: "original", enabled, revision, remoteControlEnabled: (await fixture.api.getState()).enabled,
+        supported: true, canEndSessions: true, canEndKeySessions: true,
+        lastCleanup: received.includes("endAllSessions") ? { ended: 2, remaining: 1, allSessions: true } : undefined,
+        targetDeviceId: "original", enabled, revision, remoteControlEnabled: (await fixture.api.getState()).enabled,
         pendingReconciliation: pending, keys: added ? [{ fingerprint: "SHA256:original", label: "desktop" }] : []
       }));
     });
@@ -123,6 +125,14 @@ describe("DesktopRemoteDesktopSettings", () => {
     await act(async () => button(host, "Retry").click());
     expect(received).toEqual(["enabled", "add", "removeFingerprint", "retry"]);
     expect(host.textContent).not.toContain("Removed keys may still work");
+    await act(async () => button(host, "End SSH sessions").click());
+    expect(host.textContent).toContain("Unsaved work may be lost.");
+    await act(async () => button(host, "Cancel").click());
+    expect(received).not.toContain("endAllSessions");
+    await act(async () => button(host, "End SSH sessions").click());
+    await act(async () => button(host, "Disconnect all SSH sessions").click());
+    expect(received.at(-1)).toBe("endAllSessions");
+    expect(host.textContent).toContain("Ended 2 · Still connected 1 · Unknown key 0");
   });
 
   it("uses the independent native opt-in revision and only enables terminals after Remote Desktop is enabled", async () => {

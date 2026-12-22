@@ -3,11 +3,12 @@ import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
-import { DeviceSshService } from "@joko/contracts";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { DeviceSshService, DeviceSshAccessSchema, ReadDeviceSshAccessResponseSchema, ChangeDeviceSshAccessResponseSchema } from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { createInProcessDevicePeerHarness } from "@joko/device-peer";
 import { OperationalStore } from "@joko/store";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { DeviceSshOwner } from "./device-ssh-connect-service.js";
@@ -27,7 +28,12 @@ async function fixture(platform: NodeJS.Platform = "linux") {
   const targetDeviceId = desktop.connection.deviceId;
   const harness = createInProcessDevicePeerHarness({ targetDeviceId, capabilities: ["remote_desktop"], agent: { handle: async () => ({ outcome: "completed", value: undefined }) } });
   peers.registerRoute(connections.authenticateDevicePeerAgent("Bearer " + hostKey), harness.transport);
-  const start = () => new DeviceSshOwner({ home, store, connections, peers, platform });
+  const end = vi.fn(async (keys: ReadonlySet<string> | "all", check: () => void) => {
+    check();
+    return { ended: 1, remaining: 0, unmapped: 0, unavailable: false, allSessions: keys === "all" };
+  });
+  const start = () => new DeviceSshOwner({ home, store, connections, peers, platform,
+    sessions: { supported: platform !== "win32", byKey: platform === "linux", end } });
   let owner = start();
   onTestFinished(async () => { await owner.dispose(); peers.shutdown(); store.close(); });
   const regular = { headers: { authorization: "Bearer " + desktop.authKey } };
@@ -35,7 +41,7 @@ async function fixture(platform: NodeJS.Platform = "linux") {
   const client = () => createClient(DeviceSshService, createRouterTransport(router => router.service(DeviceSshService, owner.service())));
   const publicKey = "ssh-ed25519 " + Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"),
     generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).subarray(-32)]).toString("base64");
-  return { home, file, store, client, regular, host, targetDeviceId, publicKey,
+  return { home, file, store, client, regular, host, targetDeviceId, publicKey, end,
     revoke: () => { connections.revokeDevice(targetDeviceId); owner.reconcileAuthorities(); },
     restart: async () => { await owner.dispose(); owner = start(); owner.reconcileAuthorities(); },
     remote: (enabled: boolean) => { store.setDeviceRemoteControlEnabled(targetDeviceId, enabled); owner.reconcileAuthorities(); },
@@ -50,6 +56,21 @@ async function fixture(platform: NodeJS.Platform = "linux") {
 }
 
 describe("desktop SSH access", () => {
+  it("preserves the original Desktop settings wire fields in both v1 replies", () => {
+    const original = create(DeviceSshAccessSchema, { targetDeviceId: "desktop", revision: 92n, remoteControlEnabled: true,
+      supported: true, enabled: true, pendingReconciliation: true, keys: [{ label: "owner", fingerprint: "key" }],
+      canEndSessions: true, canEndKeySessions: true, lastCleanup: { ended: 3, remaining: 2, unmapped: 1 } });
+    const wire = toBinary(DeviceSshAccessSchema, original);
+    const read = fromBinary(ReadDeviceSshAccessResponseSchema, wire);
+    const changed = fromBinary(ChangeDeviceSshAccessResponseSchema, wire);
+    expect(fromBinary(DeviceSshAccessSchema, toBinary(ReadDeviceSshAccessResponseSchema, read))).toEqual(original);
+    expect(fromBinary(DeviceSshAccessSchema, toBinary(ChangeDeviceSshAccessResponseSchema, changed))).toEqual(original);
+    for (const schema of [ReadDeviceSshAccessResponseSchema, ChangeDeviceSshAccessResponseSchema]) {
+      expect(schema.fields.map(field => [field.number, field.name, field.fieldKind])).toEqual(
+        DeviceSshAccessSchema.fields.map(field => [field.number, field.name, field.fieldKind]));
+    }
+  });
+
   it("binds manual keys to the private Desktop and original revision and reconciles remote control on restart", async () => {
     const f = await fixture();
     await expect(f.client().readDeviceSshAccess({}, f.regular)).rejects.toMatchObject({ code: Code.Unauthenticated });
@@ -71,7 +92,8 @@ describe("desktop SSH access", () => {
     expect(await readFile(f.file, "utf8")).toContain(f.publicKey);
     await expect(f.add(added.revision)).rejects.toMatchObject({ code: Code.AlreadyExists });
     f.remote(false);
-    expect((await f.read()).remoteControlEnabled).toBe(false);
+    expect(await f.read()).toMatchObject({ remoteControlEnabled: false, lastCleanup: { ended: 1, allSessions: false } });
+    expect(f.end).toHaveBeenCalledWith(new Set([added.keys[0]!.fingerprint]), expect.any(Function));
     expect(await readFile(f.file, "utf8")).toBe("");
     await f.restart();
     expect((await f.read()).keys).toHaveLength(1);
@@ -79,9 +101,10 @@ describe("desktop SSH access", () => {
     f.remote(true);
     await f.read();
     expect(await readFile(f.file, "utf8")).toContain(f.publicKey);
-    const removed = await f.client().changeDeviceSshAccess({ targetDeviceId: f.targetDeviceId, expectedRevision: added.revision,
+    const removed = await f.client().changeDeviceSshAccess({ targetDeviceId: f.targetDeviceId, expectedRevision: (await f.read()).revision,
       change: { case: "removeFingerprint", value: added.keys[0]!.fingerprint } }, f.host);
     expect(removed.keys).toEqual([]);
+    expect(f.end).toHaveBeenCalledTimes(2);
     expect(await readFile(f.file, "utf8")).toBe("");
     await expect(f.change(added.revision, true)).rejects.toMatchObject({ code: Code.Aborted });
   });
@@ -109,6 +132,21 @@ describe("desktop SSH access", () => {
     f.revoke();
     await expect(f.read()).rejects.toMatchObject({ code: Code.Unauthenticated });
     await expect.poll(() => readFile(f.file, "utf8")).toBe("");
+  });
+
+  it("requires explicit private confirmation to disconnect all sessions and refuses stale repeats", async () => {
+    const f = await fixture("darwin");
+    const request = { targetDeviceId: f.targetDeviceId, change: { case: "endAllSessions" as const, value: true } };
+    await expect(f.client().changeDeviceSshAccess(request, f.regular)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(f.client().changeDeviceSshAccess({ ...request, change: { ...request.change, value: false } }, f.host))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(f.end).not.toHaveBeenCalled();
+    await expect(f.client().changeDeviceSshAccess(request, f.host)).resolves.toMatchObject({
+      canEndSessions: true, canEndKeySessions: false, lastCleanup: { ended: 1, allSessions: true }
+    });
+    await expect(f.client().changeDeviceSshAccess(request, f.host)).rejects.toMatchObject({ code: Code.Aborted });
+    expect(f.end).toHaveBeenCalledOnce();
+    expect(f.end).toHaveBeenCalledWith("all", expect.any(Function));
   });
 
   it("does not publish keys on an unsupported target", async () => {

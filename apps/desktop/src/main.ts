@@ -274,7 +274,7 @@ import { DesktopRegionCapture, type RegionCaptureNode } from "./region-capture.j
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "./menu-bar.js";
 import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
 import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
-import { ChangeDeviceSshAccessRequestSchema, DeviceSshAccessSchema, DeviceSshService } from "@joko/contracts";
+import { ChangeDeviceSshAccessRequestSchema, ReadDeviceSshAccessResponseSchema, ChangeDeviceSshAccessResponseSchema, DeviceSshService } from "@joko/contracts";
 import { DesktopLocalAgentService, DevicePeerService, DeviceTerminalService, DeviceTerminalSettingsSchema, HelpService,
   ManageReceivedProviderShareNotesRequestSchema, ManageReceivedProviderShareNotesResponseSchema, ProviderSharingService,
   ManageProductFeedbackRequestSchema, ManageProductFeedbackResponseSchema, ProductFeedbackAction, SetDeviceTerminalSettingsRequestSchema,
@@ -9581,9 +9581,10 @@ function registerIpc(): void {
     if (bytes !== undefined) assertFocusedTrustedIpcSender(event);
     return withLocalDesktopHostTransport(event, document, async (transport, signal) => {
       const client = createClient(DeviceSshService, transport);
-      const state = bytes === undefined ? await client.readDeviceSshAccess({}, { signal })
-        : await client.changeDeviceSshAccess(fromBinary(ChangeDeviceSshAccessRequestSchema, bytes), { signal });
-      return toBinary(DeviceSshAccessSchema, state);
+      return bytes === undefined
+        ? toBinary(ReadDeviceSshAccessResponseSchema, await client.readDeviceSshAccess({}, { signal }))
+        : toBinary(ChangeDeviceSshAccessResponseSchema, await client.changeDeviceSshAccess(
+          fromBinary(ChangeDeviceSshAccessRequestSchema, bytes), { signal }));
     });
   });
   ipcMain.handle("joko:device-terminal:settings", async (event, occurrence: unknown, bytes: unknown) => {
