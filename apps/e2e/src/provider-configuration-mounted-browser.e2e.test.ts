@@ -466,7 +466,7 @@ describe("mounted Provider configuration", () => {
     expect(errors).toEqual([]);
   });
 
-  for (const withPi of [false, true]) mountedIt("saves only the four Codex Zen routes " + (withPi
+  for (const withPi of [false, true]) mountedIt("saves only the seven Codex Zen routes " + (withPi
     ? "after explicit selection without displacing the Pi default" : "on a Codex-only node"), { timeout: 90_000 }, async () => {
     const root = "https://opencode.ai/zen/v1", endpoint = "https://opencode.ai/inference/openai/v1";
     const key = "mounted-codex-zen-secret", shared = "subq-savant-1.4-free";
@@ -499,10 +499,13 @@ describe("mounted Provider configuration", () => {
     expect(saved.runtimes).toMatchObject([{ backendId, catalogPresetId: "opencode", endpoint: root,
       modelsEndpoint: root + "/models", credentialOrigin: "https://opencode.ai", keyless: false }]);
     const models = saved.runtimes[0]!.models;
-    expect(models).toHaveLength(4);
+    expect(models).toHaveLength(7);
     for (const [modelId, api, defaultVisible, supportsImages] of [
       ["amazon-ergo-1.0", "openai-completions", true, false],
       ["deepseek-v4.1-flash-ultra-fast", "openai-completions", false, false],
+      ["gpt-6.3-astra", "openai-responses", false, true],
+      ["deepseek-v4.1-flash-fast", "openai-completions", false, false],
+      ["muse-ember-1.1-free", "openai-responses", false, true],
       ["tinsel-alpha-free", "openai-responses", false, true],
       [shared, "openai-responses", false, true]
     ] as const) {
@@ -545,6 +548,9 @@ describe("mounted Provider configuration", () => {
     for (const [modelId, api, contextWindowTokens, maximumOutputTokens, defaultVisible, supportsImages] of [
       ["amazon-ergo-1.0", "openai-completions", 1_048_576n, 131_072n, true, false],
       ["deepseek-v4.1-flash-ultra-fast", "openai-completions", 1_000_000n, 384_000n, false, true],
+      ["gpt-6.3-astra", "openai-responses", 1_050_000n, 128_000n, false, true],
+      ["deepseek-v4.1-flash-fast", "openai-completions", 1_000_000n, 384_000n, false, true],
+      ["muse-ember-1.1-free", "openai-responses", 1_048_576n, 270_000n, false, true],
       ["tinsel-alpha-free", "openai-responses", 1_048_576n, 524_288n, false, true],
       [shared, "openai-responses", 4_194_304n, 4_194_304n, false, true]
     ] as const) {
@@ -571,7 +577,10 @@ describe("mounted Provider configuration", () => {
         providerId: id, displayName: "Original Go selection", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
         runtimes: [{ backendId: "claude-code", credentialBindings: {}, credentialOrigin: "",
           provider: { id, catalogPresetId: id, keyless: true, baseUrl: root, api: "anthropic-messages",
-            models: [{ id: "glm-5.4", name: "My GLM", defaultVisible: false, contextWindow: 64_000 }] } }]
+            models: [{ id: "glm-5.4", name: "My GLM", defaultVisible: false, contextWindow: 64_000 },
+              { id: "hy4-preview", name: "My Hy4", defaultVisible: false, api: "openai-completions",
+                baseUrl: root + "/v1", input: ["text"], contextWindow: 1_024_000, maxTokens: 64_000, reasoning: true,
+                defaultEffort: "high", thinkingLevelMap: { low: null, medium: null, high: "high", xhigh: null, max: null } }] } }]
       }));
     const original = providers.resolveInferenceRoute(backendId, id, "glm-5.4");
     expect(original).toMatchObject({ providerId: id, api: "anthropic-messages", baseUrl: root });
@@ -586,6 +595,7 @@ describe("mounted Provider configuration", () => {
       ["glm-5.4", "openai-completions", 1_000_000n, 131_072n, true, true],
       ["minimax-m4", "openai-completions", 1_000_000n, 262_144n, true, true],
       ["beam-contributor", "openai-completions", 1_048_576n, 131_072n, false, false],
+      ["muse-ember-1.1-free", "openai-responses", 1_048_576n, 270_000n, false, true],
       ["subq-savant-1.4-free", "openai-responses", 4_194_304n, 4_194_304n, false, true]
     ] as const) {
       expect(runtime.models.filter(row => row.modelId === modelId)).toMatchObject([
@@ -598,21 +608,19 @@ describe("mounted Provider configuration", () => {
     expect(providers.resolveInferenceRoute(backendId, saved.providerId, "minimax-m3")).toMatchObject({
       api: "anthropic-messages", baseUrl: root, headers: { "x-api-key": key }
     });
-    const preview = "hy4-preview", previewEndpoint = root + "/v1";
-    expect(runtime.models.filter(model => model.modelId === preview)).toMatchObject([{
-      endpoint: previewEndpoint, defaultVisible: false, defaultEffort: "high",
-      contextWindowTokens: 1_024_000n, maximumOutputTokens: 64_000n
-    }]);
-    const { provider } = providers.get(backendId, saved.providerId);
-    const previewModel = provider.models.find(model => model.id === preview)!;
+    expect(runtime.models.some(model => model.modelId === "hy4-preview")).toBe(false);
+    const { provider } = providers.get(backendId, id);
+    const previewModel = provider.models.find(model => model.id === "hy4-preview")!;
     const descriptor = piProviderModel(provider, previewModel, "anthropic-messages");
     expect(descriptor.defaultEffort).toBe("high");
     expect(claudeManagedThinkingLevels(descriptor.thinkingLevels, previewModel.thinkingLevelMap!)).toEqual(["high"]);
-    expect(providers.resolveInferenceRoute(backendId, saved.providerId, preview)).toMatchObject({
-      api: "openai-completions", baseUrl: previewEndpoint, supportsImages: false, authorization: "Bearer " + key
+    expect(providers.resolveInferenceRoute(backendId, id, "hy4-preview")).toMatchObject({
+      api: "openai-completions", baseUrl: root + "/v1", supportsImages: false
     });
     expect(settings.providers.find(item => item.providerId === id)?.runtimes).toMatchObject([
-      { backendId, models: [{ modelId: "glm-5.4", displayName: "My GLM", defaultVisible: false, contextWindowTokens: 64_000n }] }
+      { backendId, models: [{ modelId: "glm-5.4", displayName: "My GLM", defaultVisible: false, contextWindowTokens: 64_000n },
+        { modelId: "hy4-preview", endpoint: root + "/v1", defaultVisible: false, defaultEffort: "high",
+          contextWindowTokens: 1_024_000n, maximumOutputTokens: 64_000n }] }
     ]);
     expect(providers.resolveInferenceRoute(backendId, id, "glm-5.4")).toEqual(original);
     expect(errors).toEqual([]);
@@ -663,10 +671,11 @@ describe("mounted Provider configuration", () => {
     const runtime = (id: string) => settings.providers.find(item => item.providerId === id)!.runtimes.find(item => item.backendId === backendId)!;
     const fresh = runtime(ark + "-2");
     expect(fresh).toMatchObject({ catalogPresetId: ark, endpoint: plan, credentialOrigin: "https://ark.cn-beijing.volces.com" });
-    expect(fresh.models).toHaveLength(14);
+    expect(fresh.models).toHaveLength(15);
+    expect(fresh.models.find(model => model.modelId === "minimax-m4")?.maximumOutputTokens).toBe(256_000n);
     expect(fresh.models.filter(model => model.defaultVisible !== false).map(model => model.modelId)).toEqual(["ark-code-latest"]);
     for (const [modelId, contextWindowTokens, supportsImages] of [
-      ["doubao-seed-2.0-mini", 262_144n, true], ["glm-5.4", 1_048_576n, true], ["deepseek-v4-pro", 1_048_576n, false]
+      ["doubao-seed-2.0-mini", 262_144n, true], ["glm-5.4", 1_048_576n, true], ["deepseek-v4-pro", 1_048_576n, false], ["minimax-m4", 1_049_000n, true]
     ] as const) {
       expect(fresh.models.find(model => model.modelId === modelId)).toMatchObject({ contextWindowTokens, defaultVisible: false });
       expect(providers.resolveInferenceRoute(backendId, ark + "-2", modelId)).toMatchObject({
@@ -744,6 +753,13 @@ describe("mounted Provider configuration", () => {
       expect(route).toMatchObject({ backendId, providerId, modelId, api: "openai-completions",
         baseUrl: origin + "/compatible-mode/v1", authorization: "Bearer " + key });
       expect(route!.headers["x-api-key"]).toBeUndefined();
+      expect(runtime.models.some(model => model.modelId === "kimi-k3.1-pro")).toBe(edition === "Team");
+      for (const id of edition === "Team" ? ["glm-5.4", "kimi-k3.1-pro"] : ["glm-5.4"]) {
+        expect(runtime.models.find(model => model.modelId === id)).toMatchObject({ defaultVisible: false });
+        expect(providers.resolveInferenceRoute(backendId, providerId, id, { requireImages: true })).toMatchObject({
+          api: "anthropic-messages", baseUrl: origin + "/apps/anthropic", headers: { "x-api-key": key }
+        });
+      }
       const sibling = providers.resolveInferenceRoute(backendId, providerId, "qwen3.8-max");
       expect(sibling).toMatchObject({ backendId, providerId, modelId: "qwen3.8-max", api: "anthropic-messages",
         baseUrl: origin + "/apps/anthropic", headers: { "x-api-key": key } });

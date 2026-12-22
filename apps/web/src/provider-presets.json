@@ -51,8 +51,8 @@
       "pi": {"baseUrl":"https://api.deepseek.com","wireProtocol":"openai-chat","modelsUrl":"https://api.deepseek.com/models","piCatalogProviderId":"deepseek"}
     },
     "models": [
-      {"id":"deepseek-flash","name":"DeepSeek V4.1 Flash","contextWindow":1048576,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","high","max"],"reasoningDefaultEffort":"high"},"codex":{"supportsImageInput":false}}},
-      {"id":"deepseek-v4-pro","name":"DeepSeek-V4-Pro","contextWindow":1048576,"supportsImageInput":false,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["high","max"],"reasoningDefaultEffort":"high"}}}
+      {"id":"deepseek-v4-pro","name":"DeepSeek-V4-Pro","contextWindow":1048576,"supportsImageInput":false,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["high","max"],"reasoningDefaultEffort":"high"}}},
+      {"id":"deepseek-flash","name":"DeepSeek V4.1 Flash","contextWindow":1048576,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","high","max"],"reasoningDefaultEffort":"high"},"codex":{"supportsImageInput":false}}}
     ]
   },
   {
@@ -68,8 +68,8 @@
       "pi": {"baseUrl":"https://open.bigmodel.cn/api/paas/v4","wireProtocol":"openai-chat"}
     },
     "models": [
-      {"id":"glm-5.3-flash","name":"GLM-5.3-Flash","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}}},
       {"id":"glm-5.3","name":"GLM-5.3","contextWindow":1000000,"supportsImageInput":false},
+      {"id":"glm-5.3-flash","name":"GLM-5.3-Flash","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}}},
       {"id":"glm-5.2","name":"GLM-5.2"},
       {"id":"glm-5.1","name":"GLM-5.1"}
     ]
@@ -85,8 +85,8 @@
       "pi": {"baseUrl":"https://api.z.ai/api/paas/v4","wireProtocol":"openai-chat"}
     },
     "models": [
-      {"id":"glm-5.3-flash","name":"GLM-5.3-Flash","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}}},
       {"id":"glm-5.3","name":"GLM-5.3","contextWindow":1000000,"supportsImageInput":false},
+      {"id":"glm-5.3-flash","name":"GLM-5.3-Flash","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}}},
       {"id":"glm-5.2","name":"GLM-5.2"},
       {"id":"glm-5.1","name":"GLM-5.1"}
     ]
@@ -193,7 +193,7 @@
     },
     "models": [
       {"id":"MiniMax-M4","name":"MiniMax M4","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","medium","high","xhigh","max"],"reasoningDefaultEffort":"max","maxOutputTokens":262144}}},
-      {"id":"MiniMax-M3.1-Flash","name":"MiniMax M3.1 Flash","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","medium","high","xhigh","max"],"reasoningDefaultEffort":"medium"}}},
+      {"id":"MiniMax-M3.1-Flash","name":"MiniMax M3.1 Flash","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","medium","high","xhigh","max"],"reasoningDefaultEffort":"high"}}},
       {"id":"MiniMax-M3","name":"MiniMax-M3","contextWindow":1000000,"supportsImageInput":true},
       {"id":"MiniMax-M2.7","name":"MiniMax-M2.7","contextWindow":204800,"supportsImageInput":false},
       {"id":"MiniMax-M2.7-highspeed","name":"MiniMax-M2.7-highspeed","contextWindow":204800,"supportsImageInput":false},
@@ -216,7 +216,7 @@
     },
     "models": [
       {"id":"MiniMax-M4","name":"MiniMax M4","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","medium","high","xhigh","max"],"reasoningDefaultEffort":"max"}}},
-      {"id":"MiniMax-M3.1-Flash","name":"MiniMax M3.1 Flash","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","medium","high","xhigh","max"],"reasoningDefaultEffort":"medium"}}},
+      {"id":"MiniMax-M3.1-Flash","name":"MiniMax M3.1 Flash","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["low","medium","high","xhigh","max"],"reasoningDefaultEffort":"high"}}},
       {"id":"MiniMax-M3","name":"MiniMax-M3","contextWindow":1000000,"supportsImageInput":true},
       {"id":"MiniMax-M2.7","name":"MiniMax-M2.7","contextWindow":204800,"supportsImageInput":false},
       {"id":"MiniMax-M2.7-highspeed","name":"MiniMax-M2.7-highspeed","contextWindow":204800,"supportsImageInput":false},
@@ -269,6 +269,7 @@
       {"id":"qwen3.6-flash","name":"Qwen3.6-Flash","contextWindow":983616,"supportsImageInput":true},
       {"id":"deepseek-v4.1-flash","name":"DeepSeek-V4.1-Flash","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"claude-code":{"route":{"baseUrl":"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1","wireProtocol":"openai-chat"},"reasoning":true,"reasoningEfforts":["low","high","max"],"reasoningDefaultEffort":"high","disabledReasoningEfforts":["medium"]},"codex":{"supportsImageInput":false}}},
       {"id":"deepseek-v4-pro","name":"DeepSeek-V4-Pro","contextWindow":1000000,"supportsImageInput":false,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["high","max"],"reasoningDefaultEffort":"high"}}},
+      {"id":"glm-5.4","name":"GLM-5.4","defaultEnabled":false,"supportsImageInput":true},
       {"id":"glm-5.3","name":"GLM-5.3","contextWindow":1048576,"supportsImageInput":false},
       {"id":"glm-5.2","name":"GLM-5.2","contextWindow":1048576,"supportsImageInput":false,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["high","max"],"reasoningDefaultEffort":"high"}}}
     ]
@@ -295,9 +296,11 @@
       {"id":"deepseek-v4.1-flash","name":"DeepSeek-V4.1-Flash","contextWindow":1000000,"supportsImageInput":true,"engineOverrides":{"claude-code":{"route":{"baseUrl":"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1","wireProtocol":"openai-chat"},"reasoning":true,"reasoningEfforts":["low","high","max"],"reasoningDefaultEffort":"high","disabledReasoningEfforts":["medium"]},"codex":{"supportsImageInput":false}}},
       {"id":"deepseek-v4-pro","name":"DeepSeek-V4-Pro","contextWindow":1000000,"supportsImageInput":false,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["high","max"],"reasoningDefaultEffort":"high"}}},
       {"id":"deepseek-v4-flash","name":"DeepSeek-V4-Flash","contextWindow":1000000,"supportsImageInput":false,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["high","max"],"reasoningDefaultEffort":"high"}}},
+      {"id":"kimi-k3.1-pro","name":"Kimi K3.1 Pro","defaultEnabled":false,"supportsImageInput":true},
       {"id":"kimi-k2.7-code","name":"Kimi K2.7 Code","contextWindow":229376,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}}},
       {"id":"kimi-k2.6","name":"Kimi K2.6","contextWindow":229376,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}}},
       {"id":"kimi-k2.5","name":"Kimi K2.5","contextWindow":229376,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}}},
+      {"id":"glm-5.4","name":"GLM-5.4","defaultEnabled":false,"supportsImageInput":true},
       {"id":"glm-5.3","name":"GLM-5.3","contextWindow":1048576,"supportsImageInput":false},
       {"id":"glm-5.2","name":"GLM-5.2","contextWindow":1048576,"supportsImageInput":false,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["high","max"],"reasoningDefaultEffort":"high"}}},
       {"id":"glm-5.1","name":"GLM-5.1","contextWindow":169984,"supportsImageInput":false,"engineOverrides":{"pi":{"reasoning":true,"reasoningEfforts":["high","max"],"reasoningDefaultEffort":"high"}}},
@@ -523,6 +526,7 @@
       {"id":"deepseek-v4-pro","name":"DeepSeek V4 Pro","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":false},
       {"id":"kimi-k3.1-pro","name":"Kimi K3.1 Pro","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true},
       {"id":"deepseek-v4.1-flash","name":"DeepSeek V4.1 Flash","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true},
+      {"id":"minimax-m4","name":"MiniMax M4","defaultEnabled":false,"contextWindow":1049000,"maxOutputTokens":256000,"supportsImageInput":true},
       {"id":"deepseek-v4.1-flash-economy","name":"DeepSeek V4.1 Flash Economy","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true}
     ]
   },
@@ -570,8 +574,11 @@
     },
     "models": [
       {"id":"amazon-ergo-1.0","name":"Amazon Ergo 1.0","defaultEnabled":true,"contextWindow":1048576,"maxOutputTokens":131072,"supportsImageInput":false,"requiredInterfaceId":"opencode-inference-openai-completions"},
+      {"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","defaultEnabled":false,"contextWindow":1050000,"maxOutputTokens":128000,"supportsImageInput":true,"requiredInterfaceId":"opencode-inference-openai-responses"},
       {"id":"deepseek-v4.1-flash-ultra-fast","name":"DeepSeek V4.1 Flash Ultra Fast","defaultEnabled":false,"contextWindow":1000000,"maxOutputTokens":384000,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}},"requiredInterfaceId":"opencode-inference-openai-completions"},
+      {"id":"deepseek-v4.1-flash-fast","name":"DeepSeek V4.1 Flash Fast","defaultEnabled":false,"contextWindow":1000000,"maxOutputTokens":384000,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}},"requiredInterfaceId":"opencode-inference-openai-completions"},
       {"id":"tinsel-alpha-free","name":"Tinsel Alpha Free","defaultEnabled":false,"contextWindow":1048576,"maxOutputTokens":524288,"supportsImageInput":true,"requiredInterfaceId":"opencode-inference-openai-responses"},
+      {"id":"muse-ember-1.1-free","name":"Muse Ember 1.1 Free","defaultEnabled":false,"contextWindow":1048576,"maxOutputTokens":270000,"supportsImageInput":true,"requiredInterfaceId":"opencode-inference-openai-responses"},
       {"id":"subq-savant-1.4-free","name":"SubQ Savant 1.4 Free","defaultEnabled":false,"contextWindow":4194304,"maxOutputTokens":4194304,"supportsImageInput":true,"requiredInterfaceId":"opencode-inference-openai-responses"}
     ]
   },
@@ -589,8 +596,8 @@
       {"id":"glm-5.4","name":"GLM-5.4","defaultEnabled":true,"contextWindow":1000000,"maxOutputTokens":131072,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}},"requiredInterfaceId":"opencode-go-inference-openai-completions"},
       {"id":"minimax-m4","name":"MiniMax M4","defaultEnabled":true,"contextWindow":1000000,"maxOutputTokens":262144,"supportsImageInput":true,"engineOverrides":{"codex":{"supportsImageInput":false}},"requiredInterfaceId":"opencode-go-inference-openai-completions"},
       {"id":"beam-contributor","name":"Beam Contributor","defaultEnabled":false,"contextWindow":1048576,"maxOutputTokens":131072,"supportsImageInput":false,"requiredInterfaceId":"opencode-go-inference-openai-completions"},
+      {"id":"muse-ember-1.1-free","name":"Muse Ember 1.1 Free","defaultEnabled":false,"contextWindow":1048576,"maxOutputTokens":270000,"supportsImageInput":true,"requiredInterfaceId":"opencode-go-inference-openai-responses"},
       {"id":"subq-savant-1.4-free","name":"SubQ Savant 1.4 Free","defaultEnabled":false,"contextWindow":4194304,"maxOutputTokens":4194304,"supportsImageInput":true,"requiredInterfaceId":"opencode-go-inference-openai-responses"},
-      {"id":"hy4-preview","name":"Hy4 preview","defaultEnabled":false,"contextWindow":1024000,"maxOutputTokens":64000,"supportsImageInput":false,"reasoningEfforts":["high"],"requiredInterfaceId":"opencode-go-openai-completions","engineOverrides":{"claude-code":{"route":{"baseUrl":"https://opencode.ai/zen/go/v1","wireProtocol":"openai-completions"},"disabledReasoningEfforts":["low","medium","xhigh","max"]}}},
       {"id":"minimax-m3","name":"MiniMax M3","engines":["claude-code","pi"],"engineOverrides":{"pi":{"piApi":"anthropic-messages","route":{"baseUrl":"https://opencode.ai/zen/go","wireProtocol":"anthropic-messages"}}}},
       {"id":"minimax-m2.7","name":"MiniMax M2.7","engines":["claude-code","pi"],"engineOverrides":{"pi":{"piApi":"anthropic-messages","route":{"baseUrl":"https://opencode.ai/zen/go","wireProtocol":"anthropic-messages"}}}},
       {"id":"minimax-m2.5","name":"MiniMax M2.5","engines":["claude-code","pi"],"engineOverrides":{"pi":{"piApi":"anthropic-messages","route":{"baseUrl":"https://opencode.ai/zen/go","wireProtocol":"anthropic-messages"}}}},
@@ -637,10 +644,10 @@
       "pi": {"baseUrl":"https://apihub.agnes-ai.com/v1","modelsUrl":"https://apihub.agnes-ai.com/v1/models","wireProtocol":"openai-chat"}
     },
     "models": [
-      {"id":"agnes-3.0-flash","name":"Agnes 3.0 Flash","contextWindow":512000,"supportsImageInput":true,"maxOutput":65536,"engineOverrides":{"pi":{"piApi":"openai-completions","reasoning":true,"reasoningEfforts":["low","medium","high"],"reasoningDefaultEffort":"medium"}}},
-      {"id":"agnes-2.5-pro","name":"Agnes 2.5 Pro","contextWindow":1000000,"supportsImageInput":true,"maxOutput":65536,"engineOverrides":{"pi":{"piApi":"openai-completions","reasoning":true,"reasoningEfforts":["low","medium","high"],"reasoningDefaultEffort":"medium"}}},
-      {"id":"agnes-2.5-pro-beta","name":"Agnes 2.5 Pro Beta","contextWindow":1000000,"supportsImageInput":true,"maxOutput":65536,"engineOverrides":{"pi":{"piApi":"openai-completions","reasoning":true,"reasoningEfforts":["low","medium","high"],"reasoningDefaultEffort":"medium"}}},
-      {"id":"agnes-2.5-flash","name":"Agnes 2.5 Flash","contextWindow":512000,"supportsImageInput":true,"maxOutput":65536,"engineOverrides":{"pi":{"piApi":"openai-completions","reasoning":true,"reasoningEfforts":["low","medium","high"],"reasoningDefaultEffort":"medium"}}}
+      {"id":"agnes-3.0-flash","name":"Agnes 3.0 Flash","contextWindow":512000,"supportsImageInput":true,"maxOutput":65536,"engineOverrides":{"pi":{"piApi":"openai-completions","reasoning":true,"reasoningEfforts":["low","medium","high"],"reasoningDefaultEffort":"high"}}},
+      {"id":"agnes-2.5-pro","name":"Agnes 2.5 Pro","contextWindow":1000000,"supportsImageInput":true,"maxOutput":65536,"engineOverrides":{"pi":{"piApi":"openai-completions","reasoning":true,"reasoningEfforts":["low","medium","high"],"reasoningDefaultEffort":"high"}}},
+      {"id":"agnes-2.5-pro-beta","name":"Agnes 2.5 Pro Beta","contextWindow":1000000,"supportsImageInput":true,"maxOutput":65536,"engineOverrides":{"pi":{"piApi":"openai-completions","reasoning":true,"reasoningEfforts":["low","medium","high"],"reasoningDefaultEffort":"high"}}},
+      {"id":"agnes-2.5-flash","name":"Agnes 2.5 Flash","contextWindow":512000,"supportsImageInput":true,"maxOutput":65536,"engineOverrides":{"pi":{"piApi":"openai-completions","reasoning":true,"reasoningEfforts":["low","medium","high"],"reasoningDefaultEffort":"high"}}}
     ]
   },
   {
@@ -653,8 +660,8 @@
       "pi": {"baseUrl":"https://openhubs.zhidemai.com/v1","modelsUrl":"https://openhubs.zhidemai.com/v1/models","wireProtocol":"openai-chat"}
     },
     "models": [
-      {"id":"deepseek-v4-flash","name":"DeepSeek V4 Flash","engineOverrides":{"pi":{"piApi":"openai-completions"}},"contextWindow":1048576,"maxOutput":384000},
       {"id":"kimi-k3.1-pro","name":"Kimi K3.1 Pro","engineOverrides":{"pi":{"piApi":"openai-completions"}}},
+      {"id":"deepseek-v4-flash","name":"DeepSeek V4 Flash","engineOverrides":{"pi":{"piApi":"openai-completions"}},"contextWindow":1048576,"maxOutput":384000},
       {"id":"glm-5.3","name":"GLM 5.3","engineOverrides":{"pi":{"piApi":"openai-completions"}}}
     ]
   },

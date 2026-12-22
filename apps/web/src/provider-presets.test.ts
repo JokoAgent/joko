@@ -93,7 +93,7 @@ it("offers the optional Ark models on Agent Plan only, using the existing Backen
   const coding = providerPresets.find(item => item.id === "volcengine-coding-plan")!;
   const imageModels = [
     "doubao-seed-2.0-mini", "doubao-seed-2.1-lite", "glm-5.3-flash", "doubao-seed-2.1-pro", "doubao-seed-evolving",
-    "glm-5.4", "kimi-k2.8-preview", "kimi-k3.1-pro", "deepseek-v4.1-flash", "deepseek-v4.1-flash-economy"
+    "glm-5.4", "kimi-k2.8-preview", "kimi-k3.1-pro", "deepseek-v4.1-flash", "minimax-m4", "deepseek-v4.1-flash-economy"
   ];
   const textModels = ["deepseek-v4-flash", "glm-5.3", "deepseek-v4-pro"];
   for (const [backend, protocol] of [[claude, "anthropic"], [codex, "openaiResponses"], [pi, "openaiCompletions"]] as const) {
@@ -107,7 +107,8 @@ it("offers the optional Ark models on Agent Plan only, using the existing Backen
       expect(model.endpoint).toBeUndefined();
       if (model.modelId === "ark-code-latest") continue;
       expect(model.inputModalities).toEqual(imageModels.includes(model.modelId) ? ["text", "image"] : ["text"]);
-      const limit = model.modelId === "doubao-seed-2.0-mini" ? 262_144 : 1_048_576;
+      const limit = model.modelId === "doubao-seed-2.0-mini" ? 262_144 : model.modelId === "minimax-m4" ? 1_049_000 : 1_048_576;
+      if (model.modelId === "minimax-m4" && backend !== codex) expect(model.maximumOutputTokens).toBe(256_000);
       expect(model.contextWindowTokens).toBe(backend.providerRuntimeSupport!.fields.includes("modelLimits") ? limit : 0);
     }
     expect(providerPresetRuntime(coding, backend)!.models.map(model => model.modelId)).toEqual(["ark-code-latest"]);
@@ -200,30 +201,51 @@ it("configures the Hy4 native off mapping and high reasoning default on both Pi 
   }
 });
 
-it("uses the OpenCode Go Hy4 preview's original text route and recommends only high", () => {
+it("retires the Go Hy4 preview from fresh configurations without changing a manually saved route", () => {
   const preset = providerPresets.find(item => item.id === "opencode-go")!;
-  const endpoint = "https://opencode.ai/zen/go/v1", modelId = "hy4-preview";
   for (const backend of [claude, pi, codex]) {
     const fresh = new WeakSet<ProviderModelConfigurationView>();
     const draft = providerPresetRuntime(preset, backend, fresh)!;
-    const preview = draft.models.find(row => row.modelId === modelId)!;
-    expect(preview).toMatchObject({ defaultVisible: false, inputModalities: ["text"] });
-    expect(preview.endpoint ?? draft.endpoint).toBe(endpoint);
-    expect(preview.compatibility ?? draft.compatibility).toBe("openaiCompletions");
-    const saved = applyFreshProviderPresetDefaults(draft, fresh).models.find(row => row.modelId === modelId)!;
-    expect(saved.defaultEffort).toBe(backend === codex ? undefined : "high");
-    expect(saved.thinkingLevels.filter(item => item.nativeLevel !== undefined)).toEqual(backend === codex
-      ? [] : [{ effortId: "high", nativeLevel: "high" }]);
-    if (backend !== codex) expect(saved).toMatchObject({ contextWindowTokens: 1_024_000, maximumOutputTokens: 64_000 });
-    expect(draft.models.find(row => row.modelId === "hy4")?.defaultEffort).toBeUndefined();
-    expect(preview.defaultEffort).toBeUndefined();
-    const edited = { ...preview, name: "Original user label" };
+    expect(draft.models.some(model => model.modelId === "hy4-preview")).toBe(false);
+    const edited = { ...draft.models[0]!, modelId: "hy4-preview", name: "Original user label",
+      compatibility: "openaiCompletions" as const, endpoint: "https://opencode.ai/zen/go/v1", defaultEffort: "high" };
     expect(applyFreshProviderPresetDefaults({ ...draft, models: [edited] }, fresh).models[0]).toBe(edited);
-    expect(applyFreshProviderPresetDefaults({ ...draft, requestPath: "/other" }, fresh).models.find(row => row.modelId === modelId)).toBe(preview);
     for (const other of ["https://opencode.ai/zen/v1", "https://relay.example.test/v1"]) {
-      expect(updateProviderPresetEndpoint(preset, draft, backend, other, fresh).models.some(row => row.modelId === modelId)).toBe(false);
+      const moved = updateProviderPresetEndpoint(preset, draft, backend, other, fresh);
+      expect(moved.models.some(row => row.modelId === "muse-ember-1.1-free")).toBe(false);
       expect(updateProviderPresetEndpoint(preset, { ...draft, models: [edited] }, backend, other, fresh).models[0]?.name).toBe(edited.name);
     }
+  }
+});
+
+it("keeps the original suggested model first when expanding static preset rows", () => {
+  for (const [id, first] of [["deepseek", "deepseek-v4-pro"], ["zhipu-glm-cn", "glm-5.3"],
+    ["zhipu-glm-global", "glm-5.3"], ["openhubs", "kimi-k3.1-pro"]]) {
+    const preset = providerPresets.find(item => item.id === id)!;
+    expect(preset.models[0]?.id).toBe(first);
+    for (const backend of [claude, codex, pi]) {
+      const runtime = providerPresetRuntime(preset, backend);
+      if (runtime) expect(runtime.models[0]?.modelId).toBe(first);
+    }
+  }
+});
+
+it("keeps optional Bailian vision models on their own plan and supplies the declared Pi defaults", () => {
+  for (const backend of [claude, pi, codex]) {
+    for (const plan of ["aliyun-bailian-token-plan-cn", "aliyun-bailian-token-plan-team-cn"]) {
+      const runtime = providerPresetRuntime(providerPresets.find(item => item.id === plan)!, backend)!;
+      const glm = runtime.models.find(item => item.modelId === "glm-5.4");
+      expect(glm).toMatchObject({ defaultVisible: false, inputModalities: ["text", "image"] });
+      const kimi = runtime.models.find(item => item.modelId === "kimi-k3.1-pro");
+      if (plan.endsWith("team-cn")) expect(kimi).toMatchObject({ defaultVisible: false, inputModalities: ["text", "image"] });
+      else expect(kimi).toBeUndefined();
+    }
+  }
+  for (const id of ["agnes", "minimax-cn", "minimax-global"]) {
+    const runtime = providerPresetRuntime(providerPresets.find(item => item.id === id)!, pi)!;
+    const updated = runtime.models.filter(model => id === "agnes" ? model.modelId.startsWith("agnes-") : model.modelId === "MiniMax-M3.1-Flash");
+    expect(updated).toHaveLength(id === "agnes" ? 4 : 1);
+    for (const model of updated) expect(model.defaultEffort).toBe("high");
   }
 });
 
@@ -271,10 +293,10 @@ it("keeps both regional routes together and identifies each MiMo plan before sel
   expect(providerPresetMatches(providerPresets.find(preset => preset.id === "xiaomi-token-plan-sgp")!, "新加坡")).toBe(true);
 });
 
-it("keeps Zen catalog suggestions separately routed from the four selected wizard seeds", () => {
+it("keeps Zen catalog suggestions separately routed from the seven selected wizard seeds", () => {
   const zen = providerPresets.find(item => item.id === "opencode")!;
   const root = "https://opencode.ai/zen/v1", endpoint = "https://opencode.ai/inference/openai/v1";
-  const ids = ["amazon-ergo-1.0", "deepseek-v4.1-flash-ultra-fast", "tinsel-alpha-free", "subq-savant-1.4-free"];
+  const ids = ["amazon-ergo-1.0", "gpt-6.3-astra", "deepseek-v4.1-flash-ultra-fast", "deepseek-v4.1-flash-fast", "tinsel-alpha-free", "muse-ember-1.1-free", "subq-savant-1.4-free"];
   // Local Claude can select per-model APIs without supporting advanced options.
   expect(claude.providerRuntimeSupport!.fields).toContain("modelEndpoint");
   expect(claude.providerRuntimeSupport!.fields).not.toContain("modelCompatibility");
@@ -291,9 +313,9 @@ it("keeps Zen catalog suggestions separately routed from the four selected wizar
     });
     const seeds = runtime.models.filter(model => ids.includes(model.modelId));
     expect(seeds.map(model => model.modelId)).toEqual(ids);
-    expect(seeds.map(model => model.defaultVisible)).toEqual([true, false, false, false]);
-    expect(seeds.map(model => model.inputModalities)).toEqual([["text"], ["text", "image"], ["text", "image"], ["text", "image"]]);
-    expect(seeds.map(model => model.compatibility)).toEqual(["openaiCompletions", "openaiCompletions", "openaiResponses", "openaiResponses"]);
+    expect(seeds.map(model => model.defaultVisible)).toEqual([true, false, false, false, false, false, false]);
+    expect(seeds.map(model => model.inputModalities)).toEqual([["text"], ...Array(6).fill(["text", "image"])]);
+    expect(seeds.map(model => model.compatibility)).toEqual(["openaiCompletions", "openaiResponses", "openaiCompletions", "openaiCompletions", "openaiResponses", "openaiResponses", "openaiResponses"]);
     for (const seed of seeds) {
       expect(seed.endpoint).toBe(endpoint);
       expect(seed.compatibilityOptions).toBeUndefined();
@@ -312,7 +334,7 @@ it("keeps Zen catalog suggestions separately routed from the four selected wizar
   }
   for (const [protocols, fields, accepted] of [
     [["anthropic"], ["modelEndpoint"], undefined],
-    [["anthropic", "openaiCompletions"], ["modelEndpoint"], ids.slice(0, 2)],
+    [["anthropic", "openaiCompletions"], ["modelEndpoint"], [ids[0], ids[2], ids[3]]],
     [["anthropic", "openaiResponses"], ["modelEndpoint"], undefined],
     [["anthropic", "openaiResponses", "openaiCompletions"], ["modelEndpoint"], ids],
     [["anthropic", "openaiResponses", "openaiCompletions"], ["modelCompatibility"], undefined]
@@ -330,27 +352,27 @@ it.each([claude, codex, pi])("uses the Zen directory and exact model routes for 
   const root = "https://opencode.ai/zen/v1", endpoint = "https://opencode.ai/inference/openai/v1";
   const fresh = new WeakSet<ProviderModelConfigurationView>();
   const runtime = providerPresetRuntime(zen, backend, fresh)!;
-  const seedIds = ["amazon-ergo-1.0", "deepseek-v4.1-flash-ultra-fast", "tinsel-alpha-free", "subq-savant-1.4-free"];
+  const seedIds = ["amazon-ergo-1.0", "gpt-6.3-astra", "deepseek-v4.1-flash-ultra-fast", "deepseek-v4.1-flash-fast", "tinsel-alpha-free", "muse-ember-1.1-free", "subq-savant-1.4-free"];
   const seeds = runtime.models.filter(row => seedIds.includes(row.modelId));
   expect(runtime).toMatchObject({ endpoint: root, modelsEndpoint: root + "/models", compatibility: "openaiCompletions", authHeader: false });
   expect(seeds.map(row => row.modelId)).toEqual(seedIds);
-  expect(seeds.map(row => row.defaultVisible)).toEqual([true, false, false, false]);
+  expect(seeds.map(row => row.defaultVisible)).toEqual([true, false, false, false, false, false, false]);
   expect(seeds.map(row => row.inputModalities)).toEqual([
-    ["text"], backendId === "codex" ? ["text"] : ["text", "image"], ["text", "image"], ["text", "image"]
+    ["text"], ["text", "image"], ...Array(2).fill(backendId === "codex" ? ["text"] : ["text", "image"]), ...Array(3).fill(["text", "image"])
   ]);
-  expect(seeds.map(row => row.compatibility)).toEqual(["openaiCompletions", "openaiCompletions", "openaiResponses", "openaiResponses"]);
+  expect(seeds.map(row => row.compatibility)).toEqual(["openaiCompletions", "openaiResponses", "openaiCompletions", "openaiCompletions", "openaiResponses", "openaiResponses", "openaiResponses"]);
   const limits = backend.providerRuntimeSupport!.fields.includes("modelLimits");
   for (const [i, row] of seeds.entries()) {
-    expect(row).toMatchObject({ endpoint, contextWindowTokens: limits ? [1_048_576, 1_000_000, 1_048_576, 4_194_304][i] : 0,
-      maximumOutputTokens: limits ? [131_072, 384_000, 524_288, 4_194_304][i] : 0 });
+    expect(row).toMatchObject({ endpoint, contextWindowTokens: limits ? [1_048_576, 1_050_000, 1_000_000, 1_000_000, 1_048_576, 1_048_576, 4_194_304][i] : 0,
+      maximumOutputTokens: limits ? [131_072, 128_000, 384_000, 384_000, 524_288, 270_000, 4_194_304][i] : 0 });
     expect(discoveredProviderModelInterface(row.modelId, backend, root, zen.id)).toMatchObject({
-      baseUrl: endpoint, api: i < 2 ? "openai-completions" : "openai-responses"
+      baseUrl: endpoint, api: [0, 2, 3].includes(i) ? "openai-completions" : "openai-responses"
     });
   }
   expect(updateProviderPresetEndpoint(zen, runtime, backend, root + "/", fresh)).toEqual({ ...runtime, endpoint: root + "/" });
   expect(providerPresetRuntime(zen, { ...backend, providerRuntimeSupport: { protocols: ["openaiCompletions"], fields: [] } })).toBeUndefined();
   expect(providerPresetRuntime(zen, { ...backend, providerRuntimeSupport: { ...backend.providerRuntimeSupport!, protocols: ["openaiCompletions"] } })!.models
-    .filter(row => seedIds.includes(row.modelId))).toEqual(seeds.slice(0, 2));
+    .filter(row => seedIds.includes(row.modelId))).toEqual([seeds[0], seeds[2], seeds[3]]);
   for (const other of ["https://opencode.ai/zen/go/v1", "https://relay.example.test/v1"]) {
     expect(providerPresetRuntime({ ...zen, runtimes: { [backendId]: { ...zen.runtimes[backendId]!, baseUrl: other } } }, backend)).toBeUndefined();
     expect(discoveredProviderModelInterface("subq-savant-1.4-free", backend, other, zen.id)).toBeUndefined();
@@ -367,7 +389,7 @@ it.each([claude, codex, pi])("uses the Zen directory and exact model routes for 
 it("requires each OpenCode Go seed's exact same-product inference interface for setup and discovery", () => {
   const go = providerPresets.find(item => item.id === "opencode-go")!;
   const endpoint = "https://opencode.ai/inference/go/openai/v1";
-  const ids = ["glm-5.4", "minimax-m4", "beam-contributor", "subq-savant-1.4-free"];
+  const ids = ["glm-5.4", "minimax-m4", "beam-contributor", "muse-ember-1.1-free", "subq-savant-1.4-free"];
   for (const backend of [claude, codex, pi]) {
     const runtime = providerPresetRuntime(go, backend)!;
     expect(runtime.endpoint).toBe(backend === claude ? "https://opencode.ai/zen/go" : "https://opencode.ai/zen/go/v1");
@@ -375,7 +397,7 @@ it("requires each OpenCode Go seed's exact same-product inference interface for 
     expect(seeds.map(model => model.modelId)).toEqual(ids);
     expect(seeds.filter(model => model.defaultVisible).map(model => model.modelId)).toEqual(["glm-5.4", "minimax-m4"]);
     for (const model of seeds) {
-      const responses = model.modelId === "subq-savant-1.4-free";
+      const responses = model.modelId === "subq-savant-1.4-free" || model.modelId === "muse-ember-1.1-free";
       expect(model.endpoint).toBe(endpoint);
       expect(model.compatibility ?? runtime.compatibility).toBe(responses ? "openaiResponses" : "openaiCompletions");
       expect(model.inputModalities).toEqual(responses || backend !== codex && model.modelId !== "beam-contributor" ? ["text", "image"] : ["text"]);
