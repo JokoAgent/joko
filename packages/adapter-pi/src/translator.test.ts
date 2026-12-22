@@ -188,6 +188,19 @@ describe("PiEventTranslator", () => {
     });
   });
 
+  it("marks complete Pi receipts only when both token counters were reported", async () => {
+    const metadata: AdapterEventMetadata[] = [];
+    const translator = new PiEventTranslator({
+      context: context(tmpdir(), [], [], metadata), artifactDirectory: tmpdir(), wasAbortRequested: () => false
+    });
+    for (const usage of [{ input: 7 }, { output: 1 }, { input: -1, output: 1 }, { input: 0, output: 1 }]) {
+      await translator.translate({ type: "message_end", message: { role: "assistant", stopReason: "stop",
+        content: [{ type: "text", text: "Result" }], usage } } as unknown as PiRpcEvent);
+    }
+    expect(metadata.filter(row => row.pi?.rpcEventType === "message_end").map(row => row.fields.usageTokensComplete))
+      .toEqual([undefined, undefined, undefined, true]);
+  });
+
   it("emits typed, bounded, redacted Pi metadata for supported and unknown native events", async () => {
     const events: EventPayload[] = [];
     const metadata: AdapterEventMetadata[] = [];

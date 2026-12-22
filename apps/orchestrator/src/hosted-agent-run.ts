@@ -7,6 +7,7 @@ import { JokoError } from "@joko/core";
 import { assertManagedSubagentHostedToolScope, managedSubagentRunRoot, type PiHostedBackgroundScope } from "@joko/adapter-pi";
 import type { HostedAgentStore, HostedNativeSessionOwner, HostedNativeProviderGrantOwner } from "@joko/store";
 import { HostedAgentArtifacts } from "./hosted-agent-artifacts.js";
+import { HostedTurnUsage } from "./hosted-turn-usage.js";
 import { HostedAgentExchange } from "./hosted-agent-exchange.js";
 import { HostedAgentSessionSlots, type HostedAgentSlot } from "./hosted-agent-limits.js";
 import { createHostedAgentToolChannel, type HostedAgentToolChannel } from "./hosted-agent-tool-channel.js";
@@ -122,7 +123,7 @@ export class HostedAgentRun {
   readonly #inputBlobs = new AsyncLocalStorage<HostedInputBlobs>();
   readonly #pendingFollowUps = new Set<string>();
   #activeProvider?: string;
-  #usageTurn?: string;
+  #usageTurn?: HostedTurnUsage;
   #lastUsage?: UsageSnapshot;
   readonly #usageFollowUps = new Map<string, string>();
   #usageObserved = false;
@@ -355,7 +356,7 @@ export class HostedAgentRun {
     if (this.#options.usage && !this.#usageTurn && event.type === "run_state" && event.state === "running" && usageOwner) {
       const modelId = this.#usageFollowUps.get(usageOwner);
       if (modelId) {
-        this.#options.usage.begin(usageOwner, modelId, this.#lastUsage); this.#usageTurn = usageOwner;
+        this.#options.usage.begin(usageOwner, modelId, this.#lastUsage); this.#usageTurn = new HostedTurnUsage(usageOwner);
         this.#usageObserved = false; this.#usageFollowUps.delete(usageOwner);
       }
     }
@@ -363,9 +364,15 @@ export class HostedAgentRun {
     this.#observeBackground(event);
     if (event.type === "background_task" && this.#adapter?.getBackgroundWorkflowProgress) this.#options.store.observeBackgroundTaskBinding(this.id, this.#leaseId, event.taskId,
       event.startedAt, event.state === "running" || event.state === "waiting" || event.state === "queued");
-    if (event.type === "usage") { this.#lastUsage = event.usage; this.#usageObserved = true; }
-    if (this.#usageTurn && terminal && usageOwner === this.#usageTurn) {
-      this.#options.usage?.finish(this.#usageTurn, this.#usageObserved ? this.#lastUsage : undefined); this.#usageTurn = undefined;
+    if (event.type === "usage" && (!this.#usageTurn || usageOwner === this.#usageTurn.id)) {
+      this.#lastUsage = event.usage; this.#usageObserved = true;
+    }
+    if (this.#usageTurn && usageOwner === this.#usageTurn.id) {
+      this.#usageTurn.observe(event, metadata);
+      if (terminal) {
+        this.#options.usage?.finish(this.#usageTurn.id, this.#usageTurn.result(this.#usageObserved ? this.#lastUsage : undefined));
+        this.#usageTurn = undefined;
+      }
     }
     if (terminal && (this.#inputOperationId === undefined || usageOwner === this.#inputOperationId)) this.#activeProvider = undefined;
     else if (event.type === "run_state" && ["running", "waiting", "retrying", "dispatch_unknown"].includes(event.state)) this.#activeProvider = this.#context?.modelSelection?.providerId ?? this.#options.providerId;
@@ -824,7 +831,7 @@ export class HostedAgentRun {
         this.#lastUsage = state.usage;
         this.#usageObserved = false;
         this.#options.usage.begin(id, selection.modelId, state.usage);
-        this.#usageTurn = id;
+        this.#usageTurn = new HostedTurnUsage(id);
       }
     }
     if (disposition === "prompt") {
@@ -847,8 +854,8 @@ export class HostedAgentRun {
       if (!(error instanceof JokoError) || !error.publicError.stateMayHaveChanged) {
         this.#pendingFollowUps.delete(id);
         this.#usageFollowUps.delete(id);
-        if (this.#usageTurn === id) {
-          this.#options.usage?.finish(id, this.#usageObserved ? this.#lastUsage : undefined);
+        if (this.#usageTurn?.id === id) {
+          this.#options.usage?.finish(id, this.#usageTurn.result(this.#usageObserved ? this.#lastUsage : undefined, false));
           this.#usageTurn = undefined;
         }
         if (this.#inputOperationId === id) {

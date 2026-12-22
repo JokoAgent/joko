@@ -6,6 +6,7 @@ import { OperationalStore, ProviderGroupStore, ProviderGroupUsageStore, type Pro
 import { afterEach, expect, it, vi } from "vitest";
 import { HostedAgentHost, type HostedAgentOpen, type HostedAgentPrincipal, type HostedAgentPollCursor, type HostedAgentPollRun } from "./hosted-agent-host.js";
 import type { HostedAgentCall } from "./hosted-agent-run.js";
+import type { HostedAgentFrame } from "./hosted-agent-exchange.js";
 import { ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { ProviderGroupHostedEndpoint, type ProviderGroupNativeCapture } from "./provider-group-hosted.js";
 import { ProviderGroupLeases } from "./provider-group-leases.js";
@@ -55,7 +56,7 @@ function fixture(localMember = false, readRemote: ProviderGroupQuotaReaderOption
     assertCurrent: () => { if (!live) throw new Error("The original authorization was retired."); } } };
   let resolvePollStarted!: () => void;
   const pollStarted = new Promise<void>(resolve => { resolvePollStarted = resolve; });
-  let completePoll!: (error?: Error) => void;
+  let completePoll!: (error?: Error, events?: readonly HostedAgentFrame["payload"][]) => void;
   const opened = vi.fn(async (_input: HostedAgentOpen, _signal: AbortSignal) => { nativeAlive = true; return { virtualRoot: "/native/workspace" }; });
   const close = vi.fn(async (_runId: string, signal: AbortSignal) => {
     signal.throwIfAborted();
@@ -75,11 +76,12 @@ function fixture(localMember = false, readRemote: ProviderGroupQuotaReaderOption
   const client: ProviderGroupNativeCapture["client"] = { open: opened, call: called,
     poll: vi.fn(async (cursors: readonly HostedAgentPollCursor[], signal: AbortSignal) => new Promise<readonly HostedAgentPollRun[]>((resolve, reject) => {
       const abort = () => { signal.removeEventListener("abort", abort); reject(new Error("The original native poll was cancelled.")); };
-      completePoll = error => {
+      completePoll = (error, events = []) => {
         signal.removeEventListener("abort", abort);
         if (error) reject(error);
-        else resolve(cursors.map(cursor => ({ runId: cursor.runId, cursor: cursor.after + 1, finished: false,
-          frames: [{ sequence: cursor.after + 1, payload: { kind: "event", event: { type: "done", outcome: "completed" } } }] })));
+        else resolve(cursors.map(cursor => ({ runId: cursor.runId, cursor: cursor.after + events.length + 1, finished: false,
+          frames: [...events.map((payload, i) => ({ sequence: cursor.after + i + 1, payload })),
+            { sequence: cursor.after + events.length + 1, payload: { kind: "event", event: { type: "done", outcome: "completed" } } }] })));
       };
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();
@@ -119,7 +121,8 @@ function fixture(localMember = false, readRemote: ProviderGroupQuotaReaderOption
       return connection.call("no-active-workflow-run", "original-workflow-read", { ...command, ...change }, signal);
     },
     binding: () => { const original = staged.mock.calls[0]?.[0]; return original === undefined ? undefined : groups.hostedBinding(original.id); },
-    revoke: () => { live = false; }, closeUnknown: (value: boolean) => { closeUnknown = value; }, completePoll: (error?: Error) => completePoll(error) };
+    revoke: () => { live = false; }, closeUnknown: (value: boolean) => { closeUnknown = value; },
+    completePoll: (...args: Parameters<typeof completePoll>) => completePoll(...args) };
 }
 
 function application(id: string, assertCurrent = () => {}): HostedAgentPrincipal {
@@ -138,10 +141,20 @@ it("settles the shared selection and the actual group model against one native t
   expect(f.opened.mock.calls[0]?.[0]).toMatchObject({ modelId: "native-id" });
   await f.endpoint.call(principal, f.input.runId, "allowed", { kind: "send", durableFence: false,
     input: { text: "Group message", images: [], files: [], mentions: [], disposition: "prompt" } });
-  f.completePoll();
+  const receipt = (operationId: string, inputTokens: number): HostedAgentFrame["payload"] => ({
+    kind: "event", operationId, event: { type: "message_complete", role: "assistant", blocks: [],
+      usage: { inputTokens, outputTokens: 2, cacheReadTokens: 20, cacheWriteTokens: 1, totalTokens: inputTokens + 23, cost: 0 } },
+    metadata: { namespace: "pi", fields: { usageTokensComplete: true }, pi: { rpcEventType: "message_end",
+      payload: { case: "messageLifecycle", value: { kind: "message_end", role: "assistant", nativeMessageId: "",
+        nativeEntryId: "", parentEntryId: "", contentIndex: 0 } } } }
+  });
+  f.completePoll(undefined, [receipt("allowed", 7), receipt("old-call", 900),
+    { kind: "event", operationId: "old-call", event: { type: "done", outcome: "completed" } }, receipt("allowed", 3)]);
   const query = { group: { backendId: "anchor", providerId: "provider" }, partyId: "original-person" };
-  await vi.waitFor(() => expect(f.usage.rows(query)).toMatchObject([{ modelId: "native-id", turns: 1 }]));
-  expect(f.usage.rows({ ...query, sharedModels: true })).toMatchObject([{ modelId: "model", turns: 1 }]);
+  const usage = { turns: 1, inputTokens: 10, outputTokens: 4, cacheReadTokens: 40, cacheWriteTokens: 2,
+    totalTokens: 56, tokensComplete: true, costComplete: false };
+  await vi.waitFor(() => expect(f.usage.rows(query)).toMatchObject([{ modelId: "native-id", ...usage }]));
+  expect(f.usage.rows({ ...query, sharedModels: true })).toMatchObject([{ modelId: "model", ...usage }]);
 });
 
 it("rechecks the original guest's model limit before the selected group member receives a new turn", async () => {

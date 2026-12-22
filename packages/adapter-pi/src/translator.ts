@@ -624,6 +624,8 @@ export class PiEventTranslator {
     const usage = role === "assistant"
       ? projectMessageUsage(record.message.usage, this.#isFastMode?.(), record.message.timestamp)
       : undefined;
+    const explicitTokens = usage !== undefined && isRecord(record.message.usage)
+      && record.message.usage.input !== undefined && record.message.usage.output !== undefined;
     const generationTiming = usage === undefined
       ? undefined
       : projectMessageGenerationTiming(record.message.duration);
@@ -638,7 +640,7 @@ export class PiEventTranslator {
       role,
       blocks,
       ...(usage === undefined ? {} : { usage, ...generationTiming })
-    }, { ...metadata, fields: { ...metadata.fields, ...identity.metadata() } });
+    }, { ...metadata, fields: { ...metadata.fields, ...identity.metadata(), ...(explicitTokens ? { usageTokensComplete: true } : {}) } });
   }
 
   async #messageBlocks(message: Record<string, unknown>, liveAssistant = false): Promise<readonly MessageBlock[]> {

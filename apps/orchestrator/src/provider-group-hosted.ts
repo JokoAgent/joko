@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { JokoError, type NativeSessionState, type UsageSnapshot } from "@joko/core";
 import type { ProviderGroupHostedBinding, ProviderGroupMember } from "@joko/store";
 import type { HostedAgentEndpointPort, HostedAgentLifecycleEndpointPort } from "./hosted-agent-connect-service.js";
+import { HostedTurnUsage } from "./hosted-turn-usage.js";
 import { HostedAgentHostError, type HostedAgentOpen, type HostedAgentPrincipal, type HostedAgentPollCursor, type HostedAgentPollRun } from "./hosted-agent-host.js";
 import { usesHostedModel, type HostedAgentCall } from "./hosted-agent-run.js";
 import { HostedAgentExchange, HOSTED_AGENT_UNREAD_LIMIT, type HostedAgentFrame } from "./hosted-agent-exchange.js";
@@ -51,6 +52,7 @@ interface Entry {
   actualRoot?: string; pump?: Promise<void>; closing?: Promise<void>; closed?: number;
   attempt?: AbortController; modelChanging?: boolean;
   startupComplete: boolean; offered?: boolean; turn?: string; acceptedTurn?: string; lastUsage?: UsageSnapshot; touched: number;
+  turnUsage?: HostedTurnUsage;
 }
 /** A group computer owns selection and forwarding. All SDK messages, tools,
  * approvals and artifacts keep the original Source call identities. A member
@@ -203,10 +205,13 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         await this.#beforeSend(entry);
         const attribution = this.#attribution(entry);
         const state = await entry.capture!.client.call(runId, randomUUID(), { kind: "state" }, entry.lifetime.signal) as NativeSessionState;
-        this.#assertEntry(entry); this.#liveMember(entry); entry.lastUsage = state.usage;
+        this.#assertEntry(entry); this.#liveMember(entry);
+        if (entry.turn) throw new HostedAgentHostError("CONFLICT");
+        entry.lastUsage = undefined;
         entry.principal.providerGrant?.assertBudget?.(entry.binding!.outerModelId);
         dispatchedTurn = entry.turn = entry.input.localApplicationTools ? hash([principal.id, entry.input.runId, callId]) : hash([entry.input.runId, callId]);
         this.options.runtime.usage.usage.captureNative(entry.turn, [attribution], state.usage, entry.principal.trust === "guest" || entry.binding!.member.kind === "share");
+        entry.turnUsage = new HostedTurnUsage(callId);
         const member = entry.binding!.member;
         this.options.runtime.leases.started({ sessionId: this.#session(entry), memberKey: member.key, backendId: member.backendId, providerId: member.providerId });
       }
@@ -245,7 +250,9 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         return this.#result(entry, result);
       } catch (error) {
         if (childScope) this.options.runtime.store.settleHostedBinding(childScope, "unknown");
-        if (dispatchedTurn !== undefined && providerGroupFailureSignals(error).stateMayHaveChanged !== true) { await this.#finishTurn(entry); this.#offer(entry, error); }
+        if (dispatchedTurn !== undefined && entry.turn === dispatchedTurn && providerGroupFailureSignals(error).stateMayHaveChanged !== true) {
+          await this.#finishTurn(entry, false); this.#offer(entry, error);
+        }
         throw error;
       } finally {
         if (modelChange) delete entry.modelChanging;
@@ -540,10 +547,12 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         for (const frame of batch.frames) {
           if (frame.sequence !== cursor + 1) throw new HostedAgentHostError("CONFLICT"); cursor = frame.sequence;
           if (frame.payload.kind === "event") {
-            const event = frame.payload.event;
-            if (event.type === "usage") entry.lastUsage = event.usage;
+            const { event, operationId } = frame.payload;
+            const current = operationId === undefined || operationId === entry.turnUsage?.id;
+            if (current) entry.turnUsage?.observe(event, frame.payload.metadata);
+            if (current && event.type === "usage") entry.lastUsage = event.usage;
             if (event.type === "error" && event.terminal && entry.startupComplete) this.#offer(entry, event.error);
-            if (event.type === "done") { await this.#finishTurn(entry); if (event.outcome === "completed") this.options.runtime.router.clearTurn(this.#session(entry)); }
+            if (current && event.type === "done") { await this.#finishTurn(entry, true); if (event.outcome === "completed") this.options.runtime.router.clearTurn(this.#session(entry)); }
           }
           entry.exchange.forward(this.#up(entry, frame.payload) as HostedAgentFrame["payload"]);
           if (frame.payload.kind === "event" && frame.payload.event.type === "message_complete") {
@@ -599,13 +608,18 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     entry.offered = true; const value = randomBytes(32).toString("hex"); this.#offers.set(value, { principal: entry.principal.id, device: entry.principal.deviceId, session: entry.input.sessionId, target: entry.input.targetId,
       backend: entry.input.backendId, provider: entry.input.providerId, model: binding.outerModelId, at: this.#now() }); entry.exchange.forward({ kind: "group_switch", offer: value });
   }
-  async #finishTurn(entry: Entry): Promise<void> {
-    const turn = entry.turn; if (!turn) return; entry.turn = undefined; entry.acceptedTurn = undefined;
+  async #finishTurn(entry: Entry, settled: boolean): Promise<void> {
+    const turn = entry.turn; if (!turn) return;
+    const usage = entry.turnUsage;
+    let last = entry.lastUsage;
     try {
       const state = await entry.capture?.client.call(entry.input.runId, randomUUID(), { kind: "state" }, entry.lifetime.signal) as NativeSessionState | undefined;
-      if (state?.usage) entry.lastUsage = state.usage;
+      if (state?.usage) last = state.usage;
     } catch { /* Keep the last actual SDK observation and its completeness flags. */ }
-    this.options.runtime.usage.usage.finishNative(turn, entry.lastUsage, this.#now()); this.options.runtime.leases.ended(this.#session(entry));
+    if (entry.turn !== turn) return;
+    this.options.runtime.usage.usage.finishNative(turn, usage?.result(last, settled) ?? last, this.#now());
+    entry.turn = undefined; entry.acceptedTurn = undefined; entry.turnUsage = undefined;
+    this.options.runtime.leases.ended(this.#session(entry));
   }
   #attribution(entry: Entry) {
     const member = entry.binding!.member, recipient = entry.principal.providerGrant?.recipient;
@@ -629,7 +643,10 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       await entry.pump;
       const binding = this.options.runtime.store.hostedBinding(entry.scope);
       if (entry.capture && binding && binding.phase !== "admission_rejected") this.options.runtime.store.settleHostedBinding(entry.scope, "closed");
-      if (entry.turn) { this.options.runtime.usage.usage.finishNative(entry.turn, entry.lastUsage, this.#now()); entry.turn = undefined; entry.acceptedTurn = undefined; }
+      if (entry.turn) {
+        this.options.runtime.usage.usage.finishNative(entry.turn, entry.turnUsage?.result(entry.lastUsage, false) ?? entry.lastUsage, this.#now());
+        entry.turn = undefined; entry.acceptedTurn = undefined; entry.turnUsage = undefined;
+      }
       this.options.runtime.leases.ended(this.#session(entry)); entry.closed = this.#now(); this.#notify();
     })().finally(() => { entry.closing = undefined; });
   }
