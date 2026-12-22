@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { endpointOrigin, normalizeEndpointPublicKey } from "@joko/connection-transport/node";
 import type { SshDial } from "./device-ssh-dials.js";
@@ -40,6 +41,36 @@ function matches(item: Binding, host: RemoteHostRecord) {
     && host.nodeKey?.id === item.keyId && host.nodeKey.expectedFingerprint === item.fingerprint;
 }
 
+// Display names follow the peer only while the project still uses the
+// published value. A stable host ID keeps existing project references intact.
+const LABELS = "device-ssh-label";
+interface Label { readonly owner: string; readonly createdAt: number; readonly published: string; readonly desired: string }
+
+function rememberName(store: OperationalStore, binding: Binding, key: string, host: RemoteHostRecord, targetName: string) {
+  const desired = targetName.trim().slice(0, 128);
+  if (!desired || desired === host.id || /[\u0000-\u001f\u007f]/u.test(desired) || !matches(binding, host)) return;
+  const previous = store.findSetting<Label>("service", LABELS, key)?.value;
+  const known = previous?.owner === binding.owner && previous.createdAt === binding.createdAt ? previous : undefined;
+  const published = known?.published ?? desired;
+  if (host.displayName !== published || known?.desired === desired) return;
+  store.setSetting("service", LABELS, key, { owner: binding.owner, createdAt: binding.createdAt, published, desired });
+}
+
+export function refreshPairedSshName(store: OperationalStore, host: RemoteHostRecord): RemoteHostRecord {
+  if (!host.nodeKey?.id.startsWith("joko-device-") || !["failed", "disconnected"].includes(host.status.state)) return host;
+  const key = digest([host.targetId, host.id]);
+  const label = store.findSetting<Label>("service", LABELS, key)?.value;
+  if (!label || label.createdAt !== host.createdAt || label.published !== host.displayName || label.published === label.desired) return host;
+  const binding = store.findSetting<Binding>("service", HOSTS, key)?.value;
+  if (!binding?.active || binding.owner !== label.owner || !matches(binding, host)) return host;
+  return store.transaction(current => {
+    const updated = current.updateRemoteHost({ ownerId: host.ownerId, targetId: host.targetId, id: host.id,
+      expectedRevision: host.revision, displayName: label.desired });
+    current.setSetting("service", LABELS, key, { ...label, published: label.desired });
+    return updated;
+  });
+}
+
 export function pairedSshConnector(
   store: OperationalStore, manager: Pick<SshKeyManager, "connectPaired">, connector: ResolvedAgentAuthConnectorPort,
   host: RemoteHostRecord, ordinary: AgentAuthConnectorPort, routes?: DeviceSshTunnelRoutes
@@ -62,7 +93,9 @@ export function pairedSshConnector(
       }
     };
     check();
-    const renewal = binding.renewal ? { check, spec: {
+    const renewal = binding.renewal ? { check,
+      remember: (name: string) => rememberName(store, binding, key, store.getRemoteHost(host.ownerId, host.targetId, host.id), name),
+      spec: {
       ...binding.renewal, localDeviceId: binding.localDeviceId, fingerprint: binding.fingerprint,
       hostKey: { algorithm: binding.algorithm, fingerprint: binding.pin }, user: binding.user, port: binding.port
     } } : undefined;
@@ -153,8 +186,16 @@ export async function prepareDeviceSshIdentity(
     if (!matches(binding, host)) throw new ConnectError("Refresh the verified SSH endpoint.", Code.Aborted);
     const key = digest([selected.projectId, hostId]);
     store.transaction(current => {
-      const row = current.setSetting("service", HOSTS, key, binding);
-      routes?.set(key, row.revision, input.peerServerId, selected.tunnel);
+      const previous = current.findSetting<Binding>("service", HOSTS, key);
+      // Re-reading an identical grant while connected must not retire its
+      // signing generation, even when the computer has just changed its name.
+      const same = previous && isDeepStrictEqual(previous.value, binding);
+      if (!same && !["disconnected", "failed"].includes(host.status.state)) {
+        throw new ConnectError("Disconnect the previous paired SSH route first.", Code.FailedPrecondition);
+      }
+      const row = same ? previous : current.setSetting("service", HOSTS, key, binding);
+      rememberName(current, binding, key, host, selected.targetName);
+      routes?.set(key, row.revision, input.peerServerId, host.status.state === "ready" ? undefined : selected.tunnel);
     });
     return { keyId: saved.keyId, fingerprint: saved.fingerprint, active: true };
   }

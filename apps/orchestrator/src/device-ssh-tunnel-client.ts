@@ -101,7 +101,7 @@ export class DeviceSshTunnelRoutes {
   close(): void { this.#routes.clear(); this.dials.close(); }
 
   async take(key: string, revision: bigint, hostname: string, port: number, signal: AbortSignal,
-    renewal?: { spec: SshDial; check: () => void }): Promise<Duplex | undefined> {
+    renewal?: { spec: SshDial; check: () => void; remember?: (name: string) => void }): Promise<Duplex | undefined> {
     const route = this.#routes.get(key);
     const onlyTunnel = /^device-[a-f0-9]{24}\.invalid$/u.test(hostname);
     const issued = route && route.revision === revision && route.expires > Date.now() ? route : undefined;
@@ -119,6 +119,6 @@ export class DeviceSshTunnelRoutes {
     }
     if (issued) return openPairedSshStream(issued.transport, issued.serverId, issued.ticket, signal);
     if (!renewal) throw failed();
-    return this.dials.open(renewal.spec, signal, renewal.check);
+    return this.dials.open(renewal.spec, signal, renewal.check, renewal.remember);
   }
 }

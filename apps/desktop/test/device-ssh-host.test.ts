@@ -35,7 +35,7 @@ function fixture(failure?: string) {
         expect(context.requestHeader.get("authorization")).toBe("Bearer " + key);
         expect(request.targetDeviceId).toBe("studio");
         calls.push("grant");
-        return { grant: { targetDeviceId: "studio", authority: "fresh", controllerDeviceId: failure === "controller" ? "other" : "laptop",
+        return { grant: { targetDeviceId: "studio", targetName: "Studio", authority: "fresh", controllerDeviceId: failure === "controller" ? "other" : "laptop",
           fingerprint: failure === "key" ? "" : dial.fingerprint, pendingReconciliation: failure === "pending",
           endpoint: { reachable: true, hostKeys: failure === "pin" ? [] : [pin], port: 2222, user: failure === "user" ? "other" : "fixture" } } };
       },
@@ -65,6 +65,7 @@ function fixture(failure?: string) {
     async *acceptDeviceSshDial(request, context) {
       expect(request.dialId).toBe(dial.dialId);
       if (request.refused) { calls.push("refused"); return; }
+      expect(request.targetName).toBe("Studio");
       calls.push("accept");
       yield { ready: true };
       yield { data: Uint8Array.of(1, 2) };

@@ -157,7 +157,7 @@ export async function connectPairedSsh(review: PairedSshReview, selection: {
     toBinary(PrepareDeviceSshIdentityRequestSchema, create(PrepareDeviceSshIdentityRequestSchema, {
       localDeviceId, peerServerId: serverId, controllerDeviceId: deviceId, targetDeviceId: grant.targetDeviceId,
       operation: { case: "activate", value: { projectId: target.id, expectedHostRevision: host.revision, user: host.user,
-        hostname: host.hostname, port: host.port, hostKey: pin, fingerprint: key.fingerprint, tunnel, peer } }
+        hostname: host.hostname, port: host.port, hostKey: pin, fingerprint: key.fingerprint, tunnel, peer, targetName: current.targetName } }
     }))
   ));
   check();

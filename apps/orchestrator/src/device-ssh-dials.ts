@@ -29,7 +29,7 @@ interface Owner {
 interface Dial {
   readonly spec: SshDial;
   readonly stop: () => void;
-  readonly admit: () => void;
+  readonly admit: (name: string) => void;
   readonly relay: Duplex;
   readonly check: () => void;
   owner?: Owner;
@@ -54,7 +54,7 @@ export class DeviceSshDials {
     this.#notify?.();
   }
 
-  open(spec: SshDial, signal: AbortSignal, check: () => void): Promise<Duplex> {
+  open(spec: SshDial, signal: AbortSignal, check: () => void, remember?: (name: string) => void): Promise<Duplex> {
     signal.throwIfAborted();
     check();
     if (this.#closed || this.#pending.size >= 32) throw new AgentAuthConnectorFailure("CONNECTION_FAILED");
@@ -71,7 +71,7 @@ export class DeviceSshDials {
       };
       const timer = setTimeout(stop, 25_000);
       timer.unref();
-      const admit = () => { clearTimeout(timer); resolve(client); };
+      const admit = (name: string) => { remember?.(name); clearTimeout(timer); resolve(client); };
       this.#pending.set(id, { spec, check, stop, admit, relay, accepted: false, writing: false, sequence: 0n });
       signal.addEventListener("abort", stop, { once: true });
       for (const stream of [client, relay]) {
@@ -125,7 +125,7 @@ export class DeviceSshDials {
     dial.accepted = true;
     context.signal.addEventListener("abort", dial.stop, { once: true });
     try {
-      dial.admit();
+      dial.admit(request.targetName);
       yield { ready: true };
       for await (const input of dial.relay) {
         const chunk = input as Buffer;

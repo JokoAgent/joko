@@ -188,6 +188,7 @@ message DeviceSshHostBinding {
   // Transient. Neither the ticket nor the transport address is stored.
   DeviceSshTunnelRoute tunnel = 8;
   DeviceSshPeerProfile peer = 9;
+  string target_name = 10;
 }
 
 message PrepareDeviceSshIdentityResponse {
@@ -264,6 +265,8 @@ message WatchDeviceSshDialsResponse {
 message AcceptDeviceSshDialRequest {
   string dial_id = 1;
   bool refused = 2;
+  // Read from the same verified grant as the ticket.
+  string target_name = 3;
 }
 
 message AcceptDeviceSshDialResponse {

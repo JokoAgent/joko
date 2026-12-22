@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { RemoteAgentProxyManager, wrapRemoteProcessesWithProxyEnv } from "./remote-agent-proxy.js";
+import { refreshPairedSshName } from "./device-ssh-identity.js";
 import type { ObserveSleepDecision } from "./sleep-aware.js";
 
 import {
@@ -910,7 +911,8 @@ export class RemoteHostRegistry {
     failureCode?: RemoteHostFailureCode
   ): RemoteHostRecord {
     const timestamp = Math.max(current.status.changedAt, changedAt);
-    return state === "failed"
+    if (state === "connecting") current = refreshPairedSshName(this.#store, current);
+    const updated = state === "failed"
       ? this.#store.updateRemoteHostStatus({
           ownerId: current.ownerId,
           targetId: current.targetId,
@@ -928,6 +930,7 @@ export class RemoteHostRegistry {
           state,
           changedAt: timestamp
         });
+    return refreshPairedSshName(this.#store, updated);
   }
 
   private retireController(targetId: string, id: string): void {

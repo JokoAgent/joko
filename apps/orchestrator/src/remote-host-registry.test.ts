@@ -262,26 +262,37 @@ describe("RemoteHostRegistry owner-private catalog", () => {
     if (!("keyId" in saved)) throw new Error("Missing paired key.");
     const nodeKey = { id: saved.keyId, expectedFingerprint: pub.fingerprint };
     for (const targetId of ["target-a", "target-b"]) {
-      let host = registry.create({ targetId, id, hostname: "computer.local", user: "fixture", source: "manual", authenticationMode: "node_key", nodeKey });
+      let host = registry.create({ targetId, id, hostname: "computer.local", user: "fixture", source: "manual",
+        displayName: "Studio", authenticationMode: "node_key", nodeKey });
       host = store.pinRemoteHostTrust({ ownerId: "owner-a", targetId, id, expectedRevision: host.revision, ...pin });
       const binding = { projectId: targetId, expectedHostRevision: host.revision, hostname: host.hostname, user: host.user, port: host.port,
-        hostKey: pin, fingerprint: pub.fingerprint };
+        hostKey: pin, fingerprint: pub.fingerprint, targetName: "Studio" };
       await expect(prepare({ operation: { case: "activate", value: { ...binding, user: "other" } } })).rejects.toThrow("verified SSH endpoint");
       await expect(prepare({ operation: { case: "activate", value: binding } })).resolves.toMatchObject({ active: true });
+      if (targetId === "target-b") host = registry.update({ targetId, id, expectedRevision: host.revision, displayName: "Custom" });
       host = registry.setAutoConnect({ id, targetId, expectedRevision: host.revision, expectedAutoConnectRevision: host.autoConnectRevision, enabled: true });
       expect((await registry.connect(targetId, id, host.revision)).ok).toBe(true);
+      const connected = registry.get(targetId, id);
+      const revision = store.listSettings("service", "device-ssh-host").map(item => item.revision);
+      const renamed = { ...binding, expectedHostRevision: connected.revision, targetName: "Office" };
+      await expect(prepare({ operation: { case: "activate", value: renamed } })).resolves.toMatchObject({ active: true });
+      expect(store.listSettings("service", "device-ssh-host").map(item => item.revision)).toEqual(revision);
+      expect(registry.get(targetId, id)).toEqual(connected);
+      expect((await registry.disconnect(targetId, id, connected.revision)).displayName).toBe(targetId === "target-a" ? "Office" : "Custom");
+      const again = registry.get(targetId, id);
+      expect((await registry.connect(targetId, id, again.revision)).ok).toBe(true);
     }
-    expect(connectPaired).toHaveBeenCalledTimes(2);
+    expect(connectPaired).toHaveBeenCalledTimes(4);
     expect(await prepare({ projectId: "target-b" })).toMatchObject({ boundFingerprint: pub.fingerprint });
     expect(await prepare({ projectId: "unrelated" })).toMatchObject({ boundFingerprint: "" });
     expect(await prepare({ operation: { case: "withdrawFingerprint", value: pub.fingerprint } })).toMatchObject({ active: false, withdrawnHosts: 2 });
-    expect(close).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledTimes(4);
     for (const targetId of ["target-a", "target-b"]) {
       const current = registry.get(targetId, id);
       expect(current).toMatchObject({ autoConnect: false, status: { state: "disconnected" } });
       expect((await registry.connect(targetId, id, current.revision)).ok).toBe(false);
     }
-    expect(connectPaired).toHaveBeenCalledTimes(2);
+    expect(connectPaired).toHaveBeenCalledTimes(4);
     expect(connector.connect).not.toHaveBeenCalled();
     const removed = registry.get("target-b", id);
     registry.delete({ targetId: "target-b", id, expectedRevision: removed.revision });
@@ -291,7 +302,7 @@ describe("RemoteHostRegistry owner-private catalog", () => {
     expect(await prepare({ projectId: "target-b" })).toMatchObject({ boundFingerprint: "" });
     const retry = registry.get("target-b", id);
     expect((await registry.connect("target-b", id, retry.revision)).ok).toBe(false);
-    expect(connectPaired).toHaveBeenCalledTimes(2);
+    expect(connectPaired).toHaveBeenCalledTimes(4);
   });
 
   it("pins a catalog identity on import and never changes the active or saved identity on refresh", async () => {

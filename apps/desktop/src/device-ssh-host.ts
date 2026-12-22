@@ -54,7 +54,7 @@ export async function relayDesktopSsh(dial: WatchDeviceSshDialsResponse, local: 
     const opened = await upstream.next();
     if (opened.done || opened.value.event.case !== "streamToken" || !valid(opened.value.event.value)) throw unavailable();
     const streamToken = opened.value.event.value;
-    const downstream = controller.acceptDeviceSshDial({ dialId }, { signal, timeoutMs: lifetime })[Symbol.asyncIterator]();
+    const downstream = controller.acceptDeviceSshDial({ dialId, targetName: grant.targetName }, { signal, timeoutMs: lifetime })[Symbol.asyncIterator]();
     const first = await downstream.next();
     if (first.done || !first.value.ready || first.value.data.length) throw unavailable();
     accepted = true;
