@@ -288,6 +288,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/application.native-memory.test.ts -t 'reopens the adopted Codex rollout'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'repairs an adopted local Codex thread'
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/thread-locations.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'requires the current native leaf and a completed Codex turn'
       - name: Verify supplier compaction thresholds on the three native Backends
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && steps.native_prerequisites.outcome == 'success' && runner.os == 'Linux' }}
@@ -899,7 +900,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-reporter.test.ts src/provider-group-scheduler.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/provider-reports.log"
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'keeps precise computer group policies|shares smooth Provider group weights|keeps a bound OpenAI subscription|keeps private OpenAI pool accounts selectable|continues a settled local account|retains authorized lease reports'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'keeps precise computer group policies|shares smooth Provider group weights|opts a local subscription into an exact account pool|keeps a bound OpenAI subscription|keeps private OpenAI pool accounts selectable|routes and fails over across a pure multi-subscription|continues a settled local account|retains authorized lease reports'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderGroupSettings.test.tsx
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/gitlab-provider.test.ts src/public-provider.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/code-host.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/schedule-pull-request-watcher.test.ts
