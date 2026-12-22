@@ -2,7 +2,7 @@ import { opendir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { projectHomeDirectorySuffix } from "@joko/contracts";
+import { nodeProjectHomeDirectorySuffix } from "@joko/contracts";
 
 const MAX_PATH_LENGTH = 4096;
 const MAX_SCANNED_ENTRIES = 4096;
@@ -16,7 +16,7 @@ export interface ProjectDirectoryListing {
 }
 
 export function expandServiceProjectHome(path: string): string {
-  const suffix = projectHomeDirectorySuffix(path, process.platform === "win32");
+  const suffix = nodeProjectHomeDirectorySuffix(path, process.platform === "win32");
   return suffix === undefined ? path : resolve(homedir(), suffix);
 }
 

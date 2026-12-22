@@ -7,3 +7,9 @@ export function projectHomeDirectorySuffix(path: string, windows = false): strin
     || windows && (suffix.startsWith("\\") || /^[A-Za-z]:/u.test(suffix))) return undefined;
   return suffix;
 }
+
+/** A service node or paired Device accepts either home marker. Only its OS interprets the suffix. */
+export function nodeProjectHomeDirectorySuffix(path: string, windows: boolean): string | undefined {
+  const alias = path.startsWith("~\\") ? "~/" + path.slice(2) : path;
+  return projectHomeDirectorySuffix(alias, windows);
+}

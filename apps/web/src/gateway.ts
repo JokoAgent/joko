@@ -3,7 +3,7 @@ import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bu
 import { materializeImageAttachment } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
-import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
+import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches, nodeProjectHomeDirectorySuffix, projectHomeDirectorySuffix, RemoteHostDirectoryKind, viewedTaskAttentionMutation, viewedTaskAttentionReceipt } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { PiReleaseService, PiReleaseStateSchema, type CheckPiReleasesResponse, type PiReleaseState } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
@@ -12698,7 +12698,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     path: string,
     signal?: AbortSignal
   ): Promise<DevicePeerDirectoryListingView> {
-    if (!validDevicePeerRoute(peer) || (path !== "" && !absoluteDevicePeerPath(path) && projectHomeDirectorySuffix(path, true) === undefined)) {
+    if (!validDevicePeerRoute(peer) || (path !== "" && !absoluteDevicePeerPath(path) && nodeProjectHomeDirectorySuffix(path, false) === undefined)) {
       throw new GatewayError("A current Device peer route and host-native absolute directory are required.");
     }
     const scope = this.captureActionScope(signal);
@@ -12725,7 +12725,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     path: string,
     signal?: AbortSignal
   ): Promise<DevicePeerDirectoryInspectionView> {
-    if (!validDevicePeerRoute(peer) || (!absoluteDevicePeerPath(path) && projectHomeDirectorySuffix(path, true) === undefined)) {
+    if (!validDevicePeerRoute(peer) || (!absoluteDevicePeerPath(path) && nodeProjectHomeDirectorySuffix(path, false) === undefined)) {
       throw new GatewayError("A current Device peer route and host-native absolute project directory are required.");
     }
     const scope = this.captureActionScope(signal);

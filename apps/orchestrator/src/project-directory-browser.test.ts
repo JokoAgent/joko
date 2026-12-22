@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { nodeProjectHomeDirectorySuffix } from "@joko/contracts";
 import { Code } from "@connectrpc/connect";
 import { afterEach, expect, it } from "vitest";
 
@@ -15,15 +16,34 @@ afterEach(async () => {
   }
 });
 
+it("keeps literal suffixes on POSIX and rejects rooted Windows suffixes on a Windows node", () => {
+  for (const prefix of ["~/", "~\\"]) {
+    expect(nodeProjectHomeDirectorySuffix(prefix + "\\name", false)).toBe("\\name");
+    expect(nodeProjectHomeDirectorySuffix(prefix + "src\\name", false)).toBe("src\\name");
+    expect(nodeProjectHomeDirectorySuffix(prefix + "\\name", true)).toBeUndefined();
+    expect(nodeProjectHomeDirectorySuffix(prefix + "C:\\name", true)).toBeUndefined();
+    for (const windows of [true, false]) {
+      expect(nodeProjectHomeDirectorySuffix(prefix + "/other", windows)).toBeUndefined();
+      expect(nodeProjectHomeDirectorySuffix(prefix + "bad\nname", windows)).toBeUndefined();
+    }
+  }
+});
+
 it("expands the service account's home shorthand using its native separators", async () => {
   const signal = new AbortController().signal;
   const home = await realpath(homedir());
   await expect(listProjectDirectories("~", signal)).resolves.toMatchObject({ path: home, parentPath: dirname(home) });
   await expect(listProjectDirectories("~/", signal)).resolves.toMatchObject({ path: home });
   expect(expandServiceProjectHome("~/projects/example")).toBe(join(homedir(), "projects", "example"));
-  const backslash = listProjectDirectories("~\\", signal);
-  if (process.platform === "win32") await expect(backslash).resolves.toMatchObject({ path: home });
-  else await expect(backslash).rejects.toMatchObject({ code: Code.InvalidArgument });
+  await expect(listProjectDirectories("~\\", signal)).resolves.toMatchObject({ path: home });
+  expect(expandServiceProjectHome("~\\projects\\example")).toBe(join(homedir(), "projects\\example"));
+  if (process.platform !== "win32") {
+    expect(expandServiceProjectHome("~\\\\project")).toBe(join(homedir(), "\\project"));
+    expect(expandServiceProjectHome("~/foo\\bar")).toBe(join(homedir(), "foo\\bar"));
+  }
+  for (const invalid of ["~someone", "~//outside", "~\\/outside", "~\\bad\0path"]) {
+    await expect(listProjectDirectories(invalid, signal)).rejects.toMatchObject({ code: Code.InvalidArgument });
+  }
 });
 
 it("returns bounded service-native directory paths, parent and empty states without files", async () => {

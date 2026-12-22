@@ -141,6 +141,27 @@ it("reuses an existing SSH project and distinguishes a typed home-relative file 
   expect(document.activeElement).toBe(view.host.querySelector(".new-task-project-picker__trigger"));
 });
 
+it("asks a POSIX Device to resolve the home marker without rewriting literal backslashes", async () => {
+  const view = await mount();
+  const route = { targetDeviceId: "studio-device", relationId: "relation-one", targetDeviceRevision: 7n,
+    relationRevision: 9n, routeGeneration: 11n };
+  view.listDevicePeers.mockResolvedValue([{ route, name: "Studio Linux", kind: "desktop", platform: "linux", capabilities: ["files", "process"] }]);
+  view.listDevicePeerRecentDirectories.mockResolvedValue([]);
+  view.listDevicePeerDirectories.mockResolvedValue({ peer: route, path: "/home/user", parentPath: "/home", directories: [], truncated: false });
+  view.inspectDevicePeerDirectory.mockResolvedValue({ peer: route, path: "/home/user/a\\b", kind: "missing" });
+  await view.render(request(1));
+  await act(async () => option("newTask.addRemoteProject").click());
+  await vi.waitFor(() => expect(document.querySelector(".modal-layer .modal")?.textContent).toContain("Studio Linux"));
+  await act(async () => required([...document.querySelectorAll<HTMLButtonElement>(".modal-layer button")]
+    .find((button) => button.textContent === "remoteProject.browse")).click());
+  await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#remote-project-path")).not.toBeNull());
+  await change(required(document.querySelector<HTMLInputElement>("#remote-project-path")), "~\\a\\b");
+  await act(async () => { required(document.querySelector<HTMLFormElement>("[role='dialog'] form")).requestSubmit(); await Promise.resolve(); });
+  expect(view.inspectDevicePeerDirectory).toHaveBeenCalledWith(route, "~\\a\\b", expect.any(AbortSignal));
+  expect(view.createDevicePeerTarget).not.toHaveBeenCalled();
+  expect(document.querySelector(".modal-layer .modal")?.textContent).toContain("remoteProject.missingDeviceBody");
+});
+
 it("keeps an exact Device peer route, requires missing-directory confirmation, and preserves target and draft after failure", async () => {
   const view = await mount();
   const peer = {

@@ -971,7 +971,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/project-directory-browser.test.ts src/remote-host-directory-browser.test.ts src/remote-host-connect-service.test.ts src/device-peer-connect-service.test.ts src/device-peer-wake.test.ts src/machine-directory.test.ts
           pnpm --filter @joko/device-peer exec vitest run --reporter=verbose src/node-agent-executor.test.ts -t 'after the Desktop switch closes'
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.remote-host.test.ts src/components/NewSessionPage.project-picker.test.tsx src/components/RemoteHostsSettings.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.remote-host.test.ts src/gateway.device-peer.test.ts src/components/NewSessionPage.project-picker.test.tsx src/components/RemoteHostsSettings.test.tsx
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/auth-operation.e2e.test.ts -t 'browses only the authenticated service-node directory'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/device-peer-product.e2e.test.ts -t 'runs a durable two-Device project'
       - name: Verify the mounted Files view through an owned OpenSSH and SFTP session

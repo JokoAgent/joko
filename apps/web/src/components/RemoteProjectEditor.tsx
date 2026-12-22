@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { JSX, KeyboardEvent } from "react";
-import { projectHomeDirectorySuffix } from "@joko/contracts";
+import { nodeProjectHomeDirectorySuffix, projectHomeDirectorySuffix } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type {
   AppSnapshot,
@@ -540,9 +540,9 @@ function inspectionMatchesSource(
 }
 
 function validPathForSource(option: RemoteOption, path: string): boolean {
-  const windows = option.kind === "devicePeer" && (option.peer.platform === "win32" || option.peer.platform === "windows");
-  if (projectHomeDirectorySuffix(path, windows) !== undefined) return true;
-  return option.kind === "ssh" ? path.startsWith("/") : absoluteDevicePath(path);
+  if (option.kind === "ssh") return path.startsWith("/") || projectHomeDirectorySuffix(path) !== undefined;
+  const windows = option.peer.platform === "win32" || option.peer.platform === "windows";
+  return nodeProjectHomeDirectorySuffix(path, windows) !== undefined || absoluteDevicePath(path);
 }
 
 function absoluteDevicePath(path: string): boolean {

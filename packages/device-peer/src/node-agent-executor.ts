@@ -41,7 +41,7 @@ import {
   DevicePeerDirectoryCreatedResultSchema,
   DevicePeerDirectoryInspectionResultSchema,
   DevicePeerDirectoryKind,
-  projectHomeDirectorySuffix,
+  nodeProjectHomeDirectorySuffix,
   DevicePeerEffectKind,
   DevicePeerFailureCode,
   DevicePeerFailureSchema,
@@ -3038,7 +3038,7 @@ async function inspectProjectDirectory(path: string, signal: AbortSignal): Promi
 
 function projectDirectoryPath(path: string): string {
   if (path.trim() !== path || Buffer.byteLength(path) > MAXIMUM_PATH_BYTES) throw agentError(DevicePeerFailureCode.INVALID_REQUEST, false);
-  const suffix = projectHomeDirectorySuffix(path, process.platform === "win32");
+  const suffix = nodeProjectHomeDirectorySuffix(path, process.platform === "win32");
   return localPath(suffix === undefined ? path : resolve(homedir(), suffix));
 }
 

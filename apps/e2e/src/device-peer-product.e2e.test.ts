@@ -130,8 +130,10 @@ it("runs a durable two-Device project through public Connect and the shared Node
     expect(home.parentPath).toBe(dirname(home.path));
     await expect(controller.clients.devicePeer.listDevicePeerDirectories({ peer: firstRoute, path: "~" }))
       .resolves.toMatchObject({ peer: firstRoute, path: home.path, parentPath: home.parentPath });
-    await expect(controller.clients.devicePeer.inspectDevicePeerDirectory({ peer: firstRoute, path: process.platform === "win32" ? "~\\" : "~/" }))
-      .resolves.toMatchObject({ peer: firstRoute, path: home.path, kind: DevicePeerDirectoryKind.DIRECTORY });
+    for (const path of ["~/", "~\\"]) {
+      await expect(controller.clients.devicePeer.inspectDevicePeerDirectory({ peer: firstRoute, path }))
+        .resolves.toMatchObject({ peer: firstRoute, path: home.path, kind: DevicePeerDirectoryKind.DIRECTORY });
+    }
     const children = await controller.clients.devicePeer.listDevicePeerDirectories({
       peer: firstRoute,
       path: existingProject

@@ -345,6 +345,8 @@ describe("remote connection auth and durable operations", () => {
     await expect(fixture.anonymous.target.listProjectDirectories({ path: parent })).rejects.toMatchObject({ code: Code.Unauthenticated });
     await expect(fixture.anonymous.target.listProjectDirectories({ path: "~" })).rejects.toMatchObject({ code: Code.Unauthenticated });
     const home = await paired.clients.target.listProjectDirectories({ path: "" });
+    await expect(paired.clients.target.listProjectDirectories({ path: "~\\" }))
+      .resolves.toMatchObject({ path: home.path, parentPath: home.parentPath });
     await expect(paired.clients.target.listProjectDirectories({ path: "~/" }))
       .resolves.toMatchObject({ path: home.path, parentPath: home.parentPath });
     const listing = await paired.clients.target.listProjectDirectories({ path: parent });

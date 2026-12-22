@@ -29,6 +29,29 @@ const ROUTE: DevicePeerRouteIdentityView = {
 };
 
 describe("Device peer project gateway", () => {
+  it("forwards the original home alias and literal POSIX suffix for the Device to interpret", async () => {
+    const paths: string[] = [];
+    const gateway = createOrchestratorGateway(
+      { id: "peer-project", deviceId: "controller-device", name: "Browser", origin: "https://orchestrator.example", serverId: "server-test" },
+      "auth-key", {}, () => peerTransport((method, input) => {
+        if (method === "listDevicePeerDirectories" || method === "inspectDevicePeerDirectory") paths.push(input.path);
+        const dir = { peer: routeMessage(), path: "/home/user/\\name" };
+        if (method === "listDevicePeerDirectories") return create(ListDevicePeerDirectoriesResponseSchema, { ...dir, parentPath: "/home/user" });
+        if (method === "inspectDevicePeerDirectory") return create(InspectDevicePeerDirectoryResponseSchema, {
+          ...dir, kind: DevicePeerDirectoryKind.DIRECTORY
+        });
+        throw new Error(method);
+      })
+    );
+    await gateway.connect();
+    try {
+      await expect(gateway.listDevicePeerDirectories(ROUTE, "~\\\\name")).resolves.toMatchObject({ path: "/home/user/\\name" });
+      await expect(gateway.inspectDevicePeerDirectory(ROUTE, "~/\\name")).resolves.toMatchObject({ path: "/home/user/\\name" });
+      await expect(gateway.inspectDevicePeerDirectory(ROUTE, "~\\/outside")).rejects.toThrow("host-native absolute project directory");
+      expect(paths).toEqual(["~\\\\name", "~/\\name"]);
+    } finally { gateway.disconnect(); }
+  });
+
   it("keeps the exact route through catalog, recent, browse, inspect, and target creation", async () => {
     const requests: Array<{ readonly method: string; readonly input: any }> = [];
     const gateway = createOrchestratorGateway(
