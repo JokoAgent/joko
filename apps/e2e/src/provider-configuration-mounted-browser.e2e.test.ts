@@ -155,6 +155,20 @@ describe("mounted Provider configuration", () => {
         await panel.locator("details.remote-model-access:not([open]) summary").click();
         await rule.getByRole("spinbutton").waitFor();
         expect(await rule.getByRole("spinbutton").inputValue()).toBe("35");
+        const captureSettings = async (target: Locator, folder: string, name: string) => {
+          expect(await target.evaluate(form => form.scrollWidth <= form.clientWidth + 1
+            && form.getBoundingClientRect().left >= -1 && form.getBoundingClientRect().right <= window.innerWidth + 1)).toBe(true);
+          if (!process.env.RUNNER_TEMP) return;
+          const directory = join(process.env.RUNNER_TEMP, "joko-web-evidence", folder);
+          await mkdir(directory, { recursive: true });
+          await target.screenshot({ animations: "disabled", path: join(directory, name + ".png") });
+        };
+        const captureBudget = async (name: string) => {
+          await rule.getByRole("combobox").press("Tab");
+          expect(await rule.getByRole("spinbutton").evaluate(input => input === document.activeElement && input.matches(":focus-visible"))).toBe(true);
+          await captureSettings(editor.locator(".provider-member-budget"), "member-limit", name);
+        };
+        await captureBudget("saved");
         await home.refreshProviderSharing({});
         const details = await home.getReceivedProviderShareInsights({ joinId: received.joinId, includeUsage: false });
         expect(details.insights).toMatchObject({ usageStatus: "disabled", days: [], memberBudget: { state: "empty", enabled: true,
@@ -162,14 +176,6 @@ describe("mounted Provider configuration", () => {
         await page.evaluate(() => { location.hash = "#/settings/connections"; });
         const toggle = page.getByRole("switch", { name: "Clean up inactive guest data", exact: true });
         const retention = page.locator("form").filter({ has: toggle });
-        const captureRetention = async (name: string) => {
-          expect(await retention.evaluate(form => form.scrollWidth <= form.clientWidth + 1
-            && form.getBoundingClientRect().left >= -1 && form.getBoundingClientRect().right <= window.innerWidth + 1)).toBe(true);
-          if (!process.env.RUNNER_TEMP) return;
-          const directory = join(process.env.RUNNER_TEMP, "joko-web-evidence", "guest-retention");
-          await mkdir(directory, { recursive: true });
-          await retention.screenshot({ animations: "disabled", path: join(directory, name + ".png") });
-        };
         await toggle.waitFor();
         expect(await toggle.getAttribute("aria-checked")).toBe("false");
         await toggle.press("Space");
@@ -178,7 +184,7 @@ describe("mounted Provider configuration", () => {
         const saveRetention = retention.getByRole("button", { name: "Save", exact: true });
         expect(await saveRetention.isDisabled()).toBe(true);
         await days.fill("14");
-        await captureRetention("before-save");
+        await captureSettings(retention, "guest-retention", "before-save");
         await saveRetention.click();
         await page.locator(".hosted-agent-settings").getByRole("status").filter({ hasText: "Remote Agent settings saved." }).waitFor();
         const readRetention = async () => (await hostedAgent.getHostedAgentSettings({})).settings?.guestHomeRetention;
@@ -191,7 +197,7 @@ describe("mounted Provider configuration", () => {
         await days.waitFor();
         expect(await days.inputValue()).toBe("14");
         expect(await toggle.getAttribute("aria-checked")).toBe("true");
-        await captureRetention("reloaded-390");
+        await captureSettings(retention, "guest-retention", "reloaded-390");
         await retention.getByRole("button", { name: "Turn off cleanup", exact: true }).click();
         await waitFor(readRetention, value => value?.enabled === false && value.days === -1, "disabling guest cleanup on the original host");
         await days.waitFor({ state: "detached" });
@@ -202,6 +208,7 @@ describe("mounted Provider configuration", () => {
         expect(await rule.getByRole("spinbutton").inputValue()).toBe("35");
         expect(await rule.getByRole("combobox").inputValue()).toBe(limited);
         expect(await editor.getByRole("checkbox", { name: "Enforce model limits", exact: true }).isChecked()).toBe(true);
+        await captureBudget("reloaded-390");
         expect((await read()).memberBudgets).toMatchObject([{ memberId: received.memberId, policy: current.memberBudgets[0]!.policy }]);
       } finally { await recipient.close({ removeRoot: true }); }
     } finally { await node.close({ removeRoot: true }); }
