@@ -100,7 +100,11 @@ export class NativeQueryUsage {
     this.#requests.set(requestId, { model, tokens });
   }
 
-  observeStream(envelope: unknown, context: { readonly fastMode?: boolean; readonly requestedAt: () => number }): void {
+  observeStream(envelope: unknown, context: {
+    readonly fastMode?: boolean;
+    readonly requestedAt: () => number;
+    readonly onChildRequest?: (toolId: string, requestId: string, prompt: number, output: number) => void;
+  }): void {
     const value = record(envelope), event = record(value?.["event"]);
     const parent = value?.["parent_tool_use_id"];
     if (!event || parent !== undefined && parent !== null && !identity(parent)) return;
@@ -151,6 +155,10 @@ export class NativeQueryUsage {
     // closed request supplies the independent final count before Result joins it.
     this.observeAssistant({ message: { id: request.requestId, model: request.modelId, usage: request.usage } });
     const { cacheReadKnown, cacheWriteKnown, ...counts } = tokens;
+    if (typeof parent === "string" && cacheReadKnown && cacheWriteKnown && request.epoch === this.#epoch) {
+      const prompt = counts.inputTokens + counts.cacheReadTokens + counts.cacheWriteTokens;
+      if (Number.isSafeInteger(prompt)) context.onChildRequest?.(parent, request.requestId, prompt, counts.outputTokens);
+    }
     const speed = request.usage["speed"], tier = request.usage["service_tier"];
     const fastMode = speed === "fast" ? true : speed === "standard" ? false : request.fastMode;
     if (!cacheReadKnown || !cacheWriteKnown || request.epoch !== this.#epoch || typeof fastMode !== "boolean" || this.#closed.size >= 4096

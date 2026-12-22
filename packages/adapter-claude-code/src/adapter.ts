@@ -4825,7 +4825,10 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       if (type === "assistant" && turn !== undefined && this.#isTurnCurrent(runtime, turn)) runtime.nativeUsage.observeAssistant(envelope);
       if (type === "stream_event" && turn !== undefined && this.#isTurnCurrent(runtime, turn)) {
         runtime.nativeUsage.observeStream(envelope, {
-          fastMode: nativeRequestFastMode(runtime), requestedAt: () => this.#now()
+          fastMode: nativeRequestFastMode(runtime), requestedAt: () => this.#now(),
+          onChildRequest: runtime.nativeTaskProjectionEnabled
+            ? (tool, id, prompt, output) => runtime.nativeTasks.observeChildRequest(tool, id, prompt, output)
+            : undefined
         });
       }
       if (!runtime.nativeTaskProjectionEnabled) return;
@@ -6431,7 +6434,11 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         assistantErrorText = undefined;
       }
       if (type === "stream_event") {
-        child.nativeUsage.observeStream(envelope, { fastMode: false, requestedAt: () => this.#now() });
+        child.nativeUsage.observeStream(envelope, {
+          fastMode: false, requestedAt: () => this.#now(),
+          onChildRequest: (tool, id, prompt, output) =>
+            runtime.nativeTasks.observeChildRequest(managedChildNativeIdentity(child.rawTaskId, "tool", tool), id, prompt, output)
+        });
         continue;
       }
       if (type === "assistant") {

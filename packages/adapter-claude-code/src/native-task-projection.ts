@@ -111,6 +111,8 @@ export class ClaudeNativeTaskProjection {
   readonly #taskByToolUseId = new Map<string, string>();
   readonly #toolScopes = new Map<string, ToolScope>();
   readonly #pendingChildren = new Map<string, PendingChildFrame[]>();
+  readonly #childUsage = new Map<string, { prompt: number; output: number; requests: Set<string>; incomplete?: true }>();
+  #childRequestCount = 0;
   readonly #seenSystemFrames = new Set<string>();
   readonly #terminatedTools = new Map<string, AdapterContext>();
   readonly #wakeNotifications = new Map<string, NativeWakeNotification>();
@@ -160,6 +162,37 @@ export class ClaudeNativeTaskProjection {
     const scope = this.#toolScopes.get(rawCallId);
     if (scope?.agentCandidate === true && !this.#taskByToolUseId.has(rawCallId)) return;
     this.#toolScopes.delete(rawCallId);
+  }
+
+  // For display only. Each prompt already includes the child's conversation so far.
+  // The original Query Result remains responsible for billing.
+  observeChildRequest(toolId: string, requestId: string, prompt: number, output: number): void {
+    const owner = this.#taskByToolUseId.get(toolId);
+    if (owner !== undefined && this.#tasks.get(owner)?.terminalNotificationObserved) return;
+    let usage = this.#childUsage.get(toolId);
+    if (!usage) {
+      if (this.#childUsage.size >= MAX_TASKS) return;
+      usage = { prompt: 0, output: 0, requests: new Set() };
+      this.#childUsage.set(toolId, usage);
+    }
+    if (usage.incomplete || usage.requests.has(requestId)) return;
+    if (this.#childRequestCount >= MAX_SEEN_FRAMES || !Number.isSafeInteger(usage.output + output)) {
+      usage.incomplete = true;
+      return;
+    }
+    usage.requests.add(requestId);
+    this.#childRequestCount += 1;
+    if (prompt > 0) usage.prompt = prompt;
+    usage.output += output;
+  }
+
+  #takeChildTokens(toolId: string): number | undefined {
+    const usage = this.#childUsage.get(toolId);
+    if (!usage) return undefined;
+    this.#childUsage.delete(toolId);
+    this.#childRequestCount -= usage.requests.size;
+    const total = usage.prompt + usage.output;
+    return !usage.incomplete && Number.isSafeInteger(total) && total > 0 ? total : undefined;
   }
 
   observeSystem(
@@ -361,7 +394,14 @@ export class ClaudeNativeTaskProjection {
     task.backgroundState = task.state === "failed" ? "failed" : task.state === "stopped" ? "aborted" : "completed";
     task.updatedAt = this.#now();
     task.endedAt ??= task.updatedAt;
-    task.usage = taskUsage(envelope["usage"]) ?? task.usage;
+    const reported = taskUsage(envelope["usage"]);
+    task.usage = reported ?? task.usage;
+    if (task.toolUseId !== undefined) {
+      const totalTokens = this.#takeChildTokens(task.toolUseId);
+      if (totalTokens !== undefined && task.isSubagent && !task.excludedFromSubagents && !reported?.totalTokens) {
+        task.usage = { ...task.usage, totalTokens, accountingIncludedInParent: true };
+      }
+    }
     task.summary = optionalProjected(this.#projection, envelope["summary"], 64 * 1024) ?? task.summary;
     if (task.returnedResult === undefined && task.summary !== undefined) task.returnedResult = task.summary;
     task.error = task.state === "failed"
@@ -664,6 +704,7 @@ export class ClaudeNativeTaskProjection {
       throw new ProjectionLimitError("A native tool scope was claimed by conflicting tasks.");
     }
     if (task.toolUseId !== undefined && task.toolUseId !== rawToolUseId) {
+      this.#takeChildTokens(task.toolUseId);
       this.#taskByToolUseId.delete(task.toolUseId);
     }
     if (existingOwner === undefined && this.#taskByToolUseId.size >= MAX_TASKS) {

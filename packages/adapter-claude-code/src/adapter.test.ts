@@ -5376,6 +5376,47 @@ describe("ClaudeCodeAdapter", () => {
     } finally { await adapter.dispose(); }
   });
 
+  test.each([
+    ["zero", 0, 40],
+    ["missing", undefined, 40],
+    ["authoritative", 100, 100]
+  ] as const)("fills a native child notification from its own completed requests (%s)", async (_, reported, expected) => {
+    const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
+    const adapter = adapterFor(runtime);
+    const binding = await adapter.createSession(createInput(), contextFor().context);
+    try {
+      const active = contextFor(binding, { operationId: "native-child-usage" });
+      await adapter.send(textPrompt("Inspect the project"), active.context);
+      const session = binding.nativeSessionId!;
+      const query = runtime.queries[0]!;
+      const tool = "original-agent";
+      query.push(assistantMessage(session, "parent", [{ type: "tool_use", id: tool, name: "Agent", input: { prompt: "Inspect" } }]));
+      const request = (parent: string, id: string, input: number, output: number, close = true) => {
+        query.push(childStreamEvent(session, parent, { type: "message_start", message: { id, model: "model-a",
+          usage: { input_tokens: input, output_tokens: 0, cache_read_input_tokens: 2, cache_creation_input_tokens: 3 } } }));
+        query.push(childStreamEvent(session, parent, { type: "message_delta", usage: { output_tokens: output } }));
+        if (close) query.push(childStreamEvent(session, parent, { type: "message_stop" }));
+      };
+      request(tool, "first", 10, 7);
+      request("sibling-agent", "sibling", 900, 88);
+      request(tool, "second", 20, 8);
+      request(tool, "second", 20, 8);
+      request(tool, "broken", 500, -1);
+      request(tool, "unfinished", 500, 300, false);
+      const notification = taskNotification(session, "child-result", tool, {
+        status: "completed", summary: "Done", outputFile: "", totalTokens: reported ?? 0, toolUses: 2, durationMs: 125
+      });
+      query.push({ ...notification, task_type: "local_agent", ...(reported === undefined ? { usage: undefined } : {}) });
+      await eventually(() => active.events.some(event => event.type === "subagent_run" && event.run.state === "completed"));
+      const completed = active.events.find(event => event.type === "subagent_run" && event.run.state === "completed");
+      expect(completed).toMatchObject({ run: { usage: { totalTokens: expected, accountingIncludedInParent: true,
+        ...(reported === undefined ? {} : { toolUses: 2, durationMs: 125 }) } } });
+      expect(active.events.filter(event => event.type === "usage")).toHaveLength(0);
+    } finally {
+      await adapter.closeSession(binding, contextFor(binding).context);
+    }
+  });
+
   test("publishes buffered native child messages before the first task notification closes the transcript", async () => {
     const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
     const adapter = adapterFor(runtime);
