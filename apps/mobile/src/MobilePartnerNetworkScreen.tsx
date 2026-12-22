@@ -16,6 +16,12 @@ import { MobilePartnerGroupAvatar, MobilePartnerGroupAvatarSettings } from "./Mo
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { MobileImageLightbox } from "./MobileImageLightbox";
+import { MobileActionSheet } from "./MobileActionSheet";
+import { MobilePhotoLibrarySheet } from "./MobilePhotoLibrarySheet";
+import type { MobilePhotoLibraryAsset } from "./mobile-photo-library";
+import { useMobileAnnotationBurn } from "./use-mobile-annotation-burn";
+import { MOBILE_MAXIMUM_ATTACHMENTS } from "./mobile-attachments";
+import type { MobileNetworkFile, MobileNetworkSource } from "./mobile-network-attachments";
 import { MobilePartnerNetworkInvite, MobilePartnerNetworkInviteSettings } from "./MobilePartnerNetworkInvite";
 import { inspectMobileImageGalleryBytes, mobileImageGalleryPreviewUri } from "./mobile-image-gallery";
 import { encodeMobileBase64 } from "./mobile-image-annotation";
@@ -26,8 +32,17 @@ import { useMobilePartnerNetworkFailures } from "./use-mobile-partner-network-fa
 import { mobileMessage } from "./mobile-messages";
 import { federatedPartnerNetworkPinId, orderMobilePinnedGroups, setMobileGroupPinned, useMobileGroupPins } from "./mobile-partner-group-pins";
 import { mobileRadius } from "./mobile-surface-style";
-type MobileNetworkDraft = { topicTitle?: string; text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
+type MobileNetworkDraft = { files: MobileNetworkFile[]; topicTitle?: string; text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
 const mobileNetworkDrafts = new Map<string, MobileNetworkDraft>();
+
+function parkMobileNetworkDraft(key: string, draft: MobileNetworkDraft) {
+  mobileNetworkDrafts.set(key, draft);
+  while (mobileNetworkDrafts.size > 100) {
+    const oldest = mobileNetworkDrafts.keys().next().value!;
+    mobileNetworkDrafts.get(oldest)?.files.forEach(file => file.release());
+    mobileNetworkDrafts.delete(oldest);
+  }
+}
 type TimelineRow = contract.PartnerNetworkMessage | {
   id: string; sequence: bigint; failure: contract.PartnerNetworkFailureView;
 };
@@ -201,12 +216,25 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const searchMembers = useMemo(() => createPartnerMemberSearch(pinyinSearch, room?.members.filter(actor => actor.state === "joined") ?? [],
     actor => contract.partnerNetworkActorName(actor, room!)), [room]);
   const visibleMembers = members && room ? contract.orderPartnerNetworkMembers(searchMembers(memberQuery), room.selfId) : [];
-  const draftKey = selected && api ? JSON.stringify([api.ownerKey.replace(/:\d+$/u, ""), selected.hostServerId, selected.id, selected.joinId, ...(thread ? [thread] : [])]) : undefined, activeDraftKey = useRef<string | undefined>(undefined), activeDraft = useRef<MobileNetworkDraft>({ text: "", quoteId: "", mentions: [], tracked: [] });
-  activeDraft.current = { topicTitle, text: draft, quoteId, mentions, tracked: trackedMentions.current };
-  useEffect(() => { if (activeDraftKey.current === draftKey) return; if (activeDraftKey.current) mobileNetworkDrafts.set(activeDraftKey.current, activeDraft.current);
-    const restored = draftKey && mobileNetworkDrafts.get(draftKey); activeDraftKey.current = draftKey; setTopicTitle(restored && restored.topicTitle || ""); setDraft(restored ? restored.text : ""); setQuoteId(restored ? restored.quoteId : ""); setMentions(restored ? restored.mentions : []); trackedMentions.current = restored ? [...restored.tracked] : []; mentionSelection.current = undefined; request.current = undefined;
-    while (mobileNetworkDrafts.size > 100) mobileNetworkDrafts.delete(mobileNetworkDrafts.keys().next().value!); }, [draftKey]);
-  useEffect(() => () => { if (activeDraftKey.current) mobileNetworkDrafts.set(activeDraftKey.current, activeDraft.current); }, []);
+  // The keyed presentation survives a native picker while its RPC epoch rotates.
+  const owner = useRef(recentScope);
+  if (recentScope) owner.current = recentScope;
+  const draftKey = selected && owner.current ? JSON.stringify([owner.current, selected.hostServerId, selected.id, selected.joinId, selected.selfId, thread]) : undefined;
+  const [files, setFiles] = useState<MobileNetworkFile[]>([]);
+  const activeDraftKey = useRef<string | undefined>(undefined);
+  const activeDraft = useRef<MobileNetworkDraft>({ files: [], text: "", quoteId: "", mentions: [], tracked: [] });
+  activeDraft.current = { topicTitle, files, text: draft, quoteId, mentions, tracked: trackedMentions.current };
+  useLayoutEffect(() => {
+    if (activeDraftKey.current === draftKey) return;
+    const restored = draftKey ? mobileNetworkDrafts.get(draftKey) : undefined;
+    if (draftKey) mobileNetworkDrafts.delete(draftKey);
+    if (activeDraftKey.current) parkMobileNetworkDraft(activeDraftKey.current, activeDraft.current);
+    activeDraftKey.current = draftKey;
+    setTopicTitle(restored?.topicTitle ?? ""); setDraft(restored?.text ?? ""); setQuoteId(restored?.quoteId ?? "");
+    setMentions(restored?.mentions ?? []); setFiles(restored?.files ?? []);
+    trackedMentions.current = restored?.tracked ?? []; mentionSelection.current = undefined; request.current = undefined;
+  }, [draftKey]);
+  useLayoutEffect(() => () => { if (activeDraftKey.current) parkMobileNetworkDraft(activeDraftKey.current, activeDraft.current); }, []);
   const updateText = (value: string) => {
     draftVersion.current++;
     setDraft(value); setMentions(contract.resolveNetworkMentions(value, { ...mentionInput, tracked: trackedMentions.current }).actorIds);
@@ -372,29 +400,87 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const title = topic.post ? contract.partnerNetworkTopicTitle(topicTitle) : "";
   const [sendDelay, setSendDelay] = useState(0);
   useEffect(() => contract.observePartnerNetworkCooldown(topic.until, setSendDelay), [topic.until]);
+  const picker = api?.attachmentPicker;
+  const [chooseSource, setChooseSource] = useState(false), [photos, setPhotos] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [editing, setEditing] = useState<{ file: MobileNetworkFile; session: MobileComposerImageEditorSession }>();
+  const { burnIn, host: burnHost } = useMobileAnnotationBurn();
+  const pickLifetime = useMemo(() => new AbortController(), [visit, draftKey]);
+  const pendingPick = useRef<AbortSignal | undefined>(undefined);
+  useLayoutEffect(() => {
+    pendingPick.current = undefined;
+    setPicking(false); setChooseSource(false); setPhotos(false); setEditing(undefined);
+    return () => pickLifetime.abort();
+  }, [pickLifetime]);
+  useLayoutEffect(() => { setEditing(undefined); }, [roomSignal]);
+  const pick = async (source: MobileNetworkSource, assets?: readonly MobilePhotoLibraryAsset[]) => {
+    const signal = pickLifetime.signal;
+    if (!picker || !canSend || !foreground || busy || pendingPick.current || signal.aborted || files.length >= MOBILE_MAXIMUM_ATTACHMENTS) return;
+    pendingPick.current = signal;
+    setPicking(true); setError(undefined);
+    try {
+      if (source === "photos" && !assets && await picker.photoLibrary.directlyBrowsable()) {
+        if (!signal.aborted) setPhotos(true);
+        return;
+      }
+      signal.throwIfAborted();
+      const incoming = await picker.pick(source, files.map(file => file.source), signal, assets);
+      if (signal.aborted || !reactionOwner.current.canSend || activeDraftKey.current !== draftKey) {
+        incoming.forEach(file => file.release()); return;
+      }
+      if (incoming.length) { draftVersion.current++; setFiles(current => [...current, ...incoming]); }
+      setPhotos(false);
+    } catch (reason) {
+      if (!signal.aborted) setError(source === "paste" ? mobileMessage(locale, "composer.rich.imagePasteFailed") : failure(reason));
+    } finally { if (pendingPick.current === signal) { pendingPick.current = undefined; setPicking(false); } }
+  };
+  const editImage = async (file: MobileNetworkFile) => {
+    if (!foreground || !canSend || busy || picking || roomSignal.aborted) return;
+    setBusy(true); setError(undefined);
+    try {
+      const session = await file.preview(roomSignal);
+      if (!roomSignal.aborted) setEditing({ file, session });
+    } catch (reason) { if (!roomSignal.aborted) setError(failure(reason)); }
+    finally { if (!roomSignal.aborted) setBusy(false); }
+  };
+  const sendFlight = useRef<AbortSignal | undefined>(undefined);
   const send = async (previous?: contract.PartnerNetworkOutboxEntry) => {
-    if (!api || !target || !canSend || !journal || !journalReady || busy || roomSignal.aborted || !previous && (topic.blocked || sendDelay > 0 || !draft.trim())) return;
+    if (!api || !foreground || !target || !canSend || !journal || !journalReady || busy || picking || pendingPick.current
+      || roomSignal.aborted || sendFlight.current === roomSignal || !previous && (topic.blocked || sendDelay > 0 || !draft.trim() && !files.length)) return;
     const { mentions: resolved, ambiguousLabels } = contract.inspectNetworkMentions(draft, mentionInput);
-    const body = JSON.stringify([target, thread, draft, title, topic.post, resolved, quoteId]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
+    const body = JSON.stringify([target, thread, draft, title, topic.post, resolved, quoteId, files.map(file => file.operationId)]); if (request.current?.body !== body) request.current = { body, id: randomUUID() };
     const version = draftVersion.current;
     const matchesDraft = (input: contract.SendPartnerNetworkRequest) => input.roomId === target.roomId && input.joinId === target.joinId
       && input.topicTitle === title && (input.topicPost ?? false) === topic.post && input.threadRootId === thread && input.quoteId === quoteId && input.text === draft && input.mentionAll === resolved.all && input.mentionAllPartners === resolved.allPartners
-      && JSON.stringify(input.mentions) === JSON.stringify(resolved.actorIds);
+      && JSON.stringify(input.mentions) === JSON.stringify(resolved.actorIds)
+      && input.attachments.length === files.length && files.every((file, index) => file.uploaded?.id === input.attachments[index]?.id);
     const retainedRequest = retained.find(entry => !entry.messageId && matchesDraft(entry.request))?.request;
     if (!previous && !retainedRequest && ambiguousLabels[0]) {
       setError(contract.partnerGroupMessages(locale).ambiguousMention.replace("{name}", () => ambiguousLabels[0]!)); return;
     }
     if (!previous && !retainedRequest && resolved.all && !contract.canMentionEveryoneInNetwork(room)) { setError(m.memberBroadcastDisabled); return; }
     if (!previous && !retainedRequest && resolved.allPartners && !room?.allowMentionAllPartners) { setError(m.partnerBroadcastDisabled); return; }
-    const input = previous?.request ?? retainedRequest ?? create(contract.SendPartnerNetworkRequestSchema, { ...target, threadRootId: thread, quoteId, operationId: request.current.id, text: draft,
-      ...(room?.chatMode ? { topicTitle: title, topicPost: topic.post } : {}),
-      mentions: resolved.actorIds, mentionAll: resolved.all, mentionAllPartners: resolved.allPartners });
+    const operationId = request.current.id;
+    sendFlight.current = roomSignal;
     setBusy(true); setError(undefined);
-    try { await journal.prepare(input, previous?.createdAt); roomSignal.throwIfAborted(); setRetained(journal.list());
+    try {
+      let input = previous?.request ?? retainedRequest;
+      if (!input) {
+        const attachments: contract.PartnerNetworkAttachment[] = [];
+        for (const file of files) attachments.push(await file.upload(api, target, burnIn, roomSignal));
+        roomSignal.throwIfAborted();
+        input = create(contract.SendPartnerNetworkRequestSchema, { ...target, threadRootId: thread, quoteId, operationId, text: draft, attachments,
+          ...(room?.chatMode ? { topicTitle: title, topicPost: topic.post } : {}),
+          mentions: resolved.actorIds, mentionAll: resolved.all, mentionAllPartners: resolved.allPartners });
+      }
+      await journal.prepare(input, previous?.createdAt); roomSignal.throwIfAborted(); setRetained(journal.list());
       const result = await api.sendPartnerNetwork(input, { signal: roomSignal }); roomSignal.throwIfAborted(); if (!result.message) throw new Error();
       await journal.acknowledge(input.operationId, result.message.id); roomSignal.throwIfAborted();
       if (request.current?.id === input.operationId) request.current = undefined;
-      if (draftVersion.current === version && matchesDraft(input)) { setTopicTitle(""); setQuoteId(""); setDraft(""); setMentions([]); trackedMentions.current = []; }
+      if (matchesDraft(input)) {
+        files.forEach(file => file.release()); setFiles([]);
+        if (draftVersion.current === version) { setTopicTitle(""); setQuoteId(""); setDraft(""); setMentions([]); trackedMentions.current = []; }
+      }
       await load();
     } catch (reason) {
       if (!roomSignal.aborted) {
@@ -402,7 +488,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         if (reason instanceof ConnectError && reason.code === Code.ResourceExhausted && reason.metadata.get("joko-group-slowmode") === "1") await load();
         else setError(failure(reason));
       }
-    } finally { if (!roomSignal.aborted) setBusy(false); }
+    } finally {
+      if (sendFlight.current === roomSignal) sendFlight.current = undefined;
+      if (!roomSignal.aborted) setBusy(false);
+    }
   };
   const media = async (attachment: contract.PartnerNetworkAttachment) => {
     if (!api || !target || !room || !foreground || busy || mediaRequest.current || roomSignal.aborted) return;
@@ -675,7 +764,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         ListFooterComponent={<>{reading.current?.next !== undefined && <>
           {button(m.newer, () => { void load(false, roomSignal, "next"); })}
           {button(m.jumpLatest, () => { void load(false, roomSignal, "latest"); })}
-        </>}{retained.filter(entry => entry.request.roomId === selected.id && entry.request.joinId === selected.joinId && entry.request.threadRootId === thread && (!entry.messageId || !messages.some(message => message.id === entry.messageId))).map(entry => <View key={entry.request.operationId} style={[styles.row, readingSurface]}><Text style={{ color: colors.ink }}>{entry.request.text}</Text><Text style={{ color: colors.negative }}>{m.failed}</Text>{button(m.retry, () => { void send(entry); }, busy)}</View>)}{snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <Text key={job.id} style={[readingSurface, { color: colors.muted }]}>{room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</Text>)}</>}
+        </>}{retained.filter(entry => entry.request.roomId === selected.id && entry.request.joinId === selected.joinId && entry.request.threadRootId === thread && (!entry.messageId || !messages.some(message => message.id === entry.messageId))).map(entry => <View key={entry.request.operationId} style={[styles.row, readingSurface]}><Text style={{ color: colors.ink }}>{[entry.request.text, ...entry.request.attachments.map(item => item.name)].filter(Boolean).join(" · ")}</Text><Text style={{ color: colors.negative }}>{m.failed}</Text>{button(m.retry, () => { void send(entry); }, busy)}</View>)}{snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <Text key={job.id} style={[readingSurface, { color: colors.muted }]}>{room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</Text>)}</>}
         renderItem={({ item }) => "failure" in item
           ? <MobileNetworkFailure job={item.failure} room={room} locale={locale} colors={colors} />
           : <View style={[styles.row, readingSurface, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && (!thread || unreadIndex > firstReply) && <Text accessibilityRole="header" style={{ color: colors.muted }}>{thread ? m.newRepliesDivider : m.newMessagesDivider}</Text>}{room && item.kind !== "plan" && memberPhoto(room, item.authorId, 24)}
@@ -718,11 +807,22 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {sendDelay > 0 && <Text style={{ color: colors.muted }}>{m.slowmodeWait.replace("{seconds}", String(sendDelay))}</Text>}
           {!!quoteId && <View><Text style={{ color: colors.muted }}>{messages.find(row => row.id === quoteId && !row.deleted)?.text.slice(0, 120) || m.quote}</Text>
             {button(m.clearQuote, () => { draftVersion.current++; setQuoteId(""); }, busy)}</View>}
-          <ScrollView horizontal keyboardShouldPersistTaps="handled">{contract.canMentionEveryoneInNetwork(room) && button(`@${m.everyone}`, () => pickMention(), !canSend)}
+          {files.length > 0 && <ScrollView horizontal keyboardShouldPersistTaps="handled">
+            {files.map(file => <View key={file.source.attachmentId} style={styles.actions}>
+              {file.source.kind === "image" ? button(file.source.fileName + (file.marked ? " ✎" : ""), () => { void editImage(file); }, busy || picking || !canSend)
+                : <Text style={{ color: colors.ink }} numberOfLines={1}>{file.source.fileName}</Text>}
+              {button("×", () => {
+                draftVersion.current++; setFiles(current => current.filter(item => item !== file)); file.release();
+              }, busy || picking, mobileMessage(locale, "attachments.remove", { name: file.source.fileName }))}
+            </View>)}
+          </ScrollView>}
+          <ScrollView horizontal keyboardShouldPersistTaps="handled">
+          {picker && button(m.upload, () => setChooseSource(true), busy || picking || !canSend || files.length >= MOBILE_MAXIMUM_ATTACHMENTS)}
+          {contract.canMentionEveryoneInNetwork(room) && button(`@${m.everyone}`, () => pickMention(), !canSend)}
           {room?.allowMentionAllPartners && button(`@${m.allPartners}`, () => pickMention(undefined, m.allPartners), !canSend)}
           {searchMembers(mentionQuery?.query ?? "").filter(actor => actor.id !== room?.selfId).map(actor => <Pressable accessibilityRole="button" accessibilityState={{ selected: mentions.includes(actor.id) }} key={actor.id} disabled={!canSend || busy} onPress={() => pickMention(actor.id)} style={[styles.button, { borderColor: mentions.includes(actor.id) ? colors.accent : colors.border }]}><Text style={{ color: colors.ink }}>@{contract.partnerNetworkActorName(actor, room!)}</Text></Pressable>)}</ScrollView><TextInput ref={editor} selection={forcedSelection} accessibilityLabel={m.message} multiline maxLength={8000} value={draft} onChangeText={editDraft}
             onSelectionChange={event => { const selection = event.nativeEvent.selection; mentionSelection.current = selection;
-              setCaret(selection.start === selection.end ? selection.end : undefined); setForcedSelection(undefined); }} editable={canSend} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /><View style={styles.actions}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || topic.blocked || sendDelay > 0 || !journalReady || busy || !draft.trim())}</View></View></>}
+              setCaret(selection.start === selection.end ? selection.end : undefined); setForcedSelection(undefined); }} editable={canSend} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} /><View style={styles.actions}>{snapshot?.canContinue && button(m.continue, () => { void action("continue", "", thread); }, !canSend || busy)}{button(m.stop, () => { void action("stop"); }, !canSend || busy)}{button(topic.post ? m.newTopic : m.send, () => { void send(); }, !canSend || topic.blocked || sendDelay > 0 || !journalReady || busy || picking || !draft.trim() && !files.length)}</View></View></>}
     <Modal visible={failureListVisible} animationType="slide" onRequestClose={() => setFailureList(false)}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
         <View style={styles.header}>
@@ -843,6 +943,22 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       </View>)}{self?.state === "joined" && room?.state === "active" && (admin || room.allowMemberPartners !== false) && <><Text style={{ color: colors.muted }}>{m.addPartner}</Text>{owned.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready" && !room.members.some(actor => actor.state === "joined" && actor.ownerId === room.selfId && actor.partnerId === partner.partnerId)).map(partner => <View key={partner.partnerId}>{button(`${m.addPartner}: ${partner.displayName}`, () => { void action("add-partner", partner.partnerId); }, busy)}</View>)}</>}
       {admin && room?.state !== "dissolved" && button(room?.state === "archived" ? m.restore : m.archive, () => confirm(room?.state === "archived" ? "restore" : "archive"), busy)}{self?.role === "owner" && room?.state !== "dissolved" && button(m.dissolve, () => confirm("dissolve"), busy)}{self?.state === "joined" && (self.role !== "owner" || room!.members.filter(actor => actor.kind === "human" && actor.role === "owner" && actor.state === "joined").length > 1 || room!.state === "dissolved") && button(m.leave, () => confirm("leave"), busy)}{button(m.removeList, () => { void action("remove-list"); }, busy)}
     </ScrollView></MobileKeyboardAvoidingView></SafeAreaView></Modal>
+    {burnHost}
+    {picker && <MobileActionSheet<MobileNetworkSource> visible={chooseSource && foreground && canSend} colors={colors} locale={locale}
+      items={[
+        { id: "files", label: mobileMessage(locale, "attachments.source.filePicker") },
+        { id: "photos", label: mobileMessage(locale, "attachments.source.photos") },
+        { id: "camera", label: mobileMessage(locale, "composer.takePhoto") },
+        { id: "paste", label: locale === "zh-CN" ? "粘贴图片" : "Paste image" }
+      ]} onClose={() => setChooseSource(false)} onAction={source => { void pick(source); }} />}
+    {photos && picker && <MobilePhotoLibrarySheet visible ownerKey={draftKey} maximumSelection={MOBILE_MAXIMUM_ATTACHMENTS - files.length}
+      colors={colors} locale={locale} library={picker.photoLibrary} onAdd={assets => pick("photos", assets)} onClose={() => setPhotos(false)} />}
+    {editing && foreground && canSend && <MobileImageLightbox session={editing.session} locale={locale} onClose={() => setEditing(undefined)}
+      onSave={async () => {}} onSaveDrawing={async (strokes, decoded, signal) => {
+        signal.throwIfAborted(); roomSignal.throwIfAborted();
+        if (!activeDraft.current.files.includes(editing.file)) throw new Error(m.unavailable);
+        editing.file.saveDrawing(strokes, decoded); draftVersion.current++; setEditing(undefined);
+      }} />}
     {image && foreground && <MobileImageLightbox session={image} locale={locale} onClose={() => setImage(undefined)} onSave={async () => {}} />}
   </MobileKeyboardAvoidingView>;
 }

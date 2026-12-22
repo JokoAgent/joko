@@ -6,6 +6,17 @@ import { mobileAnnotatedImageFileName, mobileRasterizedImageFileName, type Mobil
 import { MOBILE_ANNOTATION_MAX_BURN_DIMENSION, canAnnotateMobileImage, encodeMobileBase64, mobileAnnotationOutputMediaType, mobileImageRequiresNativeRaster, normalizeMobileAnnotationStrokes, sniffMobileImageMediaType, type MobileImageAnnotationStroke } from "./mobile-image-annotation";
 import { inspectMobileImageGalleryBytes, mobileImageGalleryMediaType, mobileImageGalleryPreviewUri } from "./mobile-image-gallery";
 
+export function mobileGroupImageSession(id: string, source: { mediaType: string; fileName: string }, owned: { bytes: Uint8Array; uri: string },
+  policy: MobileAttachmentPolicy, strokes: readonly MobileImageAnnotationStroke[]): MobileComposerImageEditorSession {
+  const image = mobileImageGalleryMediaType(source.mediaType) ? inspectMobileImageGalleryBytes(owned.bytes, source.mediaType) : undefined;
+  let annotatable = !image?.animated && !image?.originalOnly && canAnnotateMobileImage(source.mediaType);
+  if (annotatable) try { assertMobileAttachmentCandidate({ fileName: mobileAnnotatedImageFileName(source.fileName, mobileAnnotationOutputMediaType(source.mediaType)), mediaType: mobileAnnotationOutputMediaType(source.mediaType), byteSize: 1 }, policy); } catch { annotatable = false; }
+  return { leaseId: id, previewUri: image ? mobileImageGalleryPreviewUri(owned.bytes, image) : owned.uri,
+    sourceBase64: encodeMobileBase64(owned.bytes), sourceMediaType: source.mediaType, fileName: source.fileName, initialStrokes: strokes, annotatable,
+    ...(image ? { expectedWidthPixels: image.width, expectedHeightPixels: image.height } : {}), ...(image?.nativeQuarterTurn ? { nativeQuarterTurn: true } : {}),
+    animated: image?.animated === true, originalOnly: image?.originalOnly === true, ...(image?.previewMediaType ? { previewMediaType: image.previewMediaType } : {}), maximumBytes: policy.maximumBytes };
+}
+
 /** The same owned image bytes and burn-in rules used by the task composer. */
 export function createMobileGroupImageTools(input: { files: MobileAttachmentFiles; profileId: string; newId(): string; current(signal: AbortSignal): void;
   policy(group: PartnerGroupSummary, signal: AbortSignal): Promise<MobileAttachmentPolicy> }) {
@@ -17,13 +28,7 @@ export function createMobileGroupImageTools(input: { files: MobileAttachmentFile
       input.current(signal); const exact = normalizeMobileComposerAttachment(attachment); if (exact.state !== "local" || exact.kind !== "image") throw new Error("The group image is not an owned local attachment.");
       const policy = await input.policy(group, signal), source = exact.annotation?.source ?? { storageId: exact.attachmentId, fileName: exact.fileName, mediaType: exact.mediaType, byteSize: exact.byteSize, sha256Hex: exact.sha256Hex, capturedAtUnixMs: exact.capturedAtUnixMs };
       const owned = await input.files.readOwnedBytes(input.profileId, source.storageId, source.byteSize, source.sha256Hex, signal); input.current(signal);
-      const image = mobileImageGalleryMediaType(source.mediaType) ? inspectMobileImageGalleryBytes(owned.bytes, source.mediaType) : undefined;
-      let annotatable = !image?.animated && !image?.originalOnly && canAnnotateMobileImage(source.mediaType);
-      if (annotatable) try { assertMobileAttachmentCandidate({ fileName: mobileAnnotatedImageFileName(source.fileName, mobileAnnotationOutputMediaType(source.mediaType)), mediaType: mobileAnnotationOutputMediaType(source.mediaType), byteSize: 1 }, policy); } catch { annotatable = false; }
-      const id = input.newId(), session: MobileComposerImageEditorSession = { leaseId: id, previewUri: image ? mobileImageGalleryPreviewUri(owned.bytes, image) : owned.uri,
-        sourceBase64: encodeMobileBase64(owned.bytes), sourceMediaType: source.mediaType, fileName: source.fileName, initialStrokes: exact.annotation?.strokes ?? [], annotatable,
-        ...(image ? { expectedWidthPixels: image.width, expectedHeightPixels: image.height } : {}), ...(image?.nativeQuarterTurn ? { nativeQuarterTurn: true } : {}),
-        animated: image?.animated === true, originalOnly: image?.originalOnly === true, ...(image?.previewMediaType ? { previewMediaType: image.previewMediaType } : {}), maximumBytes: policy.maximumBytes };
+      const id = input.newId(), session = mobileGroupImageSession(id, source, owned, policy, exact.annotation?.strokes ?? []);
       lease = { id, groupId: group.id, attachment: exact, bytes: owned.bytes, source: exact.annotation ? source : { ...source, storageId: input.newId() }, stored: !!exact.annotation, session }; return session;
     },
     commitImage: async (group: PartnerGroupSummary, id: string, attachment: MobileLocalComposerAttachment, strokes: readonly MobileImageAnnotationStroke[], burned: MobileBurnedImage | undefined, signal: AbortSignal): Promise<MobileLocalComposerAttachment> => {

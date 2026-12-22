@@ -3132,7 +3132,7 @@ describe("shared task source on the native task client", () => {
 });
 
 describe("paired Partner group sources", () => {
-  function fixture() {
+  function fixture(files?: MobileAttachmentFiles) {
     const network = fakeNetwork(), saved = memoryStorage([credential, otherCredential], credential.profileId);
     const partners = [profilePartner, { ...profilePartner, partnerId: "partner-b", displayName: "Bea", lifecycle: "paused" as const, pauseCleanupPending: false }];
     network.listPartnerCatalog = vi.fn(async () => ({ directory: { revision: 4n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1_000 }, partners }));
@@ -3161,8 +3161,37 @@ describe("paired Partner group sources", () => {
         file: vi.fn(async () => { throw new Error("Mobile cannot read host handoff files."); }), respond: vi.fn(async () => undefined) };
       calls.set(value.profileId, [...calls.get(value.profileId) ?? [], api]); return api;
     });
-    return { network, saved, groups, calls, app: client(network, saved.storage) };
+    return { network, saved, groups, calls, app: client(network, saved.storage, undefined, undefined, undefined, undefined, undefined, files) };
   }
+  it("binds a network group draft picker across foreground renewal and releases a stale paired selection", async () => {
+    const { files, driver } = attachmentFileFixture();
+    const { network, app } = fixture(files);
+    network.partnerNetworkApi = (_credential, ownerKey) => ({ ownerKey }) as import("./mobile-partner-network").MobilePartnerNetworkApi;
+    await app.start();
+    vi.mocked(driver.pick).mockResolvedValue({ canceled: false, files: [{
+      uri: "file:///system/notes", fileName: "notes.txt", mediaType: "text/plain", byteSize: 2
+    }] });
+    vi.mocked(driver.stage).mockImplementation(async (profile, id) => driver.stageBytes(profile, id, new Uint8Array([2, 3])));
+    const picker = app.partnerNetworkApi()!.attachmentPicker!;
+    const pending = picker.pick("files", [], new AbortController().signal);
+    app.setForeground(false);
+    await vi.waitFor(() => expect(driver.stageBytes).toHaveBeenCalledOnce());
+    expect(app.partnerNetworkApi()).toBeUndefined();
+    app.setForeground(true);
+    const [file] = await pending;
+    expect(file!.source.fileName).toBe("notes.txt");
+    file!.release();
+    expect(driver.remove).toHaveBeenCalledWith(credential.profileId, file!.source.attachmentId);
+    vi.mocked(driver.remove).mockClear();
+    vi.mocked(driver.pick).mockImplementationOnce(async () => {
+      await app.connectSaved(otherCredential.profileId);
+      return { canceled: false, files: [{ uri: "file:///system/other", fileName: "other.txt", mediaType: "text/plain", byteSize: 2 }] };
+    });
+    await expect(app.partnerNetworkApi()!.attachmentPicker!.pick("files", [], new AbortController().signal)).rejects.toThrow();
+    expect(driver.remove).toHaveBeenCalledExactlyOnceWith(credential.profileId, expect.any(String));
+    expect(driver.stage).not.toHaveBeenCalledWith(otherCredential.profileId, expect.anything(), expect.anything());
+    app.dispose();
+  });
   it("retains group presentation through a native picker while retiring the old connection and separating pairings", async () => {
     const { network, app } = fixture();
     const guards: ((signal: AbortSignal) => void)[] = [];

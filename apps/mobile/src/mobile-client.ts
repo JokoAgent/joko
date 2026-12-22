@@ -56,6 +56,7 @@ import { MobileWorkerStorage, mobileWorkerFormIdentity, workerFormSourceMatches 
 import { CollaborationSessionRole, CollaborationGoalStatus, CollaborationWorkerStatus, type CollaborationGoalTree, type CollaborationSettings } from "@joko/contracts";
 import { MobileAttachmentCamera } from "./mobile-attachment-camera";
 import { MobilePhotoLibrary } from "./mobile-photo-library";
+import { mobileNetworkAttachmentPolicy, MobileNetworkFile, type MobileNetworkPicker } from "./mobile-network-attachments";
 import { waitForMobileAttachmentAuthority } from "./mobile-attachment-authority";
 import { createMobileGroupImageTools } from "./mobile-partner-group-images";
 import { createMobileGroupMedia } from "./mobile-partner-group-media";
@@ -2847,6 +2848,45 @@ export class MobileClient {
       || this.#activeProfileId !== credential.profileId || origin !== credential.origin) return undefined;
     return this.#pairedPartnerAuthorityKey(credential, node, owner);
   }
+  #networkAttachmentPicker(credential: PairedCredential, authorityKey: string): MobileNetworkPicker | undefined {
+    const files = this.attachmentFiles;
+    if (!files) return undefined;
+    const { profileId } = credential, policy = mobileNetworkAttachmentPolicy, newId = this.newId;
+    const photoLibrary = new MobilePhotoLibrary(files);
+    const current = (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      if (this.#credential !== credential || this.#partnerPrivateAuthorityKey(this.#state) !== authorityKey || this.#joinedTask) {
+        throw new Error("The group attachment owner changed.");
+      }
+    };
+    return { photoLibrary, pick: async (source, existing, signal, assets) => {
+      current(signal);
+      const stage = async () => {
+        if (source === "camera") return new MobileAttachmentCamera(files).captureAndStage(profileId, existing, policy, newId, signal);
+        if (source === "photos") return assets ? photoLibrary.stageSelectedAssets(profileId, existing, policy, assets, newId, signal)
+          : photoLibrary.pickSystemAndStage(profileId, existing, policy, newId, signal);
+        if (source === "paste") {
+          const image = await (await import("expo-clipboard")).getImageAsync({ format: "png" });
+          current(signal);
+          if (!image?.data.startsWith("data:image/png;base64,")) throw new Error("No clipboard image.");
+          return new MobileComposerImagePaste(files).stage(profileId, existing, policy,
+            [{ base64: image.data.slice("data:image/png;base64,".length), name: "clipboard.png", mediaType: "image/png" }], newId, signal);
+        }
+        return files.pickAndStage(profileId, existing, policy, newId, signal);
+      };
+      const staged = await stage();
+      try {
+        await waitForMobileAttachmentAuthority({ profileId, surfaceOwnerKey: authorityKey }, () => {
+          const surfaceOwnerKey = this.#partnerPrivateAuthorityKey(this.#state);
+          return surfaceOwnerKey ? { profileId, surfaceOwnerKey, policy } : undefined;
+        }, listener => this.subscribe(() => listener()), { signal, retired: () => this.#disposed || this.#credential !== credential
+          || this.#activeProfileId !== profileId || !!this.#joinedTask || ["unpaired", "revoked"].includes(this.#state.status) });
+        current(signal);
+        return staged.map(file => new MobileNetworkFile(file, files, profileId, newId));
+      } catch (error) { await Promise.all(staged.map(file => files.remove(profileId, file))); throw error; }
+    } };
+  }
+
   partnerNetworkApi(): import("./mobile-partner-network").MobilePartnerNetworkApi | undefined {
     const context = this.#partnerPrivateContext(), ownerSignal = this.#abort?.signal, epoch = this.#epoch;
     if (!context || !this.network.partnerNetworkApi || !ownerSignal || this.#joinedTask) return undefined;
@@ -2854,7 +2894,8 @@ export class MobileClient {
       signal.throwIfAborted(); ownerSignal.throwIfAborted();
       if (!this.#current(epoch) || this.#credential !== context.credential || this.#partnerPrivateAuthorityKey(this.#state) !== context.authorityKey) throw new Error("The group conversation owner changed.");
     });
-    return { ...api, recordViewedRoom: (row, signal) => this.#recordViewedPartnerConversation(context.credential, epoch, row, signal, (pending, active) => {
+    const attachmentPicker = this.#networkAttachmentPicker(context.credential, context.authorityKey);
+    return { ...api, ...(attachmentPicker ? { attachmentPicker } : {}), recordViewedRoom: (row, signal) => this.#recordViewedPartnerConversation(context.credential, epoch, row, signal, (pending, active) => {
       if (pending.kind !== "room") throw new Error("The original group membership changed.");
       return acknowledgeViewedPartnerRoom(api, pending, active);
     }) };

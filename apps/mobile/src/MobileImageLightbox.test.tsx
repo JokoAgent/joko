@@ -380,6 +380,21 @@ describe("native image gallery formats and ownership", () => {
     }
   );
 
+  it("returns only strokes and the confirmed canvas for a network group draft", async () => {
+    const page = { ...session("image/png", false), annotatable: true,
+      initialStrokes: [{ points: [{ x: 0.2, y: 0.3 }] }, { points: [{ x: 0.5, y: 0.9 }] }] };
+    const drawing = vi.fn(async () => {});
+    await act(async () => root.render(createElement(MobileImageLightbox, {
+      session: page, locale: "en", onClose: close, onSave: save, onSaveDrawing: drawing
+    })));
+    await act(async () => native.layout?.({ nativeEvent: { layout: { width: 400, height: 300 } } }));
+    await load(page);
+    await act(async () => button("image.undo")!.click());
+    await act(async () => button("common.save")!.click());
+    expect(drawing).toHaveBeenCalledWith([page.initialStrokes[0]], expect.objectContaining({ width: 1, height: 1 }), expect.any(AbortSignal));
+    expect(native.raster).not.toHaveBeenCalled(); expect(native.burn).not.toHaveBeenCalled(); expect(save).not.toHaveBeenCalled();
+  });
+
   it("draws and burns against the confirmed EXIF canvas and rejects unrelated dimensions", async () => {
     const page = { ...session("image/png", false), annotatable: true, nativeQuarterTurn: true as const,
       expectedWidthPixels: 6, expectedHeightPixels: 4 };

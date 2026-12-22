@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { base64Encode } from "@bufbuild/protobuf/wire";
+import { base64Decode, base64Encode } from "@bufbuild/protobuf/wire";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -10,6 +10,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
 import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
 import { pickMobilePartnerPhoto } from "./mobile-partner-avatar";
+import { MobileAttachmentFiles, type MobileAttachmentFileSnapshot } from "./mobile-attachment-files";
+import { MobileNetworkFile, mobileNetworkAttachmentPolicy, type MobileNetworkPicker } from "./mobile-network-attachments";
 import { wallpaperReadingFill } from "./mobile-wallpaper";
 type ViewItem = Pick<contract.PartnerNetworkMessage, "id" | "sequence">;
 type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }[] }) => void;
@@ -20,7 +22,18 @@ vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }))
 const copyInvitation = vi.hoisted(() => vi.fn(async (_link: string) => true));
 vi.mock("expo-clipboard", () => ({ setStringAsync: copyInvitation }));
 vi.mock("./mobile-partner-avatar", () => ({ pickMobilePartnerPhoto: vi.fn() }));
-vi.mock("./MobileImageLightbox", () => ({ MobileImageLightbox: () => null }));
+const burn = vi.hoisted(() => vi.fn());
+vi.mock("./use-mobile-annotation-burn", () => ({ useMobileAnnotationBurn: () => ({ burnIn: burn, host: null }) }));
+vi.mock("./mobile-annotation-raster", () => ({ prepareMobileAnnotationRaster: async (value: unknown) => value }));
+vi.mock("./MobileActionSheet", () => ({ MobileActionSheet: ({ visible, items, onAction, onClose }: {
+  visible: boolean; items: { id: string; label: string }[]; onAction(id: string): void; onClose(): void;
+}) => visible ? createElement("div", {}, items.map(item => createElement("button", { key: item.id, onClick() {
+  onClose(); onAction(item.id);
+} }, item.label))) : null }));
+vi.mock("./MobilePhotoLibrarySheet", () => ({ MobilePhotoLibrarySheet: () => null }));
+vi.mock("./MobileImageLightbox", () => ({ MobileImageLightbox: ({ onSaveDrawing }: {
+  onSaveDrawing?: (strokes: { points: { x: number; y: number }[] }[], size: { width: number; height: number }, signal: AbortSignal) => Promise<void>;
+}) => onSaveDrawing ? createElement("button", { onClick: () => onSaveDrawing([{ points: [{ x: 0.2, y: 0.4 }] }], { width: 1, height: 1 }, new AbortController().signal) }, "Save lines") : null }));
 vi.mock("./MobileMarkdownMessage", () => ({ MobileMarkdownMessage: ({ text, answerStateKey, messageId }: { text: string; answerStateKey?: string; messageId?: string }) =>
   createElement("p", { "data-answer-state-key": answerStateKey, "data-message-id": messageId }, text) }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),
@@ -85,6 +98,115 @@ async function mount(f: ReturnType<typeof fixture>, api = f.api, theme: typeof c
 async function pause() { await new Promise(resolve => setTimeout(resolve, 10)); }
 async function click(label: string, parent: ParentNode = document.body) { const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button")).find(button => button.getAttribute("aria-label") === label || button.textContent === label || button.textContent?.startsWith(label)); expect(target).toBeDefined(); await act(async () => { target!.click(); await pause(); }); }
 async function fill(value: string, label = "Message") { const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); await pause(); }); }
+function networkFiles() {
+  const stored = new Map<string, MobileAttachmentFileSnapshot>();
+  const digest = async (data: Uint8Array) => bytesToHex(sha256(data));
+  const files = new MobileAttachmentFiles({
+    pick: vi.fn(), stage: vi.fn(), clearProfile: vi.fn(),
+    async stageBytes(profile, id, bytes) {
+      const row = { uri: "file:///private/" + profile + "/" + id, bytes, byteSize: bytes.length };
+      stored.set(id, row); return row;
+    },
+    async read(_profile, id) { return stored.get(id)!; },
+    async remove(_profile, id) { stored.delete(id); }
+  }, digest);
+  const nextId = () => "local-" + ++native.id;
+  const make = async (fileName: string, bytes: Uint8Array, mediaType = "text/plain") => new MobileNetworkFile(
+    await files.stageVerifiedBytes("profile", [], mobileNetworkAttachmentPolicy, {
+      fileName, bytes, byteSize: bytes.length, mediaType, sha256Hex: await digest(bytes)
+    }, nextId), files, "profile", nextId);
+  const pick = vi.fn<MobileNetworkPicker["pick"]>();
+  const attachmentPicker = { pick, photoLibrary: { directlyBrowsable: async () => false } } as unknown as MobileNetworkPicker;
+  const offsets = new Map<string, bigint>(), intents = new Map<string, contract.PartnerNetworkAttachment>();
+  const media = vi.fn<MobilePartnerNetworkApi["mediaPartnerNetwork"]>(async input => {
+    const req = create(contract.MediaPartnerNetworkRequestSchema, input);
+    if (req.action === "begin") {
+      const id = "media:" + req.operationId;
+      intents.set(id, create(contract.PartnerNetworkAttachmentSchema, { id, name: req.name, mediaType: req.mediaType, sizeBytes: req.sizeBytes }));
+      req.mediaId = id;
+    }
+    const attachment = intents.get(req.mediaId)!;
+    const offset = (offsets.get(req.mediaId) ?? 0n) + BigInt(req.data.length);
+    offsets.set(req.mediaId, offset);
+    return create(contract.MediaPartnerNetworkResponseSchema, { attachment, offset, complete: offset === attachment.sizeBytes });
+  });
+  return { stored, make, pick, attachmentPicker, media };
+}
+
+it("resumes a network group draft at the acknowledged byte and retries a lost send without repeating uploads", async () => {
+  const f = fixture(), { make, pick, media, stored, attachmentPicker } = networkFiles();
+  const first = await make("notes.txt", new Uint8Array([5]));
+  const second = await make("long.txt", new Uint8Array(256 * 1024 + 1).fill(34));
+  pick.mockResolvedValueOnce([first, second]);
+  const handle = media.getMockImplementation()!;
+  let lost = true;
+  media.mockImplementation(async (request, options) => {
+    const receipt = await handle(request, options);
+    if (lost && request.action === "write" && !receipt.complete) { lost = false; throw new Error("Lost chunk ACK"); }
+    return receipt;
+  });
+  f.send.mockRejectedValueOnce(new Error("Lost send ACK"));
+  const { container } = await mount(f, { ...f.api, ownerKey: "chunks:1", attachmentPicker, mediaPartnerNetwork: media });
+  await click("Shared room"); await click("Add attachments"); await click("file picker");
+  expect(media).not.toHaveBeenCalled(); expect(container.textContent).toContain("long.txt");
+  await click("Send"); expect(f.send).not.toHaveBeenCalled(); expect(stored.size).toBe(2);
+  await click("Send");
+  expect(media.mock.calls.map(([r]) => [r.action, r.offset])).toEqual([
+    ["begin", undefined], ["write", 0n], ["begin", undefined], ["write", 0n], ["begin", undefined], ["write", 262144n]
+  ]);
+  expect(media.mock.calls[2]![0].operationId).toBe(media.mock.calls[4]![0].operationId);
+  expect(f.send.mock.calls[0]![0].attachments.map(item => item.name)).toEqual(["notes.txt", "long.txt"]);
+  expect(f.send.mock.calls[0]![0].text).toBe("");
+  expect([...f.disk.values()].join("")).not.toContain("file://");
+  await click("Retry");
+  expect(f.send).toHaveBeenCalledTimes(2);
+  expect(f.send.mock.calls[1]![0]).toEqual(f.send.mock.calls[0]![0]);
+  expect(media).toHaveBeenCalledTimes(6); expect(stored.size).toBe(0);
+});
+
+it("burns a network group draft only on send and rejects a different file receipt", async () => {
+  const f = fixture(), { make, pick, media, stored, attachmentPicker } = networkFiles();
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const image = await make("sketch.png", base64Decode(png), "image/png");
+  pick.mockResolvedValue([image]);
+  burn.mockReset().mockResolvedValue({ base64: png, mediaType: "image/png", width: 1, height: 1 });
+  const handle = media.getMockImplementation()!;
+  media.mockImplementationOnce(async input => {
+    const result = await handle(input);
+    result.attachment!.name = "foreign.png"; return result;
+  });
+  await mount(f, { ...f.api, ownerKey: "sketch:1", attachmentPicker, mediaPartnerNetwork: media });
+  await click("Shared room"); await click("Add attachments"); await click("Paste image");
+  await click("sketch.png"); await click("Save lines");
+  expect(burn).not.toHaveBeenCalled(); expect(media).not.toHaveBeenCalled(); expect(stored.size).toBe(1);
+  await click("Send");
+  expect(f.send).not.toHaveBeenCalled(); expect(media).toHaveBeenCalledOnce();
+  expect(stored.size).toBe(2);
+  await click("Send");
+  expect(burn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ strokes: [{ points: [{ x: 0.2, y: 0.4 }] }] }));
+  expect(f.send.mock.calls[0]![0].attachments[0]?.name).toBe("sketch-annotated.png");
+  expect(stored.size).toBe(0);
+});
+
+it("keeps a network group draft in its thread and discards a late selection after leaving", async () => {
+  const f = fixture(), { make, pick, media, stored, attachmentPicker } = networkFiles();
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Hello", authorId: "owner", sequence: 1n }));
+  const file = await make("thread.txt", new Uint8Array([3]));
+  let finish!: (files: MobileNetworkFile[]) => void;
+  pick.mockResolvedValueOnce([file]).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const { container } = await mount(f, { ...f.api, ownerKey: "picker:1", attachmentPicker, mediaPartnerNetwork: media });
+  await click("Shared room"); await click("Create thread"); await click("Add attachments"); await click("photo library");
+  expect(container.textContent).toContain("thread.txt");
+  await click("Back to group"); expect(container.textContent).not.toContain("thread.txt");
+  await click("Add attachments"); await click("Paste image"); await click("Create thread");
+  expect(pick.mock.calls[1]![2].aborted).toBe(true);
+  await act(async () => { finish([await make("other.txt", new Uint8Array([1]))]); await pause(); });
+  expect(container.textContent).not.toContain("other.txt");
+  expect(stored.size).toBe(1);
+  await click("Remove attachment thread.txt");
+  expect(stored.size).toBe(0); expect(media).not.toHaveBeenCalled(); expect(f.send).not.toHaveBeenCalled();
+});
+
 it.each([false, true])("protects the room, messages and composer over high-visibility wallpaper (dark %s)", async dark => {
   const f = fixture();
   f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Check", authorName: "Owner", authorId: "owner", sequence: 1n }));

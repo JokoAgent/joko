@@ -97,6 +97,7 @@ const PreviewImage = ExpoImage as unknown as ComponentType<ExpoImageProps>;
 interface MobileImageLightboxBaseProps {
   readonly locale: MobileSupportedLocale;
   readonly onClose: () => void;
+  readonly onSaveDrawing?: (strokes: readonly MobileImageAnnotationStroke[], decoded: MobileImageGalleryNativeDecode, signal: AbortSignal) => Promise<void>;
   readonly onSave: (
     strokes: readonly MobileImageAnnotationStroke[],
     burned: MobileBurnedImage | undefined,
@@ -137,6 +138,7 @@ export function MobileImageLightbox({
   gallery,
   onClose,
   onSave,
+  onSaveDrawing,
   onOutputAction,
   onNativeActivityChange
 }: MobileImageLightboxProps) {
@@ -742,7 +744,7 @@ export function MobileImageLightbox({
     try {
       const exactStrokes = cloneStrokes(strokesRef.current);
       let burned: MobileBurnedImage | undefined;
-      if (exactStrokes.length > 0 || mobileImageRequiresNativeRaster(session.sourceMediaType)) {
+      if (!onSaveDrawing && (exactStrokes.length > 0 || mobileImageRequiresNativeRaster(session.sourceMediaType))) {
         const raster = await prepareMobileAnnotationRaster({
           base64: session.sourceBase64,
           mediaType: session.sourceMediaType,
@@ -762,7 +764,8 @@ export function MobileImageLightbox({
           height: result.height
         };
       }
-      await onSave(exactStrokes, burned, controller.signal);
+      if (onSaveDrawing) await onSaveDrawing(exactStrokes, decodedRef.current!, controller.signal);
+      else await onSave(exactStrokes, burned, controller.signal);
       controller.signal.throwIfAborted();
       if (saveControllerRef.current === controller) {
         saveControllerRef.current = undefined;
