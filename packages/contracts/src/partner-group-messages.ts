@@ -41,3 +41,12 @@ const zh: typeof en = {
   keepOneStep: "至少保留一步", nextStep: "下一步", more: "更多操作", divisionTag: "分工", divisionDescription: "请负责人为群聊安排分工", divisionBusy: "请先完成当前分工", removeDivision: "取消分工模式"
 };
 export function partnerGroupMessages(locale: string): typeof en { return locale === "zh-CN" ? zh : en; }
+
+export function partnerMemberPhotoMessages(locale: string, name: string): typeof en {
+  const base = partnerGroupMessages(locale);
+  return locale === "zh-CN"
+    ? { ...base, avatar: name + " 的群内头像", changeAvatar: "为 " + name + " 选择群内头像",
+        resetAvatar: "重置 " + name + " 的群内头像", avatarFailed: "无法更新群内头像。" }
+    : { ...base, avatar: name + " in this group", changeAvatar: "Choose group photo for " + name,
+        resetAvatar: "Reset group photo for " + name, avatarFailed: "Could not update this member’s photo." };
+}

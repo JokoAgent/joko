@@ -188,6 +188,56 @@ it("keeps a slow avatar read through wrapper renders but retires it on a new aut
   expect(container.querySelector("img")?.getAttribute("src")).toBe(contract.partnerGroupAvatarUri(jpeg));
 });
 
+it("changes only a joined member’s photo in the original room without changing the group photo", async () => {
+  const f = fixture();
+  f.room.joinId = "original-join"; f.room.availability = "available"; f.room.supportsMemberAvatar = true;
+  f.room.members.push(create(contract.PartnerNetworkActorSchema, { id: "guest", name: "Visitor", kind: "human", state: "joined" }));
+  const jpeg = Uint8Array.of(255, 216, 255, 217), digest = bytesToHex(sha256(jpeg));
+  vi.mocked(pickMobilePartnerPhoto).mockResolvedValueOnce({ base64: base64Encode(jpeg) });
+  const read = vi.fn(async () => create(contract.ReadPartnerNetworkAvatarResponseSchema, { jpeg }));
+  const manage = vi.fn(async (request: Parameters<MobilePartnerNetworkApi["managePartnerNetwork"]>[0]) => {
+    f.room.members[0]!.avatarSha256 = request.avatarSelection?.value?.case === "jpeg" ? digest : undefined;
+    f.room.revision++;
+    return create(contract.ManagePartnerNetworkResponseSchema, { room: f.room });
+  });
+  const { container } = await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkAvatar: read });
+  await click(f.room.name);
+  await click("Group settings");
+  expect(container.textContent).not.toContain("Choose group photo for Visitor");
+  expect(container.textContent).toContain("Choose group photo for Nova");
+  await click("Choose group photo for Owner");
+  expect(manage).toHaveBeenCalledWith(expect.objectContaining({ action: "member-avatar", actorId: "owner", roomId: "room",
+    joinId: "original-join", expectedRevision: 1n, avatarSelection: { value: { case: "jpeg", value: jpeg } } }), expect.anything());
+  expect(read).toHaveBeenCalledWith({ roomId: "room", joinId: "original-join", actorId: "owner", sha256: digest }, expect.anything());
+  expect(container.querySelector("img")?.getAttribute("src")).toBe(contract.partnerGroupAvatarUri(jpeg));
+  await click("Reset group photo for Owner");
+  expect(manage).toHaveBeenLastCalledWith(expect.objectContaining({ actorId: "owner", expectedRevision: 2n,
+    avatarSelection: { value: { case: "reset", value: true } } }), expect.anything());
+  expect(container.querySelector("img")).toBeNull();
+  expect(f.room.avatarSha256).toBeUndefined();
+});
+
+it("does not apply a late member photo to a same-name replacement after reconnect", async () => {
+  const f = fixture();
+  f.room.joinId = "original-join"; f.room.availability = "available"; f.room.supportsMemberAvatar = true;
+  let cropped!: (result: { base64: string }) => void;
+  vi.mocked(pickMobilePartnerPhoto).mockImplementationOnce(() => new Promise(resolve => { cropped = resolve; }));
+  const { root } = await mount(f);
+  await click(f.room.name); await click("Group settings"); await click("Choose group photo for Nova");
+  const render = async (api?: MobilePartnerNetworkApi) => act(async () => {
+    root.render(<MobilePartnerNetworkScreen api={api} storage={f.storage} colors={colors} locale="en" foreground={!!api} onBack={() => {}} />);
+    await pause();
+  });
+  await render();
+  f.room.revision++;
+  f.room.members[1]!.id = "replacement";
+  const save = vi.fn(async () => create(contract.ManagePartnerNetworkResponseSchema, { room: f.room }));
+  await render({ ...f.api, ownerKey: "authority:browser:2", managePartnerNetwork: save });
+  await act(async () => { cropped({ base64: "/9j/2Q==" }); await pause(); });
+  expect(f.manage).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+});
+
 it("updates and resets the original joined room avatar through the native picker", async () => {
   const f = fixture(), m = contract.partnerGroupMessages("en");
   f.room.joinId = "original-join"; f.room.availability = "available"; f.room.supportsGroupAvatar = true;

@@ -500,6 +500,13 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   }, [rooms, history, pins]);
   // The client recreates its API wrapper on each render. The visit signal
   // survives those renders and retires with the selected room or connection.
+  const memberPhoto = (room: contract.PartnerNetworkRoom, id: string, size = 32) => {
+    const actor = room.members.find(member => member.id === id && member.state === "joined");
+    if (!api || !actor?.avatarSha256 || !room.supportsMemberAvatar || room.availability !== "available" || room.state === "dissolved") return null;
+    return <MobilePartnerGroupAvatar owner={roomSignal} groupKey={contract.partnerMemberPhotoKey(room, actor)}
+      digest={actor.avatarSha256} size={size} read={signal => contract.readPartnerMemberPhoto(roomSignal, room, actor, signal,
+        async (request, readSignal) => (await api.readPartnerNetworkAvatar(request, { signal: readSignal })).jpeg)} />;
+  };
   const picture = (room: contract.PartnerNetworkRoom, size?: number) => <MobilePartnerGroupAvatar owner={api && roomSignal} groupKey={federatedPartnerNetworkPinId(room)} size={size}
     digest={room.availability === "available" ? room.avatarSha256 : undefined}
     read={async signal => (await api!.readPartnerNetworkAvatar({ roomId: room.id, joinId: room.joinId, sha256: room.avatarSha256 }, { signal })).jpeg} />;
@@ -568,7 +575,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           ? <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: colors.negative, backgroundColor: colors.surface }]}>
               {failureNotice(item.failure, room, locale)}
             </Text>
-          : <View style={[styles.row, readingSurface, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && unreadIndex > firstReply && <Text accessibilityRole="header" style={{ color: colors.muted }}>{m.newRepliesDivider}</Text>}{!(item.kind === "plan" && snapshot?.plans.some(plan => plan.id === item.planId && plan.kind === "talk")) && (canSend && !busy && foreground && room?.members.some(actor => actor.id === item.authorId && actor.state === "joined" && actor.kind === "partner")
+          : <View style={[styles.row, readingSurface, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && unreadIndex > firstReply && <Text accessibilityRole="header" style={{ color: colors.muted }}>{m.newRepliesDivider}</Text>}{room && item.kind !== "plan" && memberPhoto(room, item.authorId, 24)}
+            {!(item.kind === "plan" && snapshot?.plans.some(plan => plan.id === item.planId && plan.kind === "talk")) && (canSend && !busy && foreground && room?.members.some(actor => actor.id === item.authorId && actor.state === "joined" && actor.kind === "partner")
           ? <Pressable accessibilityRole="button" accessibilityLabel={`@${item.authorName}`} style={styles.touchTarget} onLongPress={() => pickMention(item.authorId, m.everyone, true)}
               accessibilityActions={[{ name: "activate", label: `@${item.authorName}` }]} onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") pickMention(item.authorId, m.everyone, true); }}>
               <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text></Pressable> : <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text>)}
@@ -636,6 +644,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       <TextInput accessibilityLabel={m.searchMembers} placeholder={m.searchMembers} placeholderTextColor={colors.muted} value={memberQuery} onChangeText={setMemberQuery} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
       {visibleMembers.length === 0 && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{m.noMatchingMembers}</Text>}
       {room && visibleMembers.map(actor => <View style={[styles.row, { borderColor: colors.border }]} key={actor.id}><Text style={{ color: colors.ink }}>{contract.partnerNetworkActorName(actor, room!)}</Text><Text style={{ color: colors.muted }}>{actor.role === "owner" ? m.owner : actor.role === "admin" ? m.admin : m.member}</Text>{actor.kind === "partner" && <Text style={{ color: colors.muted }}>{actor.guestAccess === "tools" ? m.accessTools : actor.guestAccess === "auto" ? m.accessAuto : actor.guestAccess === "read-only-project" ? m.accessReadOnlyProject : actor.guestAccess === "chat" ? m.accessChat : m.accessNone}</Text>}
+        {members && contract.canChangePartnerMemberPhoto(room, actor)
+          ? <MobilePartnerGroupAvatarSettings key={contract.partnerMemberPhotoKey(room, actor)}
+            m={contract.partnerMemberPhotoMessages(locale, actor.name)} colors={colors} busy={busy || !foreground || !api}
+            revision={room.revision} avatar={actor.avatarSha256} picture={memberPhoto(room, actor.id)}
+            update={(value, signal) => action("member-avatar", actor.id, "", undefined, { value, signal })} />
+          : memberPhoto(room, actor.id)}
         {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><TextInput accessibilityLabel={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChangeText={value => setNicknames(previous => ({ ...previous, [actor.id]: value }))} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{button(m.save, () => { void action("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }, busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname)}</>}
         {actor.kind === "partner" && actor.ownerId === room.selfId && <>{button(m.accessNone, () => { void action("set-access", actor.id, "none"); }, busy)}{button(m.accessChat, () => { void action("set-access", actor.id, "chat"); }, busy)}{button(m.accessReadOnlyProject, () => confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning), busy)}{(room.supportsAutoGuestAccess || actor.guestAccess === "auto") && button(m.accessAuto, () => confirm("set-access", actor.id, "auto", m.accessAutoWarning), busy)}{button(m.accessTools, () => confirm("set-access", actor.id, "tools", m.accessWarning), busy)}</>}
         {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId

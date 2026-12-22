@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { create, fromJsonString, toJsonString } from "@bufbuild/protobuf";
@@ -212,6 +212,7 @@ export class PartnerNetworkHome {
   async manage(request: contract.ManagePartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkRoom> {
     const row = this.#room(request.joinId, request.roomId);
     if (request.action === "partner-broadcast" && !contract.supportsNetworkMentionAudiences(this.#public(row))) throw new ConnectError("This room authority has not advertised companion broadcasts.", Code.FailedPrecondition);
+    if (request.action === "member-avatar" && !this.#public(row).supportsMemberAvatar) throw new ConnectError("Member photos are unavailable in this room.", Code.FailedPrecondition);
     if (request.action === "group-avatar" && !this.#public(row).supportsGroupAvatar) throw new ConnectError("This room authority has not advertised group avatars.", Code.FailedPrecondition);
     let partner: contract.PartnerNetworkActor | undefined;
     if (request.action === "add-partner") { const local = this.options.partner(request.actorId); partner = create(contract.PartnerNetworkActorSchema,
@@ -236,8 +237,12 @@ export class PartnerNetworkHome {
   }
   async readAvatar(request: contract.ReadPartnerNetworkAvatarRequest, auth: PartnerNetworkAuthority): Promise<Uint8Array> {
     const row = this.#room(request.joinId, request.roomId);
-    const result = await this.#client(row, auth).client.readPartnerNetworkAvatar({ roomId: request.roomId, sha256: request.sha256 }, { signal: auth.signal });
+    if (request.actorId !== undefined && (!request.actorId || !this.#public(row).supportsMemberAvatar)) throw invalid();
+    const result = await this.#client(row, auth).client.readPartnerNetworkAvatar({ roomId: request.roomId, sha256: request.sha256,
+      actorId: request.actorId }, { signal: auth.signal });
     this.#check(auth);
+    if (request.actorId !== undefined && (result.jpeg.length > contract.partnerGroupAvatarPhoto.maxBytes ||
+      createHash("sha256").update(result.jpeg).digest("hex") !== request.sha256)) throw invalid();
     return result.jpeg;
   }
   async react(request: contract.ReactPartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PartnerNetworkMessage> {
@@ -272,6 +277,8 @@ export class PartnerNetworkHome {
     if (room.id !== row.roomId || room.hostServerId !== row.serverId || room.revision < 1n
       || room.selfId && room.selfId !== row.memberId || !["active", "archived", "dissolved"].includes(room.state)) throw invalid();
     if (room.avatarSha256 !== undefined && (!room.supportsGroupAvatar || !/^[a-f0-9]{64}$/u.test(room.avatarSha256))) throw invalid();
+    if (room.members.some(actor => actor.avatarSha256 !== undefined && (!room.supportsMemberAvatar || room.state === "dissolved"
+      || actor.state !== "joined" || !/^[a-f0-9]{64}$/u.test(actor.avatarSha256)))) throw invalid();
     if (room.pendingFailures.length > 50 || new Set(room.pendingFailures.map(row => row.executionId)).size !== room.pendingFailures.length
       || room.pendingFailures.length && (room.selfId !== row.memberId || room.availability !== "available" || room.state !== "active")) throw invalid();
     for (const failure of room.pendingFailures) {

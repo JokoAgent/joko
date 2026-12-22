@@ -38,6 +38,14 @@ import "./partner-groups.css";
 type Copy = ReturnType<typeof wire.partnerNetworkMessages>;
 export function partnerNetworkRoute(room: wire.PartnerNetworkRoom): string { return `network:${room.joinId || "host"}:${room.id}`; }
 function networkPinId(room: wire.PartnerNetworkRoom): string { return JSON.stringify([room.hostServerId, room.id, room.joinId]); }
+function MemberPhoto({ api, room, id }: { api: PartnerNetworkApi; room: wire.PartnerNetworkRoom; id: string }) {
+  const actor = room.members.find(member => member.id === id && member.state === "joined");
+  if (!actor?.avatarSha256 || !room.supportsMemberAvatar || room.availability !== "available" || room.state === "dissolved") return null;
+  return <PartnerGroupAvatar owner={api} groupKey={wire.partnerMemberPhotoKey(room, actor)} sha256={actor.avatarSha256}
+    read={signal => wire.readPartnerMemberPhoto(api, room, actor, signal,
+      async (request, readSignal) => (await api.readPartnerNetworkAvatar(request, { signal: readSignal })).jpeg)} />;
+}
+
 function NetworkAvatar({ api, room }: { api: PartnerNetworkApi; room: wire.PartnerNetworkRoom }) {
   return <PartnerGroupAvatar owner={api} groupKey={networkPinId(room)} sha256={room.availability === "available" ? room.avatarSha256 : undefined}
     read={async signal => (await api.readPartnerNetworkAvatar({ roomId: room.id, joinId: room.joinId, sha256: room.avatarSha256 }, { signal })).jpeg}
@@ -784,7 +792,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         <p className="partner-group-divider">{message.authorName}: {wire.partnerNetworkMessageBody(message, controller.state.effectiveLocale)}</p>
       </div> : message.kind === "member-joined" ? <div key={message.id}><p className="partner-group-divider">{message.authorName} {m.joinedEvent}</p><NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale} /></div> : <article data-rendered-share-message-id={message.id} className={`partner-group-message${message.kind === "plan" && snapshot?.plans.some(plan => plan.id === message.planId && plan.kind === "talk") ? " is-queue" : message.authorId === room?.selfId ? " is-user" : ""}`} key={message.id}>
         {showUnreadDivider && index === unreadStart && <p className="partner-network-unread-divider" role="separator">{m.newRepliesDivider}</p>}
-        <div className="partner-group-message-body">{!(message.kind === "plan" && snapshot?.plans.some(plan => plan.id === message.planId && plan.kind === "talk")) && <header><strong>{message.authorName}</strong><time dateTime={new Date(Number(message.createdAtMs)).toISOString()}>{new Date(Number(message.createdAtMs)).toLocaleTimeString(controller.state.effectiveLocale, { hour: "2-digit", minute: "2-digit" })}</time></header>}
+        <div className="partner-group-message-body">{!(message.kind === "plan" && snapshot?.plans.some(plan => plan.id === message.planId && plan.kind === "talk")) && <header>{room && <MemberPhoto api={api} room={room} id={message.authorId} />}<strong>{message.authorName}</strong><time dateTime={new Date(Number(message.createdAtMs)).toISOString()}>{new Date(Number(message.createdAtMs)).toLocaleTimeString(controller.state.effectiveLocale, { hour: "2-digit", minute: "2-digit" })}</time></header>}
         {shareMode && <label data-rendered-share-exclude=""><input type="checkbox" aria-label={m.selectMessage} checked={shareIds.has(message.id)} onChange={() => toggleShare(message.id)} />{m.selectMessage}</label>}
         {message.quoteId && <blockquote>{messages.find(original => original.id === message.quoteId && !original.deleted)?.text.slice(0, 240) || m.quote}</blockquote>}
         {message.kind === "plan" && room && snapshot?.plans.find(plan => plan.id === message.planId) ? <NetworkPlanCard plan={snapshot.plans.find(plan => plan.id === message.planId)!} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} /> : message.kind === "thread-share" ? <blockquote><strong>{message.sharedReply?.authorName ?? m.sourceUnavailable}</strong>{message.sharedReply ? <><StreamingMarkdown text={message.sharedReply.text} streaming={false} preserveGroupLines={room?.members.some(actor => actor.id === message.sharedReply?.authorId && actor.kind === "human")} t={t} />{message.sharedReply.attachments.map(attachment => <NetworkMedia key={attachment.id} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} previewAllowed={allowed} download={() => { void download(attachment); }} />)}<Button data-rendered-share-exclude="" onClick={() => setThread(message.sharedReply!.threadRootId, message.sharedReply!.id)}>{m.replies}</Button></> : null}</blockquote> : <StreamingMarkdown text={wire.partnerNetworkMessageBody(message, controller.state.effectiveLocale)} streaming={false} preserveGroupLines={room?.members.some(actor => actor.id === message.authorId && actor.kind === "human")} t={t} />}
@@ -841,7 +849,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || !journalReady || busy || !draft.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{m.send}</Button></div>
     </form>}
     {settings && room && <NetworkSettings api={api} target={target} room={room} partners={partners} m={m} locale={controller.state.effectiveLocale} busy={busy} manage={manage}
-      changeAvatar={(value, signal) => manage("group-avatar", "", "", undefined, { value, signal })} onClose={() => setSettings(false)} />}
+      changeAvatar={(value, signal, actorId) => manage(actorId ? "member-avatar" : "group-avatar", actorId ?? "", "", undefined, { value, signal })} onClose={() => setSettings(false)} />}
   </section>;
 }
 function NetworkFailureNotice({ jobs, room, locale }: { jobs?: readonly wire.PartnerNetworkExecution[]; room?: wire.PartnerNetworkRoom; locale: string }) {
@@ -1012,7 +1020,7 @@ function NetworkInvitations({ api, target, room, m, busy }: {
 }
 
 function NetworkSettings({ api, target, room, partners, m, locale, busy, manage, changeAvatar, onClose }: { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>;
-  changeAvatar(value: wire.PartnerGroupAvatarSelection["value"], signal: AbortSignal): Promise<void>; onClose(): void }) {
+  changeAvatar(value: wire.PartnerGroupAvatarSelection["value"], signal: AbortSignal, actorId?: string): Promise<void>; onClose(): void }) {
   const self = room.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), owner = self?.role === "owner";
   const [name, setName] = useState(room.name);
   const [memberQuery, setMemberQuery] = useState("");
@@ -1033,6 +1041,11 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
     <h3>{m.members}</h3><input type="search" aria-label={m.searchMembers} placeholder={m.searchMembers} value={memberQuery} onChange={event => setMemberQuery(event.target.value)} />
     {visibleMembers.length === 0 && <p role="status">{m.noMatchingMembers}</p>}
     {visibleMembers.map(actor => <div className="partner-network-member" key={actor.id}><strong>{wire.partnerNetworkActorName(actor, room)}</strong><small>{actor.role === "owner" ? m.owner : actor.role === "admin" ? m.admin : m.member}</small>
+      {wire.canChangePartnerMemberPhoto(room, actor)
+        ? <PartnerGroupAvatarSettings key={wire.partnerMemberPhotoKey(room, actor)} m={wire.partnerMemberPhotoMessages(locale, actor.name)}
+          busy={busy} avatar={actor.avatarSha256} picture={<MemberPhoto api={api} room={room} id={actor.id} />}
+          update={(value, signal) => changeAvatar(value, signal, actor.id)} />
+        : <MemberPhoto api={api} room={room} id={actor.id} />}
       {(actor.id === room.selfId || actor.ownerId === room.selfId) && <><label>{m.nickname}<input aria-label={`${m.nickname}: ${actor.name}`} maxLength={128} value={nicknames[actor.id] ?? actor.nickname} onChange={event => setNicknames(previous => ({ ...previous, [actor.id]: event.target.value }))} /></label><Button disabled={busy || (nicknames[actor.id] ?? actor.nickname) === actor.nickname} onClick={() => { void manage("nickname", actor.id, nicknames[actor.id] ?? actor.nickname); }}>{m.save}</Button></>}
       {actor.kind === "partner" && <label>{m.access}<select disabled={busy || actor.ownerId !== room.selfId} value={actor.guestAccess} onChange={event => event.target.value === "tools" ? confirm("set-access", actor.id, "tools", m.accessWarning) : event.target.value === "auto" ? confirm("set-access", actor.id, "auto", m.accessAutoWarning) : event.target.value === "read-only-project" ? confirm("set-access", actor.id, "read-only-project", m.accessReadOnlyProjectWarning) : void manage("set-access", actor.id, event.target.value)}><option value="none">{m.accessNone}</option><option value="chat">{m.accessChat}</option><option value="read-only-project">{m.accessReadOnlyProject}</option>{(room.supportsAutoGuestAccess || actor.guestAccess === "auto") && <option value="auto">{m.accessAuto}</option>}<option value="tools">{m.accessTools}</option></select></label>}
       {room.supportsGuestRequests && room.state === "active" && actor.kind === "partner" && actor.state === "joined" && actor.ownerId === room.selfId

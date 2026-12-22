@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { expect, it, vi } from "vitest";
-import { PartnerNetworkActorSchema } from "./gen/joko/v1/partner_network_pb.js";
-import { orderPartnerNetworkMembers } from "./partner-network.js";
+import { PartnerNetworkActorSchema, PartnerNetworkRoomSchema } from "./gen/joko/v1/partner_network_pb.js";
+import { canChangePartnerMemberPhoto, orderPartnerNetworkMembers, readPartnerMemberPhoto } from "./partner-network.js";
 import { PartnerNetworkReactions, PartnerReactionRecents } from "./partner-network-reactions.js";
 
 it("orders joined members for the viewer while preserving the original order within each tier", () => {
@@ -30,4 +30,34 @@ it("orders successful additions by tap across windows and ignores failures, remo
   await recent.load(); expect(recent.choices).not.toContain("🤔"); expect(recent.choices).not.toContain("🔥");
   const otherAccount = new PartnerReactionRecents(storage, "other-account", () => {});
   await otherAccount.load(); expect(otherAccount.choices).toHaveLength(6); expect(otherAccount.choices[0]).toBe("👍");
+});
+
+it("shares only a live room member photo and retires the last reader without crossing actors, joins or connections", async () => {
+  const digest = "d".repeat(64);
+  const room = create(PartnerNetworkRoomSchema, { id: "room", hostServerId: "node", joinId: "one", selfId: "me", revision: 1n,
+    availability: "available", state: "active", supportsMemberAvatar: true,
+    members: ["me", "other"].map(id => ({ id, kind: "human", role: "member", name: "Alex", state: "joined", avatarSha256: digest })) });
+  const actor = room.members[0]!, other = room.members[1]!;
+  expect(canChangePartnerMemberPhoto(room, actor)).toBe(true);
+  expect(canChangePartnerMemberPhoto(room, other)).toBe(false);
+  expect(canChangePartnerMemberPhoto({ ...room, supportsMemberAvatar: false }, actor)).toBe(false);
+  const owner = {}, reads: AbortSignal[] = [];
+  const load = vi.fn(async (_input: unknown, signal: AbortSignal) => { reads.push(signal); return Uint8Array.of(1); });
+  const first = new AbortController(), second = new AbortController();
+  await readPartnerMemberPhoto(owner, room, actor, first.signal, load);
+  await readPartnerMemberPhoto(owner, room, actor, second.signal, load);
+  expect(load).toHaveBeenCalledOnce();
+  await readPartnerMemberPhoto(owner, room, other, second.signal, load);
+  await readPartnerMemberPhoto(owner, { ...room, joinId: "two" }, actor, second.signal, load);
+  await readPartnerMemberPhoto({}, room, actor, second.signal, load);
+  await readPartnerMemberPhoto(owner, room, { ...actor, avatarSha256: "e".repeat(64) }, second.signal, load);
+  expect(load).toHaveBeenCalledTimes(5);
+  first.abort();
+  expect(reads.every(signal => !signal.aborted)).toBe(true);
+  second.abort();
+  expect(reads.every(signal => signal.aborted)).toBe(true);
+  const latest = new AbortController();
+  await readPartnerMemberPhoto(owner, room, actor, latest.signal, load);
+  expect(load).toHaveBeenCalledTimes(6);
+  latest.abort();
 });

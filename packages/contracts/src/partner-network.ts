@@ -12,6 +12,50 @@ export function isJoinedPartnerNetworkGroup(room: PartnerNetworkRoom): boolean {
   return self.length === 1 && self[0]?.kind === "human" && self[0].state === "joined";
 }
 
+export function canChangePartnerMemberPhoto(room: PartnerNetworkRoom, actor: PartnerNetworkActor): boolean {
+  return room.supportsMemberAvatar && isJoinedPartnerNetworkGroup(room) && actor.state === "joined"
+    && (actor.id === room.selfId || actor.kind === "partner" && actor.ownerId === room.selfId);
+}
+
+export function partnerMemberPhotoKey(room: PartnerNetworkRoom, actor: PartnerNetworkActor): string {
+  return JSON.stringify(["member", room.hostServerId, room.id, room.joinId, room.selfId, actor.id, String(actor.accessRevision)]);
+}
+
+interface PhotoRead {
+  readonly controller: AbortController;
+  readonly result: Promise<Uint8Array>;
+  readers: number;
+}
+const portraits = new WeakMap<object, Map<string, PhotoRead>>();
+
+// Multiple visible messages may share one actor. The authenticated view
+// owns this read until the last mounted consumer leaves or changes digest.
+export function readPartnerMemberPhoto(owner: object, room: PartnerNetworkRoom, actor: PartnerNetworkActor, signal: AbortSignal,
+  load: (request: { roomId: string; joinId: string; actorId: string; sha256: string }, signal: AbortSignal) => Promise<Uint8Array>): Promise<Uint8Array> {
+  const sha256 = actor.avatarSha256;
+  if (!sha256 || signal.aborted || room.availability !== "available" || room.state === "dissolved"
+    || !room.supportsMemberAvatar || actor.state !== "joined") return Promise.reject(new Error("Member photo unavailable."));
+  const key = partnerMemberPhotoKey(room, actor) + sha256;
+  const reads = portraits.get(owner) ?? new Map<string, PhotoRead>();
+  let entry = reads.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const result = load({ roomId: room.id, joinId: room.joinId, actorId: actor.id, sha256 }, controller.signal);
+    entry = { controller, result, readers: 0 };
+    reads.set(key, entry);
+    portraits.set(owner, reads);
+    void result.catch(() => { if (reads.get(key) === entry) reads.delete(key); });
+  }
+  entry.readers++;
+  const current = entry;
+  signal.addEventListener("abort", () => {
+    if (--current.readers) return;
+    if (reads.get(key) === current) reads.delete(key);
+    current.controller.abort();
+  }, { once: true });
+  return current.result;
+}
+
 export function matchesPartnerNetworkInvitation(request: InvitePartnerNetworkRequest, result: InvitePartnerNetworkResponse): boolean {
   const link = result.link;
   return !!link?.id && link.roomId === request.roomId && link.state === "active" && link.reusable === request.reusable

@@ -24,13 +24,15 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt), unread: self !== undefined && self.unreadSequence > self.readSequence,
     organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
-    supportsOccupiedExecutionClaims: true, supportsAutoGuestAccess: true, supportsGroupAvatar: true,
+    supportsOccupiedExecutionClaims: true, supportsAutoGuestAccess: true, supportsGroupAvatar: true, supportsMemberAvatar: true,
     ...(self?.state === "joined" && room.state !== "dissolved" && room.avatarSha256 ? { avatarSha256: room.avatarSha256 } : {}) });
 }
 function networkActor(actor: NetworkActor, room: NetworkRoom, requesterId?: string): contract.PartnerNetworkActor {
   return create(contract.PartnerNetworkActorSchema, { id: actor.id, kind: actor.kind, name: actor.name, ownerId: actor.ownerId,
     homeServerId: actor.homeServerId, partnerId: actor.partnerId, role: actor.role, state: actor.state, guestAccess: actor.guestAccess,
     accessRevision: BigInt(actor.accessRevision), description: actor.description, nickname: actor.nickname,
+    ...(requesterId && room.state !== "dissolved" && actor.state === "joined" && actor.avatarSha256
+      ? { avatarSha256: actor.avatarSha256 } : {}),
     ...(actor.kind === "partner" && requesterId ? { canRequestReply: partnerNetworkCanRequestReply(room, actor, requesterId) } : {}),
     ...(actor.kind === "partner" && actor.ownerId === requesterId && actor.guestRequests
       ? { guestRequests: { ...actor.guestRequests, trustedMemberIds: [...actor.guestRequests.trustedMemberIds] },
@@ -179,12 +181,12 @@ export class PartnerNetworkHost {
       ...(request.mentionAllPartners ? { mentionAllPartners: true } : {}),
       attachments: request.attachments.map(attachment => ({ id: attachment.id, name: attachment.name, mediaType: attachment.mediaType, sizeBytes: networkInteger(attachment.sizeBytes) })) }));
   }
-  readAvatar(request: { readonly roomId: string; readonly sha256: string }, actorId: string): Uint8Array {
-    return this.storage.readAvatar(request.roomId, actorId, request.sha256);
+  readAvatar(request: { readonly roomId: string; readonly sha256: string; readonly actorId?: string }, actorId: string): Uint8Array {
+    return this.storage.readAvatar(request.roomId, actorId, request.sha256, request.actorId);
   }
   async manage(request: contract.ManagePartnerNetworkRequest, actorId: string, local: boolean, assertCurrent = () => {}): Promise<contract.PartnerNetworkRoom> {
     if (request.guestRequests !== undefined && request.action !== "set-guest-requests") throw new PartnerNetworkStoreError("invalid");
-    if ((request.avatarSelection !== undefined) !== (request.action === "group-avatar")) throw new PartnerNetworkStoreError("invalid");
+    if ((request.avatarSelection !== undefined) !== (request.action === "group-avatar" || request.action === "member-avatar")) throw new PartnerNetworkStoreError("invalid");
     if (request.action === "mark-failures-read") {
       if (request.actorId || request.throughSequence || request.value || request.following !== undefined
         || request.threadRootId || request.partner) throw new PartnerNetworkStoreError("invalid");
@@ -201,7 +203,9 @@ export class PartnerNetworkHost {
     }
     let avatar;
     if (request.avatarSelection) {
-      this.storage.assertAvatarManager(request.roomId, actorId);
+      if (request.partner) throw new PartnerNetworkStoreError("invalid");
+      if (request.action === "member-avatar") this.storage.assertMemberAvatarOwner(request.roomId, actorId, request.actorId);
+      else this.storage.assertAvatarManager(request.roomId, actorId);
       avatar = await preparePartnerGroupAvatar(request.avatarSelection);
       assertCurrent();
     }

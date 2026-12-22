@@ -5,6 +5,8 @@ import { PartnerNetworkRounds, networkRoundJobId, type NetworkRoundTurn } from "
 import { PartnerNetworkPlans, type NetworkExecutionSettlement } from "./partner-network-plans.js";
 import type { PartnerGroupAvatarAsset } from "./partner-group-store.js";
 
+function memberPhotoKey(id: string) { return "member-avatar:" + networkHash([networkIdentity(id)]); }
+
 export interface NetworkActor {
   id: string; kind: "human" | "partner"; name: string; ownerId: string; homeServerId: string; partnerId: string;
   role: "owner" | "admin" | "member"; state: "joined" | "left" | "removed";
@@ -12,6 +14,7 @@ export interface NetworkActor {
   credentialDigest: string; readSequence: number; unreadSequence: number; removedFromList: boolean;
   guestRequests?: NetworkGuestRequests;
   guestReplyCount?: number;
+  avatarSha256?: string;
 }
 export interface NetworkGuestRequests {
   readonly trustedOnly: boolean;
@@ -142,6 +145,7 @@ export class PartnerNetworkStore {
           && (member.guestRequests.allowGuestMemory === undefined || typeof member.guestRequests.allowGuestMemory === "boolean")
           && (member.guestRequests.idleReplyLimitEnabled === undefined || typeof member.guestRequests.idleReplyLimitEnabled === "boolean")
           && validIdleGuestReplyLimit(member.guestRequests.idleReplyLimit))
+        && (member.avatarSha256 === undefined || member.state === "joined" && /^[a-f0-9]{64}$/u.test(member.avatarSha256))
         && validIdleGuestReplyLimit(member.guestReplyCount)
         && Number.isSafeInteger(member.readSequence) && member.readSequence >= 0 && Number.isSafeInteger(member.unreadSequence) && member.unreadSequence >= 0
         && Number.isSafeInteger(member.accessRevision) && member.accessRevision >= 1 && typeof member.credentialDigest === "string")) throw new PartnerNetworkStoreError("invalid", "Rebuild incompatible development conversation data.");
@@ -156,6 +160,13 @@ export class PartnerNetworkStore {
   }
   #save(room: NetworkRoom): NetworkRoom {
     this.#clearDepartedOrganizer(room);
+    // A rejoin can reuse the same actor ID. Remove the old image with the
+    // membership change, including companions leaving with their owner.
+    for (const actor of room.members) {
+      if (!actor.avatarSha256 || actor.state === "joined" && room.state !== "dissolved") continue;
+      this.store.deleteSetting("service", `${SCOPE}:${room.id}`, memberPhotoKey(actor.id));
+      delete actor.avatarSha256;
+    }
     return this.#put("host", `room:${room.id}`, { ...room, revision: room.revision + 1, updatedAt: this.now() });
   }
   member(room: NetworkRoom, actorId: string, joined = true): NetworkActor {
@@ -173,10 +184,20 @@ export class PartnerNetworkStore {
     const { room, actor } = this.assertJoined(roomId, actorId);
     this.#admin(actor); this.#active(room);
   }
-  readAvatar(roomId: string, actorId: string, sha256: string): Uint8Array {
+  assertMemberAvatarOwner(roomId: string, actorId: string, targetId: string): void {
     const { room } = this.assertJoined(roomId, actorId);
-    if (!room.avatarSha256 || room.avatarSha256 !== sha256 || room.state === "dissolved") throw new PartnerNetworkStoreError("not_found");
-    const base64 = this.#get<string>(room.id, "group-avatar");
+    this.#active(room);
+    const target = room.members.find(member => member.id === targetId && member.state === "joined");
+    if (!target || target.id !== actorId && (target.kind !== "partner" || target.ownerId !== actorId)) {
+      throw new PartnerNetworkStoreError("denied");
+    }
+  }
+  readAvatar(roomId: string, actorId: string, sha256: string, targetId?: string): Uint8Array {
+    const { room } = this.assertJoined(roomId, actorId);
+    const digest = targetId === undefined ? room.avatarSha256
+      : room.members.find(member => member.id === targetId && member.state === "joined")?.avatarSha256;
+    if (!digest || digest !== sha256 || room.state === "dissolved") throw new PartnerNetworkStoreError("not_found");
+    const base64 = this.#get<string>(room.id, targetId === undefined ? "group-avatar" : memberPhotoKey(targetId));
     if (!base64) throw new PartnerNetworkStoreError("not_found");
     return Buffer.from(base64, "base64");
   }
@@ -248,9 +269,10 @@ export class PartnerNetworkStore {
     const current = this.get(input.roomId), restoring = input.action === "restore-list";
     const actor = this.member(current, input.actorId, input.action !== "remove-list");
     const { avatar, ...body } = input;
-    if (input.action === "group-avatar") {
-      this.#admin(actor); this.#active(current);
-      if (avatar === undefined || input.targetId || input.value || input.throughSequence || input.threadRootId || input.following !== undefined || input.partner || input.guestRequests) {
+    if (input.action === "group-avatar" || input.action === "member-avatar") {
+      if (input.action === "member-avatar") this.assertMemberAvatarOwner(input.roomId, input.actorId, input.targetId);
+      else { this.#admin(actor); this.#active(current); }
+      if (avatar === undefined || input.action === "group-avatar" && input.targetId || input.value || input.throughSequence || input.threadRootId || input.following !== undefined || input.partner || input.guestRequests) {
         throw new PartnerNetworkStoreError("invalid");
       }
     } else if (avatar !== undefined) throw new PartnerNetworkStoreError("invalid");
@@ -275,6 +297,18 @@ export class PartnerNetworkStore {
           actor.removedFromList = false;
           break;
         case "rename": room.name = networkText(input.value.trim(), 120); break;
+        case "member-avatar": {
+          if (!target) throw new PartnerNetworkStoreError("denied");
+          const key = memberPhotoKey(target.id);
+          if (avatar) {
+            this.#put(room.id, key, Buffer.from(avatar.jpeg).toString("base64"));
+            target.avatarSha256 = avatar.sha256;
+          } else {
+            this.store.deleteSetting("service", `${SCOPE}:${room.id}`, key);
+            delete target.avatarSha256;
+          }
+          break;
+        }
         case "group-avatar":
           if (avatar) {
             this.#put(room.id, "group-avatar", Buffer.from(avatar.jpeg).toString("base64"));

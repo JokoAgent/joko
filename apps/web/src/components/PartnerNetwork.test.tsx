@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { Blob as NodeBlob } from "node:buffer";
-import { webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { locks } from "node:worker_threads";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -816,6 +816,37 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Send", resumed.element).click(); await settle(); });
     expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(original);
   });
+  it("uses the original room actor for photos, shares visible reads and offers no controls for another person", async () => {
+    const f = setup();
+    const jpeg = Uint8Array.of(255, 216, 255, 217);
+    const digest = createHash("sha256").update(jpeg).digest("hex");
+    const updated = create(wire.PartnerNetworkRoomSchema, { ...room, $typeName: undefined, supportsMemberAvatar: true, members: [
+      ...room.members.map(actor => ({ ...actor, avatarSha256: actor.kind === "partner" ? digest : undefined })),
+      { id: "guest", kind: "human", role: "member", state: "joined", name: "Visitor" }
+    ] });
+    const read = vi.fn(async () => create(wire.ReadPartnerNetworkAvatarResponseSchema, { jpeg }));
+    Object.assign(f.api, { readPartnerNetworkAvatar: read });
+    for (const sequence of [1n, 2n]) f.rows.push(create(wire.PartnerNetworkMessageSchema,
+      { id: "reply" + sequence, sequence, authorId: "partner", authorName: "Nova", text: "Hello", createdAtMs: 1n }));
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: updated, messages: f.rows } }));
+    f.api.managePartnerNetwork.mockImplementation(async () => {
+      updated.members[1]!.avatarSha256 = undefined;
+      updated.revision++;
+      return create(wire.ManagePartnerNetworkResponseSchema, { room: updated });
+    });
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    expect(view.element.querySelectorAll("header .partner-group-photo")).toHaveLength(2);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledWith({ roomId: "room", joinId: "", actorId: "partner", sha256: digest }, expect.anything());
+    expect(button("Choose group photo for Owner")).toBeDefined();
+    expect(document.body.textContent).not.toContain("Choose group photo for Visitor");
+    await act(async () => { button("Reset group photo for Nova").click(); await settle(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ action: "member-avatar", actorId: "partner",
+      roomId: "room", expectedRevision: 1n, avatarSelection: { value: { case: "reset", value: true } } }), expect.anything());
+    expect(view.element.querySelectorAll("header .partner-group-photo")).toHaveLength(0);
+  });
+
   it.each([false, true])("shows the disabled-by-default companion audience setting only on a capable authority (%s)", async supported => {
     const f = setup();
     f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: { ...room, supportsMentionAudiences: supported } } }));

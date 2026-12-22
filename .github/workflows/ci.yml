@@ -670,9 +670,9 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/contracts exec vitest run src/partner-network-presentation.test.ts src/partner-network-mentions.test.ts
-          pnpm --filter @joko/web exec vitest run src/components/PartnerGroupPins.test.ts src/components/PartnerGroups.test.tsx src/components/PartnerNetwork.test.tsx src/components/PartnerDelegationInlineCard.test.tsx src/provider-presets.test.ts
-          pnpm --filter @joko/mobile exec vitest run src/mobile-inbox-clear.test.ts src/mobile-partner-working.test.ts src/MobilePartnerNetworkScreen.test.tsx src/App.home-navigation.test.tsx src/mobile-incoming-share.test.ts src/mobile-incoming-share-destinations.test.ts src/native-incoming-share-boundary.test.mjs src/native-android-incoming-share-boundary.test.mjs src/use-mobile-voice-input.test.tsx
+          pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/partner-network-presentation.test.ts src/partner-network-mentions.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnerGroupPins.test.ts src/components/PartnerGroups.test.tsx src/components/PartnerNetwork.test.tsx src/components/PartnerDelegationInlineCard.test.tsx src/provider-presets.test.ts
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-inbox-clear.test.ts src/mobile-partner-working.test.ts src/MobilePartnerNetworkScreen.test.tsx src/App.home-navigation.test.tsx src/mobile-incoming-share.test.ts src/mobile-incoming-share-destinations.test.ts src/native-incoming-share-boundary.test.mjs src/native-android-incoming-share-boundary.test.mjs src/use-mobile-voice-input.test.tsx
       - name: Verify paired subscription choices and the first model group request
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -1272,6 +1272,11 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose
           src/hosted-agent-claude-executor.test.ts src/hosted-agent-claude-source-session.test.ts src/hosted-agent-executor.test.ts
           -t 'discards late native output after Source background|resumes a real Source background command once|stops publishing native command output|streams projected output'
+      - name: Verify federated group membership, photos and service recovery
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        working-directory: apps/orchestrator
+        shell: bash
+        run: pnpm exec vitest run --reporter=verbose src/partner-network-runtime.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/partner-network.log"
       - name: Check the reproduced service boundaries and recovery failures
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         working-directory: apps/orchestrator
@@ -1292,7 +1297,7 @@ jobs:
           src/hosted-agent-codex-mapping.test.ts src/hosted-agent-codex-http.test.ts src/hosted-agent-source-instructions.test.ts
           src/model-favorite-settings.test.ts src/credential-manager.test.ts src/pi-provider-auth-supervisor.test.ts src/provider-account-usage.test.ts
           src/mcp-apps/interop.test.ts src/android-automation-settings.test.ts
-          src/partner-autonomy.test.ts src/partner-messaging.test.ts src/partner-network-media.test.ts src/partner-network-plan-runtime.test.ts src/partner-network-runtime.test.ts src/partner-group-workspaces.test.ts
+          src/partner-autonomy.test.ts src/partner-messaging.test.ts src/partner-network-media.test.ts src/partner-network-plan-runtime.test.ts src/partner-group-workspaces.test.ts
           src/partner-identity-directory.test.ts src/task-sharing-home.test.ts src/extension-form-host.test.ts
           src/partner-manager.test.ts src/partner-group-runtime.test.ts src/partner-home-owner.test.ts src/partner-home-runtime.test.ts
           src/partner-working-status.test.ts src/partner-routine-manager.test.ts src/partner-session-tasks.test.ts

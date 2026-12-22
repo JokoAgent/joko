@@ -156,6 +156,59 @@ describe("Built-in conversation authority and execution", () => {
     await f.manage("set-role", f.joined.selfId, "member");
     await expect(f.foreign.manage(reset, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
+  it("keeps room member photos separate from the group and rejects other writers, stale reads and departed members", async () => {
+    const f = await fixture(), { id: roomId } = f.room, target = { roomId, joinId: f.joined.joinId };
+    const jpeg = await sharp({ create: { width: 512, height: 512, channels: 3, background: "blue" } }).jpeg().toBuffer();
+    const avatarSelection = { value: { case: "jpeg" as const, value: jpeg } };
+    const current = () => BigInt(f.host.storage.get(roomId).revision);
+    const guest = f.joined.selfId;
+    const companion = f.room.members.find(actor => actor.kind === "partner")!.id;
+    const request = (actorId: string, operationId: string) => create(contract.ManagePartnerNetworkRequestSchema,
+      { ...target, actorId, action: "member-avatar", operationId, expectedRevision: current(), avatarSelection });
+    expect(f.joined.supportsMemberAvatar).toBe(true);
+    const original = request(guest, "guest-picture");
+    const installed = await f.foreign.manage(original, authority());
+    const sha256 = installed.members.find(member => member.id === guest)!.avatarSha256!;
+    expect(sha256).toMatch(/^[a-f0-9]{64}$/u);
+    expect(installed.avatarSha256).toBeUndefined();
+    expect((await f.foreign.manage(original, authority())).revision).toBe(installed.revision);
+    const query = create(contract.ReadPartnerNetworkAvatarRequestSchema, { ...target, actorId: guest, sha256 });
+    const data = await f.foreign.readAvatar(query, authority());
+    expect(createHash("sha256").update(data).digest("hex")).toBe(sha256);
+    expect((await f.owner.readPartnerNetworkAvatar({ roomId, actorId: guest, sha256 })).jpeg).toEqual(data);
+    await expect(f.owner.readPartnerNetworkAvatar({ roomId, sha256 })).rejects.toMatchObject({ code: Code.NotFound });
+    await expect(f.owner.readPartnerNetworkAvatar({ roomId, sha256, actorId: companion })).rejects.toMatchObject({ code: Code.NotFound });
+    const otherMember = { roomId, action: "member-avatar", expectedRevision: current(), avatarSelection };
+    await expect(f.owner.managePartnerNetwork({ ...otherMember, actorId: guest, operationId: "owner-overwrite" }))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(f.foreign.manage(request(companion, "guest-overwrite"), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const mine = (await f.owner.managePartnerNetwork({ ...otherMember, actorId: companion, operationId: "own-companion" })).room!;
+    expect(mine.members.find(member => member.id === companion)?.avatarSha256).toBe(sha256);
+    await f.owner.managePartnerNetwork({ ...otherMember, actorId: f.room.selfId, expectedRevision: current(), operationId: "owner-picture" });
+    const photos = () => f.store.listSettings("service", "partner-network.v1:" + roomId).filter(row => row.key.startsWith("member-avatar:"));
+    expect(photos()).toHaveLength(3);
+    const link = await f.owner.invitePartnerNetwork({ roomId, operationId: "member-preview", expectedRevision: current(), reusable: true });
+    expect(f.host.inspect(link.invitation).room?.members.every(actor => actor.avatarSha256 === undefined)).toBe(true);
+    await expect(f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...original, operationId: "stale-member" }), authority()))
+      .rejects.toMatchObject({ code: Code.Aborted });
+    const reset = request(guest, "reset-member");
+    reset.avatarSelection!.value = { case: "reset", value: true };
+    const cleared = await f.foreign.manage(reset, authority());
+    expect(cleared.members.find(actor => actor.id === guest)?.avatarSha256).toBeUndefined();
+    await expect(f.foreign.readAvatar(query, authority())).rejects.toMatchObject({ code: Code.NotFound });
+    expect((await f.foreign.readAvatar(create(contract.ReadPartnerNetworkAvatarRequestSchema,
+      { ...query, actorId: companion }), authority()))).toEqual(data);
+    await f.foreign.manage(request(guest, "another-photo"), authority());
+    await f.manage("remove-member", guest);
+    await expect(f.owner.readPartnerNetworkAvatar({ roomId, actorId: guest, sha256 })).rejects.toMatchObject({ code: Code.NotFound });
+    await expect(f.foreign.readAvatar(query, authority())).rejects.toThrow();
+    await f.manage("remove-partner", companion);
+    expect(photos()).toHaveLength(1);
+    await f.manage("dissolve");
+    expect(photos()).toEqual([]);
+    await expect(f.owner.readPartnerNetworkAvatar({ roomId, actorId: f.room.selfId, sha256 })).rejects.toMatchObject({ code: Code.NotFound });
+  });
+
   it("pauses guest inference after an admitted silent reply and resumes from the owner's settings or message", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
     const target = { roomId: f.room.id, joinId: f.joined.joinId };
