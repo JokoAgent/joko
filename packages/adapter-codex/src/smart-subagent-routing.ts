@@ -9,6 +9,7 @@ import type {
   ProviderModel
 } from "@joko/core";
 import {
+  type CodexModelCatalog,
   isNativeOpenAiCodexSlug,
   nativeCodexFallbackModel,
   rewriteApplyPatchEditGuidance
@@ -40,6 +41,7 @@ export interface CodexSmartRoutingPreparation {
   readonly nativeRoutes: readonly ManagedProviderSmartRoutingRoute[];
   readonly launchArgs: readonly string[];
   readonly catalogPath?: string;
+  readonly modelCatalog?: CodexModelCatalog;
   /** Alternate exact generation used when native account authority is absent. */
   readonly managedOnly?: CodexSmartRoutingGeneration;
   /** Expected state for the same source when native account routes are excluded. */
@@ -54,6 +56,7 @@ export interface CodexSmartRoutingGeneration {
   readonly nativeRoutes: readonly ManagedProviderSmartRoutingRoute[];
   readonly launchArgs: readonly string[];
   readonly catalogPath: string;
+  readonly modelCatalog?: CodexModelCatalog;
 }
 
 export interface CodexSmartRoutingInspection {
@@ -156,6 +159,7 @@ export async function prepareCodexSmartRouting(input: {
       routes: built.routes,
       nativeRoutes: built.nativeRoutes,
       catalogPath,
+      modelCatalog: { models: built.models },
       launchArgs: buildCodexSmartRoutingLaunchArgs(catalogPath, built.routes)
     };
     if (managedOnlyBuilt !== undefined) {
@@ -170,6 +174,7 @@ export async function prepareCodexSmartRouting(input: {
         routes: managedOnlyBuilt.routes,
         nativeRoutes: managedOnlyBuilt.nativeRoutes,
         catalogPath: managedCatalogPath,
+        modelCatalog: { models: managedOnlyBuilt.models },
         launchArgs: buildCodexSmartRoutingLaunchArgs(managedCatalogPath, managedOnlyBuilt.routes)
       };
     }

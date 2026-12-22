@@ -192,6 +192,8 @@ describe("Codex smart subagent routing catalog", () => {
         expect.objectContaining({ slug: "gpt-5.6-sol", visibility: "hide" }),
         expect.objectContaining({ slug: "gpt-5.6-terra", visibility: "hide" })
       ]));
+    expect(preparation.modelCatalog).toEqual(JSON.parse(await readFile(preparation.catalogPath!, "utf8")));
+    expect(preparation.managedOnly!.modelCatalog).toEqual(managedInstalled);
     expect((await stat(preparation.catalogPath!)).isFile()).toBe(true);
     expect((await stat(preparation.managedOnly!.catalogPath)).isFile()).toBe(true);
 

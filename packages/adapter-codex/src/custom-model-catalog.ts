@@ -155,7 +155,8 @@ export function patchCodexModelMaxContextWindow(
   if (!modelId || !Number.isFinite(window) || window <= 0) {
     throw new Error("Custom Codex context catalog requires a model and positive context window.");
   }
-  const matched = isNativeOpenAiCodexSlug(modelId) ? findCodexCatalogModel(catalog, modelId) : undefined;
+  const matched = catalog.models.find(model => model.slug === modelId)
+    ?? (isNativeOpenAiCodexSlug(modelId) ? findCodexCatalogModel(catalog, modelId) : undefined);
   const selected = matched ?? nativeCodexFallbackModel(modelId, { ...options, contextWindow: window });
   const existingMax = typeof selected["max_context_window"] === "number" && Number.isFinite(selected["max_context_window"])
     ? selected["max_context_window"]
@@ -203,6 +204,7 @@ export async function prepareCodexCustomContextCatalog(params: {
   readonly declareFastMode?: boolean;
   readonly declareUltrafastMode?: boolean;
   readonly baseCatalog?: CodexModelCatalog;
+  readonly routeBudget?: (modelId: string) => { readonly tokens?: number; readonly compactionPct?: number } | undefined;
   /** A shared execution receives only its granted models, with no account or profile metadata. */
   readonly sharedModelIds?: readonly string[];
 }): Promise<{ readonly catalogPath: string; readonly extraArgs: readonly string[] }> {
@@ -255,12 +257,11 @@ export async function prepareCodexCustomContextCatalog(params: {
     ? base
     : patchCodexModelMaxContextWindow(base, params.modelId, effectiveWindow, fallbackOptions);
 
-  const compactionPct = typeof params.compactionPct === "number" && Number.isFinite(params.compactionPct) && params.compactionPct >= 1 && params.compactionPct <= 100
-    ? params.compactionPct
-    : 90;
-
   const models = patched.models.map((entry) => {
-    if (entry.slug !== params.modelId) return entry;
+    if (entry.slug !== params.modelId) {
+      const budget = params.routeBudget?.(entry.slug);
+      return budget ? withBudget(entry, budget.tokens, budget.compactionPct) : entry;
+    }
     const tiers: unknown[] = Array.isArray(entry["service_tiers"]) ? entry["service_tiers"] : [];
     const addedTiers: Array<Record<string, string>> = [];
     if (params.declareFastMode && !tiers.some((tier) => isRecord(tier) && tier["id"] === "priority")) {
@@ -272,16 +273,7 @@ export async function prepareCodexCustomContextCatalog(params: {
     const withTiers: CodexCatalogModelRecord = addedTiers.length > 0
       ? { ...entry, service_tiers: [...tiers, ...addedTiers] }
       : entry;
-    if (effectiveWindow === undefined) return withTiers;
-    const existingMax = typeof withTiers["max_context_window"] === "number" && Number.isFinite(withTiers["max_context_window"])
-      ? withTiers["max_context_window"]
-      : 0;
-    return {
-      ...withTiers,
-      context_window: effectiveWindow,
-      max_context_window: Math.max(existingMax, effectiveWindow),
-      auto_compact_token_limit: Math.max(1, Math.floor(effectiveWindow * (compactionPct / 100)))
-    };
+    return withBudget(withTiers, effectiveWindow, params.compactionPct);
   });
 
   let catalog: CodexModelCatalog = { ...patched, models };
@@ -295,6 +287,15 @@ export async function prepareCodexCustomContextCatalog(params: {
     catalogPath,
     extraArgs: buildCodexModelCatalogSpawnArgs(catalogPath)
   };
+}
+
+function withBudget(entry: CodexCatalogModelRecord, tokens?: number, threshold?: number): CodexCatalogModelRecord {
+  const window = validPositiveInt(tokens) ?? (threshold === undefined ? undefined : validPositiveInt(entry["context_window"]));
+  if (window === undefined) return entry;
+  const percent = typeof threshold === "number" && Number.isFinite(threshold) && threshold >= 1 && threshold <= 100 ? threshold : 90;
+  return { ...entry, context_window: window,
+    max_context_window: Math.max(validPositiveInt(entry["max_context_window"]) ?? 0, window),
+    auto_compact_token_limit: Math.max(1, Math.floor(window * percent / 100)) };
 }
 
 async function persistCatalog(codexHome: string, content: string): Promise<string> {
@@ -339,6 +340,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function validPositiveInt(value: number | undefined): number | undefined {
+function validPositiveInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }

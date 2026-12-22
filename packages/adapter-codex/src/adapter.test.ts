@@ -6300,6 +6300,50 @@ describe("CodexBackendAdapter", () => {
     expect(events.filter((event) => event.type === "done")).toHaveLength(1);
   });
 
+  it("keeps the active smart catalog and independent child budgets when customizing a root model", async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "joko-smart-context-")));
+    cleanups.push(() => rm(home, { recursive: true, force: true }));
+    await writeFile(join(home, "models_cache.json"), JSON.stringify({ models: [{ slug: "stale-from-disk" }] }));
+    const { managedProviders, smartRouting, managedModel } = smartAuthenticationOptions(true);
+    const modelCatalog = { models: [
+      { slug: managedModel.modelId, multi_agent_version: "v2", base_instructions: "Worker", max_context_window: 128_000 },
+      { slug: "gpt-test", multi_agent_version: "v2", base_instructions: "Native" },
+      { slug: "unrouted", context_window: 8_000, visibility: "hide" }
+    ] };
+    const setup = await createSetup(7, { profileDirectory: home, smartRouting: { ...smartRouting, modelCatalog }, managedProviders });
+    const base: AdapterContext = {
+      ...context(setup.target, [], { backendInstanceGeneration: 7 }),
+      resolveModelWorkingContext: ({ providerId, modelId }) =>
+        providerId === "openai" && modelId === "gpt-test" ? 600_000 :
+        providerId === managedModel.providerId && modelId === managedModel.modelId ? 48_000 : 999_000,
+      resolveModelAutoCompactionThreshold: ({ providerId }) => providerId === "openai" ? 85 : 72
+    };
+    await setup.adapter.createSession({ ...sessionInput(setup.target), providerId: "openai", modelId: "gpt-test" }, base);
+    const start = setup.fake.transport!.requests.find(request => request.method === "thread/start")!.params as JsonObject;
+    const config = start["config"] as JsonObject;
+    expect(config["model_context_window"]).toBe(600_000);
+    expect(typeof config["model_catalog_json"]).toBe("string");
+    const catalog = JSON.parse(await readFile(config["model_catalog_json"] as string, "utf8"));
+    expect(catalog.models).toMatchObject([
+      { slug: managedModel.modelId, multi_agent_version: "v2", context_window: 48_000, max_context_window: 128_000, auto_compact_token_limit: 34_560 },
+      { slug: "gpt-test", multi_agent_version: "v2", context_window: 600_000, max_context_window: 600_000, auto_compact_token_limit: 510_000 },
+      { slug: "unrouted", context_window: 8_000, visibility: "hide" }
+    ]);
+    expect(modelCatalog.models[0]).not.toHaveProperty("context_window");
+    expect(JSON.stringify(catalog)).not.toContain("stale-from-disk");
+  });
+
+  it("stops a custom turn before thread creation when the configured catalog cannot be read", async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "joko-invalid-context-")));
+    cleanups.push(() => rm(home, { recursive: true, force: true }));
+    await writeFile(join(home, "config.toml"), "model_catalog_json = 'missing-private.json'");
+    const setup = await createSetup(7, { profileDirectory: home });
+    const base = { ...context(setup.target, [], { backendInstanceGeneration: 7 }), resolveModelWorkingContext: () => 512_000 };
+    await expect(setup.adapter.createSession({ ...sessionInput(setup.target), providerId: "openai", modelId: "gpt-test" }, base))
+      .rejects.toMatchObject({ publicError: { code: "CODEX_MODEL_CATALOG_UNAVAILABLE" } });
+    expect(setup.fake.transport!.requests.some(request => request.method === "thread/start")).toBe(false);
+  });
+
   it("retires a smart runtime and its descendant authority when its route catalog carries native authentication", async () => {
     const setup = await createSmartAuthenticationSetup(true);
     const events: EventPayload[] = [];

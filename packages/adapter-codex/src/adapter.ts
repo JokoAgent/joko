@@ -151,6 +151,7 @@ import {
   type YieldedExecCell
 } from "./yielded-exec-cell.js";
 import {
+  type CodexModelCatalog,
   needsCustomCodexModelCatalog,
   prepareCodexCustomContextCatalog
 } from "./custom-model-catalog.js";
@@ -730,6 +731,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
   readonly #managedProviders: ManagedProviderRuntimePort | undefined;
   readonly #smartRouting: CodexSmartRoutingPreparation | undefined;
   #smartRoutingRoutes: readonly ManagedProviderSmartRoutingRoute[] = [];
+  #smartModelCatalog?: CodexModelCatalog;
   #smartRoutingApplied = false;
   #smartRoutingUnavailableReason: string;
   #smartRoutingRuntimeRevision: string;
@@ -972,7 +974,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       this.#smartRoutingUnavailableReason = unsupportedSmartRoutingRuntime(baseHost.initializeResult?.userAgent);
       return baseGeneration;
     }
-    let generation: Pick<CodexSmartRoutingGeneration, "revision" | "routes" | "nativeRoutes" | "launchArgs"> = preparation;
+    let generation: Pick<CodexSmartRoutingGeneration, "revision" | "routes" | "nativeRoutes" | "launchArgs" | "modelCatalog"> = preparation;
     const nativeAccountAvailable = await this.#probeNativeAccountAvailability(baseHost);
     if (!nativeAccountAvailable) {
       if (preparation.managedOnly === undefined) {
@@ -989,6 +991,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       ...(nativeAccountAvailable ? generation.nativeRoutes : [])
     ];
     this.#smartRoutingRuntimeRevision = generation.revision;
+    this.#smartModelCatalog = generation.modelCatalog;
     if (!this.#ownsHost) {
       // An injected host is caller-owned; the caller also owns its launch
       // contract. The exact handshake is still required before route use.
@@ -4449,8 +4452,12 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     managedRoute: ManagedProviderRouteBinding | undefined,
     smartRoute: ManagedProviderSmartRoutingBinding | undefined
   ): Promise<JsonObject | undefined> {
-    if (remote || smartRoute !== undefined || this.#customCatalogHome === undefined || modelId === undefined) return undefined;
-    const rawModel = managedRoute?.model;
+    if (remote || this.#customCatalogHome === undefined || modelId === undefined) return undefined;
+    // Keep an injected host's process-wide catalog if it does not supply the exact generation snapshot.
+    if (smartRoute && !this.#smartModelCatalog) return undefined;
+    const rawModel = managedRoute?.model ?? (smartRoute ? this.#managedProviders?.listModels().find(
+      item => item.providerId === providerId && item.modelId === modelId
+    ) : undefined);
     const model = rawModel === undefined
       ? undefined
       : {
@@ -4472,7 +4479,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const declareUltrafastMode = model?.supportsUltrafastMode === true;
     const execution = this.#hosted?.execution;
     const guest = execution?.trust === "guest" ? execution : undefined;
-    if (!guest && !needsCustomCodexModelCatalog({
+    if (!guest && !smartRoute && !needsCustomCodexModelCatalog({
       modelId,
       isManagedProvider: managedRoute !== undefined,
       ...(effectiveWindow === undefined ? {} : { contextWindow: effectiveWindow }),
@@ -4480,10 +4487,20 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       declareUltrafastMode
     })) return undefined;
     const compactionPct = modelAutoCompactionThreshold(context, providerId, modelId);
+    let prepared: Awaited<ReturnType<typeof prepareCodexCustomContextCatalog>>;
     try {
-      const prepared = await prepareCodexCustomContextCatalog({
+      prepared = await prepareCodexCustomContextCatalog({
         codexHome: this.#customCatalogHome,
         sharedModelIds: guest?.modelIds,
+        baseCatalog: smartRoute ? this.#smartModelCatalog : undefined,
+        routeBudget: smartRoute ? slug => {
+          const selected = smartRoute.routes.find(route => route.modelId === slug);
+          if (!selected) return undefined;
+          return {
+            tokens: resolveWorkingContext(context, selected.providerId, slug),
+            compactionPct: modelAutoCompactionThreshold(context, selected.providerId, slug)
+          };
+        } : undefined,
         executable: this.#ownedHostOptions?.transport?.command,
         modelId,
         ...(model === undefined ? {} : { model }),
@@ -4492,12 +4509,19 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         declareFastMode,
         declareUltrafastMode
       });
-      this.#hosted?.assertCurrent();
-      return { model_catalog_json: prepared.catalogPath };
-    } catch {
-      if (guest) throw managedRouteUnavailable();
-      return undefined;
+    } catch (error) {
+      if (error instanceof JokoError) throw error;
+      throw adapterError({
+        code: "CODEX_MODEL_CATALOG_UNAVAILABLE",
+        message: "The selected Codex model catalog could not be prepared.",
+        phase: "provision",
+        retryable: false,
+        recovery: "Check the active Codex profile and its model catalog, then try again."
+      });
     }
+    smartRoute?.assertCurrent();
+    this.#hosted?.assertCurrent();
+    return { model_catalog_json: prepared.catalogPath };
   }
 
   #nativeRouteConfiguration(

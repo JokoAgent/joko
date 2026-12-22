@@ -174,6 +174,20 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
     await expect(prepareCodexCustomContextCatalog(input)).rejects.toThrow();
   });
 
+  it("preserves exact third-party instructions and routing metadata while changing the window", async () => {
+    const home = await makeTempHome();
+    const entry = { slug: "managed-vision", multi_agent_version: "v2", base_instructions: "Use the selected image tools.",
+      max_context_window: 820_000, apply_patch_tool_type: "freeform", supported_reasoning_levels: [{ effort: "max" }] };
+    const prepared = await prepareCodexCustomContextCatalog({
+      codexHome: home, modelId: entry.slug, baseCatalog: { models: [entry] }, contextWindow: 460_000
+    });
+    const output = JSON.parse(await readFile(prepared.catalogPath, "utf8")).models[0];
+    expect(output).toMatchObject({ slug: entry.slug, multi_agent_version: "v2", context_window: 460_000,
+      max_context_window: 820_000, supported_reasoning_levels: entry.supported_reasoning_levels });
+    expect(output.base_instructions).toContain(entry.base_instructions);
+    expect(output).not.toHaveProperty("apply_patch_tool_type");
+  });
+
   it("patches >272K context windows, declares custom service_tiers, and strips apply_patch_tool_type on non-OpenAI models", async () => {
     const home = await makeTempHome();
     await writeFile(join(home, "models_cache.json"), JSON.stringify({
