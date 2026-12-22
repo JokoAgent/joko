@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 
 import type { ProviderModel } from "@joko/core";
-import { MAXIMUM_MODELS, readLaunchCatalog } from "./catalog-source.js";
+import { MAXIMUM_MODELS, readLaunchCatalog, readProgramCatalog } from "./catalog-source.js";
 
 export const CODEX_DEFAULT_CONTEXT_WINDOW = 272_000;
 
@@ -203,10 +203,17 @@ export async function prepareCodexCustomContextCatalog(params: {
   readonly declareFastMode?: boolean;
   readonly declareUltrafastMode?: boolean;
   readonly baseCatalog?: CodexModelCatalog;
+  /** A shared execution receives only its granted models, with no account or profile metadata. */
+  readonly sharedModelIds?: readonly string[];
 }): Promise<{ readonly catalogPath: string; readonly extraArgs: readonly string[] }> {
   const codexHome = resolve(params.codexHome);
   if (!isAbsolute(codexHome)) throw new Error("Codex home must be absolute.");
-  const loadedBase = params.baseCatalog ?? (await readLaunchCatalog(codexHome, params.executable))?.value;
+  const shared = params.sharedModelIds === undefined ? undefined : new Set(params.sharedModelIds);
+  if (shared && (shared.size > MAXIMUM_MODELS || !shared.has(params.modelId))) {
+    throw new Error("The shared Codex catalog does not authorize this model.");
+  }
+  const loadedBase = shared ? (await readProgramCatalog(params.executable))?.value
+    : params.baseCatalog ?? (await readLaunchCatalog(codexHome, params.executable))?.value;
   if (loadedBase && loadedBase.models.length > MAXIMUM_MODELS) throw new Error("Too many Codex catalog entries.");
   let base: CodexModelCatalog = loadedBase ? normalizeNativeCodexCatalog(loadedBase) : { models: [] };
 
@@ -277,7 +284,12 @@ export async function prepareCodexCustomContextCatalog(params: {
     };
   });
 
-  const content = `${JSON.stringify({ ...patched, models })}\n`;
+  let catalog: CodexModelCatalog = { ...patched, models };
+  if (shared) {
+    const byId = new Map(models.map(model => [model.slug, model]));
+    catalog = { models: [...shared].map(id => byId.get(id) ?? nativeCodexFallbackModel(id)) };
+  }
+  const content = `${JSON.stringify(catalog)}\n`;
   const catalogPath = await persistCatalog(codexHome, content);
   return {
     catalogPath,
@@ -286,13 +298,25 @@ export async function prepareCodexCustomContextCatalog(params: {
 }
 
 async function persistCatalog(codexHome: string, content: string): Promise<string> {
-  const directory = join(codexHome, "joko-runtime", "model-catalogs");
+  const runtime = join(codexHome, "joko-runtime");
+  const directory = join(runtime, "model-catalogs");
+  for (const path of [codexHome, runtime, directory]) {
+    await mkdir(path, { recursive: true, mode: 0o700 });
+    const canonical = await realpath(path);
+    if ((await lstat(path)).isSymbolicLink() || (process.platform === "win32"
+      ? canonical.toLowerCase() !== path.toLowerCase() : canonical !== path)) {
+      throw new Error("The Codex catalog output directory is aliased.");
+    }
+  }
   const digest = createHash("sha256").update(content).digest("hex");
   const file = join(directory, `catalog-${digest}.json`);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const matches = async () => {
+    const info = await lstat(file);
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error("Invalid Codex catalog output.");
+    return info.size === Buffer.byteLength(content) && await readFile(file, "utf8") === content;
+  };
   try {
-    const existing = await readFile(file, "utf8");
-    if (existing === content) return file;
+    if (await matches()) return file;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
@@ -303,12 +327,11 @@ async function persistCatalog(codexHome: string, content: string): Promise<strin
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => undefined);
     try {
-      const existing = await readFile(file, "utf8");
-      if (existing === content) return file;
+      if (await matches()) return file;
     } catch { /* Rethrow original error below. */ }
     throw error;
   }
-  if ((await stat(file)).isFile()) return file;
+  if (await matches()) return file;
   throw new Error("Persisted Codex model catalog is not a regular file.");
 }
 

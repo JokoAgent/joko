@@ -35,7 +35,7 @@ export async function readLaunchCatalog(codexHome: string, executable?: string):
     try {
       return validateCatalog(await readCatalog(join(home, "models_cache.json")));
     } catch {
-      return executable && isAbsolute(executable) ? readEmbeddedCatalog(executable).catch(() => undefined) : undefined;
+      return readProgramCatalog(executable);
     }
   }
   // Only an explicit setting in the native profile may select a different local file.
@@ -72,6 +72,10 @@ function validateCatalog({ value, digest }: { value: unknown; digest: string }):
 // No PATH lookup or subprocess. The launch owner supplies the exact local program.
 // Share a scan between concurrent launches, invalidating on replacement or in-place upgrades.
 const embedded = new Map<string, { info: Stats; pending: Promise<CatalogSource | undefined> }>();
+
+export async function readProgramCatalog(executable?: string): Promise<CatalogSource | undefined> {
+  return executable && isAbsolute(executable) ? readEmbeddedCatalog(executable).catch(() => undefined) : undefined;
+}
 
 async function readEmbeddedCatalog(executable: string): Promise<CatalogSource | undefined> {
   const path = await realpath(executable);

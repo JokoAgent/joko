@@ -143,6 +143,37 @@ describe("Codex custom model catalog and non-OpenAI fallback", () => {
     expect(await readCodexModelContextCatalog(home)).toBeUndefined();
   });
 
+  it("limits a guest catalog to the current grant and never borrows account metadata or profile prompts", async () => {
+    const home = await makeTempHome(), executable = join(home, "codex");
+    const privateCatalog = { identity: "private-identity", models: [
+      { slug: "gpt-5.4", base_instructions: "private-instructions" }, { slug: "private-model" }
+    ] };
+    await writeFile(join(home, "models_cache.json"), JSON.stringify(privateCatalog));
+    await writeFile(join(home, "config.toml"), "model_catalog_json = 'models_cache.json'");
+    await writeFile(executable, JSON.stringify({ models: [
+      { slug: "gpt-5.4", base_instructions: "Public template" }, { slug: "not-shared" }
+    ] }, null, 2));
+    const input = { codexHome: home, executable, modelId: "gpt-5.4", sharedModelIds: ["gpt-5.4", "another-shared"] };
+    const catalog = await prepareCodexCustomContextCatalog(input);
+    const contents = await readFile(catalog.catalogPath, "utf8");
+    expect(contents).not.toMatch(/private-|not-shared/u);
+    expect(JSON.parse(contents)).toMatchObject({ models: [
+      { slug: "gpt-5.4", base_instructions: "Public template" }, { slug: "another-shared" }
+    ] });
+    const updated = await prepareCodexCustomContextCatalog({ ...input, sharedModelIds: ["gpt-5.4"] });
+    expect(updated.catalogPath).not.toBe(catalog.catalogPath);
+    expect(JSON.parse(await readFile(updated.catalogPath, "utf8")).models).toHaveLength(1);
+    await expect(prepareCodexCustomContextCatalog({ ...input, sharedModelIds: [] })).rejects.toThrow();
+    await expect(prepareCodexCustomContextCatalog({ ...input, modelId: "not-shared" })).rejects.toThrow();
+  });
+
+  it("rejects a guest catalog directory redirected outside the original home", async () => {
+    const home = await makeTempHome(), outside = await makeTempHome();
+    await symlink(outside, join(home, "joko-runtime"), process.platform === "win32" ? "junction" : "dir");
+    const input = { codexHome: home, modelId: "guest-model", sharedModelIds: ["guest-model"] };
+    await expect(prepareCodexCustomContextCatalog(input)).rejects.toThrow();
+  });
+
   it("patches >272K context windows, declares custom service_tiers, and strips apply_patch_tool_type on non-OpenAI models", async () => {
     const home = await makeTempHome();
     await writeFile(join(home, "models_cache.json"), JSON.stringify({

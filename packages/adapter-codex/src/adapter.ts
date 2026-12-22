@@ -4357,7 +4357,11 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       };
     });
     if (managed.some((model) => model.providerId === this.#providerId)) throw managedRouteUnavailable();
-    return [...models.filter((model) => model.providerId === this.#providerId), ...managed];
+    const available = [...models.filter((model) => model.providerId === this.#providerId), ...managed];
+    const execution = this.#hosted?.execution;
+    if (execution?.trust !== "guest") return available;
+    const allowed = new Set(execution.modelIds);
+    return available.filter(model => model.providerId === execution.providerId && allowed.has(model.modelId));
   }
 
   async #prepareSmartRoute(
@@ -4466,7 +4470,9 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     const effectiveWindow = workingContext ?? model?.contextWindow;
     const declareFastMode = model?.supportsFastMode === true;
     const declareUltrafastMode = model?.supportsUltrafastMode === true;
-    if (!needsCustomCodexModelCatalog({
+    const execution = this.#hosted?.execution;
+    const guest = execution?.trust === "guest" ? execution : undefined;
+    if (!guest && !needsCustomCodexModelCatalog({
       modelId,
       isManagedProvider: managedRoute !== undefined,
       ...(effectiveWindow === undefined ? {} : { contextWindow: effectiveWindow }),
@@ -4477,6 +4483,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     try {
       const prepared = await prepareCodexCustomContextCatalog({
         codexHome: this.#customCatalogHome,
+        sharedModelIds: guest?.modelIds,
         executable: this.#ownedHostOptions?.transport?.command,
         modelId,
         ...(model === undefined ? {} : { model }),
@@ -4485,8 +4492,10 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         declareFastMode,
         declareUltrafastMode
       });
+      this.#hosted?.assertCurrent();
       return { model_catalog_json: prepared.catalogPath };
     } catch {
+      if (guest) throw managedRouteUnavailable();
       return undefined;
     }
   }
