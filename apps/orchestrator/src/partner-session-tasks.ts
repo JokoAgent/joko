@@ -674,9 +674,10 @@ export class PartnerSessionTaskManager {
         if (task.sessionId && task.runId) persistSessionTaskActivity(this.store, task.sessionId, { runId: task.runId, completionNotification: "none" });
         return;
       }
-      const artifacts = task.sessionId ? this.store.listArtifacts({ sessionId: task.sessionId, runIds, limit: 100 })
+      const artifacts = task.sessionId && task.status !== "refused" ? this.store.listArtifacts({ sessionId: task.sessionId, runIds, limit: 100 })
         .map(item => ({ id: item.blob.id, name: item.blob.fileName ?? "Artifact", mimeType: item.blob.mimeType })) : [];
-      const payload = { taskId: task.id, sessionId: task.sessionId, title: task.title, status: task.status, result: task.result, error: task.error, artifacts };
+      const payload = task.status === "refused" ? { taskId: task.id, sessionId: task.sessionId, status: task.status }
+        : { taskId: task.id, sessionId: task.sessionId, title: task.title, status: task.status, result: task.result, error: task.error, artifacts };
       const operationId = `${task.id}:result:${task.execution}`;
       const returnText = task.status === "refused"
         ? `Your independent task stopped because the model provider blocked the response under its safety policy. This receipt is informational only; do not retry, replay, or start another task for this request.\n${JSON.stringify(payload)}`

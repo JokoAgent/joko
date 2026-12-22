@@ -1074,6 +1074,10 @@ describe("Partner independent Session tasks", () => {
       if (context.sessionId === f.parent) return originalSend(input, context);
       if (input.text.includes("Blocked by provider policy")) {
         await context.emit({ type: "run_state", state: "running" });
+        const artifact = await f.artifacts.ingestBytes(new TextEncoder().encode("partial"), {
+          fileName: "unpublished.txt", mimeType: "text/plain", expiresAt: Date.now() + 60_000 });
+        const runId = f.store.listQueueItems({ sessionId: context.sessionId })[0]!.runId;
+        f.store.transaction(store => store.adoptSessionArtifact({ sessionId: context.sessionId, runId, blob: store.getArtifact(artifact.id).blob }));
         await context.emit({
           type: "error",
           terminal: true,
@@ -1128,6 +1132,9 @@ describe("Partner independent Session tasks", () => {
     expect(acpParentReturn!.input.text).toContain("informational only; do not retry, replay, or start another task");
     expect(acpParentReturn!.input.text).toContain('"status":"refused"');
     expect(acpParentReturn!.input.text).not.toContain("Raw upstream provider policy detail");
+    expect(f.store.listArtifacts({ sessionId: acpRecord.sessionId! })).toHaveLength(1);
+    expect(JSON.parse(acpParentReturn!.input.text.split("\n").at(-1)!)).toEqual({
+      taskId: acpTask.id, sessionId: acpRecord.sessionId, status: "refused" });
 
     // 2. Responses completion with stopReason: "refusal" also settles as "refused" with a non-actionable receipt.
     const responsesTask = await f.tasks.start(f.parent, "task:refused-responses", { instruction: "Blocked in Responses stream" }, () => undefined);

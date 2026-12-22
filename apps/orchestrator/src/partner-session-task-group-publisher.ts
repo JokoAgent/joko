@@ -128,7 +128,7 @@ export class PartnerSessionTaskGroupPublisher {
     const id = deliveryId(task.id, suffix), old = this.store.findSetting("service", SCOPE, id);
     if (old) return readDelivery(old.value);
     const files: SavedAttachment[] = [];
-    if (kind === "terminal" && task.sessionId) {
+    if (kind === "terminal" && status !== "refused" && task.sessionId) {
       for (let offset = 0; ; offset += 100) {
         const page = this.store.listArtifacts({ sessionId: task.sessionId, runIds, limit: 100, offset });
         for (const artifact of page) if (artifact.deletedAt === undefined) files.push({ blob: artifact.blob,
@@ -140,7 +140,8 @@ export class PartnerSessionTaskGroupPublisher {
     const label = status === "completed" ? messages.taskCompleted : status === "timed-out" ? messages.taskTimedOut : status === "cancelled" ? messages.taskCancelled
       : status === "refused" ? messages.taskRefused : status === "failed" ? messages.taskFailed : status === "waiting" ? messages.taskWaiting : messages.taskRunning;
     const fallback = `${task.title} — ${label}`;
-    const job: Delivery = { version: 1, id, taskId: task.id, execution: task.execution, kind, origin: task.group, text: text || fallback, fallback,
+    const job: Delivery = { version: 1, id, taskId: task.id, execution: task.execution, kind, origin: task.group,
+      text: status === "refused" ? fallback : text || fallback, fallback,
       card: { taskId: task.id, homeServerId: this.port.homeServerId(), ownerId: task.group.ownerId, actorId: task.group.actorId,
         title: task.title, status, revision: String(task.updatedAt), sessionId: task.sessionId ?? "", execution: String(task.execution), interactionKind,
         question: interactionKind === "question" ? text.slice(0, 16_000) : "" }, files, publishedParts: 0, attempts: 0, nextAt: this.now(), state: "pending" };
@@ -172,7 +173,7 @@ export class PartnerSessionTaskGroupPublisher {
         signal.throwIfAborted();
         const card = part === 0 ? create(contract.PartnerNetworkTaskCardSchema, { ...job.card, revision: BigInt(job.card.revision), execution: BigInt(job.card.execution) }) : undefined;
         const request = create(contract.PublishPartnerNetworkActorRequestSchema, { roomId: job.origin.roomId, actorId: job.origin.actorId,
-          operationId: `${job.id}:${part}`, text: text[part] ?? "", attachments: attachments.slice(part * 20, (part + 1) * 20).map(item => ({ ...item, sizeBytes: BigInt(item.sizeBytes) })),
+          operationId: `${job.id}:${part}`, text: card?.status === "refused" ? "" : text[part] ?? "", attachments: attachments.slice(part * 20, (part + 1) * 20).map(item => ({ ...item, sizeBytes: BigInt(item.sizeBytes) })),
           ...(card ? { task: card } : {}) });
         await this.port.publish(job.origin, request, signal); signal.throwIfAborted();
         job = { ...job, publishedParts: part + 1 }; this.#save(job);
@@ -215,7 +216,10 @@ function readDelivery(value: unknown): Delivery {
   if (!record(value) || value["version"] !== 1 || !["pending", "delivered", "fallback", "private", "failed", "skipped"].includes(String(value["state"]))
     || !["running", "interaction", "terminal"].includes(String(value["kind"])) || !record(value["card"]) || !Array.isArray(value["files"])
     || ["id", "taskId", "text", "fallback"].some(key => typeof value[key] !== "string") || ["execution", "publishedParts", "attempts", "nextAt"].some(key => !Number.isSafeInteger(value[key]) || Number(value[key]) < 0)) throw new Error("Rebuild incompatible development task delivery data.");
-  readPartnerSessionTaskGroupOrigin(value["origin"]); return value as unknown as Delivery;
+  readPartnerSessionTaskGroupOrigin(value["origin"]);
+  const job = value as unknown as Delivery;
+  // A pending delivery from an earlier build may already have staged child artifacts.
+  return job.kind === "terminal" && job.card.status === "refused" ? { ...job, text: job.fallback, files: [] } : job;
 }
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
 function definitive(error: unknown) { return error instanceof ConnectError ? [Code.PermissionDenied, Code.Unauthenticated, Code.NotFound, Code.InvalidArgument, Code.FailedPrecondition, Code.ResourceExhausted].includes(error.code)

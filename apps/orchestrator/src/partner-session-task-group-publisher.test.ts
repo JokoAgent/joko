@@ -46,6 +46,39 @@ async function fixture() {
     allFiles: () => files, messages: () => host.storage.messages(room.id), setFiles: (value: BlobRef[]) => { files = value; } };
 }
 
+it("keeps refusal receipts free of child output and files during retry and private fallback", async () => {
+  const f = await fixture(), blob = f.add("unpublished.txt", new TextEncoder().encode("partial"));
+  const ended = { ...f.task, status: "refused" as const, result: "partial output", error: "provider detail" };
+  const publish = f.port.publish, read = vi.fn(f.port.readArtifact);
+  f.port.readArtifact = read;
+  f.port.publish = async () => { throw new ConnectError("Offline", Code.Unavailable); };
+  const first = f.publisher();
+  expect(await first.terminal(ended, ended.executionRunIds)).toBe("retry");
+  first.close();
+  const scope = "partner.session-task-group-deliveries";
+  const row = f.store.listSettings("service", scope)[0]!;
+  expect(row.value).toMatchObject({ files: [] });
+  // An older publisher could persist staged artifacts before losing a response.
+  f.store.setSetting("service", scope, row.key, { ...row.value as object, files: [{ blob }], text: ended.result });
+  f.port.publish = publish;
+  f.advance(1001);
+  const resumed = f.publisher();
+  expect(await resumed.terminal(ended, ended.executionRunIds)).toBe("delivered");
+  expect(await resumed.terminal(ended, ended.executionRunIds)).toBe("delivered");
+  expect(f.messages()).toHaveLength(1);
+  expect(f.messages()[0]).toMatchObject({ text: "", attachments: [], task: { status: "refused", sessionId: ended.sessionId } });
+  for (const bad of [{ text: "partial" }, { text: "", question: "resend?" }]) {
+    expect(() => f.host.storage.appendActorMessage({ roomId: f.room.id, ownerId: f.origin.ownerId,
+      actorId: f.origin.actorId, operationId: "invalid-refusal", text: bad.text,
+      task: { ...f.messages()[0]!.task!, question: bad.question ?? "" } })).toThrow();
+  }
+  const fallback = resumed.privateResult({ ...ended, execution: 2 }, ended.executionRunIds);
+  expect(fallback).toMatchObject({ result: ended.title + " — " + contract.partnerNetworkMessages("en").taskRefused, artifacts: [], ready: true });
+  expect(read).not.toHaveBeenCalled();
+  expect(f.host.storage.executions(f.room.id)).toEqual([]);
+  resumed.close();
+});
+
 it("persists multipart terminal output, adopts every valid file and recovers a lost publication reply without waking any task", async () => {
   const f = await fixture(); for (let index = 0; index < 25; index++) f.add(`report-${index}.txt`, new TextEncoder().encode(`Report ${index}`));
   f.add("empty.txt", new Uint8Array()); f.setFiles([...f.allFiles(), { ...f.allFiles()[0]!, id: "too-large", byteLength: 100 * 1024 * 1024 + 1 }, { ...f.allFiles()[0]!, id: "unreadable" }]);

@@ -758,7 +758,8 @@ export class PartnerNetworkStore {
       if (input.task) { const card = input.task;
         [card.taskId, card.actorId, card.homeServerId, card.ownerId].forEach(networkIdentity); if (card.sessionId) networkIdentity(card.sessionId);
         if (card.actorId !== actor.id || card.ownerId !== actor.ownerId || card.homeServerId !== actor.homeServerId || !Number.isSafeInteger(card.revision) || card.revision < 1
-          || !Number.isSafeInteger(card.execution) || card.execution < 1 || !["preparing", "queued", "running", "waiting", "completed", "failed", "cancelled", "timed-out", "unknown"].includes(card.status)
+          || !Number.isSafeInteger(card.execution) || card.execution < 1 || !["preparing", "queued", "running", "waiting", "completed", "failed", "refused", "cancelled", "timed-out", "unknown"].includes(card.status)
+          || card.status === "refused" && (text || attachments.length || card.interactionKind || card.question)
           || !["", "permission", "question", "plan_review"].includes(card.interactionKind)) throw new PartnerNetworkStoreError("invalid");
         networkText(card.title, 120); networkText(card.question, 16_000, true);
       }
