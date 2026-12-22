@@ -14,7 +14,8 @@ import { HostedAgentStore, OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
 import { CredentialVault } from "./credential-vault.js";
-import { HostedAgentRuntime, type HostedAgentBackendCreation } from "./hosted-agent-runtime.js";
+import { HostedAgentRuntime, type HostedAgentBackendCreation, type HostedAgentRuntimeOptions } from "./hosted-agent-runtime.js";
+import { toProtoModelDescriptor } from "./proto-mapper.js";
 import { HostedAgentConnectClient } from "./hosted-agent-connect-client.js";
 import { createHostedAgentConnectService } from "./hosted-agent-connect-service.js";
 import { ProviderSharingHost, PROVIDER_SHARING_SOURCE_DEVICE_HEADER, PROVIDER_SHARING_RECIPIENT_HEADER } from "./provider-sharing-host.js";
@@ -30,6 +31,7 @@ import { createHostedAgentSourceController } from "./hosted-agent-source-control
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex"), signal = () => new AbortController().signal;
 async function fixture(options: { readonly backendId?: string; readonly origin?: string | (() => string); readonly createNative?: (creation: HostedAgentBackendCreation) => BackendAdapter | Promise<BackendAdapter>;
+  readonly resolveSharedProvider?: HostedAgentRuntimeOptions["resolveSharedProvider"];
   readonly readQuota?: (backendId: string, providerId: string, signal: AbortSignal) => Promise<readonly contract.ProviderSharingQuotaAccount[]>;
   readonly clock?: ProviderShareClock } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-provider-sharing-service-"))), database = new OperationalStore(":memory:"), connections = new ConnectionManager(database);
@@ -44,6 +46,7 @@ async function fixture(options: { readonly backendId?: string; readonly origin?:
     health: "healthy", version: "1", installationState: "installed", authenticationState: "not_required",
     capabilities: new Map(), models, tools: [], diagnostics: [] });
   const native = new HostedAgentRuntime({ store: database, root: join(root, "native"), artifactCapacityBytes: 1024 * 1024, connections,
+    ...(options.resolveSharedProvider && { resolveSharedProvider: options.resolveSharedProvider }),
     authenticateGuest: context => sharing.authenticateNative(context),
     factories: [{ backendId, providerIds: () => ["provider", "foreign-provider"], isolatedGuests: () => true,
       models: () => models,
@@ -256,6 +259,44 @@ it("intersects Provider and member selections at catalogs, native dispatch and r
     f.native.settings.update({ kind: "model_access", backendId: "native", providerId: "provider", modelIds: ["other-model"] }, settings.revision);
     expect((await captured.client.catalog(signal())).backends[0]!.providers[0]!.models).toEqual([]);
     await f.home().refresh(f.authority); expect(f.home().received()[0]!.models).toEqual([]);
+  } finally { await f.close(); }
+});
+
+it("offers and validates member limits against the same group catalog the guest receives, even with a local factory", async () => {
+  let groupModels: ProviderModel[] | undefined;
+  const f = await fixture({ resolveSharedProvider: (backendId, providerId) => {
+    if (!groupModels || providerId !== "provider") return undefined;
+    return { models: groupModels, assertCurrent: () => {}, catalog: create(contract.HostedAgentBackendCatalogSchema, {
+      backendId, instanceGeneration: 1n, providers: [{ providerId, remoteInvocationEnabled: true, connected: true,
+        models: groupModels.map(model => toProtoModelDescriptor(backendId, model)) }]
+    }) };
+  } });
+  try {
+    groupModels = [{ ...f.models[0]!, modelId: "group-only" }];
+    const intent = await f.apply(f.issue().link), received = await f.approve(intent.request!.requestId);
+    const rpc = ownerClient(f, "Bearer private-owner-key");
+    const current = async () => (await rpc.listProviderShares({})).owned[0]!;
+    const original = await current();
+    expect(original.availableModels.map(model => model.key?.modelId)).toEqual(["group-only"]);
+    const limit = (modelId: string, recommendedModel: string) => rpc.setProviderShareModelAccess({
+      operationId: crypto.randomUUID(), shareId: received.shareId, memberId: received.memberId,
+      expectedRevision: original.revision, memberGeneration: original.members[0]!.generation,
+      access: contract.toRemoteModelAccess(["group-only"]), budget: { basis: "member-input-output-7d", enabled: true,
+        recommendedModel, rules: [{ id: "original", modelId, maxPercent: 35 }] }
+    });
+    await expect(limit("model", "group-only")).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(limit("group-only", "model")).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const saved = (await limit("group-only", "group-only")).share!;
+    expect(saved.memberBudgets[0]?.status?.recommendedModel).toBe("group-only");
+    await f.home().refresh(f.authority);
+    expect((await f.home().insights(received.joinId, false, f.authority)).memberBudget).toMatchObject({
+      recommendedModel: "group-only", rules: [{ rule: { modelId: "group-only", maxPercent: 35 } }]
+    });
+    groupModels = [];
+    expect((await current()).availableModels).toEqual([]);
+    groupModels = undefined;
+    expect((await current()).availableModels.map(model => model.key?.modelId)).toEqual(["model"]);
+    expect((await current()).memberBudgets[0]).toMatchObject({ policy: { recommendedModel: "group-only" }, status: { recommendedModel: "" } });
   } finally { await f.close(); }
 });
 

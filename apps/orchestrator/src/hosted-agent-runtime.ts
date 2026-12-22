@@ -266,15 +266,22 @@ export class HostedAgentRuntime {
     }
     return this.#authenticateOwner(context);
   }
+  #sharedGroup(backendId: string, providerId: string) {
+    const grouped = this.#factories.get(backendId)?.ordinaryTasksOnly ? undefined : this.#options.resolveSharedProvider?.(backendId, providerId);
+    if (grouped && (grouped.catalog.backendId !== backendId || grouped.catalog.providers.length !== 1
+      || grouped.catalog.providers[0]?.providerId !== providerId || grouped.models.some(model => model.providerId !== providerId))) {
+      throw new HostedAgentHostError("UNAVAILABLE");
+    }
+    return grouped;
+  }
   /** Exact public Provider snapshot for an already remote-enabled native factory. */
   shareableProvider(backendId: string, providerId: string) {
-    const grouped = this.#factories.get(backendId)?.ordinaryTasksOnly ? undefined : this.#options.resolveSharedProvider?.(backendId, providerId);
+    const grouped = this.#sharedGroup(backendId, providerId);
     if (grouped) {
       const assertComputer = this.settings.captureComputer(), assertProvider = this.settings.captureProvider(backendId, providerId);
       const assertCurrent = () => { assertComputer(); assertProvider(); grouped.assertCurrent(); };
       assertCurrent();
-      if (grouped.catalog.backendId !== backendId || grouped.catalog.providers.length !== 1 || grouped.catalog.providers[0]?.providerId !== providerId
-        || !grouped.models.length || grouped.models.some(model => model.providerId !== providerId)) throw new HostedAgentHostError("UNAVAILABLE");
+      if (!grouped.models.length) throw new HostedAgentHostError("UNAVAILABLE");
       const allowed = modelFilter(this.settings.modelIds(backendId, providerId));
       const models = grouped.models.filter(model => allowed(model.modelId));
       const catalog = create(contract.HostedAgentBackendCatalogSchema, { ...grouped.catalog,
@@ -299,9 +306,11 @@ export class HostedAgentRuntime {
     return { models, catalog, assertCurrent };
   }
   availableRemoteModels(backendId: string, providerId: string): readonly contract.ModelDescriptor[] {
-    const factory = this.#factories.get(backendId);
-    if (factory) return factory.models().filter(model => model.providerId === providerId).map(model => toProtoModelDescriptor(backendId, model));
-    return this.#options.resolveSharedProvider?.(backendId, providerId)?.catalog.providers.flatMap(provider => provider.models) ?? [];
+    // The owner edits the group's range before the Provider and member
+    // restrictions apply. An empty group must not expose the anchor's models.
+    const group = this.#sharedGroup(backendId, providerId);
+    const models = group?.models ?? this.#factories.get(backendId)?.models().filter(model => model.providerId === providerId) ?? [];
+    return models.map(model => toProtoModelDescriptor(backendId, model));
   }
   sharingUsage(query: import("@joko/store").ProviderGroupUsageQuery) {
     return new ProviderGroupUsageStore(this.#options.store, `provider-sharing:${this.#options.nodeId ?? "node"}`)
