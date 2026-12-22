@@ -7,6 +7,7 @@ import { networkHash, type OperationalStore, type PartnerStore, type PartnerProf
 import type { ArtifactStore } from "./artifact-store.js";
 import { backendRoutingEnabled, modelRoutingEnabled } from "./backend-model-access.js";
 import { requestConversationInference, type ModelRouteCatalog } from "./personalization-inference.js";
+import { networkReplyLinks, networkReplyFileName, networkReplyBytes, ingestNetworkReplyFile } from "./partner-network-reply-files.js";
 import { networkRoom, type PartnerNetworkHost } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
 import { PartnerGroupSessionRuntime, ReadOnlyProjectEngineUnsupported } from "./partner-group-runtime.js";
@@ -309,6 +310,8 @@ export class PartnerNetworkRuntime {
           const inputs = await this.#attachments(work, signal, delivery); this.#assert(work);
           const before = prepared ? work.planBefore ?? await this.options.planWorkspaces!.snapshot(prepared.path) : undefined;
           if (before) work.planBefore = before;
+          const root = this.options.store.getTarget(this.options.store.getSession(lane.sessionId).descriptor.targetId).descriptor.workspaceRoot;
+          const guestBefore = guest && !prepared ? await this.options.planWorkspaces?.snapshot(root).catch(() => undefined) : undefined;
           const guarded: PartnerGroupSession = { sessionId: lane.sessionId, assertCurrent: () => { lane.assertCurrent(); this.#assert(work); } };
           const deliveryNote = delivery.unavailable.length
             ? `\n\nSome group attachments could not be included in this turn. Respect each file's explicit delivery status and never invent missing contents.\n<attachment-delivery>${JSON.stringify(delivery.unavailable).replace(/</gu, "\\u003c").replace(/>/gu, "\\u003e")}</attachment-delivery>`
@@ -320,29 +323,47 @@ export class PartnerNetworkRuntime {
           stage = "delivery";
           const replyImageBatch = result.runId ? await this.#replyImages(work, result.runId, signal) : { items: [], omitted: 0 };
           omittedAttachments += replyImageBatch.omitted;
-          const uploadedReplyImages = await this.#uploadOutputs(work, pass, replyImageBatch.items, signal);
-          omittedAttachments += uploadedReplyImages.omitted;
-          attachments = uploadedReplyImages.uploaded;
-          if (prepared && before) {
-            try {
-              const outputs = await this.options.planWorkspaces!.outputs(prepared.path, before, this.options.artifacts, signal, () => this.#assert(work));
-              const images = new Set(replyImageBatch.items.map(item => item.artifact.id));
-              const remaining = outputs.filter(output => !images.has(output.artifact.id));
-              const remainingSlots = Math.max(0, 20 - attachments.length);
-              if (remaining.length > remainingSlots) omittedAttachments += remaining.length - remainingSlots;
-              const uploadedPlanOutputs = await this.#uploadOutputs(work, pass, remaining.slice(0, remainingSlots), signal);
-              omittedAttachments += uploadedPlanOutputs.omitted;
-              attachments = [...attachments, ...uploadedPlanOutputs.uploaded].slice(0, 20);
-            } catch (error) {
-              signal.throwIfAborted();
-              this.#assert(work);
-              if (error instanceof Error && error.message === "input-unavailable") {
-                omittedAttachments++;
-              } else {
-                throw error;
-              }
+          const files = [...replyImageBatch.items], seen = new Set(files.map(item => item.artifact.sha256));
+          const linked = networkReplyLinks(text);
+          text = linked.text;
+          const check = () => { signal.throwIfAborted(); guarded.assertCurrent(); };
+          const add = (file: { artifact: BlobRef; name: string }) => {
+            if (seen.has(file.artifact.sha256)) return;
+            seen.add(file.artifact.sha256);
+            if (files.length >= 20) { omittedAttachments++; return; }
+            files.push(file);
+          };
+          // An untrusted guest link cannot grant access to existing Home files.
+          // Plan outputs already belong to the isolated, changed-file set.
+          if (linked.links.length && (!prepared || !guest)) {
+            const changed = guest && guestBefore ? new Set(await this.options.planWorkspaces!.changedFiles(root, guestBefore).catch(() => [])) : undefined;
+            let budget = networkReplyBytes;
+            const visited = new Set<string>();
+            for (const link of linked.links.slice(0, 100)) {
+              check();
+              try {
+                const name = networkReplyFileName(root, link);
+                if (visited.has(name)) continue;
+                visited.add(name);
+                if (files.length >= 20 || guest && !changed?.has(name.replaceAll("\\", "/"))) { omittedAttachments++; continue; }
+                const file = await ingestNetworkReplyFile(root, name, this.options.artifacts, budget, signal, check);
+                if (!file) { omittedAttachments++; continue; }
+                budget -= file.artifact.byteLength;
+                add(file);
+              } catch { check(); omittedAttachments++; }
             }
+            if (linked.links.length > 100) omittedAttachments++;
           }
+          if (prepared && before) {
+            const outputs = await this.options.planWorkspaces!.outputs(prepared.path, before, this.options.artifacts, signal, check,
+              () => { omittedAttachments++; });
+            for (const file of outputs) add(file);
+          }
+          check();
+          const uploaded = await this.#uploadOutputs(work, pass, files, signal, check);
+          check();
+          omittedAttachments += uploaded.omitted;
+          attachments = uploaded.uploaded;
           const privateRoots = [
             prepared?.path,
             work.readOnlyProjectDir,
@@ -362,7 +383,7 @@ export class PartnerNetworkRuntime {
             work.readOnlyProjectDir,
             this.options.store.findTarget(work.partner.homeTargetId)?.descriptor.workspaceRoot
           ].filter((value): value is string => Boolean(value));
-          text = scrubPartnerNetworkOutboundText(text, privateRoots);
+          text = scrubPartnerNetworkOutboundText(networkReplyLinks(text).text, privateRoots);
         }
         const request = create(contract.SettlePartnerNetworkRequestSchema, { roomId: work.job.roomId, executionId: work.job.id, lease: work.job.lease, action: "complete",
           text: redactSecrets(text).slice(0, 24_000), completionId: String(pass), ...(decision ? { decision } : {}), attachments: [...attachments], seenNoteIds: [...this.#plan(work)?.noteMessageIds ?? []] });
@@ -521,14 +542,14 @@ export class PartnerNetworkRuntime {
     }
     return { items: result, omitted };
   }
-  async #uploadOutputs(work: Work, pass: number, files: readonly { artifact: BlobRef; name: string }[], signal: AbortSignal): Promise<{ readonly uploaded: contract.PartnerNetworkAttachment[]; readonly omitted: number }> {
-    const result: contract.PartnerNetworkAttachment[] = [], authority = { signal, deviceId: this.options.host.options.serverId, assertCurrent: () => this.#assert(work) };
+  async #uploadOutputs(work: Work, pass: number, files: readonly { artifact: BlobRef; name: string }[], signal: AbortSignal, check: () => void): Promise<{ readonly uploaded: contract.PartnerNetworkAttachment[]; readonly omitted: number }> {
+    const result: contract.PartnerNetworkAttachment[] = [], authority = { signal, deviceId: this.options.host.options.serverId, assertCurrent: check };
     let omitted = 0;
-    const media = async (request: contract.MediaPartnerNetworkRequest) => { signal.throwIfAborted(); this.#assert(work);
+    const media = async (request: contract.MediaPartnerNetworkRequest) => { signal.throwIfAborted(); check();
       const response = work.joinId ? await this.options.home.media(request, authority) : await this.options.host.media(request, work.snapshot.room!.selfId, authority);
-      this.#assert(work); signal.throwIfAborted(); return response; };
+      check(); signal.throwIfAborted(); return response; };
     for (const file of files) {
-      signal.throwIfAborted(); this.#assert(work);
+      signal.throwIfAborted(); check();
       try {
         const operationId = `plan-output:${networkHash([work.job.id, work.job.lease.toString(), pass, file.name, file.artifact.sha256])}`;
         let state = await media(create(contract.MediaPartnerNetworkRequestSchema, { action: "begin", roomId: work.job.roomId, joinId: work.joinId,
@@ -537,7 +558,7 @@ export class PartnerNetworkRuntime {
           omitted++;
           continue;
         }
-        const attachment = state.attachment, input = await this.options.artifacts.readBlob(file.artifact); this.#assert(work);
+        const attachment = state.attachment, input = await this.options.artifacts.readBlob(file.artifact); check();
         let invalidChunk = false;
         while (!state.complete) {
           const offset = Number(state.offset), data = input.data.subarray(offset, offset + 256 * 1024);
@@ -554,7 +575,7 @@ export class PartnerNetworkRuntime {
         result.push(attachment);
       } catch (error) {
         signal.throwIfAborted();
-        this.#assert(work);
+        check();
         if (error instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated, Code.FailedPrecondition, Code.Aborted, Code.Canceled].includes(error.code)) {
           throw error;
         }

@@ -1223,6 +1223,40 @@ describe("Built-in conversation authority and execution", () => {
     expect(await readNotices()).toEqual(notices);
   });
 
+  it("delivers linked reply files once through the original group and never grants guest access to preexisting Home files", async () => {
+    const f = await fixture({ withPlanWorkspaces: true });
+    const actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
+    let guest = false;
+    f.adapter.groupReply = async context => {
+      const root = context.target.workspaceRoot;
+      if (!guest) await writeFile(join(root, "public report.txt"), "Public result");
+      await writeFile(join(root, "notes.txt"), "api_key=private-plan-fixture-value");
+      await writeFile(join(root, ".env"), "never publish");
+      await writeFile(join(root, "example.ts"), "not a deliverable");
+      const text = guest ? "Guest [previous](public%20report.txt)" :
+        "Read [report][ref] and [again](public%20report.txt). [source](example.ts#L2) [missing](missing.txt) [private](.env) [unsafe](notes.txt) [outside](../report.txt) [web](https://example.test/a).\n\n[ref]: public%20report.txt";
+      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text }] });
+      await context.emit({ type: "done", outcome: "completed" });
+    };
+    await f.owner.sendPartnerNetwork({ operationId: "linked-output", roomId: f.room.id, text: "Send the report", mentions: [actor.id] });
+    await f.network.tick(); await finished(f);
+    const messages = () => f.host.storage.messages(f.room.id).filter(message => message.authorId === actor.id);
+    const reply = messages().at(-1)!;
+    expect(reply.text).toContain("Read report and again. source");
+    expect(reply.text).toContain("Some attachments could not be included");
+    expect(reply.text).toContain("[web](https://example.test/a)");
+    expect(reply.text).not.toMatch(/\.env|\.txt|example\.ts|private-plan-fixture/);
+    expect(reply.attachments.map(item => item.name)).toEqual(["public report.txt"]);
+    const read = await f.foreign.media(create(contract.MediaPartnerNetworkRequestSchema,
+      { roomId: f.room.id, joinId: f.joined.joinId, action: "read", mediaId: reply.attachments[0]!.id }), authority());
+    expect(new TextDecoder().decode(read.data)).toBe("Public result");
+    guest = true;
+    await f.manage("set-access", actor.id, "tools"); await f.foreignSend("Read the previous file");
+    await f.network.tick(); await finished(f);
+    expect(messages().at(-1)!.text).toContain("Guest previous");
+    expect(messages().at(-1)!.attachments).toEqual([]);
+  }, 20_000);
+
   it("delivers reply text and valid images while omitting a single invalid outbound image and scrubbing private local paths", async () => {
     const f = await fixture(), actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
     const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);

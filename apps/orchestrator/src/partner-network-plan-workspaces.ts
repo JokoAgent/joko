@@ -1,11 +1,9 @@
-import { lstat, open, realpath } from "node:fs/promises";
-import { basename, isAbsolute, relative, resolve } from "node:path";
 import type { PartnerNetworkPlan, PartnerNetworkRoom } from "@joko/contracts";
-import { redactSecrets, type PartnerGroupPlan, type PartnerGroupRecord } from "@joko/core";
+import type { PartnerGroupPlan, PartnerGroupRecord } from "@joko/core";
 import { networkHash, type OperationalStore, type PartnerGroupStore, type PartnerProfileRecord } from "@joko/store";
 import type { ArtifactRecord, ArtifactStore } from "./artifact-store.js";
 import type { PartnerGroupWorkDirectories } from "./partner-group-manager.js";
-import { isShareCredentialPath, textSpellsOutSecret } from "./hosted-agent-credentials.js";
+import { networkReplyBytes, ingestNetworkReplyFile } from "./partner-network-reply-files.js";
 
 interface LocalPlan { version: 1; hostServerId: string; roomId: string; planId: string; groupId: string; localPlanId: string; accessScope?: string; }
 export interface PartnerNetworkPlanAccessScope {
@@ -72,28 +70,24 @@ export class PartnerNetworkPlanWorkspaces {
     } catch { assertCurrent(); throw new Error("workdir-unavailable"); }
   }
   snapshot(path: string): Promise<ReadonlyMap<string, string>> { return this.work.snapshot(path); }
-  async outputs(path: string, before: ReadonlyMap<string, string>, artifacts: ArtifactStore, signal: AbortSignal, assertCurrent: () => void): Promise<readonly { artifact: ArtifactRecord; name: string }[]> {
-    const files = (await this.work.changedFiles(path, before)).slice(0, 20), root = await realpath(path), results: { artifact: ArtifactRecord; name: string }[] = []; let bytes = 0;
-    for (const name of files) {
-      signal.throwIfAborted(); assertCurrent(); if (isAbsolute(name)) throw new Error("input-unavailable");
-      const requested = resolve(root, name), canonical = await realpath(requested), rel = relative(root, canonical);
-      if (!rel || rel === ".." || rel.startsWith(`..\\`) || rel.startsWith("../") || isAbsolute(rel) || canonical !== requested) throw new Error("input-unavailable");
-      if (isShareCredentialPath(requested) || isShareCredentialPath(canonical)) continue;
-      const info = await lstat(canonical); bytes += info.size;
-      if (!info.isFile() || info.isSymbolicLink() || info.size > Math.min(artifacts.maximumBlobBytes, 100 * 1024 * 1024) || bytes > 100 * 1024 * 1024) throw new Error("input-unavailable");
-      if (info.size === 0) continue;
-      const handle = await open(canonical, "r");
+  changedFiles(path: string, before: ReadonlyMap<string, string>) { return this.work.changedFiles(path, before); }
+  async outputs(path: string, before: ReadonlyMap<string, string>, artifacts: ArtifactStore, signal: AbortSignal, assertCurrent: () => void,
+    onUnavailable?: () => void): Promise<readonly { artifact: ArtifactRecord; name: string }[]> {
+    const files = await this.changedFiles(path, before), results: { artifact: ArtifactRecord; name: string }[] = [];
+    let remaining = networkReplyBytes;
+    for (const name of files.slice(0, 20)) {
       try {
-        const content = await handle.readFile(); assertCurrent(); signal.throwIfAborted();
-        let text: string | undefined; try { text = new TextDecoder("utf-8", { fatal: true }).decode(content); } catch { /* Binary output uses the existing attachment path. */ }
-        if (text !== undefined && (redactSecrets(text) !== text || textSpellsOutSecret(text))) continue;
-        const artifact = await artifacts.ingestFileHandle(handle, { expectedSize: info.size, fileName: basename(name), signal, beforeFinalize: async () => {
-          assertCurrent(); signal.throwIfAborted(); const current = await handle.stat();
-          if (current.dev !== info.dev || current.ino !== info.ino || current.size !== info.size || current.mtimeMs !== info.mtimeMs || current.ctimeMs !== info.ctimeMs
-            || await realpath(requested) !== canonical) throw new Error("input-unavailable");
-        } }); assertCurrent(); results.push({ artifact, name: basename(name) });
-      } finally { await handle.close(); }
+        const file = await ingestNetworkReplyFile(path, name, artifacts, remaining, signal, assertCurrent);
+        if (!file) continue;
+        remaining -= file.artifact.byteLength;
+        results.push(file);
+      } catch (error) {
+        signal.throwIfAborted(); assertCurrent();
+        if (!onUnavailable) throw error;
+        onUnavailable();
+      }
     }
+    if (files.length > 20) onUnavailable?.();
     return results;
   }
 }
