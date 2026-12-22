@@ -1207,6 +1207,23 @@ it("keeps a failed Partner activation visible and retries it on the same canonic
   expect(onReady.mock.calls).toEqual([[failed.id], [failed.id]]);
 });
 
+it.each(["changed", "extra", "unbound"])("keeps imported history when the opening is %s", async variant => {
+  const f = await createFixture();
+  const partner = await f.manager.createPartner(createInput(f.partnerStore, "Preserve text"));
+  const sessionId = partner.canonicalSessionId!, session = f.operationalStore.getSession(sessionId).descriptor;
+  const id = variant === "unbound" ? "unbound" : "a".repeat(64);
+  f.operationalStore.appendEvent({ id: "import-message-" + id, traceId: "import-message:" + id,
+    sessionId, generation: session.binding.generation, backendId: session.backendId, targetId: session.targetId,
+    payload: { type: "message_complete", role: "assistant", partnerPackageOpening: { greeting: "Hello", starterOptions: [] },
+      blocks: [{ kind: "text", text: variant === "changed" ? "Real imported answer" : "Hello" },
+        ...(variant === "extra" ? [{ kind: "text" as const, text: "Keep this second part" }] : [])] } });
+  await f.manager.deletePartner({ requestId: "keep-history-" + variant, partnerId: partner.id,
+    expectedRevision: partner.revision, confirmName: partner.displayName });
+  const retained = f.operationalStore.getSession(sessionId).descriptor;
+  expect(retained.archived).toBe(true);
+  expect(retained.deletedAt).toBeUndefined();
+});
+
 it("keeps imported history beyond a full page of package opening cards on Partner deletion", async () => {
   const f = await createFixture();
   const partner = await f.manager.createPartner(createInput(f.partnerStore, "Imported history"));

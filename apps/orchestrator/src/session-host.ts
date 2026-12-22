@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { partnerPackageOpeningFromEvent } from "./partner-package-opening.js";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
 import { sessionReferenceMessage, truncateUnicodeText } from "./session-reference-text.js";
 import { capabilityNames, codexRetryProgressKind, portableSessionNativeFormat, queuePauseForStopReason, supportedExtraDirectoryAccessModes, supportsConversationOutput, taskMessageReferenceHref, validInputMessageReferences } from "@joko/contracts";
@@ -6819,9 +6820,7 @@ export class SessionHost {
         const { payload } = event;
         if (payload.type === "message_complete") {
           // Only a package opening committed by appendImportMessage is disposable.
-          if (payload.role !== "assistant" || payload.partnerPackageOpening === undefined
-            || !event.id.startsWith("import-message-")
-            || event.traceId !== "import-message:" + event.id.slice("import-message-".length)) return false;
+          if (!partnerPackageOpeningFromEvent(event)) return false;
         } else if (payload.type === "tool_start" || payload.type === "tool_update" || payload.type === "tool_result"
           || payload.type === "artifact" || payload.type === "background_task" || payload.type === "subagent_run") return false;
       }

@@ -32,8 +32,18 @@ export function partnerPackageStarterAvailable(store: OperationalStore, sessionI
     && store.findLatestVisibleUserMessageAt(sessionId) === undefined && !store.hasSessionUserInputAfter(sessionId, 0n);
 }
 
+export function partnerPackageOpeningText(opening: PartnerPackageOpeningMessage): string {
+  return [opening.greeting, ...opening.starterOptions.map(option => "• " + option)].join("\n\n");
+}
+
 export function partnerPackageOpeningFromEvent(event: PersistedEvent | undefined): PartnerPackageOpeningMessage | undefined {
   if (event?.payload.type !== "message_complete" || event.payload.role !== "assistant" || !event.payload.partnerPackageOpening) return undefined;
   const identity = /^import-message-([a-f0-9]{64})$/u.exec(event.id)?.[1];
-  return identity && event.traceId === `import-message:${identity}` ? event.payload.partnerPackageOpening : undefined;
+  const { blocks, partnerPackageOpening: opening } = event.payload;
+  const block = blocks[0];
+  if (!identity || event.traceId !== "import-message:" + identity || blocks.length !== 1 || block?.kind !== "text"
+    || typeof opening.greeting !== "string" || !opening.greeting.trim() || !Array.isArray(opening.starterOptions)
+    || opening.starterOptions.some(option => typeof option !== "string" || !option.trim())) return undefined;
+  // Older cards stored only the greeting. Any unrelated text is real history.
+  return block.text === opening.greeting || block.text === partnerPackageOpeningText(opening) ? opening : undefined;
 }

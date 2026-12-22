@@ -453,7 +453,7 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileCollaborationMessageCard.test.tsx -t 'dispatch shortcuts'
           pnpm --filter @joko/contracts exec node --test test/partner-group-view.test.mjs
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-partner-group-roster.test.ts src/mobile-partner-roster.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-group-runtime.test.ts src/partner-manager.test.ts -t 'authenticates the generated group HTTP service|primes the private owner|soft-deletes welcome-only|keeps imported history beyond'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-group-runtime.test.ts src/partner-manager.test.ts src/connect-services.audit.test.ts -t 'admits only an authored Partner starter|authenticates the generated group HTTP service|primes the private owner|soft-deletes welcome-only|keeps imported history beyond|keeps imported history when'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.task-activity.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/sidebar-layout.test.ts -t "shows a Lead's running Worker|shares the 500ms done visibility gate"
@@ -489,7 +489,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/local-agent-service.test.ts src/local-agent-tools.test.ts src/hosted-agent-source-mcp.test.ts src/provider-group-hosted-lifecycle.test.ts src/hosted-agent-guest-peer.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/local-agent-review.test.ts test/preload-deep-link.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopLocalAgentSettings.test.tsx
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/plugin-market.e2e.test.ts src/partner-import.e2e.test.ts -t 'ordinary Pi task|published Pi'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/plugin-market.e2e.test.ts src/partner-import.e2e.test.ts -t 'ordinary Pi task|published Pi|activates the already installed engineer Partner|retries the failed installed skill'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-model-relay.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.extension-catalog.test.ts src/extension-package-lifecycle.test.ts src/plugin-authoring-tools.test.ts src/extension-listing.test.ts src/extension-catalog.test.ts src/extension-source-manager.test.ts src/extension-surface-manifest.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/extension-home-suggestions.test.ts

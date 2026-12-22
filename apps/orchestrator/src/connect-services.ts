@@ -9453,7 +9453,7 @@ function eventContext(
       learning: store.getPartnerLearningFeedback(item.id)
     }),
     ...(opening === undefined ? {} : { partnerPackageOpening: { ...opening, starterAvailable:
-      !sharedTask && session?.descriptor.binding.generation === item.generation
+      opening.starterOptions.length > 0 && !sharedTask && session?.descriptor.binding.generation === item.generation
       && dependencies.isPartnerStarterTaskActive?.(item.sessionId) === true
       && partnerPackageStarterAvailable(store, item.sessionId) } }),
     ...(session === undefined ? {} : { session }),
