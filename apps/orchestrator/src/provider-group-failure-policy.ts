@@ -43,6 +43,7 @@ export function decideProviderGroupFailure(signals: ProviderGroupFailureSignals 
   if (!signals || !signals.message && !signals.code && !signals.reason && !signals.sdkError && signals.errorStatus === undefined && !signals.usageLimit && !signals.codexErrorInfo) return stay("no-signal");
   const message = signals.message ?? "", reason = signals.reason ?? "", code = errorCode(signals);
   if (message === PROVIDER_GROUP_SUPERSEDED_ERROR) return stay("user");
+  if (signals.code === "ACP_TRANSIENT_MODEL_CATALOG") return stay("model-catalog");
   // An uncertain native effect must be inspected; switching must never replay it.
   if (phase !== "run" && signals.stateMayHaveChanged || code === "DISPATCH_UNKNOWN" || code === "NATIVE_DISPATCH_UNKNOWN" || code === "RUNTIME_HANDOFF_UNKNOWN"
     || code === "HOSTED_SOURCE_DISCONNECTED" && signals.stateMayHaveChanged) return stay("unknown-effect");

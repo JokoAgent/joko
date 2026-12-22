@@ -17,6 +17,7 @@ import {
   ACP_TRANSIENT_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
   isAcpTransientEntityNotFoundError,
   isAcpTransientInvalidArgumentError,
+  isAntigravityProviderId,
   isSafeSessionRuntimeRecoveryError
 } from "./session-runtime-recovery.js";
 
@@ -73,6 +74,28 @@ describe("Antigravity transient ACP 400/404 classification, runtime teardown, bo
     expect(isSafeSessionRuntimeRecoveryError({
       code: "INVALID_ARGUMENT", message: fieldValidation400, phase: "runtime", retryable: false, stateMayHaveChanged: false, recovery: ""
     })).toBe(false);
+  });
+
+  const catalog = "unknown model key MODEL_PLACEHOLDER_M535: model not found";
+  const executor = "agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED";
+  it("limits catalog and executor rebuilds to exact prompt failures with no competing status or account decision", () => {
+    expect(isAntigravityProviderId("not-antigravity")).toBe(false);
+    expect(isAntigravityProviderId("acp-plugin:_root__agy-acp:agy:account:default")).toBe(true);
+    for (const [message, kind] of [[catalog, "model_catalog"], [executor, "executor_step"]]) {
+      const match = remoteRpcFault(-32603, "Failed", { error: { message } }, undefined, "session/prompt");
+      expect(match.acpTransientFault).toBe(kind);
+      expect(JSON.stringify(match)).not.toContain(message);
+      expect(remoteRpcFault(-32603, message, undefined, undefined, "session/new").acpTransientFault).toBeUndefined();
+      for (const data of [{ status: 400 }, { error: { errorStatus: 429 } }, { reason: "tool-loop" },
+        { sdkError: "invalid_request" }, { _meta: { joko: { kind: "auth-required" } } }]) {
+        expect(remoteRpcFault(-32603, message, data, undefined, "session/prompt").acpTransientFault).toBeUndefined();
+      }
+    }
+    for (const message of [catalog.replace("M535", "unknown"), executor.replace("250", "-1"), "model not found"]) {
+      expect(remoteRpcFault(-32603, message, undefined, undefined, "session/prompt").acpTransientFault).toBeUndefined();
+    }
+    expect(decideProviderGroupFailure({ code: "ACP_TRANSIENT_MODEL_CATALOG" }, "run")).toEqual({ action: "stay", why: "model-catalog" });
+    expect(decideProviderGroupFailure({ code: "ACP_TRANSIENT_EXECUTOR_STEP" }, "run")).toMatchObject({ action: "switch", cause: "failed" });
   });
 
   it("actively tears down and rebuilds the faulted Antigravity ACP runtime on transient 400/404 but preserves it on field-validation 400", async () => {
@@ -202,9 +225,19 @@ describe("Antigravity transient ACP 400/404 classification, runtime teardown, bo
       error: { code: "ACP_TRANSIENT_ENTITY_NOT_FOUND", retryable: true, stateMayHaveChanged: false }
     });
     await vi.waitFor(() => expect(releases).toEqual([1, 2]));
+    for (const [message, code] of [[catalog, "ACP_TRANSIENT_MODEL_CATALOG"], [executor, "ACP_TRANSIENT_EXECUTOR_STEP"]] as const) {
+      emitted.length = 0;
+      await adapter.resumeSession(binding, makeContext(binding));
+      nextFault = { code: -32603, message: "private details: " + message };
+      await adapter.send({ text: "Follow up", images: [], files: [], mentions: [], disposition: "follow_up" }, makeContext(binding));
+      await vi.waitFor(() => expect(releases).toHaveLength(spawnCount));
+      expect(emitted.find(event => event.type === "error")).toMatchObject({ error: { code, retryable: true } });
+      expect(JSON.stringify(emitted)).not.toContain("private details");
+    }
+    expect(spawnCount).toBe(4);
   });
 
-  it("caps Antigravity transient 400/404 CONTINUE auto-resume at 2 consecutive attempts and requires recoverable session context", async () => {
+  it.each(["400/404", "catalog", "executor"] as const)("bounds Antigravity recovery and preserves the original context for %s", async kind => {
     const root = mkdtempSync(join(tmpdir(), "joko-ag-recovery-"));
     const managed = join(root, "managed");
     const project = join(root, "project");
@@ -251,8 +284,9 @@ describe("Antigravity transient ACP 400/404 classification, runtime teardown, bo
         type: "error",
         terminal: true,
         error: {
-          code: turnNumber % 2 === 0 ? "ACP_TRANSIENT_INVALID_ARGUMENT" : "ACP_TRANSIENT_ENTITY_NOT_FOUND",
-          message: turnNumber % 2 === 0
+          code: kind === "catalog" ? "ACP_TRANSIENT_MODEL_CATALOG" : kind === "executor" ? "ACP_TRANSIENT_EXECUTOR_STEP"
+            : turnNumber % 2 === 0 ? "ACP_TRANSIENT_INVALID_ARGUMENT" : "ACP_TRANSIENT_ENTITY_NOT_FOUND",
+          message: kind === "catalog" ? catalog : kind === "executor" ? executor : turnNumber % 2 === 0
             ? "INVALID_ARGUMENT (code 400): Request contains an invalid argument."
             : "NOT_FOUND (code 404): Requested entity was not found.",
           phase: "runtime",
@@ -277,7 +311,7 @@ describe("Antigravity transient ACP 400/404 classification, runtime teardown, bo
     await host.registerTarget({ id: "target-ag", backendId: "antigravity", workspaceRoot: project, trusted: true, managed: false, displayName: "AG Project" });
     const defaultModel = PI_LIKE_PROFILE.models[0]!;
 
-    // 1. Empty session with no prior progress/context must NOT auto-resume on transient 400/404.
+    // Only the catalog failure on the first input is safe to replay without prior context.
     const emptySession = await host.createSession({
       operationId: "create-empty",
       connection,
@@ -296,8 +330,13 @@ describe("Antigravity transient ACP 400/404 classification, runtime teardown, bo
       prompt: { text: "First turn fails with zero context", images: [], files: [], mentions: [], disposition: "prompt" }
     }).value.runId;
     await vi.waitFor(() => expect(store.getRun(emptyRun).descriptor.state).toBe("failed"));
+    if (kind === "catalog") {
+      await vi.waitFor(() => expect(dispatched).toHaveLength(3), { timeout: 5000 });
+      expect(dispatched.slice(1).map(({ input }) => [input.disposition, input.text, input.automaticContinuation?.attempt]))
+        .toEqual([["prompt", "First turn fails with zero context", 1], ["prompt", "First turn fails with zero context", 2]]);
+    }
     await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(dispatched.filter((item) => item.sessionId === emptySession.value.sessionId)).toHaveLength(1);
+    expect(dispatched.filter((item) => item.sessionId === emptySession.value.sessionId)).toHaveLength(kind === "catalog" ? 3 : 1);
 
     // 2. Session with recoverable context performs at most 2 consecutive CONTINUE auto-resumes, then stops.
     mode = "succeed-then-fail";
@@ -337,6 +376,10 @@ describe("Antigravity transient ACP 400/404 classification, runtime teardown, bo
     await new Promise((resolve) => setTimeout(resolve, 60));
     const finalDispatches = dispatched.filter((item) => item.sessionId === progressSession.value.sessionId);
     expect(finalDispatches).toHaveLength(4);
+    const receipts = store.listEvents({ sessionId: progressSession.value.sessionId, limit: 500 })
+      .flatMap(event => event.payload.type === "runtime_recovery" ? [event.payload] : []);
+    expect(receipts.some(receipt => receipt.state === "exhausted")).toBe(true);
+    expect(new Set(receipts.map(receipt => receipt.maximumAttempts))).toEqual(new Set([2]));
     expect(finalDispatches[2]!.input.disposition).toBe("follow_up");
     expect(finalDispatches[2]!.input.automaticContinuation).toMatchObject({
       attempt: 1,

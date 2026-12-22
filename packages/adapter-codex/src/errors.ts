@@ -192,7 +192,7 @@ export class TransportFault extends Error {
   }
 }
 
-export type AcpTransientFaultKind = "entity_not_found" | "invalid_argument";
+export type AcpTransientFaultKind = "entity_not_found" | "invalid_argument" | "model_catalog" | "executor_step";
 
 export class RpcRemoteFault extends Error {
   readonly rpcCode: number;
@@ -238,6 +238,7 @@ const ACP_TRANSIENT_INVALID_ARGUMENT_RE = /\bINVALID_ARGUMENT\s*\(code\s+400\):\
 function acpTransientPromptFault(requestMethod: string | undefined, message: unknown, data: unknown): AcpTransientFaultKind | undefined {
   if (requestMethod !== "session/prompt") return undefined;
   const candidates: string[] = [];
+  let conflicting = false;
   const collect = (value: unknown, depth: number) => {
     if (depth > 4 || value == null) return;
     if (typeof value === "string") {
@@ -246,11 +247,20 @@ function acpTransientPromptFault(requestMethod: string | undefined, message: unk
     }
     if (typeof value === "object" && !Array.isArray(value)) {
       const record = value as Record<string, unknown>;
+      if (["status", "statusCode", "httpStatus", "errorStatus", "sdkError"].some(key => record[key] != null)
+        || (record["reason"] != null && record["reason"] !== "acp-request-failed")
+        || (typeof record["code"] === "number" && record["code"] >= 400 && record["code"] <= 599)) conflicting = true;
       for (const key of ["message", "detail", "details", "error", "data"]) collect(record[key], depth + 1);
     }
   };
   collect(message, 0);
   collect(data, 0);
+  if (!conflicting && !candidates.some(text => /\b(?:invalid_request(?:_error)?|model_not_found|permission denied|unauthorized|forbidden|HTTP [45]\d\d)\b/iu.test(text))) {
+    for (const text of candidates) {
+      if (/\bunknown model key MODEL_PLACEHOLDER_M\d+:\s*model not found\b/u.test(text)) return "model_catalog";
+      if (/\bagent executor error:\s*expected tool step at index \d+,\s*got CORTEX_STEP_TYPE_UNSPECIFIED\b/u.test(text)) return "executor_step";
+    }
+  }
   for (const text of candidates) {
     if (ACP_TRANSIENT_NOT_FOUND_RE.test(text) && !/\bmodel_not_found\b/iu.test(text)) return "entity_not_found";
     if (ACP_TRANSIENT_INVALID_ARGUMENT_RE.test(text) && !/\binvalid_request(?:_error)?\b/iu.test(text)) return "invalid_argument";
@@ -265,9 +275,10 @@ export function remoteRpcFault(code: number, message: unknown, data: unknown, re
   const expired = requestMethod === "account/rateLimits/read" && typeof message === "string" && message.length <= 16_384
     && /\b401\b/u.test(message) && /\btoken_expired\b/u.test(message) && !/token_revoked|token_invalidated|refresh_token_reused/u.test(message);
   const refused = requestMethod === "session/prompt" && (isProviderRefusalError(message) || isProviderRefusalError(data));
-  const transientFault = refused ? undefined : acpTransientPromptFault(requestMethod, message, data);
+  const accountFailure = refused ? undefined : acpAccountFailure(requestMethod, code, data);
+  const transientFault = refused || accountFailure || code === -32602 ? undefined : acpTransientPromptFault(requestMethod, message, data);
   return new RpcRemoteFault(code, archived ? resumeThreadId : undefined, expired, requestMethod,
-    refused ? undefined : acpAccountFailure(requestMethod, code, data), refused, transientFault);
+    accountFailure, refused, transientFault);
 }
 
 export function isAmbiguousDispatchFailure(error: unknown): boolean {

@@ -12,7 +12,8 @@ const ACP_TRANSIENT_INVALID_ARGUMENT_RE = /\bINVALID_ARGUMENT\s*\(code\s+400\):\
 export function isAntigravityProviderId(providerId: string | undefined): boolean {
   if (typeof providerId !== "string") return false;
   const normalized = providerId.trim().toLowerCase();
-  return normalized === "antigravity" || normalized.startsWith("antigravity-") || normalized.endsWith(":antigravity") || normalized.includes("antigravity");
+  return normalized === "antigravity"
+    || /(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy(?:-acp|-plugin)?|antigravity|cindy-antigravity-(?:acp|plugin)):(?:agy|antigravity)(?:~[^:]+)?(?::account:[^:]+)?$/u.test(normalized);
 }
 
 export interface AcpTransientErrorSignals {
@@ -50,7 +51,8 @@ export function isAcpTransientInvalidArgumentError(signals: AcpTransientErrorSig
 }
 
 export function isAcpTransientRecoveryError(error: PublicError | undefined): boolean {
-  return error !== undefined && (error.code === "ACP_TRANSIENT_ENTITY_NOT_FOUND" || error.code === "ACP_TRANSIENT_INVALID_ARGUMENT");
+  return error?.retryable === true && !error.stateMayHaveChanged && (error.code === "ACP_TRANSIENT_ENTITY_NOT_FOUND"
+    || error.code === "ACP_TRANSIENT_INVALID_ARGUMENT" || error.code === "ACP_TRANSIENT_MODEL_CATALOG" || error.code === "ACP_TRANSIENT_EXECUTOR_STEP");
 }
 
 // Some adapters derive the overload code from free text. Require the whole

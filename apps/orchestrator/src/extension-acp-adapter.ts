@@ -713,12 +713,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           }
           if (failure.acpTransientFault !== undefined && !turn.cancelled
             && (isAntigravityProviderId(this.options.id) || isAntigravityProviderId(this.options.name))) {
-            const errorCode = failure.acpTransientFault === "entity_not_found"
-              ? "ACP_TRANSIENT_ENTITY_NOT_FOUND"
-              : "ACP_TRANSIENT_INVALID_ARGUMENT";
-            const errorMessage = failure.acpTransientFault === "entity_not_found"
-              ? "NOT_FOUND (code 404): Requested entity was not found."
-              : "INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+            const [errorCode, errorMessage] = {
+              entity_not_found: ["ACP_TRANSIENT_ENTITY_NOT_FOUND", "NOT_FOUND (code 404): Requested entity was not found."],
+              invalid_argument: ["ACP_TRANSIENT_INVALID_ARGUMENT", "INVALID_ARGUMENT (code 400): Request contains an invalid argument."],
+              model_catalog: ["ACP_TRANSIENT_MODEL_CATALOG", "The engine needs to reload its model catalog."],
+              executor_step: ["ACP_TRANSIENT_EXECUTOR_STEP", "The engine lost the expected tool step."]
+            }[failure.acpTransientFault];
             try {
               await this.finishTurn(session, turn, "failed", errorMessage, undefined, usage, errorCode, true);
             } finally {

@@ -870,6 +870,55 @@ async function rejectAtCapacity(_input: PromptInput, context: AdapterContext): P
   await context.emit({ type: "done", outcome: "failed" });
 }
 
+it("keeps an ACP executor continuation on its original route twice before handing off only the continuation", async () => {
+  const f = await fixture(true, undefined, undefined, undefined, () => 1);
+  const group = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
+  const sessionId = (await group.create("executor-retry")).value.sessionId;
+  let progress = false;
+  const first = vi.spyOn(f.first, "send").mockImplementation(async (_input, context) => {
+    if (!progress) {
+      progress = true;
+      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Inspected the file." }] });
+    }
+    await context.emit({ type: "error", terminal: true, error: {
+      code: "ACP_TRANSIENT_EXECUTOR_STEP", message: "Lost a tool step.", phase: "runtime",
+      retryable: true, stateMayHaveChanged: false, recovery: ""
+    } });
+    await context.emit({ type: "done", outcome: "failed" });
+  });
+  const second = vi.spyOn(f.second, "send");
+  f.send(sessionId, "executor-original", "Do the work only once.");
+  await until(() => f.store.listRuns({ sessionId }).some(run => run.descriptor.source === "system" && run.descriptor.state === "completed"));
+  expect(first.mock.calls.map(([input]) => input.automaticContinuation?.attempt)).toEqual([undefined, 1, 2]);
+  expect(second).toHaveBeenCalledOnce();
+  const continuations = [...first.mock.calls.slice(1), ...second.mock.calls].map(([input]) => input);
+  expect(continuations.map(input => input.automaticContinuation?.attempt)).toEqual([1, 2, 3]);
+  expect(continuations.every(input => input.disposition === "follow_up")).toBe(true);
+  expect(new Set(continuations.map(input => input.automaticContinuation?.maximumAttempts))).toEqual(new Set([3]));
+  expect(f.groups.taskModels.binding(sessionId)?.source.backendId).toBe(f.second.id);
+});
+
+it("refreshes a stale ACP catalog twice on the original group member without switching or cooling it", async () => {
+  const f = await fixture(true, undefined, undefined, undefined, () => 1);
+  const group = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
+  const sessionId = (await group.create("catalog-retry")).value.sessionId;
+  const first = vi.spyOn(f.first, "send").mockImplementation(async (_input, context) => {
+    await context.emit({ type: "error", terminal: true, error: {
+      code: "ACP_TRANSIENT_MODEL_CATALOG", message: "Reload the native catalog.", phase: "runtime",
+      retryable: true, stateMayHaveChanged: false, recovery: ""
+    } });
+    await context.emit({ type: "done", outcome: "failed" });
+  });
+  const second = vi.spyOn(f.second, "send");
+  f.send(sessionId, "catalog-input");
+  await until(() => first.mock.calls.length === 3);
+  await f.host.currentQueueDrain(sessionId);
+  expect(first.mock.calls.map(([input]) => input.automaticContinuation?.attempt)).toEqual([undefined, 1, 2]);
+  expect(second).not.toHaveBeenCalled();
+  expect(f.groups.taskModels.binding(sessionId)?.source.backendId).toBe(f.first.id);
+  expect(f.groups.store.cooling(f.key, Date.now())).toHaveLength(0);
+});
+
 it.each([false, true])("replays the original group input once on the first retry (replacement fails %s)", async fails => {
   const delay = vi.fn(() => 1);
   const f = await fixture(true, undefined, undefined, undefined, delay);
