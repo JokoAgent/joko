@@ -1,10 +1,12 @@
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
+import type { SshKeyManager } from "@joko/remote-ssh";
 import type { OperationalStore } from "@joko/store";
 import { ConnectionAuthenticationError, type ConnectionManager } from "./connection-manager.js";
 import type { DevicePeerOwner } from "./device-peer-owner.js";
 import type { SshEndpoint } from "./device-ssh-endpoint.js";
+import { prepareDeviceSshIdentity } from "./device-ssh-identity.js";
 import { DeviceSshGrants, type SshPermission } from "./device-ssh-grants.js";
 import { DeviceSshSessions, type SshSessionCleanup } from "./device-ssh-sessions.js";
 import { deviceSshKey, publishDeviceSshKeys, type DeviceSshKey } from "./device-ssh-authorized-keys.js";
@@ -33,6 +35,7 @@ export class DeviceSshOwner {
     readonly connections: ConnectionManager;
     readonly peers: DevicePeerOwner;
     readonly home?: string;
+    readonly identities?: Pick<SshKeyManager, "generate" | "readPublic">;
     readonly endpoint?: () => Promise<SshEndpoint | undefined>;
     readonly platform?: NodeJS.Platform;
     readonly sessions?: Pick<DeviceSshSessions, "end" | "byKey" | "supported">;
@@ -205,6 +208,13 @@ export class DeviceSshOwner {
 
   service(): ServiceImpl<typeof contract.DeviceSshService> {
     return {
+      prepareDeviceSshIdentity: (request, context) => {
+        const { id, check } = this.#capture(context);
+        const { store, identities } = this.options;
+        if (!identities) throw new ConnectError("The SSH key service is unavailable.", Code.Unimplemented);
+        if (request.localDeviceId !== id) throw new ConnectError("Refresh the local Desktop.", Code.Aborted);
+        return this.#serial(() => prepareDeviceSshIdentity(store, identities, request, context.signal, check));
+      },
       readDeviceSshGrant: async ({ targetDeviceId }, context) => {
         const id = targetDeviceId || this.options.peers.captureLocalDesktopController()?.connection.deviceId;
         if (!id) throw new ConnectError("Desktop SSH is unavailable.", Code.Unavailable);

@@ -606,6 +606,13 @@ const desktopApi = Object.freeze({
       });
     }
   }) }),
+  ...(mainDocumentOccurrence === undefined ? {} : { prepareDeviceSshIdentity: (bytes: Uint8Array): Promise<Uint8Array> => {
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength > 4_096) return Promise.reject(new Error("Invalid SSH identity request."));
+    return ipcRenderer.invoke("joko:device-ssh:identity", mainDocumentOccurrence, new Uint8Array(bytes)).then((result: unknown) => {
+      if (!(result instanceof Uint8Array) || result.byteLength > 4_096) throw new Error("Invalid SSH identity response.");
+      return new Uint8Array(result);
+    });
+  } }),
   ...(mainDocumentOccurrence === undefined ? {} : { deviceSshAccess: (bytes?: Uint8Array): Promise<Uint8Array> => {
     if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.byteLength > 4_096)) return Promise.reject(new Error("Invalid SSH access request."));
     return ipcRenderer.invoke("joko:device-ssh:access", mainDocumentOccurrence, bytes === undefined ? undefined : new Uint8Array(bytes)).then((result: unknown) => {

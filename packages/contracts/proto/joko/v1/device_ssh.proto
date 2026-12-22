@@ -7,6 +7,8 @@ package joko.v1;
 service DeviceSshService {
   rpc ReadDeviceSshAccess(ReadDeviceSshAccessRequest) returns (ReadDeviceSshAccessResponse);
   rpc ChangeDeviceSshAccess(ChangeDeviceSshAccessRequest) returns (ChangeDeviceSshAccessResponse);
+  // The controller's dedicated identity is prepared on its local Desktop only.
+  rpc PrepareDeviceSshIdentity(PrepareDeviceSshIdentityRequest) returns (PrepareDeviceSshIdentityResponse);
   // Only an individually allowed paired Desktop may manage its own key.
   rpc ReadDeviceSshGrant(ReadDeviceSshGrantRequest) returns (ReadDeviceSshGrantResponse);
   rpc ChangeDeviceSshGrant(ChangeDeviceSshGrantRequest) returns (ChangeDeviceSshGrantResponse);
@@ -149,4 +151,20 @@ message DeviceSshEndpoint {
 message DeviceSshHostKey {
   string algorithm = 1;
   string fingerprint = 2;
+}
+
+message PrepareDeviceSshIdentityRequest {
+  string local_device_id = 1;
+  string peer_server_id = 2;
+  string controller_device_id = 3;
+  string target_device_id = 4;
+  // Empty reuses the saved identity. Repair must name the missing identity.
+  string replace_fingerprint = 5;
+}
+
+message PrepareDeviceSshIdentityResponse {
+  string key_id = 1;
+  string fingerprint = 2;
+  string public_key = 3;
+  bool needs_repair = 4;
 }

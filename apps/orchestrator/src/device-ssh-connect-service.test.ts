@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { generateKeyPairSync } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,6 +9,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { DeviceSshService, DeviceSshAccessSchema, ReadDeviceSshAccessResponseSchema, ChangeDeviceSshAccessResponseSchema } from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { createInProcessDevicePeerHarness } from "@joko/device-peer";
+import { SshKeyManager } from "@joko/remote-ssh";
 import { OperationalStore } from "@joko/store";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
@@ -39,7 +42,9 @@ async function fixture(platform: NodeJS.Platform = "linux") {
   });
   const endpoint = vi.fn(async () => ({ user: "fixture", port: 2222, addresses: ["laptop.local"], reachable: true,
     hostKeys: [{ algorithm: "ssh-ed25519", fingerprint: "SHA256:" + "A".repeat(43) }] }));
-  const start = () => new DeviceSshOwner({ home, store, connections, peers, platform, endpoint,
+  const identities = new SshKeyManager({ directory: join(home, ".ssh") });
+  onTestFinished(() => identities.close());
+  const start = () => new DeviceSshOwner({ home, store, connections, peers, platform, endpoint, identities,
     sessions: { supported: platform !== "win32", byKey: platform === "linux", end } });
   let owner = start();
   onTestFinished(async () => { await owner.dispose(); peers.shutdown(); store.close(); });
@@ -178,6 +183,37 @@ describe("desktop SSH access", () => {
     await expect(f.client().changeDeviceSshAccess(request, f.host)).rejects.toMatchObject({ code: Code.Aborted });
     expect(f.end).toHaveBeenCalledOnce();
     expect(f.end).toHaveBeenCalledWith("all", expect.any(Function));
+  });
+
+  it("retains a dedicated local identity per pairing, never adopting a changed public key without repair", { timeout: 90_000 }, async () => {
+    const f = await fixture("win32");
+    if (process.platform === "win32") await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; $acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true, $false); $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))); [System.IO.Directory]::SetAccessControl($env:JOKO_SSH_IDENTITY_FIXTURE, $acl)"],
+      { windowsHide: true, env: { ...process.env, JOKO_SSH_IDENTITY_FIXTURE: f.home } });
+    const request = { localDeviceId: f.targetDeviceId, peerServerId: "server-1", targetDeviceId: "target", controllerDeviceId: "controller" };
+    await expect(f.client().prepareDeviceSshIdentity(request, f.regular)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(f.client().prepareDeviceSshIdentity({ ...request, localDeviceId: "other" }, f.host)).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(f.client().prepareDeviceSshIdentity({ ...request, targetDeviceId: "../other" }, f.host)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const createIdentity = () => f.client().prepareDeviceSshIdentity(request, f.host);
+    const [first, second] = await Promise.all([createIdentity(), createIdentity()]);
+    expect(first).toEqual(second);
+    expect(first).toMatchObject({ keyId: expect.stringMatching(/^joko-device-[a-f0-9]{24}$/u), needsRepair: false,
+      publicKey: expect.stringMatching(/^ssh-ed25519 [A-Za-z0-9+/]{68}$/u), fingerprint: expect.stringMatching(/^SHA256:/u) });
+    expect(JSON.stringify(first)).not.toContain("PRIVATE");
+    await f.restart();
+    expect(await createIdentity()).toEqual(first);
+    const other = await f.client().prepareDeviceSshIdentity({ ...request, peerServerId: "server-2" }, f.host);
+    expect(other.fingerprint).not.toBe(first.fingerprint);
+    const pubFile = join(f.home, ".ssh", first.keyId + ".pub");
+    await writeFile(pubFile, other.publicKey);
+    expect(await createIdentity()).toMatchObject({ keyId: first.keyId, fingerprint: first.fingerprint, needsRepair: true, publicKey: "" });
+    await expect(f.client().prepareDeviceSshIdentity({ ...request, replaceFingerprint: other.fingerprint }, f.host))
+      .rejects.toMatchObject({ code: Code.Aborted });
+    const repaired = await f.client().prepareDeviceSshIdentity({ ...request, replaceFingerprint: first.fingerprint }, f.host);
+    expect(repaired.keyId).not.toBe(first.keyId);
+    expect(repaired.fingerprint).not.toBe(other.fingerprint);
+    expect(await createIdentity()).toEqual(repaired);
+    expect(await readFile(pubFile, "utf8")).toBe(other.publicKey);
   });
 
   it("restricts enrollment to an explicitly approved paired desktop and the current grant", async () => {

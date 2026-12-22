@@ -3739,7 +3739,7 @@ export async function createOrchestratorApplication(
   let closePromise: Promise<void> | undefined;
   const serviceCleanups = new Set<() => void>();
   const desktopHome = await realpath(homedir()).catch(() => undefined);
-  const deviceSsh = new DeviceSshOwner({ store, connections, peers: devicePeers, home: desktopHome, endpoint: readSshEndpoint });
+  const deviceSsh = new DeviceSshOwner({ store, connections, peers: devicePeers, home: desktopHome, identities: sshKeys, endpoint: readSshEndpoint });
   serviceCleanups.add(() => deviceSsh.dispose());
   const deviceTerminals = new DeviceTerminalOwner({ store, connections, peers: devicePeers,
     terminals: new TerminalProvider({ maximumTerminals: DEVICE_TERMINAL_LIMITS.maximumTerminals,

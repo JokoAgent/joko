@@ -274,7 +274,7 @@ import { DesktopRegionCapture, type RegionCaptureNode } from "./region-capture.j
 import { DesktopMenuBar, createMenuBarSettingsStore, registerMenuBarIpc } from "./menu-bar.js";
 import { DesktopSetupAppearanceHost, registerDesktopSetupAppearanceIpc } from "./setup-appearance-host.js";
 import { verifyMenuBarHelper } from "./menu-bar-native-host.js";
-import { ChangeDeviceSshAccessRequestSchema, ReadDeviceSshAccessResponseSchema, ChangeDeviceSshAccessResponseSchema, DeviceSshService } from "@joko/contracts";
+import { PrepareDeviceSshIdentityRequestSchema, PrepareDeviceSshIdentityResponseSchema, ChangeDeviceSshAccessRequestSchema, ReadDeviceSshAccessResponseSchema, ChangeDeviceSshAccessResponseSchema, DeviceSshService } from "@joko/contracts";
 import { DesktopLocalAgentService, DevicePeerService, DeviceTerminalService, DeviceTerminalSettingsSchema, HelpService,
   ManageReceivedProviderShareNotesRequestSchema, ManageReceivedProviderShareNotesResponseSchema, ProviderSharingService,
   ManageProductFeedbackRequestSchema, ManageProductFeedbackResponseSchema, ProductFeedbackAction, SetDeviceTerminalSettingsRequestSchema,
@@ -9574,6 +9574,14 @@ function registerIpc(): void {
       const response = await createClient(HelpService, transport).manageProductFeedback(request, { signal });
       return toBinary(ManageProductFeedbackResponseSchema, response);
     });
+  });
+  ipcMain.handle("joko:device-ssh:identity", async (event, occurrence: unknown, bytes: unknown) => {
+    const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength > 4_096) throw new Error("Invalid SSH identity request.");
+    assertFocusedTrustedIpcSender(event);
+    return withLocalDesktopHostTransport(event, document, async (transport, signal) =>
+      toBinary(PrepareDeviceSshIdentityResponseSchema, await createClient(DeviceSshService, transport).prepareDeviceSshIdentity(
+        fromBinary(PrepareDeviceSshIdentityRequestSchema, bytes), { signal })));
   });
   ipcMain.handle("joko:device-ssh:access", async (event, occurrence: unknown, bytes: unknown) => {
     const document = assertCurrentMainApplicationDocumentSender(event, occurrence);
