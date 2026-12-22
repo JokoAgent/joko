@@ -89,7 +89,10 @@ export class ProviderGroupDirectory {
       active.throwIfAborted(); if (generation !== this.options.ownerGeneration()) throw new Error("Provider group owner changed.");
       source.assertCurrent();
       if (request.newAssignment && !this.modelEnabled(source, model.modelId)) throw new Error("Provider group model route is disabled.");
-      if (account && source.openAiAccount?.(model.modelId)?.generation !== account.generation) throw new Error("Local OpenAI credential changed.");
+      if (account) {
+        const current = source.openAiAccount?.(model.modelId);
+        if (current?.generation !== account.generation || current.retryAt !== account.retryAt) throw new Error("Local OpenAI credential or cooldown changed.");
+      }
       if (source.kind === "share") {
         if (!member.received || !this.options.sharing) throw new Error("Provider share authority is unavailable.");
         this.options.sharing.assertReceived(member.received);
@@ -100,8 +103,11 @@ export class ProviderGroupDirectory {
       }
     };
     try { assertCurrent(); } catch { return unavailable("authorization"); }
-    const quota = await this.options.quotas.read(member, model.modelId, signal);
+    const observed = await this.options.quotas.read(member, model.modelId, signal);
     assertCurrent();
+    const quota = account?.retryAt === undefined ? observed : {
+      ...observed, limited: true, resetAt: Math.max(account.retryAt, observed.resetAt ?? 0)
+    };
     const available = !quota.limited || account?.kind === "subscription";
     return { member, available, reachable: true, model, quota, running: this.options.running(source),
       ...(account && { localAccountKind: account.kind }), ...(!available ? { reason: "quota" as const } : {}), assertCurrent };

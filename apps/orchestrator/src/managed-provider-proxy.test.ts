@@ -2,6 +2,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { OperationalStore } from "@joko/store";
+import { providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
 import { createCodexAdapter } from "@joko/adapter-codex";
 import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels } from "@joko/adapter-claude-code";
 import { modelTokenPricesAt } from "@joko/core";
@@ -23,7 +24,7 @@ async function fixture(
   providerId = "provider",
   configuredPath?: string | null,
   clientProtocol?: "anthropic-messages",
-  officialRoute?: { readonly baseUrl: string; readonly modelId: string; readonly supportsFastMode?: boolean }
+  officialRoute?: { readonly baseUrl: string; readonly modelId: string; readonly supportsFastMode?: boolean; readonly accountKey?: boolean }
 ) {
   const directory = await mkdtemp(join(tmpdir(), "joko-provider-proxy-"));
   const store = new OperationalStore(join(directory, "store.db"));
@@ -44,6 +45,7 @@ async function fixture(
     accountId: string | undefined;
     fedramp: string | undefined;
   }[] = [];
+  let retryAfter: string | undefined;
   let hold = false; let rejection: { status: number; body?: string } | undefined; let pending: ServerResponse | undefined; let closed = false;
   let beforeHeaders: Promise<void> | undefined;
   let fixtureResponseBody: FixtureBody = "data: fixture\n\n";
@@ -63,6 +65,7 @@ async function fixture(
       response.writeHead(404); response.end(); return;
     }
     if (rejection !== undefined) {
+      if (retryAfter !== undefined) response.setHeader("retry-after", retryAfter);
       response.writeHead(rejection.status, rejection.body === undefined
         ? { location: "https://external.invalid/", "content-type": "text/plain" }
         : { "content-type": "application/json" });
@@ -166,7 +169,7 @@ async function fixture(
     await credentials.commitUpload({ credentialUploadTicketId: ticket.credentialUploadTicketId, credentialReferenceId: reference, displayName: "Provider credential", kind: "api_key" });
     await providers.upsertConfiguration({ providerId, displayName: "Provider", kind: "custom_endpoint", enabled: true, expectedVersion: revision,
       runtimes: [{ backendId: "runtime", provider: { id: providerId, api: protocol, baseUrl, apiKeyEnv: "PROVIDER_KEY",
-        headers: { "X-Joko-Provider-Proxy-Token": { env: "PROVIDER_KEY" } },
+        ...(officialRoute?.accountKey ? {} : { headers: { "X-Joko-Provider-Proxy-Token": { env: "PROVIDER_KEY" } } }),
         models: modelEndpoint === undefined ? catalogModels : catalogModels.map(model => model.id === owner.modelId ? { ...model, baseUrl: modelEndpoint } : model) },
         credentialBindings: { PROVIDER_KEY: reference }, credentialOrigin: new URL(baseUrl).origin, requestPath }] });
   };
@@ -200,7 +203,7 @@ async function fixture(
     checkOwnerWith: (check: (owner: ManagedProviderRouteOwner) => void) => { checkOwner = check; },
     write, markProviderUnavailable, requestPath,
     token: port.environment[port.secretEnvironmentNames[0]!]!, toolOutcome: () => toolOutcome,
-    hold: () => { hold = true; }, reject: (status = 302, body?: string) => { rejection = { status, ...(body === undefined ? {} : { body }) }; },
+    hold: () => { hold = true; }, reject: (status = 302, body?: string, retry?: string) => { retryAfter = retry; rejection = { status, ...(body === undefined ? {} : { body }) }; },
     delayHeadersUntil: (gate: Promise<void>) => { beforeHeaders = gate; },
     respondWith: (body: FixtureBody, contentType = "text/event-stream") => {
       fixtureResponseBody = body;
@@ -1562,6 +1565,50 @@ describe("Managed Provider native proxy", () => {
           }
         }
       } finally { lease.release(); binding.dispose(); }
+    } finally { await f.dispose(); }
+  });
+
+  it.each([
+    [401, "bad_auth", undefined, "AUTH_INVALID"],
+    [402, "payment", undefined, "QUOTA_EXCEEDED"],
+    [429, "insufficient_quota", "30", "QUOTA_EXCEEDED"],
+    [429, "project_spend_limit_exceeded", undefined, "QUOTA_EXCEEDED"],
+    [429, "rate_limit_exceeded", "17.5", 17_500],
+    [429, "unknown", undefined, 30 * 60_000],
+    [529, "overloaded", undefined, 2 * 60_000],
+    [529, "overloaded", "12", 12_000],
+    [503, "insufficient_quota", undefined, undefined]
+  ] as const)("records only the original official key rejection before redaction (%s / %s / %s)", async (status, code, retry, expected) => {
+    const f = await fixture(false, "openai-responses", "key", null, undefined,
+      { baseUrl: "https://api.openai.com/v1", modelId: "model", accountKey: true });
+    try {
+      const account = () => f.providers.openAiKeyAccount("runtime", "key", "model");
+      const hold = () => f.store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey("runtime", "key"))?.value;
+      const before = account()!;
+      expect(before.kind).toBe("key");
+      const binding = await f.port.prepare(f.owner);
+      const lease = await binding.activate({ operationId: "request", signal: new AbortController().signal, assertCurrent: () => undefined });
+      f.reject(status, JSON.stringify({ error: { code, message: "private rejection detail insufficient_quota" } }), retry);
+      const start = Date.now();
+      const response = await fetch(binding.baseUrl + "/responses", { method: "POST",
+        headers: { authorization: "Bearer " + f.token, "content-type": "application/json" },
+        body: JSON.stringify({ model: "model", input: "fixture" }) });
+      expect(response.status).toBe(status);
+      expect(await response.text()).not.toContain("private rejection detail");
+      expect(f.received).toHaveLength(1);
+      const current = account()!;
+      if (typeof expected === "string") {
+        expect(hold()).toEqual({ credentialGeneration: before.holdGeneration, kind: expected, observedAt: expect.any(Number) });
+      } else expect(hold()).toBeUndefined();
+      if (typeof expected === "number") {
+        expect(current.retryAt).toBeGreaterThanOrEqual(start + expected);
+        expect(current.retryAt).toBeLessThanOrEqual(Date.now() + expected);
+        expect(f.providers.openAiKeyAccount("runtime", "key", "child-model")?.retryAt).toBe(current.retryAt);
+      } else expect(current.retryAt).toBeUndefined();
+      lease.release(); binding.dispose();
+      await f.write(1n, "replacement-private-key");
+      expect(account()?.retryAt).toBeUndefined();
+      expect(account()?.holdGeneration).not.toBe(before.holdGeneration);
     } finally { await f.dispose(); }
   });
 

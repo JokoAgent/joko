@@ -91,11 +91,11 @@ function joinEndpoint(base: URL, suffix: string, requestPath?: string): URL | un
   return out;
 }
 
-function parseRetryAfterMs(headerValue: string | null, nowMs: number): number | undefined {
+export function parseRetryAfterMs(headerValue: string | null, nowMs: number): number | undefined {
   if (!headerValue) return undefined;
   const trimmed = headerValue.trim();
   if (!trimmed) return undefined;
-  const seconds = Number(trimmed);
+  const seconds = /^\d+(?:\.\d+)?$/u.test(trimmed) ? Number(trimmed) : NaN;
   if (Number.isFinite(seconds) && seconds >= 0) {
     return Math.min(24 * 60 * 60_000, Math.round(seconds * 1_000));
   }
@@ -167,11 +167,27 @@ function extractErrorDetail(bodyText: string): string {
   return trimmed;
 }
 
-function classifyHttpFailure(status: number, bodyText: string): ProviderConnectionTestCode {
+const KEY_BILLING_CODES = new Set(["credit_balance_exhausted", "organization_spend_limit_exceeded",
+  "project_spend_limit_exceeded", "organization_usage_limit_exceeded", "insufficient_quota"]);
+
+/** HTTP 429 can indicate a hard billing block. Free-form details never establish a durable hold. */
+export function isKeyBillingLimit(value: unknown): boolean {
+  if (!object(value)) return false;
+  const fields = object(value.error) ? value.error : value;
+  return (typeof fields.code === "string" && KEY_BILLING_CODES.has(fields.code))
+    || (fields.code !== "rate_limit_exceeded" && fields.type === "insufficient_quota");
+}
+
+function classifyHttpFailure(status: number, bodyText: string, keyAccount = false): ProviderConnectionTestCode {
   if (status === 401) return "unauthorized";
   if (status === 403) return "forbidden";
   if (status === 404) return "model_not_found";
+  if (status === 429 && keyAccount) {
+    try { return isKeyBillingLimit(JSON.parse(bodyText)) ? "quota_exceeded" : "rate_limited"; }
+    catch { return "rate_limited"; }
+  }
   if (status === 429) return BILLING_BODY_RE.test(bodyText) ? "quota_exceeded" : "rate_limited";
+  if (status === 529) return "rate_limited";
   if (status === 402) return "quota_exceeded";
   if (status === 400 || status === 422) return BILLING_BODY_RE.test(bodyText) ? "quota_exceeded" : "invalid_request";
   if (status >= 500 && status <= 599) return "overloaded";
@@ -402,7 +418,7 @@ export async function testProviderEndpointConnection(
       };
     }
     const rawBody = await readBoundedErrorText(response);
-    const code = classifyHttpFailure(response.status, rawBody);
+    const code = classifyHttpFailure(response.status, rawBody, spec.requireGeneration);
     const retryAfterMs = code === "rate_limited"
       ? parseRetryAfterMs(response.headers.get("retry-after"), now())
       : undefined;

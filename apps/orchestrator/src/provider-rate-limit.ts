@@ -52,6 +52,12 @@ export function recordProviderCredentialHold(
   if (!backendId?.trim() || !providerId?.trim() || !credentialGeneration?.trim()) return undefined;
   const kind = providerCredentialHoldFromError(error);
   if (kind === undefined) return undefined;
+  return saveProviderCredentialHold(store, backendId, providerId, credentialGeneration, kind, observedAt);
+}
+
+export function saveProviderCredentialHold(
+  store: OperationalStore, backendId: string, providerId: string, credentialGeneration: string, kind: ProviderCredentialHoldKind, observedAt: number
+): StoredProviderCredentialHold {
   const hold: StoredProviderCredentialHold = { kind, credentialGeneration, observedAt };
   store.setSetting(
     "service",

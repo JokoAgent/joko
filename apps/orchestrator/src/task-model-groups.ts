@@ -152,11 +152,11 @@ export class TaskModelGroups {
                 openAiKey.holdGeneration ?? openAiKey.generation
               )
             : undefined;
-          const paused = hold !== undefined;
+          const paused = hold !== undefined || openAiKey?.retryAt !== undefined;
           const usable = available && !paused && this.modelEnabled(source, model);
           const reference = physicalReference(source, model);
           return usable || paused || saved.has(candidateKey(reference))
-            ? [wireSource(source, model, usable, paused, hold?.kind ?? "")]
+            ? [wireSource(source, model, usable, paused, hold?.kind ?? (paused ? "RATE_LIMITED" : ""))]
             : [];
         });
       })] });
@@ -397,7 +397,8 @@ export class TaskModelGroups {
 
   private modelEnabled(source: ProviderGroupDirectorySource, model: ProviderModel): boolean {
     return ordinaryAgents.has(source.agentKind) && contract.supportsConversationOutput(model)
-      && this.options.modelEnabled(source.backendId, source.providerId, model.modelId);
+      && this.options.modelEnabled(source.backendId, source.providerId, model.modelId)
+      && (source.kind !== "local" || source.openAiAccount?.(model.modelId)?.retryAt === undefined);
   }
 
   private cost(source: ProviderGroupDirectorySource, model: ProviderModel, status: ProviderGroupMemberStatus, at: number): number {

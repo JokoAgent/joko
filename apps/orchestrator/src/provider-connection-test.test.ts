@@ -6,7 +6,7 @@ import { OperationalStore } from "@joko/store";
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { recordProviderCredentialHold } from "./provider-rate-limit.js";
-import { ProviderGroupDirectory } from "./provider-group-directory.js";
+import { ProviderGroupDirectory, providerGroupDefaultMember } from "./provider-group-directory.js";
 import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
 import { TaskModelGroups } from "./task-model-groups.js";
 import { testProviderEndpointConnection } from "./provider-connection-test.js";
@@ -303,6 +303,42 @@ describe("testProviderEndpointConnection", () => {
       const listedActive = groups.list();
       const activeSource = listedActive.sources.find(item => item.source?.providerId === "custom-openai");
       expect(activeSource).toMatchObject({ available: true, paused: false, pauseReason: "" });
+
+      const entry = providerGroupDefaultMember(directory.sources()[0]!);
+      const pick = () => directory.read(entry, { modelId: "gpt-5.4", localAccounts: true, ownTask: true, agentKind: "codex" }, new AbortController().signal);
+      const ready = await pick();
+      expect(ready.available).toBe(true);
+      const pressure = () => providers.testProviderConnection("codex", "custom-openai", "gpt-5.4",
+        async () => new Response("temporary", { status: 529, headers: { "retry-after": "120" } }));
+      expect(await pressure()).toMatchObject({ ok: false, code: "rate_limited", retryAfterMs: 120_000 });
+      const until = account("gpt-5.4")?.retryAt;
+      expect(until).toBeGreaterThan(Date.now());
+      expect(account("fixture-chat")?.retryAt).toBe(until);
+      expect(() => ready.assertCurrent()).toThrow("cooldown");
+      expect(await pick()).toMatchObject({ available: false, reason: "quota", quota: { limited: true, resetAt: until } });
+      expect(groups.list().sources.find(item => item.source?.providerId === "custom-openai")).toMatchObject({
+        paused: true, pauseReason: "RATE_LIMITED", available: false
+      });
+      const racing = await providers.testProviderConnection("codex", "custom-openai", "gpt-5.4", async () => {
+        await pressure();
+        return generated();
+      });
+      expect(racing).toMatchObject({ ok: false, code: "stale_probe" });
+      expect(paused()).toBe(true);
+      await providers.testProviderConnection("codex", "custom-openai", "gpt-5.4", async () => generated());
+      expect(paused()).toBe(false);
+      expect((await pick()).available).toBe(true);
+
+      for (const [status, code, reason] of [[401, "", "AUTH_INVALID"], [402, "", "QUOTA_EXCEEDED"],
+        [429, "organization_usage_limit_exceeded", "QUOTA_EXCEEDED"], [429, "rate_limit_exceeded", "RATE_LIMITED"]] as const) {
+        await providers.testProviderConnection("codex", "custom-openai", "gpt-5.4",
+          async () => new Response(JSON.stringify({ error: { code, message: "private insufficient_quota" } }), { status }));
+        expect(groups.list().sources.find(item => item.source?.providerId === "custom-openai")).toMatchObject({
+          paused: true, pauseReason: reason, available: false
+        });
+        await providers.testProviderConnection("codex", "custom-openai", "gpt-5.4", async () => generated());
+        expect(paused()).toBe(false);
+      }
 
       let selected = "";
       const auto = await providers.testProviderConnection("codex", "custom-openai", undefined, async (_url, init) => {

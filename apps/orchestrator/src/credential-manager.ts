@@ -37,7 +37,7 @@ import {
   testProviderEndpointConnection,
   type ProviderConnectionTestResult
 } from "./provider-connection-test.js";
-import { clearProviderCredentialHold, currentProviderCredentialHold, providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
+import { clearProviderCredentialHold, currentProviderCredentialHold, providerCredentialHoldSettingKey, saveProviderCredentialHold, type ProviderCredentialHoldKind } from "./provider-rate-limit.js";
 import { isOfficialOpenAiKeyModel, type LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
 import { materializeDiscoveredModel, publicDiscoveryDefaults, refreshDiscoveredModel, saveDiscoveredModelConfiguration } from "./provider-model-metadata.js";
 import { flashSelection, isFlashChoice } from "./provider-selection-alias.js";
@@ -1320,6 +1320,8 @@ export class ProviderCatalogManager {
   readonly #providerEnabled: (backendId: string, providerId: string) => boolean;
   readonly #modelEnabled: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly #entries = new Map<string, ManagedProviderEntry>();
+  // Temporary pressure is shared across models using the same account, never across key replacement.
+  readonly #keyCooldowns = new Map<string, { credential: string; until: number }>();
   #credentialOrigins = new Map<string, ReadonlySet<string>>();
   readonly #modelDiscoveries = new Map<string, { review?: HeldProviderModelReview }>();
   readonly #nativeEntries = new Map<string, NativeProviderAuthEntry>();
@@ -1963,7 +1965,30 @@ export class ProviderCatalogManager {
         if (previous && currentProviderCredentialHold(stored.value, previous)) return { kind: "key", generation, holdGeneration: previous };
       }
     }
-    return { kind: "key", generation, holdGeneration };
+    const cooldown = this.#keyCooldowns.get(managedProviderKey(backendId, providerId));
+    return { kind: "key", generation, holdGeneration,
+      ...(cooldown && cooldown.credential === holdGeneration && cooldown.until > Date.now() ? { retryAt: cooldown.until } : {}) };
+  }
+
+  /** Only the service's own official, credential-bound Responses route may report this observation. */
+  observeKeyRejection(route: ProviderInferenceRoute, cause: ProviderCredentialHoldKind | "RATE_LIMITED", delayMs?: number): void {
+    const { backendId, providerId, modelId } = route;
+    const account = this.openAiKeyAccount(backendId, providerId, modelId);
+    if (!account?.holdGeneration || account.generation !== route.generationId) return;
+    if (cause !== "RATE_LIMITED") {
+      saveProviderCredentialHold(this.#store, backendId, providerId, account.holdGeneration, cause, Date.now());
+      return;
+    }
+    this.#coolKey(backendId, providerId, account, delayMs);
+  }
+
+  #coolKey(backendId: string, providerId: string, account: LocalOpenAiAccountIdentity, delayMs?: number): void {
+    const key = managedProviderKey(backendId, providerId);
+    const now = Date.now();
+    const until = delayMs === undefined ? account.retryAt ?? now + 30 * 60_000 : now + delayMs;
+    this.#keyCooldowns.delete(key);
+    if (this.#keyCooldowns.size >= 2048) this.#keyCooldowns.delete(this.#keyCooldowns.keys().next().value!);
+    this.#keyCooldowns.set(key, { credential: account.holdGeneration ?? account.generation, until });
   }
 
   /** Describe readiness and all credential replacements without opening any secret. */
@@ -2949,6 +2974,8 @@ export class ProviderCatalogManager {
     const readHold = () => this.#store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(backendId, providerId));
     const hold = readHold();
     const currentHold = currentProviderCredentialHold(hold?.value, account?.holdGeneration);
+    const cooldownKey = managedProviderKey(backendId, providerId);
+    const cooldown = this.#keyCooldowns.get(cooldownKey);
     const bindings = Object.values(entry.credentialBindings).map(reference => ({ reference, generation: this.#credentials.find(reference)?.generation }));
     signal?.throwIfAborted();
     assertCurrent?.();
@@ -2970,10 +2997,19 @@ export class ProviderCatalogManager {
     if (entry !== this.#entries.get(managedProviderKey(backendId, providerId))
       || bindings.some(item => this.#credentials.find(item.reference)?.generation !== item.generation)
       || hold?.revision !== latest?.revision || hold?.updatedAt !== latest?.updatedAt
+      || account && this.#keyCooldowns.get(cooldownKey) !== cooldown
       || (account && this.openAiKeyAccount(backendId, providerId, selectedModel!.id)?.generation !== account.generation)) {
       return { ...result, ok: false, code: "stale_probe", detail: "The provider or its credential status changed. Test again." };
     }
     if (result.ok && currentHold) clearProviderCredentialHold(this.#store, backendId, providerId);
+    if (account && result.ok) this.#keyCooldowns.delete(cooldownKey);
+    if (account?.holdGeneration && (result.httpStatus === 401 || result.httpStatus === 402
+      || result.httpStatus === 429 && result.code === "quota_exceeded")) {
+      saveProviderCredentialHold(this.#store, backendId, providerId, account.holdGeneration,
+        result.httpStatus === 401 ? "AUTH_INVALID" : "QUOTA_EXCEEDED", Date.now());
+    }
+    if (account && result.code === "rate_limited") this.#coolKey(backendId, providerId, account,
+      result.retryAfterMs ?? (result.httpStatus === 529 ? 120_000 : undefined));
     return result;
   }
 

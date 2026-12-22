@@ -12,6 +12,7 @@ import type { ProviderCatalogManager, ProviderDescriptor, ProviderInferenceRoute
 import { createEngineModelRelay, type EngineModelGrant, type EngineModelProcess } from "./extension-model-relay.js";
 import { ManagedAnthropicToolIds, supportsManagedAnthropicToolIdRepair } from "./managed-anthropic-tool-ids.js";
 import { estimateClaudeInputTokens, prepareClaudeResponsesRequest, writeClaudeResponse } from "./managed-claude-responses.js";
+import { isKeyBillingLimit, parseRetryAfterMs } from "./provider-connection-test.js";
 import { managedProviderFailure, readManagedProviderResponse } from "./managed-provider-response.js";
 import { createManagedResponsesSseRepair, createManagedSseRepair, type ManagedResponsesObserver } from "./managed-responses-sse-repair.js";
 import { prepareChatCompletion, writeResponsesFromChat } from "./responses-chat-bridge/transport.js";
@@ -746,7 +747,8 @@ export class ManagedProviderProxy {
       const assertCurrent = () => { this.#assertSmartOperation(state, operation); selected.assertCurrent?.(); };
       assertCurrent();
       if (!upstream.ok || upstream.body === null) {
-        await writeUpstreamFailure(upstream, response, signal, assertCurrent);
+        await writeUpstreamFailure(upstream, response, signal, assertCurrent, false,
+          path === "/responses" && !selected.native && selected.route ? { providers: this.#providers, route: selected.route } : undefined);
         return;
       }
       response.writeHead(upstream.status, {
@@ -898,7 +900,8 @@ export class ManagedProviderProxy {
       };
       assertCurrent();
       if (!upstream.ok || upstream.body === null) {
-        await writeUpstreamFailure(upstream, response, signal, assertCurrent, state.protocol === "anthropic-messages");
+        await writeUpstreamFailure(upstream, response, signal, assertCurrent, state.protocol === "anthropic-messages",
+          suffix === "" && route.api === "openai-responses" ? { providers: this.#providers, route } : undefined);
         return;
       }
       response.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" });
@@ -1266,9 +1269,11 @@ async function writeUpstreamFailure(
   response: ServerResponse,
   signal: AbortSignal,
   assertCurrent: () => void,
-  anthropic = false
+  anthropic = false,
+  account?: { providers: ProviderCatalogManager; route: ProviderInferenceRoute }
 ): Promise<void> {
   const upstreamStatus = upstream.status;
+  let billing = upstreamStatus === 402;
   const recognizedStatus = upstreamStatus >= 400 && upstreamStatus <= 599;
   let error: { type: string; code?: string; message: string } | undefined;
   if (recognizedStatus && upstream.body !== null) {
@@ -1278,6 +1283,7 @@ async function writeUpstreamFailure(
         body: upstream.body, sse: false, maximumBytes: UPSTREAM_ERROR_BODY_BYTES, signal: readSignal, assertCurrent
       })) {
         const root: unknown = JSON.parse(text);
+        if (upstreamStatus === 429) billing = isKeyBillingLimit(root);
         const failure = managedProviderFailure(isPlainRecord(root) ? root["error"] : undefined, upstreamStatus);
         if (failure === undefined) break;
         const type = failure.code === "context_length_exceeded" ? "invalid_request_error"
@@ -1291,6 +1297,12 @@ async function writeUpstreamFailure(
   }
   signal.throwIfAborted();
   assertCurrent();
+  if (account && [401, 402, 429, 529].includes(upstreamStatus)) {
+    const delay = parseRetryAfterMs(upstream.headers.get("retry-after"), Date.now());
+    account.providers.observeKeyRejection(account.route,
+      upstreamStatus === 401 ? "AUTH_INVALID" : billing ? "QUOTA_EXCEEDED" : "RATE_LIMITED",
+      delay ?? (upstreamStatus === 529 ? 120_000 : undefined));
+  }
   fail(response, recognizedStatus ? upstreamStatus : 502, error, anthropic);
 }
 
