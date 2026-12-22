@@ -1,23 +1,25 @@
-export const mobileFileTextMaximumLines = 5_000;
+export const mobileFileTextLineCharacters = 4_096;
 
 export function normalizeMobileFileText(text: string): string {
   return text.replace(/\r\n?/gu, "\n");
 }
 
+/** The Host already bounded the preview. Limit layout cost per native row, keeping every supplied line. */
 export function mobileFileTextSource(text: string): {
   readonly lines: readonly string[];
-  readonly clipped: boolean;
-  readonly text: string;
+  readonly shortenedLines: boolean;
   readonly normalizedText: string;
-  readonly totalLines: number;
 } {
   const normalizedText = normalizeMobileFileText(text);
   const lines = normalizedText === "" ? [] : normalizedText.split("\n");
-  const clipped = lines.length > mobileFileTextMaximumLines;
-  let end = text.length;
-  if (clipped) {
-    const breaks = /\r\n?|\n/gu; let match: RegExpExecArray | null;
-    for (let line = 0; (match = breaks.exec(text)); line += 1) { if (line === mobileFileTextMaximumLines - 1) { end = match.index; break; } }
+  let shortenedLines = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (line.length <= mobileFileTextLineCharacters) continue;
+    const last = line.charCodeAt(mobileFileTextLineCharacters - 1);
+    const end = last >= 0xd800 && last <= 0xdbff ? mobileFileTextLineCharacters - 1 : mobileFileTextLineCharacters;
+    lines[index] = line.slice(0, end);
+    shortenedLines = true;
   }
-  return { lines: lines.slice(0, mobileFileTextMaximumLines), clipped, text: text.slice(0, end), normalizedText, totalLines: lines.length };
+  return { lines, normalizedText, shortenedLines };
 }

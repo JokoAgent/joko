@@ -421,7 +421,7 @@ describe("native file reading", () => {
     await act(async () => { root.unmount(); });
   });
 
-  it("renders Markdown and focuses lines beyond the bounded source list", async () => {
+  it("keeps the original Markdown focus and tail after switching to source past row 5000", async () => {
     const container = document.createElement("div");
     const root = createRoot(container);
     const text = "Introduction\r\n\r\n".repeat(2_500) + "## Closing note\r\nFinal paragraph";
@@ -445,9 +445,10 @@ describe("native file reading", () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
 
     await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click(); });
-    expect(native.list!.data).toHaveLength(5_000);
-    expect(container.textContent).toContain("Showing the first 5000 lines.");
-    expect(container.textContent).toContain("Line 5001 is outside this preview.");
+    expect(native.list!.data).toHaveLength(5_002);
+    expect(native.list!.data.at(-1)).toBe("Final paragraph");
+    expect(container.textContent).toContain("Line 5001");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.querySelector("[data-document]")).toBeNull();
 
     await act(async () => { root.render(createElement(MobileFileTextPreview, { ...props,
@@ -479,12 +480,16 @@ describe("native file reading", () => {
     navigate("about:blank#section"); expect(loadRequest).toHaveBeenLastCalledWith(true, "about:blank#section", 7);
     expect(native.openURL).not.toHaveBeenCalled(); expect(native.canOpenURL).not.toHaveBeenCalled();
     await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click(); });
-    expect(native.list!.data).toHaveLength(5_000); expect(container.textContent).toContain("first 5000 lines");
+    expect(native.list!.data).toHaveLength(5_003);
+    expect(native.list!.data.at(-1)).toContain(">Go</button>");
+    expect(container.textContent).not.toContain("first 5000 lines");
     navigate("about:blank#late"); expect(loadRequest).toHaveBeenLastCalledWith(false, "about:blank#late", 7);
     await act(async () => { root.render(createElement(MobileFileTextPreview, { preview: { ...preview, truncated: true }, colors, locale: "en" })); });
     await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Rendered"]')!.click(); });
     expect(container.querySelector("[data-document]")).toBeNull(); expect(container.textContent).toContain("requires a complete file");
-    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click(); }); expect(native.list!.data).toHaveLength(5_000);
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click(); });
+    expect(native.list!.data).toHaveLength(5_003);
+    expect(container.textContent).toContain("Preview is truncated");
     await act(async () => { root.unmount(); });
   });
 
@@ -558,12 +563,35 @@ describe("native file reading", () => {
     await act(async () => { root.unmount(); });
   });
 
-  it("limits actual source rows and reports a focus outside them, using canonical filename rather than a display title", async () => {
+  it("keeps all supplied lines past 100k characters and limits only oversized native rows without splitting emoji", async () => {
+    const container = document.createElement("div"); const root = createRoot(container);
+    const rows = Array.from({ length: 10_005 }, (_, i) => "Line with content " + i);
+    const render = async () => { await act(async () => { root.render(createElement(MobileFileTextPreview, {
+      preview: { ...base, text: rows.join("\r\n"), totalLines: rows.length, focusLine: rows.length }, colors, locale: "en"
+    })); }); };
+    await render();
+    expect(native.list!.data).toEqual(rows);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    rows[0] = "A".repeat(4_095) + "😀B";
+    rows[1] = "B".repeat(5_000);
+    await render();
+    expect(native.list!.data).toHaveLength(rows.length);
+    expect(native.list!.data.slice(0, 2)).toEqual(["A".repeat(4_095), "B".repeat(4_096)]);
+    expect(native.list!.data.at(-1)).toBe(rows.at(-1));
+    expect(container.textContent).toContain("4096");
+    expect(container.textContent).not.toContain("Preview is truncated");
+    await act(async () => { root.unmount(); });
+  });
+
+  it("shows all source rows with a valid deep focus and uses the canonical filename rather than a display title", async () => {
     const container = document.createElement("div"); const root = createRoot(container);
     const preview = { ...base, title: "spoof.md", text: Array.from({ length: 5_002 }, (_, i) => "row " + i).join("\n"), totalLines: 5_002, focusLine: 5_001 };
     await act(async () => { root.render(createElement(MobileFileTextPreview, { preview, colors, locale: "en" })); });
-    expect(native.list!.data).toHaveLength(5_000); expect(container.textContent).toContain("Showing the first 5000 lines.");
-    expect(container.textContent).toContain("Line 5001 is outside this preview."); expect(container.querySelector('[aria-label="Rendered"]')).toBeNull();
+    expect(native.list!.data).toHaveLength(5_002);
+    expect(native.list!.data.at(-1)).toBe("row 5001");
+    expect(container.textContent).toContain("Line 5001");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Rendered"]')).toBeNull();
     await act(async () => { root.render(createElement(MobileFileTextPreview, { preview: { ...base, text: "", totalLines: 0 }, colors, locale: "en" })); });
     expect(container.textContent).toContain("(empty file)"); await act(async () => { root.unmount(); });
   });

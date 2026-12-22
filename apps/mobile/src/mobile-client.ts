@@ -118,7 +118,7 @@ import {
 } from "./mobile-session-origin";
 import { buildMobileMessageDeepLink, buildMobileTaskDeepLink, parseMobileNativeIntent } from "./mobile-native-intent";
 import { awaitMobileMarkdownResourceRead, MobileMarkdownResourceReader, type MobileMarkdownResourceContext, type MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
-import { mobileFileTextSource, normalizeMobileFileText } from "./mobile-file-text-source";
+import { normalizeMobileFileText } from "./mobile-file-text-source";
 import { MobileFileHtmlReader, type MobileFileHtmlContext, type MobileFileHtmlDescriptor } from "./mobile-file-html-reader";
 import { isMobileHtmlDocumentPath, mobileFileHtmlComplete } from "./mobile-file-html";
 import { HtmlResourceBudgetError } from "./mobile-file-html-resources";
@@ -9738,7 +9738,7 @@ export class MobileClient {
     source.assertCurrent(signal);
     await this.#readFilesPager(() => source.revalidate(signal), signal);
     source.assertCurrent(signal);
-    return { kind: "source", text: mobileFileTextSource(preview.text).text, assertCurrent: (effectSignal) => { signal.throwIfAborted(); source.assertCurrent(effectSignal); } };
+    return { kind: "source", text: preview.text, assertCurrent: (effectSignal) => { signal.throwIfAborted(); source.assertCurrent(effectSignal); } };
   }
 
   async addFileTextQuoteToComposer(preview: Extract<MobileFilePreview, { kind: "text" }>, selectedText: string, signal: AbortSignal): Promise<void> {

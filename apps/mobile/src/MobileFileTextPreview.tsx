@@ -14,7 +14,7 @@ import type { MobileMarkdownResourceDescriptor } from "./mobile-markdown-resourc
 import { useMobilePreviewResourceLifecycle } from "./use-mobile-preview-resource-lifecycle";
 import richRuntime from "./rich-markdown-runtime.richjs";
 import drawioRuntime from "./drawio-viewer-runtime.drawiojs";
-import { mobileFileTextMaximumLines, mobileFileTextSource } from "./mobile-file-text-source";
+import { mobileFileTextLineCharacters, mobileFileTextSource } from "./mobile-file-text-source";
 import { MobileFileHtmlPreview, type MobileFileHtmlClient } from "./MobileFileHtmlPreview";
 import { mobileRadius } from "./mobile-surface-style";
 
@@ -71,9 +71,8 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   const view = renderable ? selectedView : "source";
   useEffect(() => { onViewChange?.(view); }, [onViewChange, view]);
   const visibleSource = useMemo(() => mobileFileTextSource(preview.text), [preview.text]); const lines = visibleSource.lines;
-  const focusLineLimit = view === "rendered" && markdown && !html ? visibleSource.totalLines : lines.length;
   const focusIndex = preview.startByte === 0n && preview.focusLine && Number.isSafeInteger(preview.focusLine)
-    && preview.focusLine > 0 && preview.focusLine <= focusLineLimit ? preview.focusLine - 1 : undefined;
+    && preview.focusLine > 0 && preview.focusLine <= lines.length ? preview.focusLine - 1 : undefined;
   const list = useRef<FlatList<string>>(null); const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const alive = useRef(true); const jumped = useRef(false); const retries = useRef(0); const focusY = useRef(0);
   const focus = useCallback(() => { if (alive.current && focusIndex !== undefined) list.current?.scrollToIndex({
@@ -92,8 +91,8 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   };
   return <View style={styles.fill}>
     {preview.truncated && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "preview.truncated")}</Text>}
-    {visibleSource.clipped && view === "source" && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.muted }]}>
-      {mobileMessage(locale, "files.preview.lineLimit", { count: mobileFileTextMaximumLines })}</Text>}
+    {visibleSource.shortenedLines && view === "source" && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.muted }]}>
+      {mobileMessage(locale, "files.preview.longLines", { count: mobileFileTextLineCharacters })}</Text>}
     {preview.focusLine && <Text accessibilityRole={focusIndex === undefined ? "alert" : "text"} style={[styles.notice, { color: colors.muted }]}>
       {mobileMessage(locale, focusIndex === undefined ? "preview.lineOutsideWindow" : "preview.focusLine", { line: preview.focusLine })}</Text>}
     {renderable && <View style={[styles.toolbar, { borderColor: colors.border }]}>
@@ -104,10 +103,10 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
       </Pressable>)}
     </View>}
     {view === "source" && actions && <View style={styles.toolbar}>
-      <Pressable accessibilityRole="button" disabled={actions.busy || !visibleSource.text} accessibilityState={{ disabled: actions.busy || !visibleSource.text }}
-        accessibilityLabel={mobileMessage(locale, preview.truncated || visibleSource.clipped ? "files.preview.copyPreviewSource" : "files.preview.copySource")}
+      <Pressable accessibilityRole="button" disabled={actions.busy || !preview.text} accessibilityState={{ disabled: actions.busy || !preview.text }}
+        accessibilityLabel={mobileMessage(locale, preview.truncated ? "files.preview.copyPreviewSource" : "files.preview.copySource")}
         onPress={actions.copySource} style={styles.mode}>
-        <Text style={{ color: actions.busy ? colors.muted : colors.accent }}>{mobileMessage(locale, preview.truncated || visibleSource.clipped ? "files.preview.copyPreviewSource" : "files.preview.copySource")}</Text>
+        <Text style={{ color: actions.busy ? colors.muted : colors.accent }}>{mobileMessage(locale, preview.truncated ? "files.preview.copyPreviewSource" : "files.preview.copySource")}</Text>
       </Pressable>
     </View>}
     {view === "rendered" && lines.length === 0 && <Text style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "preview.emptyFile")}</Text>}

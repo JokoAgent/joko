@@ -17132,11 +17132,11 @@ describe("native current-task Files ownership", () => {
     expect(perform).not.toHaveBeenCalled();
   });
 
-  it("quotes canonical selected file text into the retained draft and copies only displayed source with exact BOM and line endings", async () => {
-    const body = "\uFEFF# First\r\n" + Array.from({ length: 5_001 }, (_, i) => "Row " + i).join("\r\n");
+  it("quotes canonical selected file text into the retained draft and copies all supplied source with exact BOM and line endings", async () => {
+    const body = "\uFEFF# First\r\n" + "long".repeat(1_100) + "\r\n" + Array.from({ length: 5_001 }, (_, i) => "Row " + i).join("\r\n");
     const f = await textActionFixture(body); f.drafts.composer.save(f.identity, plainTextMobileComposerDraft("Question"));
     const copy = await f.app.prepareFileTextSourceCopy(f.preview, new AbortController().signal);
-    expect(copy.text).toBe(body.split("\r\n").slice(0, 5_000).join("\r\n")); copy.assertCurrent();
+    expect(copy.text).toBe(body); copy.assertCurrent();
     await f.app.addFileTextQuoteToComposer(f.preview, "Selected 😀 text\r\nsecond", new AbortController().signal);
     const saved = await f.drafts.composer.read(f.identity);
     expect(saved?.atoms).toMatchObject([{ kind: "file-quote", sourceSessionId: "session", sourcePath: "docs/README.md", text: "Selected 😀 text\nsecond" }]);
