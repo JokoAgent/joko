@@ -121,6 +121,7 @@ import {
   defaultNewSessionSelection,
   dialogueBackends,
   newSessionTargets,
+  newSessionModelDefaults,
   newSessionSelectionValue,
   parseNewSessionSelection,
   resolveNewSessionExecutionOptions,
@@ -249,6 +250,12 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       && candidate.capabilities.get("input.text")?.supported === true;
   });
   const eligibleDialogueBackends = dialogueBackends(snapshot.backends, snapshot.settings.backendSettings);
+  const pickerOwnerId = modelPreferenceOwnerId(controller.state.activeProfile?.serverId);
+  const suggestions = useMemo(() => newSessionModelDefaults(snapshot, readModelPickerOwnerPreferences(pickerOwnerId)),
+    [pickerOwnerId, snapshot.backends, snapshot.providers, snapshot.models, snapshot.settings.backendSettings]);
+  // A suggested subscription must not move an existing project or override a configured Backend default.
+  const suggestedDialogue = activeTargets.length === 0 && !snapshot.settings.backendSettings.some(setting =>
+    setting.model && setting.backendId === eligibleDialogueBackends[0]?.id) ? suggestions.preferredBackendId : undefined;
   const requestedTargetSelection: NewSessionDraftSelection | undefined = initialTargetId === undefined
     ? undefined
     : { kind: "target", targetId: initialTargetId };
@@ -257,7 +264,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     ? { kind: "dialogue", backendId: initialDialogueBackendId }
     : undefined);
   const [selection, setSelection] = useState<NewSessionDraftSelection | undefined>(() => requestedSelection ?? defaultNewSessionSelection(activeTargets, eligibleDialogueBackends,
-    readAppDefaultModelPreference(controller.state.activeProfile?.serverId).current?.backendId));
+    readAppDefaultModelPreference(controller.state.activeProfile?.serverId).current?.backendId ?? suggestedDialogue));
   const [projectEditorOpen, setProjectEditorOpen] = useState(false);
   const [projectEditorInitialDirectory, setProjectEditorInitialDirectory] = useState<string>();
   const [projectCreatePending, setProjectCreatePending] = useState(false);
@@ -837,14 +844,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const catalogSelectedModel = execution.selectedModel ?? snapshot.models.find((model) => model.backendId === backend?.id
     && modelKeyFor(model.providerId, model.modelId) === modelKey);
   const selectedModel = catalogSelectedModel?.source?.grouped ? { ...catalogSelectedModel, available: false } : catalogSelectedModel;
-  const pickerOwnerId = modelPreferenceOwnerId(controller.state.activeProfile?.serverId);
   const appDefault = useAppDefaultModelPreference(pickerOwnerId).current;
   const appDefaultKey = JSON.stringify([pickerOwnerId, appDefault]);
   const observedAppDefault = useRef(appDefaultKey);
   const remoteAppDefaultRef = useRef<AppDefaultModelRouteValue | undefined>(undefined);
   const pickerBackendDefaults = snapshot.settings.backendSettings.find((settings) => settings.backendId === backend?.id);
   const pickerDefaultModel = pickerBackendDefaults?.model === undefined
-    ? execution.availableModels[0]
+    ? backend === undefined ? undefined : suggestions.byBackend.get(backend.id)
     : execution.availableModels.find((model) =>
         model.providerId === pickerBackendDefaults.model?.providerId && model.modelId === pickerBackendDefaults.model.modelId);
   const pickerDefaultSelection: ModelPickerSelection | undefined = pickerDefaultModel === undefined ? undefined : {
@@ -1289,7 +1295,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setDraftError(undefined);
     remoteAppDefaultRef.current = undefined;
     setSelection(requestedSelection ?? defaultNewSessionSelection(activeTargets, eligibleDialogueBackends,
-      readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current?.backendId));
+      readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current?.backendId ?? suggestedDialogue));
     if (!contactsOwnerCurrent) {
       setDraftError(translatorRef.current("contacts.organizeOriginalNode"));
       return;
@@ -1340,7 +1346,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         } else setRecommendationReturn(suggestion);
       }
       const preferredBackend = (remoteAppDefaultRef.current
-        ?? readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current)?.backendId;
+        ?? readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current)?.backendId ?? suggestedDialogue;
       const restoredSelection = draft === undefined
         ? requestedSelection ?? defaultNewSessionSelection(activeTargets, eligibleDialogueBackends, preferredBackend)
         : requestedSelection
@@ -1459,7 +1465,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       : parseNewSessionSelection(selectionKey, projectTargets, eligibleDialogueBackends);
     if (stillValid !== undefined) return;
     const fallback = defaultNewSessionSelection(activeTargets, eligibleDialogueBackends,
-      readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current?.backendId);
+      readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current?.backendId ?? suggestedDialogue);
     if (fallback === undefined && selection === undefined) return;
     setSelection(fallback);
     setStartKind("fresh");
@@ -1548,7 +1554,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         modelFor(configuredDefault), snapshot.providers).available;
     const defaultRoute = useConfiguredDefault ? configuredDefault : preferredModel ?? configuredDefault;
     const defaultModel = defaultRoute === undefined
-      ? availableOptions.availableModels[0]
+      ? suggestions.byBackend.get(backend.id)
       : modelFor(defaultRoute);
     const options = resolveNewSessionExecutionOptions(backend, snapshot.models, defaultModel === undefined ? "" : modelKeyFor(defaultModel.providerId, defaultModel.modelId));
     const initialModelChoice = options.modelSwitchSupported ? options.selectedModel : undefined;

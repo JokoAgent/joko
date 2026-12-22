@@ -682,7 +682,7 @@ jobs:
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'reconciles required-thinking|reconciles optional-thinking'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/generation-smoke.test.ts -t 'restores the switched Pi reasoning'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/voice-conversation/model-purpose.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/new-session-options.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/new-session-options.test.ts src/components/NewSessionPage.app-default-model.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-runtime-controls.test.ts -t 'current Backend text routes'
       - name: Verify a completed Nightly review across a host restart
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

@@ -1,5 +1,7 @@
 import type { AppSnapshot, BackendView, ModelView, NewSessionDraftSelection, PermissionMode, TargetView } from "../model.js";
 import { isRoutableConversationModel } from "../model-capabilities.js";
+import { isModelVisible, type ModelPickerOwnerPreferences } from "../model-picker-preferences.js";
+import { modelSourceAccess } from "../model-source-access.js";
 import { modelSourceSelectable } from "../model-source-catalog.js";
 import { advertisedPermissionModes } from "./backend-control-capabilities.js";
 
@@ -41,6 +43,40 @@ export function resolveNewSessionExecutionOptions(backend: BackendView | undefin
     permissionSelectable: backend?.capabilities.get("permission.modes")?.supported === true && permissionModes.length > 1,
     planModeSupported: backend?.capabilities.get("plan_mode")?.supported === true
   };
+}
+
+const nativeSubscriptionDefaults = [
+  { backendId: "codex", providerId: "openai", models: ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.2-sol"]
+    .flatMap(id => [id, "chatgpt/" + id]) },
+  { backendId: "claude-code", providerId: "claude-code", models: ["claude-opus-5-5", "anthropic/claude-opus-5-5"] }
+];
+
+/** Suggestions for fresh tasks only. Keep the actual provider and model ID from this Home. */
+export function newSessionModelDefaults(snapshot: Pick<AppSnapshot, "models" | "providers" | "backends" | "settings">,
+  preferences: Pick<ModelPickerOwnerPreferences, "visibility">) {
+  const available = dialogueBackends(snapshot.backends, snapshot.settings.backendSettings)
+    .filter(backend => backend.capabilities.get("model.switch")?.supported);
+  const candidates = new Map(available.map(backend => [backend.id, resolveNewSessionExecutionOptions(backend, snapshot.models, "")
+    .availableModels.filter(model => isModelVisible(preferences, backend.id, model.providerId, model.modelId, model.defaultVisible)
+      && modelSourceAccess(backend, model, model, snapshot.providers).available)]));
+  const byBackend = new Map<string, ModelView>();
+  let preferredBackendId: string | undefined;
+  for (const { backendId, providerId, models } of nativeSubscriptionDefaults) {
+    const source = snapshot.providers.find(provider => provider.backendId === backendId && provider.id === providerId);
+    if (!source || source.kind !== "subscription" || source.ownerManaged || source.routingEnabled === false
+      || source.authenticationState !== "authenticated") continue;
+    const entries = candidates.get(backendId)?.filter(model => model.providerId === providerId
+      && (model.source === undefined || model.source.kind === "local")
+      && (model.providerAccessKind === undefined || model.providerAccessKind === "subscription"));
+    if (!entries?.length) continue;
+    const selected = models.map(id => entries.find(model => model.modelId === id)).find(model => model !== undefined) ?? entries[0]!;
+    byBackend.set(backendId, selected);
+    preferredBackendId ??= backendId;
+  }
+  for (const [backendId, entries] of candidates) {
+    if (!byBackend.has(backendId) && entries[0]) byBackend.set(backendId, entries[0]);
+  }
+  return { byBackend, preferredBackendId };
 }
 
 export function newSessionTargets(

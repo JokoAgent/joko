@@ -6,7 +6,7 @@ import type { AppController } from "../controller.js";
 import { plainTextToComposerDocument } from "../composer-quote-document.js";
 import { emptySnapshot, type AppSnapshot, type ModelView, type NewSessionLocalDraft } from "../model.js";
 import { readAppDefaultModelPreference, setAppDefaultModelPreference } from "../app-default-model-preferences.js";
-import { setModelConfiguration, resetModelPickerPreferencesForTests } from "../model-picker-preferences.js";
+import { setModelConfiguration, setModelVisible, resetModelPickerPreferencesForTests } from "../model-picker-preferences.js";
 import { NewSessionPage } from "./NewSessionPage.js";
 
 type EditorProps = ComponentProps<typeof import("./ComposerRichTextEditor.js").ComposerRichTextEditor>;
@@ -48,6 +48,57 @@ it("does not replace a newly selected project when an older model source project
   await act(async () => finish("late-source-target"));
   expect(readAppDefaultModelPreference("node").current?.backendId).toBe("primary");
   expect(save).not.toHaveBeenLastCalledWith(expect.objectContaining({ selection: { kind: "target", targetId: "late-source-target" } }));
+});
+
+it.each([
+  ["fresh", "codex", "openai", "chatgpt/gpt-6.3-astra"],
+  ["hidden", "codex", "openai", "gpt-6.2-astra"],
+  ["fallback", "codex", "openai", "gpt-6.2-sol"],
+  ["expired", "claude-code", "claude-code", "claude-opus-5-5"],
+  ["proxy", "claude-code", "claude-code", "claude-opus-5-5"],
+  ["remembered", "other", "provider", "first"]
+] as const)("seeds a new dialogue only from eligible subscriptions and respects the Home selection (%s)", async (scenario, backendId, providerId, modelId) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const native = (backendId: string, id: string): AppSnapshot["providers"][number] => ({
+    backendId, id, name: id, kind: "subscription", compatibility: backendId === "codex" ? "openaiResponses" : "anthropic",
+    authenticationState: "authenticated", endpoint: "", ownerManaged: false, supportsLogin: false, loginMethods: [],
+    supportsLogout: false, supportsRefresh: false, credentialSurfaces: [], capabilities: new Set()
+  });
+  const snapshot: AppSnapshot = {
+    ...emptySnapshot(),
+    backends: ["other", "claude-code", "codex"].map(id => ({
+      id, name: id, version: "1", health: "healthy", instanceGeneration: 1,
+      capabilities: new Map(["input.text", "model.switch", "model.effort"].map(name => [name, { name, supported: true, options: [] }]))
+    })),
+    providers: [native("claude-code", "claude-code"), { ...native("codex", "openai"),
+      authenticationState: scenario === "expired" ? "expired" : "authenticated", ownerManaged: scenario === "proxy" }],
+    models: [model("other", "first"),
+      ...["older", "claude-opus-5-5"].map(id => ({ ...model("claude-code", id), providerId: "claude-code" })),
+      ...["older", "gpt-6.2-sol", "gpt-6.2-astra", "chatgpt/gpt-6.3-astra"].map(id => ({
+        ...model("codex", id), providerId: "openai", metadata: { defaultEffort: "high" },
+        routingEnabled: scenario !== "fallback" || !id.endsWith("-astra")
+      }))]
+  };
+  if (scenario === "hidden") setModelVisible("node", "codex", "openai", "chatgpt/gpt-6.3-astra", false);
+  if (scenario === "remembered") setAppDefaultModelPreference("node", {
+    backendId: "other", providerId: "provider", modelId: "first", effort: "low", fastMode: false
+  });
+  const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
+  const controller = { state: { activeProfile: { id: "connection", serverId: "node", origin: "http://127.0.0.1", deviceId: "device" },
+    snapshot, route: { kind: "newSession" }, navigationRevision: 1, connectionState: "connected",
+    preferences: { locale: "en", newSessionWorktreeEnabled: false } },
+    readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: save,
+    listTargetWorktreeSources: vi.fn(async () => []), refreshProviderModels: vi.fn(async () => undefined)
+  } as unknown as AppController;
+  const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+  roots.push(root);
+  await act(async () => root.render(<NewSessionPage controller={controller} snapshot={snapshot} navigationOpen
+    t={key => key} onOpenNavigation={() => undefined} onClose={() => undefined} onSubmit={vi.fn()} />));
+  const effort = backendId === "codex" ? "high" : "low";
+  await vi.waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
+    selection: { kind: "dialogue", backendId }, providerId, modelId, effort
+  })));
+  expect(readAppDefaultModelPreference("node").current).toMatchObject({ backendId, providerId, modelId, effort });
 });
 
 it("initializes a future task from exact model effort preferences only when no explicit default exists", async () => {
