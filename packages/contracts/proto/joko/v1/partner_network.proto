@@ -155,6 +155,9 @@ message PartnerNetworkSnapshot {
   bool thread_following = 9;
   bool reader_state_supported = 10;
   PartnerNetworkPlanCandidates plan_candidates = 11;
+  // Present for a forward main-timeline window, including a zero read cursor.
+  optional uint64 reading_after_sequence = 12;
+  optional uint64 next_after_sequence = 13;
 }
 message PartnerNetworkExecution {
   string id = 1;
@@ -190,7 +193,14 @@ message PreviewPartnerNetworkRequest { string invitation = 1; }
 message PreviewPartnerNetworkResponse { PartnerNetworkRoom room = 1; PartnerNetworkLink link = 2; }
 message JoinPartnerNetworkRequest { string operation_id = 1; string invitation = 2; string display_name = 3; }
 message JoinPartnerNetworkResponse { PartnerNetworkRoom room = 1; }
-message GetPartnerNetworkRequest { string room_id = 1; string join_id = 2; uint64 before_sequence = 3; string thread_root_id = 4; }
+message GetPartnerNetworkRequest {
+  string room_id = 1;
+  string join_id = 2;
+  uint64 before_sequence = 3;
+  string thread_root_id = 4;
+  bool from_unread = 5;
+  optional uint64 after_sequence = 6;
+}
 message GetPartnerNetworkResponse { PartnerNetworkSnapshot snapshot = 1; }
 message ReadPartnerNetworkFailuresRequest { string room_id = 1; string join_id = 2; repeated string source_message_ids = 3; }
 message ReadPartnerNetworkFailuresResponse {
@@ -290,7 +300,14 @@ message PublishPartnerNetworkActorResponse { PartnerNetworkMessage message = 1; 
 message GetPartnerNetworkExecutionResponse { PartnerNetworkExecution execution = 1; PartnerNetworkSnapshot snapshot = 2; }
 message PartnerNetworkGuestServiceInvitePartnerNetworkRequest { string operation_id = 1; string room_id = 2; uint64 expected_revision = 3; bool reusable = 4; uint64 lifetime_ms = 5; string join_id = 6; }
 message PartnerNetworkGuestServiceInvitePartnerNetworkResponse { PartnerNetworkLink link = 1; string invitation = 2; }
-message PartnerNetworkGuestServiceGetPartnerNetworkRequest { string room_id = 1; string join_id = 2; uint64 before_sequence = 3; string thread_root_id = 4; }
+message PartnerNetworkGuestServiceGetPartnerNetworkRequest {
+  string room_id = 1;
+  string join_id = 2;
+  uint64 before_sequence = 3;
+  string thread_root_id = 4;
+  bool from_unread = 5;
+  optional uint64 after_sequence = 6;
+}
 message PartnerNetworkGuestServiceGetPartnerNetworkResponse { PartnerNetworkSnapshot snapshot = 1; }
 message PartnerNetworkGuestServiceReadPartnerNetworkFailuresRequest { string room_id = 1; string join_id = 2; repeated string source_message_ids = 3; }
 message PartnerNetworkGuestServiceReadPartnerNetworkFailuresResponse { repeated PartnerNetworkExecution executions = 1; }

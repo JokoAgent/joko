@@ -1056,6 +1056,43 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(sent); expect(uploadCount).toBe(1); expect(materialize).toHaveBeenCalledOnce();
     expect(resumed.element.querySelector("textarea")!.value).toBe("Keep this newer draft");
   });
+  it("anchors a short main timeline at the original incoming divider after the owner's earlier row", async () => {
+    const f = setup();
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: { ...room, unread: true, readSequence: 1n },
+      messages: [{ id: "sent", text: "mine", sequence: 2n, authorId: "human" }, { id: "incoming", text: "to read", authorId: "partner", sequence: 3n }] } }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { await settle(); });
+    const row = view.element.querySelector(".partner-network-unread-divider");
+    expect(row?.textContent).toBe("New messages");
+    expect(row?.parentElement?.textContent).toContain("to read");
+    expect(row?.parentElement?.textContent).not.toContain("mine");
+  });
+  it("reads a long main timeline forward from its original cursor and refreshes tombstones without marking the unseen tail", async () => {
+    const f = setup();
+    let deleted = false;
+    f.api.getPartnerNetwork.mockImplementation(async query => {
+      const after = query.fromUnread ? 0n : query.afterSequence;
+      const sequence = (after ?? 200n) + 1n;
+      return create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+        room: { ...room, unread: true, readSequence: 0n }, readingAfterSequence: after,
+        nextAfterSequence: after === undefined ? undefined : sequence,
+        messages: [{ id: "m" + sequence, sequence, authorId: "partner", text: "Unread row " + sequence, deleted: deleted && sequence === 1n }] } });
+    });
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { await settle(); });
+    expect(view.element.textContent).not.toContain("New messages");
+    expect(view.element.textContent).toContain("Unread row 1");
+    expect(view.element.textContent).not.toContain("Unread row 201");
+    deleted = true;
+    await act(async () => { button("Read next messages", view.element).click(); await settle(); });
+    expect(view.element.textContent).toContain("Unread row 2");
+    expect(view.element.textContent).not.toContain("Unread row 1");
+    expect(f.api.managePartnerNetwork.mock.calls.some(([request]) => request.action === "mark-read")).toBe(false);
+    await act(async () => { button("Jump to latest", view.element).click(); await settle(); });
+    expect(view.element.textContent).toContain("Unread row 201");
+    expect(view.element.textContent).not.toContain("Read next messages");
+  });
   it("keeps local companion diagnostics out of shares and copies only the matched lease on demand", async () => {
     const f = setup(), writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));

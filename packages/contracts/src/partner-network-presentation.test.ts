@@ -1,7 +1,8 @@
 import { create } from "@bufbuild/protobuf";
 import { expect, it, vi } from "vitest";
+import { readPartnerNetworkWindow } from "./partner-network-reading.js";
 import { partnerNetworkFailureViews, partnerNetworkFailureDetails } from "./partner-network-failure-projection.js";
-import { PartnerNetworkActorSchema, PartnerNetworkRoomSchema, ReadPartnerNetworkFailuresResponseSchema } from "./gen/joko/v1/partner_network_pb.js";
+import { PartnerNetworkActorSchema, PartnerNetworkRoomSchema, GetPartnerNetworkResponseSchema, ReadPartnerNetworkFailuresResponseSchema } from "./gen/joko/v1/partner_network_pb.js";
 import { canChangePartnerMemberPhoto, orderPartnerNetworkMembers, readPartnerMemberPhoto } from "./partner-network.js";
 import { PartnerNetworkReactions, PartnerReactionRecents } from "./partner-network-reactions.js";
 
@@ -80,4 +81,24 @@ it("ties local failure details to the source, actor, lease and current owner aut
   room.availability = "available"; room.members[1]!.accessRevision = 8n; expect(details()).toBeUndefined();
   room.members[1]!.accessRevision = 7n; room.members[1]!.ownerId = "other"; expect(details()).toBeUndefined();
   room.members[1]!.ownerId = "owner"; room.members[0]!.state = "left"; expect(details()).toBeUndefined();
+});
+
+it("keeps a zero unread origin across polls and rejects forward gaps, swapped owners and stale pages", async () => {
+  const page = (after?: bigint, selfId = "me", availability = "available") => create(GetPartnerNetworkResponseSchema, { snapshot: {
+    room: { id: "room", selfId, availability }, readingAfterSequence: after, nextAfterSequence: after === undefined ? undefined : after + 1n,
+    messages: [{ id: String(after), sequence: (after ?? 99n) + 1n }]
+  } });
+  const first = await readPartnerNetworkWindow(async query => page(query.fromUnread ? 0n : undefined), undefined, "refresh", true);
+  expect(first.window).toEqual({ after: [0n], next: 1n });
+  const forward = await readPartnerNetworkWindow(async query => page(query.afterSequence), first.window, "next", true);
+  expect(forward.snapshot?.messages.map(row => row.sequence)).toEqual([1n, 2n]);
+  await expect(readPartnerNetworkWindow(async () => page(), forward.window, "refresh", true)).rejects.toThrow();
+  await expect(readPartnerNetworkWindow(async query => page(query.afterSequence, query.afterSequence ? "other" : "me"), first.window, "next", true)).rejects.toThrow();
+  const invalid = page(0n); invalid.snapshot!.nextAfterSequence = 0n;
+  await expect(readPartnerNetworkWindow(async () => invalid, undefined, "refresh", true)).rejects.toThrow();
+  const denied = await readPartnerNetworkWindow(async query => page(query.afterSequence, "me", query.afterSequence ? "denied" : "available"), first.window, "next", true);
+  expect(denied.snapshot?.room?.availability).toBe("denied");
+  expect(denied.window).toBeUndefined();
+  const olderHost = await readPartnerNetworkWindow(async () => page(), undefined, "refresh", true);
+  expect(olderHost.snapshot?.messages.map(row => row.sequence)).toEqual([100n]);
 });

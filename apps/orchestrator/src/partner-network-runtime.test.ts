@@ -799,6 +799,22 @@ describe("Built-in conversation authority and execution", () => {
     for (let index = 0; index < 105; index++) { sources.push(f.host.send(create(contract.SendPartnerNetworkRequestSchema, { operationId: `history-${index}`, roomId: f.room.id, text: `Loaded ${index}`, mentions: [actor.id] }), actor.ownerId)); fail(); }
     const root = sources[0]!, thread = f.host.send(create(contract.SendPartnerNetworkRequestSchema, { operationId: "old-thread", roomId: f.room.id, threadRootId: root.id, text: "Old thread input", mentions: [actor.id] }), actor.ownerId); fail();
     const page = (await f.owner.getPartnerNetwork({ roomId: f.room.id })).snapshot!; expect(page.messages.some(message => message.id === root.id)).toBe(false);
+    const forward = (input: Partial<Pick<contract.GetPartnerNetworkRequest, "fromUnread" | "beforeSequence" | "afterSequence" | "threadRootId">>) => f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema,
+      { roomId: f.room.id, joinId: f.joined.joinId, ...input }), authority());
+    const first = await forward({ fromUnread: true });
+    expect(first.readingAfterSequence).toBe(first.room?.readSequence);
+    expect(first.messages).toHaveLength(50);
+    expect(first.nextAfterSequence).toBe(first.messages.at(-1)?.sequence);
+    const second = await forward({ afterSequence: first.nextAfterSequence });
+    expect(second.messages).toHaveLength(50);
+    const last = await forward({ afterSequence: second.nextAfterSequence });
+    expect(last.nextAfterSequence).toBeUndefined();
+    expect(last.room?.readSequence).toBe(first.room?.readSequence);
+    const main = [...first.messages, ...second.messages, ...last.messages].filter(row => row.text.startsWith("Loaded "));
+    expect(main.map(row => row.id)).toEqual(sources.map(row => row.id));
+    expect(last.messages.some(row => row.id === thread.id)).toBe(false);
+    await expect(forward({ afterSequence: 0n, beforeSequence: 5n })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(forward({ afterSequence: 0n, threadRootId: root.id })).rejects.toMatchObject({ code: Code.InvalidArgument });
     const read = (ids: readonly string[]) => f.foreign.failures(create(contract.ReadPartnerNetworkFailuresRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId, sourceMessageIds: [...ids] }), authority());
     expect((await read([root.id, thread.id])).executions.map(job => job.sourceMessageId).sort()).toEqual([root.id, thread.id].sort());
     await expect(read(sources.slice(0, 101).map(source => source.id))).rejects.toMatchObject({ code: Code.InvalidArgument });
@@ -809,6 +825,9 @@ describe("Built-in conversation authority and execution", () => {
     expect((await read([thread.id])).executions).toEqual([]);
     f.store.setSetting("service", `partner-network.v1:${f.room.id}`, `message:${root.id}`, { ...f.host.storage.message(f.room.id, root.id), deleted: true });
     expect((await read([root.id, thread.id])).executions).toEqual([]);
+    const revised = await forward({ afterSequence: first.readingAfterSequence });
+    expect(revised.messages.find(row => row.id === root.id)?.deleted).toBe(true);
+    expect(revised.room?.pendingFailures.some(row => row.sourceMessageId === root.id)).toBe(false);
     await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { operationId: "reader-leave", roomId: f.room.id, joinId: f.joined.joinId, expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), action: "leave" }), authority());
     await expect(read([sources[1]!.id])).rejects.toMatchObject({ code: Code.PermissionDenied });
   }, 20_000);

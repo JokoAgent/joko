@@ -139,12 +139,23 @@ export class PartnerNetworkHost {
       messages = messages.filter(message => message.id === root.id || message.threadRootId === root.id);
     } else messages = messages.filter(message => !message.threadRootId);
     const reader = this.storage.reader(room.id, actorId, request.threadRootId);
-    const page = messages.slice(-100);
+    if ((request.afterSequence !== undefined || request.fromUnread) && (before || request.threadRootId)
+      || request.fromUnread && request.afterSequence !== undefined) throw new PartnerNetworkStoreError("invalid");
+    const resume = request.fromUnread && messages.slice(0, -100).some(message =>
+      message.sequence > reader.readSequence && !message.deleted && message.authorId !== actorId && message.kind !== "member-joined");
+    const after = request.afterSequence !== undefined ? networkInteger(request.afterSequence) : resume ? reader.readSequence : undefined;
+    if (after !== undefined && after > room.latestSequence) throw new PartnerNetworkStoreError("invalid");
+    const forward = after === undefined ? undefined : messages.filter(message => message.sequence > after);
+    const page = forward ? forward.slice(0, 50) : messages.slice(-100);
+    const hasMore = forward ? forward.length < messages.length : messages.filter(message => !request.threadRootId || message.id !== request.threadRootId).length > 100;
     if (request.threadRootId && !page.some(message => message.id === request.threadRootId)) page.unshift(this.storage.message(room.id, request.threadRootId));
-    return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: this.#projectMessages(room.id, page, actorId), hasMore: messages.filter(message => !request.threadRootId || message.id !== request.threadRootId).length > 100, canContinue: this.storage.canContinue(room.id, request.threadRootId),
+    return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: this.#projectMessages(room.id, page, actorId), hasMore,
+      readingAfterSequence: after === undefined ? undefined : BigInt(after),
+      nextAfterSequence: forward && forward.length > page.length ? BigInt(page.at(-1)!.sequence) : undefined,
+      canContinue: this.storage.canContinue(room.id, request.threadRootId),
       readerStateSupported: true, threadReadSequence: BigInt(reader.readSequence), threadFollowing: reader.following, threads: this.#threads(room.id, actorId),
       executions: this.storage.executions(room.id).filter(job => ["queued", "running", "failed", "unknown"].includes(job.status) && this.storage.message(room.id, job.sourceMessageId).threadRootId === request.threadRootId).slice(-100).map(networkExecution),
-      plans: request.threadRootId ? [] : this.storage.plans.list(room.id).filter(plan => messages.slice(-100).some(message => message.planId === plan.id) || ["proposed", "running", "waiting"].includes(plan.status)).map(networkPlan) });
+      plans: request.threadRootId ? [] : this.storage.plans.list(room.id).filter(plan => page.some(message => message.planId === plan.id) || ["proposed", "running", "waiting"].includes(plan.status)).map(networkPlan) });
   }
   #threads(roomId: string, actorId: string): contract.PartnerNetworkThread[] {
     const messages = this.storage.messages(roomId), newest = messages.slice(-100);

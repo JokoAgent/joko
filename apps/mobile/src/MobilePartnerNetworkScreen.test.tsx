@@ -961,6 +961,42 @@ it("reads only the exposed notice when two companions fail on one source and the
   expect(manage.mock.calls.some(([request]) => request.action === "mark-read")).toBe(false);
 });
 
+it("positions a short main timeline on the first incoming unread after a visible earlier row", async () => {
+  const f = fixture();
+  f.room.readSequence = 1n; f.room.unread = true; f.room.availability = "available";
+  f.rows.push(...["partner", "owner", "partner"].map((authorId, index) => create(contract.PartnerNetworkMessageSchema,
+    { id: "m" + index, text: "row " + index, authorId, sequence: BigInt(index + 1) })));
+  native.scrollToIndex.mockClear();
+  await mount(f); await click("Shared room"); await act(async () => pause());
+  expect(document.body.textContent).toContain("New messages");
+  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 2, viewPosition: 0 }));
+});
+it("starts at the original unread page on mobile and never marks the unseen tail on entry", async () => {
+  const f = fixture();
+  f.room.readSequence = 0n; f.room.unread = true; f.room.availability = "available";
+  const get = vi.fn(async (query: Partial<contract.GetPartnerNetworkRequest>) => {
+    const after = query.fromUnread ? 0n : query.afterSequence;
+    const sequence = (after ?? 200n) + 1n;
+    return create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room, readingAfterSequence: after,
+      nextAfterSequence: after === undefined ? undefined : sequence,
+      messages: [{ id: "m" + sequence, sequence, authorId: "partner", text: "Unread row " + sequence }] } });
+  });
+  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async () => create(contract.ManagePartnerNetworkResponseSchema, { room: f.room }));
+  await mount(f, { ...f.api, getPartnerNetwork: get, managePartnerNetwork: manage });
+  await click("Shared room"); await act(async () => pause());
+  expect(document.body.textContent).not.toContain("New messages");
+  expect(document.body.textContent).toContain("Unread row 1");
+  expect(document.body.textContent).not.toContain("Unread row 201");
+  await exposeTimelineRows(0);
+  expect(manage.mock.calls.some(([request]) => request.action === "mark-read")).toBe(false);
+  await click("Read next messages");
+  expect(document.body.textContent).toContain("Unread row 2");
+  expect(get.mock.calls.map(([request]) => request.afterSequence)).toContain(0n);
+  await click("Jump to latest");
+  expect(document.body.textContent).toContain("Unread row 201");
+  expect(document.body.textContent).not.toContain("Unread row 1");
+});
+
 it("expands and copies a local companion diagnostic only for the owning member and current lease", async () => {
   const f = fixture();
   f.room.availability = "available";

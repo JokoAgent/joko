@@ -430,21 +430,32 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const [dismissedThreads, setDismissedThreads] = useState(0n), [threadList, setThreadList] = useState(false);
   const followAttempt = useRef<{ id: string; following: boolean; through: bigint } | undefined>(undefined);
   const following = useRef(!focusId && !focusFailure), olderAnchor = useRef<{ top: number; height: number } | undefined>(undefined), openedRead = useRef<bigint | undefined>(undefined);
+  const unreadEntry = useRef<string | undefined>(undefined), positionEntry = useRef(false);
   const loadedBefore = useRef<bigint[]>([]);
-  const read = async (older = false, signal = lifetime.current.signal) => {
+  const reading = useRef<wire.PartnerNetworkReadingWindow | undefined>(undefined);
+  const read = async (older = false, signal = lifetime.current.signal, move: wire.PartnerNetworkReadingMove = "refresh") => {
     const flight = { signal };
     activeRead.current = flight;
     try {
       const beforeSequence = older ? (thread ? messages.find(message => message.threadRootId === thread)?.sequence : messages[0]?.sequence) : undefined;
       if (older && list.current) { following.current = false; olderAnchor.current = { top: list.current.scrollTop, height: list.current.scrollHeight }; }
-      const result = await api.getPartnerNetwork({ ...target, threadRootId: thread, ...(beforeSequence ? { beforeSequence } : {}) }, { signal });
+      const result = await wire.readPartnerNetworkWindow(page => api.getPartnerNetwork({ ...target, threadRootId: thread, ...page }, { signal }),
+        reading.current, move, !thread && !focusFailure && !focusId, beforeSequence);
       if (signal.aborted || activeRead.current !== flight || !result.snapshot?.room) return;
       if (result.snapshot.room.availability === "denied") return denyAccess();
-      const pages = older ? [] : await Promise.all(loadedBefore.current.map(before => api.getPartnerNetwork({ ...target, threadRootId: thread, beforeSequence: before }, { signal })));
+      const pages = older || move === "latest" ? [] : await Promise.all(loadedBefore.current.map(before => api.getPartnerNetwork({ ...target, threadRootId: thread, beforeSequence: before }, { signal })));
       if (signal.aborted || activeRead.current !== flight) return;
       if (pages.some(page => page.snapshot?.room?.availability === "denied")) return denyAccess();
       if (failureReads.supersedes(result.snapshot.room)) return;
-      if (openedRead.current === undefined) openedRead.current = result.snapshot.threadReadSequence;
+      if (!reading.current && !thread && !focusFailure && !focusId) {
+        unreadEntry.current = wire.partnerNetworkUnreadEntry(result.snapshot);
+        positionEntry.current = !!unreadEntry.current;
+        if (positionEntry.current) following.current = false;
+      }
+      if (move === "latest") { positionEntry.current = false; loadedBefore.current = []; following.current = true; olderAnchor.current = undefined; }
+      if (!reading.current && result.window?.after.length || move === "next") following.current = false;
+      reading.current = result.window;
+      if (openedRead.current === undefined) openedRead.current = thread ? result.snapshot.threadReadSequence : result.snapshot.room.readSequence;
       if (beforeSequence && !loadedBefore.current.includes(beforeSequence)) loadedBefore.current.push(beforeSequence);
       const readMessages = [...result.snapshot.messages, ...pages.flatMap(page => page.snapshot?.messages ?? [])];
       const hasMore = pages.at(-1)?.snapshot?.hasMore ?? result.snapshot.hasMore;
@@ -468,7 +479,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     return () => lifetime.current.abort(); }, []);
   const pollingScope = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
-    loadedBefore.current = []; setMessages([]); setSnapshot(undefined);
+    loadedBefore.current = []; reading.current = undefined; openedRead.current = undefined; setMessages([]); setSnapshot(undefined);
     const scope = new AbortController();
     pollingScope.current = scope;
     if (document.visibilityState !== "hidden") void read(false, scope.signal);
@@ -488,7 +499,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   }, [pollingStopped, thread]);
   const markVisible = () => {
     const element = list.current, through = messages.findLast(message => !message.deleted && message.threadRootId === thread)?.sequence;
-    if (!allowed || !room || !hasTimelineViewport(element) || settings || threadList || !partnerTimelineExposed(element)
+    if (reading.current?.next !== undefined || positionEntry.current || reading.current?.after.length && !following.current || !allowed || !room || !hasTimelineViewport(element) || settings || threadList || !partnerTimelineExposed(element)
       || element.scrollHeight - element.scrollTop - element.clientHeight > 48 || !through || through <= (lastRead.current.get(thread) ?? 0n)) return;
     lastRead.current.set(thread, through);
     const operationId = randomUuid(), signal = lifetime.current.signal;
@@ -499,7 +510,11 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const markRef = useRef(markVisible); markRef.current = markVisible;
   useEffect(() => {
     if (!hasTimelineViewport(list.current)) return;
-    if (olderAnchor.current) { list.current.scrollTop = olderAnchor.current.top + list.current.scrollHeight - olderAnchor.current.height; olderAnchor.current = undefined; }
+    if (positionEntry.current) {
+      const divider = list.current.querySelector<HTMLElement>(".partner-network-unread-divider");
+      positionEntry.current = false;
+      divider?.scrollIntoView?.({ block: "start", behavior: "auto" });
+    } else if (olderAnchor.current) { list.current.scrollTop = olderAnchor.current.top + list.current.scrollHeight - olderAnchor.current.height; olderAnchor.current = undefined; }
     else if (following.current) list.current.scrollTop = list.current.scrollHeight;
     markVisible();
   }, [messages, openThread]);
@@ -683,7 +698,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         signal.throwIfAborted(); if (!allowedRef.current) throw new Error(m.denied);
         await api.reactPartnerNetwork({ ...target, ...request }, { signal });
       });
-      if (completed && !signal.aborted) await read();
+      if (completed && !signal.aborted) await read(false, signal, reading.current?.after.length ? "latest" : "refresh");
     } catch (reason) { if (!signal.aborted) setError(errorText(reason, m)); }
   };
   const shareMode = Object.hasOwn(sharing, thread), shareIds = new Set(sharing[thread] ?? []), timelineId = `${target.roomId}:${thread}`;
@@ -744,13 +759,18 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       notice.scrollIntoView?.({ block: "center", behavior: "auto" }); setLocate(undefined); return;
     }
     if (messages.some(row => row.id === locate.sourceMessageId)) return;
+    if (reading.current?.next !== undefined) {
+      if (!activeRead.current) void read(false, lifetime.current.signal, "next");
+      return;
+    }
     const before = messages.find(row => row.threadRootId === thread)?.sequence;
     if (!snapshot.hasMore || !before || loadedBefore.current.includes(before)) { setLocate(undefined); setError(m.sourceUnavailable); return; }
     if (!activeRead.current) void read(true);
   }, [locate, snapshot, messages, failures.bySource]);
   const newestUnread = interestingThreads.reduce((latest, value) => value.latestUnreadSequence > latest ? value.latestUnreadSequence : latest, 0n);
-  const unreadStart = thread && openedRead.current !== undefined ? messages.findIndex(message => message.threadRootId === thread && message.authorId !== room?.selfId && message.sequence > openedRead.current!) : -1;
-  const firstReply = messages.findIndex(message => message.threadRootId === thread), showUnreadDivider = unreadStart > firstReply;
+  const unreadStart = !thread ? messages.findIndex(message => !message.deleted && message.id === unreadEntry.current) : openedRead.current !== undefined ? messages.findIndex(message => message.threadRootId === thread
+    && !message.deleted && message.kind !== "member-joined" && message.authorId !== room?.selfId && message.sequence > openedRead.current!) : -1;
+  const firstReply = messages.findIndex(message => message.threadRootId === thread), showUnreadDivider = unreadStart >= 0 && (!thread || unreadStart > firstReply);
   const speaking = snapshot?.plans.find(plan => plan.kind === "talk" && plan.status === "running")?.steps.find(step => step.status === "running");
   const speakingName = room?.members.find(actor => actor.id === speaking?.actorId)?.name;
   return <section className="partner-group-page partner-network-page"><header className="partner-group-header">
@@ -785,13 +805,16 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       if (!hasTimelineViewport(list.current)) return;
       following.current = list.current.scrollHeight - list.current.scrollTop - list.current.clientHeight <= 48;
       markVisible();
+      if (following.current && reading.current?.next !== undefined && !activeRead.current && list.current.scrollTop > 0) {
+        void read(false, lifetime.current.signal, "next");
+      }
     }}><div className="partner-group-timeline-content">
       {snapshot?.hasMore && <Button onClick={() => { void read(true); }}>{m.older}</Button>}
       {messages.map((message, index) => message.kind === "capability-notice" && !message.deleted ? <div key={message.id}>
-        {showUnreadDivider && index === unreadStart && <p className="partner-network-unread-divider" role="separator">{m.newRepliesDivider}</p>}
+        {showUnreadDivider && index === unreadStart && <p className="partner-network-unread-divider" role="separator">{thread ? m.newRepliesDivider : m.newMessagesDivider}</p>}
         <p className="partner-group-divider">{message.authorName}: {wire.partnerNetworkMessageBody(message, controller.state.effectiveLocale)}</p>
       </div> : message.kind === "member-joined" ? <div key={message.id}><p className="partner-group-divider">{message.authorName} {m.joinedEvent}</p><NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale} /></div> : <article data-rendered-share-message-id={message.id} className={`partner-group-message${message.kind === "plan" && snapshot?.plans.some(plan => plan.id === message.planId && plan.kind === "talk") ? " is-queue" : message.authorId === room?.selfId ? " is-user" : ""}`} key={message.id}>
-        {showUnreadDivider && index === unreadStart && <p className="partner-network-unread-divider" role="separator">{m.newRepliesDivider}</p>}
+        {showUnreadDivider && index === unreadStart && <p className="partner-network-unread-divider" role="separator">{thread ? m.newRepliesDivider : m.newMessagesDivider}</p>}
         <div className="partner-group-message-body">{!(message.kind === "plan" && snapshot?.plans.some(plan => plan.id === message.planId && plan.kind === "talk")) && <header>{room && <MemberPhoto api={api} room={room} id={message.authorId} />}<strong>{message.authorName}</strong><time dateTime={new Date(Number(message.createdAtMs)).toISOString()}>{new Date(Number(message.createdAtMs)).toLocaleTimeString(controller.state.effectiveLocale, { hour: "2-digit", minute: "2-digit" })}</time></header>}
         {shareMode && <label data-rendered-share-exclude=""><input type="checkbox" aria-label={m.selectMessage} checked={shareIds.has(message.id)} onChange={() => toggleShare(message.id)} />{m.selectMessage}</label>}
         {message.quoteId && <blockquote>{messages.find(original => original.id === message.quoteId && !original.deleted)?.text.slice(0, 240) || m.quote}</blockquote>}
@@ -811,6 +834,10 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
             onClick={() => { void react(message, emoji); }}>{emoji}</Button>)}{fullPicker !== message.id && <Button tone="ghost" onClick={() => setFullPicker(message.id)}>{m.moreReactions}</Button>}</>}</details>
           {reactions.view(message).map(reaction => <span className="partner-network-reaction" key={reaction.emoji} aria-label={`${reaction.emoji} ${reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => room?.members.find(member => member.id === id)?.name || "?").join(", ") : reaction.actorIds.length}`}>{reaction.emoji} {reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => <span className="partner-network-initial" key={id} aria-hidden="true">{(room?.members.find(member => member.id === id)?.name || "?").slice(0, 1)}</span>) : reaction.actorIds.length}</span>)}</div>
       </div></article>)}
+      {reading.current?.next !== undefined && <div className="partner-network-message-actions" data-rendered-share-exclude="">
+        <Button onClick={() => { void read(false, lifetime.current.signal, "next"); }}>{m.newer}</Button>
+        <Button tone="ghost" onClick={() => { void read(false, lifetime.current.signal, "latest"); }}>{m.jumpLatest}</Button>
+      </div>}
       {room && pending.filter(item => item.request.threadRootId === thread && item.request.operationId !== editing?.request.operationId && (!item.messageId || !messages.some(message => message.id === item.messageId))).map(item =>
         <article className="partner-group-message is-user" key={item.request.operationId}><div className="partner-group-message-body">
           <p>{item.request.text}</p><small>{item.status === "failed" ? item.rejected ? m.sendRejected : m.failed : m.sending}</small>
