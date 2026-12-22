@@ -27,6 +27,8 @@ message PartnerNetworkActor {
   optional bool idle_guest_replies_paused = 15;
   // Only for joined readers of this room. Never a global profile photo.
   optional string avatar_sha256 = 16;
+  // Home-only indication to the paired owner. Never accepted as a grant.
+  optional bool home_authorization_required = 17;
 }
 message PartnerNetworkGuestRequests {
   bool trusted_only = 1;

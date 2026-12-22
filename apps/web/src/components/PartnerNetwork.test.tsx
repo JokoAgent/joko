@@ -1413,6 +1413,24 @@ describe("Shared conversation UI receipts", () => {
     expect(names()).toEqual(["Beta Room", "Alpha Room"]);
     expect(view.element.querySelector('button[aria-label="Unpin Beta Room"]')?.getAttribute("aria-pressed")).toBe("true");
   });
+  it("reviews the exact Home grant for an unconfirmed companion on the joined Web route", async () => {
+    const f = setup(), group = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "joined",
+      supportsGuestRequests: true, supportsGuestMemory: true,
+      members: [room.members[0]!, { ...room.members[1]!, homeAuthorizationRequired: true, guestRequests: { allowGuestMemory: true } }] });
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: group } }));
+    f.api.managePartnerNetwork.mockResolvedValue(create(wire.ManagePartnerNetworkResponseSchema, { room: group }));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:joined:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    const review = button("Confirm access on Home");
+    await act(async () => review.click());
+    expect(confirm).toHaveBeenCalledWith(wire.partnerNetworkMessages("en").reviewHomePrompt);
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalledWith(expect.objectContaining({ action: "confirm-home-access" }), expect.anything());
+    await act(async () => { review.click(); await settle(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ action: "confirm-home-access", joinId: "joined",
+      roomId: "room", actorId: "partner", expectedRevision: 1n, value: "chat", guestRequests: group.members[1]!.guestRequests }), expect.anything());
+  });
+
   it("exposes read-only-project guest access in settings with confirmation warning", async () => {
     const f = setup();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);

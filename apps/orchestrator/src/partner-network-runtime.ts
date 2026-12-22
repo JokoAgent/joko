@@ -196,7 +196,8 @@ export class PartnerNetworkRuntime {
     const current = this.options.profiles.getPartner(work.partner.id);
     if (this.#active.get(work.key) !== work || work.completed || expected !== undefined && expected !== work.authorization
       || Date.now() - work.lastLease > 25_000 || current.revision !== work.partner.revision || current.lifecycle !== "active" || current.initializationState !== "ready") throw new Error("The original conversation execution has ended.");
-    if (!work.joinId) this.options.host.storage.validateExecution(work.job.roomId, work.job.id, Number(work.job.lease), work.snapshot.room!.selfId);
+    if (work.joinId) this.options.home.assertExecution(work.joinId, work.job, work.snapshot.room!);
+    else this.options.host.storage.validateExecution(work.job.roomId, work.job.id, Number(work.job.lease), work.snapshot.room!.selfId);
   }
   async #renew(work: Work): Promise<void> {
     this.#assert(work); await this.#settle(work, "renew"); this.#assert(work); work.lastLease = Date.now();
@@ -472,6 +473,7 @@ export class PartnerNetworkRuntime {
     const result = work.joinId ? await this.options.home.readExecution(work.joinId, request) : this.options.host.readExecution(request, work.snapshot.room!.selfId);
     this.#assert(work); const job = result.execution;
     if (!result.snapshot?.room || result.snapshot.room.hostServerId !== work.snapshot.room!.hostServerId || !job || job.actorId !== work.job.actorId
+      || job.requesterId !== work.job.requesterId || job.sourceMessageId !== work.job.sourceMessageId || job.kind !== work.job.kind
       || job.accessRevision !== work.job.accessRevision || job.accessMode !== work.job.accessMode || job.status !== "running") throw new Error("The original group execution changed.");
     work.snapshot = result.snapshot;
   }

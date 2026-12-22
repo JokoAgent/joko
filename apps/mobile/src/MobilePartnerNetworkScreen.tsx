@@ -937,6 +937,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           && <MobileGuestRequestSettings room={room} actor={actor} busy={busy} colors={colors} labels={m}
             save={policy => { void action("set-guest-requests", actor.id, "", policy); }}
             resume={() => { void action("resume-idle-guest-replies", actor.id); }} />}
+        {room.joinId && room.state === "active" && actor.ownerId === room.selfId && actor.homeAuthorizationRequired && <>
+          <Text style={{ color: colors.muted }}>{m.reviewHomeNotice}</Text>
+          {button(m.reviewHomeAccess, () => Alert.alert(m.reviewHomeAccess, m.reviewHomePrompt, [
+            { text: m.cancel, style: "cancel" }, { text: m.confirm, onPress: () => { void action("confirm-home-access", actor.id, actor.guestAccess, actor.guestRequests); } }
+          ]), busy)}
+        </>}
         {actor.kind === "partner" && actor.ownerId === room.selfId && button(m.removePartner, () => confirm("remove-partner", actor.id), busy)}
         {actor.kind === "human" && actor.id !== room.selfId && self?.role === "owner" && <>{button(m.transfer, () => confirm("set-role", actor.id, "owner"), busy)}{button(actor.role === "admin" ? m.member : m.admin, () => { void action("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }, busy)}</>}
         {actor.kind === "human" && actor.id !== room.selfId && admin && actor.role !== "owner" && button(m.remove, () => confirm("remove-member", actor.id), busy)}

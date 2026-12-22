@@ -829,6 +829,71 @@ describe("Built-in conversation authority and execution", () => {
     expect(replies.every(message => message.threadRootId === rootB.id)).toBe(true);
   }, 20_000);
 
+  it("checks the original Home grant on remote claim, live reread, revocation and restart", async () => {
+    const f = await fixture(), { joinId } = f.joined, roomId = f.room.id;
+    const change = (action: string, actorId: string, value = "", guestRequests?: Omit<contract.PartnerNetworkGuestRequests, "$typeName">) =>
+      f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId, action, actorId, value, guestRequests,
+        operationId: crypto.randomUUID(), expectedRevision: BigInt(f.host.storage.get(roomId).revision) }), authority());
+    const room = await change("add-partner", f.partner.id);
+    const companion = room.members.find(member => member.kind === "partner" && member.ownerId === room.selfId)!;
+    expect(companion.homeAuthorizationRequired).toBeUndefined();
+    await change("set-access", companion.id, "read-only-project");
+    await change("set-guest-requests", companion.id, "", { trustedOnly: true, trustedMemberIds: [f.room.selfId], allowGuestMemory: false });
+    const send = () => f.owner.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId, text: "Check notes", mentions: [companion.id] });
+    await send();
+    const claim = f.host.claim.bind(f.host);
+    vi.spyOn(f.host, "claim").mockImplementationOnce((input, owner) => {
+      const result = claim(input, owner);
+      result.execution!.accessMode = "owner";
+      return result;
+    });
+    await expect(f.foreign.claim(joinId, companion.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await send();
+    const recovered = new PartnerNetworkHome(f.foreignOptions);
+    await recovered.initialize();
+    const original = await recovered.claim(joinId, companion.id);
+    expect(original.execution).toMatchObject({ accessMode: "read-only-project", requesterId: f.room.selfId });
+    const job = original.execution!;
+    const read = create(contract.GetPartnerNetworkExecutionRequestSchema, { roomId, executionId: job.id, lease: job.lease });
+    const reread = f.host.readExecution.bind(f.host);
+    vi.spyOn(f.host, "readExecution").mockImplementationOnce((input, owner) => {
+      const result = reread(input, owner);
+      result.snapshot!.room!.members.find(member => member.id === companion.id)!.guestRequests!.allowGuestMemory = true;
+      return result;
+    });
+    await expect(recovered.readExecution(joinId, read)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(recovered.readExecution(joinId, read)).resolves.toMatchObject({ execution: { id: job.id } });
+    await recovered.close();
+    await change("set-guest-requests", companion.id, "", { trustedOnly: true, trustedMemberIds: [], allowGuestMemory: false });
+    expect(() => f.foreign.assertExecution(joinId, job, original.snapshot!.room!)).toThrow();
+    await change("remove-partner", companion.id);
+    await expect(f.foreign.claim(joinId, companion.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+  }, 20_000);
+
+  it("requires an explicit matching Home grant for an unconfirmed companion and keeps the review local", async () => {
+    const f = await fixture(), { joinId } = f.joined, roomId = f.room.id;
+    const request = create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId, action: "add-partner",
+      actorId: f.partner.id, operationId: "enroll", expectedRevision: BigInt(f.host.storage.get(roomId).revision) });
+    await f.foreign.manage(request, authority());
+    await f.foreign.close();
+    const diskPath = join(f.foreignOptions.directory, "memberships.json");
+    const disk = JSON.parse(await readFile(diskPath, "utf8"));
+    delete disk.joined[0].grants;
+    await writeFile(diskPath, JSON.stringify(disk));
+    const home = new PartnerNetworkHome(f.foreignOptions);
+    await home.initialize(); cleanups.push(() => home.close());
+    const room = (await home.refresh())[0]!;
+    const companion = room.members.find(member => member.kind === "partner" && member.ownerId === room.selfId)!;
+    expect(companion.homeAuthorizationRequired).toBe(true);
+    await expect(home.claim(joinId, companion.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const confirm = (value: string) => home.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId,
+      action: "confirm-home-access", actorId: companion.id, value, operationId: crypto.randomUUID(), expectedRevision: room.revision }), authority());
+    await expect(confirm("tools")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await confirm("chat")).members.find(member => member.id === companion.id)!.homeAuthorizationRequired).toBeUndefined();
+    expect(BigInt(f.host.storage.get(roomId).revision)).toBe(room.revision);
+    expect((await home.claim(joinId, companion.id)).execution).toBeUndefined();
+  }, 15_000);
+
   it("keeps occupied topics queued when the companion claims over its authenticated Home connection", async () => {
     const f = await fixture(), { joinId } = f.joined, roomId = f.room.id;
     const room = await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId,

@@ -1222,6 +1222,10 @@ function NetworkSettings({ applications, total, api, target, room, partners, m, 
         && <NetworkGuestRequestSettings room={room} actor={actor} busy={busy} labels={m}
           save={policy => { void manage("set-guest-requests", actor.id, "", policy); }}
           resume={() => { void manage("resume-idle-guest-replies", actor.id); }} />}
+      {room.joinId && room.state === "active" && actor.ownerId === room.selfId && actor.homeAuthorizationRequired &&
+        <><p>{m.reviewHomeNotice}</p><Button disabled={busy} onClick={() => {
+          if (window.confirm(m.reviewHomePrompt)) void manage("confirm-home-access", actor.id, actor.guestAccess, actor.guestRequests);
+        }}>{m.reviewHomeAccess}</Button></>}
       {actor.kind === "partner" && actor.ownerId === room.selfId && <Button disabled={busy} onClick={() => confirm("remove-partner", actor.id)}>{m.removePartner}</Button>}
       {actor.kind === "human" && owner && actor.id !== room.selfId && <><Button disabled={busy} onClick={() => confirm("set-role", actor.id, "owner")}>{m.transfer}</Button><Button disabled={busy} onClick={() => { void manage("set-role", actor.id, actor.role === "admin" ? "member" : "admin"); }}>{actor.role === "admin" ? m.member : m.admin}</Button></>}
       {actor.kind === "human" && admin && actor.id !== room.selfId && actor.role !== "owner" && <Button disabled={busy} onClick={() => confirm("remove-member", actor.id)}>{m.remove}</Button>}

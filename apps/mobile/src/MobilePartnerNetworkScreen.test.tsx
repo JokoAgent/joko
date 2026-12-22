@@ -1506,6 +1506,21 @@ it.each(["dissolved", "archived", "denied"] as const)("stops 2s room polling whe
   }
 });
 
+it("reviews the exact Home grant after confirmation on a joined phone group", async () => {
+  const f = fixture();
+  f.room.joinId = "review"; f.room.supportsGuestRequests = true;
+  f.room.members[1]!.homeAuthorizationRequired = true;
+  f.room.members[1]!.guestRequests = create(contract.PartnerNetworkGuestRequestsSchema, { trustedOnly: true });
+  await mount(f); await click("Shared room"); await click("Group settings");
+  await click("Confirm access on Home");
+  expect(native.alert).toHaveBeenCalledWith("Confirm access on Home", contract.partnerNetworkMessages("en").reviewHomePrompt, expect.any(Array));
+  expect(f.manage).not.toHaveBeenCalledWith(expect.objectContaining({ action: "confirm-home-access" }), expect.anything());
+  const buttons = native.alert.mock.calls.at(-1)![2] as { text?: string; onPress?: () => void }[];
+  await act(async () => { buttons.find(item => item.text === "Confirm")!.onPress!(); await pause(); });
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "confirm-home-access", joinId: "review", roomId: "room",
+    actorId: "partner", value: "chat", expectedRevision: 1n, guestRequests: f.room.members[1]!.guestRequests }), expect.anything());
+});
+
 it("offers read-only-project companion authorization in mobile group settings with confirmation", async () => {
   const f = fixture();
   await mount(f);
