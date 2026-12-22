@@ -14,7 +14,6 @@ import { PartnerNetworkNavigation, PartnerNetworkPage, PartnerNetworkSection } f
 import type { Translator } from "./types.js";
 import * as imageAttachments from "../image-attachment.js";
 
-vi.mock("./Timeline.js", () => ({ StreamingMarkdown: ({ text }: { text: string }) => <p>{text}</p> }));
 const roots: Root[] = [];
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("crypto", webcrypto); localStorage.clear();
   Object.defineProperty(navigator, "locks", { configurable: true, value: locks }); });
@@ -1164,6 +1163,7 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { button("Read next messages", view.element).click(); await settle(); });
     expect(view.element.textContent).toContain("Unread row 2");
     expect(view.element.textContent).not.toContain("Unread row 1");
+    expect(view.element.querySelector('[data-rendered-share-message-id="m1"]')).toBeNull();
     expect(f.api.managePartnerNetwork.mock.calls.some(([request]) => request.action === "mark-read")).toBe(false);
     await act(async () => { button("Jump to latest", view.element).click(); await settle(); });
     expect(view.element.textContent).toContain("Unread row 201");

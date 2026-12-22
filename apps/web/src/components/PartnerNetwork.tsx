@@ -843,7 +843,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       }
     }}><div className="partner-group-timeline-content">
       {snapshot?.hasMore && <Button onClick={() => { void read(true); }}>{m.older}</Button>}
-      {messages.map((message, index) => message.kind === "capability-notice" && !message.deleted ? <div key={message.id}>
+      {messages.map((message, index) => message.deleted ? null : message.kind === "capability-notice" ? <div key={message.id}>
         {showUnreadDivider && index === unreadStart && <p className="partner-network-unread-divider" role="separator">{thread ? m.newRepliesDivider : m.newMessagesDivider}</p>}
         <p className="partner-group-divider">{message.authorName}: {wire.partnerNetworkMessageBody(message, controller.state.effectiveLocale)}</p>
       </div> : message.kind === "member-joined" ? <div key={message.id}><p className="partner-group-divider">{message.authorName} {m.joinedEvent}</p><NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale} /></div> : <article data-rendered-share-message-id={message.id} className={`partner-group-message${message.kind === "plan" && snapshot?.plans.some(plan => plan.id === message.planId && plan.kind === "talk") ? " is-queue" : message.authorId === room?.selfId ? " is-user" : ""}`} key={message.id}>
