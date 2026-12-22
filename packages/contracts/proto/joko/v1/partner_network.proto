@@ -447,6 +447,14 @@ message PartnerNetworkGuestServicePlanPartnerNetworkResponse { PartnerNetworkPla
 message PartnerNetworkCompanionSettings {
   string system_prompt = 1;
   RoutineModel model_override = 2;
+  // Empty follows the group. "none" opts out and "project" binds a local target.
+  string project_mode = 3;
+  string project_key = 4;
+}
+message PartnerNetworkCompanionProject {
+  string key = 1;
+  string name = 2;
+  string directory = 3;
 }
 message ConfigurePartnerNetworkCompanionRequest {
   string room_id = 1;
@@ -464,6 +472,8 @@ message ConfigurePartnerNetworkCompanionResponse {
   PartnerNetworkCompanionSettings settings = 1;
   uint64 revision = 2;
   repeated RoutineModelChoice models = 3;
+  repeated PartnerNetworkCompanionProject projects = 4;
+  string group_directory = 5;
 }
 
 service PartnerNetworkService {

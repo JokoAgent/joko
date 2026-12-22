@@ -1580,19 +1580,20 @@ it("saves and resets only the owned companion model and group instructions on th
   const configure = vi.fn(async (request: contract.ConfigurePartnerNetworkCompanionRequest) =>
     create(contract.ConfigurePartnerNetworkCompanionResponseSchema, {
       revision: request.replacement ? request.expectedRevision + 1n : 7n, settings: request.replacement ?? { systemPrompt: "" },
+      projects: [{ key: "local-project", name: "App", directory: "/app" }],
       models: [{ name: "Team model", efforts: ["low", "high"], supportsUltrafastMode: true,
         route: { backendId: "local", selection: { model: { modelId: "one", providerId: "provider" }, effortId: "low" } } }] }));
   Object.assign(f.api, { configurePartnerNetworkCompanion: configure });
   await mount(f); await click("Shared room"); await click("Group settings");
   expect(Array.from(document.querySelectorAll("button")).filter(node => node.textContent === c.open)).toHaveLength(1);
-  await click(c.open); await click(c.model); await click("Team model"); await click("high"); await click(c.ultra);
+  await click(c.open); await click(c.project); await click("App · /app"); await click(c.model); await click("Team model"); await click("high"); await click(c.ultra);
   await fill("Group only", c.prompt); await click(c.save);
   expect(configure.mock.calls[1]![0]).toMatchObject({ roomId: f.room.id, hostServerId: "authority", joinId: "original", actorId: "partner", partnerId: "nova",
-    accessRevision: 2n, expectedRevision: 7n, replacement: { systemPrompt: "Group only", modelOverride: { backendId: "local", selection: { effortId: "high", ultrafastMode: true } } } });
+    accessRevision: 2n, expectedRevision: 7n, replacement: { systemPrompt: "Group only", projectMode: "project", projectKey: "local-project", modelOverride: { backendId: "local", selection: { effortId: "high", ultrafastMode: true } } } });
   expect(document.body.textContent).toContain(c.saved);
   await click(c.reset); await click(c.save);
   expect(configure.mock.calls[2]![0].expectedRevision).toBe(8n);
-  expect(configure.mock.calls[2]![0].replacement?.systemPrompt).toBe("");
+  expect(configure.mock.calls[2]![0].replacement).toMatchObject({ systemPrompt: "", projectMode: "", projectKey: "" });
   expect(configure.mock.calls[2]![0].replacement?.modelOverride).toBeUndefined();
 });
 

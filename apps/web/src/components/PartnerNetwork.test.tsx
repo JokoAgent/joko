@@ -1423,6 +1423,7 @@ describe("Shared conversation UI receipts", () => {
       if (request.replacement && lost) { lost = false; throw new Error("ack lost"); }
       return create(wire.ConfigurePartnerNetworkCompanionResponseSchema, {
         revision: request.replacement ? 5n : 4n, settings: request.replacement ?? { systemPrompt: "Keep it short" },
+        projects: [{ key: "local-project", name: "App", directory: "/app" }],
         models: [{ name: "Team model", efforts: ["low", "high"], supportsFastMode: true,
           route: { backendId: "local", selection: { model: { modelId: "one", providerId: "provider" }, effortId: "low" } } }] });
     });
@@ -1438,11 +1439,12 @@ describe("Shared conversation UI receipts", () => {
     });
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="' + c.prompt + '"]')!;
     expect(input.value).toBe("Keep it short");
+    await select(c.project, "none"); await select(c.project, "local-project");
     await fill(input, "Only in this room"); await select(c.model, "0"); await select(c.effort, "high"); await select(c.speed, "true");
     await click(c.save); expect(document.body.textContent).toContain(c.failed);
     await click(c.save);
     expect(configure.mock.calls[1]![0]).toMatchObject({ roomId: "room", hostServerId: "authority", joinId: "joined", actorId: "partner", partnerId: "nova",
-      accessRevision: 1n, expectedRevision: 4n, replacement: { systemPrompt: "Only in this room", modelOverride: { backendId: "local", selection: { effortId: "high", fastMode: true } } } });
+      accessRevision: 1n, expectedRevision: 4n, replacement: { systemPrompt: "Only in this room", projectMode: "project", projectKey: "local-project", modelOverride: { backendId: "local", selection: { effortId: "high", fastMode: true } } } });
     expect(configure.mock.calls[2]![0]).toEqual(configure.mock.calls[1]![0]); expect(document.body.textContent).toContain(c.saved);
     expect(f.api.managePartnerNetwork).not.toHaveBeenCalledWith(expect.objectContaining({ value: "Only in this room" }), expect.anything());
   });

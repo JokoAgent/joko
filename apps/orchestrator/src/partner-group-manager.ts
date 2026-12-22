@@ -37,6 +37,7 @@ export interface PartnerGroupRuntime {
   /** Retire interrupted inputs before they can resume through the ordinary Queue startup. */
   recover(lanes: readonly PartnerGroupLane[]): Promise<void>;
   ensureLane(input: { readonly group: PartnerGroupRecord; readonly partner: PartnerProfileRecord; readonly plan?: PartnerGroupPlan;
+    readonly projectDirectory?: string;
     readonly readOnlyProject?: { readonly projectDir: string; readonly systemPrompt: string };
     readonly guestAutoPermission?: boolean;
     readonly sharedGuestMemory?: string;

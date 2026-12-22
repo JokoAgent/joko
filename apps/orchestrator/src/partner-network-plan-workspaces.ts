@@ -11,6 +11,7 @@ export interface PartnerNetworkPlanAccessScope {
   readonly accessMode: string;
   readonly accessRevision: bigint;
   readonly memoryDigest?: string;
+  readonly projectOverride?: { readonly directory: string; readonly key: string };
 }
 /** Computer-local project paths never enter the shared room or its public plan record. */
 export class PartnerNetworkPlanWorkspaces {
@@ -44,10 +45,11 @@ export class PartnerNetworkPlanWorkspaces {
     assertCurrent(); if (plan.roomId !== room.id) throw new Error("workdir-unavailable");
     const accessScope = scope === undefined
       ? "owner"
-      : `${scope.accessMode}:${scope.accessRevision.toString()}${scope.memoryDigest ? `:${scope.memoryDigest}` : ""}`;
+      : `${scope.accessMode}:${scope.accessRevision.toString()}${scope.memoryDigest ? `:${scope.memoryDigest}` : ""}`
+        + (scope.projectOverride === undefined ? "" : ":project:" + scope.projectOverride.key);
     const scopedKey = networkHash([room.hostServerId, room.id, plan.id, accessScope]);
     const legacyOwnerKey = networkHash([room.hostServerId, room.id, plan.id]);
-    const allowLegacyOwner = scope === undefined || scope.accessMode === "owner";
+    const allowLegacyOwner = scope === undefined || scope.accessMode === "owner" && scope.projectOverride === undefined;
     let saved = this.store.findSetting<LocalPlan>("service", "partner-network-plan-workspaces", scopedKey)?.value
       ?? (allowLegacyOwner ? this.store.findSetting<LocalPlan>("service", "partner-network-plan-workspaces", legacyOwnerKey)?.value : undefined);
     if (saved && (saved.version !== 1 || saved.hostServerId !== room.hostServerId || saved.roomId !== room.id || saved.planId !== plan.id
@@ -57,7 +59,7 @@ export class PartnerNetworkPlanWorkspaces {
     }
     if (!saved) {
       let group = this.lanes.createExecutionGroup({ requestId: `network-plan:${scopedKey}`, partnerId: profile.id });
-      group = this.lanes.update(group.id, group.revision, { name: room.name.slice(0, 40) || "Group", projectDir: this.project(room) || null });
+      group = this.lanes.update(group.id, group.revision, { name: room.name.slice(0, 40) || "Group", projectDir: (scope?.projectOverride?.directory ?? this.project(room)) || null });
       const localPlan = this.lanes.createPlan(group.id, group.revision, { requestText: plan.requestText.slice(0, 8_000), attachments: [],
         organizerPartnerId: profile.id, organizerName: profile.displayName, steps: [{ partnerId: profile.id, partnerName: profile.displayName, task: "Group plan" }] });
       saved = { version: 1, hostServerId: room.hostServerId, roomId: room.id, planId: plan.id, groupId: group.id, localPlanId: localPlan.id, accessScope };

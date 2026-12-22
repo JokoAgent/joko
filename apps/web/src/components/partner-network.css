@@ -14,6 +14,9 @@
 .partner-network-composer input[type=file] { width: 1px; height: 1px; position: absolute; opacity: 0; }
 .partner-network-composer details > label { display: flex; gap: 12px; align-items: center; padding: 6px; }
 .partner-network-member { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.partner-network-member .partner-group-form,
+.partner-network-member .partner-group-form > label,
+.partner-network-member .partner-group-form select { min-width: 0; max-width: 100%; }
 .partner-network-member small { color: var(--text-soft); }
 .partner-network-photo { display: block; border: 0; padding: 0; background: transparent; cursor: zoom-in; }
 .partner-network-photo img { display: block; max-width: min(100%, 360px); max-height: 300px; border-radius: var(--radius-sm); }

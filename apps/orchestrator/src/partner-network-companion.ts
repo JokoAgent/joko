@@ -1,3 +1,7 @@
+import { lstat } from "node:fs/promises";
+import type { PartnerWorkbenchLocalProjectIdentity } from "@joko/core";
+import { currentPartnerWorkbenchProjectRoot } from "./partner-workbench-project.js";
+import type { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.js";
 import { create, toJson } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
@@ -11,6 +15,31 @@ export interface LocalCompanionSettings {
   readonly revision: number;
   readonly systemPrompt: string;
   readonly route?: PartnerModelRouteRecord;
+  readonly project?: "none" | ProjectGrant;
+}
+
+interface ProjectGrant {
+  readonly key: string;
+  readonly targetId: string;
+  readonly path: string;
+  readonly localIdentity: PartnerWorkbenchLocalProjectIdentity;
+}
+
+function projectOption(target: ReturnType<OperationalStore["getTarget"]>, identity: PartnerWorkbenchLocalProjectIdentity) {
+  const { descriptor, metadata } = target;
+  if (!descriptor.trusted || descriptor.managed || descriptor.remoteWorkspace || !descriptor.workspaceRoot) return;
+  if (metadata && typeof metadata === "object" && ("deletedAt" in metadata
+    || "kind" in metadata && String(metadata.kind).startsWith("partner_"))) return;
+  return { key: networkHash([descriptor.id, descriptor.workspaceRoot, String(target.revision), identity.device, identity.inode]),
+    name: descriptor.displayName, directory: descriptor.workspaceRoot, targetId: descriptor.id };
+}
+
+export function assertCompanionProject(store: OperationalStore, project: ProjectGrant) {
+  const target = store.findTarget(project.targetId);
+  if (!target || projectOption(target, project.localIdentity)?.key !== project.key
+    || currentPartnerWorkbenchProjectRoot(project, process.platform !== "linux") !== project.path) {
+    throw new ConnectError("The chosen group project is no longer available.", Code.FailedPrecondition);
+  }
 }
 
 export function companionKey(room: contract.PartnerNetworkRoom, actor: contract.PartnerNetworkActor, joinId: string): string {
@@ -48,8 +77,8 @@ function decodeSettings(input: contract.PartnerNetworkCompanionSettings, revisio
   return { ...base, route };
 }
 
-export function configureLocalCompanion(store: OperationalStore, serverId: string, room: contract.PartnerNetworkRoom,
-  request: contract.ConfigurePartnerNetworkCompanionRequest, profile: PartnerProfileRecord, models: Models, assertCurrent: () => void) {
+export async function configureLocalCompanion(store: OperationalStore, serverId: string, room: contract.PartnerNetworkRoom,
+  request: contract.ConfigurePartnerNetworkCompanionRequest, profile: PartnerProfileRecord, models: Models, assertCurrent: () => void, workspaces?: PartnerNetworkPlanWorkspaces) {
   const actor = room.members.find(member => member.id === request.actorId);
   const owner = room.members.find(member => member.id === room.selfId);
   if (!actor || actor.kind !== "partner" || actor.state !== "joined" || actor.ownerId !== room.selfId || actor.homeServerId !== serverId
@@ -65,18 +94,44 @@ export function configureLocalCompanion(store: OperationalStore, serverId: strin
     throw new ConnectError("Invalid companion settings request.", Code.InvalidArgument);
   }
   assertCurrent();
+  const projects = workspaces ? (await Promise.all(store.listTargets().map(async target => {
+    const { workspaceRoot: root, trusted, managed, remoteWorkspace } = target.descriptor;
+    if (!trusted || managed || remoteWorkspace || !root) return;
+    const info = await lstat(root, { bigint: true }).catch(() => undefined);
+    if (!info?.isDirectory()) return;
+    return projectOption(target, { root, device: String(info.dev), inode: String(info.ino) });
+  }))).filter(option => option !== undefined) : [];
+  assertCurrent();
+  let project: LocalCompanionSettings["project"];
+  if (save && (!["", "none", "project"].includes(save.projectMode) || (save.projectMode === "project") !== !!save.projectKey)) {
+    throw new ConnectError("Invalid group project selection.", Code.InvalidArgument);
+  }
+  const operationId = "network-companion:" + networkHash([key, request.operationId]);
+  if (save?.projectMode === "none") project = "none";
+  if (save?.projectMode === "project" && !store.findOperation(operationId)) {
+    const option = projects.find(row => row.key === save.projectKey);
+    if (!workspaces || !option) throw new ConnectError("Unknown group project.", Code.FailedPrecondition);
+    const path = await workspaces.validateProject(option.directory, assertCurrent);
+    const info = await lstat(path, { bigint: true });
+    if (path !== option.directory || !info.isDirectory()) throw new ConnectError("The group project changed.", Code.Aborted);
+    project = { key: option.key, targetId: option.targetId, path, localIdentity: { root: path, device: String(info.dev), inode: String(info.ino) } };
+    assertCompanionProject(store, project);
+    assertCurrent();
+  }
   const settings = !save ? localCompanion(store, key) : store.runOperation({
-    id: "network-companion:" + networkHash([key, request.operationId]), kind: "partner_network_companion",
+    id: operationId, kind: "partner_network_companion",
     body: { key, hash: networkHash(toJson(contract.ConfigurePartnerNetworkCompanionRequestSchema, request)) }
   }, storage => {
     assertCurrent();
     const before = localCompanion(storage, key);
     if (request.expectedRevision !== BigInt(before.revision)) throw new ConnectError("The companion settings changed. Refresh them first.", Code.Aborted);
-    const next = decodeSettings(save, before.revision + 1, models);
+    const next = { ...decodeSettings(save, before.revision + 1, models), ...(project ? { project } : {}) };
     storage.setSetting("service", scope, key, next);
     return next;
   }).value;
   return create(contract.ConfigurePartnerNetworkCompanionResponseSchema, { revision: BigInt(settings.revision),
-    settings: { systemPrompt: settings.systemPrompt, modelOverride: settings.route ? encodeRoute(settings.route) : undefined },
+    projects: projects.map(({ key, name, directory }) => ({ key, name, directory })), groupDirectory: workspaces?.project(room) ?? "",
+    settings: { systemPrompt: settings.systemPrompt, projectMode: !settings.project ? "" : settings.project === "none" ? "none" : "project",
+      projectKey: settings.project && settings.project !== "none" ? settings.project.key : "", modelOverride: settings.route ? encodeRoute(settings.route) : undefined },
     models: models.map(model => ({ ...model, route: encodeRoute(model.route) })) });
 }

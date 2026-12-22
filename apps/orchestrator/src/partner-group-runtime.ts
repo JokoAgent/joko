@@ -25,6 +25,10 @@ function readOnlyGroupTargetMetadata(metadata: unknown): ReadOnlyGroupTargetMeta
   return { kind: "partner_group_ro", groupId: record["groupId"], partnerId: record["partnerId"], projectDir: record["projectDir"] };
 }
 
+function projectTargetId(groupId: string, partnerId: string, directory: string) {
+  return "group-project:" + createHash("sha256").update(JSON.stringify([groupId, partnerId, directory])).digest("hex").slice(0, 32);
+}
+
 /** Hidden Sessions use the same native, Queue and private-profile owners as other Partner work. */
 export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
   readonly #held = new Set<string>();
@@ -64,7 +68,8 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
     const profile = this.profiles.getPartner(lane.partnerId), storedTarget = this.store.getTarget(targetId), target = storedTarget.descriptor;
     if (readOnlyGroupTargetMetadata(storedTarget.metadata) !== undefined) return undefined;
     if (profile.lifecycle !== "active" || profile.initializationState !== "ready" || !target.trusted || target.remoteWorkspace !== undefined) return undefined;
-    if (lane.planId === null) return targetId === profile.homeTargetId ? profile.homeTargetId : undefined;
+    if (lane.planId === null) return targetId === profile.homeTargetId
+      || targetId === projectTargetId(lane.groupId, lane.partnerId, target.workspaceRoot) && this.isGroupTarget(targetId) ? profile.homeTargetId : undefined;
     const plan = this.groups.getPlan(lane.planId);
     return plan.groupId === lane.groupId && plan.workDir !== null && target.workspaceRoot === plan.workDir ? profile.homeTargetId : undefined;
   }
@@ -78,7 +83,9 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
         && readOnly.projectDir === storedTarget.descriptor.workspaceRoot
         && storedTarget.descriptor.trusted && storedTarget.descriptor.remoteWorkspace === undefined;
     }
-    if (lane.planId === null) return session.targetId === this.profiles.getPartner(partnerId).homeTargetId;
+    if (lane.planId === null) return session.targetId === this.profiles.getPartner(partnerId).homeTargetId
+      || storedTarget.descriptor.trusted && !storedTarget.descriptor.remoteWorkspace && this.isGroupTarget(session.targetId)
+        && session.targetId === projectTargetId(lane.groupId, partnerId, storedTarget.descriptor.workspaceRoot);
     const plan = this.groups.getPlan(lane.planId), target = storedTarget.descriptor;
     return plan.groupId === lane.groupId && plan.workDir !== null && target.workspaceRoot === plan.workDir && target.trusted && target.remoteWorkspace === undefined;
   }
@@ -150,7 +157,7 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
         this.#held.delete(closed.sessionId!); this.host.releasePrivateSessionCreationReceipt(closed.operationId, closed.sessionId!);
       }
     }
-    const targetId = await this.#target(group, partner, plan, assertProfile, readOnlyProject, primary.backendId); assertProfile();
+    const targetId = await this.#target(group, partner, plan, assertProfile, readOnlyProject, primary.backendId, input.projectDirectory); assertProfile();
     const target = this.store.getTarget(targetId);
     const directory = await realpath(target.descriptor.workspaceRoot); assertProfile();
     if (directory !== target.descriptor.workspaceRoot || !(await stat(directory)).isDirectory()) throw unavailable();
@@ -223,7 +230,7 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
     plan: PartnerGroupPlan | undefined,
     assertCurrent: () => void,
     readOnlyProject?: { readonly projectDir: string; readonly systemPrompt: string },
-    targetBackendId = partner.capabilities.modelChain[0]!.backendId
+    targetBackendId = partner.capabilities.modelChain[0]!.backendId, projectDirectory?: string
   ): Promise<string> {
     if (readOnlyProject !== undefined) {
       const directory = await realpath(readOnlyProject.projectDir); assertCurrent();
@@ -238,15 +245,16 @@ export class PartnerGroupSessionRuntime implements PartnerGroupRuntime {
       if (target.workspaceRoot !== directory || !target.trusted || target.remoteWorkspace !== undefined) throw unavailable();
       return targetId;
     }
-    if (!plan) return partner.homeTargetId;
-    if (plan.groupId !== group.id || !plan.workDir) throw unavailable();
-    const directory = await realpath(plan.workDir); assertCurrent();
-    if (directory !== plan.workDir || !(await stat(directory)).isDirectory()) throw unavailable();
-    const targetId = `group-target:${createHash("sha256").update(JSON.stringify([group.id, plan.id, partner.id, directory])).digest("hex").slice(0, 32)}`;
+    if (!plan && !projectDirectory) return partner.homeTargetId;
+    if (plan && (plan.groupId !== group.id || !plan.workDir)) throw unavailable();
+    const expected = plan ? plan.workDir! : projectDirectory!;
+    const directory = await realpath(expected); assertCurrent();
+    if (directory !== expected || !(await stat(directory)).isDirectory()) throw unavailable();
+    const targetId = !plan ? projectTargetId(group.id, partner.id, directory) : `group-target:${createHash("sha256").update(JSON.stringify([group.id, plan.id, partner.id, directory])).digest("hex").slice(0, 32)}`;
     if (!this.store.listTargets().some(item => item.descriptor.id === targetId)) {
       await this.workspaces.register({ id: targetId, root: directory, displayName: group.name, trusted: true }); assertCurrent();
-      await this.host.registerTarget({ id: targetId, backendId: partner.capabilities.modelChain[0]!.backendId, workspaceRoot: directory,
-        displayName: basename(directory), trusted: true, managed: group.projectDir === null }, { workspaceId: targetId, kind: "partner_group", partnerId: partner.id }); assertCurrent();
+      await this.host.registerTarget({ id: targetId, backendId: targetBackendId, workspaceRoot: directory,
+        displayName: basename(directory), trusted: true, managed: !!plan && group.projectDir === null }, { workspaceId: targetId, kind: "partner_group", partnerId: partner.id }); assertCurrent();
     }
     const target = this.store.getTarget(targetId).descriptor;
     if (target.workspaceRoot !== directory || !target.trusted || target.remoteWorkspace !== undefined) throw unavailable();

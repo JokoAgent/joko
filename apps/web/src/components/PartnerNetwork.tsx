@@ -1256,6 +1256,11 @@ function NetworkCompanionSettings({ api, room, actor, busy, locale, labels }: {
       {editor.busy && <Spinner />}
       {editor.failed && <div role="alert">{c.failed} <Button disabled={disabled} onClick={() => void editor.load()}>{labels.refresh}</Button></div>}
       {editor.draft && <>
+        <label>{c.project}<select aria-label={c.project} disabled={disabled} value={editor.selectedProject || "follow"}
+          onChange={event => editor.setProject(event.currentTarget.value)}>
+          {editor.missingProject && <option disabled value={editor.selectedProject}>{c.missingProject}</option>}
+          {editor.projectOptions(c).map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        </select></label>
         <label>{c.model}<select aria-label={c.model} disabled={disabled} value={editor.missing ? -2 : editor.selected}
           onChange={event => editor.setModel(Number(event.currentTarget.value))}>
           {editor.missing && <option disabled value={-2}>{c.missing}</option>}
@@ -1274,7 +1279,7 @@ function NetworkCompanionSettings({ api, room, actor, busy, locale, labels }: {
           value={editor.draft.systemPrompt} onChange={event => editor.setPrompt(event.currentTarget.value)} /></label>
         <small>{editor.draft.systemPrompt.length} / 8000</small>
         <Button tone="ghost" disabled={disabled} onClick={() => editor.reset()}>{c.reset}</Button>
-        <Button disabled={disabled || !editor.dirty || editor.missing} onClick={() => void editor.save()}>{c.save}</Button>
+        <Button disabled={disabled || !editor.dirty || editor.missing || editor.missingProject} onClick={() => void editor.save()}>{c.save}</Button>
         {editor.saved && <small role="status">{c.saved}</small>}
       </>}
     </div>}

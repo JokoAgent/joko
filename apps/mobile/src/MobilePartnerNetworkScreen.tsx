@@ -1056,10 +1056,12 @@ function MobileNetworkCompanion({ api, room, actor, busy, locale, colors, labels
   api: MobilePartnerNetworkApi; room: contract.PartnerNetworkRoom; actor: contract.PartnerNetworkActor;
   busy: boolean; locale: MobileSupportedLocale; colors: MobilePartnersColors; labels: ReturnType<typeof contract.partnerNetworkMessages>
 }) {
-  const [open, setOpen] = useState(false), [models, setModels] = useState(false), [, update] = useState(0);
+  const [open, setOpen] = useState(false), [models, setModels] = useState(false), [projects, setProjects] = useState(false), [, update] = useState(0);
   const editor = useMemo(() => new contract.NetworkCompanionEditor(api, room, actor, randomUUID, () => update(n => n + 1)), [api.ownerKey]);
   useEffect(() => { if (open) void editor.load(); return () => editor.close(); }, [editor, open]);
   const c = contract.companionLabels(locale), disabled = busy || editor.busy;
+  const projectOptions = editor.projectOptions(c);
+  const project = projectOptions.find(row => row.id === (editor.selectedProject || "follow"));
   const action = (label: string, press: () => void, off = false, selected?: boolean) => <Pressable key={label}
     accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected, disabled: disabled || off }}
     disabled={disabled || off} onPress={press} style={[styles.button, { borderColor: selected ? colors.accent : colors.border }]}>
@@ -1073,6 +1075,9 @@ function MobileNetworkCompanion({ api, room, actor, busy, locale, colors, labels
       {editor.failed && <><Text accessibilityRole="alert" style={{ color: colors.negative }}>{c.failed}</Text>
         {action(labels.refresh, () => void editor.load())}</>}
       {editor.draft && <>
+        {action(c.project + " · " + (project?.label ?? c.missingProject), () => setProjects(true))}
+        <MobileActionSheet visible={projects && !disabled} colors={colors} locale={locale} onClose={() => setProjects(false)}
+          items={projectOptions} onAction={id => editor.setProject(id)} />
         {action(c.model + " · " + (editor.missing ? c.missing : editor.choice?.name ?? c.follow), () => setModels(true))}
         <MobileActionSheet visible={models && !disabled} colors={colors} locale={locale} onClose={() => setModels(false)}
           items={[{ id: "-1", label: c.follow }, ...editor.models.map((model, index) => ({ id: String(index), label: model.name }))]}
@@ -1086,7 +1091,7 @@ function MobileNetworkCompanion({ api, room, actor, busy, locale, colors, labels
         <TextInput accessibilityLabel={c.prompt} editable={!disabled} multiline maxLength={8000} value={editor.draft.systemPrompt}
           onChangeText={value => editor.setPrompt(value)} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
         <View style={styles.actions}>{action(c.reset, () => editor.reset())}
-          {action(c.save, () => void editor.save(), !editor.dirty || editor.missing)}</View>
+          {action(c.save, () => void editor.save(), !editor.dirty || editor.missing || editor.missingProject)}</View>
         {editor.saved && <Text style={{ color: colors.muted }}>{c.saved}</Text>}
       </>}
     </>}

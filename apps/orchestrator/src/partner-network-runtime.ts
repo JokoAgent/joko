@@ -14,7 +14,7 @@ import { PartnerGroupSessionRuntime, ReadOnlyProjectEngineUnsupported } from "./
 import type { PartnerGroupSession } from "./partner-group-manager.js";
 import { buildPlanStepBrief, type PlanDecision, type PlanDecisionInput } from "./partner-group-division.js";
 import type { PartnerNetworkAuthority } from "./partner-network-host.js";
-import { checkCompanionRoute, companionKey, configureLocalCompanion, localCompanion, type LocalCompanionSettings } from "./partner-network-companion.js";
+import { assertCompanionProject, checkCompanionRoute, companionKey, configureLocalCompanion, localCompanion, type LocalCompanionSettings } from "./partner-network-companion.js";
 import type { PartnerManager } from "./partner-manager.js";
 import type { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.js";
 import { toProtoInteraction } from "./proto-mapper.js";
@@ -30,6 +30,7 @@ interface Work {
   planBefore?: ReadonlyMap<string, string>;
   lanePlanId?: string | null;
   readOnlyProjectDir?: string;
+  project?: { directory: string; key: string };
 }
 interface Completion {
   readonly version: 1; readonly joinId: string; readonly hostServerId: string; readonly roomId: string;
@@ -63,6 +64,7 @@ export class PartnerNetworkRuntime {
     readonly profiles: PartnerStore; readonly store: OperationalStore; readonly laneStore: PartnerGroupStore;
     readonly lanes: PartnerGroupSessionRuntime; readonly routes: ModelRouteCatalog; readonly adapters: () => readonly BackendAdapter[];
     readonly memory?: Pick<MakerMemoryController, "groupGuestMemorySnapshot">;
+    readonly firstLinkedProject?: (partnerId: string) => string | undefined;
     readonly companionModels?: PartnerManager["routineModels"];
     readonly modelRouteEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
     readonly artifacts: ArtifactStore; readonly planWorkspaces?: PartnerNetworkPlanWorkspaces;
@@ -128,8 +130,20 @@ export class PartnerNetworkRuntime {
     assertCurrent();
     if (!snapshot.room) throw new ConnectError("The original room is unavailable.", Code.FailedPrecondition);
     const profile = this.options.profiles.getPartner(request.partnerId);
-    return configureLocalCompanion(this.options.store, this.options.host.options.serverId, snapshot.room, request,
-      profile, this.options.companionModels?.(profile.id) ?? [], assertCurrent);
+    const room = snapshot.room;
+    const assertOwner = () => {
+      assertCurrent();
+      const current = request.joinId ? this.options.home.currentRoom(request.joinId, request.roomId)
+        : networkRoom(this.options.host.storage.get(request.roomId), this.options.host.selfId);
+      const actor = current.members.find(member => member.id === request.actorId);
+      if (current.state !== "active" || current.selfId !== room.selfId || current.hostServerId !== room.hostServerId
+        || actor?.state !== "joined" || actor.ownerId !== current.selfId || actor.partnerId !== profile.id || actor.homeAuthorizationRequired
+        || actor.accessRevision !== request.accessRevision || this.options.profiles.getPartner(profile.id).revision !== profile.revision) {
+        throw new ConnectError("The original companion changed.", Code.Aborted);
+      }
+    };
+    return configureLocalCompanion(this.options.store, this.options.host.options.serverId, room, request,
+      profile, this.options.companionModels?.(profile.id) ?? [], assertOwner, this.options.planWorkspaces);
   }
   usesExplicitModel(sessionId: string): boolean {
     return this.#sessions.get(sessionId)?.companion.route !== undefined;
@@ -210,11 +224,22 @@ export class PartnerNetworkRuntime {
     } catch { /* Network unavailability is a state of that room, not a new execution. */ }
     finally { this.#ticking = false; }
   }
-  #assert(work: Work, expected?: string): void {
+  #projectDirectory(work: Work) {
+    const { project } = work.companion;
+    if (project === "none") return "";
+    if (project) { assertCompanionProject(this.options.store, project); return project.path; }
+    return this.options.planWorkspaces?.project(work.snapshot.room!) ||
+      (work.job.accessMode === "read-only-project" ? this.options.firstLinkedProject?.(work.partner.id) : undefined) || "";
+  }
+  #assert(work: Work, expected?: string, checkProject = true): void {
     this.#lifetime.signal.throwIfAborted(); work.abort.signal.throwIfAborted();
     const current = this.options.profiles.getPartner(work.partner.id);
     if (this.#active.get(work.key) !== work || work.completed || expected !== undefined && expected !== work.authorization
       || Date.now() - work.lastLease > 25_000 || current.revision !== work.partner.revision || current.lifecycle !== "active" || current.initializationState !== "ready") throw new Error("The original conversation execution has ended.");
+    if (checkProject && work.project) {
+      const current = localCompanion(this.options.store, work.project.key);
+      if (current.revision !== work.companion.revision || this.#projectDirectory(work) !== work.project.directory) throw new Error("workdir-unavailable");
+    }
     if (work.joinId) this.options.home.assertExecution(work.joinId, work.job, work.snapshot.room!);
     else this.options.host.storage.validateExecution(work.job.roomId, work.job.id, Number(work.job.lease), work.snapshot.room!.selfId);
   }
@@ -286,7 +311,9 @@ export class PartnerNetworkRuntime {
         if (work.job.kind === "plan-decision") decision = await this.#decide(work, signal);
         else if (work.job.accessMode === "chat") text = await this.#chat(work, signal, admitGuestReply);
         else if (work.job.accessMode === "read-only-project") {
-          const configuredProject = this.options.planWorkspaces?.project(work.snapshot.room!) || "";
+          const configuredProject = this.#projectDirectory(work);
+          work.project = { directory: configuredProject, key: companionKey(work.snapshot.room!,
+            work.snapshot.room!.members.find(actor => actor.id === work.job.actorId)!, work.joinId) };
           if (!configuredProject) {
             text = await this.#chat(work, signal, admitGuestReply);
           } else {
@@ -319,18 +346,26 @@ export class PartnerNetworkRuntime {
           const guest = work.job.accessMode === "tools" || work.job.accessMode === "auto";
           const sharedGuestMemory = guest ? await this.#guestMemory(work, signal) : undefined;
           const memoryDigest = sharedGuestMemory === undefined ? undefined : networkHash(sharedGuestMemory);
+          const configuredProject = this.#projectDirectory(work);
+          work.project = { directory: configuredProject, key: companionKey(work.snapshot.room!,
+            work.snapshot.room!.members.find(actor => actor.id === work.job.actorId)!, work.joinId) };
+          if (configuredProject && (!this.options.planWorkspaces ||
+            await this.options.planWorkspaces.validateProject(configuredProject, () => this.#assert(work)) !== configuredProject)) throw new Error("workdir-unavailable");
           const networkPlan = this.#plan(work), prepared = networkPlan && networkPlan.kind !== "talk" && this.options.planWorkspaces
             ? await this.options.planWorkspaces.prepare(work.snapshot.room!, networkPlan, work.partner, () => this.#assert(work), {
               accessMode: work.job.accessMode,
               accessRevision: work.job.accessRevision,
+              ...(work.companion.project ? { projectOverride: { directory: configuredProject,
+                key: work.companion.project === "none" ? "none" : work.companion.project.key } } : {}),
               ...(memoryDigest === undefined ? {} : { memoryDigest })
             }) : undefined;
           if (networkPlan && networkPlan.kind !== "talk" && !prepared) throw new Error("workdir-unavailable");
-          const laneKey = guest ? networkHash([work.laneKey, "guest-memory", sharedGuestMemory]) : work.laneKey;
+          const baseKey = configuredProject ? networkHash([work.laneKey, "project", configuredProject]) : work.laneKey;
+          const laneKey = guest ? networkHash([baseKey, "guest-memory", sharedGuestMemory]) : baseKey;
           const group = prepared?.group ?? this.options.laneStore.createExecutionGroup({ requestId: `network-lane:${laneKey}`, partnerId: work.partner.id });
           work.lanePlanId = prepared?.plan.id ?? null;
           this.#laneWorks.set(group.id, work);
-          const lane = await this.options.lanes.ensureLane({ group, partner, ...(prepared ? { plan: prepared.plan } : {}),
+          const lane = await this.options.lanes.ensureLane({ group, partner, ...(prepared ? { plan: prepared.plan } : configuredProject ? { projectDirectory: configuredProject } : {}),
             ...(work.job.accessMode === "auto" ? { guestAutoPermission: true } : {}),
             sharedGuestMemory, signal, assertCurrent: () => this.#assert(work) });
           work.sessionId = lane.sessionId; this.#sessions.set(lane.sessionId, work); this.#assert(work);
@@ -438,7 +473,7 @@ export class PartnerNetworkRuntime {
       }
     } catch (error) {
       if (!completionPrepared && (!signal.aborted || timeout.signal.aborted)) try {
-        this.#assert(work);
+        this.#assert(work, undefined, false);
         const capabilityNoticeCode = !signal.aborted && work.job.accessMode === "read-only-project" && error instanceof ReadOnlyProjectEngineUnsupported
           ? "READ_ONLY_ENGINE_UNSUPPORTED" : "";
         const skipReply = capabilityNoticeCode !== "" && work.job.kind !== "plan-step";

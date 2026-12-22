@@ -50,6 +50,8 @@ async function verifyGroupPhoto(page: Page, settings: Locator, readGroup: () => 
 
 mountedIt("recovers a new single-speaker group, delivers an attachment and decision to its hidden real Pi lane, then retains an existing work arrangement across service restart", async () => {
   let members: string[] = [];
+  let appliedGroupPrompt = false;
+  const groupPrompt = "Use the group name Aster Research in this room.";
   const responder: RealPiProviderResponder = ({ request }) => {
     const serialized = JSON.stringify(request.body), messages = Array.isArray(request.body["messages"]) ? request.body["messages"] : [];
     const latest = [...messages].reverse().map(record).find(message => message?.["role"] === "user");
@@ -63,6 +65,7 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
       const step = text.includes("step 1 is yours") ? 1 : 2;
       return { kind: "tool", name: "write", arguments: { path: `group-result-${step}.txt`, content: `Group step ${step} completed.\n` } };
     }
+    if (text.includes("GROUP_QUESTION") && serialized.includes(groupPrompt)) appliedGroupPrompt = true;
     if (text.includes("GROUP_QUESTION")) return { kind: "tool", name: "ask_user_question", arguments: { questions: [{ question: "Which group result should I produce?", options: [{ label: "Short result" }, { label: "Detailed result" }] }] } };
     return { kind: "text", text: "GROUP_REPLY_READY" };
   };
@@ -115,6 +118,32 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   await settings.locator(".partner-group-form > button").filter({ hasText: /^Save$/u }).click();
   await waitFor(() => manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId }), value => value.snapshot?.room?.name === "Shared conversation", "the shared group name setting");
   await verifyGroupPhoto(page, settings, async () => (await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId })).snapshot?.room);
+  const c = wire.companionLabels("en");
+  const aster = settings.locator(".partner-network-member").filter({ has: page.locator("strong").filter({ hasText: /^Aster/ }) });
+  await aster.getByRole("button", { name: c.open, exact: true }).click();
+  await aster.getByLabel(c.project, { exact: true }).selectOption("none");
+  const originalActor = receipt.rooms[0]!.members.find(member => member.id === members[0])!;
+  const readSettings = () => manager.clients.partnerNetwork.configurePartnerNetworkCompanion({
+    roomId: groupId, hostServerId: receipt.rooms[0]!.hostServerId, actorId: originalActor.id, partnerId: originalActor.partnerId,
+    accessRevision: originalActor.accessRevision });
+  const initial = await readSettings();
+  const index = initial.models.findIndex(item => item.route?.backendId === "pi" && item.route.selection?.model?.providerId === REAL_PI_PROVIDER_ID
+    && item.route.selection.model.modelId === REAL_PI_MODEL_ID);
+  expect(index).toBeGreaterThanOrEqual(0);
+  await aster.getByLabel(c.model, { exact: true }).selectOption(String(index));
+  await aster.getByLabel(c.prompt, { exact: true }).fill(groupPrompt);
+  await aster.getByRole("button", { name: c.save, exact: true }).click();
+  await aster.getByText(c.saved, { exact: true }).waitFor();
+  expect((await readSettings()).settings).toMatchObject({ systemPrompt: groupPrompt, projectMode: "none", modelOverride: { backendId: "pi" } });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await aster.getByLabel(c.prompt, { exact: true }).scrollIntoViewIfNeeded();
+  expect(await settings.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  const evidence = process.env["JOKO_GROUP_EVIDENCE_DIR"];
+  if (evidence) {
+    await mkdir(evidence, { recursive: true });
+    await page.screenshot({ path: resolve(evidence, "group-companion-390.png") });
+  }
+  await page.setViewportSize({ width: 1440, height: 960 });
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   expect(await page.getByRole("button", { name: "Arrange work", exact: true }).count()).toBe(0);
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
@@ -129,7 +158,9 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   await page.getByText("Which group result should I produce?", { exact: true }).waitFor({ timeout: 30_000 });
   await page.locator(".question-choice-grid label").filter({ hasText: "Short result" }).click();
   await page.locator(".partner-group-timeline").getByText("GROUP_TOOL_FINISHED", { exact: true }).waitFor({ timeout: 30_000 });
+  expect(appliedGroupPrompt).toBe(true);
   const conversation = await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId });
+  expect(JSON.stringify(conversation.snapshot, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(groupPrompt);
   const reply = page.locator(".partner-group-timeline article").filter({ has: page.getByText("GROUP_TOOL_FINISHED", { exact: true }) });
   await reply.getByRole("button", { name: "Quote reply", exact: true }).click();
   expect(await composer.inputValue()).toBe("@Aster (Group owner) ");
@@ -190,6 +221,9 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   fixture = await RealPiSystemFixture.start({ rootDirectory, webDirectory: webDirectory!, port, internalPort, providerResponder: responder, enableInternalServer: true });
   manager = { authKey, connectionId, deviceId, clients: fixture.clients(authKey) };
   const restored = await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: workGroupId });
+  const persisted = await readSettings();
+  expect(persisted.settings).toMatchObject({ systemPrompt: groupPrompt, projectMode: "none", modelOverride: { backendId: "pi" } });
+  expect(persisted.revision).toBe(initial.revision + 1n);
   expect(planWorkDirectory(fixture, restored.snapshot!.room!, restored.snapshot!.plans.at(-1)!)).toBe(workDirectory);
   await manager.clients.partnerNetwork.planPartnerNetwork({ roomId: workGroupId, operationId: crypto.randomUUID(), planId: plan.id, expectedRevision: restored.snapshot!.plans.at(-1)!.revision, action: "continue" });
   const done = await waitFor(() => manager.clients.partnerNetwork.getPartnerNetwork({ roomId: workGroupId }), value => value.snapshot!.plans.at(-1)?.status === "completed", "the second group's shared work step", 30_000);

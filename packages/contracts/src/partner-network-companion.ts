@@ -8,12 +8,14 @@ import { decodeModelSpeed, encodeModelSpeed, type ModelSpeedValue } from "./mode
 export function companionLabels(locale: string) {
   return locale === "zh-CN" ? {
     open: "本群专属设置", prompt: "本群指令", model: "本群模型", follow: "跟随伙伴", effort: "推理强度", speed: "速度",
+    project: "本群项目", followProject: "跟随群聊", noProject: "不使用项目", missingProject: "原项目不可用",
     standard: "标准", fast: "快速", ultra: "超快速", reset: "恢复默认设置", save: "保存本群设置",
     hint: "仅影响这位伙伴在本群的后续回复。访客提问时也会使用这些指令，请勿填写秘密。",
     failed: "设置不可用或已变更。请刷新后重试。", missing: "原模型不可用", saved: "已保存本群设置"
   } : {
     open: "Settings for this group", prompt: "Group instructions", model: "Group model", follow: "Use companion default",
     effort: "Reasoning effort", speed: "Speed", standard: "Standard", fast: "Fast", ultra: "Ultrafast",
+    project: "Group project", followProject: "Use group default", noProject: "No project", missingProject: "Original project unavailable",
     reset: "Restore defaults", save: "Save group settings",
     hint: "Applies to this companion’s next replies here, including replies to guests. Keep secrets out of these instructions.",
     failed: "Settings changed or are unavailable. Refresh and try again.", missing: "Original model unavailable", saved: "Group settings saved"
@@ -41,6 +43,23 @@ export class NetworkCompanionEditor {
   }
   get busy() { return !!this.flight; }
   get models() { return this.original?.models ?? []; }
+  get selectedProject() { return this.draft?.projectMode === "project" ? this.draft.projectKey : this.draft?.projectMode ?? ""; }
+  get missingProject() { return this.draft?.projectMode === "project" && !this.original?.projects.some(row => row.key === this.selectedProject); }
+  projectOptions(c: ReturnType<typeof companionLabels>) {
+    const directory = this.original?.groupDirectory;
+    return [
+      { id: "follow", label: directory ? c.followProject + " · " + directory : c.followProject },
+      { id: "none", label: c.noProject },
+      ...(this.original?.projects ?? []).map(row => ({ id: row.key, label: row.name + " · " + row.directory }))
+    ];
+  }
+  setProject(value: string) {
+    if (!this.draft || this.busy) return;
+    if (value !== "follow" && value !== "none" && !this.original?.projects.some(row => row.key === value)) return;
+    this.draft.projectMode = value === "follow" ? "" : value === "none" ? "none" : "project";
+    this.draft.projectKey = this.draft.projectMode === "project" ? value : "";
+    this.changed();
+  }
   get selected() {
     const route = this.draft?.modelOverride;
     return !route ? -1 : this.models.findIndex(({ route: item }) => item?.backendId === route.backendId
@@ -79,7 +98,7 @@ export class NetworkCompanionEditor {
   close() { this.flight?.abort(); this.flight = undefined; }
   async load() { this.pending = undefined; await this.run(this.target); }
   async save() {
-    if (this.busy || this.missing || !this.dirty || !this.draft || !this.original) return;
+    if (this.busy || this.missing || this.missingProject || !this.dirty || !this.draft || !this.original) return;
     this.pending ??= create(ConfigurePartnerNetworkCompanionRequestSchema, { ...this.target, operationId: this.newId(),
       expectedRevision: this.original.revision, replacement: clone(PartnerNetworkCompanionSettingsSchema, this.draft) });
     await this.run(this.pending);

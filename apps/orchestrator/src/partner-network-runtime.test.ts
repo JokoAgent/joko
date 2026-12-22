@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -127,6 +127,61 @@ async function upload(f: Awaited<ReturnType<typeof fixture>>, data: Uint8Array, 
 async function finished(f: Awaited<ReturnType<typeof fixture>>) { await vi.waitFor(() => expect(f.host.storage.executions(f.room.id).every(job => !["queued", "running"].includes(job.status))).toBe(true), { timeout: 6_000 }); }
 
 describe("Built-in conversation authority and execution", () => {
+  it("selects an owned group project without changing the room default and fences retired directories", async () => {
+    const f = await fixture({ withPlanWorkspaces: true });
+    const actor = f.room.members.find(row => row.kind === "partner")!;
+    const original = await realpath(await mkdtemp(join(f.root, "default-")));
+    const selected = await realpath(await mkdtemp(join(f.root, "selected-")));
+    const other = await realpath(await mkdtemp(join(f.root, "untrusted-")));
+    await f.sessions.registerTarget({ id: "selected", displayName: "Local app", backendId: profile.id, workspaceRoot: selected, trusted: true, managed: false });
+    await f.sessions.registerTarget({ id: "untrusted", displayName: "Other", backendId: profile.id, workspaceRoot: other, trusted: false, managed: false });
+    await f.planWorkspaces!.configure(f.room, original, () => {});
+    await f.manage("set-access", actor.id, "read-only-project");
+    const target = { roomId: f.room.id, hostServerId: f.room.hostServerId, actorId: actor.id, partnerId: actor.partnerId,
+      accessRevision: BigInt(f.host.storage.get(f.room.id).members.find(row => row.id === actor.id)!.accessRevision) };
+    const read = await f.owner.configurePartnerNetworkCompanion(target);
+    expect(read.groupDirectory).toBe(original);
+    expect(read.projects.map(row => row.directory)).toEqual([selected]);
+    const projectKey = read.projects[0]!.key;
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...target, operationId: "foreign", replacement: { projectMode: "project", projectKey: other } })).rejects.toThrow();
+    const update = { ...target, operationId: "choose", replacement: { projectMode: "project", projectKey, systemPrompt: "Local team rules" } };
+    expect((await f.owner.configurePartnerNetworkCompanion(update)).settings).toMatchObject(update.replacement);
+    const contexts: AdapterContext[] = [];
+    f.adapter.groupReply = async context => {
+      contexts.push(context);
+      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "OK" }] });
+      await context.emit({ type: "done", outcome: "completed" });
+    };
+    const guest = async () => { await f.foreignSend("Read this project."); await f.network.tick(); await finished(f); };
+    await guest();
+    expect(contexts.at(-1)?.target.workspaceRoot).toBe(selected);
+    expect(f.store.getSession(contexts.at(-1)!.sessionId).descriptor.appendSystemPrompt).toContain("Local team rules");
+    expect(f.lanes.homeTarget(contexts.at(-1)!.sessionId, contexts.at(-1)!.target.id)).toBeUndefined();
+    await f.owner.sendPartnerNetwork({ operationId: "owner-project", roomId: f.room.id, text: "My project", mentions: [actor.id] });
+    await f.network.tick(); await finished(f);
+    expect(contexts.at(-1)?.target.workspaceRoot).toBe(selected);
+    expect(f.lanes.homeTarget(contexts.at(-1)!.sessionId, contexts.at(-1)!.target.id)).toBe(f.partner.homeTargetId);
+    expect(f.planWorkspaces!.project(f.room)).toBe(original);
+    const count = contexts.length;
+    await rename(selected, join(f.root, "retired")); await mkdir(selected);
+    const retired = await f.owner.configurePartnerNetworkCompanion(target);
+    expect(retired.projects[0]?.key).not.toBe(projectKey);
+    expect(retired.settings?.projectKey).toBe(projectKey);
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...update, operationId: "stale", expectedRevision: 1n })).rejects.toThrow();
+    expect((await f.owner.configurePartnerNetworkCompanion(update)).revision).toBe(1n);
+    await guest();
+    expect(contexts).toHaveLength(count);
+    expect(f.host.storage.executions(f.room.id).find(job => job.failureCode === "workdir-unavailable" || job.status === "failed")).toBeDefined();
+    await f.owner.configurePartnerNetworkCompanion({ ...target, operationId: "none", expectedRevision: 1n, replacement: { projectMode: "none" } });
+    f.adapter.infer.mockClear();
+    await guest();
+    expect(f.adapter.infer).toHaveBeenCalledOnce(); expect(contexts).toHaveLength(count);
+    await f.owner.configurePartnerNetworkCompanion({ ...target, operationId: "follow", expectedRevision: 2n, replacement: {} });
+    await guest(); expect(contexts.at(-1)?.target.workspaceRoot).toBe(original);
+    const snapshot = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId }), authority());
+    expect(toJsonString(contract.PartnerNetworkSnapshotSchema, snapshot)).not.toContain("selected-");
+  }, 25_000);
+
   it("keeps group instructions and a chosen model on the original companion Home across replay, edits and reset", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
     const target = { roomId: f.room.id, hostServerId: f.room.hostServerId, actorId: actor.id, partnerId: actor.partnerId, accessRevision: actor.accessRevision };

@@ -3680,6 +3680,7 @@ export async function createOrchestratorApplication(
     vault: credentialVault, partner: networkPartner, allowInsecureLan: config.allowInsecureLan });
   partnerNetwork = new PartnerNetworkRuntime({ host: networkHost, home: networkHome, profiles: partnerStore, store,
     laneStore: networkLaneStore, lanes: partnerNetworkLanes, routes: modelRoutes, adapters: () => backendInstances.availableAdapters(), artifacts,
+    firstLinkedProject: id => partnerWorkbenches.firstLocalGroupProject(id),
     companionModels: id => partners.routineModels(id), modelRouteEnabled: configuredModelRouteEnabled, memory: makerMemory,
     planWorkspaces: new PartnerNetworkPlanWorkspaces(store, networkLaneStore, partnerGroupWorkspaces),
     decidePlan: async (input, signal, stillCurrent) => {

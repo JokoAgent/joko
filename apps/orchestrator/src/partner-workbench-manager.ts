@@ -246,6 +246,11 @@ export class PartnerWorkbenchManager {
 
   /** Periodic observation must not install grants, enumerate native sessions,
    * resolve files, reconcile work, or disclose automation prompts. */
+  firstLocalGroupProject(partnerId: string): string | undefined {
+    const projects = this.#resolvedGrants.get(partnerId);
+    return projects?.find(entry => entry.current?.() === true)?.path;
+  }
+
   async readGlance(partnerId: string) {
     const { stamp } = this.#owner(partnerId);
     const state = await this.#workbenches.read(partnerId);
