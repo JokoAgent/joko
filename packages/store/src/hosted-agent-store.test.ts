@@ -84,6 +84,13 @@ it("fences only the exact cleanup lease and removes its native receipts with the
     store.claimCall(session.key, "original", "send", "1".repeat(64)); store.close(session.key, "original");
     store.claim(owner, "replacement", "resume"); expect(() => store.beginPurge(session.key, "original")).toThrow("changed");
     store.close(session.key, "replacement"); store.beginPurge(session.key, "replacement");
+    store.close(session.key, "replacement");
+    expect(store.find(session.key)?.state).toBe("purging");
+    expect(() => store.bind(session.key, "replacement", binding)).toThrow("cleanup");
+    expect(() => store.claimCall(session.key, "replacement", "late", "2".repeat(64))).toThrow("cleanup");
+    expect(() => store.finishCall(session.key, "replacement", "send", "1".repeat(64), { ok: false })).toThrow("cleanup");
+    expect(store.call(session.key, "late")).toBeUndefined();
+    expect(store.call(session.key, "send")?.state).toBe("pending");
     expect(() => store.claim(owner, "another", "resume")).toThrow("cannot"); expect(() => store.finishPurge(session.key, "original")).toThrow("changed");
     store.finishPurge(session.key, "replacement"); expect(store.find(session.key)).toBeUndefined(); expect(store.call(session.key, "send")).toBeUndefined();
   } finally { database.close(); }
@@ -121,6 +128,7 @@ it("fences late derivation delivery after a confirmed unstarted cleanup and neve
     const store = new HostedAgentStore(database), source = store.claim(owner, "source-process", "create"); store.bind(source.key, source.leaseId, binding);
     const childOwner = { ...owner, sessionId: "cancelled-child", nativeSessionId: "cancelled-alias" };
     store.cancelUnstartedDerivation(childOwner, store.find(source.key)!, "cancelled-native-call", "clone");
+    expect(() => store.updateDerivation(store.key(childOwner), "derive:cancelled-native-call", { state: "settled" }, binding)).toThrow("cleanup");
     expect(() => store.prepareDerivation(source.key, source.leaseId, childOwner, { operationId: "cancelled-native-call", kind: "clone", providerId: "provider", modelId: "model" })).toThrow("conflicts");
     expect(() => store.claim(childOwner, "late-process", "create")).toThrow("cannot"); expect(store.find(store.key(childOwner))?.derivation?.state).toBe("cleaned");
   } finally { database.close(); }

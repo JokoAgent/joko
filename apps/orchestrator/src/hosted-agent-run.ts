@@ -907,26 +907,27 @@ export class HostedAgentRun {
  * while filesystem deletion awaits the operating system. */
 export async function purgeHostedAgentStorage(options: { readonly root: string; readonly store: HostedAgentStore; readonly key: string; readonly leaseId: string }): Promise<void> {
   if (!isAbsolute(options.root) || resolve(options.root) !== options.root || !/^[a-f0-9]{64}$/u.test(options.key)) throw new Error("Hosted Agent cleanup path is invalid.");
-  const record = options.store.assertLease(options.key, options.leaseId), storageKey = record.storageKey ?? record.key;
-  const references = options.store.list().filter(row => row.key !== record.key && (row.storageKey ?? row.key) === storageKey && row.derivation?.state !== "cleaned");
-  const targetKey = record.key === storageKey && references.length ? undefined : record.key;
-  const target = resolve(options.root, targetKey ?? options.key);
-  if (target !== join(options.root, options.key) || target === options.root || await realpath(options.root) !== options.root) throw new Error("Hosted Agent cleanup path is unsafe.");
-  options.store.beginPurge(options.key, options.leaseId);
+  if (await realpath(options.root) !== options.root) throw new Error("Hosted Agent cleanup path is unsafe.");
+  const target = options.store.store.transaction(() => {
+    const record = options.store.assertLease(options.key, options.leaseId), storageKey = record.storageKey ?? record.key;
+    // A derived run only uses the shared home. Its alias never owns another
+    // directory. Retire a non-final reference atomically with the owner check.
+    const shared = options.store.list().some(row => row.key !== record.key && (row.storageKey ?? row.key) === storageKey && row.derivation?.state !== "cleaned");
+    options.store.beginPurge(record.key, record.leaseId);
+    if (shared || record.derivation?.state === "cleaned") {
+      options.store.finishPurge(record.key, record.leaseId);
+      return;
+    }
+    const directory = resolve(options.root, storageKey);
+    if (directory !== join(options.root, storageKey) || directory === options.root) throw new Error("Hosted Agent cleanup path is unsafe.");
+    return directory;
+  });
+  if (!target) return;
   try {
-    const info = targetKey === undefined ? undefined : await lstat(target);
-    if (info === undefined) { options.store.finishPurge(options.key, options.leaseId); return; }
+    const info = await lstat(target);
     if (!info.isDirectory() || info.isSymbolicLink() || await realpath(target) !== target) throw new Error("Hosted Agent cleanup directory is unsafe.");
     options.store.assertLease(options.key, options.leaseId);
     await rm(target, { recursive: true, force: false });
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  if (storageKey !== record.key && references.length === 0) {
-    const lineage = resolve(options.root, storageKey);
-    try {
-      const info = await lstat(lineage);
-      if (lineage !== join(options.root, storageKey) || !info.isDirectory() || info.isSymbolicLink() || await realpath(lineage) !== lineage) throw new Error("Hosted native lineage cleanup is unsafe.");
-      options.store.assertLease(options.key, options.leaseId); await rm(lineage, { recursive: true, force: false });
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  }
   options.store.finishPurge(options.key, options.leaseId);
 }

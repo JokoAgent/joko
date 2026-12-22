@@ -98,7 +98,9 @@ export async function pruneHostedGuestHomes(options: RetentionOptions, stopped =
   const current = () => !stopped() && settings.snapshot().revision === initial.revision;
   for (const [id, rows] of scopes) {
     if (!current()) break;
-    if (!/^[a-f0-9]{64}$/u.test(id) || !rows.every(closed)) continue;
+    // Cancelled derivations fence late deliveries, including ones that never
+    // started. They cannot authorize cleanup or prove an interrupted removal.
+    if (!/^[a-f0-9]{64}$/u.test(id) || rows.every(row => row.derivation?.state === "cleaned") || !rows.every(closed)) continue;
     const directory = join(root, id);
     const stillClosed = () => {
       if (!current()) return false;
@@ -131,7 +133,7 @@ export async function pruneHostedGuestHomes(options: RetentionOptions, stopped =
       const info = await lstat(directory);
       if (!info.isDirectory() || info.isSymbolicLink() || info.ino !== tree.rootInfo.ino || info.dev !== tree.rootInfo.dev
         || info.mtimeMs !== tree.rootInfo.mtimeMs || await realpath(directory) !== directory) continue;
-      if (tree.latest < cutoff || rows.every(row => row.state === "purging" && row.derivation?.state !== "cleaned")) {
+      if (tree.latest < cutoff || rows.every(row => row.state === "purging")) {
         // Fence the entire lineage in one transaction. A resume or new child
         // between inspection and this point invalidates the whole observation.
         const fenced = sessions.store.transaction(() => {

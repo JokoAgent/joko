@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { HostedAgentStore, OperationalStore, type HostedNativeSessionOwner } from "@joko/store";
 import { afterEach, expect, it, vi } from "vitest";
 import { HostedGuestRetention, pruneHostedGuestHomes } from "./hosted-agent-guest-retention.js";
+import { purgeHostedAgentStorage } from "./hosted-agent-run.js";
 import { HostedAgentSettings } from "./hosted-agent-settings.js";
 
 const DAY = 86_400_000;
@@ -79,6 +80,60 @@ it("protects a shared lineage while a clone is running and retires all of its le
   expect((await pruneHostedGuestHomes(f.options)).removed).toBe(1);
   expect(f.sessions.list()).toEqual([]);
   await expect(lstat(source.dir)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("never uses a cancelled clone as authority over an orphan, even when the path is missing or the grant is revoked", async () => {
+  const f = await fixture(), parent = await f.create("original"), child = f.owner("never-started");
+  f.sessions.cancelUnstartedDerivation(child, f.sessions.find(parent.key)!, "cancel", "clone");
+  const key = f.sessions.key(child), receipt = f.sessions.find(key)!;
+  f.sessions.beginPurge(parent.key, parent.leaseId);
+  f.sessions.finishPurge(parent.key, parent.leaseId);
+  f.set(1);
+  expect(await pruneHostedGuestHomes(f.options)).toEqual({ removed: 0, files: 0, errors: 0 });
+  expect(await readFile(parent.data, "utf8")).toBe("session original");
+  await rm(parent.dir, { recursive: true });
+  await pruneHostedGuestHomes(f.options);
+  expect(f.sessions.find(key)).toEqual(receipt);
+  expect(() => f.sessions.claim(child, "late", "create")).toThrow("cannot");
+  await mkdir(parent.dir);
+  await writeFile(join(parent.dir, "unowned"), "keep");
+  await purgeHostedAgentStorage({ root: f.root, store: f.sessions, key, leaseId: receipt.leaseId });
+  expect(f.sessions.find(key)).toBeUndefined();
+  expect(await readFile(join(parent.dir, "unowned"), "utf8")).toBe("keep");
+});
+
+it("recovers a fenced parent alongside a cancelled clone without expiring a recent unfenced parent", async () => {
+  const f = await fixture(), parent = await f.create("parent"), child = f.owner("cancelled");
+  f.sessions.cancelUnstartedDerivation(child, f.sessions.find(parent.key)!, "cancel", "clone");
+  const changed = new Date(f.now);
+  await utimes(parent.dir, changed, changed);
+  f.set(1);
+  expect(await pruneHostedGuestHomes(f.options)).toEqual({ removed: 0, files: 0, errors: 0 });
+  expect(await readFile(parent.data, "utf8")).toBe("session parent");
+  f.sessions.beginPurge(parent.key, parent.leaseId);
+  expect(await pruneHostedGuestHomes(f.options)).toEqual({ removed: 1, files: 0, errors: 0 });
+  await expect(lstat(parent.dir)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(f.sessions.list()).toEqual([]);
+});
+
+it("retires the real shared home only with its last adopted owner and leaves an unrelated child path alone", async () => {
+  const f = await fixture(), parent = await f.create("original", "active");
+  const child = f.sessions.prepareDerivation(parent.key, parent.leaseId, f.owner("adopted"),
+    { operationId: "adopt", kind: "fork", providerId: "provider", modelId: "model" });
+  f.sessions.updateDerivation(child.key, child.leaseId, { state: "settled", nativeAdopted: true, adopted: true },
+    { opaqueRef: "child", nativeSessionId: "sdk-child", generation: 1 });
+  const other = join(f.root, child.key);
+  await mkdir(other);
+  await writeFile(join(other, "unowned"), "keep");
+  f.sessions.close(parent.key, parent.leaseId);
+  await purgeHostedAgentStorage({ root: f.root, store: f.sessions, key: parent.key, leaseId: parent.leaseId });
+  expect(await readFile(parent.data, "utf8")).toBe("session original");
+  expect(f.sessions.find(child.key)?.state).toBe("ready");
+  f.sessions.close(child.key, child.leaseId);
+  await purgeHostedAgentStorage({ root: f.root, store: f.sessions, key: child.key, leaseId: child.leaseId });
+  await expect(lstat(parent.dir)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await readFile(join(other, "unowned"), "utf8")).toBe("keep");
+  expect(f.sessions.list()).toEqual([]);
 });
 
 it("does not follow a linked home or a nested link into the original workspace", async () => {

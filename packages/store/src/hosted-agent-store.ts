@@ -98,10 +98,15 @@ export class HostedAgentStore {
     const value = this.find(key);
     if (!value || value.leaseId !== leaseId) throw new StoreError("The hosted native process owner has changed."); return value;
   }
+  #writableLease(key: string, leaseId: string): HostedNativeSessionRecord {
+    const value = this.assertLease(key, leaseId);
+    if (value.state === "purging") throw new StoreError("The hosted native cleanup has already started.");
+    return value;
+  }
   bind(key: string, leaseId: string, binding: NativeSessionBinding): void {
     validateBinding(binding);
     this.store.transaction(() => {
-      const value = this.assertLease(key, leaseId);
+      const value = this.#writableLease(key, leaseId);
       this.store.setSetting("service", SCOPE, `session:${key}`, { ...value, state: "ready", binding: { ...binding } });
     });
   }
@@ -140,7 +145,7 @@ export class HostedAgentStore {
       const value = this.assertLease(key, leaseId);
       // An uncertain creation remains uncertain. It must never become proof
       // that a fresh native context can be dispatched again.
-      if (!value.binding) return;
+      if (!value.binding || value.state === "purging") return;
       this.store.setSetting("service", SCOPE, `session:${key}`, { ...value, state: "closed" });
     });
   }
@@ -176,7 +181,7 @@ export class HostedAgentStore {
   updateDerivation(key: string, leaseId: string, update: Partial<Pick<HostedNativeDerivationRecord, "state" | "nativeAdopted" | "adopted" | "cleanupRequested">>,
     binding?: NativeSessionBinding): HostedNativeSessionRecord {
     return this.store.transaction(() => {
-      const prior = this.assertLease(key, leaseId); if (!prior.derivation) throw new StoreError("The native child has no derivation owner.");
+      const prior = this.#writableLease(key, leaseId); if (!prior.derivation) throw new StoreError("The native child has no derivation owner.");
       if (binding) validateBinding(binding);
       if (binding && prior.binding && (binding.opaqueRef !== prior.binding.opaqueRef
         || binding.nativeSessionId !== prior.binding.nativeSessionId
@@ -216,7 +221,7 @@ export class HostedAgentStore {
   claimCall(key: string, leaseId: string, callId: string, bodyDigest: string): HostedNativeCallReceipt {
     identity(callId); assertDigest(bodyDigest);
     return this.store.transaction(() => {
-      this.assertLease(key, leaseId);
+      this.#writableLease(key, leaseId);
       const prior = this.call(key, callId);
       if (prior) { if (prior.digest !== bodyDigest) throw new StoreError("The hosted native call identity conflicts."); return prior; }
       const value: HostedNativeCallReceipt = { format: 1, sessionKey: key, callId, digest: bodyDigest, state: "pending" };
@@ -236,7 +241,7 @@ export class HostedAgentStore {
   }
   finishCall(key: string, leaseId: string, callId: string, bodyDigest: string, result: { readonly ok: true; readonly value: unknown } | { readonly ok: false }): void {
     this.store.transaction(() => {
-      this.assertLease(key, leaseId); const value = this.call(key, callId);
+      this.#writableLease(key, leaseId); const value = this.call(key, callId);
       if (!value || value.digest !== bodyDigest || value.state !== "pending") throw new StoreError("The hosted native call cannot be committed.");
       const resultJson = result.ok ? JSON.stringify(result.value ?? null) : undefined;
       if (resultJson !== undefined && Buffer.byteLength(resultJson) > 64 * 1024 * 1024) throw new StoreError("The hosted native result exceeds its receipt limit.");
