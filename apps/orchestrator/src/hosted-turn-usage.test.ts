@@ -28,3 +28,17 @@ it("uses native cumulative accounting once when supplied", () => {
   turn.observe(assistant, pi);
   expect(turn.result(totals)).toBe(totals);
 });
+
+it("charges only closed thread requests, ignoring replay and assistant projections of the same counters", () => {
+  const turn = new HostedTurnUsage("codex");
+  const first = { ...usage, inputTokens: 97, totalTokens: 104, lastRequestTokens: usage };
+  const second = { ...first, inputTokens: 104, outputTokens: 6, cacheReadTokens: 6, cacheWriteTokens: 2, totalTokens: 118 };
+  for (const snapshot of [first, first, second, first]) {
+    turn.observe({ type: "usage", usage: snapshot });
+    turn.observe({ ...assistant, usage: snapshot });
+  }
+  expect(turn.result(second)).toMatchObject({ inputTokens: 14, outputTokens: 6, cacheReadTokens: 6, cacheWriteTokens: 2,
+    totalTokens: 28, cost: 0, nativeAccounting: { tokensComplete: true, costComplete: false } });
+  turn.observe({ type: "usage", usage: { ...usage, inputTokens: 110, totalTokens: 124 } });
+  expect(turn.result()).toMatchObject({ nativeAccounting: { tokensComplete: false } });
+});

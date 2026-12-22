@@ -551,7 +551,7 @@ export class CodexEventTranslator {
         const usage = usageFromNotification(record, state.observedFastMode);
         const previous = state.usage?.threadId === record["threadId"] ? state.usage?.snapshot : undefined;
         if (previous !== undefined ? codexTokenKeys.every(key => usage[key] <= previous[key])
-          : codexTokenKeys.every(key => usage.lastRequestTokens[key] === 0)) return [];
+          : codexTokenKeys.every(key => (usage.lastRequestTokens ?? usage)[key] === 0)) return [];
         state.usage = {
           snapshot: usage,
           threadId: typeof record["threadId"] === "string" ? record["threadId"] : undefined,
@@ -1009,13 +1009,19 @@ function messageUsage({ lastRequestTokens: _receipt, ...usage }: UsageSnapshot):
   return usage;
 }
 
-function usageFromNotification(record: JsonObject, observedFastMode: boolean | "ultrafast" | undefined): UsageSnapshot & Required<Pick<UsageSnapshot, "lastRequestTokens">> {
+function usageFromNotification(record: JsonObject, observedFastMode: boolean | "ultrafast" | undefined): UsageSnapshot {
   const tokenUsage = objectValue(record["tokenUsage"], "thread token usage");
   const last = objectValue(tokenUsage["last"], "last token usage");
   const total = objectValue(tokenUsage["total"], "total token usage");
+  const request = codexTokenCounts(last);
+  const complete = last["inputTokens"] === request.inputTokens + request.cacheReadTokens + request.cacheWriteTokens
+    && last["outputTokens"] === request.outputTokens
+    && (last["cachedInputTokens"] === undefined || last["cachedInputTokens"] === request.cacheReadTokens)
+    && (last["cacheWriteInputTokens"] === undefined || last["cacheWriteInputTokens"] === request.cacheWriteTokens)
+    && request.totalTokens === last["inputTokens"] + request.outputTokens;
   return {
     ...codexTokenCounts(total),
-    lastRequestTokens: codexTokenCounts(last),
+    ...(complete ? { lastRequestTokens: request } : {}),
     contextTokens: finiteToken(last["totalTokens"]),
     ...(finiteToken(tokenUsage["modelContextWindow"]) === 0 ? {} : { contextWindow: finiteToken(tokenUsage["modelContextWindow"]) }),
     pricingContext: {

@@ -66,6 +66,17 @@ describe("Codex interaction translation", () => {
       .toEqual([{ type: "done", outcome: "aborted" }]);
   });
 
+  it("keeps thread totals without attesting missing or contradictory request counters", () => {
+    const total = { inputTokens: 10, outputTokens: 3, totalTokens: 13 };
+    for (const last of [{ inputTokens: 10 }, { ...total, cachedInputTokens: 11 }, { ...total, totalTokens: 30 }]) {
+      const [event] = new CodexEventTranslator().translate("thread/tokenUsage/updated", {
+        threadId: "thread", turnId: "turn", tokenUsage: { total, last }
+      }, createTranslatorState());
+      expect(event).toMatchObject({ type: "usage", usage: total });
+      expect(event).not.toHaveProperty("usage.lastRequestTokens");
+    }
+  });
+
   it("separates cumulative uncached usage from the latest request pricing and context", () => {
     const translator = new CodexEventTranslator();
     const state = createTranslatorState();
