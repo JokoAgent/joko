@@ -283,6 +283,7 @@ describe("DingTalkApi", () => {
     const sent: Array<{ readonly msgKey: string; readonly msgParam: Record<string, unknown> }> = [];
     let uploadCounter = 0;
     let failSecondImageSend = false;
+    const cards: unknown[] = [];
     const apiFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname === "/gettoken") return json({ errcode: 0, access_token: "legacy-token", expires_in: 7_200 });
@@ -291,6 +292,10 @@ describe("DingTalkApi", () => {
         return json({ errcode: 0, media_id: `@img-${uploadCounter}` });
       }
       if (url.pathname === "/v1.0/oauth2/accessToken") return json({ accessToken: "modern-token", expireIn: 7_200 });
+      if (url.pathname.startsWith("/v1.0/card/")) {
+        cards.push(JSON.parse(String(init?.body)) as unknown);
+        return json({ success: true });
+      }
       if (url.pathname === "/v1.0/robot/oToMessages/batchSend") {
         const parsed = JSON.parse(String(init?.body)) as { msgKey: string; msgParam: string };
         const param = JSON.parse(parsed.msgParam) as Record<string, unknown>;
@@ -431,6 +436,17 @@ describe("DingTalkApi", () => {
     expect(rich.completedReceipt.markdownDelivered).toBe(true);
     expect(rich.completedReceipt.uploadedRemoteUrls).toEqual(["https://cdn.example.test/chart.png"]);
     expect(rich.completedReceipt.imageMessageIds).toHaveLength(1);
+    expect(cards).toEqual([]);
+
+    sent.length = 0;
+    const updated = await transport.sendRichReply({ address: transport.ownerAddress(), streamMessageId: "joko_ai_original",
+      text: "# Transport\n\n![Chart](https://cdn.example.test/chart.png)", attachments: [] });
+    expect(updated.providerMessageId).toBe("joko_ai_original");
+    expect(cards).toMatchObject([
+      { outTrackId: "joko_ai_original", isFinalize: true, content: "# Transport\n\nChart" },
+      { outTrackId: "joko_ai_original", cardData: { cardParamMap: { flowStatus: "3" } } }
+    ]);
+    expect(sent.map(row => row.msgKey)).toEqual(["sampleImageMsg"]);
     await transport.close();
   });
 

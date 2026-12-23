@@ -8155,7 +8155,7 @@ export class OperationalStore {
       if (!connection.enabled || connection.runtimeStatus !== "connected") return undefined;
       const claimToken = messagingClaimToken(input.claimToken);
       const at = messagingTimestamp(input.claimedAt ?? this.now(), "delivery claim time");
-      if (connection.channel === "telegram") {
+      if (connection.channel === "telegram" || connection.channel === "dingtalk") {
         // A retryable rejection is returned to pending by the worker. If an
         // earlier part is still terminal at claim time, its tail cannot be sent.
         this.database.prepare(`
@@ -8171,14 +8171,14 @@ export class OperationalStore {
             )
         `).run(at, asSqlInteger(this.requireActiveRevision()), connection.id, connection.generation);
       }
-      // A Discord final can edit the same carrier as an in-flight progress effect.
+      // Discord and DingTalk finals can edit the same message as an in-flight progress effect.
       // Keep it pending through that effect's receipt, and keep its remaining parts behind the first.
       const row = this.database.prepare(`
         SELECT delivery.* FROM messaging_deliveries AS delivery
         WHERE delivery.connection_id = ? AND delivery.channel_generation = ?
           AND delivery.status = 'pending' AND delivery.available_at <= ?
           AND NOT (
-            ? = 'telegram' AND delivery.part_index > 0 AND delivery.kind IN ('text', 'file')
+            ? IN ('telegram', 'dingtalk') AND delivery.part_index > 0 AND delivery.kind IN ('text', 'file')
             AND delivery.dedupe_key GLOB 'run:*:answer'
             AND NOT EXISTS (
               SELECT 1 FROM messaging_deliveries AS previous
@@ -8189,7 +8189,7 @@ export class OperationalStore {
           )
           AND NOT EXISTS (
             SELECT 1 FROM messaging_deliveries AS first_part
-            WHERE ? = 'discord' AND first_part.connection_id = delivery.connection_id
+            WHERE ? IN ('discord', 'dingtalk') AND first_part.connection_id = delivery.connection_id
               AND first_part.channel_generation = delivery.channel_generation
               AND first_part.conversation_id = delivery.conversation_id
               AND first_part.dedupe_key = delivery.dedupe_key AND first_part.part_index = 0

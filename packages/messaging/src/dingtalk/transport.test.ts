@@ -16,6 +16,46 @@ afterEach(async () => {
 });
 
 describe("DingTalkTransport", () => {
+  it.each(["normal", "lost-stream", "refused", "lost-final"] as const)("finishes a DingTalk AI card with %s receipts", async mode => {
+    const calls: Array<{ path: string; method: string | undefined; body: Record<string, unknown> }> = [];
+    let final = false;
+    const transport = new DingTalkTransport({
+      appKey: APP_KEY, appSecret: "secret", connectionId: "conn", generation: 1, ownerUserId: "owner",
+      groupActivation: {}, apiBaseUrl: BASE, oapiBaseUrl: BASE,
+      fetch: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/v1.0/oauth2/accessToken") return json({ accessToken: "token", expireIn: 7_200 });
+        calls.push({ path, method: init?.method, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        if (path.includes("/robot/")) return json({ processQueryKey: "fallback" });
+        if (final && mode === "refused") return json({ success: false });
+        if (final && (mode === "lost-final" || mode === "lost-stream" && path.endsWith("/streaming"))) throw new Error("offline");
+        return json({ success: true });
+      }
+    });
+    const address = transport.ownerAddress();
+    const { providerMessageId: messageId } = await transport.applyReplyCard({
+      phase: "start", messageId: "lease", text: "Thinking", address
+    });
+    expect(messageId).toBe("joko_ai_lease");
+    expect(calls[0]).toMatchObject({ method: "POST", body: { openSpaceId: "dtv1.card//IM_ROBOT.owner",
+      cardData: { cardParamMap: { flowStatus: "1", msgContent: "Thinking" } } } });
+    expect(calls[0]?.body).not.toHaveProperty("callbackType");
+    await transport.applyReplyCard({ phase: "edit", messageId, text: "Line 1\nLine 2\n```\na\nb\n```", address });
+    expect(calls[1]).toMatchObject({ method: "PUT", body: { cardData: { cardParamMap: { flowStatus: "2" } } } });
+    expect(calls[2]).toMatchObject({ method: "PUT", path: "/v1.0/card/streaming", body: {
+      key: "msgContent", content: "Line 1\n\nLine 2\n```\na\nb\n```", isFull: true, isFinalize: false
+    } });
+    final = true;
+    const result = transport.sendTextPart({ address, streamMessageId: messageId, text: "Done" });
+    if (mode === "lost-final") await expect(result).rejects.toMatchObject({ options: { effect: "unknown" } });
+    else await expect(result).resolves.toMatchObject({ providerMessageId: mode === "refused" ? "fallback" : messageId });
+    expect(calls[3]?.body).toMatchObject({ isFinalize: true, content: "Done" });
+    expect(calls[4]?.body).toMatchObject({ cardData: { cardParamMap: { flowStatus: "3", msgContent: "Done" } } });
+    expect(calls.slice(0, 5).every(row => row.body["outTrackId"] === messageId)).toBe(true);
+    expect(calls.filter(row => row.path.includes("/robot/"))).toHaveLength(mode === "refused" ? 1 : 0);
+    await transport.close();
+  });
+
   it("binds question callbacks to a prior receipt across Stream reconnects and retires only that card", async () => {
     const server = await streamServer();
     const writes: unknown[] = [];

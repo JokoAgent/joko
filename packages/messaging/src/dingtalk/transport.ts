@@ -16,7 +16,7 @@ import {
   type DingTalkOutboundAttachment,
   type DingTalkOutboundTarget
 } from "./api.js";
-import { aiParams, DINGTALK_AI_TEMPLATE, DINGTALK_QUESTION_TEMPLATE, QUESTION_TRACK, questionParams, type DingTalkQuestionLookup } from "./cards.js";
+import { aiParams, cardMarkdown, DINGTALK_AI_TEMPLATE, DINGTALK_QUESTION_TEMPLATE, QUESTION_TRACK, questionParams, type DingTalkQuestionLookup } from "./cards.js";
 import { dingTalkAddress, dingTalkAttachmentCoordinate, requiredDingTalkProviderId } from "./codec.js";
 import type { DingTalkCallbackUpdate } from "./model.js";
 import {
@@ -173,7 +173,35 @@ export class DingTalkTransport {
     };
   }
 
+  async applyReplyCard(input: {
+    readonly address: MessagingAddress;
+    readonly phase: "start" | "edit" | "remove";
+    readonly messageId: string;
+    readonly text: string;
+    readonly failed?: boolean;
+    readonly signal?: AbortSignal;
+    readonly assertCurrent?: () => void;
+  }): Promise<MessagingSendReceipt> {
+    const target = this.#target(input.address);
+    const messageId = input.phase === "start" ? `joko_ai_${input.messageId}` : input.messageId;
+    if (!/^joko_ai_[a-zA-Z0-9_-]{1,48}$/u.test(messageId) || !input.text.trim() || input.text.length > 5_000) {
+      throw invalidInput("Invalid DingTalk reply card.");
+    }
+    const accepted = input.phase === "start"
+      ? await this.#api.createCard(target, {
+        ...input, messageId, template: DINGTALK_AI_TEMPLATE, params: aiParams(cardMarkdown(input.text), "1")
+      })
+      : await this.#api.writeReplyCard(messageId, input.text,
+        input.phase === "edit" ? "editing" : input.failed ? "failed" : "completed", input);
+    if (!accepted) throw new MessagingTransportError("provider_rejected", "DingTalk reply cards are unavailable.", {
+      retryable: false, effect: "none"
+    });
+    return { address: input.address, providerMessageId: messageId };
+  }
+
   async sendTextPart(input: {
+    readonly assertCurrent?: () => void;
+    readonly streamMessageId?: string;
     readonly address: MessagingAddress;
     readonly text: string;
     readonly replyToMessageId?: string;
@@ -183,7 +211,10 @@ export class DingTalkTransport {
     if (input.text.length < 1 || input.text.length > DINGTALK_TEXT_LIMIT) {
       throw invalidInput(`DingTalk text must contain 1-${DINGTALK_TEXT_LIMIT} UTF-16 code units.`);
     }
-    const providerMessageId = await this.#api.sendText(target, input.text, input.signal);
+    if (input.streamMessageId && await this.#api.writeReplyCard(input.streamMessageId, input.text, "completed", input)) {
+      return { providerMessageId: input.streamMessageId, address: input.address };
+    }
+    const providerMessageId = await this.#api.sendText(target, input.text, input.signal, input);
     return { providerMessageId, address: input.address };
   }
 
@@ -195,6 +226,7 @@ export class DingTalkTransport {
     readonly signal?: AbortSignal;
     readonly assertCurrent?: () => void;
     readonly fallbackAlt?: string;
+    readonly streamMessageId?: string;
   }): Promise<MessagingSendReceipt & { readonly completedReceipt: DingTalkCompletedReplyReceipt }> {
     const target = this.#target(input.address);
     const completedReceipt = await this.#api.deliverCompletedReply(target, {
@@ -202,6 +234,7 @@ export class DingTalkTransport {
       attachments: input.attachments,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
       ...(input.assertCurrent === undefined ? {} : { assertCurrent: input.assertCurrent }),
+      ...(input.streamMessageId ? { streamMessageId: input.streamMessageId } : {}),
       ...(input.fallbackAlt === undefined ? {} : { fallbackAlt: input.fallbackAlt })
     });
     return {

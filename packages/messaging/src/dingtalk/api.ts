@@ -3,7 +3,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
 import { MessagingTransportError, type MessagingEffectCertainty } from "../types.js";
-import { DINGTALK_CARD_TOPIC } from "./cards.js";
+import { aiParams, cardMarkdown, DINGTALK_CARD_TOPIC } from "./cards.js";
 import {
   DINGTALK_MAX_OUTBOUND_IMAGES,
   collectDingTalkRemoteMarkdownImages,
@@ -185,8 +185,48 @@ export class DingTalkApi {
     }, options);
   }
 
+  async writeReplyCard(
+    messageId: string,
+    text: string,
+    state: "editing" | "completed" | "failed",
+    options: { readonly signal?: AbortSignal; readonly assertCurrent?: () => void }
+  ): Promise<boolean> {
+    if (!/^joko_ai_[a-zA-Z0-9_-]{1,48}$/u.test(messageId) || !text.trim() || text.length > 5_000) {
+      throw invalidInput("The original DingTalk reply card is invalid.");
+    }
+    const content = cardMarkdown(text);
+    const final = state !== "editing";
+    const stream = () => this.#writeCard("streaming", {
+      outTrackId: messageId, guid: randomUUID(), key: "msgContent", content, isFull: true, isFinalize: final, isError: false
+    }, options);
+    if (!final) {
+      await this.updateCard(messageId, aiParams(content, "2"), options);
+      await stream();
+      return true;
+    }
+    // Both operations target the same instance. A full update also repairs a
+    // lost streaming ACK. Only two definite refusals permit an independent final.
+    let rejected = false;
+    try {
+      await stream();
+    } catch (error) {
+      if (isCancellationError(error, options.signal)) throw error;
+      rejected = error instanceof MessagingTransportError && error.code === "provider_rejected" && error.options.effect === "none";
+    }
+    try {
+      await this.updateCard(messageId, aiParams(content, state === "failed" ? "5" : "3"), options);
+      return true;
+    } catch (error) {
+      if (rejected && error instanceof MessagingTransportError && error.code === "provider_rejected" && error.options.effect === "none") return false;
+      if (rejected) throw error;
+      throw new MessagingTransportError("provider_unavailable", "DingTalk did not confirm the final card state.", {
+        retryable: false, effect: "unknown"
+      });
+    }
+  }
+
   async #writeCard(
-    path: "instances/createAndDeliver" | "instances",
+    path: "instances/createAndDeliver" | "instances" | "streaming",
     body: Readonly<Record<string, unknown>>,
     options: { readonly signal?: AbortSignal; readonly assertCurrent?: () => void }
   ): Promise<void> {
@@ -231,7 +271,7 @@ export class DingTalkApi {
     options?: { readonly plainText?: boolean; readonly assertCurrent?: () => void }
   ): Promise<string> {
     if (!options?.plainText && hasDingTalkMarkdown(text)) {
-      return this.sendMarkdown(target, text, signal);
+      return this.sendMarkdown(target, text, signal, options?.assertCurrent);
     }
     return this.#sendReply(
       target,
@@ -246,7 +286,8 @@ export class DingTalkApi {
   async sendMarkdown(
     target: DingTalkOutboundTarget,
     text: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    assertCurrent?: () => void
   ): Promise<string> {
     const markdown = { title: dingTalkMarkdownTitle(text), text };
     return this.#sendReply(
@@ -254,7 +295,8 @@ export class DingTalkApi {
       { msgtype: "markdown", markdown },
       "sampleMarkdown",
       markdown,
-      signal
+      signal,
+      assertCurrent
     );
   }
 
@@ -320,6 +362,7 @@ export class DingTalkApi {
       readonly attachments?: readonly DingTalkOutboundAttachment[];
       readonly signal?: AbortSignal;
       readonly fallbackAlt?: string;
+      readonly streamMessageId?: string;
       readonly assertCurrent?: () => void;
     }
   ): Promise<DingTalkCompletedReplyReceipt> {
@@ -389,19 +432,19 @@ export class DingTalkApi {
 
     if (trimmed.length > 0) {
       const markdownChunks = chunkDingTalkMarkdown(trimmed);
-      if (markdownChunks !== null) {
-        markdownDelivered = true;
-        for (const chunk of markdownChunks) {
-          signal?.throwIfAborted();
-          assertCurrent?.();
-          textMessageIds.push(await sendWithPartialGuard(() => this.sendMarkdown(target, chunk, signal)));
+      markdownDelivered = markdownChunks !== null;
+      for (const chunk of markdownChunks ?? splitDingTalkText(trimmed)) {
+        signal?.throwIfAborted();
+        assertCurrent?.();
+        if (!textMessageIds.length && input.streamMessageId
+          && await this.writeReplyCard(input.streamMessageId, chunk, "completed", input)) {
+          deliveredAny = true;
+          textMessageIds.push(input.streamMessageId);
+          continue;
         }
-      } else {
-        for (const chunk of splitDingTalkText(trimmed)) {
-          signal?.throwIfAborted();
-          assertCurrent?.();
-          textMessageIds.push(await sendWithPartialGuard(() => this.sendText(target, chunk, signal, { plainText: true })));
-        }
+        textMessageIds.push(await sendWithPartialGuard(() => markdownChunks !== null
+          ? this.sendMarkdown(target, chunk, signal, assertCurrent)
+          : this.sendText(target, chunk, signal, { plainText: true, ...(assertCurrent ? { assertCurrent } : {}) })));
       }
     }
 

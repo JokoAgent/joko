@@ -4,6 +4,25 @@ import type { DingTalkCallbackUpdate } from "./model.js";
 export const DINGTALK_CARD_TOPIC = "/v1.0/card/instances/callback";
 export const DINGTALK_AI_TEMPLATE = "02fcf2f4-5e02-4a85-b672-46d1f715543e.schema";
 
+/** Preserve literal fences and table rows when the card renderer joins soft line breaks. */
+export function cardMarkdown(text: string): string {
+  const lines: string[] = [];
+  let fence = "";
+  const block = /^\s*(?:$|[-+*>|]\s*|#{1,6}\s|\d+[.)]\s|`{3,}|~{3,})/u;
+  for (const line of text.trim().replace(/\r\n?/gu, "\n").split("\n")) {
+    const marker = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1];
+    const previous = lines.at(-1);
+    if (!fence && previous?.trim() && line.trim()
+      && ((!block.test(previous) && !block.test(line)) || previous.trimStart().startsWith("|") !== line.trimStart().startsWith("|"))) {
+      lines.push("");
+    }
+    if (marker && (!fence || marker.startsWith(fence))) fence = fence ? "" : marker;
+    lines.push(line);
+  }
+  const normalized = lines.join("\n");
+  return normalized.length <= 5_000 ? normalized : text;
+}
+
 export function aiParams(text: string, flowStatus: "1" | "2" | "3" | "5") {
   return {
     flowStatus, msgContent: text, staticMsgContent: "",

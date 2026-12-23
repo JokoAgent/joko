@@ -712,6 +712,42 @@ describe("OperationalStore messaging", () => {
     })).toThrow(/Protected/u);
   });
 
+  it.each(["sent", "unknown"] as const)("holds a DingTalk final behind edits and orders its tail across restart with the final %s", status => {
+    const fixture = createActiveFixture({ channel: "dingtalk" });
+    const enqueue = (kind: "notice" | "text" | "file", payload: unknown, partIndex: number) =>
+      fixture.store.enqueueMessagingDelivery({ connectionId: fixture.connectionId, expectedChannelGeneration: fixture.generation,
+        conversationId: fixture.conversationId, dedupeKey: kind === "notice" ? "request:req:progress:frame:1" : "run:ordered:answer",
+        kind, partIndex, partCount: kind === "notice" ? 1 : 2, payloadHash: operationBodyHash(payload),
+        payload, createdAt: 50, availableAt: 50 + partIndex });
+    const edit = enqueue("notice", { replyStream: { requestId: "req", phase: "edit" } }, 0);
+    const progress = claimMessagingPart(fixture, 55)!;
+    expect(progress.id).toBe(edit.id);
+    const final = enqueue("text", { streamFinalRequestId: "req" }, 0);
+    const tail = enqueue("file", { files: [] }, 1);
+    expect(claimMessagingPart(fixture, 60)).toBeUndefined();
+    settleMessagingPart(fixture, progress, 61);
+    const part = claimMessagingPart(fixture, 62)!;
+    expect(part.id).toBe(final.id);
+    expect(claimMessagingPart(fixture, 63)).toBeUndefined();
+    if (status === "unknown") {
+      fixture.reopen();
+      expect(fixture.store.recoverClaimedMessagingDeliveries(64)).toBe(1);
+      expect(claimMessagingPart(fixture, 65)).toBeUndefined();
+      expect(fixture.store.getMessagingDelivery(tail.id)).toMatchObject({ status: "cancelled", attempts: 0 });
+    } else {
+      const failed = fixture.store.settleMessagingDelivery({ deliveryId: part.id, expectedRevision: part.revision,
+        claimToken: part.claimToken!, status: "failed", errorCode: "rate_limited", settledAt: 64 });
+      fixture.store.retryMessagingDelivery({ deliveryId: failed.id, expectedRevision: failed.revision,
+        expectedChannelGeneration: fixture.generation, availableAt: 90 });
+      fixture.reopen();
+      expect(claimMessagingPart(fixture, 80)).toBeUndefined();
+      const retry = claimMessagingPart(fixture, 90)!;
+      expect(retry.id).toBe(final.id);
+      settleMessagingPart(fixture, retry, 91);
+      expect(claimMessagingPart(fixture, 92)?.id).toBe(tail.id);
+    }
+  });
+
   it.each([0, 1, 2])("keeps Telegram answer order while part %i waits for a durable retry", (retryIndex) => {
     const fixture = createActiveFixture();
     const answer = enqueueTelegramAnswer(fixture, "run:ordered:answer");
@@ -1314,7 +1350,7 @@ function createFixture(): {
 
 function createActiveFixture(options: {
   readonly kind?: "direct" | "group";
-  readonly channel?: "telegram" | "wechat";
+  readonly channel?: "telegram" | "wechat" | "dingtalk";
 } = {}): {
   readonly filePath: string;
   readonly store: OperationalStore;

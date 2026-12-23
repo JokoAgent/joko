@@ -274,8 +274,10 @@ interface MessagingTransportEffectsPort {
     attachment: MessagingInboundMessage["attachments"][number],
     signal?: AbortSignal
   ): Promise<MessagingDownloadedAttachment>;
+  applyReplyCard?: DingTalkTransport["applyReplyCard"];
   sendTextPart(input: {
     readonly address: MessagingAddress;
+    readonly streamMessageId?: string;
     readonly text: string;
     /** Transient provider reply capability, never serialized into a delivery. */
     readonly context?: { readonly contextToken: string; readonly clientId: string };
@@ -351,7 +353,7 @@ interface MessagingTransportEffectsPort {
   openReplyProgress?(input: { readonly address: MessagingAddress; readonly messageId: string; readonly signal?: AbortSignal }): Promise<MessagingSendReceipt>;
   updateReplyProgress?(input: { readonly address: MessagingAddress; readonly messageId: string; readonly text: string; readonly signal?: AbortSignal }): Promise<void>;
   closeReplyProgress?(input: { readonly address: MessagingAddress; readonly messageId: string; readonly signal?: AbortSignal }): Promise<MessagingSendReceipt>;
-  sendRichReply?(input: { readonly address: MessagingAddress; readonly text: string;
+  sendRichReply?(input: { readonly address: MessagingAddress; readonly text: string; readonly streamMessageId?: string;
     readonly omittedImages?: number; readonly assertCurrent?: () => void;
     readonly attachments: readonly { readonly kind: 'image' | 'file'; readonly bytes: Uint8Array; readonly fileName: string; readonly mimeType: string }[];
     readonly replyToMessageId?: string; readonly signal?: AbortSignal; readonly fallbackProgressMessageId?: string }): Promise<MessagingSendReceipt>;
@@ -2470,7 +2472,7 @@ export class MessagingManager {
                 format: 1,
                 address: addressFor(connection, conversation),
                 text: part,
-                ...(channel === "discord" && partIndex === 0 ? { streamFinalRequestId: current.id } : {}),
+                ...((channel === "discord" || channel === "dingtalk") && partIndex === 0 ? { streamFinalRequestId: current.id } : {}),
                 ...(channel === "wecom" && partIndex === 0 && current.providerMessageId !== undefined
                   ? { callbackMessageId: current.providerMessageId }
                   : {}),
@@ -2508,6 +2510,7 @@ export class MessagingManager {
               text,
               files: images,
               dingtalkAnswer: true,
+              streamFinalRequestId: current.id,
               ...(shouldQuote(configuration, conversation, 0) && current.providerMessageId
                 ? { replyToMessageId: current.providerMessageId }
                 : {})
@@ -2637,7 +2640,7 @@ export class MessagingManager {
       this.#finishSlackProgress(this.#store.getMessagingInboundRequest(request.id));
     }
     if (connection.channel === 'feishu' || connection.channel === 'lark') this.#finishFeishuProgress(request.id);
-    if (connection.channel === 'telegram' || connection.channel === 'discord') this.#finishReplyStream(request.id);
+    if (connection.channel === 'telegram' || connection.channel === 'discord' || connection.channel === 'dingtalk') this.#finishReplyStream(request.id);
     this.#scheduleDeliveryDrain(connection.id);
     if (connection.channel === "slack" || connection.channel === 'feishu' || connection.channel === 'lark'
       || connection.channel === "telegram" || connection.channel === "discord") {
@@ -2811,7 +2814,7 @@ export class MessagingManager {
     this.#reconcileInteractionCards(initial);
     const finalPhase = initial.channel === "slack" ? "final"
       : initial.channel === "feishu" || initial.channel === "lark" ? "close"
-      : initial.channel === "telegram" || initial.channel === "discord" ? "remove" : undefined;
+      : initial.channel === "telegram" || initial.channel === "discord" || initial.channel === "dingtalk" ? "remove" : undefined;
     const unfinishedProgress = finalPhase === undefined ? [] : this.#store.listUnfinishedMessagingProgress({
       connectionId: initial.id, channelGeneration: initial.generation, finalPhase
     });
@@ -4982,8 +4985,10 @@ export class MessagingManager {
           conversationId: activeConversation.id, dedupeKey: `request:${request.id}:progress:start`, kind: 'notice', partIndex: 0, partCount: 1,
           payloadHash: operationBodyHash(payload), payload, availableAt: this.#now(), createdAt: this.#now() });
       }
-      if (connection.channel === "discord" && transport.editTextPart && transport.removeTextPart) {
-        const payload = { format: 1, address: addressFor(connection, activeConversation), text: "…",
+      if (connection.channel === "discord" && transport.editTextPart && transport.removeTextPart
+        || connection.channel === "dingtalk" && transport.applyReplyCard) {
+        const payload = { format: 1, address: addressFor(connection, activeConversation),
+          text: connection.channel === "dingtalk" ? "Thinking / 思考中…" : "…",
           replyStream: { requestId: admittedRequest.id, phase: "start" },
           ...(shouldQuote(configuration, activeConversation, 0) ? { replyToMessageId: event.messageId } : {}) };
         store.enqueueMessagingDelivery({ connectionId: connection.id, expectedChannelGeneration: connection.generation, conversationId: activeConversation.id,
@@ -5884,7 +5889,7 @@ export class MessagingManager {
     if (!request?.conversationId || !request.runId) return;
     const connection = this.#store.findMessagingConnection(request.connectionId), conversation = this.#store.findMessagingConversation(request.conversationId);
     const run = this.#store.findRun(request.runId)?.descriptor;
-    if (!connection?.enabled || !["telegram", "discord"].includes(connection.channel) || connection.generation !== request.channelGeneration
+    if (!connection?.enabled || !["telegram", "discord", "dingtalk"].includes(connection.channel) || connection.generation !== request.channelGeneration
       || conversation?.status !== "active" || conversation.connectionId !== connection.id || conversation.channelGeneration !== connection.generation
       || !conversation.sessionId || run === undefined || run.sessionId !== conversation.sessionId
       || this.#store.getSession(conversation.sessionId).descriptor.binding.generation !== conversation.sessionGeneration
@@ -5909,7 +5914,9 @@ export class MessagingManager {
     const request = this.#store.findMessagingInboundRequestByRunId(event.runId);
     const source = request && this.#replyStreamSource(request.id), worker = source && this.#workers.get(source.connection.id);
     if (!source || source.request.status !== "queued" || source.conversation.sessionId !== event.sessionId || source.conversation.sessionGeneration !== event.generation
-      || worker?.generation !== source.connection.generation || !worker.transport?.editTextPart || !worker.transport.removeTextPart) return;
+      || worker?.generation !== source.connection.generation || !worker.transport
+      || (source.connection.channel === "dingtalk" ? !worker.transport.applyReplyCard
+        : !worker.transport.editTextPart || !worker.transport.removeTextPart)) return;
     let state = this.#replyStreams.get(source.request.id);
     if (!state) {
       if (this.#replyStreams.size >= 512) this.#stopReplyStream(this.#replyStreams.keys().next().value!);
@@ -5924,7 +5931,8 @@ export class MessagingManager {
       if (state.tools.size < 8) state.tools.set(event.payload.callId, redactSecrets(event.payload.name).replace(/[\r\n\t]/gu, " ").slice(0, 128));
     } else if (event.payload.type === "tool_result") state.tools.delete(event.payload.callId);
     if (!state.timer) {
-      const interval = source.connection.channel === "telegram" ? this.#replyStreamTiming.telegramMs : this.#replyStreamTiming.discordMs;
+      const interval = source.connection.channel === "telegram" ? this.#replyStreamTiming.telegramMs
+        : source.connection.channel === "dingtalk" ? 1_000 : this.#replyStreamTiming.discordMs;
       const current = state;
       state.timer = setTimeout(() => { delete current.timer; this.#flushReplyStream(source.request.id); }, interval);
       state.timer.unref?.();
@@ -5941,7 +5949,8 @@ export class MessagingManager {
       const body = safeMessagingProgressText([...state.blocks.values()].join("\n\n"));
       if (body.trim() && "NO_REPLY".startsWith(body.trim())) return;
       const text = [body, ...[...state.tools.values()].map(name => `Using ${name}…`)].filter(Boolean).join("\n\n");
-      if (!text.trim() || text === state.flushed || text.length > (connection.channel === "telegram" ? 3800 : 1900)) return;
+      const limit = connection.channel === "telegram" ? 3800 : connection.channel === "dingtalk" ? 5_000 : 1900;
+      if (!text.trim() || text === state.flushed || text.length > limit) return;
       const prefix = `request:${requestId}:progress:`;
       if (this.#store.hasUnknownMessagingDelivery({ connectionId: connection.id, channelGeneration: connection.generation, conversationId: conversation.id, dedupeKeyPrefix: prefix })) {
         this.#stopReplyStream(requestId); return;
@@ -5982,7 +5991,9 @@ export class MessagingManager {
     const start = this.#store.findMessagingDeliveryByDedupe({ connectionId: connection.id, channelGeneration: connection.generation, dedupeKey: `request:${requestId}:progress:start` });
     if (start?.status !== "sent" || !start.providerMessageId) return;
     if (!this.#canRemoveReplyStreamCarrier(source, start.providerMessageId)) return;
-    const payload = { format: 1, address: addressFor(connection, conversation), replyStream: { requestId, phase: "remove", messageId: start.providerMessageId } };
+    const payload = { format: 1, address: addressFor(connection, conversation),
+      replyStream: { requestId, phase: "remove", messageId: start.providerMessageId,
+        ...(connection.channel === "dingtalk" ? { status: request.status } : {}) } };
     this.#store.enqueueMessagingDelivery({ connectionId: connection.id, expectedChannelGeneration: connection.generation, conversationId: conversation.id,
       dedupeKey: `request:${requestId}:progress:remove`, kind: "notice", partIndex: 0, partCount: 1, payloadHash: operationBodyHash(payload), payload,
       availableAt: this.#now(), createdAt: this.#now() });
@@ -6007,7 +6018,8 @@ export class MessagingManager {
           const part = this.#store.findMessagingDeliveryByDedupe({ ...scope, dedupeKey: answer.dedupeKey, partIndex });
           if (part?.status !== "sent" || part.conversationId !== conversation.id) return false;
         }
-        return connection.channel !== "discord" || answer.kind !== "text" || answer.providerMessageId !== carrierId;
+        return (connection.channel !== "discord" && connection.channel !== "dingtalk")
+          || answer.kind !== "text" || answer.providerMessageId !== carrierId;
       }
       const child = this.#store.findRunByParentId(runId)?.descriptor;
       if (child === undefined) return true;
@@ -6028,7 +6040,7 @@ export class MessagingManager {
     if (marker && !["start", "edit", "remove"].includes(String(marker["phase"]))) return;
     if (marker && (marker["phase"] === "start" || marker["phase"] === "edit") && source.request.status !== "queued") return;
     if (marker?.["phase"] === "remove" && !["completed", "failed", "cancelled"].includes(source.request.status)) return;
-    if (!marker && (source.connection.channel !== "discord" || source.request.status !== "completed")) return;
+    if (!marker && ((source.connection.channel !== "discord" && source.connection.channel !== "dingtalk") || source.request.status !== "completed")) return;
     const start = this.#store.findMessagingDeliveryByDedupe({ connectionId: source.connection.id, channelGeneration: source.connection.generation, dedupeKey: `request:${requestId}:progress:start` });
     if (marker && marker["phase"] !== "start" && (start?.status !== "sent" || marker["messageId"] !== start.providerMessageId)) return;
     if (marker?.["phase"] === "remove" && (start?.providerMessageId === undefined
@@ -6620,7 +6632,7 @@ export class MessagingManager {
           settledAt: this.#now()
         });
         if (settled.kind === "interaction") this.#retireSentInteractionIfSettled(connection, settled);
-        if (connection.channel === "telegram" || connection.channel === "discord") {
+        if (connection.channel === "telegram" || connection.channel === "discord" || connection.channel === "dingtalk") {
           const value = isRecord(settled.payload) ? settled.payload : {}, marker = isRecord(value["replyStream"]) ? value["replyStream"] : {};
           const requestId = typeof marker["requestId"] === "string" ? marker["requestId"] : typeof value["streamFinalRequestId"] === "string" ? value["streamFinalRequestId"]
             : settled.dedupeKey.startsWith("run:") && settled.dedupeKey.endsWith(":answer") ? this.#store.findMessagingInboundRequestByRunId(settled.dedupeKey.slice(4, -7))?.id : undefined;
@@ -6973,10 +6985,22 @@ async function dispatchMessagingDelivery(
   beforeWeChatReply?: (address: MessagingAddress) => Promise<void>
 ): Promise<string> {
   assertCurrent();
-  if ((transport.channel === "telegram" || transport.channel === "discord") && isRecord(delivery.payload) && isRecord(delivery.payload["replyStream"])) {
+  if ((transport.channel === "telegram" || transport.channel === "discord" || transport.channel === "dingtalk")
+    && isRecord(delivery.payload) && isRecord(delivery.payload["replyStream"])) {
     const value = delivery.payload, stream = value["replyStream"] as Record<string, unknown>;
     if (!validAddress(value["address"]) || value["address"].connectionId !== transport.connectionId || value["address"].channel !== transport.channel) throw invalid("The reply stream address is invalid.");
     const address = value["address"], phase = stream["phase"], messageId = stream["messageId"];
+    if (transport.channel === "dingtalk") {
+      const id = phase === "start" ? delivery.id : messageId;
+      const status = stream["status"];
+      const text = phase !== "remove" ? value["text"] : status === "failed" ? "Task failed / 任务失败"
+        : status === "cancelled" ? "Cancelled / 已取消" : "Completed / 已完成";
+      if (!transport.applyReplyCard || typeof id !== "string" || !id || typeof text !== "string"
+        || (phase !== "start" && phase !== "edit" && phase !== "remove")) throw invalid("Invalid DingTalk reply card.");
+      return (await transport.applyReplyCard({
+        address, phase, messageId: id, text, failed: phase === "remove" && status !== "completed", signal, assertCurrent
+      })).providerMessageId;
+    }
     if (phase === "remove") {
       if (!transport.removeTextPart || typeof messageId !== "string" || !messageId) throw invalid("The reply stream cleanup identity is invalid.");
       return (await transport.removeTextPart({ address, messageId, signal, assertCurrent })).providerMessageId;
@@ -7058,6 +7082,7 @@ async function dispatchMessagingDelivery(
     if (!transport.sendRichReply) throw invalid("DingTalk rich reply delivery is unavailable.");
     return (await transport.sendRichReply({
       address: value["address"],
+      ...(streamCarrierMessageId ? { streamMessageId: streamCarrierMessageId } : {}),
       text: value["text"],
       attachments,
       assertCurrent,
@@ -7114,6 +7139,7 @@ async function dispatchMessagingDelivery(
       ...(payload.replyToMessageId === undefined ? {} : { replyToMessageId: payload.replyToMessageId }),
       ...(payload.callbackMessageId === undefined ? {} : { callbackMessageId: payload.callbackMessageId }),
       ...(transport.channel === "telegram" && delivery.kind === "text" ? { format: "markdown" as const, assertCurrent } : {}),
+      ...(transport.channel === "dingtalk" ? { assertCurrent, ...(streamCarrierMessageId ? { streamMessageId: streamCarrierMessageId } : {}) } : {}),
       ...((transport.channel === "feishu" || transport.channel === "lark") && delivery.dedupeKey.startsWith(scheduleResultDedupePrefix)
         ? { assertCurrent } : {}),
       ...(transport.channel === "wechat" || transport.channel === "imessage" ? { assertCurrent, deliveryId: delivery.id } : {}),

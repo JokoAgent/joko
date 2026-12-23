@@ -3679,6 +3679,56 @@ describe("MessagingManager", () => {
     expect(cleared.ownerProviderUserId).toBeUndefined();
   });
 
+  it.each(["complete", "unknown", "cancel"] as const)("settles the original DingTalk reply stream once on %s", async mode => {
+    const frames: Array<{ phase: string; messageId: string; text: string; failed?: boolean }> = [];
+    const finals: Array<{ text: string; streamMessageId?: string }> = [];
+    class StreamCards extends FakeDingTalkTransport {
+      async applyReplyCard(input: { address: MessagingAddress; phase: string; messageId: string; text: string; failed?: boolean }) {
+        frames.push(input);
+        if (mode === "unknown" && input.phase === "edit") throw new MessagingTransportError("network", "lost reply", {
+          retryable: true, effect: "unknown"
+        });
+        return { providerMessageId: "joko_ai_original", address: input.address };
+      }
+      override async sendTextPart(input: Parameters<FakeDingTalkTransport["sendTextPart"]>[0] & { streamMessageId?: string }) {
+        finals.push(input);
+        return input.streamMessageId ? { providerMessageId: input.streamMessageId, address: input.address } : super.sendTextPart(input);
+      }
+    }
+    const adapter = new ControlledReplyAdapter();
+    const transport = new StreamCards();
+    const fixture = await createFixture(undefined, () => adapter, undefined, () => transport);
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const connection = fixture.manager.createDingTalkConnection({ configuration: dingTalkConfiguration() });
+    await replaceCredential(fixture, connection, "ding-stream", true);
+    await vi.waitFor(() => {
+      expect(adapter.context).toBeDefined();
+      expect(frames.map(row => row.phase)).toEqual(["start"]);
+    });
+    if (mode === "cancel") {
+      await adapter.emit({ type: "done", outcome: "aborted" });
+      await vi.waitFor(() => expect(frames[1]).toMatchObject({ phase: "remove", messageId: "joko_ai_original", failed: true }));
+      expect(finals).toEqual([]);
+    } else {
+      await adapter.emit({ type: "text_delta", blockId: "answer", delta: "Draft" });
+      await vi.waitFor(() => expect(frames[1]).toMatchObject({ phase: "edit", messageId: "joko_ai_original", text: "Draft" }),
+        { timeout: 3_000 });
+      await adapter.finish("Final answer");
+      await vi.waitFor(() => expect(finals[0]?.text).toBe("Final answer"));
+      if (mode === "complete") {
+        expect(finals[0]?.streamMessageId).toBe("joko_ai_original");
+      } else {
+        expect(finals[0]?.streamMessageId).toBeUndefined();
+        expect(fixture.store.listMessagingDeliveries({ statuses: ["unknown"] })).toHaveLength(1);
+        await vi.waitFor(() => expect(frames[2]).toMatchObject({ phase: "remove", failed: false }));
+      }
+    }
+    await fixture.restartManager();
+    expect(frames.map(frame => frame.phase)).toEqual(mode === "complete" ? ["start", "edit"]
+      : mode === "cancel" ? ["start", "remove"] : ["start", "edit", "remove"]);
+    expect(finals).toHaveLength(mode === "cancel" ? 0 : 1);
+  });
+
   it("routes DingTalk group approval privately and accepts only the owner or original question respondent", async () => {
     const group = dingTalkMessage({ messageId: "member-request", conversationId: "ding-group", conversationKind: "group", text: "Help" });
     const speaker = { ...group.speaker, isOwner: false, providerUserId: "member" };
