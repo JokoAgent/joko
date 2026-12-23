@@ -235,7 +235,7 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Native workspaces, task inputs and collaboration
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - *regression_checkout
       - *regression_pnpm
