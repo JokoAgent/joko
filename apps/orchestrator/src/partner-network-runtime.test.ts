@@ -231,8 +231,30 @@ describe("Built-in conversation authority and execution", () => {
     expect(next).toHaveLength(3);
     expect(next.find(task => task.sessionId === parent.sessionId)).toMatchObject({ archived: true, current: false });
     expect(next.some(task => task.sessionId === child)).toBe(true);
+    const handoff = async (from: string, title: string, existing?: string) => {
+      const session = f.store.getSession(from).descriptor;
+      const result = await provider.callTool("call_tool", { name: "send_to_session", args: {
+        message: "Check the bibliography.", ...(existing ? { target_session_id: existing } : { title })
+      } }, undefined, { sessionId: from, generation: session.binding.generation, targetId: session.targetId });
+      expect(result.isError, JSON.stringify(result.structuredContent)).toBe(false);
+      return (result.structuredContent!["data"] as { target_session_id: string }).target_session_id;
+    };
+    const second = await handoff(child, "Review sources");
+    const third = await handoff(second, "Validate references");
+    const fourth = await handoff(third, "Outside the group");
+    await handoff(child, "", fourth);
+    const related = async () => (await f.owner.getPartnerNetwork({ roomId })).localTasks.map(task => task.sessionId);
+    const visible = await related();
+    expect(visible).toHaveLength(5);
+    expect(visible).toEqual(expect.arrayContaining([child, second, third]));
+    expect(visible).not.toContain(fourth);
+    expect(f.network.nativeToolAuthorization(second)).toBeUndefined();
+    f.store.updateSession(second, { hidden: true });
+    expect(await related()).toHaveLength(3);
+    f.store.updateSession(second, { hidden: false });
+    expect(await related()).toHaveLength(5);
     f.store.updateSession(child, { deletedAt: Date.now() });
-    expect((await f.owner.getPartnerNetwork({ roomId })).localTasks.some(task => task.sessionId === child)).toBe(false);
+    expect(await related()).toEqual(next.filter(task => task.sessionId !== child).map(task => task.sessionId));
   }, 25_000);
 
   it("requires the sending Home receipt for a group assistant claim even across restart and cancellation", async () => {

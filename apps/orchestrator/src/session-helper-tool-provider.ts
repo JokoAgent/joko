@@ -24,6 +24,7 @@ import type {
   McpToolDescriptor
 } from "./mcp-router.js";
 import type { AsyncUserQuestionInput, SessionHost } from "./session-host.js";
+import { recordSessionHandoff } from "./session-handoff-links.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-language.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
@@ -3071,7 +3072,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const session = this.#store.getSession(created.value.sessionId).descriptor;
     assistant?.assertCurrent();
     const queued = host.enqueueServiceInput({
-      ...(assistant ? { onAdmitted: (store: OperationalStore) => assistant.admitted(store, session.id) } : {}),
+      onAdmitted: store => {
+        if (assistant) assistant.admitted(store, session.id);
+        else if (!target.remoteWorkspace) recordSessionHandoff(store, caller.id, session.id, session.targetId, target.workspaceRoot);
+      },
       operationId: randomUUID(),
       sessionId: session.id,
       source: "system",

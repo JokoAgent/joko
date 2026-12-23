@@ -9,6 +9,7 @@ import type { NativeToolAuthorization } from "@joko/core";
 import type { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
 import type { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.js";
 import type { EnqueueResult } from "./session-host.js";
+import { sessionHandoffChildren } from "./session-handoff-links.js";
 
 interface Task {
   readonly sessionId: string;
@@ -52,23 +53,33 @@ export class GroupAssistantSessions {
     const seen = new Set<string>();
     const originals = new Map(histories.flatMap(history => [history.current, ...history.previous]
       .map(row => [row.sessionId, history.thread] as const)));
-    const owned = histories.flatMap(history => [history.current, ...history.previous]
-      .map((record, index) => ({ record, current: index === 0, thread: history.thread })));
+    const owned: { record: Omit<Task, "identity">; current: boolean; thread: string; depth: number }[] =
+      histories.flatMap(history => [history.current, ...history.previous]
+        .map((record, index) => ({ record, current: index === 0, thread: history.thread, depth: 0 })));
     for (const row of this.store.listSettingsByKeyPrefix("service", scope(room), "opened:")) {
       const record = row.value as Task & { opener: string };
       const thread = originals.get(record.opener);
-      if (thread !== undefined) owned.push({ record, thread, current: true });
+      if (thread !== undefined) owned.push({ record, thread, current: true, depth: 1 });
     }
-    const tasks = owned.flatMap(({ record, current, thread }) => {
-      if (seen.has(record.sessionId)) return [];
+    const tasks = [];
+    // The first hop must have been admitted by a live group assistant run.
+    // Follow at most two further creation links through visible local tasks.
+    for (const { record, current, thread, depth } of owned) {
+      if (seen.has(record.sessionId)) continue;
+      seen.add(record.sessionId);
       const session = this.store.findSession(record.sessionId)?.descriptor;
       const target = this.store.findTarget(record.targetId)?.descriptor;
       if (!session || session.hidden || session.deletedAt !== undefined || session.targetId !== record.targetId || !target?.trusted
         || this.store.findCollaborationWorkerBySession(session.id) || this.lanes.profiles.getSessionLink(session.id)
-        || target.remoteWorkspace || target.workspaceRoot !== record.directory || this.store.hasAdmittedTaskGuestInput(session.id)) return [];
-      seen.add(session.id);
-      return [{ session, thread, current: current && !session.archived }];
-    });
+        || target.remoteWorkspace || session.remoteWorkspace || session.derivationOrigin?.sideChat
+        || target.workspaceRoot !== record.directory || this.store.hasAdmittedTaskGuestInput(session.id)) continue;
+      tasks.push({ session, thread, current: current && !session.archived });
+      if (depth > 0 && depth < 3) {
+        for (const child of sessionHandoffChildren(this.store, session.id)) {
+          owned.push({ record: child, current: true, thread, depth: depth + 1 });
+        }
+      }
+    }
     return tasks.sort((a, b) => Number(b.current) - Number(a.current) || b.session.updatedAt - a.session.updatedAt)
       .slice(0, 200).map(({ session, current, thread }) => create(PartnerNetworkLocalTaskSchema,
         { sessionId: session.id, title: session.title, current, archived: session.archived, threadRootId: thread }));
