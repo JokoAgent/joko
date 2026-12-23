@@ -9,6 +9,7 @@ import {
   durableSchedulePreRunHookResult,
   executeSchedulePreRunHook,
   isIndependentPullRequestGate,
+  probeScheduleWorkingDirectory,
   withSchedulePrecheckContext,
   resolveScheduleHookCommand,
   resolveSchedulePreRunHookTimeout,
@@ -272,7 +273,42 @@ describe("executeSchedulePreRunHook", () => {
       stdinPayload: payload
     });
     expect(result).toMatchObject({ status: "failed", decision: "block", exitCode: null });
-    expect(result.spawnError ?? result.error).toBeTruthy();
+    expect(result.spawnError).toContain("working directory does not exist (ENOENT)");
+    expect(result.error).not.toContain("Z:/");
+  });
+
+  it("distinguishes a file from a missing working directory before starting the shell", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-probe-"));
+    try {
+      const file = join(root, "regular-file");
+      await writeFile(file, "");
+      const result = await executeSchedulePreRunHook({ command: nodeEval("process.exit(0)"), cwd: file, stdinPayload: payload });
+      expect(result).toMatchObject({ status: "failed", decision: "block", exitCode: null, timedOut: false });
+      expect(result.spawnError).toContain("working directory is not a directory (ENOTDIR)");
+      expect(result.spawnError).not.toContain(root);
+    } finally { await rm(root, { force: true, recursive: true }); }
+  });
+
+  it("bounds and coalesces working directory probes without reusing stale results or overriding access errors", async () => {
+    const controller = new AbortController();
+    let hits = 0;
+    let release!: () => void;
+    const inspect = async () => {
+      ++hits;
+      await new Promise<void>(resolve => { release = resolve; });
+      return { isDirectory: () => false };
+    };
+    const cancelled = probeScheduleWorkingDirectory("/busy", undefined, controller.signal, inspect);
+    const timed = probeScheduleWorkingDirectory("/busy", 10, undefined, inspect);
+    const live = probeScheduleWorkingDirectory("/busy", 1_000, undefined, inspect);
+    controller.abort();
+    expect(await cancelled).toBeUndefined();
+    expect(await timed).toBeUndefined();
+    expect(hits).toBe(1);
+    release();
+    expect(await live).toContain("ENOTDIR");
+    const denied = async () => { throw Object.assign(new Error("access denied"), { code: "EACCES" }); };
+    expect(await probeScheduleWorkingDirectory("/busy", 100, undefined, denied)).toBeUndefined();
   });
 
   it("uses a stable bundled-runtime alias for installed scripts", async () => {

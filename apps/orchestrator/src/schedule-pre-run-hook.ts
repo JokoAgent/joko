@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess, type ExecFileException } from "node:child_process";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, win32 } from "node:path";
 
@@ -15,6 +16,39 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 const POSIX_SHELL = "/bin/sh";
 const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
 const NODE_ALIAS = /^joko-node\s+/u;
+
+const directoryProbes = new Map<string, Promise<string | undefined>>();
+
+/** Never mistake a missing working directory for a missing shell or a syntax error. */
+export async function probeScheduleWorkingDirectory(directory: string, timeoutMs: number | undefined, signal: AbortSignal | undefined,
+  inspect: (path: string) => Promise<{ isDirectory(): boolean }> = stat): Promise<string | undefined> {
+  const budget = Math.min(2_000, timeoutMs ?? 2_000);
+  if (signal?.aborted || budget <= 0) return undefined;
+  const notDirectory = "The pre-run hook working directory is not a directory (ENOTDIR).";
+  let probe = directoryProbes.get(directory);
+  if (!probe) {
+    // A disconnected mount may outlive its caller. Share that outstanding
+    // observation, without caching a completed result across occurrences.
+    if (directoryProbes.size >= 16) return undefined;
+    probe = Promise.resolve().then(() => inspect(directory)).then(
+      entry => entry.isDirectory() ? undefined : notDirectory,
+      (error: NodeJS.ErrnoException | undefined) => error?.code === "ENOENT"
+        ? "The pre-run hook working directory does not exist (ENOENT)." : error?.code === "ENOTDIR" ? notDirectory : undefined
+    ).finally(() => directoryProbes.delete(directory));
+    directoryProbes.set(directory, probe);
+  }
+  return new Promise(resolve => {
+    const finish = (result?: string) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      resolve(result);
+    };
+    const cancel = () => finish();
+    const timer = setTimeout(cancel, budget);
+    signal?.addEventListener("abort", cancel, { once: true });
+    void probe.then(finish, cancel);
+  });
+}
 
 const PR_GATE_NUMBER_OPTIONS = new Set([
   "--max-snapshot-failures", "--max-pass-attempts", "--retry-backoff-minutes", "--min-pass-spacing-minutes", "--max-silence-hours"
@@ -142,7 +176,7 @@ export async function executeSchedulePreRunHook(
   const timeoutMs = resolveSchedulePreRunHookTimeout(input.timeoutMs);
   const stdin = JSON.stringify(input.stdinPayload);
   const resolved = resolveScheduleHookCommand(command);
-  const cwd = input.cwd?.trim() || homedir();
+  const cwd = input.cwd?.trim() ? input.cwd : homedir();
   const env: NodeJS.ProcessEnv = {
     ...safeComputerEnvironment(process.env),
     ...resolved.environment,
@@ -229,31 +263,48 @@ export async function executeSchedulePreRunHook(
 
     const launch = async (): Promise<void> => {
       let remainingTimeoutMs = timeoutMs;
+      const checkStartedAt = performance.now();
+      const budgetExpired = () => {
+        if (input.signal?.aborted) aborted = true;
+        if (timeoutMs !== undefined) {
+          remainingTimeoutMs = Math.ceil(timeoutMs - (performance.now() - checkStartedAt));
+          if (remainingTimeoutMs <= 0 && !aborted) timedOut = true;
+        }
+        return aborted || timedOut;
+      };
+      const workingDirectoryError = async (error: unknown) => {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "ENOENT" && code !== "ENOTDIR" || budgetExpired()) return undefined;
+        return probeScheduleWorkingDirectory(cwd, remainingTimeoutMs, input.signal);
+      };
       try {
         input.assertCurrent?.();
+        if (input.cwd?.trim()) {
+          const issue = await probeScheduleWorkingDirectory(cwd, remainingTimeoutMs, input.signal);
+          if (budgetExpired() || issue) {
+            finish(null, issue);
+            return;
+          }
+          input.assertCurrent?.();
+        }
         if (process.platform !== "win32") {
-          const checkStartedAt = performance.now();
           const check = await new Promise<{ error: ExecFileException | null; output: string }>(complete => {
             execFile(POSIX_SHELL, ["-n", "-c", resolved.command], {
               cwd, env, encoding: "utf8", maxBuffer: OUTPUT_CAP_BYTES,
-              timeout: Math.max(1, Math.min(SYNTAX_CHECK_TIMEOUT_MS, timeoutMs ?? SYNTAX_CHECK_TIMEOUT_MS)),
+              timeout: Math.max(1, Math.min(SYNTAX_CHECK_TIMEOUT_MS, remainingTimeoutMs ?? SYNTAX_CHECK_TIMEOUT_MS)),
               ...(input.signal === undefined ? {} : { signal: input.signal })
             }, (error, _stdout, output) => complete({ error, output }));
           });
-          if (input.signal?.aborted === true) {
-            aborted = true;
+          if (budgetExpired()) {
             finish(null);
             return;
           }
-          if (timeoutMs !== undefined) {
-            remainingTimeoutMs = Math.ceil(timeoutMs - (performance.now() - checkStartedAt));
-            if (remainingTimeoutMs <= 0) {
-              timedOut = true;
-              finish(null);
+          if (check.error !== null) {
+            const issue = await workingDirectoryError(check.error);
+            if (budgetExpired() || issue) {
+              finish(null, issue);
               return;
             }
-          }
-          if (check.error !== null) {
             stderr.append(check.output);
             syntaxError = typeof check.error.code === "number"
               ? "The pre-run hook command has invalid POSIX shell syntax."
@@ -276,7 +327,9 @@ export async function executeSchedulePreRunHook(
           detached: process.platform !== "win32"
         });
       } catch (error) {
-        finish(null, error instanceof Error ? error.message : "Pre-run hook could not start.");
+        const issue = await workingDirectoryError(error);
+        budgetExpired();
+        finish(null, issue ?? (error instanceof Error ? error.message : "Pre-run hook could not start."));
         return;
       }
 
@@ -287,8 +340,15 @@ export async function executeSchedulePreRunHook(
       input.signal?.addEventListener("abort", onAbort, { once: true });
       child.stdout?.on("data", (chunk: Buffer | string) => stdout.append(chunk));
       child.stderr?.on("data", (chunk: Buffer | string) => stderr.append(chunk));
-      child.once("error", (error) => finish(null, error.message));
-      child.once("close", (exitCode) => finish(exitCode));
+      let failedToStart = false;
+      child.once("error", (error) => {
+        failedToStart = true;
+        void workingDirectoryError(error).then(issue => {
+          budgetExpired();
+          finish(null, issue ?? error.message);
+        });
+      });
+      child.once("close", (exitCode) => { if (!failedToStart) finish(exitCode); });
       child.stdin?.on("error", () => undefined);
       try {
         child.stdin?.end(stdin);
