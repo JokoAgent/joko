@@ -11,7 +11,9 @@ permissions:
 
 concurrency:
   group: native-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A new batch must not cancel an earlier macOS capacity retry on main.
+  cancel-in-progress: false
+  queue: max
 
 defaults:
   run:
