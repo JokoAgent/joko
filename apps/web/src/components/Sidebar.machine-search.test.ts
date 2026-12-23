@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import type { MachineCacheView } from "../model.js";
+import { emptySnapshot, type MachineCacheView } from "../model.js";
 import {
   projectFederatedSidebarSearchGroups,
   projectRemoteMachineSearchOptions,
   projectRemoteMachineSearchResults,
+  remoteSessionMatchesSidebarStatus,
   remoteCachedStatus
 } from "./Sidebar.js";
 import type { ConversationSearchResult } from "./conversation-search.js";
@@ -130,6 +131,36 @@ describe("remote machine sidebar search", () => {
       [first.id, first.lastActivityAt], [second.id, second.lastActivityAt]
     ]);
     expect(project("activityAsc").map(({ session }) => session.id)).toEqual([second.id, first.id]);
+  });
+
+  it("keeps an archived collaboration Worker out of paired lists but retains title and body search", () => {
+    const east = caches[0]!;
+    const active = { ...east.sessions[0]!, collaborationWorker: true };
+    const archived = { ...east.sessions[1]!, collaborationWorker: true };
+    const sessions = [active, archived];
+    for (const status of ["active", "archived", "all"] as const) {
+      expect(sessions.filter(row => remoteSessionMatchesSidebarStatus(row, status))).toEqual([]);
+      const title = projectRemoteMachineSearchResults([{ ...east, sessions }], { east: "offline" }, "release", filters({ status }), now);
+      const body = projectRemoteMachineSearchResults([{ ...east, sessions }], { east: "online" }, "needle", filters({
+        status, messageMatches: sessions.map(row => liveMatch("east", "server-east", row.id, "event", "needle"))
+      }), now);
+      for (const result of [title, body]) expect(result.map(row => row.session.id)).toEqual(status === "active" ? [] : ["archived"]);
+    }
+  });
+
+  it("rechecks an archived collaboration Worker against the original live source for both cached and body hits", () => {
+    const east = caches[0]!;
+    const profile = { id: east.profileId, deviceId: "paired", origin: east.origin, serverId: "server-east", name: east.name };
+    const stale = { ...east.sessions[1]!, collaborationWorker: true };
+    const current = { ...localResult(stale.id, now).session, name: stale.name, collaborationWorker: true, archived: true };
+    const project = (session: typeof current) => projectRemoteMachineSearchResults([{ ...east, sessions: [stale] }],
+      { east: "online" }, "release", filters({ status: "all", profiles: [profile],
+        liveSources: [{ profile, epoch: 1, snapshot: { ...emptySnapshot(), sessions: [session] } }],
+        messageMatches: [liveMatch("east", profile.serverId, stale.id, "event", "release")]
+      }), now);
+    expect(project(current)).toMatchObject([{ titleMatched: true, session: { collaborationWorker: true, archived: true }, hits: [{ eventId: "event" }] }]);
+    expect(project({ ...current, archived: false })).toEqual([]);
+    expect(project({ ...current, hidden: true })).toEqual([]);
   });
 
   it("revalidates remote body hits against archive and restore without another search page", () => {

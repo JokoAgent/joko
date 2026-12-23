@@ -126,14 +126,18 @@ it("keeps a paired offline receipt on its original device when that device becom
   }
 });
 
-it("excludes active collaboration Workers from inbox sources and omits ordinary Unarchive for archived Workers", async () => {
+it("excludes active and archived collaboration Workers from live and paired inboxes, keeping ordinary Unarchive", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const activeWorker = { id: "worker-active", name: "Active Worker", backendId: "b", targetId: "t", generation: 1n, updatedAt: 10, archived: false, pinned: false, state: "idle", inboxSnoozeAllowed: true, collaborationWorker: true } as unknown as SessionView;
   const archivedWorker = { id: "worker-archived", name: "Archived Worker", backendId: "b", targetId: "t", generation: 1n, updatedAt: 20, archived: true, pinned: false, state: "archived", inboxSnoozeAllowed: false, collaborationWorker: true } as unknown as SessionView;
   const archivedOrdinary = { id: "ordinary-archived", name: "Archived Ordinary", backendId: "b", targetId: "t", generation: 1n, updatedAt: 30, archived: true, pinned: false, state: "archived", inboxSnoozeAllowed: false } as unknown as SessionView;
   const snapshot = { ...emptySnapshot(), sessions: [activeWorker, archivedWorker, archivedOrdinary] };
   const sources = liveInboxSources(snapshot);
-  expect(sources.map((item) => item.session.id)).toEqual(["worker-archived", "ordinary-archived"]);
+  expect(sources.map((item) => item.session.id)).toEqual(["ordinary-archived"]);
+  const peer: ConnectionProfile = { id: "peer", deviceId: "paired", serverId: "peer-node", name: "Paired", origin: "https://peer.example" };
+  const cache = machineCacheFromSnapshot(peer, { ...snapshot, generation: 1n, revision: 1n });
+  expect(cache.sessions.map(row => row.id)).toContain("worker-archived");
+  expect(cachedInboxSources(peer, [cache])?.map(item => item.session.id)).toEqual(["ordinary-archived"]);
 
   const container = document.createElement("div");
   document.body.append(container);
@@ -157,9 +161,9 @@ it("excludes active collaboration Workers from inbox sources and omits ordinary 
     const rows = Array.from(container.querySelectorAll("li"));
     const workerRow = rows.find((row) => row.textContent?.includes("Archived Worker"));
     const ordinaryRow = rows.find((row) => row.textContent?.includes("Archived Ordinary"));
-    expect(workerRow).toBeDefined();
+    expect(workerRow).toBeUndefined();
     expect(ordinaryRow).toBeDefined();
-    expect(workerRow?.textContent).not.toContain("session.unarchive");
+    expect(rows.filter(row => row.textContent?.includes("session.unarchive"))).toEqual([ordinaryRow]);
     expect(ordinaryRow?.textContent).toContain("session.unarchive");
   } finally {
     await act(async () => root.unmount());

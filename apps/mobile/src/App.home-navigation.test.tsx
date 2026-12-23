@@ -598,7 +598,7 @@ it("shows the inbox clearing acknowledgement only after the final Done succeeds 
   expect(host.textContent).toContain(message("taskInbox.cleared"));
 });
 
-it("keeps an archived collaboration Worker in Home history with Restore disabled", async () => {
+it("keeps an archived collaboration Worker out of Home lists and disables Restore in search history", async () => {
   const owner = state.owner!;
   const archived = owner.sessions.find(session => session.sessionId === "archived")!;
   const active = create(SessionSchema, { ...archived, sessionId: "active-worker", displayName: "Active Worker",
@@ -607,6 +607,8 @@ it("keeps an archived collaboration Worker in Home history with Restore disabled
   await render({ state: { ...state, owner: create(SnapshotSchema, { ...owner, sessions: [...owner.sessions, active] }) } });
   expect(host.querySelector('button[aria-label="Open task Active Worker"]')).toBeNull();
   await render({ viewState: { ...viewState, statusFilter: "archived" } });
+  expect(host.querySelector('button[aria-label="Open task Past"]')).toBeNull();
+  await render({ viewState: { ...viewState, statusFilter: "archived", search: "Past" } });
   expect(button("Open task Past")).toBeDefined();
   await press(mobileMessage("en", "home.optionsFor", { name: "Past" }));
   expect(button(message("common.restore")).disabled).toBe(true);

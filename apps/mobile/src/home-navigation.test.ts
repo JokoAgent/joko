@@ -129,7 +129,7 @@ describe("mobile Home presentation", () => {
     expect(input.sessions.find(session => session.sessionId === "aside")?.hidden).toBe(false);
   });
 
-  it("excludes active collaboration Workers from ordinary navigation while retaining archived Workers as history", () => {
+  it("keeps an archived collaboration Worker searchable only as history outside ordinary navigation and the inbox", () => {
     const input = create(SnapshotSchema, {
       ...snapshot,
       sessions: [
@@ -157,8 +157,15 @@ describe("mobile Home presentation", () => {
 
     const archivedIds = buildMobileHomeSections({ snapshot: input, statusFilter: "archived", query: "", labels })
       .flatMap(section => section.items.map(item => item.session.sessionId));
-    expect(archivedIds).toContain("worker-archived");
+    expect(archivedIds).not.toContain("worker-archived");
     expect(archivedIds).not.toContain("worker-active");
+    const inboxLabels = { inbox: "Inbox", working: "Working", snoozed: "Later", archived: "Archived" };
+    for (const extra of [{}, { inboxLabels }]) {
+      const ids = buildMobileHomeSections({ snapshot: input, statusFilter: "all", query: "  ", labels, ...extra })
+        .flatMap(section => section.items.map(item => item.session.sessionId));
+      expect(ids).not.toContain("worker-archived");
+      expect(ids).not.toContain("worker-active");
+    }
 
     const searchAllIds = buildMobileHomeSections({ snapshot: input, statusFilter: "all", query: "worker", labels })
       .flatMap(section => section.items.map(item => item.session.sessionId));

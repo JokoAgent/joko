@@ -15,6 +15,17 @@ describe("sidebar archive search scope", () => {
     const archived = session("archived", true);
     expect(sessionsForSidebarStatus([active, archived], "all").map((item) => item.id)).toEqual(["active", "archived"]);
   });
+
+  it("keeps an archived collaboration Worker in search only and never offers the active Worker", () => {
+    const worker = { ...session("worker", false), collaborationWorker: true };
+    const archived = { ...worker, id: "history", archived: true };
+    const ordinary = session("ordinary", true);
+    for (const status of ["all", "archived"] as const) {
+      expect(sessionsForSidebarStatus([worker, archived, ordinary], status)).toEqual([ordinary]);
+      expect(sessionsForSidebarStatus([worker, archived, ordinary], status, "search")).toEqual([archived, ordinary]);
+    }
+    expect(sessionsForSidebarStatus([worker, archived], "active", "search")).toEqual([]);
+  });
 });
 
 function session(id: string, archived: boolean): SessionView {

@@ -112,7 +112,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   const nested = !normalizedQuery && options.projectId === undefined && inboxLabels === undefined
     ? new Map(options.nestedPartnerTasks?.map(row => [row.sessionId, row])) : undefined;
   const items = snapshot.sessions.flatMap((session): MobileHomeSessionItem[] => {
-    if (session.hidden || session.derivationOrigin?.sideChat || (session.collaborationWorker && !session.archived)) return [];
+    if (session.hidden || session.derivationOrigin?.sideChat || (session.collaborationWorker && (!normalizedQuery || !session.archived))) return [];
     const partnerTask = nested?.get(session.sessionId);
     if (partnerTask && !session.pinned && !session.archived && partnerTask.targetId === session.targetId
       && partnerTask.generation === session.nativeBinding?.runtimeGeneration) return [];

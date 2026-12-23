@@ -723,14 +723,15 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     setSidebarNotice(message);
     props.onNotice?.(message);
   }, [props.onNotice]);
-  const navigationSessions = useMemo(() => snapshot.sessions.filter(session => !session.hidden && !session.derivationOrigin?.sideChat && (!session.collaborationWorker || session.archived)), [snapshot.sessions]);
+  const searchSessions = useMemo(() => sessionsForSidebarStatus(snapshot.sessions, "all", "search"), [snapshot.sessions]);
+  const navigationSessions = useMemo(() => searchSessions.filter(session => !session.collaborationWorker), [searchSessions]);
   const localSearchProjectIds = useMemo(() => typeof messageSearchProjects === "string" ? "all" as const : messageSearchProjects
     .filter((project) => project.profileKey === localSearchProfileKey).map((project) => project.projectId), [localSearchProfileKey, messageSearchProjects]);
   // Navigation membership can change independently of the execution target.
   // A stable membership key avoids restarting searches for unrelated task updates.
   const pinnedSearchIds = useMemo(() => messageSearchProjects === "pinned" ? pinnedNavigationSessionIds(snapshot) : undefined, [messageSearchProjects, snapshot]);
-  const localSearchSessions = useMemo(() => pinnedSearchIds ? navigationSessions.filter(session => pinnedSearchIds.has(session.id)) : navigationSessions, [pinnedSearchIds, navigationSessions]);
-  const messageSearchSessionScopeKey = pinnedSearchIds ? JSON.stringify([...pinnedSearchIds].sort()) : localSearchProjectIds === "all" ? undefined : JSON.stringify(navigationSessions
+  const localSearchSessions = useMemo(() => pinnedSearchIds ? searchSessions.filter(session => pinnedSearchIds.has(session.id)) : searchSessions, [pinnedSearchIds, searchSessions]);
+  const messageSearchSessionScopeKey = pinnedSearchIds ? JSON.stringify([...pinnedSearchIds].sort()) : localSearchProjectIds === "all" ? undefined : JSON.stringify(searchSessions
     .filter((session) => session.projectId !== undefined && localSearchProjectIds.includes(session.projectId))
     .map((session) => session.id).sort());
   const searchCurrentProject = pinnedSearchIds ? pinnedSearchIds.size > 0 : localSearchProjectIds === "all" || localSearchProjectIds.length > 0;
@@ -809,7 +810,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     const now = Date.now();
     const cutoff = sidebarLastActivityCutoff(messageSearchLastActivity, now);
     const candidates = sessionsForSidebarStatus(local ? localSearchSessions : source.sessions,
-      messageSearchStatus === "all" ? sidebarLayout.status : messageSearchStatus);
+      messageSearchStatus === "all" ? sidebarLayout.status : messageSearchStatus, "search");
     return filterSidebarSessions(candidates, sidebarLayout, now, hiddenProjectIds).filter(session => {
       if (!matchesSearchTaskSource(session, taskSource) || messageSearchBackendId !== "all" && session.backendId !== messageSearchBackendId
         || cutoff !== undefined && session.updatedAt < cutoff) return false;
@@ -3166,8 +3167,12 @@ export function sessionsForArchiveView(sessions: readonly SessionView[], showArc
   return sessionsForSidebarStatus(sessions, showArchived ? "archived" : "active");
 }
 
-export function sessionsForSidebarStatus(sessions: readonly SessionView[], status: SidebarLayout["status"]): readonly SessionView[] {
-  return sessions.filter(session => !session.hidden && !session.derivationOrigin?.sideChat && (status === "all" || session.archived === (status === "archived")));
+export function sessionsForSidebarStatus(sessions: readonly SessionView[], status: SidebarLayout["status"], surface: "list" | "search" = "list"): readonly SessionView[] {
+  return sessions.filter(session => visibleSidebarSession(session, status, surface));
+}
+
+function visibleSidebarSession(session: SessionView, status: SidebarLayout["status"], surface: "list" | "search"): boolean {
+  return !session.hidden && !session.derivationOrigin?.sideChat && matchesTaskStatus(session, status, surface);
 }
 
 interface SidebarRemoteSearchProject {
@@ -3296,6 +3301,7 @@ function liveRemoteSessionToCacheView(
       : null,
     pinned: session.pinned,
     archived: session.archived,
+    ...(session.collaborationWorker ? { collaborationWorker: true } : {}),
     taskTags: session.taskTags ?? [],
     lastActivityAt: session.updatedAt
   };
@@ -3317,6 +3323,7 @@ function fallbackSessionFromRemoteCache(
     fastMode: false,
     pinned: session.pinned,
     archived: session.archived,
+    ...(session.collaborationWorker ? { collaborationWorker: true } : {}),
     updatedAt: session.lastActivityAt ?? 0,
     generation: 1n
   };
@@ -3344,7 +3351,8 @@ export function projectRemoteMachineSearchResults(
     {
       source,
       targetsById: new Map(source.snapshot.targets.map((target) => [target.id, target] as const)),
-      sessionsById: new Map(source.snapshot.sessions.filter((session) => !session.hidden && !session.derivationOrigin?.sideChat && (!session.collaborationWorker || session.archived)).map((session) => [session.id, session] as const))
+      // An ineligible live session must suppress a stale searchable cache row.
+      sessionsById: new Map(source.snapshot.sessions.map((session) => [session.id, session] as const))
     }
   ] as const));
   const profilesAreBounded = filters.profiles !== undefined;
@@ -3370,6 +3378,7 @@ export function projectRemoteMachineSearchResults(
     const liveSession = live !== undefined && (expectedServerId === undefined || live.source.profile.serverId === expectedServerId) && base !== undefined
       ? live.sessionsById.get(base.id)
       : undefined;
+    if (liveSession && !visibleSidebarSession(liveSession, "all", "search")) return;
     const mergedBase = liveSession !== undefined && live !== undefined
       ? liveRemoteSessionToCacheView(liveSession, live.targetsById)
       : base;
@@ -3389,10 +3398,8 @@ export function projectRemoteMachineSearchResults(
       const key = federatedSessionSearchKey(cache.profileId, rawSession.id);
       if (filters.deletedKeys?.has(key)) continue;
       const session = resolveEffectiveRemoteSession(cache.profileId, cache.serverId, rawSession);
-      if (session === undefined || (session.collaborationWorker && !session.archived)) continue;
+      if (session === undefined || !matchesTaskStatus(session, filters.status, "search")) continue;
       if (!inScope(cache.profileId, session.id)) continue;
-      if (filters.status === "active" && session.archived) continue;
-      if (filters.status === "archived" && !session.archived) continue;
       if (cutoff !== undefined && (session.lastActivityAt === undefined || session.lastActivityAt < cutoff)) continue;
       const explicitMatch = parsed.explicit ? matchExplicitConversationSearchText(session.name, parsed) : null;
       const nameMatch = parsed.explicit ? explicitMatch !== null : session.name.toLocaleLowerCase().includes(normalizedQuery);
@@ -3440,6 +3447,7 @@ export function projectRemoteMachineSearchResults(
     const liveSession = liveEntry?.source.profile.serverId === trustedServerId
       ? liveEntry.sessionsById.get(contentMatch.match.sessionId)
       : undefined;
+    if (liveSession && !visibleSidebarSession(liveSession, "all", "search")) continue;
     const baseSession: MachineSessionCacheView | undefined = liveSession !== undefined && liveEntry !== undefined
       ? liveRemoteSessionToCacheView(liveSession, liveEntry.targetsById)
       : cachedSession;
@@ -3447,7 +3455,7 @@ export function projectRemoteMachineSearchResults(
     const candidateForStatus = baseSession === undefined
       ? (patch === undefined ? undefined : { archived: patch.archived ?? (filters.status === "archived") })
       : (patch === undefined ? baseSession : { ...baseSession, ...patch });
-    if (candidateForStatus !== undefined && !remoteSessionMatchesSidebarStatus(candidateForStatus as MachineSessionCacheView, filters.status)) continue;
+    if (candidateForStatus !== undefined && !matchesTaskStatus(candidateForStatus, filters.status, "search")) continue;
     const activityAt = baseSession?.lastActivityAt ?? patch?.lastActivityAt ?? Math.max(previous?.activityAt ?? Number.NEGATIVE_INFINITY, contentMatch.match.createdAt);
     const fallbackSession: MachineSessionCacheView = baseSession ?? {
       id: contentMatch.match.sessionId,
@@ -7451,11 +7459,16 @@ export function remoteCachedStatus(session: MachineSessionCacheView): SidebarRig
   return undefined;
 }
 
-function sidebarTaskPinned(session: { readonly pinned: boolean; readonly archived: boolean }): boolean {
-  return session.pinned && !session.archived;
+function sidebarTaskPinned(session: { readonly pinned: boolean; readonly archived: boolean; readonly collaborationWorker?: boolean }): boolean {
+  return session.pinned && !session.archived && !session.collaborationWorker;
 }
 
 export function remoteSessionMatchesSidebarStatus(session: MachineSessionCacheView, status: SidebarLayout["status"]): boolean {
+  return matchesTaskStatus(session, status, "list");
+}
+
+function matchesTaskStatus(session: Pick<SessionView, "archived" | "collaborationWorker">, status: SidebarLayout["status"], surface: "list" | "search"): boolean {
+  if (session.collaborationWorker && (surface !== "search" || !session.archived)) return false;
   return status === "all" || session.archived === (status === "archived");
 }
 
