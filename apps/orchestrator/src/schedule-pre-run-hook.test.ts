@@ -1,7 +1,7 @@
 import { rm, writeFile } from "node:fs/promises";
 import { mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -9,6 +9,7 @@ import {
   durableSchedulePreRunHookResult,
   executeSchedulePreRunHook,
   isIndependentPullRequestGate,
+  independentGateSearchPath,
   probeScheduleWorkingDirectory,
   withSchedulePrecheckContext,
   resolveScheduleHookCommand,
@@ -27,6 +28,20 @@ const payload: SchedulePreRunHookPayload = {
 };
 
 describe("executeSchedulePreRunHook", () => {
+  it("uses only absolute account and runtime locations when a PR gate starts from a GUI", () => {
+    const original = join(tmpdir(), "approved-bin");
+    const paths = independentGateSearchPath([original, ".", "", "project/bin", original].join(delimiter), "/home/owner").split(delimiter);
+    expect(paths[0]).toBe(original);
+    expect(paths.filter(item => item === original)).toHaveLength(1);
+    for (const invalid of ["", ".", "project/bin"]) expect(paths).not.toContain(invalid);
+    if (process.platform !== "win32") {
+      expect(paths).toContain("/home/owner/.local/bin");
+      for (const invalid of ["/", "/home/other:/injected", "/home/../other", "relative"]) {
+        expect(independentGateSearchPath("", invalid)).toBe(independentGateSearchPath("", undefined));
+      }
+    }
+  });
+
   it("keeps a safe precheck snapshot and counts only the uninterrupted failure streak", () => {
     const failed = { status: "failed", decision: "block", exitCode: 8, durationMs: 1, stdout: "", stderr: "private HTTP 503 ECONNRESET",
       stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } as const;

@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess, type ExecFileException } from "node:child_process";
 import { stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, isAbsolute, win32 } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 
 import { scheduleCheckDetails, scheduleCheckSucceeded, type ScheduleCheckDiagnosis, type SchedulePrecheckContext } from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
@@ -118,7 +118,28 @@ export interface SchedulePreRunHookInput {
   readonly stdinPayload: SchedulePreRunHookPayload;
   /** Signals to PR pre-run hooks that the PR watcher/listener is healthy and backoff is safe. */
   readonly pullRequestListenerHealthy?: boolean;
+  readonly independentPullRequestUrl?: string;
   readonly now?: () => number;
+}
+
+/** GUI launches may omit CLI directories. Never use a project-relative path
+ * or an overridden HOME to find executables for an independent PR check. */
+export function independentGateSearchPath(path: string | undefined, accountHome: string | undefined): string {
+  const dirs = new Set((path ?? "").split(delimiter).filter(dir => isAbsolute(dir)));
+  if (!process.versions.electron && !process.execPath.includes(delimiter)) dirs.add(dirname(process.execPath));
+  if (process.platform !== "win32") {
+    dirs.add("/opt/homebrew/bin");
+    dirs.add("/usr/local/bin");
+    dirs.add("/usr/bin");
+    dirs.add("/bin");
+    if (accountHome && isAbsolute(accountHome) && accountHome !== "/" && !accountHome.includes(delimiter)
+      && resolve(accountHome) === accountHome) {
+      for (const suffix of [".volta/bin", ".fnm/current/bin", ".asdf/shims", ".local/share/mise/shims", ".mise/shims", ".local/node/bin", ".local/bin"]) {
+        dirs.add(join(accountHome, suffix));
+      }
+    }
+  }
+  return [...dirs].join(delimiter);
 }
 
 export type SchedulePreRunHookStatus = "passed" | "skipped" | "failed" | "timed_out" | "aborted";
@@ -175,7 +196,10 @@ export async function executeSchedulePreRunHook(
   const command = boundedCommand(input.command);
   const timeoutMs = resolveSchedulePreRunHookTimeout(input.timeoutMs);
   const stdin = JSON.stringify(input.stdinPayload);
-  const resolved = resolveScheduleHookCommand(command);
+  const independent = input.independentPullRequestUrl !== undefined && isIndependentPullRequestGate(command, input.independentPullRequestUrl);
+  // The packaged runtime can also run the recognized standalone Node gate.
+  const resolved = resolveScheduleHookCommand(independent && process.versions.electron
+    ? command.trim().replace(/^node\s+/u, "joko-node ") : command);
   const cwd = input.cwd?.trim() ? input.cwd : homedir();
   const env: NodeJS.ProcessEnv = {
     ...safeComputerEnvironment(process.env),
@@ -184,6 +208,12 @@ export async function executeSchedulePreRunHook(
       ? { JOKO_PR_WEBHOOK_HEALTHY: "1", CINDY_PR_WEBHOOK_HEALTHY: "1" }
       : {})
   };
+
+  if (independent) {
+    let accountHome: string | undefined;
+    try { accountHome = userInfo().homedir; } catch { /* No user-local fallback without a verified account. */ }
+    env["PATH"] = independentGateSearchPath(env["PATH"], accountHome);
+  }
 
   return new Promise<SchedulePreRunHookResult>((resolve) => {
     const stdout = new BoundedText(OUTPUT_CAP_BYTES);

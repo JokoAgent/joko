@@ -670,6 +670,7 @@ describe("CollaborationGoalManager", () => {
         getPullRequest: async () => ({ state: "open", draft, title: "Review", headBranch: "review", activity: { headSha: "abc123" } }) }],
       executePreRunHook: async input => {
         expect(input.cwd).toBeUndefined();
+        expect(input.independentPullRequestUrl).toBe(url);
         expect(input.stdinPayload.workingDir).toBeUndefined();
         checks.push(input.stdinPayload.runId);
         return { status: decision === "run" ? "passed" : "skipped", decision, exitCode: decision === "run" ? 0 : 2,

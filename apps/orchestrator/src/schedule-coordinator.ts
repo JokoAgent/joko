@@ -1195,7 +1195,7 @@ export class ScheduleCoordinator {
         signal,
         assertTriggerCurrent,
         pullRequestListenerHealthy,
-        independentGate
+        independentGate ? extension.followPullRequest?.url : undefined
       );
       const prUrl = extension.followPullRequest?.url.toLowerCase();
       const degraded = this.#inFlightPreRunDegraded.get(runId);
@@ -1440,11 +1440,11 @@ export class ScheduleCoordinator {
     signal: AbortSignal,
     assertAccountCurrent?: () => void,
     pullRequestListenerHealthy = false,
-    independentGate = false
+    independentPullRequestUrl?: string
   ): Promise<{ readonly result: SchedulePreRunHookResult; readonly detail: Readonly<Record<string, unknown>> } | undefined> {
     if (hook === undefined) return undefined;
     const capturedTarget = this.#store.getTarget(schedule.targetId);
-    const isolated = !independentGate && schedule.sessionMode !== "fresh" && schedule.sessionId !== undefined
+    const isolated = !independentPullRequestUrl && schedule.sessionMode !== "fresh" && schedule.sessionId !== undefined
       && this.#store.getSession(schedule.sessionId).descriptor.worktree !== undefined;
     const target = isolated
       ? this.#host.scheduledExecutionTarget(schedule.sessionId!) : capturedTarget.descriptor;
@@ -1476,7 +1476,7 @@ export class ScheduleCoordinator {
         command: hook.command,
         now: this.#now,
         ...(hook.timeoutMs === undefined ? {} : { timeoutMs: hook.timeoutMs }),
-        ...(!independentGate && { cwd: target.workspaceRoot }),
+        ...(independentPullRequestUrl ? { independentPullRequestUrl } : { cwd: target.workspaceRoot }),
         signal,
         assertCurrent,
         ...(pullRequestListenerHealthy ? { pullRequestListenerHealthy: true } : {}),
@@ -1486,7 +1486,7 @@ export class ScheduleCoordinator {
           scheduleName: schedule.name,
           runId,
           firedAt: scheduledAt,
-          ...(!independentGate && { workingDir: target.workspaceRoot }),
+          ...(!independentPullRequestUrl && { workingDir: target.workspaceRoot }),
           ...(previous?.finishedAt === undefined ? {} : { lastFinishedAt: previous.finishedAt })
         }
       });
