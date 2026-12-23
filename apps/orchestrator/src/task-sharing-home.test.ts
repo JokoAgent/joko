@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
 import { CredentialVault } from "./credential-vault.js";
+import { toProtoEventCursor } from "./proto-mapper.js";
 import { TaskSharingHome, type TaskSharingHomeAuthority, type TaskSharingHomeRemote } from "./task-sharing-home.js";
 import { TaskSharingHomeReceipts } from "./task-sharing-home-storage.js";
 import { mkdtemp } from "./test-paths.js";
@@ -62,6 +63,70 @@ async function owner(remote: TaskSharingHomeRemote) {
 }
 
 describe("TaskSharingHome", () => {
+  it("reads only joined task progress, binds older pages to the membership and omits hidden content", async () => {
+    const value = fixture(), { home } = await owner(value.remote);
+    const auth = authority(), link = contract.joinedTaskLink("remote-session", "host-server");
+    await expect(home.progress(invitation, undefined, auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(home.progress(link, undefined, auth)).rejects.toMatchObject({ code: Code.NotFound });
+    expect(value.verify).not.toHaveBeenCalled();
+    await home.join("progress-join", invitation, "Guest", auth);
+    const state = (await value.snapshot()).state;
+    state.snapshot!.generation = 7n;
+    state.snapshot!.runs.push(create(contract.RunSchema, { sessionId: "remote-session", state: contract.RunState.RUNNING }));
+    value.snapshot.mockResolvedValue({ state });
+    const cursor = (sequence: number) => toProtoEventCursor(BigInt(sequence), 7n, Date.now());
+    value.invoke.mockImplementation(async ({ method, requestBytes }) => {
+      expect(method).toBe(contract.TaskShareMethod.LIST_SESSION_TIMELINE);
+      const request = fromBinary(contract.ListSessionTimelineRequestSchema, requestBytes);
+      expect(request).toMatchObject({ sessionId: "remote-session", limit: 20 });
+      if (request.beforeCursor) expect(request.beforeCursor.sequence).toBe(11n);
+      const identity = { sessionId: "remote-session" };
+      return { responseBytes: toBinary(contract.ListSessionTimelineResponseSchema, create(contract.ListSessionTimelineResponseSchema,
+        request.beforeCursor ? { events: [{ identity, cursor: cursor(10), payload: { kind: { case: "messageCompleted", value: {
+          role: contract.MessageRole.USER, blocks: [{ content: { case: "text", value: "Earlier" } }]
+        } } } }] } : { events: [
+          { identity, cursor: cursor(11), payload: { kind: { case: "messageCompleted", value: {
+            role: contract.MessageRole.ASSISTANT, blocks: [
+              { content: { case: "text", value: "Start" + "界".repeat(2200) + "End" } },
+              { content: { case: "thinking", value: { text: "hidden reasoning" } } }
+            ] } } } },
+          { identity, cursor: cursor(12), payload: { kind: { case: "toolCallStarted", value: { toolCall: { toolId: "read" } } } } },
+          { identity, cursor: cursor(13), payload: { kind: { case: "toolCallCompleted", value: {} } } }
+        ], nextBeforeCursor: cursor(11) })) };
+    });
+    try {
+      const current = await home.progress(link, undefined, auth);
+      expect(current).toMatchObject({ title: "A shared task", inTurn: true, events: [
+        { role: "assistant", truncated: true }, { role: "tool_use", text: "read" }, { role: "tool_result" }
+      ] });
+      expect(current.events[0]?.text).toHaveLength(2000);
+      expect(current.events[0]?.text).toMatch(/^Start.+….+End$/u);
+      expect(JSON.stringify(current)).not.toMatch(/hidden reasoning|guestSecret|127\.0\.0\.1/u);
+      await expect(home.progress(link, current.nextBefore!, auth)).resolves.toMatchObject({ events: [{ role: "user", text: "Earlier" }], nextBefore: null });
+      await expect(home.progress(link, "mismatched." + current.nextBefore!, auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      value.invoke.mockResolvedValueOnce({ responseBytes: toBinary(contract.ListSessionTimelineResponseSchema,
+        create(contract.ListSessionTimelineResponseSchema, { events: [{ identity: { sessionId: "other" }, cursor: cursor(1) }] })) });
+      await expect(home.progress(link, undefined, auth)).rejects.toThrow();
+      expect(value.accept).toHaveBeenCalledOnce();
+    } finally { await home.dispose(); }
+  });
+
+  it("discards a shared task progress response when the caller retires during the guest timeline read", async () => {
+    const value = fixture(), { home } = await owner(value.remote);
+    await home.join("progress-join", invitation, "Guest", authority());
+    const controller = new AbortController();
+    const started = pause(), finish = pause();
+    value.invoke.mockImplementationOnce(async () => {
+      started.resolve(); await finish.promise;
+      return { responseBytes: new Uint8Array() };
+    });
+    const read = home.progress(contract.joinedTaskLink("remote-session", "host-server"), undefined, authority(controller));
+    await started.promise;
+    controller.abort(); finish.resolve();
+    await expect(read).rejects.toMatchObject({ name: "AbortError" });
+    await home.dispose();
+  });
+
   it("settles an original Join when one of two authorized callers disconnects", async () => {
     const value = fixture(), { home } = await owner(value.remote);
     const accepting = pause(), finish = pause();

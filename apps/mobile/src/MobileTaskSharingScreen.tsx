@@ -3,7 +3,8 @@ import { Alert, Pressable, ScrollView, Text, TextInput, View } from "react-nativ
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { parseTaskShareInvitation, type JoinedTaskShare, type ListTaskSharesResponse, type TaskShare, type TaskSharingApi } from "@joko/contracts";
+import { mobileMessage } from "./mobile-messages";
+import { joinedTaskLink, parseTaskShareInvitation, type JoinedTaskShare, type ListTaskSharesResponse, type TaskShare, type TaskSharingApi } from "@joko/contracts";
 import type { MobileClient, MobileState } from "./mobile-client";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileSettingsColors } from "./MobileSettingsScreen";
@@ -217,6 +218,21 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
     }
     finally { if (!signal.aborted && currentOwner.current === ownerKey) setActionBusy(false); }
   };
+  const copyJoinedLink = async (item: JoinedTaskShare) => {
+    const lifetime = controller.current?.signal;
+    const current = () => currentForeground.current && ownerKey && currentOwner.current === ownerKey
+      && client.taskSharingOwnerKey() === ownerKey && lifetime && controller.current?.signal === lifetime && !lifetime.aborted;
+    if (!current() || !item.share || busy || !["active", "disconnected"].includes(item.status)) return;
+    setError(""); setNotice(""); setActionBusy(true);
+    try {
+      const copied = await Clipboard.setStringAsync(joinedTaskLink(item.share.sessionId, item.share.hostServerId));
+      if (current()) {
+        if (copied) setNotice(mobileMessage(locale, "actions.taskLinkCopied"));
+        else setError(mobileMessage(locale, "actions.copyLinkFailed"));
+      }
+    } catch { if (current()) setError(mobileMessage(locale, "actions.copyLinkFailed")); }
+    finally { if (current()) setActionBusy(false); }
+  };
   const openJoined = async (joined: JoinedTaskShare) => {
     if (currentOwner.current !== ownerKey || controller.current?.signal.aborted) return;
     setActionBusy(true); setError("");
@@ -321,6 +337,8 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
       </> : <>
         {(catalog?.joined ?? []).map(joined => <View key={joined.joinId} style={cardStyle}>
           <Text style={{ color: colors.ink }}>{joined.share?.title || joined.share?.sessionId} · {joined.status === "active" ? t.active : joined.status === "disconnected" ? t.reconnect : t.ended}</Text>
+          {joined.share && ["active", "disconnected"].includes(joined.status)
+            && button(mobileMessage(locale, "actions.copyTaskLink"), () => void copyJoinedLink(joined))}
           {button(joined.status === "active" ? t.open : t.reconnect, () => void openJoined(joined), busy || !["active", "disconnected"].includes(joined.status))}
           {button(t.leave, () => confirm(t.leave, () => void run("leave", async (service, operationId, signal) => {
             const result = await service.leave(operationId, joined.joinId, signal); if (result.operationId !== operationId) throw new Error("The leave receipt belongs to another action.");

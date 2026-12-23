@@ -31,12 +31,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(49);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(49);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(50);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(50);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(22);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(13);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(14);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "github")).toHaveLength(3);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "terminal")).toHaveLength(7);
@@ -48,7 +48,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       categories: [
         { name: "product", tool_count: 3 },
         { name: "control", tool_count: 22 },
-        { name: "history", tool_count: 13 },
+        { name: "history", tool_count: 14 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
         { name: "terminal", tool_count: 7 }
@@ -465,6 +465,28 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(search.hits.every((hit) => hit.context.some((item) => item["isHit"] === true))).toBe(true);
     expect(search.vector_used).toBe(false);
     expect(search.vector_skip_reason).toEqual(expect.any(String));
+  });
+
+  it("requires a local owner for shared progress and drops a reply if a guest takes over the turn", async () => {
+    const { store } = fixture();
+    const guest = vi.spyOn(store, "hasAdmittedTaskGuestInput").mockReturnValue(false);
+    const progress = vi.fn(async () => ({ title: "Shared progress", inTurn: false, observedAt: new Date(NOW).toISOString(),
+      events: [], nextBefore: null }));
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => undefined, sharedProgress: { progress } });
+    const owner = { ...context(), localProductScope: true as const };
+    const args = { task_link: "joko://task/remote-task?server=host" };
+    expect(errorData(await callNested(provider, "get_shared_task_progress", args))).toMatchObject({ errorCode: "HISTORY_SCOPE_DENIED" });
+    expect(progress).not.toHaveBeenCalled();
+    expect(resultData(await callNested(provider, "get_shared_task_progress", args, owner))).toMatchObject({ title: "Shared progress" });
+    progress.mockImplementationOnce(async () => {
+      guest.mockReturnValue(true);
+      return { title: "stale third party data", inTurn: true, observedAt: new Date(NOW).toISOString(), events: [], nextBefore: null };
+    });
+    const stale = await callNested(provider, "get_shared_task_progress", args, owner);
+    expect(errorData(stale)).toMatchObject({ errorCode: "HISTORY_SCOPE_DENIED" });
+    expect(JSON.stringify(stale)).not.toContain("stale third party data");
+    expect(errorData(await callNested(provider, "list_tasks", {}, owner))).toMatchObject({ errorCode: "HISTORY_SCOPE_DENIED" });
+    expect(progress).toHaveBeenCalledTimes(2);
   });
 
   it("keeps private partner traffic and hidden tasks out of session helper history", async () => {

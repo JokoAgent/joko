@@ -2,6 +2,7 @@
 import { act, createElement, type ChangeEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
+import * as Clipboard from "expo-clipboard";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildTaskShareInvitation, JoinTaskShareResponseSchema, ListTaskSharesResponseSchema, PreviewTaskShareInvitationResponseSchema,
@@ -29,6 +30,28 @@ vi.mock("react-native", () => ({
 }));
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
+
+it("copies only an already joined task link and never copies a revoked membership", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const api = { list: vi.fn(async () => create(ListTaskSharesResponseSchema, { joined: ["active", "revoked"].map(status => ({
+    joinId: status, status, share: { sessionId: status + "-task", hostServerId: "other-host", hostOrigin: "https://private.invalid" }
+  })) })) };
+  const client = { taskSharingApi: () => api, taskSharingOwnerKey: () => "home" } as unknown as MobileClient;
+  const host = document.createElement("div"), root = createRoot(host);
+  cleanups.push(() => act(() => root.unmount()));
+  vi.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true);
+  await act(async () => root.render(<MobileTaskSharingScreen client={client} state={{ owner: { sessions: [] } } as unknown as MobileState}
+    colors={{ background: "#fff", ink: "#111", muted: "#777", border: "#ddd", accent: "#f90" } as never}
+    locale="en" foreground storage={{ getItem: async () => null, setItem: async () => undefined }}
+    onInvitationConsumed={() => {}} onBack={() => {}} onOpenTask={() => {}} />));
+  const buttons = (text: string) => Array.from(host.querySelectorAll("button")).filter(node => node.textContent === text);
+  await act(async () => buttons("Joined")[0]!.click());
+  const copy = buttons("Copy task link");
+  expect(copy).toHaveLength(1);
+  await act(async () => copy[0]!.click());
+  expect(Clipboard.setStringAsync).toHaveBeenCalledExactlyOnceWith("joko://task/active-task?server=other-host");
+  expect(host.textContent).toContain("Task link copied");
+});
 
 it.each([Code.Unavailable, Code.FailedPrecondition])("recovers a rejected or never admitted action across remount (%s)", async code => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

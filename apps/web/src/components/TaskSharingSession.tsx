@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
+import { joinedTaskLink } from "@joko/contracts";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { AppController } from "../controller.js";
 import { createTaskSharingGateway, type OrchestratorGateway } from "../gateway.js";
@@ -27,6 +28,7 @@ export function TaskSharingSession({ controller: home, joinId, profileId, t, run
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const visibleRef = useRef(visible); visibleRef.current = visible;
   const [view, setView] = useState<SharedView>();
+  const [copyNotice, setCopyNotice] = useState<{ key: string; text: string }>();
   const [error, setError] = useState<string>();
   const [retry, setRetry] = useState(0), [leave, setLeave] = useState(false), [leaveOperation, setLeaveOperation] = useState<string>();
   const [history, setHistory] = useState<readonly TimelineItemView[]>([]);
@@ -211,14 +213,29 @@ export function TaskSharingSession({ controller: home, joinId, profileId, t, run
       signal.throwIfAborted(); back();
     });
   };
+  const copyLink = async () => {
+    const current = owned.current;
+    if (!view || !current || current.abort.signal.aborted || current.sourceKey !== taskSourceKey(view.source)
+      || !visibleRef.current || leaveOperation) return;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(joinedTaskLink(view.source.sessionId, view.source.remoteServerId));
+      copied = true;
+    } catch { /* The clipboard may have been denied. */ }
+    if (owned.current === current && !current.abort.signal.aborted) {
+      setCopyNotice({ key: current.sourceKey, text: t(copied ? "session.taskLinkCopied" : "session.taskLinkCopyFailed") });
+    }
+  };
   const unavailable = !view || !session;
   return <div className="task-sharing-session" data-task-sharing-session data-join-id={joinId} data-session-id={session?.id} data-state={error ? "error" : unavailable ? "loading" : "ready"}>
     <div className="settings-actions"><Button onClick={back}>{t("taskSharing.return")}</Button>{error && <ErrorBanner message={error} retryLabel={t("common.retry")} onRetry={() => setRetry(value => value + 1)} />}</div>
+    {copyNotice && view && copyNotice.key === taskSourceKey(view.source) && <span role="status">{copyNotice.text}</span>}
     {unavailable ? <main className="empty-session-page">{error || profile?.id !== profileId || home.state.connectionState !== "connected" ? <><p role="status">{t("taskSharing.unavailable")}</p>{home.state.profiles.find(item => item.id === profileId) && <Button onClick={() => runAction("connect-shared-task-home", async () => { const target = homeRef.current.state.profiles.find(item => item.id === profileId); if (target) await homeRef.current.connect(target); })}>{t("connection.connect")}</Button>}</> : <Spinner label={t("common.loading")} />}</main>
       : <>{gatewayRef.current && <TaskSharingRuntimeControls gateway={gatewayRef.current} session={session} t={t} />}<TaskSharingTaskTools controller={view.controller} sessionId={session.id} t={t} runAction={runAction} /><SessionPane controller={view.controller} session={session} target={view.snapshot.targets.find(item => item.id === session.targetId)}
         backend={view.snapshot.backends.find(item => item.id === session.backendId)} models={view.snapshot.models}
         timeline={[...new Map([...history, ...(view.snapshot.timelineBySession.get(session.id) ?? [])].map(item => [item.id, item])).values()].sort((a, b) => Number(a.sequence - b.sequence))}
         timelineHasEarlier={hasEarlier} timelineHistoryLoading={loadingHistory} timelineHistoryError={error}
+        onCopyTaskLink={() => { void copyLink(); }}
         onLoadEarlierTimeline={async () => { await loadEarlierRef.current?.(); }}
         extensionWidgets={[]} extensionStatuses={[]} queue={view.snapshot.queue.filter(item => item.sessionId === session.id)} queueControl={view.snapshot.queueControls.find(item => item.sessionId === session.id)}
         extraDirectories={[]} resources={[]} commandRefreshSignal={[]} interaction={view.snapshot.interactions.find(item => item.sessionId === session.id)} remainingInteractions={view.snapshot.interactions.filter(item => item.sessionId === session.id).length}

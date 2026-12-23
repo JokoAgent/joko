@@ -6,6 +6,7 @@ import { create, fromBinary, fromJsonString, toBinary, toJsonString } from "@buf
 import { Code, ConnectError, createClient, type Client } from "@connectrpc/connect";
 import { createConnectTransport } from "@joko/connection-transport/node";
 import * as contract from "@joko/contracts";
+import { readSharedTaskProgress } from "./shared-task-progress.js";
 import type { CredentialVault, EncryptedCredential } from "./credential-vault.js";
 import { HOME_RECORD_FIELDS, MAXIMUM_HOME_RECORD_BYTES, readLegacyHomeEntries, TaskSharingHomeReceipts } from "./task-sharing-home-storage.js";
 
@@ -341,6 +342,20 @@ export class TaskSharingHome {
     auth.assertCurrent();
   }
 
+  async progress(link: string, before: string | undefined, auth: Pick<TaskSharingHomeAuthority, "signal" | "assertCurrent">) {
+    auth.assertCurrent();
+    // Never open an invitation or resolve an origin supplied by the caller.
+    if (!/^joko:\/\/task\/[^/?#]+\?server=[^?&#]+$/u.test(link)) {
+      throw new ConnectError("Use Copy task link from a joined task.", Code.InvalidArgument);
+    }
+    const matches = this.list().joined.filter(item => item.share && item.member
+      && (item.status === "active" || item.status === "disconnected")
+      && contract.joinedTaskLink(item.share.sessionId, item.share.hostServerId) === link);
+    if (matches.length !== 1) throw new ConnectError("No unique joined task matches this link.", Code.NotFound);
+    return this.#withRemote(matches[0]!.joinId, auth, (remote, scope, options) =>
+      readSharedTaskProgress(remote, scope, options, () => { options.signal.throwIfAborted(); auth.assertCurrent(); }, before));
+  }
+
   async snapshot(joinId: string, auth: TaskSharingHomeAuthority): Promise<contract.TaskShareSnapshot> {
     return this.#withRemote(joinId, auth, async (remote, scope, options) => {
       const response = await remote.guest.getSharedTaskSnapshot({ scope }, options);
@@ -512,7 +527,7 @@ export class TaskSharingHome {
     this.#actionArchive?.close();
     this.#actionArchive = undefined;
   }
-  async #withRemote<T>(joinId: string, auth: TaskSharingHomeAuthority,
+  async #withRemote<T>(joinId: string, auth: Pick<TaskSharingHomeAuthority, "signal" | "assertCurrent">,
     work: (remote: TaskSharingHomeRemote, scope: contract.TaskShareScope, options: { signal: AbortSignal; headers: { authorization: string } }) => Promise<T>, leaving = false): Promise<T> {
     this.#assertStorage();
     auth.assertCurrent(); const stored = this.#storedJoined(contract.taskShareIdentity(joinId));

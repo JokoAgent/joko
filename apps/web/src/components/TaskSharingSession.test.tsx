@@ -13,12 +13,13 @@ import { emptySnapshot, type TimelineHistoryPageView, type TimelineItemView } fr
 import { TaskSharingSession } from "./TaskSharingSession.js";
 
 let renderedController: AppController | undefined;
-vi.mock("./SessionPane.js", () => ({ SessionPane: ({ controller, onArchive, timeline, timelineHasEarlier, timelineHistoryLoading, onLoadEarlierTimeline }: {
-  controller: AppController; onArchive: () => void; timeline: readonly TimelineItemView[]; timelineHasEarlier: boolean;
+vi.mock("./SessionPane.js", () => ({ SessionPane: ({ controller, onArchive, onCopyTaskLink, timeline, timelineHasEarlier, timelineHistoryLoading, onLoadEarlierTimeline }: {
+  controller: AppController; onArchive: () => void; onCopyTaskLink?: () => void; timeline: readonly TimelineItemView[]; timelineHasEarlier: boolean;
   timelineHistoryLoading: boolean; onLoadEarlierTimeline: () => Promise<void>;
 }) => {
   renderedController = controller;
   return <><p>{controller.state.snapshot.sessions[0]?.id}</p><button data-leave onClick={onArchive}>Leave</button>
+    <button data-copy onClick={onCopyTaskLink}>Copy</button>
     {timeline.map(item => <p key={item.id}>{item.text}</p>)}
     {timelineHasEarlier && <button data-earlier disabled={timelineHistoryLoading} onClick={() => { void onLoadEarlierTimeline(); }}>Earlier</button>}
     {timelineHistoryLoading && <p data-history-loading />}</>;
@@ -66,7 +67,7 @@ it("returns to the original task once when gateway retirement races the applied 
   expect(f.leave).not.toHaveBeenCalled();
 });
 
-async function mountPendingLeave(rememberRoute = false, loadSessionTimelinePage = vi.fn<OrchestratorGateway["loadSessionTimelinePage"]>().mockResolvedValue({ items: [] })) {
+async function mountPendingLeave(rememberRoute = false, loadSessionTimelinePage = vi.fn<OrchestratorGateway["loadSessionTimelinePage"]>().mockResolvedValue({ items: [] }), pendingLeave = true) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const joined = { joinId: "joined", status: "active", share: { hostServerId: "host", shareId: "share", sessionId: "remote-task", shareGeneration: 1n, status: "active" },
     member: { memberId: "member", memberGeneration: 1n, status: "active" } };
@@ -82,7 +83,7 @@ async function mountPendingLeave(rememberRoute = false, loadSessionTimelinePage 
     openJoinedTask(home, "joined"); state.route = { kind: "sharedTask", joinId: "joined", profileId: "home" }; navigate.mockClear();
   }
   const finish = vi.fn(async () => undefined);
-  vi.spyOn(LocalState, "open").mockResolvedValue({ taskSharingActions: async () => [{ operationId: "original-leave", kind: "leave" }], finishTaskSharingAction: finish } as unknown as LocalState);
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskSharingActions: async () => pendingLeave ? [{ operationId: "original-leave", kind: "leave" }] : [], finishTaskSharingAction: finish } as unknown as LocalState);
   const snapshot = { ...emptySnapshot(), sessions: [{ id: "remote-task", generation: 1n }] } as unknown as ReturnType<typeof emptySnapshot>;
   let invalidate: () => void | Promise<void> = () => undefined;
   let publish!: NonNullable<GatewayCallbacks["onSnapshot"]>;
@@ -98,6 +99,18 @@ async function mountPendingLeave(rememberRoute = false, loadSessionTimelinePage 
     runAction={(_key, work) => { pending = work(); }} onOpenNavigation={() => undefined} />));
   return { host, receipt, finish, leave, navigate, snapshot, publish, pending: () => pending, invalidate: () => invalidate() };
 }
+
+it("copies the joined task's host link without an invitation or local profile", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const f = await mountPendingLeave(false, undefined, false);
+  await act(async () => f.host.querySelector<HTMLButtonElement>("[data-copy]")!.click());
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("joko://task/remote-task?server=host");
+  expect(f.host.textContent).toContain("session.taskLinkCopied");
+  await act(async () => { await f.invalidate(); });
+  await act(async () => f.host.querySelector<HTMLButtonElement>("[data-copy]")?.click());
+  expect(writeText).toHaveBeenCalledOnce();
+});
 
 it("keeps paged shared history on ordinary updates and reloads a first page after an authoritative retirement", async () => {
   const first = { opaqueToken: "first", generation: 1n, sequence: 210n };

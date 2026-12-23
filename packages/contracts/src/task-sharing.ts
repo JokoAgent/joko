@@ -21,6 +21,11 @@ export function taskShareIdentity(value: string): string {
   if (!identifier.test(value)) throw new Error("The shared task identity is invalid.");
   return value;
 }
+/** A task address carries no invitation, guest credential or host origin. */
+export function joinedTaskLink(sessionId: string, hostServerId: string): string {
+  return "joko://task/" + encodeURIComponent(taskShareIdentity(sessionId)) + "?server=" + encodeURIComponent(taskShareIdentity(hostServerId));
+}
+
 export function taskShareOrigin(value: string): string {
   const url = new URL(value);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.pathname !== "/"

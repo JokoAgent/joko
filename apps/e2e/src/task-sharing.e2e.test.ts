@@ -74,6 +74,8 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     expect((await visitorApi.previewTaskShareInvitation({ invitation })).share?.sessionId).toBe(sessionId);
     const joined = (await visitorApi.joinTaskShare({ operationId: randomUUID(), invitation, displayName: "Visitor" })).intent!.joined!;
     expect(joined.share?.sessionId).toBe(sessionId);
+    const taskLink = contract.joinedTaskLink(sessionId, share.hostServerId);
+    const reader = { signal: new AbortController().signal, assertCurrent: () => undefined };
     expect((await sharing(home, sibling).listTaskShares({})).joined[0]?.joinId).toBe(joined.joinId);
     const backendId = host.adapter().id, unrelatedBackend = "unrelated-fixture";
     host.application.store.upsertBackend({ ...host.application.store.getBackend(backendId).descriptor, id: unrelatedBackend });
@@ -98,6 +100,9 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     expect(Buffer.from(toBinary(contract.TaskShareEventBatchSchema, guestEvents)).includes(Buffer.from("private-command-result"))).toBe(false);
     const refreshed = (await visitorApi.getJoinedTaskSnapshot({ joinId: joined.joinId })).state!.snapshot!;
     expect(Buffer.from(toBinary(contract.SnapshotSchema, refreshed)).includes(Buffer.from("private-command-result"))).toBe(false);
+    const progress = await home.application.taskSharingHome!.progress(taskLink, undefined, reader);
+    expect(progress).toMatchObject({ inTurn: false, title: share.title });
+    expect(JSON.stringify(progress)).not.toContain("private-command-result");
     expect(initial.sessions.map(session => session.sessionId)).toEqual([sessionId]);
     expect(initial.connections).toEqual([]); expect(initial.devices).toEqual([]); expect(initial.workspaces).toEqual([]);
     const unrelatedId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
@@ -196,6 +201,7 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     expect((await visitorApi.listTaskShares({})).joined[0]?.joinId).toBe(joined.joinId);
     const restored = (await visitorApi.getJoinedTaskSnapshot({ joinId: joined.joinId })).state!.snapshot!;
     expect(restored.queueItems.find(row => row.queueItemId === item.queueItemId)?.sharedTaskAuthor?.memberId).toBe(joined.member?.memberId);
+    await expect(home.application.taskSharingHome!.progress(taskLink, undefined, reader)).resolves.toMatchObject({ title: share.title });
     const replayed = await invoke<contract.GetOperationResponse>(visitorApi, joined.joinId, contract.TaskShareMethod.GET_OPERATION, { operationId: requestId });
     expect(replayed.operation?.operationId).toBe(requestId);
     const downloaded = (await visitorApi.transferJoinedTaskAttachment({ joinId: joined.joinId,
@@ -230,6 +236,7 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     } finally { await secondListener.close(); }
     await expect(visitorApi.getJoinedTaskSnapshot({ joinId: joined.joinId })).rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(guestSubmit(visitorApi, joined.joinId, edit, editId)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(home.application.taskSharingHome!.progress(taskLink, undefined, reader)).rejects.toMatchObject({ code: Code.NotFound });
     await ownerApi.endTaskShare({ operationId: randomUUID(), shareId: share.shareId });
     expect((await host.clients(owner.authKey).session.getSession({ sessionId })).session?.sessionId).toBe(sessionId);
     expect(host.application.store.listSessions({ includeArchived: true }).filter(row => row.descriptor.id === sessionId)).toHaveLength(1);
