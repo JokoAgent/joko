@@ -65,7 +65,7 @@ export interface ImportCandidate {
   sizeBytes: number;
   estimatedMessages: number;
   native: boolean;
-  missingDir: boolean;
+  missingDir: boolean | null;
   hidden: HiddenCategory | null;
   unsupportedVersion: string | null;
 }
@@ -82,6 +82,7 @@ export type ImportItemStatus = 'queued' | 'running' | 'ready' | 'action' | 'fail
 
 export type ImportItemIssue =
   | 'missing-dir'
+  | 'directory-unconfirmed'
   | 'read-failed'
   | 'native-unloadable'
   | 'unsupported-version'

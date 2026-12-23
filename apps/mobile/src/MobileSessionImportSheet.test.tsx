@@ -183,6 +183,29 @@ async function renderSheet(props: Partial<Parameters<typeof MobileSessionImportS
 }
 
 describe("MobileSessionImportSheet", () => {
+  it("shows an unconfirmed folder and keeps its handoff closed until relocation", async () => {
+    const key = "claude:unknown";
+    const client = makeClient({
+      scan: async () => create(ScanExternalSessionsResponseSchema, {
+        candidates: [{ ...makeCandidate({ key, title: "Slow folder" }), directoryUnconfirmed: true }]
+      }),
+      start: async () => create(ExternalSessionImportJobSchema, {
+        requestId: "check-folder", status: "done", items: [{
+          key, title: "Slow folder", sessionId: "pending", status: "action", issue: "directory-unconfirmed"
+        }]
+      })
+    });
+    const { host, onOpenSession } = await renderSheet({ client });
+    expect(host.textContent).toContain("Folder not verified");
+    expect(host.textContent).not.toContain("Folder missing");
+    const button = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="mobile-session-import-${id}"]`)!;
+    await act(async () => button("row-" + key).click());
+    await act(async () => button("start").click());
+    expect(host.textContent).toContain("Could not verify the original folder");
+    expect(button("result-" + key).disabled).toBe(true);
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
   it("lists all 21 supported external coding tools when scan finds no candidates", async () => {
     const { host } = await renderSheet({});
     expect(MOBILE_IMPORT_SOURCE_LABELS).toHaveLength(21);

@@ -42,7 +42,7 @@ export function HomeEmptyImportCard({ ownerId, locale, hasTasks, getClient, onOp
     const client = getClient(request.signal);
     void client?.scan({ force: false }).then(result => {
       if (!request.signal.aborted) setCandidates(result.candidates
-        .filter(item => !item.hidden && !item.missingDir && !item.unsupportedVersion)
+        .filter(item => !item.hidden && !item.missingDir && !item.directoryUnconfirmed && !item.unsupportedVersion)
         .sort((left, right) => Number(right.updatedAtMs - left.updatedAtMs)).slice(0, RECENT_LIMIT));
     }).catch(() => undefined);
     return () => request.abort();

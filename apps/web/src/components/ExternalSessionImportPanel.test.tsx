@@ -26,6 +26,31 @@ afterEach(async () => {
 });
 
 describe("ExternalSessionImportPanel", () => {
+  it("offers a verified folder selection without treating an unconfirmed folder as missing", async () => {
+    const scan = async () => create(ScanExternalSessionsResponseSchema, {
+      candidates: [
+        { key: "claude:ok", title: "Available" },
+        { key: "claude:slow", title: "Slow", directoryUnconfirmed: true },
+        { key: "claude:gone", title: "Gone", missingDir: true }
+      ]
+    });
+    const start = vi.fn(async () => create(ExternalSessionImportJobSchema, { requestId: "batch", status: "done" }));
+    const client: ExternalSessionImportClient = { scan, start, getJob: async () => undefined, cancel: vi.fn(), relocate: vi.fn(), async *watch() {} };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ExternalSessionImportPanel getClient={() => client} locale="en" onOpenSession={() => undefined} />));
+    expect(container.textContent).toContain("Folder not verified");
+    expect(container.textContent?.match(/Folder missing/gu)).toHaveLength(1);
+    const click = async (label: string) => act(async () => {
+      Array.from(container.querySelectorAll("button")).find(item => item.textContent === label)!.click();
+    });
+    await click("Select tasks with verified folders");
+    await click("Import selected (1)");
+    expect(start).toHaveBeenCalledWith(["claude:ok"]);
+  });
+
   it("keeps the project scan and quick selection tied to its visible 7- and 30-day history", async () => {
     const scannedAt = BigInt(Date.UTC(2026, 11, 12));
     const candidates = [["Recent task", 7], ["Month task", 30], ["Older task", 31]] as const;

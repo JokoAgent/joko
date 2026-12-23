@@ -41,6 +41,9 @@ message ExternalSessionImportCandidate {
   bool missing_dir = 18;
   optional string hidden = 19;
   optional string unsupported_version = 20;
+  // A bounded scan could not establish whether the original directory exists.
+  // Never treat this candidate as eligible for quick import.
+  optional bool directory_unconfirmed = 21;
 }
 
 message ScanExternalSessionsRequest {

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { withProjectDecoder } from '../directory-probe.js';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
 import type {
@@ -11,8 +12,6 @@ import type {
 } from '../types.js';
 import {
   anthropicBlocks,
-  decodeDashedPath,
-  dirExistsSync,
   envDir,
   firstNonEmpty,
   isRecord,
@@ -63,12 +62,11 @@ async function head(file: string): Promise<{ id: string; title: string; cwd: str
   return { id, title, cwd, firstAt, firstUser };
 }
 
-async function scan(ctx: ScanContext): Promise<SourceListResult> {
+async function scan(ctx: ScanContext, decode: (project: string) => Promise<string | null>): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   const seen = new Set<string>();
   let unreadableCount = 0;
   const baseRoot = envDir('FACTORY_HOME', ctx.homeDir, ctx.env) ?? path.join(ctx.homeDir, '.factory');
-  const platform = ctx.platform ?? process.platform;
 
   for (const sub of ['sessions', 'projects']) {
     const root = path.join(baseRoot, sub);
@@ -87,7 +85,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
           source: 'factory',
           sourceSessionId: id,
           title,
-          cwd: h.cwd || (projectDir === sub ? null : decodeDashedPath(projectDir, dirExistsSync, platform)),
+          cwd: h.cwd || (projectDir === sub ? null : await decode(projectDir)),
           createdAt: h.firstAt || Math.floor(f.mtimeMs),
           updatedAt: Math.floor(f.mtimeMs),
           archived: false,
@@ -116,6 +114,6 @@ async function* parseRaw(session: SourceSession, ctx?: ParseContext): AsyncItera
 export const factoryAdapter: SourceAdapter = {
   id: 'factory',
   label: 'Factory Droid',
-  scan,
+  scan: withProjectDecoder(scan),
   parse: (session, ctx) => wrapParsedMessages(parseRaw(session, ctx), ctx),
 };

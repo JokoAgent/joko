@@ -335,6 +335,41 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
     }
   });
 
+  it("keeps an unconfirmed folder distinct over RPC and rechecks the owner before rebinding its handoff", async () => {
+    const root = await makeTempDir();
+    const store = new OperationalStore(":memory:");
+    registerLocalBackends(store);
+    const connections = new ConnectionManager(store);
+    const device = { kind: "web" as const, defaultName: "Web" };
+    const challenge = connections.issuePairing("web", device);
+    const owner = connections.completePairing({ challengeId: challenge.id, code: challenge.code, device, connectionName: "web" });
+    const auth = { headers: { authorization: `Bearer ${owner.authKey}` } };
+    const manager = new ExternalSessionImportManager({
+      store, dataDirectory: join(root, "data"), homeDir: root, adapters: syntheticAdapters(root, "relative-location")
+    });
+    try {
+      const client = createClient(ExternalSessionImportService, createRouterTransport(router =>
+        router.service(ExternalSessionImportService, createExternalSessionImportService({ manager, connections, store }))));
+      const scan = await client.scanExternalSessions({ force: true }, auth);
+      const key = "cursor:cur-missing";
+      expect(scan.candidates.find(row => row.key === key)).toMatchObject({ missingDir: false, directoryUnconfirmed: true });
+      const { job } = await client.startExternalSessionImport({ keys: [key] }, auth);
+      const item = (await manager.waitForJob(job!.requestId))!.items[0]!;
+      expect(item).toMatchObject({ status: "action", mode: "handoff", issue: "directory-unconfirmed", messagesWritten: 4 });
+      const sessionId = item.sessionId!;
+      expect(store.getSession(sessionId).descriptor.binding.generation).toBe(1);
+      await expect(manager.relocateImportedSession(sessionId, root, {
+        signal: new AbortController().signal, assertCurrent: () => { throw new Error("owner retired"); }
+      })).rejects.toThrow("owner retired");
+      expect(store.getSession(sessionId).descriptor.binding.generation).toBe(1);
+      await client.relocateExternalImportedSession({ sessionId, workingDir: root }, auth);
+      expect(store.getSession(sessionId).descriptor.binding.generation).toBe(2);
+      const updated = await client.getExternalSessionImportJob({ requestId: job!.requestId }, auth);
+      expect(updated.job?.items[0]).toMatchObject({ status: "ready", sessionId });
+      expect(updated.job?.items[0]?.issue).toBeUndefined();
+    } finally { await manager.close(); store.close(); }
+  });
+
   it("scans, falls back on unverified native imports, relocates missing directories, and prevents duplicates", async () => {
     const root = await makeTempDir();
     const projectDir = join(root, "repo-a");

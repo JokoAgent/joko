@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { withProjectDecoder } from '../directory-probe.js';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
 import type {
@@ -12,8 +13,6 @@ import type {
 } from '../types.js';
 import {
   cleanUserText,
-  decodeDashedPath,
-  dirExistsSync,
   editorGlobalStorageDirs,
   fileExists,
   fileUriToPath,
@@ -145,9 +144,8 @@ export function extractCursorBubbleMessages(bubble: Record<string, unknown>, key
   return out;
 }
 
-async function scan(ctx: ScanContext): Promise<SourceListResult> {
+async function scan(ctx: ScanContext, decode: (project: string) => Promise<string | null>): Promise<SourceListResult> {
   const byId = new Map<string, SourceSession>();
-  const platform = ctx.platform ?? process.platform;
   const files = await walkFiles(
     cursorRoot(ctx.homeDir),
     (name, full) => name.endsWith('.jsonl') && full.includes(`${path.sep}agent-transcripts${path.sep}`),
@@ -166,7 +164,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
     const id = path.basename(f.file, '.jsonl');
     const project = projectOf(f.file);
     if (!cwdCache.has(project)) {
-      cwdCache.set(project, project === 'empty-window' ? null : decodeDashedPath(project, dirExistsSync, platform));
+      cwdCache.set(project, project === 'empty-window' ? null : await decode(project));
     }
     let title = '';
     let firstAt = 0;
@@ -383,6 +381,6 @@ async function* parseRaw(session: SourceSession, ctx?: ParseContext): AsyncItera
 export const cursorAdapter: SourceAdapter = {
   id: 'cursor',
   label: 'Cursor',
-  scan,
+  scan: withProjectDecoder(scan),
   parse: (session, ctx) => wrapParsedMessages(parseRaw(session, ctx), ctx),
 };

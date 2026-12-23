@@ -65,6 +65,8 @@ function copyFor(locale: string) {
       allSources: "全部",
       dialogue: "对话",
       folderMissing: "原目录缺失",
+      unconfirmed: "原目录未确认",
+      verifyFolder: "无法确认原目录，请在电脑设置页重新指定目录",
       unsupported: "暂不支持此格式",
       archived: "已归档",
       emptyTitle: "未发现可导入的历史任务",
@@ -103,6 +105,8 @@ function copyFor(locale: string) {
     allSources: "All",
     dialogue: "Dialogue",
     folderMissing: "Folder missing",
+    unconfirmed: "Folder not verified",
+    verifyFolder: "Could not verify the original folder. Choose a folder in desktop settings.",
     unsupported: "Unsupported format",
     archived: "Archived",
     emptyTitle: "No importable tasks found",
@@ -408,7 +412,7 @@ export function MobileSessionImportSheet({
                 const statusText = item.status === "queued" ? copy.queued
                   : item.status === "running" ? copy.writing(item.messagesWritten)
                     : item.status === "ready" ? (item.mode === "native" ? copy.readyNative(item.harnessLabel || item.harness || "Joko") : copy.readyHandoff(item.harnessLabel || item.harness || "Joko"))
-                      : item.status === "action" ? copy.actionMissingDir
+                      : item.status === "action" ? (item.issue === "directory-unconfirmed" ? copy.verifyFolder : copy.actionMissingDir)
                         : item.status === "cancelled" ? copy.cancelled
                           : copy.failed(item.issue ?? "read-failed");
                 return (
@@ -481,6 +485,7 @@ export function MobileSessionImportSheet({
                   <Text numberOfLines={1} style={[styles.groupTitle, styles.fill, { color: colors.muted }]}>
                     {items[0]?.dialogue ? copy.dialogue : items[0]?.groupName}
                   </Text>
+                  {items.some(c => c.directoryUnconfirmed) && <Text style={[styles.caption, { color: colors.accent }]}>{copy.unconfirmed}</Text>}
                   {items.some(c => c.missingDir) && <Text style={[styles.caption, { color: colors.accent }]}>{copy.folderMissing}</Text>}
                   <Text style={[styles.caption, { color: colors.muted }]}>{items.length}</Text>
                 </View>

@@ -6,4 +6,5 @@ export * from './classify.js';
 export * from './titleRepair.js';
 export * from './handoff.js';
 export * from './scan.js';
+export { DirectoryProbe, resolveImportDirectory } from './directory-probe.js';
 export * from './sources/index.js';

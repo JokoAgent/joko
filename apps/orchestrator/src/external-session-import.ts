@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, posix, relative, sep, win32 } from "node:path";
 
@@ -12,6 +12,8 @@ import {
   buildSessionHandoffContext,
   normalizeWorkingDirForStorage,
   repairImportedSessionTitle,
+  DirectoryProbe,
+  resolveImportDirectory,
   scanImportableSessions,
   sessionImportKey,
   type ClassifyEnv,
@@ -136,15 +138,6 @@ export interface ExternalSessionScanFilter {
 
 function stableId(prefix: string, seed: string): string {
   return `${prefix}-${createHash("sha256").update(seed).digest("hex").slice(0, 24)}`;
-}
-
-function directoryExists(dir: string | null | undefined): boolean {
-  if (!dir) return false;
-  try {
-    return statSync(dir).isDirectory();
-  } catch {
-    return false;
-  }
 }
 
 function nativeHarnessForBackend(backend: StoredBackend): NativeHarness | undefined {
@@ -687,7 +680,10 @@ export class ExternalSessionImportManager {
     return { cancelled: true, job: cloneJobView(job.view) };
   }
 
-  async relocateImportedSession(sessionId: string, rawWorkingDir: string): Promise<{
+  async relocateImportedSession(sessionId: string, rawWorkingDir: string, options?: {
+    readonly signal: AbortSignal;
+    readonly assertCurrent: () => void;
+  }): Promise<{
     readonly sessionId: string;
     readonly targetId: string;
     readonly workingDir: string;
@@ -696,10 +692,13 @@ export class ExternalSessionImportManager {
     if (!trimmed || trimmed.includes("\0") || !isAbsolute(trimmed)) {
       throw new Error("A valid absolute local directory path is required.");
     }
-    if (!directoryExists(trimmed)) {
-      throw new Error("The selected directory does not exist on this computer.");
-    }
-    const realDir = normalizeWorkingDirForStorage(realpathSync(trimmed)) ?? realpathSync(trimmed);
+    const directory = await resolveImportDirectory(trimmed, options?.signal);
+    options?.signal.throwIfAborted();
+    options?.assertCurrent();
+    if (this.#disposed) throw new Error("The import manager is no longer available.");
+    if (directory.exists === false) throw new Error("The selected directory does not exist on this computer.");
+    if (!directory.path) throw new Error("The selected directory could not be verified on this computer.");
+    const realDir = normalizeWorkingDirForStorage(directory.path) ?? directory.path;
     const record = this.#findImportRecordBySession(sessionId);
     if (!record) {
       throw new Error("The specified task is not an imported external session.");
@@ -819,7 +818,8 @@ export class ExternalSessionImportManager {
       }
       return true;
     });
-    const workers = Array.from({ length: Math.min(IMPORT_CONCURRENCY, queue.length) }, async () => {
+    const probes = Array.from({ length: Math.min(IMPORT_CONCURRENCY, queue.length) }, () => new DirectoryProbe(job.controller.signal));
+    const workers = probes.map(async probe => {
       for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
         const item = job.view.items.find(i => i.key === key);
         if (!item) continue;
@@ -835,10 +835,11 @@ export class ExternalSessionImportManager {
           item.step = null;
           continue;
         }
-        await this.#importOne(job, item, entry.session, entry.candidate);
+        await this.#importOne(job, item, entry.session, entry.candidate, probe);
       }
     });
-    await Promise.all(workers);
+    try { await Promise.all(workers); }
+    finally { for (const probe of probes) probe.close(); }
     if (this.#disposed) {
       this.#persistJob({ keys: job.keys, view: job.view });
       return;
@@ -956,7 +957,8 @@ export class ExternalSessionImportManager {
     job: ActiveJob,
     item: ImportItemView,
     source: SourceSession,
-    candidate: ImportCandidate
+    candidate: ImportCandidate,
+    probe: DirectoryProbe
   ): Promise<void> {
     const adapter = this.#adapters?.find(a => a.id === source.source) ?? adapterFor(source.source);
     if (!adapter) {
@@ -1023,10 +1025,14 @@ export class ExternalSessionImportManager {
       const nativeSource = route.nativeMatch && this.#stageNativeHistory
         ? await captureExternalNativeSource(source, signal).catch(() => undefined) : undefined;
       signal.throwIfAborted();
-      const currentSourceRoot = () => !dialogue && normalizedCwd && directoryExists(normalizedCwd)
-        ? normalizeWorkingDirForStorage(realpathSync(normalizedCwd)) ?? normalizedCwd : undefined;
+      const checkSource = async () => {
+        if (dialogue || !normalizedCwd) return;
+        const result = await probe.inspect({ kind: "resolve", value: normalizedCwd }, true);
+        signal.throwIfAborted();
+        return { root: normalizeWorkingDirForStorage(result.path) ?? undefined, exists: result.exists };
+      };
       // Only a project already trusted through the ordinary Target flow may supply file-backed images.
-      const imageRoot = this.#images ? currentSourceRoot() : undefined;
+      const imageRoot = this.#images ? (await checkSource())?.root : undefined;
       const imageTarget = imageRoot === undefined ? undefined : this.#store.listTargets().find(target => {
         const meta = target.metadata as Record<string, unknown> | undefined;
         return target.descriptor.backendId === route.backend.descriptor.id && target.descriptor.remoteWorkspace === undefined
@@ -1070,8 +1076,11 @@ export class ExternalSessionImportManager {
       item.step = "verify";
       this.#emit(job.view);
 
-      const sourceRoot = currentSourceRoot();
-      const missingDir = !dialogue && sourceRoot === undefined;
+      const checked = await checkSource();
+      signal.throwIfAborted();
+      if (this.#disposed) throw new Error("cancelled");
+      const sourceRoot = checked?.root;
+      const needsDirectory = !dialogue && sourceRoot === undefined;
 
       let targetWorkspaceRoot: string;
       if (sourceRoot !== undefined) {
@@ -1080,10 +1089,10 @@ export class ExternalSessionImportManager {
         targetWorkspaceRoot = join(this.#dataDirectory, "imported-dialogue", route.backend.descriptor.id);
         mkdirSync(targetWorkspaceRoot, { recursive: true });
       }
-      const target = this.#ensureLocalTarget(route.backend.descriptor.id, targetWorkspaceRoot, dialogue || missingDir);
+      const target = this.#ensureLocalTarget(route.backend.descriptor.id, targetWorkspaceRoot, dialogue || needsDirectory);
 
       const firstModel = route.backend.descriptor.models.find(m => m.defaultVisible !== false) ?? route.backend.descriptor.models[0];
-      const selectedNative = route.nativeMatch && !missingDir;
+      const selectedNative = route.nativeMatch && !needsDirectory;
       if (selectedNative && nativeSource && this.#stageNativeHistory) {
         item.step = "copy";
         this.#emit(job.view);
@@ -1137,7 +1146,7 @@ export class ExternalSessionImportManager {
           id: sessionId,
           backendId: route.backend.descriptor.id,
           targetId: target.descriptor.id,
-          ...(dialogue || missingDir ? {} : { projectId: target.descriptor.id }),
+          ...(dialogue || needsDirectory ? {} : { projectId: target.descriptor.id }),
           title,
           binding,
           pinned: false,
@@ -1204,8 +1213,9 @@ export class ExternalSessionImportManager {
           mode,
           harness: route.harness,
           harnessLabel: route.harnessLabel,
-          status: missingDir ? "action" : "ready",
-          issue: missingDir ? "missing-dir" : selectedNative && !stagedNative ? "native-unloadable" : null,
+          status: needsDirectory ? "action" : "ready",
+          issue: needsDirectory ? (checked?.exists === false ? "missing-dir" : "directory-unconfirmed")
+            : selectedNative && !stagedNative ? "native-unloadable" : null,
           importedAt: now
         };
         store.setSetting("service", IMPORT_RECORDS_OWNER, item.key, record, now);
@@ -1308,7 +1318,8 @@ export function createExternalSessionImportService(
           sizeBytes: BigInt(Math.max(0, Math.trunc(c.sizeBytes))),
           estimatedMessages: c.estimatedMessages,
           native: c.native,
-          missingDir: c.missingDir,
+          missingDir: c.missingDir === true,
+          ...(c.missingDir === null ? { directoryUnconfirmed: true } : {}),
           ...(c.hidden === null ? {} : { hidden: c.hidden }),
           ...(c.unsupportedVersion === null ? {} : { unsupportedVersion: c.unsupportedVersion })
         })),
@@ -1349,14 +1360,21 @@ export function createExternalSessionImportService(
       });
     },
     async relocateExternalImportedSession(request, context) {
-      authenticate(context);
+      const deviceId = authenticate(context);
       if (!request.sessionId.trim() || !request.workingDir.trim()) {
         throw new ConnectError("session_id and working_dir are required.", Code.InvalidArgument);
       }
       try {
-        const result = await dependencies.manager.relocateImportedSession(request.sessionId.trim(), request.workingDir.trim());
+        const result = await dependencies.manager.relocateImportedSession(request.sessionId.trim(), request.workingDir.trim(), {
+          signal: context.signal,
+          assertCurrent: () => {
+            if (authenticate(context) !== deviceId) throw new ConnectError("The importing device changed.", Code.PermissionDenied);
+          }
+        });
         return create(RelocateExternalImportedSessionResponseSchema, result);
       } catch (error) {
+        if (error instanceof ConnectError) throw error;
+        if (context.signal.aborted) throw new ConnectError("Import relocation cancelled.", Code.Canceled);
         const message = error instanceof Error ? error.message : String(error);
         const code = message.includes("not an imported") || message.includes("no longer available")
           ? Code.NotFound

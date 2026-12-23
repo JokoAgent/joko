@@ -1,0 +1,62 @@
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import path from "node:path";
+
+import type { DirectoryRequest, DirectoryResult } from "./directory-probe.js";
+import { decodeDashedPath, dirExistsSync } from "./sources/common.js";
+
+// All filesystem access involving a transcript-supplied working directory runs
+// in this disposable process. No shell, Git command or project code is loaded.
+function worktree(cwd: string): string | undefined {
+  let directory = path.normalize(cwd);
+  for (let depth = 0; depth < 12; depth++) {
+    const marker = path.join(directory, ".git");
+    const stat = lstatSync(marker, { throwIfNoEntry: false });
+    if (stat) {
+      if (!stat.isFile() || stat.size > 65_536) return;
+      const pointer = /^gitdir:\s*(.+)$/mu.exec(readFileSync(marker, "utf8"))?.[1]?.trim();
+      if (!pointer) return;
+      const absolute = path.resolve(directory, pointer).replace(/\\/gu, "/");
+      return /^(.*)\/\.git\/worktrees\/[^/]+$/u.exec(absolute)?.[1];
+    }
+    const parent = path.dirname(directory);
+    if (parent === directory) return;
+    directory = parent;
+  }
+  return;
+}
+
+function inspect(request: DirectoryRequest): DirectoryResult {
+  const { value } = request;
+  if (!value || value.includes("\0")) return { exists: null };
+  if (request.kind === "decode") {
+    const decoded = decodeDashedPath(value, dirExistsSync, request.platform);
+    return decoded ? { exists: true, path: decoded } : { exists: null };
+  }
+  if (!path.isAbsolute(value)) return { exists: null };
+  let exists: boolean | null;
+  try {
+    exists = statSync(value).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    exists = code === "ENOENT" || code === "ENOTDIR" ? false : null;
+  }
+  if (request.kind === "resolve") {
+    if (!exists) return { exists };
+    return { exists, path: realpathSync(value) };
+  }
+  process.send?.({ exists, partial: true });
+  try {
+    const root = worktree(value);
+    if (root) return { exists, worktreeRoot: root };
+  } catch { /* An inaccessible Git marker cannot invalidate an observed stat. */ }
+  return { exists };
+}
+
+process.on("message", (request: DirectoryRequest) => {
+  try {
+    process.send?.(inspect(request));
+  } catch {
+    process.send?.({ exists: null });
+  }
+});
+process.on("disconnect", () => process.exit(0));

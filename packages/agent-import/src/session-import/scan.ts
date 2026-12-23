@@ -6,6 +6,7 @@ import {
   normalizeWorkingDirForStorage,
   type ClassifyEnv,
 } from './classify.js';
+import { DirectoryProbe } from './directory-probe.js';
 import { SOURCE_ADAPTERS, adapterFor } from './sources/index.js';
 import { isGenericSessionTitle, sanitizeImportedSessionTitle } from './titleRepair.js';
 import type {
@@ -29,7 +30,7 @@ export interface ScanImportableSessionsOptions extends ScanContext, ExistingSess
   readonly appDataDir?: string | null;
   readonly classifyEnv?: ClassifyEnv;
   readonly adapters?: readonly SourceAdapter[];
-  /** @deprecated Scans are always fresh. Kept for existing callers. */
+  /** Recheck slow directories with an extended deadline. Scans are always fresh. */
   readonly force?: boolean;
   readonly now?: number;
 }
@@ -54,6 +55,7 @@ export function sessionImportKey(source: ImportSourceId, sourceSessionId: string
 
 export function mergeScannedSessions(input: {
   readonly rawSessions: readonly SourceSession[];
+  readonly deferDirectoryCheck?: boolean;
   readonly classifyEnv: ClassifyEnv;
   readonly adapters?: readonly SourceAdapter[];
   readonly importedKeys?: ReadonlySet<string>;
@@ -66,7 +68,7 @@ export function mergeScannedSessions(input: {
   const adapterMap = new Map<ImportSourceId, SourceAdapter>(adapters.map((a) => [a.id, a]));
   const imported = new Set<string>(input.importedKeys ?? []);
   const nativeDeleted = new Set<string>(input.nativeDeletedKeys ?? []);
-  const resolveWorktree = createWorktreeResolver(input.classifyEnv);
+  const resolveWorktree = input.deferDirectoryCheck ? () => null : createWorktreeResolver(input.classifyEnv);
 
   let hiddenJoko = 0;
   let hiddenTemp = 0;
@@ -116,7 +118,8 @@ export function mergeScannedSessions(input: {
     if (hidden === 'joko') hiddenJoko += 1;
     else if (hidden === 'temp') hiddenTemp += 1;
 
-    const missingDir = !group.dialogue && storedCwd !== null && !input.classifyEnv.exists(storedCwd);
+    const missingDir = group.dialogue || !storedCwd ? false
+      : input.deferDirectoryCheck ? null : !input.classifyEnv.exists(storedCwd);
     const title = sanitizeImportedSessionTitle(session.title, sourceLabel);
 
     const candidate: ImportCandidate = {
@@ -262,8 +265,9 @@ export async function scanImportableSessions(
 
   options.signal?.throwIfAborted();
 
-  return mergeScannedSessions({
+  const result = mergeScannedSessions({
     rawSessions,
+    deferDirectoryCheck: options.classifyEnv === undefined,
     classifyEnv,
     adapters,
     importedKeys: options.importedKeys,
@@ -272,4 +276,28 @@ export async function scanImportableSessions(
     sourceErrors,
     now,
   });
+  const pending = new Map<string, ImportCandidate[]>();
+  for (const candidate of result.candidates) {
+    if (candidate.missingDir !== null || !candidate.cwd) continue;
+    const key = classifyEnv.platform === "win32" ? candidate.cwd.toLowerCase() : candidate.cwd;
+    const group = pending.get(key);
+    if (group) group.push(candidate);
+    else pending.set(key, [candidate]);
+  }
+  const queue = pending.values();
+  const inspect = async () => {
+    const probe = new DirectoryProbe(options.signal);
+    try {
+      for (const group of queue) {
+        const info = await probe.inspect({ kind: "scan", value: group[0]!.cwd! }, options.force);
+        for (const candidate of group) {
+          candidate.missingDir = info.exists === null ? null : !info.exists;
+          if (info.worktreeRoot) Object.assign(candidate, groupFor(candidate.cwd, false, classifyEnv, () => info.worktreeRoot ?? null));
+        }
+      }
+    } finally { probe.close(); }
+  };
+  await Promise.all([inspect(), inspect()]);
+  options.signal?.throwIfAborted();
+  return result;
 }

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { withProjectDecoder } from '../directory-probe.js';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
 import type {
@@ -11,8 +12,6 @@ import type {
 } from '../types.js';
 import {
   anthropicBlocks,
-  decodeDashedPath,
-  dirExistsSync,
   envDir,
   firstNonEmpty,
   isRecord,
@@ -105,12 +104,11 @@ async function head(file: string): Promise<{ title: string; cwd: string; firstAt
   };
 }
 
-async function scan(ctx: ScanContext): Promise<SourceListResult> {
+async function scan(ctx: ScanContext, decode: (project: string) => Promise<string | null>): Promise<SourceListResult> {
   const sessions: SourceSession[] = [];
   const seen = new Set<string>();
   let internalCount = 0;
   let unreadableCount = 0;
-  const platform = ctx.platform ?? process.platform;
 
   for (const base of workbuddyRoots(ctx)) {
     const projects = path.join(base, 'projects');
@@ -132,7 +130,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
           source: 'workbuddy',
           sourceSessionId: id,
           title,
-          cwd: h.cwd || decodeDashedPath(path.basename(path.dirname(f.file)), dirExistsSync, platform),
+          cwd: h.cwd || await decode(path.basename(path.dirname(f.file))),
           createdAt: h.firstAt || Math.floor(f.mtimeMs),
           updatedAt: Math.floor(f.mtimeMs),
           archived: false,
@@ -161,6 +159,6 @@ async function* parseRaw(session: SourceSession, ctx?: ParseContext): AsyncItera
 export const workbuddyAdapter: SourceAdapter = {
   id: 'workbuddy',
   label: 'WorkBuddy',
-  scan,
+  scan: withProjectDecoder(scan),
   parse: (session, ctx) => wrapParsedMessages(parseRaw(session, ctx), ctx),
 };

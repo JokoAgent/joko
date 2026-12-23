@@ -1736,7 +1736,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         updated_at: new Date(c.updatedAt).toISOString(),
         archived: c.archived,
         size_bytes: c.sizeBytes,
-        ...(c.missingDir ? { missing_dir: true } : {}),
+        ...(c.missingDir === null ? { directory_unconfirmed: true } : c.missingDir ? { missing_dir: true } : {}),
         ...(c.hidden ? { hidden: c.hidden } : {}),
         ...(c.unsupportedVersion ? { unsupported_version: c.unsupportedVersion } : {})
       })),

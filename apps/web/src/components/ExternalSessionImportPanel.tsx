@@ -28,6 +28,9 @@ interface Copy {
   readonly jobUnavailable: string;
   readonly dialogue: string;
   readonly missingDir: string;
+  readonly unconfirmed: string;
+  readonly selectConfirmed: string;
+  readonly verifyFolder: string;
   readonly unsupported: string;
   readonly archived: string;
   readonly empty: string;
@@ -73,6 +76,9 @@ function externalImportCopy(locale: string): Copy {
       jobUnavailable: "找不到此导入批次。",
       dialogue: "对话",
       missingDir: "原目录缺失",
+      unconfirmed: "原目录未确认",
+      selectConfirmed: "仅选择目录已确认的任务",
+      verifyFolder: "无法确认原目录，请重新扫描或指定本机目录",
       unsupported: "暂不支持此格式",
       archived: "已归档",
       empty: "未在本机发现可导入的外部工具历史任务。",
@@ -116,6 +122,9 @@ function externalImportCopy(locale: string): Copy {
     jobUnavailable: "This import batch is no longer available.",
     dialogue: "Dialogue",
     missingDir: "Folder missing",
+    unconfirmed: "Folder not verified",
+    selectConfirmed: "Select tasks with verified folders",
+    verifyFolder: "Could not verify the original folder. Rescan or choose a local folder.",
     unsupported: "Unsupported format",
     archived: "Archived",
     empty: "No importable external coding agent sessions were found on this machine.",
@@ -335,6 +344,7 @@ export function ExternalSessionImportPanel({
   }, [visibleCandidates]);
 
   const selectableVisible = useMemo(() => visibleCandidates.filter(c => !c.unsupportedVersion), [visibleCandidates]);
+  const confirmedVisible = selectableVisible.filter(c => !c.directoryUnconfirmed && !c.missingDir);
   const recentVisible = selectableVisible.filter(candidate => candidate.updatedAtMs > 0n
     && Number(candidate.updatedAtMs) >= (Number(scan?.scannedAtMs) || Date.now()) - 7 * DAY_MS);
   const byKey = useMemo(() => new Map((scan?.candidates ?? []).map(c => [c.key, c] as const)), [scan]);
@@ -486,7 +496,7 @@ export function ExternalSessionImportPanel({
                   {item.status === "queued" ? copy.statusQueued
                     : item.status === "running" ? copy.statusRunning(item.messagesWritten)
                       : item.status === "ready" ? copy.statusReady(item.mode ?? "handoff", item.harnessLabel || item.harness || "Joko")
-                        : item.status === "action" ? copy.statusAction
+                        : item.status === "action" ? (item.issue === "directory-unconfirmed" ? copy.verifyFolder : copy.statusAction)
                           : item.status === "cancelled" ? copy.statusCancelled
                             : copy.statusFailed(item.issue ?? "read-failed")}
                 </small>
@@ -572,6 +582,12 @@ export function ExternalSessionImportPanel({
                 setSelected(new Set(recentVisible.map(candidate => candidate.key)));
                 setConfirming(false);
               }}>{copy.selectRecent}</Button>}
+              {confirmedVisible.length > 0 && confirmedVisible.length < selectableVisible.length && (
+                <Button disabled={starting || scanning} onClick={() => {
+                  setSelected(new Set(confirmedVisible.map(candidate => candidate.key)));
+                  setConfirming(false);
+                }}>{copy.selectConfirmed}</Button>
+              )}
 
               {groups.map(([groupKey, items]) => (
                 <div key={groupKey} style={{ display: "grid", gap: 6 }}>
@@ -601,7 +617,7 @@ export function ExternalSessionImportPanel({
                             <div style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.title}</div>
                             <small style={{ color: "var(--text-faint)" }}>
                               {c.sourceLabel} · {formatBytes(Number(c.sizeBytes))}
-                              {c.missingDir ? ` · ${copy.missingDir}` : ""}
+                              {c.directoryUnconfirmed ? ` · ${copy.unconfirmed}` : c.missingDir ? ` · ${copy.missingDir}` : ""}
                               {c.archived ? ` · ${copy.archived}` : ""}
                               {c.unsupportedVersion ? ` · ${copy.unsupported}` : ""}
                             </small>
