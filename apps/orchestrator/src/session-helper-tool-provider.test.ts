@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,12 +31,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(50);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(50);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(51);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(51);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(22);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(14);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(15);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "github")).toHaveLength(3);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "terminal")).toHaveLength(7);
@@ -48,7 +48,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       categories: [
         { name: "product", tool_count: 3 },
         { name: "control", tool_count: 22 },
-        { name: "history", tool_count: 14 },
+        { name: "history", tool_count: 15 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
         { name: "terminal", tool_count: 7 }
@@ -465,6 +465,87 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(search.hits.every((hit) => hit.context.some((item) => item["isHit"] === true))).toBe(true);
     expect(search.vector_used).toBe(false);
     expect(search.vector_skip_reason).toEqual(expect.any(String));
+  });
+
+  it("reads only visible managed message attachments in image-first order and binds every chunk to the original input", async () => {
+    const { store, roots } = fixture();
+    const artifacts = new ArtifactStore({ rootDirectory: join(roots.base, "artifacts"), ingestRoots: [], repository: new OperationalArtifactRepository(store) });
+    await artifacts.initialize();
+    const ingest = async (data: Buffer, fileName: string, mimeType: string) => {
+      const row = await artifacts.ingestBytes(data, { fileName, mimeType });
+      return store.getArtifact(row.id).blob;
+    };
+    const imageBytes = Buffer.alloc(65540, 37);
+    const image = await ingest(imageBytes, "image.png", "image/png");
+    const file = await ingest(Buffer.from("report"), "report.txt", "text/plain");
+    const secret = await ingest(Buffer.from("do not disclose"), ".env.local", "text/plain");
+    const unrelated = await ingest(Buffer.from("unrelated"), "other.txt", "text/plain");
+    const prompt = { text: "read these", disposition: "prompt" as const, images: [{ blob: image }],
+      files: [{ blob: file }, { blob: secret }], mentions: [] };
+    enqueueService(store, { sessionId: "session-b", operationId: "uploads", source: "system", prompt });
+    const target = store.getSession("session-b").descriptor;
+    store.appendEvent({
+      id: "original-input", backendId: target.backendId, targetId: target.targetId, sessionId: target.id, runId: "run-uploads",
+      generation: 7, emittedAt: NOW + 5500, traceId: "uploaded",
+      payload: { type: "message_complete", role: "user", acceptedInput: prompt, blocks: [
+        { kind: "artifact", blob: file, label: "/private/path/report.txt" }, { kind: "image", blob: image },
+        { kind: "artifact", blob: secret, label: "hidden" }, { kind: "artifact", blob: unrelated, label: "forged" }
+      ] }
+    });
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => undefined, artifacts });
+    const owner = { ...context(), localProductScope: true as const };
+    const args = { session_id: "session-b", message_id: "original-input", attachment_index: 0 };
+    const read = (overrides = {}) => callNested(provider, "read_session_attachment", { ...args, ...overrides }, owner);
+    expect(errorData(await callNested(provider, "read_session_attachment", args))).toMatchObject({ errorCode: "HISTORY_SCOPE_DENIED" });
+    expect(resultData(await read({ session_id: "local::session-b" }))).toEqual({
+      name: "image.png", mimeType: "image/png", size: imageBytes.length, sha256: image.sha256, mediaHash: image.sha256,
+      offset: 0, nextOffset: 65536, base64: imageBytes.subarray(0, 65536).toString("base64")
+    });
+    expect(resultData(await read({ offset: 65536, mediaHash: image.sha256 }))).toMatchObject({
+      base64: imageBytes.subarray(65536).toString("base64"), nextOffset: null
+    });
+    const second = await read({ attachment_index: 1, offset: 1, length: 3 });
+    expect(resultData(second)).toMatchObject({ name: "report.txt", offset: 1, base64: Buffer.from("epo").toString("base64"), nextOffset: 4 });
+    expect(JSON.stringify(second)).not.toContain("/private");
+    const original = artifacts.readVerifiedChunk.bind(artifacts);
+    const verify = vi.spyOn(artifacts, "readVerifiedChunk");
+    for (const invalid of [{ length: 65537 }, { offset: 65541 }, { offset: -1 }, { attachment_index: 2 },
+      { attachment_index: 3 }, { message_id: "missing" }, { session_id: "session-a" }, { mediaHash: file.sha256 },
+      { session_id: "peer::session-b" }, { session_id: "local::peer::session-b" }, { path: "report.txt" },
+      { attachment_ref: "handoff:00000000-0000-0000-0000-000000000000" }]) expect((await read(invalid)).isError).toBe(true);
+    expect(verify).not.toHaveBeenCalled();
+    verify.mockImplementationOnce(async (...params) => {
+      const result = await original(...params);
+      store.deleteArtifact(file.id);
+      return result;
+    });
+    const late = await read({ attachment_index: 1 });
+    expect(errorData(late)).toMatchObject({ errorCode: "ATTACHMENT_UNAVAILABLE" });
+    expect(JSON.stringify(late)).not.toContain(Buffer.from("report").toString("base64"));
+  });
+
+  it("rejects replaced bytes outside the requested historical chunk and artifacts owned by another task", async () => {
+    const { store, roots } = fixture();
+    const artifacts = new ArtifactStore({ rootDirectory: join(roots.base, "artifacts"), ingestRoots: [], repository: new OperationalArtifactRepository(store) });
+    await artifacts.initialize();
+    const row = await artifacts.ingestBytes(Buffer.from("trusted"), { fileName: "report.txt", mimeType: "text/plain" });
+    const blob = store.putArtifact({ ...store.getArtifact(row.id).blob, id: "report-b", sessionId: "session-b", storageKey: row.storagePath }).blob;
+    for (const sessionId of ["session-b", "session-a"]) {
+      const session = store.getSession(sessionId).descriptor;
+      store.appendEvent({ id: "output-" + sessionId, backendId: session.backendId, targetId: session.targetId,
+        sessionId, generation: 7, emittedAt: NOW + 5000, traceId: "output",
+        payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "artifact", blob, label: "report" }] } });
+    }
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => undefined, artifacts });
+    const read = (sessionId: string) => callNested(provider, "read_session_attachment", {
+      session_id: sessionId, message_id: "output-" + sessionId, attachment_index: 0, length: 2
+    }, { ...context(), localProductScope: true });
+    expect(errorData(await read("session-a"))).toMatchObject({ errorCode: "ATTACHMENT_UNAVAILABLE" });
+    expect(resultData(await read("session-b"))).toMatchObject({ base64: Buffer.from("tr").toString("base64"), nextOffset: 2 });
+    writeFileSync(row.storagePath, "tricked");
+    const corrupt = await read("session-b");
+    expect(errorData(corrupt)).toMatchObject({ errorCode: "ATTACHMENT_UNAVAILABLE" });
+    expect(JSON.stringify(corrupt)).not.toContain(roots.base);
   });
 
   it("requires a local owner for shared progress and drops a reply if a guest takes over the turn", async () => {

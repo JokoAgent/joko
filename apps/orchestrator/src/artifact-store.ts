@@ -398,6 +398,26 @@ export class ArtifactStore {
   }
 
   /** Read a verified blob for Pi's native image RPC payload. */
+  /** Capture the requested range from the same byte stream that passes full content verification. */
+  async readVerifiedChunk(blob: BlobRef, offset: number, length: number, signal?: AbortSignal): Promise<Buffer> {
+    signal?.throwIfAborted();
+    const artifact = await this.requireArtifact(blob.id);
+    assertBlobIdentity(blob, artifact);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > artifact.byteLength
+      || !Number.isSafeInteger(length) || length < 1 || length > 65536) throw new Error("Invalid artifact chunk.");
+    const result = Buffer.alloc(Math.min(length, artifact.byteLength - offset));
+    await this.verifyPublishedContent(artifact, "", (buffer, start) => {
+      signal?.throwIfAborted();
+      const left = Math.max(start, offset);
+      const right = Math.min(start + buffer.length, offset + result.length);
+      if (right > left) buffer.copy(result, left - offset, left - start, right - start);
+    });
+    signal?.throwIfAborted();
+    assertBlobIdentity(blob, await this.requireArtifact(blob.id));
+    this.#recordStorageAccess(artifact);
+    return result;
+  }
+
   async readBlob(blob: BlobRef): Promise<{ readonly data: Uint8Array; readonly mimeType: string }> {
     const dispatch = this.dispatchInputArtifact(blob.id);
     const artifact = dispatch?.file ?? await this.requireArtifact(blob.id);
@@ -691,7 +711,8 @@ export class ArtifactStore {
     } };
   }
 
-  private async verifyPublishedContent(artifact: Pick<ArtifactRecord, "storagePath" | "sha256" | "byteLength">, suffix: "" | NativeInputSuffix = ""): Promise<void> {
+  private async verifyPublishedContent(artifact: Pick<ArtifactRecord, "storagePath" | "sha256" | "byteLength">,
+    suffix: "" | NativeInputSuffix = "", onChunk?: (buffer: Buffer, start: number) => void): Promise<void> {
     const before = await this.verifyStoragePath(artifact, suffix);
     const handle = await open(before.canonical, "r");
     try {
@@ -699,7 +720,7 @@ export class ArtifactStore {
       if (!sameFileIdentity(before.info, opened) || opened.nlink !== 1 || opened.size !== artifact.byteLength) {
         throw new Error("Artifact storage entry changed before publication verification.");
       }
-      const actual = await hashFile(handle, this.#maximumBlobBytes);
+      const actual = await hashFile(handle, this.#maximumBlobBytes, onChunk);
       const afterHandle = await handle.stat();
       const after = await this.verifyStoragePath(artifact, suffix);
       if (after.canonical !== before.canonical || !sameFileIdentity(opened, afterHandle) || !sameFileIdentity(opened, after.info)
@@ -772,7 +793,7 @@ function sameFileIdentity(
     && left.ctimeMs === right.ctimeMs;
 }
 
-async function hashFile(source: string | FileHandle, maximumBytes: number): Promise<{ sha256: string; byteLength: number }> {
+async function hashFile(source: string | FileHandle, maximumBytes: number, onChunk?: (buffer: Buffer, start: number) => void): Promise<{ sha256: string; byteLength: number }> {
   const hash = createHash("sha256");
   let byteLength = 0;
   const stream = typeof source === "string" ? createReadStream(source) : source.createReadStream({ autoClose: false, emitClose: false });
@@ -780,6 +801,7 @@ async function hashFile(source: string | FileHandle, maximumBytes: number): Prom
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     byteLength += buffer.byteLength;
     if (byteLength > maximumBytes) throw new Error("Artifact exceeds the configured size limit.");
+    onChunk?.(buffer, byteLength - buffer.byteLength);
     hash.update(buffer);
   }
   return { sha256: hash.digest("hex"), byteLength };

@@ -1489,6 +1489,7 @@ export async function createOrchestratorApplication(
     messageSearch: () => messageSearchForHelperTools,
     externalSessionImport: () => externalSessionImport,
     historyRemote: () => historyRemote,
+    artifacts,
     sharedProgress: taskSharingHome,
     taskHistory: {
       serverId,
