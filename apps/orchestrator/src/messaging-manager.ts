@@ -7981,12 +7981,15 @@ async function downloadInboundAttachment(
   readonly unsupported: MessagingUnsupportedPart;
   readonly failure?: MessagingTransportError;
 }> {
+  // DingTalk delivers direct videos through its regular file endpoint.
+  // Keep the ordinary file limit and reject a mislabeled clip by its bytes.
+  const dingTalkVideo = transport.channel === "dingtalk" && attachment.audioVideo === "video";
   let downloaded: MessagingDownloadedAttachment;
   try {
     downloaded = await transport.downloadAttachment(attachment, signal);
   } catch (error) {
     signal.throwIfAborted();
-    const ordinary = !contextual && attachment.audioVideo === undefined;
+    const ordinary = !contextual && (attachment.audioVideo === undefined || dingTalkVideo);
     if (error instanceof MessagingTransportError) {
       if (error.options.retryable || error.options.effect !== "none" || isCancelled(error)
         || error.code === "invalid_credential" || error.code === "conflict") throw error;
@@ -7995,7 +7998,7 @@ async function downloadInboundAttachment(
     return { unsupported: { code, label: safeExternalText(attachment.fileName, 160) },
       ...(ordinary && error instanceof MessagingTransportError ? { failure: error } : {}) };
   }
-  if (attachment.audioVideo !== undefined || (contextual && attachment.kind === "image")) {
+  if ((!dingTalkVideo && attachment.audioVideo !== undefined) || (contextual && attachment.kind === "image")) {
     const maximumBytes = transport.channel === "discord"
       ? DISCORD_MAXIMUM_INBOUND_FILE_BYTES
       : TELEGRAM_MAXIMUM_INBOUND_FILE_BYTES;
@@ -8013,7 +8016,7 @@ async function downloadInboundAttachment(
   try {
     return {
       downloaded,
-      mimeType: await verifiedAttachmentMime(transport.channel, attachment.kind, attachment.mimeType, downloaded)
+      mimeType: await verifiedAttachmentMime(transport.channel, attachment, downloaded)
     };
   } catch (error) {
     signal.throwIfAborted();
@@ -8026,10 +8029,10 @@ async function downloadInboundAttachment(
 
 async function verifiedAttachmentMime(
   channel: SupportedMessagingChannel,
-  kind: "image" | "file",
-  declared: string | null,
+  attachment: MessagingInboundAttachment,
   downloaded: MessagingDownloadedAttachment
 ): Promise<string> {
+  const { kind, mimeType: declared } = attachment;
   const expandedWeChatVoice = channel === "wechat" && kind === "file"
     && declared === "audio/wav" && downloaded.mimeType === "audio/wav"
     && downloaded.bytes.byteLength >= 12
@@ -8048,6 +8051,11 @@ async function verifiedAttachmentMime(
   const detected = await fileTypeFromBuffer(downloaded.bytes.subarray(0, 65_536)).catch(() => undefined);
   const downloadedMime = normalizedMime(downloaded.mimeType);
   const declaredMime = declared === null ? undefined : normalizedMime(declared);
+  if (attachment.audioVideo === "video" && detected?.mime.startsWith("video/") !== true) {
+    throw new MessagingTransportError("malformed_response", "Messaging video bytes do not contain a supported video.", {
+      retryable: false, effect: "none"
+    });
+  }
   if (kind === "image" && detected?.mime.startsWith("image/") !== true) {
     throw new MessagingTransportError("malformed_response", "Messaging image bytes do not contain a supported image.", {
       retryable: false,

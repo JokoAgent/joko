@@ -79,6 +79,25 @@ describe("normalizeDingTalkUpdates", () => {
     }));
   });
 
+  it("admits video only from the owner's direct conversation and keeps download codes transient", () => {
+    const video = { messageType: "video", senderId: "owner", content: { downloadCode: "private-token", videoType: "MOV", fileSize: 33 } };
+    const normalized = normalizeDingTalkUpdates([
+      callback("first", message({ ...video, messageId: "1" })),
+      callback("path", message({ ...video, messageId: "2", content: { ...video.content, videoType: "../mov" } })),
+      callback("group", message({ ...video, messageId: "3", conversationId: "chat", conversationType: "2" })),
+      callback("missing", message({ ...video, messageId: "4", content: {} })),
+      callback("other", message({ ...video, messageId: "5", senderId: "stranger" }))
+    ], options({ ownerUserId: "owner", groupActivation: { chat: "always" } }));
+    expect(normalized.events).toMatchObject([
+      { attachments: [{ kind: "file", fileName: "dingtalk-video.mov", audioVideo: "video", byteLength: 33 }] },
+      { attachments: [{ fileName: "dingtalk-video.mp4", audioVideo: "video" }] },
+      { attachments: [], unsupported: [{ code: "video" }] },
+      { attachments: [], unsupported: [{ code: "video" }] }
+    ]);
+    expect(normalized.ignored).toMatchObject([{ reason: "unauthorized" }]);
+    expect(JSON.stringify(normalized)).not.toContain("private-token");
+  });
+
   it("normalizes text, image, file, rich text, and audio recognition without persisting download codes", () => {
     const result = normalizeDingTalkUpdates([
       callback("cb-image", message({

@@ -29,6 +29,7 @@ export interface DingTalkInboundEnvelope {
 
 export interface DingTalkInboundPart {
   readonly kind: "image" | "file";
+  readonly audioVideo?: "video";
   readonly downloadCode: string;
   readonly fileName: string;
   readonly mimeType: string | null;

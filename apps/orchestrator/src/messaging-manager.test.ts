@@ -10,6 +10,7 @@ import {
   FeishuTaskPermissionError,
   MessagingTransportError,
   TelegramTransport,
+  normalizeDingTalkUpdates,
   normalizeDiscordUpdates,
   normalizeTelegramUpdates,
   type DingTalkCallbackUpdate,
@@ -3583,6 +3584,39 @@ describe("MessagingManager", () => {
     });
     expect(transport.sentAttachments[0]?.fileNames).toEqual(["summary.txt"]);
     expect(transport.sentText).toHaveLength(0);
+  });
+
+  it.each(["mp4", "spoofed"])("checks DingTalk direct video bytes under the original request without its download code (%s)", async kind => {
+    const batch = normalizeDingTalkUpdates([{ callbackMessageId: "ding-video", payload: {
+      conversationId: "direct", conversationType: "1", msgId: "clip", msgtype: "video", robotCode: "ding-app-key",
+      senderStaffId: "ding-owner", content: { downloadCode: "video-download-code", videoType: "mp4" }
+    } }], { appKey: "ding-app-key", connectionId: "placeholder", groupActivation: {}, ownerUserId: null });
+    const transport = new FakeDingTalkTransport(batch);
+    const bytes = kind === "mp4" ? Buffer.from("00000014667479706d7034320000000069736f6d", "hex") : pngBytes();
+    const download = vi.spyOn(transport, "downloadAttachment").mockImplementation(async ({ fileName }) =>
+      ({ fileName, bytes, mimeType: "video/mp4" }));
+    const adapter = new AttachmentFakeAdapter(true);
+    const send = vi.spyOn(adapter, "send");
+    const fixture = await createFixture(undefined, () => adapter, undefined, () => transport);
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = fixture.manager.createDingTalkConnection({ configuration: dingTalkConfiguration() });
+    const enabled = await replaceCredential(fixture, created, "dingtalk", true);
+    const requests = () => fixture.store.listMessagingInboundRequests({ connectionId: enabled.id });
+    if (kind === "spoofed") {
+      await vi.waitFor(() => expect(download).toHaveBeenCalled(), { timeout: 5000 });
+      await fixture.manager.close();
+      expect(requests().every(row => !row.queueItemId && row.artifactIds.length === 0)).toBe(true);
+      expect(send).not.toHaveBeenCalled();
+      return;
+    }
+    await vi.waitFor(() => expect(requests()).toMatchObject([{ status: "completed", providerMessageId: "clip" }]), { timeout: 5000 });
+    expect(download).toHaveBeenCalledOnce();
+    const request = requests()[0]!;
+    const { body } = fixture.store.getQueueItem(request.queueItemId!);
+    expect(body.files).toMatchObject([{ blob: { fileName: "dingtalk-video.mp4", mimeType: "video/mp4", byteLength: bytes.length } }]);
+    expect((await fixture.artifacts.readBlob(body.files[0]!.blob)).data).toEqual(bytes);
+    expect(JSON.stringify([request, body], (_, value: unknown) => typeof value === "bigint" ? String(value) : value))
+      .not.toContain("video-download-code");
   });
 
   it("claims a DingTalk owner and runs approved DM/group media through the durable lane", async () => {

@@ -242,8 +242,19 @@ export function parseDingTalkContent(envelope: DingTalkInboundEnvelope): DingTal
         ? unsupportedContent("audio", "DingTalk audio has no text recognition result.")
         : contentResult(recognition);
     }
-    case "video":
-      return unsupportedContent("video", "DingTalk video is not supported by this channel.");
+    case "video": {
+      if (envelope.conversationType !== "1") return unsupportedContent("video", "DingTalk videos require a direct conversation.");
+      const code = validDownloadCode(readNestedString(envelope.raw, "content", "downloadCode"));
+      if (!code) return unsupportedContent("video", "DingTalk video download information is unavailable.");
+      const type = readNestedString(envelope.raw, "content", "videoType").toLowerCase();
+      const extension = /^[a-z0-9]{1,8}$/u.test(type) ? type : "mp4";
+      const content = envelope.raw["content"];
+      return {
+        text: "", unsupported: [],
+        attachments: [{ kind: "file", audioVideo: "video", downloadCode: code, fileName: `dingtalk-video.${extension}`,
+          mimeType: null, byteLength: positiveInteger(isRecord(content) ? content["fileSize"] : undefined) }]
+      };
+    }
     default:
       return unsupportedContent(envelope.messageType, `Unsupported DingTalk message type: ${envelope.messageType}`);
   }
@@ -310,6 +321,7 @@ function attachmentOf(messageId: string, part: DingTalkInboundPart, index: numbe
     providerFileId: dingTalkAttachmentCoordinate(messageId, index),
     providerUniqueFileId: null,
     kind: part.kind,
+    ...(part.audioVideo ? { audioVideo: part.audioVideo } : {}),
     fileName: safeFileName(part.fileName),
     mimeType: part.mimeType,
     byteLength: part.byteLength
