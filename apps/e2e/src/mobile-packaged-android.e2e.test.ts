@@ -524,9 +524,19 @@ async function runNativeScenario(): Promise<void> {
 
   const pairedDraft = nativeMobileDraftFixture(current, manager, sessionId);
   const emptyDraftLabels = new Set(["", "Task message", "Message Joko…", "Type a message or hold to talk"]);
-  const waitForDraftText = (text: string) => waitNode(node => node.enabled && (node.contentDescription === "Task message"
-    || node.className === "android.widget.EditText" && !node.contentDescription)
-    && (text ? node.text === text : emptyDraftLabels.has(node.text ?? "")), text || "empty original task composer");
+  const waitForDraftText = (text: string, coldStart = false) => waitFor(async () => {
+    // Keep the last accessibility observation on timeout without logging
+    // composer contents, pairing details or any other text on the screen.
+    const hierarchy = await nodes();
+    const fields = hierarchy.filter(node => node.contentDescription === "Task message"
+      || node.className === "android.widget.EditText" && !node.contentDescription);
+    return {
+      originalTask: hierarchy.some(node => node.text === taskName),
+      fields: fields.map(node => ({ enabled: node.enabled, labelled: !!node.contentDescription,
+        length: node.text?.length ?? 0, matches: text ? node.text === text : emptyDraftLabels.has(node.text ?? "") }))
+    };
+  }, result => (!coldStart || result.originalTask) && result.fields.some(field => field.enabled && field.matches),
+  text || "empty original task composer", coldStart ? 45_000 : 25_000);
   await beginStep("receive-consecutive-paired-drafts");
   await waitForDraftText("");
   let pairedDraftRevision = await pairedDraft.waitForEmpty();
@@ -686,7 +696,7 @@ async function runNativeScenario(): Promise<void> {
   // The header can appear before the paired editor is ready. Observe the cold
   // install before moving the timeline, then check it again after the gesture.
   try {
-    await waitForDraftText(offlineDraft);
+    await waitForDraftText(offlineDraft, true);
     await pairedDraft.assertTextAtRevision(pairedDraftRevision, offlineDraft);
     await screenshot("paired-draft-reopened");
   } catch (error) {
