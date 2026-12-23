@@ -8,6 +8,8 @@ import * as contract from "@joko/contracts";
 import { createInProcessDevicePeerHarness, NodeDevicePeerAgentExecutor } from "@joko/device-peer";
 import { activePairedWorkerCount, PairedWorkerController, pairedWorkers } from "./paired-worker-controller.js";
 import { SchedulePullRequestAuthorization } from "./schedule-pull-request-watcher.js";
+import { ScheduleCoordinator } from "./schedule-coordinator.js";
+import { SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY } from "@joko/store";
 import { PairedWorkerExecution, incomingPairedWorker } from "./paired-worker-execution.js";
 import { listCollaborationExecutionTargets, withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
@@ -614,7 +616,7 @@ describe("CollaborationGoalManager", () => {
       sessionMode: "bound", sessionId: worker.sessionId!, targetId: worker.targetId, backendId: worker.backendId,
       prompt: { text: "Check PR", images: [], files: [], mentions: [], disposition: "prompt" },
       overlapPolicy: "skip", misfirePolicy: "skip",
-      executionSnapshot: { scheduler: { format: 1, silentWhenIdle: false, notify: { desktop: false }, executionMode: "agent",
+      executionSnapshot: { useWorktree: false, refreshWorktreeRemote: false, scheduler: { format: 1, silentWhenIdle: false, notify: { desktop: false }, executionMode: "agent",
         followPullRequest: { url: "https://github.com/acme/app/pull/42", change: "any" } } }
     });
     const authority = new SchedulePullRequestAuthorization(store, host, Date.now);
@@ -622,6 +624,9 @@ describe("CollaborationGoalManager", () => {
     const grant = authority.authorize(watch.id, reference)!;
     expect(authority.isCurrent(grant, reference)).toBe(true);
     expect(authority.authorize(watch.id, { ...reference, webUrl: "https://github.com/acme/app/pull/43" })).toBeUndefined();
+    expect(() => host.enqueueScheduledInput({ operationId: "elevated-watch",
+      schedule: { ...watch, executionSnapshot: { ...watch.executionSnapshot as object, permissionMode: "bypassPermissions" } },
+      sessionId: worker.sessionId!, scheduledAt: Date.now(), pullRequestUrl: reference.webUrl })).toThrow(/permission mode/);
     store.updateSession(leadSessionId, { archived: true });
     expect(canWatch()).toBe(false);
     expect(authority.isCurrent(grant, reference)).toBe(false);
@@ -636,6 +641,69 @@ describe("CollaborationGoalManager", () => {
       scheduledAt: Date.now(), pullRequestUrl: reference.webUrl })).toThrow(/lost its original task/);
     expect(store.listQueueItems({ sessionId: worker.sessionId! })).toEqual([]);
     expect(host.canFollowPullRequestInTask(current())).toBe(false);
+  });
+
+  it.each(["skip", "run"] as const)("prechecks a busy local worker's independent PR gate and preserves the %s decision", async decision => {
+    const { store, host, manager, leadSessionId, leadGeneration } = await createFixture();
+    const goal = manager.createGoal({ operationId: "watch-goal", leadSessionId, expectedSessionGeneration: leadGeneration,
+      title: "PR follow", objective: "Review changes." }).goal;
+    const { worker } = await manager.createWorker(workerInput(goal.id, goal.revision, leadSessionId, {
+      operationId: "watch-worker", label: "Reviewer", role: "review", assignment: ""
+    }));
+    const url = "https://github.com/acme/app/pull/42";
+    const file = join(store.getTarget(worker.targetId).descriptor.workspaceRoot, "pr-heartbeat-gate.mjs");
+    const watch = store.upsertSchedule({
+      id: "busy-watch", name: "Review PR", kind: "manual", timezone: "UTC", enabled: true,
+      sessionMode: "bound", sessionId: worker.sessionId!, targetId: worker.targetId, backendId: worker.backendId,
+      prompt: { text: "Check PR", images: [], files: [], mentions: [], disposition: "prompt" },
+      overlapPolicy: "skip", misfirePolicy: "skip",
+      executionSnapshot: { useWorktree: false, refreshWorktreeRemote: false, scheduler: { format: 1, silentWhenIdle: false, notify: { desktop: false }, executionMode: "agent",
+        preRunHook: { filePath: "", command: `joko-node "${file}" ${url} --json` }, followPullRequest: { url, change: "any" } } }
+    });
+    const busy = vi.spyOn(host, "assertSessionLifecycleIdle").mockImplementation(() => { throw new Error("busy"); });
+    const enqueue = vi.spyOn(host, "enqueueScheduledInput");
+    let clock = Date.now(), draft = true;
+    const checks: string[] = [];
+    const coordinator = new ScheduleCoordinator(store, host, {
+      now: () => clock, tickMs: 60_000, heartbeatLeaseMs: 24 * 60 * 60_000,
+      pullRequestProviders: () => [{ capability: "code-host.pull-request", supports: () => true, minimumTimeToLiveMs: 60_000,
+        getPullRequest: async () => ({ state: "open", draft, title: "Review", headBranch: "review", activity: { headSha: "abc123" } }) }],
+      executePreRunHook: async input => {
+        expect(input.cwd).toBeUndefined();
+        expect(input.stdinPayload.workingDir).toBeUndefined();
+        checks.push(input.stdinPayload.runId);
+        return { status: decision === "run" ? "passed" : "skipped", decision, exitCode: decision === "run" ? 0 : 2,
+          durationMs: 1, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false };
+      }
+    });
+    cleanups.push(() => coordinator.stop());
+    const state = () => store.findSetting<{ pending?: { operationId: string; retryAt?: number } }>(
+      "service", watch.id, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY)?.value;
+    coordinator.start();
+    await vi.waitFor(() => expect(state()).toBeDefined());
+    draft = false;
+    clock += 65_000;
+    await coordinator.tick();
+    await vi.waitFor(() => expect(checks).toHaveLength(1));
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(store.listQueueItems({ sessionId: worker.sessionId! })).toEqual([]);
+    if (decision === "skip") {
+      expect(store.listScheduleRuns(watch.id)).toMatchObject([{ status: "skipped" }]);
+      expect(state()?.pending).toBeFalsy();
+    } else {
+      const pending = state()?.pending;
+      expect(pending?.retryAt).toBeGreaterThan(clock);
+      expect(store.listScheduleRuns(watch.id)).toEqual([]);
+      busy.mockRestore();
+      clock = pending!.retryAt!;
+      await coordinator.tick();
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1));
+      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: worker.sessionId, operationId: pending!.operationId }));
+      expect(checks).toEqual([checks[0], checks[0]]);
+      expect(state()?.pending).toBeFalsy();
+      await vi.waitFor(() => expect(store.listScheduleRuns(watch.id)).toMatchObject([{ runId: checks[0], status: "success" }]));
+      expect(store.listQueueItems({ sessionId: worker.sessionId! })).toMatchObject([{ operationId: pending!.operationId, state: "completed" }]);
+    }
   });
 
   it("creates a ready worker with no initial input and never dispatches edited metadata during recovery", async () => {

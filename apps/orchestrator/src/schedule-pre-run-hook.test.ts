@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   durableSchedulePreRunHookResult,
   executeSchedulePreRunHook,
+  isIndependentPullRequestGate,
   resolveScheduleHookCommand,
   resolveSchedulePreRunHookTimeout,
   schedulePreRunFailureSummary,
@@ -24,6 +25,23 @@ const payload: SchedulePreRunHookPayload = {
 };
 
 describe("executeSchedulePreRunHook", () => {
+  it("limits independent PR gates to absolute single commands for the watched repository and number", () => {
+    const url = "https://github.com/acme/app/pull/42";
+    const directory = join(tmpdir(), "hook tools");
+    const runner = `joko-node "${join(directory, "pr-heartbeat-gate.mjs")}"`;
+    const command = `${runner} ${url} --json`;
+    expect(isIndependentPullRequestGate(command, url, {})).toBe(true);
+    expect(isIndependentPullRequestGate(`node "${join(directory, "pr-node.cjs")}" pr-heartbeat-gate.mjs --repo acme/app 42 --rule final --state-dir "${directory}" --max-pass-attempts 2`, url, {})).toBe(true);
+    for (const invalid of [
+      `node ./pr-heartbeat-gate.mjs ${url}`, `${runner} --repo other/app 42`, `${runner} 42`, `${runner} ${url}0`,
+      `${runner} ${url} --state-dir relative`, `${command} --unknown`, `${command} && echo second`, `${command}\necho second`,
+      `${command} --rule $(echo final)`, `${command} 42`, `${command} --max-pass-attempts 0`
+    ]) expect(isIndependentPullRequestGate(invalid, url, {}), invalid).toBe(false);
+    for (const env of [{ NODE_OPTIONS: "--require ./before.cjs" }, { PR_SNAPSHOT_SCRIPT: "custom" }, { JOKO_PR_STATE_DIR: "./tmp" }]) {
+      expect(isIndependentPullRequestGate(command, url, env)).toBe(false);
+    }
+  });
+
   it("does not start a command after its original project authority retires", async () => {
     const result = await executeSchedulePreRunHook({
       command: nodeEval("process.stdout.write('must-not-execute')"), stdinPayload: payload,

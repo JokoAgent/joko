@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess, type ExecFileException } from "node:child_process";
 import { homedir } from "node:os";
+import { basename, isAbsolute } from "node:path";
 
 import { scheduleCheckDetails, scheduleCheckSucceeded, type ScheduleCheckDiagnosis } from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
@@ -14,6 +15,53 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 const POSIX_SHELL = "/bin/sh";
 const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
 const NODE_ALIAS = /^joko-node\s+/u;
+
+const PR_GATE_NUMBER_OPTIONS = new Set([
+  "--max-snapshot-failures", "--max-pass-attempts", "--retry-backoff-minutes", "--min-pass-spacing-minutes", "--max-silence-hours"
+]);
+
+/** Only this single-command form can check the watched PR outside a busy worker's workspace. */
+export function isIndependentPullRequestGate(command: string, url: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const pull = /^https:\/\/github\.com\/([a-z0-9][a-z0-9-]*\/[a-z0-9._-]+)\/pull\/([1-9]\d*)\/?$/iu.exec(url);
+  const absolute = (path: string) => isAbsolute(path) && (process.platform !== "win32" || /^(?:[a-z]:[\\/]|\\\\)/iu.test(path));
+  if (!pull || /[\r\n\0`$;&|<>*?()!%^~#{}[\]]/u.test(command) || (process.platform !== "win32" && command.includes("\\"))) return false;
+  for (const [name, value] of Object.entries(env)) {
+    if (!value?.trim()) continue;
+    if (/^(?:PR_SNAPSHOT_SCRIPT|NODE_OPTIONS)$/iu.test(name)) return false;
+    if (/^(?:JOKO|CINDY)_PR_STATE_DIR$/iu.test(name) && !absolute(value)) return false;
+  }
+  const args: string[] = [];
+  const token = /(?:"([^"]+)"|'([^']+)'|([^\s"']+))(?:[ \t]+|$)/uy;
+  const text = command.trim();
+  while (token.lastIndex < text.length) {
+    const match = token.exec(text);
+    if (!match || (process.platform === "win32" && match[2] !== undefined)) return false;
+    args.push(match[1] ?? match[2] ?? match[3]!);
+  }
+  const [runner, script] = args;
+  if ((runner !== "node" && runner !== "joko-node") || !script || !absolute(script) || /[\\/]$/u.test(script)) return false;
+  let index = 2;
+  if (basename(script) === "pr-node.cjs") {
+    if (args[index++] !== "pr-heartbeat-gate.mjs") return false;
+  } else if (basename(script) !== "pr-heartbeat-gate.mjs") return false;
+  let target: string | undefined, repo = false;
+  while (index < args.length) {
+    const arg = args[index++]!;
+    if (arg === "--json" || arg === "--triggered" || arg === "--no-pacing") continue;
+    if (arg === "--repo") {
+      if (repo || args[index++]?.toLowerCase() !== pull[1]!.toLowerCase()) return false;
+      repo = true;
+    } else if (arg === "--state-dir") {
+      if (!absolute(args[index++] ?? "")) return false;
+    } else if (arg === "--rule") {
+      if (!["default", "author_replies", "final"].includes(args[index++] ?? "")) return false;
+    } else if (PR_GATE_NUMBER_OPTIONS.has(arg)) {
+      if (!/^[1-9]\d*$/u.test(args[index++] ?? "")) return false;
+    } else if (arg.startsWith("-") || target !== undefined) return false;
+    else target = arg;
+  }
+  return target?.replace(/\/$/u, "").toLowerCase() === url.replace(/\/$/u, "").toLowerCase() || (repo && target === pull[2]);
+}
 
 export interface SchedulePreRunHookPayload {
   readonly event: "schedule-pre-run";

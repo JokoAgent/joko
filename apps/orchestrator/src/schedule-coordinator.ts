@@ -33,6 +33,7 @@ import {
 import {
   durableSchedulePreRunHookResult,
   executeSchedulePreRunHook,
+  isIndependentPullRequestGate,
   schedulePreRunFailureSummary,
   schedulePreRunSkipSummary,
   withScheduleHookPluginIssue,
@@ -792,6 +793,7 @@ export class ScheduleCoordinator {
     if (this.isScheduleDeletionFenced(schedule.id) || this.#activeOccurrences.get(schedule.id)?.size) return;
     const rule = timedPullRequestCheck(extension);
     if (!rule) {
+      if (!this.pullRequestTaskIdle(schedule.sessionId) && !this.independentWorkerGate(schedule, extension)) return;
       const dispatch = this.startAutomaticOccurrence(schedule, { source: "automatic" }, extension);
       await dispatch?.catch((error: unknown) => this.recordFailure(schedule, error));
       return;
@@ -813,7 +815,8 @@ export class ScheduleCoordinator {
     isCurrent: () => boolean
   ): Promise<boolean | ScheduleCapacityDeferral> {
     if (!isCurrent() || (this.#activeOccurrences.get(schedule.id)?.size ?? 0) > 0 ||
-      this.isScheduleDeletionFenced(schedule.id) || !this.pullRequestTaskIdle(schedule.sessionId)) return false;
+      this.isScheduleDeletionFenced(schedule.id) || (!this.pullRequestTaskIdle(schedule.sessionId)
+        && !this.independentWorkerGate(schedule, occurrenceExtension(schedule)))) return false;
     const runId = scheduledRunId(wakeup.operationId);
     const recorded = () => {
       const run = this.#store.findScheduleRunByRunId(runId);
@@ -830,6 +833,17 @@ export class ScheduleCoordinator {
     });
     if (result === undefined) return false;
     return "retryAt" in result ? result : recorded();
+  }
+
+  private independentWorkerGate(schedule: ScheduleRecord, extension: ScheduleExtensionSnapshot | undefined): boolean {
+    const sessionId = schedule.sessionId;
+    const hook = extension?.preRunHook;
+    return !!sessionId && schedule.sessionMode === "bound" && extension?.executionMode === "agent"
+      && !!extension.followPullRequest && hook?.filePath === ""
+      && !!this.#store.findCollaborationWorkerBySession(sessionId)
+      && !this.#store.findPendingSessionLifecycleCleanup(sessionId) && !this.#store.findPendingScheduleDeletionCleanupForSession(sessionId)
+      && this.canFollowPullRequestInTask(sessionId)
+      && isIndependentPullRequestGate(hook.command, extension.followPullRequest.url);
   }
 
   private pullRequestTaskIdle(sessionId: string | undefined): boolean {
@@ -1153,7 +1167,9 @@ export class ScheduleCoordinator {
     if (!this.#recovery.transition(runId, extension.preRunHook === undefined ? "running" : "precheck")) {
       return { runId, status: "aborted" };
     }
+    const independentGate = options.source !== "run-now" && this.independentWorkerGate(schedule, extension);
     const assertTriggerCurrent = () => {
+      if (independentGate && !this.independentWorkerGate(schedule, extension)) throw new Error("The PR gate lost its original worker.");
       if (extension.followPullRequest && (!schedule.sessionId || !this.canFollowPullRequestInTask(schedule.sessionId))) {
         throw new Error("The pull request watch lost its original task.");
       }
@@ -1176,7 +1192,8 @@ export class ScheduleCoordinator {
         extension.preRunHook,
         signal,
         assertTriggerCurrent,
-        pullRequestListenerHealthy
+        pullRequestListenerHealthy,
+        independentGate
       );
       const prUrl = extension.followPullRequest?.url.toLowerCase();
       const degraded = this.#inFlightPreRunDegraded.get(runId);
@@ -1256,7 +1273,10 @@ export class ScheduleCoordinator {
     if (!projectIsTrusted()) return projectTrustFailed();
     if (preRun !== undefined) {
       if (options.canDispatch?.() === false || this.isScheduleDeletionFenced(schedule.id)) return { runId, status: "aborted" };
-      if (options.source !== "run-now" && !this.#runtime.hasCapacity()) {
+      // A passed precheck may never consume the wakeup or occupy a model
+      // slot while the worker is still busy. Retry the original operation.
+      const waitingForWorker = independentGate && !this.pullRequestTaskIdle(schedule.sessionId);
+      if (options.source !== "run-now" && (waitingForWorker || !this.#runtime.hasCapacity())) {
         const finishedAt = this.#now();
         const retryAt = finishedAt + SCHEDULE_PROMOTION_RETRY_MS;
         const deferred = this.#recovery.defer(runId, options.preserveNextRun ? undefined : () => {
@@ -1417,11 +1437,12 @@ export class ScheduleCoordinator {
     hook: ReturnType<typeof scheduleExtensionSnapshot>["preRunHook"],
     signal: AbortSignal,
     assertAccountCurrent?: () => void,
-    pullRequestListenerHealthy = false
+    pullRequestListenerHealthy = false,
+    independentGate = false
   ): Promise<{ readonly result: SchedulePreRunHookResult; readonly detail: Readonly<Record<string, unknown>> } | undefined> {
     if (hook === undefined) return undefined;
     const capturedTarget = this.#store.getTarget(schedule.targetId);
-    const isolated = schedule.sessionMode !== "fresh" && schedule.sessionId !== undefined
+    const isolated = !independentGate && schedule.sessionMode !== "fresh" && schedule.sessionId !== undefined
       && this.#store.getSession(schedule.sessionId).descriptor.worktree !== undefined;
     const target = isolated
       ? this.#host.scheduledExecutionTarget(schedule.sessionId!) : capturedTarget.descriptor;
@@ -1453,7 +1474,7 @@ export class ScheduleCoordinator {
         command: hook.command,
         now: this.#now,
         ...(hook.timeoutMs === undefined ? {} : { timeoutMs: hook.timeoutMs }),
-        cwd: target.workspaceRoot,
+        ...(!independentGate && { cwd: target.workspaceRoot }),
         signal,
         assertCurrent,
         ...(pullRequestListenerHealthy ? { pullRequestListenerHealthy: true } : {}),
@@ -1463,7 +1484,7 @@ export class ScheduleCoordinator {
           scheduleName: schedule.name,
           runId,
           firedAt: scheduledAt,
-          workingDir: target.workspaceRoot,
+          ...(!independentGate && { workingDir: target.workspaceRoot }),
           ...(previous?.finishedAt === undefined ? {} : { lastFinishedAt: previous.finishedAt })
         }
       });
