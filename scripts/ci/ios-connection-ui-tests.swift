@@ -112,6 +112,25 @@ final class JokoConnectionUITests: XCTestCase {
                        "Connection control at line \(line) did not satisfy: \(predicate)", file: file, line: line)
     }
 
+    // WKWebView can publish a text node before it has a usable activation
+    // point. Asking XCTest for hittability during that interval fails the test
+    // immediately, even when the next layout exposes the real glyph bounds.
+    private func waitForTextLayout(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(10)
+        var previous: CGRect?
+        repeat {
+            let frame = element.exists ? element.frame : .null
+            if !frame.isEmpty && !frame.isInfinite && app.windows.firstMatch.frame.contains(frame) {
+                if previous == frame { return }
+                previous = frame
+            } else {
+                previous = nil
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        XCTFail("The original text element never acquired stable on-screen bounds.", file: file, line: line)
+    }
+
     private var connectionPage: XCUIElement { app.webViews.firstMatch }
     private func button(_ label: String) -> XCUIElement { connectionPage.buttons[label].firstMatch }
     // The shipped WKWebView exposes the segmented tabs as accessibility switches.
@@ -650,6 +669,7 @@ final class JokoConnectionUITests: XCTestCase {
         reportCheckpoint("11-pdf-task-link-tapped")
         let word = app.webViews.staticTexts["Quartz"].firstMatch
         XCTAssertTrue(word.waitForExistence(timeout: 60), "The actual PDF page must expose the Quartz text span.")
+        waitForTextLayout(word)
         XCTAssertTrue(word.isHittable)
         XCTAssertLessThan(word.frame.width, app.windows.firstMatch.frame.width / 2)
         XCTAssertTrue(app.staticTexts["manual.pdf"].firstMatch.exists, "The preview must show the original Workspace file name.")
@@ -685,6 +705,7 @@ final class JokoConnectionUITests: XCTestCase {
         // The header already has 16 points of padding, and the portrait status bar adds at least 20.
         XCTAssertGreaterThanOrEqual(backToFiles.frame.minY - app.windows.firstMatch.frame.minY, 36,
                                     "The PDF preview header must clear the iPhone status bar.")
+        waitForTextLayout(word)
         XCTAssertTrue(word.isHittable)
         let wordCenter = word.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         wordCenter.press(forDuration: 0.8)
@@ -715,6 +736,7 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 10))
         let composer = app.webViews.textViews["Task message"].firstMatch
         wait(composer, "exists == true AND enabled == true", timeout: 25)
+        waitForTextLayout(composer)
         tap(composer, atCenter: true)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The task composer must enter text editing before the paste gesture.")
         composer.press(forDuration: 0.8)
