@@ -21,6 +21,8 @@ import { PartnerNetworkHome, createPartnerNetworkRemote, partnerNetworkOrigin, t
 import { PartnerNetworkRuntime } from "./partner-network-runtime.js";
 import { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.js";
 import { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
+import { PartnerMemoryPreferences } from "./partner-memory-preferences.js";
+import { PartnerRuntimePromptResolver } from "./partner-runtime-prompt.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import { PartnerManager } from "./partner-manager.js";
 import { SessionHost } from "./session-host.js";
@@ -59,6 +61,7 @@ const authority = () => ({ signal: new AbortController().signal, deviceId: "fore
 async function fixture(options: {
   readonly adapterKind?: string;
   readonly withPlanWorkspaces?: boolean;
+  readonly importedProfile?: boolean;
   readonly allowPlanPrepare?: boolean;
   readonly permissionMode?: "ask" | "auto" | "bypassPermissions";
   readonly extraAdapters?: readonly FakeBackendAdapter[];
@@ -73,9 +76,15 @@ async function fixture(options: {
   const allAdapters = [adapter, ...(options.extraAdapters ?? [])];
   let lanes: PartnerGroupSessionRuntime;
   let network: PartnerNetworkRuntime | undefined;
+  const preferences = new PartnerMemoryPreferences(store, vault);
+  const canUsePrivateMemory = (id: string) => profiles.getSessionLink(id)?.role !== "group" || network?.permitsPrivateMemory(id) === true;
+  const prompts = new PartnerRuntimePromptResolver(profiles, store, preferences, async () => options.importedProfile
+    ? { profileProjection: { identity: "PRIVATE_OWNER_IDENTITY_DO_NOT_SHARE", user: "", instructions: "Imported private instructions" } } : undefined,
+    undefined, (session, partnerId) => lanes.validTarget(session, partnerId), canUsePrivateMemory);
   const sessions = new SessionHost(store, artifacts, allAdapters, { partnerSessionPaused: id => profiles.isPartnerSessionPaused(id) || lanes?.isHeld(id) === true,
+    resolveServiceRuntimePrompt: async (session, assertCurrent) => await prompts.resolve(session, assertCurrent) ?? session.appendSystemPrompt,
     partnerSessionRetiring: id => profiles.isPartnerSessionRetiring(id) || lanes?.isRetiring(id) === true, partnerTargetRetired: id => profiles.isPartnerTargetRetired(id),
-    canUsePrivateMemory: id => network?.permitsPrivateMemory(id) !== false });
+    canUsePrivateMemory });
   const lanePath = join(root, "lanes.db"), laneStore = new PartnerGroupStore(lanePath); lanes = new PartnerGroupSessionRuntime(laneStore, profiles, store, sessions, workspaces); await sessions.initialize();
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: sessions, workspaceService: workspaces, homesRoot: join(root, "homes"), ownedIndependentSessions: id => lanes.ownedSessions(id) });
   const partner = await partners.createPartner({ requestId: "network-private-partner", expectedDirectoryRevision: profiles.directoryState().revision, displayName: "Nova", avatar: "orbit", templateId: "general",
@@ -283,8 +292,9 @@ describe("Built-in conversation authority and execution", () => {
     expect(f.host.storage.executions(roomId).find(row => row.id === job.id)?.status).toBe("cancelled");
   }, 25_000);
 
-  it("selects an owned group project without changing the room default and fences retired directories", async () => {
-    const f = await fixture({ withPlanWorkspaces: true });
+  it.each([false, true])("selects an owned group project without changing the room default and fences retired directories (imported %s)", async importedProfile => {
+    const f = await fixture({ withPlanWorkspaces: true, importedProfile });
+    new PartnerMemoryPreferences(f.store, f.vault).update(f.partner.homeTargetId, undefined, { userContext: "Private owner context" });
     const actor = f.room.members.find(row => row.kind === "partner")!;
     const original = await realpath(await mkdtemp(join(f.root, "default-")));
     const selected = await realpath(await mkdtemp(join(f.root, "selected-")));
@@ -312,11 +322,18 @@ describe("Built-in conversation authority and execution", () => {
     await guest();
     expect(contexts.at(-1)?.target.workspaceRoot).toBe(selected);
     expect(f.store.getSession(contexts.at(-1)!.sessionId).descriptor.appendSystemPrompt).toContain("Local team rules");
+    expect(contexts.at(-1)?.appendSystemPrompt).toContain("Local team rules");
+    expect(contexts.at(-1)?.appendSystemPrompt).not.toContain("Private owner context");
+    expect(contexts.at(-1)?.appendSystemPrompt).not.toContain("Imported private instructions");
+    expect(contexts.at(-1)?.appendSystemPrompt).not.toContain("PRIVATE_OWNER_IDENTITY");
     expect(f.lanes.homeTarget(contexts.at(-1)!.sessionId, contexts.at(-1)!.target.id)).toBeUndefined();
     await f.owner.sendPartnerNetwork({ operationId: "owner-project", roomId: f.room.id, text: "My project", mentions: [actor.id] });
     await f.network.tick(); await finished(f);
     expect(contexts.at(-1)?.target.workspaceRoot).toBe(selected);
     expect(f.lanes.homeTarget(contexts.at(-1)!.sessionId, contexts.at(-1)!.target.id)).toBe(f.partner.homeTargetId);
+    expect(contexts.at(-1)?.appendSystemPrompt?.split("Local team rules")).toHaveLength(2);
+    expect(contexts.at(-1)?.appendSystemPrompt).toContain("Private owner context");
+    expect(contexts.at(-1)?.appendSystemPrompt?.includes("Imported private instructions")).toBe(importedProfile);
     expect(f.planWorkspaces!.project(f.room)).toBe(original);
     const count = contexts.length;
     await rename(selected, join(f.root, "retired")); await mkdir(selected);
@@ -359,6 +376,7 @@ describe("Built-in conversation authority and execution", () => {
     const source = (await f.owner.sendPartnerNetwork({ operationId: "ask-plain", roomId: f.room.id, text: "Summarize", mentions: [actor.id] })).message!;
     await f.network.tick(); await finished(f);
     expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]![1].appendSystemPrompt).toContain("Keep it short.");
     expect(f.host.storage.executions(f.room.id).filter(job => job.sourceMessageId === source.id))
       .toMatchObject([{ actorId: actor.id, status: "completed" }]);
   });

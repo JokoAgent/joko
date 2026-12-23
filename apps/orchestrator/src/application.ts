@@ -1630,7 +1630,7 @@ export async function createOrchestratorApplication(
     onSettingsChanged: () => refreshPiGenerationImpl()
   });
   const canUsePrivateMemory = (sessionId: string): boolean => partnerStore.getSessionLink(sessionId)?.role !== "group"
-    || partnerNetwork?.permitsPrivateMemory(sessionId) !== false;
+    || partnerNetwork?.permitsPrivateMemory(sessionId) === true;
   const includePiBridgeProvider = (context: AdapterContext, providerId: string): boolean => {
     const kind = (store.getTarget(context.target.id).metadata as { kind?: unknown } | null)?.kind;
     if (kind === "partner_group_ro") return false;
@@ -2404,7 +2404,8 @@ export async function createOrchestratorApplication(
     && hostedAgentSources?.modelAvailable(backendId, providerId, modelId) !== false;
   const partnerRuntimePrompt = new PartnerRuntimePromptResolver(partnerStore, store, partnerMemoryPreferences,
     (partnerId, assertCurrent) => partnerImportStorage.environment.read(partnerId, assertCurrent), makerMemory,
-    (session, partnerId) => partnerGroupRuntime?.validTarget(session, partnerId) === true || partnerNetworkLanes?.validTarget(session, partnerId) === true);
+    (session, partnerId) => partnerGroupRuntime?.validTarget(session, partnerId) === true || partnerNetworkLanes?.validTarget(session, partnerId) === true,
+    canUsePrivateMemory);
   const ordinaryMemoryPrompt = (target: Pick<TargetDescriptor, "id" | "backendId" | "remoteWorkspace">,
     base: string | undefined, index?: string): string | undefined => {
     const registered = store.getTarget(target.id).descriptor;
