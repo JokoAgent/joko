@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -19,6 +20,8 @@ import {
   type ScanImportableSessionsOptions,
   withSqliteSnapshot,
 } from './index.js';
+
+import { parseOpenCodeMessage } from './sources/opencode.js';
 
 const tempDirs: string[] = [];
 
@@ -58,6 +61,28 @@ function syntheticScan() {
 }
 
 describe('session-import 21-harness catalog, safety limits, and deduplication', () => {
+  it.each([true, false])('imports only explicit local OpenCode image URLs and decodes once (windows=%s)', windows => {
+    const file = windows ? 'E:\\app docs\\sample #42 %20.png' : '/app docs/sample #42 %20.png';
+    const local = pathToFileURL(file, { windows }).href;
+    const invalid = [file, 'https://example.test/a.png', 'file://nas/share/a.png', 'file:////nas/share/a.png',
+      local + '?v=3', local + '#fragment', local + '%00', local + '%ZZ', local + '%2Fother.png'];
+    const part = { type: 'file', mime: 'image/png' };
+    const result = parseOpenCodeMessage({
+      id: 'm', role: 'user', data: {}, createdAt: 1,
+      parts: [{ type: 'text', text: 'Review' },
+        { ...part, url: local }, { ...part, url: local.replace('file:///', 'file://localhost/') },
+        { ...part, url: 'data:image/png;base64,AA==' }, ...invalid.map(url => ({ ...part, url })),
+        { ...part, filePath: file }, { ...part, path: file }, { type: 'file', url: local },
+        { ...part, mime: 'application/octet-stream', url: local }]
+    }, { windows });
+    expect(result).toHaveLength(1);
+    expect(result[0]?.content).toBe('Review');
+    expect(result[0]?.images).toEqual([
+      { mimeType: 'image/png', filePath: file }, { mimeType: 'image/png', filePath: file },
+      { mimeType: 'image/png', base64Data: 'AA==' }
+    ]);
+  });
+
   it('registers all 21 supported external coding agent harnesses in canonical order', () => {
     expect(IMPORT_SOURCE_IDS).toHaveLength(21);
     expect(SOURCE_ADAPTERS.map((a) => a.id)).toEqual([...IMPORT_SOURCE_IDS]);

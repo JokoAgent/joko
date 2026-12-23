@@ -1,6 +1,7 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 import type {
   NormalizedImage,
@@ -15,7 +16,7 @@ import {
   envDir,
   firstNonEmpty,
   hasJokoInjection,
-  imageFromUrlOrPath,
+  parseDataUrl,
   isJokoToolName,
   isRecord,
   makeTitle,
@@ -291,14 +292,26 @@ async function loadJsonMessages(storage: string, id: string): Promise<{ messages
   return { messages, revert };
 }
 
-function fileImage(part: Record<string, unknown>): NormalizedImage | null {
-  const mime = firstNonEmpty(part.mime, part.mimeType);
-  const url = firstNonEmpty(part.url, part.path, part.filePath);
-  if (!url) return null;
-  return imageFromUrlOrPath(url, mime);
+function fileImage(part: Record<string, unknown>, windows: boolean): NormalizedImage | null {
+  const mimeType = firstNonEmpty(part.mime, part.mimeType);
+  const raw = str(part.url).trim();
+  if (!mimeType.startsWith('image/') || !raw) return null;
+  const inline = parseDataUrl(raw);
+  if (inline) return inline;
+  // OpenCode file parts carry URLs. A generic path or a network share is
+  // never authority to read a local file, even inside a trusted project.
+  if (!/^file:\/\//iu.test(raw) || /[\0\r\n\t?#]/u.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'file:' || url.host && url.host !== 'localhost' || url.username || url.password) return null;
+    const filePath = fileURLToPath(url, { windows });
+    if (filePath.includes('\0') || /^(?:\\\\|\/\/)/u.test(filePath)) return null;
+    if (windows ? !/^[a-z]:\\/iu.test(filePath) : !path.posix.isAbsolute(filePath)) return null;
+    return { filePath, mimeType };
+  } catch { return null; }
 }
 
-export function parseOpenCodeMessage(m: OcMessage): NormalizedMessage[] {
+export function parseOpenCodeMessage(m: OcMessage, { windows = process.platform === 'win32' } = {}): NormalizedMessage[] {
   const out: NormalizedMessage[] = [];
   const createdAt = m.createdAt;
   let i = 0;
@@ -310,7 +323,7 @@ export function parseOpenCodeMessage(m: OcMessage): NormalizedMessage[] {
       if (type === 'text' && p.synthetic !== true && p.ignored !== true && typeof p.text === 'string') {
         texts.push(p.text);
       } else if (type === 'file' || type === 'image') {
-        const image = fileImage(p);
+        const image = fileImage(p, windows);
         if (image) images.push(image);
       }
     }
