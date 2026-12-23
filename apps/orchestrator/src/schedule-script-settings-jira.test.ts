@@ -146,7 +146,7 @@ describe("ScheduleScriptSettings (settings.read)", () => {
         availableModels: [{ key: { providerId: "openai", modelId: "gpt-5.4" }, displayName: "GPT-5.4" }]
       })
     ];
-    const settings = new ScheduleScriptSettings({ listOwnedShares: () => ownedShares });
+    const settings = new ScheduleScriptSettings({ nodeId: "owner-node", listOwnedShares: () => ownedShares });
     const broker = new HostScheduleScriptCapabilityBroker(store, {} as SessionHost, undefined, undefined, undefined, settings);
 
     const caps = await broker.call(
@@ -187,9 +187,15 @@ describe("ScheduleScriptSettings (settings.read)", () => {
       availableModels: ["gpt-5.4", "gpt-5.4-mini", "o3"]
     });
 
-    await expect(
-      broker.call({ id: "c3", method: "settings.list_provider_share_members", params: { device: "remote-1" } }, new Set(["settings.read"]), context)
-    ).rejects.toMatchObject({ code: "INVALID_ARGS" });
+    await expect(broker.call({ id: "same", method: "settings.list_provider_share_members", params: { device: "owner-node" } },
+      new Set(["settings.read"]), context)).resolves.toEqual(listed);
+    await expect(broker.call({ id: "same-access", method: "settings.get_provider_share_model_access",
+      params: { device: "owner-node", providerId: "openai", memberId: "member-alice" } },
+      new Set(["settings.read"]), context)).resolves.toEqual(access);
+    for (const device of ["remote-1", "Owner-node", "owner-node ", "", null]) {
+      await expect(broker.call({ id: "c3", method: "settings.list_provider_share_members", params: { device } },
+        new Set(["settings.read"]), context)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+    }
     await expect(
       broker.call({ id: "c4", method: "settings.get_provider_share_model_access", params: { providerId: "openai", memberId: "member-other" } }, new Set(["settings.read"]), context)
     ).rejects.toMatchObject({ code: "NOT_FOUND" });

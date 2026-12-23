@@ -55,7 +55,9 @@ describe("local Schedule usage reads", () => {
       methods: expect.arrayContaining([expect.objectContaining({ method, available: false })])
     });
     await expect(call(method, {}, false)).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
-    await expect(call(method, { device: "peer" })).rejects.toMatchObject({ code: "INVALID_ARGS" });
+    for (const device of ["peer", "Node", "node ", "", null]) {
+      await expect(call(method, { device })).rejects.toMatchObject({ code: "INVALID_ARGS" });
+    }
     await expect(call(method, { backendId: "other" })).rejects.toMatchObject({ code: "INVALID_ARGS" });
     expect(readAccountUsage).not.toHaveBeenCalled();
     const result = await call(method, { device: "local" });
@@ -64,6 +66,8 @@ describe("local Schedule usage reads", () => {
     expect(JSON.stringify(result)).not.toContain("private");
     expect(readAccountUsage).toHaveBeenCalledTimes(1);
     expect(readAccountUsage).toHaveBeenCalledWith("pi", "sub", expect.anything());
+    await expect(call(method, { device: "node" })).resolves.toEqual(result);
+    await expect(call(method, { device: "node" }, false)).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
     readAccountUsage.mockRejectedValueOnce(new Error("private-path"));
     expect(await call(method)).toEqual({ scope: "local", accounts: [{ providerId: "sub", unavailable: true }] });
   });

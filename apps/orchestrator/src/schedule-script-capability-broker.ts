@@ -11,7 +11,7 @@ import type {
 } from "./schedule-script-runner.js";
 import type { SessionHost } from "./session-host.js";
 import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
-import { safeUsageId, usageMethods, type ScheduleScriptUsage } from "./schedule-script-usage.js";
+import { isLocalScriptDevice, safeUsageId, usageMethods, type ScheduleScriptUsage } from "./schedule-script-usage.js";
 import { githubMethods, type ScheduleScriptGithub } from "./schedule-script-github.js";
 import { settingsMethods, type ScheduleScriptSettings } from "./schedule-script-settings.js";
 import { jiraMethods, type ScheduleScriptJira, type ScheduleScriptJiraMethod } from "./schedule-script-jira.js";
@@ -165,7 +165,7 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
       requireCapability(granted, "usage.read");
       if (!this.usage) throw new ScheduleScriptCapabilityError("UNSUPPORTED_CAPABILITY", "Usage reads are unavailable on this host.");
       assertOnlyKeys(request.params, ["providerId", "device"]);
-      if (request.params["device"] !== undefined && request.params["device"] !== "local") {
+      if (!isLocalScriptDevice(request.params["device"], this.usage.nodeId)) {
         throw new ScheduleScriptCapabilityError("INVALID_ARGS", "Usage is limited to the local device.");
       }
       const providerId = request.params["providerId"];

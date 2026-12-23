@@ -26,6 +26,10 @@ export const usageMethods = [
     description: "Read local group policy and local members' known quotas without contacting other devices." }
 ] as const;
 
+export function isLocalScriptDevice(device: unknown, nodeId: string): boolean {
+  return device === undefined || device === "local" || (nodeId.length > 0 && device === nodeId);
+}
+
 export function safeUsageId(value: string): boolean {
   return /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,255}$/u.test(value) && redactSecrets(value) === value;
 }
@@ -55,6 +59,8 @@ function accountUsage(value: ProviderAccountUsageSnapshot) {
 /** Local-only views. The Backend's existing quota reader owns account selection and refresh. */
 export class ScheduleScriptUsage {
   constructor(private readonly ports: ScheduleUsagePorts) {}
+
+  get nodeId(): string { return this.ports.nodeId; }
 
   async read(method: typeof usageMethods[number]["method"], providerId: string | undefined, context: ScheduleScriptCapabilityContext) {
     const { backendId } = context.schedule;

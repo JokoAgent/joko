@@ -2,7 +2,7 @@ import * as contract from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
 
 import type { ScheduleScriptCapabilityContext } from "./schedule-script-runner.js";
-import { safeUsageId } from "./schedule-script-usage.js";
+import { isLocalScriptDevice, safeUsageId } from "./schedule-script-usage.js";
 
 export const settingsMethods = [
   {
@@ -20,6 +20,7 @@ export const settingsMethods = [
 ] as const;
 
 export interface ScheduleScriptSettingsPorts {
+  readonly nodeId: string;
   readonly listOwnedShares: () => readonly contract.ProviderSharingOwned[];
 }
 
@@ -53,7 +54,7 @@ export class ScheduleScriptSettings {
         throw capabilityError("INVALID_ARGS", `Unsupported parameter: ${key}`);
       }
     }
-    if (params["device"] !== undefined && params["device"] !== "local") {
+    if (!isLocalScriptDevice(params["device"], this.ports.nodeId)) {
       throw capabilityError("INVALID_ARGS", "Provider share settings are limited to the local device.");
     }
     const rawProviderId = params["providerId"];

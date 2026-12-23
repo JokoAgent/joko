@@ -3376,7 +3376,7 @@ export async function createOrchestratorApplication(
     resultDelivery,
     scriptUsage: providerGroups.scriptUsage,
     scriptSettings: providerSharing
-      ? new ScheduleScriptSettings({ listOwnedShares: () => providerSharing!.host.list() })
+      ? new ScheduleScriptSettings({ nodeId: serverId, listOwnedShares: () => providerSharing!.host.list() })
       : undefined,
     scriptJira: new ScheduleScriptJira({
       store,

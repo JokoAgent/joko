@@ -627,7 +627,7 @@ jobs:
         run: |
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/route-contract.test.ts src/components/SchedulesPage.project-automation.test.tsx src/components/scheduler-multi-device.test.tsx src/gateway.schedule.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/project-automation-config.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/schedule-script-usage.test.ts src/scheduler-tool-provider.test.ts src/schedule-script-runner.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/schedule-script-usage.test.ts src/schedule-script-settings-jira.test.ts src/scheduler-tool-provider.test.ts src/schedule-script-runner.test.ts
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/authenticated-provider.test.ts src/public-provider.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/schedule-script-github.test.ts
           pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/feishu/api.test.ts src/feishu/transport.test.ts src/feishu/task-card.test.ts src/feishu/stream.test.ts src/feishu/normalize.test.ts
