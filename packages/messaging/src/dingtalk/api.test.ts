@@ -53,7 +53,10 @@ describe("DingTalkApi", () => {
           clientId: APP_KEY,
           clientSecret: APP_SECRET,
           ua: "Joko",
-          subscriptions: [{ type: "CALLBACK", topic: "/v1.0/im/bot/messages/get" }]
+          subscriptions: [
+            { type: "CALLBACK", topic: "/v1.0/im/bot/messages/get" },
+            { type: "CALLBACK", topic: "/v1.0/card/instances/callback" }
+          ]
         }
       }
     ]);

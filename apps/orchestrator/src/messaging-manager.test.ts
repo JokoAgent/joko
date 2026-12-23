@@ -3679,6 +3679,81 @@ describe("MessagingManager", () => {
     expect(cleared.ownerProviderUserId).toBeUndefined();
   });
 
+  it("routes DingTalk group approval privately and accepts only the owner or original question respondent", async () => {
+    const group = dingTalkMessage({ messageId: "member-request", conversationId: "ding-group", conversationKind: "group", text: "Help" });
+    const speaker = { ...group.speaker, isOwner: false, providerUserId: "member" };
+    const clicks = [0, 1].map(() => {
+      let resolve!: (value: DingTalkPollResult) => void;
+      const promise = new Promise<DingTalkPollResult>(accept => { resolve = accept; });
+      return { promise, resolve };
+    });
+    const messages: string[] = [];
+    let lookup: DingTalkTransportOptions["lookupQuestion"];
+    class GroupCards extends FakeDingTalkTransport {
+      override async sendInteractionCard(input: Parameters<FakeDingTalkTransport["sendInteractionCard"]>[0] & { deliveryId?: string }) {
+        await super.sendInteractionCard(input);
+        messages.push(input.deliveryId!);
+        return { providerMessageId: `joko_q_${input.deliveryId}`, address: input.address };
+      }
+      override async poll(input: { cursor: string | null; signal?: AbortSignal }): Promise<DingTalkPollResult> {
+        if (input.cursor === null) return super.poll(input);
+        const click = input.cursor === "ding-cursor-1" ? clicks[0] : input.cursor === "ding-cursor-2" ? clicks[1] : undefined;
+        return click ? Promise.race([click.promise, waitForAbort(input.signal)]) : waitForAbort(input.signal);
+      }
+      override normalize(updates: readonly DingTalkCallbackUpdate[]) {
+        if (!updates[0]?.kind) return super.normalize(updates);
+        return normalizeDingTalkUpdates(updates, {
+          connectionId: this.connectionId, appKey: "ding-app-key", ownerUserId: "ding-owner",
+          groupActivation: { "ding-group": "mention" }, lookupQuestion: lookup!
+        });
+      }
+    }
+    const transport = new GroupCards({
+      events: [{ ...group, speaker }], groupObservations: [{ address: group.address, speaker,
+        messageId: group.messageId, text: group.text, attachmentNames: [], occurredAt: group.occurredAt }],
+      interactionReplyCandidates: [], ignored: [], ownerClaimProviderUserId: "ding-owner"
+    });
+    const decisions: InteractionDecision[] = [];
+    class GroupAdapter extends FakeBackendAdapter {
+      override async send(_input: PromptInput, context: AdapterContext) {
+        queueMicrotask(() => void (async () => {
+          decisions.push(await context.requestInteraction({ id: "group-permission", kind: "permission", title: "Run",
+            toolName: "shell", summary: "Run the command", risk: "high", choices: ["allow_once", "deny_once"] }));
+          decisions.push(await context.requestInteraction({ id: "group-question", kind: "question", title: "Include result?",
+            prompt: "Choose", fields: [{ kind: "boolean", id: "result", label: "Include", required: true, defaultValue: false }] }));
+          await context.emit({ type: "done", outcome: "completed" });
+        })());
+      }
+    }
+    const fixture = await createFixture(undefined, () => new GroupAdapter(PI_LIKE_PROFILE), undefined, options => {
+      lookup = options.lookupQuestion;
+      return transport;
+    });
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const connection = fixture.manager.createDingTalkConnection({ configuration: dingTalkConfiguration() });
+    await replaceCredential(fixture, connection, "ding-group-cards", true);
+    for (const [i, userId] of ["ding-owner", "member"].entries()) {
+      await vi.waitFor(() => expect(messages).toHaveLength(i + 1), { timeout: 5_000 });
+      const id = messages[i]!;
+      const outTrackId = `joko_q_${id}`;
+      expect(transport.sentInteractionCards[i]?.address.providerConversationId).toBe(i ? "ding-group" : "ding-owner");
+      expect(lookup!(id, outTrackId, "stranger")).toBeUndefined();
+      expect(lookup!(id, "wrong", userId)).toBeUndefined();
+      if (!i) expect(lookup!(id, outTrackId, "member")).toBeUndefined();
+      expect(lookup!(id, outTrackId, userId)?.address.providerConversationId).toBe("ding-group");
+      const click = { kind: "card" as const, callbackMessageId: "click-" + i, payload: { userId, outTrackId,
+        cardPrivateData: { actionIds: ["q_" + id], params: { form: { choice: ["0"] } } } } };
+      clicks[i]!.resolve({ nextCursor: "ding-cursor-" + (i + 2), updates: [click, click] });
+      await vi.waitFor(() => expect(decisions).toHaveLength(i + 1));
+      expect(lookup!(id, outTrackId, userId)).toBeUndefined();
+    }
+    expect(decisions).toEqual([{ kind: "selected", value: "allow_once" },
+      { kind: "question", answers: { result: { kind: "boolean", value: true } } }]);
+    expect(fixture.store.listMessagingInboundRequests()).toHaveLength(1);
+    expect(fixture.store.listMessagingInteractions().map(row => row.status)).toEqual(["completed", "completed"]);
+    await vi.waitFor(() => expect(transport.clearedInteractionCards).toHaveLength(2));
+  });
+
   it("resolves DingTalk permission and question interactions from lane-scoped text without a second Queue turn", async () => {
     const transport = new InteractiveDingTalkTransport();
     const adapter = new SequentialInteractionAdapter();

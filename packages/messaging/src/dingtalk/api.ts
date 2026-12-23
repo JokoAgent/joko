@@ -3,6 +3,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
 import { MessagingTransportError, type MessagingEffectCertainty } from "../types.js";
+import { DINGTALK_CARD_TOPIC } from "./cards.js";
 import {
   DINGTALK_MAX_OUTBOUND_IMAGES,
   collectDingTalkRemoteMarkdownImages,
@@ -90,6 +91,7 @@ export class DingTalkApi {
   #accessToken: CachedAccessToken | null = null;
   #oapiAccessToken: CachedAccessToken | null = null;
   #closed = false;
+  #cardsUnavailable = false;
 
   constructor(options: DingTalkApiOptions) {
     this.#appKey = requiredSecret(options.appKey, "app key", 256);
@@ -123,7 +125,10 @@ export class DingTalkApi {
         clientId: this.#appKey,
         clientSecret: this.#appSecret,
         ua: "Joko",
-        subscriptions: [{ type: "CALLBACK", topic: "/v1.0/im/bot/messages/get" }]
+        subscriptions: [
+          { type: "CALLBACK", topic: "/v1.0/im/bot/messages/get" },
+          { type: "CALLBACK", topic: DINGTALK_CARD_TOPIC }
+        ]
       },
       { signal, credentialRequest: true, effect: "none" }
     );
@@ -135,11 +140,95 @@ export class DingTalkApi {
     return { endpoint: gatewayEndpoint(endpoint, this.#allowLoopbackProvider), ticket };
   }
 
+  async createCard(
+    target: DingTalkOutboundTarget,
+    input: {
+      readonly template: string;
+      readonly messageId: string;
+      readonly params: Readonly<Record<string, string>>;
+      readonly interactive?: boolean;
+      readonly signal?: AbortSignal;
+      readonly assertCurrent?: () => void;
+    }
+  ): Promise<boolean> {
+    if (this.#cardsUnavailable) return false;
+    const space = { supportForward: !input.interactive };
+    const delivery = { robotCode: this.#appKey, extension: { dynamicSummary: "true" } };
+    const group = target.kind === "group";
+    try {
+      await this.#writeCard("instances/createAndDeliver", {
+        cardTemplateId: input.template,
+        outTrackId: input.messageId,
+        cardData: { cardParamMap: input.params },
+        userIdType: 1,
+        ...(input.interactive ? { callbackType: "STREAM" } : {}),
+        openSpaceId: `dtv1.card//${group ? "IM_GROUP" : "IM_ROBOT"}.${target.id}`,
+        ...(group
+          ? { imGroupOpenSpaceModel: space, imGroupOpenDeliverModel: delivery }
+          : { imRobotOpenSpaceModel: space, imRobotOpenDeliverModel: { ...delivery, spaceType: "IM_ROBOT" } })
+      }, input);
+      return true;
+    } catch (error) {
+      if (!(error instanceof MessagingTransportError) || error.code !== "provider_rejected"
+        || error.options.effect !== "none" || [401, 408, 409].includes(error.options.providerStatus ?? 0)) throw error;
+      this.#cardsUnavailable = true;
+      return false;
+    }
+  }
+
+  async updateCard(messageId: string, params: Readonly<Record<string, string>>, options: {
+    readonly signal?: AbortSignal;
+    readonly assertCurrent?: () => void;
+  }): Promise<void> {
+    await this.#writeCard("instances", {
+      outTrackId: messageId, cardData: { cardParamMap: params }, cardUpdateOptions: { updateCardDataByKey: true }
+    }, options);
+  }
+
+  async #writeCard(
+    path: "instances/createAndDeliver" | "instances",
+    body: Readonly<Record<string, unknown>>,
+    options: { readonly signal?: AbortSignal; readonly assertCurrent?: () => void }
+  ): Promise<void> {
+    const accessToken = await this.#modernAccessToken(options.signal);
+    options.assertCurrent?.();
+    const response = await this.#request(new URL(`/v1.0/card/${path}`, this.#apiBaseUrl), {
+      method: path === "instances/createAndDeliver" ? "POST" : "PUT", redirect: "error",
+      headers: { "content-type": "application/json", "x-acs-dingtalk-access-token": accessToken },
+      body: JSON.stringify(body)
+    }, options.signal, "unknown");
+    if (!response.ok && response.status !== 408 && response.status !== 409) {
+      throw responseFailure(response, "DingTalk card request failed.", "unknown");
+    }
+    // Never send a second message after an ambiguous or partial delivery.
+    const uncertain = new MessagingTransportError("malformed_response", "DingTalk did not confirm the card result.", {
+      retryable: false, effect: "unknown"
+    });
+    if (!response.ok) throw uncertain;
+    const payload = await jsonResponse(response).catch(() => { throw uncertain; });
+    if (!isRecord(payload)) throw uncertain;
+    const result = payload["result"];
+    const details = isRecord(result) ? result : payload;
+    const deliveries = details["deliverResults"];
+    if (deliveries !== undefined) {
+      if (!Array.isArray(deliveries) || deliveries.length !== 1 || !isRecord(deliveries[0])
+        || typeof deliveries[0]["success"] !== "boolean") throw uncertain;
+      if (!deliveries[0]["success"]) throw providerRejected("DingTalk refused the card delivery.");
+      if (payload["success"] === false || details["success"] === false) throw uncertain;
+      return;
+    }
+    assertProviderSuccess(payload, "DingTalk rejected the card.");
+    if (payload["success"] === false || details["success"] === false || result === false) {
+      throw providerRejected("DingTalk rejected the card.");
+    }
+    if (payload["success"] !== true && details["success"] !== true && result !== true) throw uncertain;
+  }
+
   async sendText(
     target: DingTalkOutboundTarget,
     text: string,
     signal?: AbortSignal,
-    options?: { readonly plainText?: boolean }
+    options?: { readonly plainText?: boolean; readonly assertCurrent?: () => void }
   ): Promise<string> {
     if (!options?.plainText && hasDingTalkMarkdown(text)) {
       return this.sendMarkdown(target, text, signal);
@@ -149,7 +238,8 @@ export class DingTalkApi {
       { msgtype: "text", text: { content: text } },
       "sampleText",
       { content: text },
-      signal
+      signal,
+      options?.assertCurrent
     );
   }
 
@@ -173,8 +263,10 @@ export class DingTalkApi {
     webhookBody: Readonly<Record<string, unknown>>,
     msgKey: "sampleText" | "sampleMarkdown",
     msgParam: Readonly<Record<string, unknown>>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    assertCurrent?: () => void
   ): Promise<string> {
+    assertCurrent?.();
     const webhook = this.#usableSessionWebhook(target);
     if (webhook !== null) {
       try {
@@ -182,9 +274,10 @@ export class DingTalkApi {
         return providerMessageId(payload) ?? `dingtalk:${this.#idFactory()}`;
       } catch (error) {
         if (!(error instanceof MessagingTransportError) || error.code === "cancelled" || error.options.effect !== "none") throw error;
+        if (assertCurrent && error.code !== "provider_rejected") throw error;
       }
     }
-    const payload = await this.#sendProactive(target, msgKey, msgParam, signal);
+    const payload = await this.#sendProactive(target, msgKey, msgParam, signal, assertCurrent);
     return providerMessageId(payload) ?? `dingtalk:${this.#idFactory()}`;
   }
 
@@ -438,9 +531,11 @@ export class DingTalkApi {
     target: DingTalkOutboundTarget,
     msgKey: string,
     msgParam: Readonly<Record<string, unknown>>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    assertCurrent?: () => void
   ): Promise<unknown> {
     const token = await this.#modernAccessToken(signal);
+    assertCurrent?.();
     const group = target.kind === "group";
     return this.#postJson(
       new URL(group ? "/v1.0/robot/groupMessages/send" : "/v1.0/robot/oToMessages/batchSend", this.#apiBaseUrl),

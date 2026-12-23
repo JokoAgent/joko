@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import {
   MessagingTransportError,
   type MessagingAddress,
@@ -14,6 +16,7 @@ import {
   type DingTalkOutboundAttachment,
   type DingTalkOutboundTarget
 } from "./api.js";
+import { aiParams, DINGTALK_AI_TEMPLATE, DINGTALK_QUESTION_TEMPLATE, QUESTION_TRACK, questionParams, type DingTalkQuestionLookup } from "./cards.js";
 import { dingTalkAddress, dingTalkAttachmentCoordinate, requiredDingTalkProviderId } from "./codec.js";
 import type { DingTalkCallbackUpdate } from "./model.js";
 import {
@@ -27,10 +30,10 @@ import {
   DingTalkStreamClient,
   type DingTalkStreamClientOptions
 } from "./stream.js";
-import { DINGTALK_TEXT_LIMIT } from "./text.js";
+import { DINGTALK_TEXT_LIMIT, splitDingTalkText } from "./text.js";
 
 const MAXIMUM_TRANSIENT_COORDINATES = 2_048;
-const MAXIMUM_INTERACTION_BUTTONS = 25;
+const MAXIMUM_INTERACTION_BUTTONS = 30;
 
 export interface DingTalkTransportOptions extends DingTalkApiOptions {
   readonly connectionId: string;
@@ -38,6 +41,7 @@ export interface DingTalkTransportOptions extends DingTalkApiOptions {
   readonly ownerUserId: string | null;
   readonly groupActivation: DingTalkNormalizationOptions["groupActivation"];
   readonly initialCursor?: string | null;
+  readonly lookupQuestion?: DingTalkQuestionLookup;
   readonly maximumMessageAgeMs?: number;
   readonly streamHandshakeTimeoutMs?: number;
   readonly streamHeartbeatIntervalMs?: number;
@@ -63,6 +67,7 @@ export class DingTalkTransport {
   readonly #now: () => number;
   readonly #maximumMessageAgeMs: number | undefined;
   readonly #api: DingTalkApi;
+  readonly #lookupQuestion: DingTalkQuestionLookup | undefined;
   readonly #stream: DingTalkStreamClient;
   readonly #targets = new Map<string, DingTalkOutboundTarget>();
   readonly #downloadCodes = new Map<string, string>();
@@ -82,6 +87,7 @@ export class DingTalkTransport {
     this.#maximumMessageAgeMs = options.maximumMessageAgeMs;
     this.#expectedPollCursor = options.initialCursor ?? null;
     this.#api = new DingTalkApi(options);
+    this.#lookupQuestion = options.lookupQuestion;
     this.#stream = new DingTalkStreamClient({
       api: this.#api,
       initialCursor: options.initialCursor ?? null,
@@ -133,6 +139,7 @@ export class DingTalkTransport {
       appKey: this.#appKey,
       ownerUserId: this.#ownerUserId,
       groupActivation: this.#groupActivation,
+      ...(this.#lookupQuestion ? { lookupQuestion: this.#lookupQuestion } : {}),
       now: this.#now,
       ...(this.#maximumMessageAgeMs === undefined ? {} : { maximumMessageAgeMs: this.#maximumMessageAgeMs })
     });
@@ -222,6 +229,8 @@ export class DingTalkTransport {
     readonly address: MessagingAddress;
     readonly text: string;
     readonly buttons: readonly { readonly label: string; readonly actionValue: string }[];
+    readonly deliveryId?: string;
+    readonly assertCurrent?: () => void;
     readonly signal?: AbortSignal;
   }): Promise<MessagingSendReceipt> {
     if (input.buttons.length > MAXIMUM_INTERACTION_BUTTONS) {
@@ -232,17 +241,60 @@ export class DingTalkTransport {
     if (prompt.length < 1 || prompt.length > DINGTALK_TEXT_LIMIT) {
       throw invalidInput(`DingTalk text must contain 1-${DINGTALK_TEXT_LIMIT} UTF-16 code units.`);
     }
-    const providerMessageId = await this.#api.sendText(target, prompt, input.signal, { plainText: true });
-    return { providerMessageId, address: input.address };
+    const deliveryId = input.deliveryId ?? randomUUID();
+    const interactive = input.buttons.length > 0;
+    const messageId = `joko_${interactive ? "q" : "ai"}_${deliveryId}`;
+    const text = input.text.trim();
+    const options = {
+      ...(input.assertCurrent ? { assertCurrent: input.assertCurrent } : {}),
+      ...(input.signal ? { signal: input.signal } : {})
+    };
+    let partial = false;
+    try {
+      // The form description is shorter than a full interaction. Keep the
+      // complete body visible before offering any decision on a long request.
+      if (interactive && text.length > 2_000) {
+        for (const part of splitDingTalkText(text)) {
+          await this.#api.sendText(target, part, input.signal, { ...options, plainText: true });
+          partial = true;
+        }
+      }
+      const description = partial ? `${Array.from(text).slice(0, 980).join("")}…` : text;
+      if ((!interactive || QUESTION_TRACK.test(messageId)) && text.length <= 4_096 && await this.#api.createCard(target, {
+        ...options, messageId, interactive,
+        template: interactive ? DINGTALK_QUESTION_TEMPLATE : DINGTALK_AI_TEMPLATE,
+        params: interactive ? questionParams(deliveryId, description, input.buttons) : aiParams(text, "3")
+      })) return { providerMessageId: messageId, address: input.address };
+      const fallback = partial ? formatInteractionPrompt("Choose / 请选择", input.buttons) : prompt;
+      let providerMessageId = "";
+      for (const part of interactive ? [fallback] : splitDingTalkText(text)) {
+        providerMessageId = await this.#api.sendText(target, part, input.signal, { ...options, plainText: true });
+        partial = true;
+      }
+      return { providerMessageId, address: input.address };
+    } catch (error) {
+      if (partial) throw new MessagingTransportError("provider_unavailable", "DingTalk interaction was only partially delivered.", {
+        retryable: false, effect: "unknown"
+      });
+      throw error;
+    }
   }
 
   async clearInteractionCard(input: {
     readonly address: MessagingAddress;
     readonly messageId: string;
     readonly signal?: AbortSignal;
+    readonly assertCurrent?: () => void;
+    readonly resolved?: boolean;
   }): Promise<MessagingSendReceipt> {
     this.#assertAddress(input.address);
     input.signal?.throwIfAborted();
+    if (QUESTION_TRACK.test(input.messageId)) {
+      await this.#api.updateCard(input.messageId, {
+        card_status: input.resolved ? "submitted" : "expired",
+        form_btn_text: input.resolved ? "Done / 已处理" : "Expired / 已过期"
+      }, input);
+    }
     return {
       providerMessageId: requiredDingTalkProviderId(input.messageId, "message"),
       address: input.address
@@ -309,6 +361,7 @@ export class DingTalkTransport {
       ...result.groupObservations.map((observation) => addressKey(observation.address))
     ]);
     for (const update of updates) {
+      if (update.kind === "card") continue;
       const envelope = parseDingTalkEnvelope(update.payload, this.#now());
       if (envelope === null || envelope.robotCode !== this.#appKey) continue;
       const group = envelope.conversationType === "2";

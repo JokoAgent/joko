@@ -16,6 +16,122 @@ afterEach(async () => {
 });
 
 describe("DingTalkTransport", () => {
+  it("binds question callbacks to a prior receipt across Stream reconnects and retires only that card", async () => {
+    const server = await streamServer();
+    const writes: unknown[] = [];
+    const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1.0/oauth2/accessToken") return json({ accessToken: "token", expireIn: 7_200 });
+      if (url.pathname === "/v1.0/gateway/connections/open") return json({ endpoint: serverUrl(server), ticket: "ticket" });
+      writes.push({ path: url.pathname, method: init?.method, body: JSON.parse(String(init?.body)) as unknown });
+      return json({ success: true, result: { deliverResults: [{ success: true }] } });
+    };
+    const address = { channel: "dingtalk", conversationKind: "group", connectionId: "conn",
+      providerConversationId: "group", providerThreadId: null } as const;
+    const options = {
+      appKey: APP_KEY, appSecret: "secret", connectionId: "conn", generation: 1, ownerUserId: "owner",
+      groupActivation: { group: "mention" } as const, now: () => NOW, apiBaseUrl: BASE, oapiBaseUrl: BASE, fetch,
+      lookupQuestion: (id: string, messageId: string, user: string) =>
+        id === "open1" && messageId === "joko_q_open1" && user === "owner" ? { address, actions: ["opaque"] } : undefined
+    };
+    const first = new DingTalkTransport(options);
+    const sent = await first.sendInteractionCard({ address, deliveryId: "open1", text: "Which?",
+      buttons: [{ label: "One", actionValue: "opaque" }] });
+    await first.close();
+    expect(sent.providerMessageId).toBe("joko_q_open1");
+    expect(writes[0]).toMatchObject({ method: "POST", path: "/v1.0/card/instances/createAndDeliver", body: {
+      callbackType: "STREAM", openSpaceId: "dtv1.card//IM_GROUP.group", imGroupOpenSpaceModel: { supportForward: false },
+      imGroupOpenDeliverModel: { robotCode: APP_KEY }, outTrackId: "joko_q_open1",
+      cardData: { cardParamMap: { question_id: "q_open1", card_status: "pending", form: expect.stringContaining("One") } }
+    } });
+    expect(JSON.stringify(writes)).not.toContain("opaque");
+
+    const next = new DingTalkTransport(options);
+    const data = (choice: number[], userId = "owner", action = "q_open1", user_cancel = false) => ({
+      userId, outTrackId: sent.providerMessageId, content: JSON.stringify({ cardPrivateData: {
+        actionIds: [action], params: JSON.stringify({ user_cancel, form: { choice: { value: choice } } })
+      } })
+    });
+    const ack = vi.fn();
+    server.on("connection", socket => {
+      socket.on("message", bytes => ack(JSON.parse(String(bytes))));
+      socket.send(JSON.stringify({ type: "CALLBACK", headers: { messageId: "click", topic: "/v1.0/card/instances/callback" },
+        data: JSON.stringify(data([0])) }));
+    });
+    try {
+      await next.probe();
+      const batch = await next.poll({ cursor: null, timeoutSeconds: 1 });
+      await vi.waitFor(() => expect(ack).toHaveBeenCalledWith(expect.objectContaining({ code: 200 })));
+      const rejected = [data([0], "other"), data([0, 1]), data([1]), data([0], "owner", "q_other"),
+        data([0], "owner", "q_open1", true), { ...data([0]), outTrackId: "joko_q_other" }];
+      const result = next.normalize([...batch.updates, ...batch.updates,
+        ...rejected.map((payload, i) => ({ kind: "card" as const, callbackMessageId: String(i), payload }))]);
+      expect(result.events).toEqual([expect.objectContaining({ kind: "interaction", address, actionValue: "opaque",
+        messageId: "joko_q_open1", providerRequestIds: ["dingtalk:callback:click"] })]);
+      expect(result.ownerClaimProviderUserId).toBeNull();
+      expect(result.ignored).toHaveLength(7);
+      await next.clearInteractionCard({ address, messageId: sent.providerMessageId, resolved: true });
+      expect(writes[1]).toMatchObject({ method: "PUT", path: "/v1.0/card/instances", body: {
+        outTrackId: sent.providerMessageId, cardData: { cardParamMap: { card_status: "submitted" } }
+      } });
+    } finally { await next.close(); }
+  });
+
+  it.each([() => json({}, 503), () => json({}), () => new Response("{"), () => json({ result: {
+    deliverResults: [{ success: true }, { success: false }]
+  } }), () => { throw new Error("disconnected"); }])("does not resend an uncertain question as text %#", async response => {
+    const writes: string[] = [];
+    const transport = new DingTalkTransport({
+      appKey: APP_KEY, appSecret: "secret", connectionId: "conn", generation: 1, ownerUserId: "owner",
+      groupActivation: {}, apiBaseUrl: BASE, oapiBaseUrl: BASE,
+      fetch: async input => {
+        const path = new URL(String(input)).pathname;
+        if (path === "/v1.0/oauth2/accessToken") return json({ accessToken: "token", expireIn: 7_200 });
+        writes.push(path);
+        return response();
+      }
+    });
+    await expect(transport.sendInteractionCard({ address: transport.ownerAddress(), text: "Which?",
+      buttons: [{ label: "One", actionValue: "opaque" }] })).rejects.toMatchObject({ options: { effect: "unknown" } });
+    expect(writes).toEqual(["/v1.0/card/instances/createAndDeliver"]);
+    await transport.close();
+  });
+
+  it("keeps the complete approval before the form, and rechecks the owner after token acquisition", async () => {
+    const writes: Array<Record<string, unknown>> = [];
+    let revoked = false;
+    const transport = new DingTalkTransport({
+      appKey: APP_KEY, appSecret: "secret", connectionId: "conn", generation: 1, ownerUserId: "owner",
+      groupActivation: {}, apiBaseUrl: BASE, oapiBaseUrl: BASE,
+      fetch: async (input, init) => {
+        if (new URL(String(input)).pathname === "/v1.0/oauth2/accessToken") {
+          revoked = true;
+          return json({ accessToken: "token", expireIn: 7_200 });
+        }
+        writes.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return json({ success: true, processQueryKey: "text" });
+      }
+    });
+    const address = transport.ownerAddress();
+    const buttons = [{ label: "Allow", actionValue: "opaque" }];
+    await expect(transport.sendInteractionCard({ address, text: "Allow?", buttons, assertCurrent: () => {
+      if (revoked) throw new Error("owner retired");
+    } })).rejects.toThrow("owner retired");
+    expect(writes).toEqual([]);
+    const text = "Important\n" + "detail ".repeat(310) + "high risk";
+    await transport.sendInteractionCard({ address, deliveryId: "long", text, buttons });
+    expect(JSON.parse(String(writes[0]?.["msgParam"]))).toEqual({ content: text });
+    expect(writes[1]).toMatchObject({ openSpaceId: "dtv1.card//IM_ROBOT.owner", outTrackId: "joko_q_long",
+      imRobotOpenSpaceModel: { supportForward: false } });
+    await transport.clearInteractionCard({ address, messageId: "joko_q_long" });
+    expect(writes[2]).toMatchObject({ cardData: { cardParamMap: { card_status: "expired" } } });
+    await transport.sendInteractionCard({ address, deliveryId: "free", text: "Name?", buttons: [] });
+    expect(writes[3]).toMatchObject({ outTrackId: "joko_ai_free", cardData: {
+      cardParamMap: { flowStatus: "3", msgContent: "Name?" }
+    } });
+    await transport.close();
+  });
+
   it("claims an owner and uses transient callback capabilities for direct text, files, and downloads", async () => {
     const stream = await streamServer();
     stream.on("connection", (socket) => {
@@ -103,6 +219,7 @@ describe("DingTalkTransport", () => {
       text: "Allow this operation?",
       buttons: [{ label: "Allow", actionValue: "claim:allow" }, { label: "Deny", actionValue: "claim:deny" }]
     })).resolves.toMatchObject({ providerMessageId: "session-reply" });
+    expect(requests.filter(request => request.path.endsWith("/createAndDeliver"))).toHaveLength(1);
     await expect(transport.sendAttachments({
       address,
       attachments: [{

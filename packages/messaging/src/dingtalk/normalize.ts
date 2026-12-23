@@ -1,3 +1,4 @@
+import { questionCallback, type DingTalkQuestionLookup } from "./cards.js";
 import { MAXIMUM_INBOUND_MESSAGE_ATTACHMENTS } from "../types.js";
 import type {
   MessagingGroupObservation,
@@ -30,6 +31,7 @@ export interface DingTalkNormalizationOptions {
   readonly groupActivation: Readonly<Record<string, "mention" | "always" | "disabled">>;
   readonly now?: () => number;
   readonly maximumMessageAgeMs?: number;
+  readonly lookupQuestion?: DingTalkQuestionLookup;
 }
 
 export interface DingTalkNormalizationResult {
@@ -62,6 +64,19 @@ export function normalizeDingTalkUpdates(
       continue;
     }
     callbackIds.add(update.callbackMessageId);
+    if (update.kind === "card") {
+      const action = ownerUserId && options.lookupQuestion && requestId !== "dingtalk:callback:invalid"
+        ? questionCallback(update, requestId, now, ownerUserId, options.lookupQuestion) : undefined;
+      if (action && action.address.channel === "dingtalk" && action.address.connectionId === options.connectionId
+        && (action.address.conversationKind === "direct"
+          ? action.speaker.isOwner && action.address.providerConversationId === ownerUserId
+          : (options.groupActivation[action.address.providerConversationId] ?? "disabled") !== "disabled")) {
+        events.push(action);
+      } else {
+        ignored.push(ignoredEntry(requestId, "unauthorized", null, null));
+      }
+      continue;
+    }
     const envelope = parseDingTalkEnvelope(update.payload, now);
     if (envelope === null || envelope.robotCode !== options.appKey) {
       ignored.push(ignoredEntry(requestId, "invalid", envelope?.conversationId ?? null, envelope?.senderId ?? null));
@@ -139,7 +154,8 @@ export function normalizeDingTalkUpdates(
     };
     if (!group || envelope.mentioned || activation === "always") {
       events.push(message);
-    } else if (speaker.isOwner && content.text !== "") {
+    } else if (content.text !== "" && (speaker.isOwner || options.lookupQuestion && !speaker.isBot)) {
+      // Only a matching open question can consume an unaddressed member reply.
       interactionReplyCandidates.push(message);
     } else {
       ignored.push(ignoredEntry(requestId, "unaddressed", envelope.conversationId, envelope.senderId));

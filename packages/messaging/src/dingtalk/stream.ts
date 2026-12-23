@@ -4,6 +4,7 @@ import WebSocket, { type RawData } from "ws";
 
 import { MessagingTransportError } from "../types.js";
 import type { DingTalkApi, DingTalkGatewayConnection } from "./api.js";
+import { DINGTALK_CARD_TOPIC } from "./cards.js";
 import type { DingTalkCallbackUpdate } from "./model.js";
 
 const ROBOT_TOPIC = "/v1.0/im/bot/messages/get";
@@ -223,7 +224,7 @@ export class DingTalkStreamClient {
       }
       return;
     }
-    if (value["type"] !== "CALLBACK" || topic !== ROBOT_TOPIC || typeof value["data"] !== "string") return;
+    if (value["type"] !== "CALLBACK" || (topic !== ROBOT_TOPIC && topic !== DINGTALK_CARD_TOPIC) || typeof value["data"] !== "string") return;
     if (this.#updates.length >= MAXIMUM_BUFFERED_UPDATES) {
       this.#terminalError = network("DingTalk inbound buffer is full.");
       socket.close(1013, "Inbound buffer is full");
@@ -246,7 +247,7 @@ export class DingTalkStreamClient {
     } catch {
       payload = null;
     }
-    this.#updates.push({ callbackMessageId: messageId, payload });
+    this.#updates.push({ callbackMessageId: messageId, payload, ...(topic === DINGTALK_CARD_TOPIC ? { kind: "card" as const } : {}) });
     this.#notify();
   }
 

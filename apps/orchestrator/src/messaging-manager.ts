@@ -323,6 +323,8 @@ interface MessagingTransportEffectsPort {
   }): Promise<MessagingSendReceipt>;
   clearInteractionCard(input: {
     readonly address: MessagingAddress;
+    readonly assertCurrent?: () => void;
+    readonly resolved?: boolean;
     readonly messageId: string;
     readonly text?: string;
     readonly signal?: AbortSignal;
@@ -555,6 +557,7 @@ type MessagingInteractionDeliveryPayload =
       readonly interactionId: string;
       readonly interactionGeneration: number;
       readonly messageId: string;
+      readonly resolved?: boolean;
       readonly text?: string;
     };
 
@@ -1796,13 +1799,19 @@ export class MessagingManager {
       if (owner === undefined) return;
       conversation = this.#ensureConversation(connection, owner, this.#now());
     }
+    const address = connection.channel === "dingtalk"
+      ? dingTalkInteractionAddress(connection, origin, interaction)
+      : addressFor(connection, conversation);
+    if (!address) return;
+    const ownerApproval = connection.channel === "dingtalk" && conversation.conversationKind === "group"
+      && address.conversationKind === "direct";
     const payload = {
       format: 1,
       action: "open",
-      address: addressFor(connection, conversation),
+      address,
       interactionId: card.interactionId,
       interactionGeneration: card.interactionGeneration,
-      text: card.text,
+      text: ownerApproval ? boundedInteractionText(`Group approval / 群聊审批 · ${conversation.providerConversationId}\n\n${card.text}`) : card.text,
       buttons: card.buttons
     };
     this.#store.enqueueMessagingDelivery({
@@ -3137,10 +3146,39 @@ export class MessagingManager {
     return existing?.status === "active" && existing.sessionId !== undefined;
   }
 
+  #dingTalkCardSource(connection: MessagingConnectionRecord, delivery: MessagingDeliveryRecord, actor: string) {
+    if (delivery.connectionId !== connection.id || delivery.channelGeneration !== connection.generation
+      || delivery.status !== "sent" || delivery.kind !== "interaction" || !connection.enabled) return;
+    const card = interactionDeliveryPayload(delivery.payload);
+    if (card.action !== "open" || this.#obsoleteInteractionDelivery(delivery)) return;
+    const pending = this.#store.getInteraction(card.interactionId);
+    const origin = this.#store.getMessagingConversation(delivery.conversationId);
+    if (actor !== connection.ownerProviderUserId) {
+      if (pending.kind !== "question" || !pending.runId || origin.conversationKind !== "group") return;
+      const request = this.#store.findMessagingInboundRequestByRunId(pending.runId);
+      const speaker = request?.providerMessageId
+        ? this.#store.findMessagingGroupObservation(origin.id, request.providerMessageId) : undefined;
+      if (!speaker || speaker.isBot || speaker.providerUserId !== actor) return;
+    }
+    return { address: addressFor(connection, origin), card, pending };
+  }
+
   #findTextInteractionDelivery(
     connection: MessagingConnectionRecord,
     event: MessagingInboundMessage
   ): MessagingDeliveryRecord | undefined {
+    if (connection.channel === "dingtalk") {
+      if (event.speaker.isBot || !event.text.trim() || event.attachments.length || event.unsupported.length) return;
+      const matches = this.#store.listMessagingDeliveries({ connectionId: connection.id, statuses: ["sent"], limit: 1_000 })
+        .filter(delivery => {
+          if (delivery.kind !== "interaction" || event.occurredAt < delivery.createdAt
+            || event.replyContext && delivery.providerMessageId !== event.replyContext.providerMessageId) return false;
+          const source = this.#dingTalkCardSource(connection, delivery, event.speaker.providerUserId);
+          return source && sameMessagingAddress(event.address, source.card.address)
+            && (event.speaker.isOwner || parseMessagingTextInteraction(source.card, source.pending, event.text).submission !== undefined);
+        });
+      return matches.length === 1 ? matches[0] : undefined;
+    }
     if (connection.channel === "telegram" && event.address.conversationKind !== "direct"
       && event.text.trim() === "" && event.attachments.length === 0 && event.unsupported.length === 0) return undefined;
     const imessage = connection.channel === "imessage";
@@ -3174,7 +3212,7 @@ export class MessagingManager {
       if (exact !== undefined && (!imessage || acceptsIMessageReply(exact, true))) return exact;
       if (imessage) return undefined;
     }
-    if ((connection.channel !== "dingtalk" && connection.channel !== "wecom" && connection.channel !== "wechat"
+    if ((connection.channel !== "wecom" && connection.channel !== "wechat"
       && connection.channel !== "slack" && connection.channel !== "imessage")
       || (connection.channel !== "wechat" && !imessage && !event.speaker.isOwner)) return undefined;
     const open = this.#store.listMessagingDeliveries({
@@ -3255,6 +3293,7 @@ export class MessagingManager {
         && pending.runId !== undefined
         && this.#store.findMessagingInboundRequestByRunId(pending.runId)?.conversationId === conversation.id;
       if (imessage ? !this.#mayAnswerIMessageInteraction(connection, event, pending)
+        : connection.channel === "dingtalk" ? !this.#dingTalkCardSource(connection, delivery, event.speaker.providerUserId)
         : !event.speaker.isOwner && !standaloneWeChatReply) {
         outcomeCode = "unauthorized";
         notice = "Only the connection owner can answer this request.";
@@ -5046,7 +5085,7 @@ export class MessagingManager {
     signal: AbortSignal,
     acknowledge?: () => Promise<void>
   ): Promise<void> {
-    const conversation = connection.channel === "slack"
+    const conversation = connection.channel === "slack" || connection.channel === "dingtalk"
       ? this.#store.findMessagingConversationByAddress({
         connectionId: connection.id,
         channelGeneration: connection.generation,
@@ -5105,6 +5144,8 @@ export class MessagingManager {
           const pending = this.#store.getInteraction(card.interactionId);
           if (
             card.action === "open" && button !== undefined
+            && (connection.channel !== "dingtalk" || !event.speaker.isBot
+              && this.#dingTalkCardSource(connection, delivery, event.speaker.providerUserId) !== undefined)
             && pending.sessionId === conversation.sessionId && pending.status === "open" &&
             pending.generation === card.interactionGeneration
           ) {
@@ -5652,6 +5693,14 @@ export class MessagingManager {
       const configuration = decodeDingTalkConnection(connection);
       return this.#createDingTalkTransport({
         appKey: configuration.appKey,
+        lookupQuestion: (id, messageId, actor) => {
+          const live = this.#store.findMessagingConnection(connection.id);
+          const delivery = this.#store.findMessagingDelivery(id);
+          if (!live || live.generation !== connection.generation || delivery?.providerMessageId !== messageId) return;
+          const source = this.#dingTalkCardSource(live, delivery, actor);
+          if (source) return { address: source.address, actions: source.card.buttons.map(button => button.actionId) };
+          return undefined;
+        },
         appSecret: token,
         connectionId: connection.id,
         generation: connection.generation,
@@ -6497,6 +6546,9 @@ export class MessagingManager {
             throw new MessagingTransportError("cancelled", "The Partner delivery owner is unavailable.", { retryable: false, effect: "none" });
           }
           signal.throwIfAborted(); this.#requireWorkerConnection(connection.id, connection.generation); this.#partnerRuntime?.assertOutboundCurrent(delivery);
+          if (connection.channel === "dingtalk" && this.#obsoleteInteractionDelivery(delivery)) {
+            throw new MessagingTransportError("cancelled", "The DingTalk interaction retired.", { effect: "none", retryable: false });
+          }
           if (delivery.dedupeKey.startsWith(scheduleResultDedupePrefix) && !this.#scheduleResultCurrent?.(delivery)) {
             throw new MessagingTransportError("cancelled", "Schedule result delivery authority changed.", { effect: "none", retryable: false });
           }
@@ -6619,11 +6671,15 @@ export class MessagingManager {
     if (payload.action !== "open") return false;
     const interaction = this.#store.findInteraction(payload.interactionId);
     if (interaction === undefined || interaction.status !== "open" || interaction.generation !== payload.interactionGeneration) return true;
-    if (payload.address.channel !== "imessage") return false;
+    if (payload.address.channel !== "imessage" && payload.address.channel !== "dingtalk") return false;
     const connection = this.#store.findMessagingConnection(delivery.connectionId);
     const origin = this.#interactionConversation(interaction.sessionId, interaction.id);
     if (!connection?.enabled || connection.generation !== delivery.channelGeneration
       || origin?.connectionId !== connection.id || origin.channelGeneration !== connection.generation) return true;
+    if (payload.address.channel === "dingtalk") {
+      const expected = dingTalkInteractionAddress(connection, origin, interaction);
+      return origin.id !== delivery.conversationId || !expected || !sameMessagingAddress(expected, payload.address);
+    }
     const address = interaction.kind === "question" ? addressFor(connection, origin) : this.#iMessageOwnerAddress(connection);
     return address === undefined || !sameMessagingAddress(address, payload.address);
   }
@@ -6675,6 +6731,7 @@ export class MessagingManager {
       interactionId: payload.interactionId,
       interactionGeneration: payload.interactionGeneration,
       messageId: delivery.providerMessageId,
+      ...(connection.channel === "dingtalk" ? { resolved: interaction?.status === "resolved" } : {}),
       ...(statusLine === undefined ? {} : {
         text: boundedInteractionText(payload.text, INTERACTION_CARD_MAXIMUM_LENGTH - statusLine.length) + statusLine
       })
@@ -7014,6 +7071,7 @@ async function dispatchMessagingDelivery(
       const receipt = await transport.clearInteractionCard({
         address: interaction.address,
         messageId: interaction.messageId,
+        ...(transport.channel === "dingtalk" ? { assertCurrent, resolved: interaction.resolved === true } : {}),
         ...(interaction.text === undefined ? {} : { text: interaction.text }),
         signal
       });
@@ -7024,7 +7082,7 @@ async function dispatchMessagingDelivery(
       text: interaction.text,
       buttons: interaction.buttons.map((button) => ({ label: button.label, actionValue: button.actionId })),
       ...(context === undefined ? {} : { context }),
-      ...(transport.channel === "imessage" ? { deliveryId: delivery.id, assertCurrent } : {}),
+      ...(transport.channel === "imessage" || transport.channel === "dingtalk" ? { deliveryId: delivery.id, assertCurrent } : {}),
       signal
     });
     return receipt.providerMessageId;
@@ -7246,6 +7304,7 @@ function interactionDeliveryPayload(value: unknown): MessagingInteractionDeliver
       interactionId: value["interactionId"],
       interactionGeneration: Number(value["interactionGeneration"]),
       messageId: value["messageId"],
+      ...(value["address"].channel === "dingtalk" ? { resolved: value["resolved"] === true } : {}),
       ...(text === undefined ? {} : { text })
     };
   }
@@ -7357,7 +7416,7 @@ function messagingInteractionCard(
   if (buttons.length > 100 || (buttons.length < 1 && payload.kind !== "question")) return undefined;
   const visibleButtons = channel === "slack" ? buttons.slice(0, 6)
     : channel === "wecom" || channel === "wechat" || channel === "imessage" ? buttons.slice(0, 9)
-    : channel === "discord" || channel === "dingtalk" ? buttons.slice(0, 25) : buttons;
+    : channel === "dingtalk" ? buttons.slice(0, 30) : channel === "discord" ? buttons.slice(0, 25) : buttons;
   return {
     interactionId: interaction.id,
     interactionGeneration: interaction.generation,
@@ -7624,6 +7683,21 @@ function publicMessagingLinks(body: string): string {
 
 function safeMessagingProgressText(body: string): string {
   return publicMessagingLinks(redactSecrets(projectOutboundRichAnswerText(body)));
+}
+
+function dingTalkInteractionAddress(
+  connection: MessagingConnectionRecord,
+  origin: MessagingConversationRecord,
+  interaction: InteractionRecord
+): MessagingAddress | undefined {
+  const owner = connection.ownerProviderUserId;
+  if (!owner || connection.channel !== "dingtalk") return;
+  if (origin.conversationKind === "direct") return origin.providerConversationId === owner ? addressFor(connection, origin) : undefined;
+  const activation = decodeDingTalkConnection(connection).groupActivation[origin.providerConversationId] ?? "disabled";
+  if (activation === "disabled") return;
+  return interaction.kind === "permission"
+    ? { channel: "dingtalk", connectionId: connection.id, providerConversationId: owner, providerThreadId: null, conversationKind: "direct" }
+    : addressFor(connection, origin);
 }
 
 function addressFor(

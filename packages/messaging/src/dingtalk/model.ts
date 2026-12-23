@@ -8,6 +8,7 @@ export interface DingTalkCallbackHeaders {
 }
 
 export interface DingTalkCallbackUpdate {
+  readonly kind?: "card";
   readonly callbackMessageId: string;
   readonly payload: unknown;
 }
