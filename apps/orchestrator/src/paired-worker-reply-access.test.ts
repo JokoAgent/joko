@@ -14,7 +14,9 @@ import { ArtifactStore } from "./artifact-store.js";
 import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
 import { listCollaborationExecutionTargets, withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
 import { DevicePeerOwner, deviceInboundReplyBlockReason } from "./device-peer-owner.js";
-import { HostedAgentSettings } from "./hosted-agent-settings.js";
+import { ConnectionManager } from "./connection-manager.js";
+import { createHostedAgentPeerPort } from "./hosted-agent-peer-port.js";
+import { HostedAgentRuntime } from "./hosted-agent-runtime.js";
 import { PairedWorkerController } from "./paired-worker-controller.js";
 import { PairedWorkerExecution } from "./paired-worker-execution.js";
 import { PairedWorkerLeadTools } from "./paired-worker-lead-tools.js";
@@ -80,7 +82,11 @@ async function createNode(adapter = new FakeBackendAdapter(PI_LIKE_PROFILE)) {
   };
 }
 
-it("enforces pre-send task/device authority, projects inbound reply blocks on unilateral dispatch, and clears on explicit recovery", async () => {
+it.each([
+  [null, "ask"],
+  ["auto", "auto"],
+  ["bypassPermissions", "ask"]
+] as const)("enforces pre-send task/device authority, projects inbound reply blocks on unilateral dispatch, and clears on explicit recovery (saved %s)", async (saved, expected) => {
   let resolveLeadTurn!: () => void;
   const leadTurnHold = new Promise<void>(resolve => { resolveLeadTurn = resolve; });
   let markLeadTurnStarted!: () => void;
@@ -93,7 +99,10 @@ it("enforces pre-send task/device authority, projects inbound reply blocks on un
     }
   }(PI_LIKE_PROFILE);
   const a = await createNode(aAdapter);
-  const b = await createNode();
+  const b = await createNode(new FakeBackendAdapter({
+    ...PI_LIKE_PROFILE,
+    capabilities: PI_LIKE_PROFILE.capabilities.map(item => item.key === "permission.modes" ? { ...item, options: ["ask", "auto"] } : item)
+  }));
   cleanups.push(resolveLeadTurn);
   const { goal } = a.manager.createGoal({
     operationId: "goal-reply-access",
@@ -117,17 +126,25 @@ it("enforces pre-send task/device authority, projects inbound reply blocks on un
   a.store.setDeviceRemoteControlEnabled(agent.deviceId, true);
 
   const peers = new DevicePeerOwner({ store: a.store });
-  const settings = new HostedAgentSettings(b.store);
+  const nodeId = "lead-node";
+  const executionId = "execution-node";
   const target = b.store.getTarget("target-one");
   const backend = b.store.getBackend(target.descriptor.backendId).descriptor;
   const model = backend.models[0]!;
+  const runtime = new HostedAgentRuntime({
+    store: b.store, nodeId: executionId, root: b.root, artifactCapacityBytes: 1024, connections: new ConnectionManager(b.store),
+    factories: [{ backendId: backend.id, providerIds: () => [model.providerId], models: () => [model],
+      create: () => { throw new Error("Reading a Worker catalog must not open another session."); } }]
+  });
+  cleanups.push(() => runtime.close());
+  const settings = runtime.settings;
   let updated = settings.update({ kind: "remote_control", enabled: true }, 0n);
   updated = settings.update({ kind: "provider", backendId: backend.id, providerId: model.providerId, enabled: true }, updated.revision);
   settings.update({ kind: "model_access", backendId: backend.id, providerId: model.providerId, modelIds: [model.modelId] }, updated.revision);
 
-  const nodeId = "lead-node";
-  const executionId = "execution-node";
-  const owner = new PairedWorkerController(a.store, peers, a.manager, () => DEFAULT_COLLABORATION_SETTINGS, nodeId, a.host);
+  let preference: "auto" | "bypassPermissions" | null = saved;
+  const owner = new PairedWorkerController(a.store, peers, a.manager,
+    () => ({ ...DEFAULT_COLLABORATION_SETTINGS, defaultWorkerPermissionMode: preference }), nodeId, a.host);
   cleanups.push(async () => {
     await owner.close();
     peers.shutdown();
@@ -137,7 +154,7 @@ it("enforces pre-send task/device authority, projects inbound reply blocks on un
   const execution = new PairedWorkerExecution(executionId, settings, b.host);
   execution.recoverAfterBackendStartup();
   const port = withCollaborationWorkerCatalog(
-    { invoke: async () => { throw new Error("Unexpected native catalog call"); }, retire: async () => {} },
+    createHostedAgentPeerPort(runtime, nodeId),
     executionId,
     settings,
     { owner: execution, controllerServerId: nodeId },
@@ -257,7 +274,8 @@ it("enforces pre-send task/device authority, projects inbound reply blocks on un
   const freshRoute = refreshedList.devices[0]!.route!;
 
   // Case 2a: Unilateral send succeeds while A.remoteControlEnabled === false, projecting REMOTE_CONTROL block!
-  const createdToolResult = await leadTools.call(
+  const revision = a.store.getCollaborationGoal(goal.id).revision.toString();
+  const open = () => leadTools.call(
     "create_paired_worker",
     {
       device: {
@@ -268,7 +286,7 @@ it("enforces pre-send task/device authority, projects inbound reply blocks on un
         routeGeneration: freshRoute.routeGeneration.toString(),
       },
       project: projectSpec,
-      expected_goal_revision: a.store.getCollaborationGoal(goal.id).revision.toString(),
+      expected_goal_revision: revision,
       label: "Builder",
       role: "Build",
       assignment: "Run checks",
@@ -277,12 +295,20 @@ it("enforces pre-send task/device authority, projects inbound reply blocks on un
     { ...toolContext, effectIdentity: "b".repeat(64) },
     signal(),
   );
+  const createdToolResult = await open();
   expect(dispatchedCommands).toBe(1);
   expect(createdToolResult).toMatchObject({ reply_access_block: "remote-control" });
   expect(deviceInboundReplyBlockReason(a.store, controller.deviceId, agent.deviceId)).toBe("remote_control");
 
   const receiptsOff = readWorkerDispatches(a.store, a.leadSessionId, BigInt(a.leadGeneration), [run.id], new Set([goal.id]));
   expect(receiptsOff).toHaveLength(1);
+  const worker = (await owner.readGoal(controller, goal.id, a.leadSessionId, signal())).pairedWorkers![0]!;
+  expect(worker.openedProfile?.permissionMode).toBe(contract.pairedWorkerPermissionModes[expected]);
+  expect(b.store.getSession(worker.sessionId).descriptor.permissionMode).toBe(expected);
+  preference = saved === "auto" ? null : "auto";
+  expect(await open()).toMatchObject({ worker: { workerId: worker.workerId, sessionId: worker.sessionId } });
+  expect(dispatchedCommands).toBe(1);
+  expect(b.store.getSession(worker.sessionId).descriptor.permissionMode).toBe(expected);
   expect(receiptsOff[0]).toMatchObject({
     deviceId: agent.deviceId,
     delivered: true,

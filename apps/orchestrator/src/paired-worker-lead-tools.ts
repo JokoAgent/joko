@@ -116,7 +116,7 @@ export class PairedWorkerLeadTools {
         expectedRevision: { value: BigInt(selection.expected_revision) },
         action: selection.action === "send" || selection.action === "interrupt" ? { case: selection.action, value: selection.message! } : { case: selection.action, value: true } }) };
     } else throw new Error("Unknown paired Worker action.");
-    const result = await this.controller.manage(owner.connection, request, signal, assertCurrent);
+    const result = await this.controller.manage(owner.connection, request, signal, assertCurrent, "lead-tool");
     assertCurrent();
     const dispatched = managedAction === "send" || managedAction === "interrupt";
     if ((dispatched || name === "create_paired_worker") && result.worker?.sessionId) {

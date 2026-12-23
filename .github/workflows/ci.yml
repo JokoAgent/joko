@@ -455,7 +455,7 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-partner-group-roster.test.ts src/mobile-partner-roster.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-session-tasks.test.ts src/partner-session-task-group-publisher.test.ts -t 'settles safety policy refusals|keeps refusal receipts|persists multipart terminal output|releases completion notification ownership'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-group-runtime.test.ts src/partner-manager.test.ts src/connect-services.audit.test.ts -t 'admits only an authored Partner starter|authenticates the generated group HTTP service|primes the private owner|soft-deletes welcome-only|keeps imported history beyond|keeps imported history when'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts src/paired-worker-reply-access.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.task-activity.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/sidebar-layout.test.ts -t "shows a Lead's running Worker|shares the 500ms done visibility gate"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx src/mobile-home-surfaces.test.ts -t 'keeps the original unread dot|retains an unread|shows unread task attention'

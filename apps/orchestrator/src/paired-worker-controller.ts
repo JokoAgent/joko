@@ -271,7 +271,8 @@ export class PairedWorkerController {
     return observations;
   }
 
-  async manage(actor: ConnectionRecord, request: contract.ManagePairedWorkerRequest, signal: AbortSignal, assertContext?: () => void) {
+  async manage(actor: ConnectionRecord, request: contract.ManagePairedWorkerRequest, signal: AbortSignal, assertContext?: () => void,
+    source: "owner" | "lead-tool" = "owner") {
     signal = AbortSignal.any([signal, this.#lifetime.signal]);
     const assertCaller = () => {
       assertContext?.(); signal.throwIfAborted();
@@ -294,18 +295,28 @@ export class PairedWorkerController {
       : this.goals.captureLeadForExecutionDevice(request.goalId, request.callerLeadSessionId);
     const assertCurrent = () => { assertCaller(); assertLead(); };
     const directoryOpen = request.command.case === "openInDirectory" ? request.command.value : undefined;
-    if (!receipt && directoryOpen) {
-      pairedWorkerDirectory.parse(directoryOpen.workingDirectory);
-      const { device, project } = directoryOpen.open ?? {};
-      if (!device || !project) throw new StoreError("Choose the execution computer and its project before selecting a directory.");
+    const opening = request.command.case === "open" ? request.command.value : directoryOpen?.open;
+    // Older panel clients omit the mode to request Ask. Only the Lead tool delegates
+    // selection to the owner preference, and a replay keeps the admitted project.
+    const preference = !receipt && opening && source === "lead-tool" ? this.readSettings().defaultWorkerPermissionMode : undefined;
+    const preferred = preference === "auto" || preference === "bypassPermissions" ? preference : undefined;
+    let defaultMode: contract.PairedWorkerPermission = "ask";
+    if (!receipt && (directoryOpen || preferred)) {
+      if (directoryOpen) pairedWorkerDirectory.parse(directoryOpen.workingDirectory);
+      const { device, project } = opening ?? {};
+      if (!device || !project) throw new StoreError("Choose the execution computer and its project.");
       const available = await listCollaborationExecutionTargets(this.peers, actor, create(contract.ListCollaborationExecutionTargetsRequestSchema, {
         device, goalId: request.goalId, callerLeadSessionId: request.callerLeadSessionId
       }), signal, assertCurrent);
       assertCurrent();
-      if (!available.supportsWorkerDirectory || available.catalog?.serverId !== project.serverId
-        || !available.catalog.targets.some(target => target.targetId === project.targetId && target.revision?.value === project.targetRevision?.value
-          && target.backendId === project.backendId && target.backendGeneration === project.backendGeneration)) {
-        throw new CollaborationGoalManagerError(contract.PAIRED_WORKER_SELECTION_CHANGED_CODE, "The selected execution project cannot confirm this directory choice.");
+      const selected = available.catalog?.targets.find(target => target.targetId === project.targetId && target.revision?.value === project.targetRevision?.value
+        && target.backendId === project.backendId && target.backendGeneration === project.backendGeneration);
+      if (directoryOpen && !available.supportsWorkerDirectory || available.catalog?.serverId !== project.serverId || !selected) {
+        throw new CollaborationGoalManagerError(contract.PAIRED_WORKER_SELECTION_CHANGED_CODE, "The execution computer cannot confirm this project or directory choice.");
+      }
+      if (preferred && selected.permissionModes.includes(contract.pairedWorkerPermissionModes[preferred])
+        && this.readSettings().defaultWorkerPermissionMode === preferred) {
+        defaultMode = preferred;
       }
     }
     const intent = !receipt && request.command.case === "update"
@@ -315,8 +326,7 @@ export class PairedWorkerController {
       assertCurrent();
       const saved = originalReceipt();
       if (saved) return saved.workerId;
-      const worker = directoryOpen?.open ? this.#open(actor, request, directoryOpen.open, directoryOpen.workingDirectory)
-        : request.command.case === "open" ? this.#open(actor, request, request.command.value)
+      const worker = opening ? this.#open(actor, request, opening, defaultMode, directoryOpen?.workingDirectory)
         : request.command.case === "update" ? this.#update(actor, request, request.command.value, intent) : undefined;
       if (!worker) throw new StoreError("Unknown Worker command.");
       this.store.setSetting("service", receipts, request.operationId, { workerId: worker.workerId, controllerDeviceId: actor.deviceId, bodyHash,
@@ -513,7 +523,8 @@ export class PairedWorkerController {
     this.#enqueueReport(this.host, worker, query.operationId, key, body, check);
   }
 
-  #open(actor: ConnectionRecord, request: contract.ManagePairedWorkerRequest, open: contract.OpenPairedWorker, workingDirectory?: string): OutgoingPairedWorker {
+  #open(actor: ConnectionRecord, request: contract.ManagePairedWorkerRequest, open: contract.OpenPairedWorker,
+    defaultMode: contract.PairedWorkerPermission, workingDirectory?: string): OutgoingPairedWorker {
     const goal = this.store.getCollaborationGoal(request.goalId), project = open.project;
     if (!project || !open.device) throw new StoreError("The selected execution project is missing.");
     const leadProject = this.store.getTarget(goal.targetId);
@@ -541,7 +552,7 @@ export class PairedWorkerController {
     const team = local.filter(worker => worker.goalId === goal.id && worker.status !== "archived");
     const other = paired.filter(({ worker }) => worker.goalId === goal.id && worker.state !== "archived" && worker.state !== "released" && !worker.openingRejected);
     if (goal.maximumWorkers !== undefined && team.length + other.length >= goal.maximumWorkers) throw new StoreError("The Goal reached its worker limit.");
-    const mode = project.permissionMode === undefined ? "ask" : contract.pairedWorkerPermission(project.permissionMode);
+    const mode = project.permissionMode === undefined ? defaultMode : contract.pairedWorkerPermission(project.permissionMode);
     const speed = contract.decodeModelSpeed(project);
     let partner: PairedWorkerProject["partner"];
     if (project.partner) {
