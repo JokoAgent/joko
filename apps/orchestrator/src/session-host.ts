@@ -128,7 +128,7 @@ import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_D
 import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoff, estimateSessionHandoffTokens, fitSessionHandoffForInput, isPureControlSlashCommand, preservesLeadingSlashCommand, sessionHandoffMessages, shouldReplaceParkedHandoff, trailingSessionHandoff } from "./session-handoff-text.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
-import { boundOneShotScheduleProvider, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
+import { boundOneShotScheduleProvider, scheduleExtensionSnapshot, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 import type { ProviderGroupSessionPort, ProviderGroupRecoveryLease, ProviderGroupRecoveryHandoff } from "./provider-group-service.js";
 import type { ProviderGroupAssignment } from "./provider-group-router.js";
@@ -182,7 +182,7 @@ import { activeNativeTimeline } from "./snapshot-projector.js";
 import { policySnapshotFor } from "./policy-settings.js";
 import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL, type OrdinaryMemoryIndex } from "./maker-memory.js";
 import { ordinaryMemoryTarget, projectMemoryPolicy, savedMemoryProjects } from "./memory-projects.js";
-import { PRIVATE_WORKER_RESOURCES_KEY } from "./collaboration-partners.js";
+import { assignedPartner, PRIVATE_WORKER_RESOURCES_KEY } from "./collaboration-partners.js";
 import { isCollaborationWorkerSession, sessionBindingKey as pairedWorkerSessionBindingKey } from "./paired-worker-binding.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprovalPolicy, contactsToolEffect, isReadOnlyComputerToolCall } from "@joko/core";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
@@ -5281,11 +5281,21 @@ export class SessionHost {
     readonly quietArchiveSince?: bigint;
   }): OperationExecution<EnqueueResult> {
     const sessionId = input.sessionId;
-    const session = this.#store.getSession(sessionId).descriptor;
+    const stored = this.#store.getSession(sessionId);
+    const session = stored.descriptor;
     this.assertBackendAdmissionOpen(session.backendId);
     this.assertSessionNotPendingScheduleDeletion(sessionId);
     this.assertMessageDeletionAdmission(sessionId);
     const savedOverrides = scheduleTurnOverrides(input.schedule.executionSnapshot);
+    if (scheduleExtensionSnapshot(input.schedule.executionSnapshot).followPullRequest !== undefined) {
+      if (input.schedule.sessionId !== sessionId || !this.canFollowPullRequestInTask(stored, "schedule")) {
+        throw new StoreError("The pull request watch lost its original task before admission.");
+      }
+      if (this.#store.findCollaborationWorkerBySession(sessionId) && savedOverrides?.permissionMode !== undefined
+        && savedOverrides.permissionMode !== session.permissionMode) {
+        throw new StoreError("A pull request watch cannot change the worker's permission mode.");
+      }
+    }
     let overrides = savedOverrides;
     const snapshot = input.schedule.executionSnapshot;
     const groupId = isRecord(snapshot) && typeof snapshot["taskModelGroupId"] === "string" ? snapshot["taskModelGroupId"] : undefined;
@@ -14348,12 +14358,35 @@ export class SessionHost {
     };
   }
 
-  canFollowPullRequestInTask(stored: StoredSession): boolean {
+  canFollowPullRequestInTask(stored: StoredSession, scope: "read" | "schedule" = "read"): boolean {
     const sessionId = stored.descriptor.id;
+    const worker = this.#store.findCollaborationWorkerBySession(sessionId);
+    if (worker) {
+      // Only a saved PR watch may use a live local worker. This must not
+      // authorize arbitrary github.read calls from the worker or a script.
+      if (scope !== "schedule" || worker.runtimeReleased || worker.sessionId !== sessionId
+        || !["idle", "queued", "running", "completed", "failed"].includes(worker.status)
+        || this.#store.sessionCreationServiceKind(sessionId) !== "collaboration"
+        || this.#store.findSetting("service", sessionId, pairedWorkerSessionBindingKey)
+        || assignedPartner(this.#store, worker.id) !== undefined) return false;
+      const goal = this.#store.findCollaborationGoal(worker.goalId);
+      if (!goal || goal.status !== "active" || assignedPartner(this.#store, goal.id) !== undefined) return false;
+      for (const [member, id] of [[worker, sessionId], [goal, goal.leadSessionId]] as const) {
+        const session = this.#store.findSession(id)?.descriptor;
+        const target = this.#store.findTarget(member.targetId);
+        if (!session || session.hidden || session.archived || session.deletedAt !== undefined || session.remoteWorkspace
+          || session.derivationOrigin?.sideChat || session.automationOrigin || session.worktree?.state === "preserved"
+          || !target?.descriptor.trusted || target.descriptor.remoteWorkspace || isTargetDeleted(target)
+          || session.targetId !== member.targetId || session.backendId !== member.backendId || session.binding.generation !== member.sessionGeneration
+          || this.#store.getBackend(member.backendId).descriptor.instanceGeneration !== member.backendInstanceGeneration
+          || isExtensionTaskControlled(this.#store, id) || this.#partnerSessionPolicy(id) || this.#store.findSessionRuntimePolicy(id)
+          || readProvisionalSession(this.#store, id) || readPersonalDevelopmentPurpose(this.#store, id)) return false;
+      }
+      return true;
+    }
     return this.isOrdinarySession(stored, true)
       && readProvisionalSession(this.#store, sessionId) === undefined
-      && readPersonalDevelopmentPurpose(this.#store, sessionId) === undefined
-      && this.#store.findCollaborationWorkerBySession(sessionId) === undefined;
+      && readPersonalDevelopmentPurpose(this.#store, sessionId) === undefined;
   }
 
   private isOrdinarySession(stored: StoredSession, allowArchived = false, allowScheduled = false): boolean {

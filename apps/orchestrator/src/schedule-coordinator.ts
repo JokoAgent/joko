@@ -546,7 +546,7 @@ export class ScheduleCoordinator {
 
   canFollowPullRequestInTask(sessionId: string): boolean {
     const session = this.#store.findSession(sessionId);
-    return this.pullRequestFollowAvailable() && session !== undefined && this.#host.canFollowPullRequestInTask(session);
+    return this.pullRequestFollowAvailable() && session !== undefined && this.#host.canFollowPullRequestInTask(session, "schedule");
   }
 
   /**
@@ -1075,6 +1075,13 @@ export class ScheduleCoordinator {
     };
     if (!projectIsTrusted()) return projectTrustFailed();
 
+    if (extension.followPullRequest && (!schedule.sessionId || !this.canFollowPullRequestInTask(schedule.sessionId))) {
+      this.recordPreSessionOutcome({ schedule, operationId, runId, scheduledAt,
+        ...(nextRunAt === undefined ? {} : { nextRunAt }), status: "failed",
+        detail: { reason: "The original pull request watch is no longer authorized.", costAttribution: "zero" } });
+      return { runId, status: "failed" };
+    }
+
     let subscription: NativeSubscriptionAuthority | undefined;
     if (boundOneShotScheduleProvider(schedule) !== undefined) {
       let accountMatches = false;
@@ -1147,6 +1154,9 @@ export class ScheduleCoordinator {
       return { runId, status: "aborted" };
     }
     const assertTriggerCurrent = () => {
+      if (extension.followPullRequest && (!schedule.sessionId || !this.canFollowPullRequestInTask(schedule.sessionId))) {
+        throw new Error("The pull request watch lost its original task.");
+      }
       assertOccurrenceCurrent?.();
       subscription?.assertCurrent();
       assertProjectTrust();

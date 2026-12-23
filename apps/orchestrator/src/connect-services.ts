@@ -28203,8 +28203,8 @@ async function validateScheduleWorkspaceEligibility(
       throw invalidArgument("Pull request following is unavailable on this node.");
     }
     const session = schedule.sessionId === undefined ? undefined : dependencies.store.findSession(schedule.sessionId);
-    if (session === undefined || !dependencies.sessionHost.canFollowPullRequestInTask(session)) {
-      throw invalidArgument("Select an ordinary task owned by this node to follow a pull request.");
+    if (session === undefined || !dependencies.sessionHost.canFollowPullRequestInTask(session, "schedule")) {
+      throw invalidArgument("Select an ordinary task or an active local worker to follow a pull request.");
     }
   }
   const hook = extension.preRunHook;

@@ -87,7 +87,7 @@ export class SchedulePullRequestAuthorization implements CodeHostSessionAuthoriz
     const reference = parseCodeHostPullRequestReference(rule.url);
     if (reference === undefined || reference.webUrl !== rule.url) return undefined;
     const session = this.store.findSession(schedule.sessionId);
-    if (session === undefined || !this.host.canFollowPullRequestInTask(session) ||
+    if (session === undefined || !this.host.canFollowPullRequestInTask(session, "schedule") ||
       !this.store.scheduleMatchesSession(schedule, session.descriptor)) return undefined;
     return {
       schedule, rule, reference,

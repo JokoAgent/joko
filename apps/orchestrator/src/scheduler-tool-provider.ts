@@ -632,7 +632,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       throw new SchedulerToolError("INVALID_ARGS", "Choose a recurring schedule to check a GitLab merge request.");
     }
     if (!this.#coordinator()?.canFollowPullRequestInTask?.(draft.sessionId)) {
-      throw new SchedulerToolError("UNAVAILABLE", "Pull request following requires an ordinary task on a node with a code host provider.");
+      throw new SchedulerToolError("UNAVAILABLE", "Pull request following requires an ordinary task or active local worker on a node with a code host provider.");
     }
   }
 

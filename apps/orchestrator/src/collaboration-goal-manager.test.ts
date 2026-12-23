@@ -7,6 +7,7 @@ import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { createInProcessDevicePeerHarness, NodeDevicePeerAgentExecutor } from "@joko/device-peer";
 import { activePairedWorkerCount, PairedWorkerController, pairedWorkers } from "./paired-worker-controller.js";
+import { SchedulePullRequestAuthorization } from "./schedule-pull-request-watcher.js";
 import { PairedWorkerExecution, incomingPairedWorker } from "./paired-worker-execution.js";
 import { listCollaborationExecutionTargets, withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
@@ -597,6 +598,46 @@ describe("CollaborationGoalManager", () => {
     expect(() => send("report-stale")).toThrow();
     expect(store.listQueueItems({ sessionId: leadSessionId }).map(item => item.id)).toEqual([receipt.queueItemId]);
   });
+  it("authorizes a saved PR watch only for the current local worker and never grants general script reads", async () => {
+    const { store, host, manager, leadSessionId, leadGeneration } = await createFixture();
+    const goal = manager.createGoal({ operationId: "pr-goal", leadSessionId, expectedSessionGeneration: leadGeneration,
+      title: "PR review", objective: "Track the pull request." }).goal;
+    const { worker } = await manager.createWorker(workerInput(goal.id, goal.revision, leadSessionId, {
+      operationId: "pr-worker", label: "Reviewer", role: "review", assignment: ""
+    }));
+    const current = () => store.getSession(worker.sessionId!);
+    const canWatch = () => host.canFollowPullRequestInTask(current(), "schedule");
+    expect(host.canFollowPullRequestInTask(current())).toBe(false);
+    expect(canWatch()).toBe(true);
+    const watch = store.upsertSchedule({
+      id: "worker-watch", name: "Review PR", kind: "manual", timezone: "UTC", enabled: true,
+      sessionMode: "bound", sessionId: worker.sessionId!, targetId: worker.targetId, backendId: worker.backendId,
+      prompt: { text: "Check PR", images: [], files: [], mentions: [], disposition: "prompt" },
+      overlapPolicy: "skip", misfirePolicy: "skip",
+      executionSnapshot: { scheduler: { format: 1, silentWhenIdle: false, notify: { desktop: false }, executionMode: "agent",
+        followPullRequest: { url: "https://github.com/acme/app/pull/42", change: "any" } } }
+    });
+    const authority = new SchedulePullRequestAuthorization(store, host, Date.now);
+    const { reference } = authority.current(watch.id)!;
+    const grant = authority.authorize(watch.id, reference)!;
+    expect(authority.isCurrent(grant, reference)).toBe(true);
+    expect(authority.authorize(watch.id, { ...reference, webUrl: "https://github.com/acme/app/pull/43" })).toBeUndefined();
+    store.updateSession(leadSessionId, { archived: true });
+    expect(canWatch()).toBe(false);
+    expect(authority.isCurrent(grant, reference)).toBe(false);
+    store.updateSession(leadSessionId, { archived: false });
+    expect(canWatch()).toBe(true);
+    const released = await manager.releaseWorker({ operationId: "pr-release", workerId: worker.id, callerLeadSessionId: leadSessionId,
+      expectedRevision: worker.revision, expectedSessionGeneration: worker.sessionGeneration! });
+    expect(released.worker.runtimeReleased).toBe(true);
+    expect(canWatch()).toBe(false);
+    expect(authority.isCurrent(grant, reference)).toBe(false);
+    expect(() => host.enqueueScheduledInput({ operationId: "released-watch", schedule: watch, sessionId: worker.sessionId!,
+      scheduledAt: Date.now(), pullRequestUrl: reference.webUrl })).toThrow(/lost its original task/);
+    expect(store.listQueueItems({ sessionId: worker.sessionId! })).toEqual([]);
+    expect(host.canFollowPullRequestInTask(current())).toBe(false);
+  });
+
   it("creates a ready worker with no initial input and never dispatches edited metadata during recovery", async () => {
     const fixture = await createFixture();
     const goal = fixture.manager.createGoal({ operationId: "ready-goal", leadSessionId: fixture.leadSessionId,
