@@ -1,5 +1,5 @@
 import { isPartnerGroupNoReplyText, redactSecrets } from "@joko/core";
-import { MessagingTransportError, taskSubmissionAnswers, type FeishuTaskControls, type FeishuTaskSubmission } from "@joko/messaging";
+import { FeishuTaskPermissionError, MessagingTransportError, taskSubmissionAnswers, type FeishuTaskControls, type FeishuTaskSubmission } from "@joko/messaging";
 import {
   AuthorizationError, isTargetDeleted, operationBodyHash, scheduleDeliveryDefinition, scheduleDeliveryGrantKey,
   scheduleDeliveryKinds, StoreError, type ConnectionRecord, type MessagingDeliveryRecord, type OperationalStore,
@@ -99,6 +99,7 @@ function taskCards(job: Job): readonly ScheduleCardRecord[] {
  * in its admission transaction. Recovery never infers consent from old runs. */
 export class ScheduleResultDelivery {
   readonly #cardCalls = new Set<string>();
+  readonly #permissionReminders = new Map<string, number>();
   #pruneAt = 0;
   constructor(
     private readonly store: OperationalStore,
@@ -398,6 +399,21 @@ export class ScheduleResultDelivery {
     });
   }
 
+  #permissionReminder(route: ScheduleResultRoute, error: FeishuTaskPermissionError): ScheduleCardError {
+    const now = this.now();
+    for (const [key, until] of this.#permissionReminders) {
+      if (until <= now) this.#permissionReminders.delete(key);
+    }
+    // The route key binds the original conversation, credential generation,
+    // sender and task. One permission must not suppress guidance for another.
+    const key = route.key + ":" + error.permission;
+    const repeat = this.#permissionReminders.has(key);
+    if (!repeat) this.#permissionReminders.set(key, now + 86_400_000);
+    const fallback = "The card operation was refused. Finish the reply in text. 卡片操作被拒绝，请用文字回复。";
+    return new ScheduleCardError(error.permission === "group" ? "CARD_GROUP_PERMISSION_MISSING" : "CARD_PERMISSION_MISSING",
+      repeat ? fallback : `${error.guidance} ${fallback}`);
+  }
+
   async #applyCard(job: Job, input: ScheduleCardInput, signal: AbortSignal, assertCurrent: () => void, terminal: boolean) {
     if (this.#cardCalls.has(job.runId)) throw new ScheduleCardError("CARD_OPERATION_PENDING", "A task card operation is already in progress.");
     if (!this.channels) throw new ScheduleCardError("CARD_SCOPE_UNAVAILABLE", "Messaging is unavailable.");
@@ -426,13 +442,25 @@ export class ScheduleResultDelivery {
     try {
       const response = await this.channels.applyScheduleCard(job.route, job.route.recipientSessionId ?? job.sessionId,
         request.change, lifetime, current);
+      // The write may have landed. A retired grant cannot adopt this receipt
+      // or install callbacks, nor can a later run safely repeat the write.
+      try { current(); }
+      catch { throw new MessagingTransportError("cancelled", "Task card route changed.", { effect: "unknown", retryable: false }); }
       const card = request.record("sent", response);
       this.#saveCard(job, card, expected, input.controls);
+      if (input.op === "create") {
+        this.#permissionReminders.delete(job.route.key + ":card");
+        this.#permissionReminders.delete(job.route.key + ":group");
+      }
       return { cardId: card.id, revision: card.revision };
     } catch (error) {
       if (error instanceof MessagingTransportError && error.options.effect === "none" || error instanceof ScheduleCardError) {
         const state = error instanceof ScheduleCardError || error.code === "cancelled" ? "blocked" : "failed";
         this.#saveCard(job, request.record(state), expected);
+        if (error instanceof FeishuTaskPermissionError && !terminal) {
+          current();
+          throw this.#permissionReminder(job.route, error);
+        }
         throw new ScheduleCardError("CARD_UPDATE_REFUSED", "The task card was refused. Check the original conversation and card write permission.");
       }
       throw new ScheduleCardError("CARD_DELIVERY_UNKNOWN", "The task card may have changed. Do not retry this operation.");

@@ -27,6 +27,29 @@ const topicAddress: MessagingAddress = {
 };
 
 describe("FeishuApi", () => {
+  it.each(["feishu", "lark"] as const)("separates %s group and CardKit permissions without copying provider diagnostics", async service => {
+    const refusal = { code: 99991672, msg: APP_SECRET, error: { permission_violations: [
+      { subject: "im:chat" }, { subject: "im:chat:readonly" }, { subject: APP_SECRET }, { subject: "https://example.com" }
+    ] } };
+    const isInChat = vi.fn().mockResolvedValueOnce(refusal).mockResolvedValue({ code: 0, data: { is_in_chat: true } });
+    const request = vi.fn().mockRejectedValueOnce({ response: { status: 403, data: { code: 99991672, msg: APP_SECRET } } })
+      .mockResolvedValueOnce({ code: 300301, msg: "denied" });
+    const api = new FeishuApi({ appId: "cli_1234567890abcdef", appSecret: APP_SECRET, service,
+      client: { request, im: { v1: { chatMembers: { isInChat } } } } as unknown as Lark.Client });
+    const start = () => api.applyTaskCard({ ...topicAddress, channel: service }, { op: "create", operationId: "a".repeat(32),
+      revision: 1, text: "Working", streaming: false }, new AbortController().signal, () => undefined);
+    const root = service === "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn";
+    const group = await start().catch((error: unknown) => error);
+    expect(group).toMatchObject({ permission: "group", options: { effect: "none", retryable: false },
+      guidance: expect.stringContaining(root + "/app/cli_1234567890abcdef/auth?q=im%3Achat%3Areadonly&") });
+    expect(JSON.stringify(group)).not.toContain(APP_SECRET);
+    expect(JSON.stringify(group)).not.toContain("example.com");
+    expect(request).not.toHaveBeenCalled();
+    await expect(start()).rejects.toMatchObject({ permission: "card", options: { effect: "none", retryable: false },
+      guidance: expect.stringContaining(root + "/app/cli_1234567890abcdef/auth?q=cardkit%3Acard%3Awrite&") });
+    await expect(start()).rejects.not.toHaveProperty("permission");
+  });
+
   it("binds a direct Lark task card to the returned private chat and verifies a missing chat by the exact outgoing message", async () => {
     const request = vi.fn().mockResolvedValue({ code: 0, data: { card_id: "card_direct" } });
     const create = vi.fn().mockResolvedValue({ code: 0, data: { message_id: "om_direct" } });

@@ -76,11 +76,32 @@ export interface FeishuApiPort {
   addReaction(messageId: string, emojiType: string, signal?: AbortSignal): Promise<void>;
 }
 
+const membershipScopes = ["im:chat:readonly", "im:chat.group_info:readonly", "im:chat.members:read", "im:chat"] as const;
+
+/** A confirmed permission denial, with no arbitrary strings from the provider. */
+export class FeishuTaskPermissionError extends MessagingTransportError {
+  readonly guidance: string;
+
+  constructor(readonly permission: "card" | "group", service: FeishuService, appId: string, scopes: readonly unknown[]) {
+    super("provider_rejected", "Feishu application permission missing.", { retryable: false, effect: "none" });
+    const scope = permission === "card" ? "cardkit:card:write" : membershipScopes.find(item => scopes.includes(item));
+    const origin = service === "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn";
+    const url = /^cli_[0-9a-f]{16}$/iu.test(appId) && scope
+      ? `${origin}/app/${appId}/auth?q=${encodeURIComponent(scope)}&op_from=openapi&token_type=tenant` : undefined;
+    const permissionName = scope ?? "group membership lookup";
+    const zh = scope ?? "群成员查询";
+    const link = url ? ` [App permissions / 应用权限](${url})` : "";
+    this.guidance = `Ask the app owner to enable ${permissionName} and publish a new version if prompted. 请应用管理员开通${zh}权限，按提示发布新版本。${link}`;
+  }
+}
+
 export class FeishuApi implements FeishuApiPort {
   readonly #appId: string;
+  readonly #service: FeishuService;
   readonly #client: Lark.Client;
 
   constructor(options: FeishuApiOptions) {
+    this.#service = options.service;
     this.#appId = requiredFeishuIdentifier(options.appId, "app", 256);
     this.#client = options.client ?? new Lark.Client({
       appId: this.#appId,
@@ -321,14 +342,29 @@ export class FeishuApi implements FeishuApiPort {
     }, signal);
   }
 
+  async #checkPermission<T>(permission: "group" | "card", request: Promise<T>): Promise<T> {
+    const check = (body: unknown) => {
+      if (!isRecord(body) || body["code"] !== 99991672) return;
+      const violations = recordValue(body["error"])?.["permission_violations"];
+      const scopes = Array.isArray(violations) ? violations.slice(0, 64).map(item => recordValue(item)?.["subject"]) : [];
+      throw new FeishuTaskPermissionError(permission, this.#service, this.#appId, scopes);
+    };
+    const result = await request.catch((error: unknown) => {
+      check(recordValue(recordValue(error)?.["response"])?.["data"]);
+      throw error;
+    });
+    check(result);
+    return result;
+  }
+
   async #verifyMembership(address: MessagingAddress, signal: AbortSignal | undefined, assertCurrent: () => void) {
     assertCurrent();
     if (signal?.aborted) throw cancelledFeishu(false);
     if (address.conversationKind !== "group") return;
     await this.#read(async () => {
-      const membership = await this.#client.im.v1.chatMembers.isInChat({
+      const membership = await this.#checkPermission("group", this.#client.im.v1.chatMembers.isInChat({
         path: { chat_id: feishuPathSegment(address.providerConversationId, "chat") }
-      });
+      }));
       assertBusinessSuccess(membership, "group membership");
       if (membership.data?.is_in_chat !== true) throw providerRejected("Feishu could not verify membership in the selected group.");
     });
@@ -347,7 +383,7 @@ export class FeishuApi implements FeishuApiPort {
       if (Buffer.byteLength(JSON.stringify(data)) > FEISHU_CARD_REQUEST_MAXIMUM_BYTES) throw providerRejected("Task card is too large.");
       assertCurrent();
       return this.#effect(async () => {
-        const response = await this.#client.request<unknown>({ method, url, data });
+        const response = await this.#checkPermission("card", this.#client.request<unknown>({ method, url, data }));
         if (!isRecord(response) || typeof response["code"] !== "number") throw unconfirmedDelivery("Missing task card receipt.");
         assertBusinessSuccess(response, "task card");
         return response["data"];

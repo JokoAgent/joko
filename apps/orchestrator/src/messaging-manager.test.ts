@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 import {
   DiscordApi,
+  FeishuTaskPermissionError,
   MessagingTransportError,
   TelegramTransport,
   normalizeDiscordUpdates,
@@ -3797,7 +3798,7 @@ describe("MessagingManager", () => {
     return { fixture, transport, adapter, enabled };
   }
 
-  async function runningCardSchedule() {
+  async function runningCardSchedule(now = Date.now) {
     const { fixture, transport, adapter } = await connectedFeishuTopic();
     const { store, manager } = fixture;
     const conversation = store.listMessagingConversations({ targetId: "target-one", statuses: ["active"] })
@@ -3806,7 +3807,7 @@ describe("MessagingManager", () => {
     await vi.waitFor(() => fixture.host.assertSessionLifecycleIdle(sessionId));
     const { backendId, targetId } = store.getSession(sessionId).descriptor;
     const service = () => new ScheduleResultDelivery(store, () => undefined, manager, id => id === "desktop"
-      ? { id, deviceId: "device", name: "Desktop", authKeyDigest: "fixture-digest", state: "active", pairedAt: 1, revision: 1n } : undefined);
+      ? { id, deviceId: "device", name: "Desktop", authKeyDigest: "fixture-digest", state: "active", pairedAt: 1, revision: 1n } : undefined, now);
     let delivery = service();
     const schedule = store.upsertSchedule({ id: "card-schedule", name: "Report", backendId, targetId, sessionId,
       sessionMode: "bound", kind: "manual", timezone: "UTC", enabled: true,
@@ -3823,6 +3824,48 @@ describe("MessagingManager", () => {
     });
     return { fixture, transport, adapter, sessionId, service, schedule, runId };
   }
+
+  it("limits scheduled Feishu task card permission reminders per route and reason until expiry or a successful create", async () => {
+    let clock = Date.now();
+    const { transport, sessionId, service, runId } = await runningCardSchedule(() => clock);
+    const delivery = service();
+    const send = (operationId: string) => delivery.taskCard(sessionId, runId, parseScheduleCard({
+      op: "create", operationId, card: { title: "Report" }
+    }), new AbortController().signal, () => undefined);
+    const write = vi.spyOn(transport, "applyTaskCard");
+    const deny = (reason: "card" | "group") => write.mockRejectedValueOnce(
+      new FeishuTaskPermissionError(reason, "feishu", "cli_1234567890abcdef", []));
+    const first = { code: "CARD_PERMISSION_MISSING", message: expect.stringContaining("cardkit:card:write") };
+    deny("card");
+    await expect(send("first")).rejects.toMatchObject(first);
+    await expect(send("first")).rejects.toMatchObject({ code: "CARD_UPDATE_REFUSED" });
+    expect(write).toHaveBeenCalledTimes(1);
+    deny("group");
+    await expect(send("group")).rejects.toMatchObject({ code: "CARD_GROUP_PERMISSION_MISSING", message: expect.stringContaining("group") });
+    clock += 86_400_000 - 1;
+    deny("card");
+    await expect(send("repeat")).rejects.toMatchObject({ code: first.code, message: expect.not.stringContaining("cardkit:") });
+    clock++;
+    deny("card");
+    await expect(send("expired")).rejects.toMatchObject(first);
+    await expect(send("granted")).resolves.toMatchObject({ revision: 1 });
+    deny("card");
+    await expect(send("reset")).rejects.toMatchObject(first);
+  });
+
+  it("keeps a late scheduled Feishu task card response uncertain when its grant was revoked in flight", async () => {
+    const { fixture: { store }, transport, sessionId, service, schedule, runId } = await runningCardSchedule();
+    const delivery = service();
+    const write = vi.spyOn(transport, "applyTaskCard").mockImplementationOnce(async () => {
+      delivery.configure("desktop", schedule, { groupKey: "", channelKey: "" });
+      return { entityId: "retired", messageId: "retired-message" };
+    });
+    await expect(delivery.taskCard(sessionId, runId, parseScheduleCard({ op: "create", operationId: "late",
+      card: { title: "Report" } }), new AbortController().signal, () => undefined))
+      .rejects.toMatchObject({ code: "CARD_DELIVERY_UNKNOWN" });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(store.findScheduleRunByRunId(runId)?.detail).toMatchObject({ resultDelivery: { card: { state: "unknown" } } });
+  });
 
   it("admits a scheduled Feishu task card form exactly once in the original topic after settlement and restart", async () => {
     const { fixture, transport, adapter, service, schedule, sessionId, runId } = await runningCardSchedule();
