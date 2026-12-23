@@ -1,8 +1,8 @@
 import { execFile, spawn, type ChildProcess, type ExecFileException } from "node:child_process";
 import { homedir } from "node:os";
-import { basename, isAbsolute } from "node:path";
+import { basename, isAbsolute, win32 } from "node:path";
 
-import { scheduleCheckDetails, scheduleCheckSucceeded, type ScheduleCheckDiagnosis } from "@joko/contracts";
+import { scheduleCheckDetails, scheduleCheckSucceeded, type ScheduleCheckDiagnosis, type SchedulePrecheckContext } from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
 import { safeComputerEnvironment } from "@joko/tool-computer";
 import type { PiResourceManager } from "./resource-manager.js";
@@ -90,7 +90,7 @@ export interface SchedulePreRunHookInput {
 export type SchedulePreRunHookStatus = "passed" | "skipped" | "failed" | "timed_out" | "aborted";
 export type SchedulePreRunHookDecision = "run" | "skip" | "block";
 
-export interface SchedulePreRunHookResult {
+export interface SchedulePreRunHookResult extends SchedulePrecheckContext {
   readonly status: SchedulePreRunHookStatus;
   readonly decision: SchedulePreRunHookDecision;
   readonly exitCode: number | null;
@@ -350,6 +350,62 @@ function prCheckFailureHint(payload: string): { kind: ScheduleCheckDiagnosis; me
 
 export type ScheduleHookResources = Pick<PiResourceManager, "scheduleHookPluginIssue">;
 
+function precheckScriptName(command: string): string | undefined {
+  const parsed = /^(?:(node|joko-node|python3?|bash|(?:powershell|pwsh)\s+-ExecutionPolicy\s+Bypass\s+-File)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s"']+))$/iu.exec(command.trim());
+  if (!parsed) return undefined;
+  const file = parsed[2] ?? parsed[3] ?? parsed[4]!;
+  if (/[\r\n`$;&|<>]/u.test(file)) return undefined;
+  const runner = parsed[1]?.toLowerCase();
+  const suffix = runner === "node" || runner === "joko-node" ? /\.(?:mjs|js|cjs)$/iu
+    : runner?.startsWith("python") ? /\.py$/iu : runner === "bash" ? /\.sh$/iu
+      : runner ? /\.ps1$/iu : /\.(?:bat|cmd|exe)$/iu;
+  const name = win32.basename(file);
+  return suffix.test(name) && redactSecrets(name) === name ? name : undefined;
+}
+
+function incompletePrecheck(value: unknown): boolean {
+  if (typeof value !== "string" || value.length > 4096) return false;
+  try {
+    const report: unknown = JSON.parse(value);
+    return typeof report === "object" && report !== null && "incomplete" in report && report.incomplete === true
+      && "error" in report && !!report.error;
+  } catch { return false; }
+}
+
+export const PRECHECK_HISTORY_LIMIT = 32;
+
+/** Continuity is established from earlier completed checks of the same schedule, newest first. */
+export function withSchedulePrecheckContext(result: SchedulePreRunHookResult, command: string,
+  previous: readonly { readonly status: string; readonly detail?: unknown }[]): SchedulePreRunHookResult {
+  if (result.decision !== "block" || result.aborted || result.status === "aborted") return result;
+  const code = result.timedOut ? "ETIMEDOUT"
+    : /\bHTTP [45]\d{2}\b/iu.exec(result.stderr)?.[0].toUpperCase()
+      ?? /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOENT|EACCES|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|SyntaxError|TypeError|ReferenceError)\b/u.exec(result.stderr)?.[0]
+      ?? (result.exitCode === null ? undefined : `exit ${result.exitCode}`);
+  let failures: number | undefined = 1;
+  for (const { status, detail } of previous.slice(0, PRECHECK_HISTORY_LIMIT)) {
+    if (!detail || typeof detail !== "object" || !("preRunHook" in detail)) break;
+    const hook = detail.preRunHook;
+    if (!hook || typeof hook !== "object") break;
+    const prior = hook as Record<string, unknown>;
+    if (prior["checkSucceeded"] === true || prior["aborted"] === true) break;
+    if (status === "failed" && prior["decision"] === "block") {
+      const saved = prior["precheckFailures"];
+      if (typeof saved === "number" && Number.isSafeInteger(saved) && saved > 0) {
+        failures += saved;
+        break;
+      }
+    } else if (status !== "skipped" || prior["decision"] !== "skip" || prior["stdoutTruncated"] === true ||
+      !(prior["incompleteCheck"] === true || incompletePrecheck(prior["stdoutSummary"]))) break;
+    if (++failures > PRECHECK_HISTORY_LIMIT) {
+      failures = undefined;
+      break;
+    }
+  }
+  return { ...result, ...scheduleCheckDetails({ ...result, precheckScript: precheckScriptName(command), precheckCode: code,
+    precheckFailures: failures }) };
+}
+
 /** Call after the original authority has been revalidated. A diagnostic can never change a gate's decision. */
 export function withScheduleHookPluginIssue(result: SchedulePreRunHookResult,
   resources: ScheduleHookResources | undefined, input: { backendId: string; targetId: string; command: string }
@@ -386,6 +442,7 @@ export function durableSchedulePreRunHookResult(
 ): Omit<SchedulePreRunHookResult, "stdout" | "stderr" | "spawnError" | "nextCheckAt"> & {
   readonly stdoutSummary?: string;
   readonly stderrSummary?: string;
+  readonly incompleteCheck?: boolean;
 } {
   const stdoutSummary = singleLine(redactHookOutput(result.stdout), 512);
   const stderrSummary = singleLine(redactHookOutput(result.stderr), 512);
@@ -399,6 +456,7 @@ export function durableSchedulePreRunHookResult(
     timedOut: result.timedOut,
     aborted: result.aborted,
     ...(scheduleCheckSucceeded(result) ? { checkSucceeded: true } : {}),
+    ...(result.decision === "skip" && !result.stdoutTruncated && incompletePrecheck(result.stdout) ? { incompleteCheck: true } : {}),
     ...scheduleCheckDetails(result),
     ...(result.error === undefined ? {} : { error: redactHookOutput(result.error).slice(0, 2_048) }),
     ...(stdoutSummary === "" ? {} : { stdoutSummary }),

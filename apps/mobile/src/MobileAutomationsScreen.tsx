@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { timedPullRequestCheck, type ProjectAutomationPreview } from "@joko/contracts";
+import { schedulePrecheckSummary, timedPullRequestCheck, type ProjectAutomationPreview } from "@joko/contracts";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
@@ -1062,6 +1062,7 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
   const result = mobileAutomationRunResult(locale, run);
   const error = run.preRun?.checkDiagnosis
     ? mobileMessage(locale, `automation.check.${run.preRun.checkDiagnosis}`, { plugin: run.preRun.checkPluginName ?? "" }) : run.error;
+  const precheck = schedulePrecheckSummary(run.preRun, count => mobileMessage(locale, "automation.check.streak", { count }));
   return <View accessibilityLabel={mobileMessage(locale, "automation.run.accessibility", { state: stateLabel })}
     style={[styles.card, unread && { borderColor: colors.accent }, { backgroundColor: colors.surface, borderColor: unread ? colors.accent : colors.border }]}>
     <View style={styles.rowBetween}>
@@ -1081,6 +1082,7 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
       value={mobileMessage(locale, `automation.delivery.${run.channelDeliveryState}`)} colors={colors} />}
     {run.cardDeliveryState && <Info label={mobileMessage(locale, "automation.delivery.card")}
       value={mobileMessage(locale, `automation.delivery.${run.cardDeliveryState}`)} colors={colors} />}
+    {precheck ? <Text style={[styles.body, { color: colors.ink }]}>{precheck}</Text> : null}
     {error && <Text accessibilityRole="alert" style={[styles.body, { color: colors.negative }]}>{error}</Text>}
     {run.preRun && <View style={[styles.preRun, { borderColor: colors.border }]}>
       <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.preRun.summary", {

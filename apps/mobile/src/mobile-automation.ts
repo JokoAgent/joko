@@ -1,6 +1,6 @@
 import { decodeModelSpeed, scheduleCheckDetails, scheduleCheckSucceeded, scheduleDeliveryState,
   schedulePullRequestRuleFromProto, schedulePullRequestSkipReason, schedulePullRequestUrl,
-  type ScheduleCheckDiagnosis, type ScheduleDeliveryStatus, type SchedulePullRequestSkipReason } from "@joko/contracts";
+  type ScheduleCheckDiagnosis, type SchedulePrecheckContext, type ScheduleDeliveryStatus, type SchedulePullRequestSkipReason } from "@joko/contracts";
 import {
   PermissionMode,
   ScheduleExecutionMode,
@@ -36,7 +36,7 @@ export interface MobileAutomationMoney {
   readonly estimateReasons: readonly string[];
 }
 
-export interface MobileAutomationPreRun {
+export interface MobileAutomationPreRun extends SchedulePrecheckContext {
   readonly checkSucceeded?: boolean;
   readonly checkDiagnosis?: ScheduleCheckDiagnosis;
   readonly checkPluginName?: string;

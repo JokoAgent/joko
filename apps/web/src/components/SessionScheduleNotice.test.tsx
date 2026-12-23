@@ -167,6 +167,7 @@ describe("session automation history attention", () => {
     const markRead = vi.fn(async () => {});
     const failed = run("9", { sessionId: "", preRunSourceSessionId: "task", readAt: 4, preRun: {
       status: "failed", decision: "block", exitCode: 1, durationMs: 2, checkDiagnosis: "dns",
+      precheckScript: "status.mjs", precheckCode: "ENOTFOUND", precheckFailures: 3,
       stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false
     } });
     const skipped = run("10", { state: "skipped", sessionId: "", preRun: {
@@ -178,6 +179,7 @@ describe("session automation history attention", () => {
     expect(host.textContent).not.toContain("Check DNS");
     await render("gate", [skipped, failed], markRead);
     expect(host.textContent).toContain("Check DNS");
+    expect(host.textContent).toContain("status.mjs · ENOTFOUND · 3 consecutive failures");
     await render("gate", [{ ...failed, preRun: { ...failed.preRun!, checkDiagnosis: "plugin-disabled", checkPluginName: "sample" } }], markRead);
     expect(host.textContent).toContain("disabled plugin sample");
     await renderSchedules("gate", [schedule("other", [healthy]), schedule("schedule", [failed])], markRead);

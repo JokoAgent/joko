@@ -1408,6 +1408,11 @@ message SchedulePreRunResult {
   optional string check_diagnosis = 14;
   // Installed package identity from the local resource owner, never a path.
   optional string check_plugin_name = 15;
+  // Safe snapshot of a blocked check. Never include a path, command line or raw error here.
+  optional string precheck_script = 16;
+  optional string precheck_code = 17;
+  // Absent if the preceding failure streak cannot be determined.
+  optional uint32 precheck_failures = 18;
 }
 
 enum LocalBackendRuntimeState {

@@ -9,6 +9,7 @@ import {
   durableSchedulePreRunHookResult,
   executeSchedulePreRunHook,
   isIndependentPullRequestGate,
+  withSchedulePrecheckContext,
   resolveScheduleHookCommand,
   resolveSchedulePreRunHookTimeout,
   schedulePreRunFailureSummary,
@@ -25,6 +26,34 @@ const payload: SchedulePreRunHookPayload = {
 };
 
 describe("executeSchedulePreRunHook", () => {
+  it("keeps a safe precheck snapshot and counts only the uninterrupted failure streak", () => {
+    const failed = { status: "failed", decision: "block", exitCode: 8, durationMs: 1, stdout: "", stderr: "private HTTP 503 ECONNRESET",
+      stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } as const;
+    const stored = durableSchedulePreRunHookResult(withSchedulePrecheckContext(failed, 'python3 "/private/每日 检查.py"', []));
+    expect(stored).toMatchObject({ precheckScript: "每日 检查.py", precheckCode: "HTTP 503", precheckFailures: 1 });
+    expect(JSON.stringify(stored)).not.toContain("/private/");
+    const skipped = { ...failed, status: "skipped", decision: "skip", exitCode: 2, stdout: '{"incomplete":true,"error":"outage"}' } as const;
+    const incomplete = { status: "skipped", detail: { preRunHook: durableSchedulePreRunHookResult(skipped) } };
+    const prior = { status: "failed", detail: { preRunHook: { ...stored, precheckFailures: 4 } } };
+    const command = "joko-node C:\\private\\checks.mjs";
+    expect(withSchedulePrecheckContext(failed, command, [incomplete, prior])).toMatchObject({
+      precheckScript: "checks.mjs", precheckCode: "HTTP 503", precheckFailures: 6
+    });
+    for (const reset of [
+      { status: "skipped", detail: { preRunHook: { ...incomplete.detail.preRunHook, checkSucceeded: true } } },
+      { status: "skipped", detail: { preRunHook: { ...incomplete.detail.preRunHook, stdoutTruncated: true } } },
+      { status: "success" }, { status: "aborted" }
+    ]) expect(withSchedulePrecheckContext(failed, command, [reset, prior]).precheckFailures).toBe(1);
+    expect(withSchedulePrecheckContext(failed, command, Array(32).fill(incomplete)).precheckFailures).toBeUndefined();
+    expect(withSchedulePrecheckContext({ ...failed, timedOut: true }, command, []).precheckCode).toBe("ETIMEDOUT");
+    expect(withSchedulePrecheckContext({ ...failed, stderr: "ERR_MODULE_NOT_FOUND" }, command, []).precheckCode).toBe("ERR_MODULE_NOT_FOUND");
+    expect(withSchedulePrecheckContext({ ...failed, stderr: "not a code" }, command, []).precheckCode).toBe("exit 8");
+    expect(withSchedulePrecheckContext({ ...failed, aborted: true }, command, []).precheckCode).toBeUndefined();
+    for (const invalid of ["node /private/job.js --token secret", "node a.sh", "node a.js && node b.js", "python3 $PRIVATE.py"]) {
+      expect(withSchedulePrecheckContext(failed, invalid, []).precheckScript).toBeUndefined();
+    }
+  });
+
   it("limits independent PR gates to absolute single commands for the watched repository and number", () => {
     const url = "https://github.com/acme/app/pull/42";
     const directory = join(tmpdir(), "hook tools");

@@ -1,5 +1,6 @@
 import type { JSX, KeyboardEvent, MouseEvent } from "react";
 import { Check, ExternalLink, RotateCw, Trash2 } from "lucide-react";
+import { schedulePrecheckSummary } from "@joko/contracts";
 
 import type { ScheduleRunHistoryView, ScheduleRunMoneyView } from "../model.js";
 import type { Translator } from "./types.js";
@@ -58,6 +59,7 @@ export function ScheduleRunHistoryCard({ run, sessionAvailable, locale, t, pendi
     ? t("scheduler.skip.githubHook")
     : run.pullRequestSkipReason ? t(`scheduler.skip.${run.pullRequestSkipReason}`) : run.resultText;
   const error = run.preRun?.checkDiagnosis ? t(`scheduler.check.${run.preRun.checkDiagnosis}`, { plugin: run.preRun.checkPluginName ?? "" }) : run.error;
+  const precheck = schedulePrecheckSummary(run.preRun, count => t("scheduler.check.streak", { count }));
   return <article
     className={`schedule-history-card${unread ? " is-unread" : ""}`}
     tabIndex={unread ? 0 : undefined}
@@ -89,6 +91,7 @@ export function ScheduleRunHistoryCard({ run, sessionAvailable, locale, t, pendi
       {taskId && !sessionAvailable && <span>{t("scheduler.runTaskUnavailable")}</span>}
     </div>
     {result !== undefined && <p className="schedule-history-card__result">{result}</p>}
+    {precheck && <p>{precheck}</p>}
     {error !== undefined && <p className="danger-text">{error}</p>}
     {run.preRun !== undefined && <details className="schedule-history-card__pre-run">
       <summary>{t("scheduler.preRunResult")}</summary>

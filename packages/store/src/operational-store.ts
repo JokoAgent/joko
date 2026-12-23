@@ -19813,6 +19813,14 @@ export class OperationalStore {
     `).all(scheduleId, normalizeLimit(limit, 100), normalizeOffset(offset)) as Row[]).map(scheduleRunFromRow);
   }
 
+  listEarlierScheduleRuns(scheduleId: string, firedAt: number, limit: number): ScheduleRunRecord[] {
+    this.assertOpen();
+    return (this.database.prepare(`
+      SELECT * FROM schedule_run_history
+      WHERE schedule_id = ? AND fired_at < ? ORDER BY fired_at DESC, id DESC LIMIT ?
+    `).all(scheduleId, firedAt, normalizeLimit(limit, 32)) as Row[]).map(scheduleRunFromRow);
+  }
+
   listQueuedScheduleRuns(): ScheduleRunRecord[] {
     this.assertOpen();
     return (this.database.prepare(

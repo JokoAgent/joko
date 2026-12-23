@@ -6056,6 +6056,7 @@ function scheduleHistoryPreRunResult(value: unknown): contract.SchedulePreRunRes
     decision,
     ...(checkSucceeded ? { checkSucceeded } : {}),
     ...contract.scheduleCheckDetails({ status, decision, aborted: result["aborted"], stdoutTruncated: result["stdoutTruncated"],
+      precheckScript: result["precheckScript"], precheckCode: result["precheckCode"], precheckFailures: result["precheckFailures"],
       checkDiagnosis: result["checkDiagnosis"], checkPluginName: result["checkPluginName"] }),
     ...(typeof exitCode === "number" && Number.isSafeInteger(exitCode) && exitCode >= -2_147_483_648 && exitCode <= 2_147_483_647
       ? { exitCode }

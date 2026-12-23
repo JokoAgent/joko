@@ -87,11 +87,16 @@ describe("mobile Automation projection", () => {
   it("keeps check evidence separate from task execution and ignores malformed or truncated reports", () => {
     const preRun = create(SchedulePreRunResultSchema, {
       status: "failed", decision: "block", exitCode: 1, duration: { seconds: 1n },
-      checkDiagnosis: "auth", checkSucceeded: true
+      checkDiagnosis: "auth", checkSucceeded: true, precheckScript: "check.mjs", precheckCode: "HTTP 403", precheckFailures: 2
     });
     const blocked = run("blocked", { outcome: ScheduleRunOutcome.FAILED, preRunSourceSessionId: "bound", preRun });
     const projected = projectMobileAutomationRun(blocked);
-    expect(projected).toMatchObject({ preRunSourceSessionId: "bound", preRun: { checkDiagnosis: "auth" } });
+    expect(projected).toMatchObject({ preRunSourceSessionId: "bound", preRun: { checkDiagnosis: "auth",
+      precheckScript: "check.mjs", precheckCode: "HTTP 403", precheckFailures: 2 } });
+    preRun.precheckScript = "private/check.mjs";
+    preRun.precheckCode = "secret_response";
+    expect(projectMobileAutomationRun(blocked).preRun?.precheckScript).toBeUndefined();
+    expect(projectMobileAutomationRun(blocked).preRun?.precheckCode).toBeUndefined();
     expect(projected.sessionId).toBeUndefined();
     expect(projected.preRun?.checkSucceeded).toBeUndefined();
     preRun.checkDiagnosis = "custom message";

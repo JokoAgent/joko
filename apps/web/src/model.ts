@@ -2,7 +2,7 @@ import type { JSONContent } from "@tiptap/core";
 import type { PartnerAvatarView, PartnerAvatarInputView } from "./partner-avatar.js";
 import type { SessionWorkingStatus, VoiceDictionaryPeerApi, VoiceInputSaucSettingsView, VoiceInputRecognitionContextView, PartnerWorkbenchRoutine, BackgroundTaskOutput } from "@joko/contracts";
 import type { PartnerLearningFeedbackView, PersonalDevelopmentDoctorRun, PersonalDevelopmentTask, ProviderModelWithdrawalReview } from "@joko/contracts";
-import type { InputContent, SchedulePullRequestRule } from "@joko/contracts";
+import type { InputContent, SchedulePrecheckContext, SchedulePullRequestRule } from "@joko/contracts";
 import type { PersonalDevelopmentApi } from "./personal-development-api.js";
 import type { HostedAgentSettingsApi } from "./hosted-agent-settings.js";
 
@@ -3118,7 +3118,7 @@ export interface ScheduleRunMoneyView {
   readonly estimateReasons: readonly string[];
 }
 
-export interface SchedulePreRunResultView {
+export interface SchedulePreRunResultView extends SchedulePrecheckContext {
   readonly checkSucceeded?: boolean;
   readonly checkDiagnosis?: import("@joko/contracts").ScheduleCheckDiagnosis;
   readonly checkPluginName?: string;

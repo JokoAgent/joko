@@ -462,6 +462,14 @@ describe("MobileAutomationsScreen", () => {
     expect(button(container, "Open Automation Personal reminder").disabled).toBe(false);
   });
 
+  it("shows the captured script, code and streak for the failed precheck in history", () => {
+    native.width = 900;
+    const failed: MobileAutomationRun = { ...interruptedRun, state: "failed", preRun: { ...interruptedRun.preRun!,
+      status: "failed", decision: "block", precheckScript: "watch.mjs", precheckCode: "HTTP 403", precheckFailures: 2 } };
+    const { container } = mount(mobileState({ history: [failed] }));
+    expect(container.textContent).toContain("watch.mjs · HTTP 403 · 2 consecutive failures");
+  });
+
   it("renders grouped filters and uses a narrow list-to-detail selection", async () => {
     native.width = 390;
     const client = mobileClient();

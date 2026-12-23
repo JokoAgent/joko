@@ -19,6 +19,12 @@ export function scheduleCheckPluginName(value: unknown): string | undefined {
     ? value : undefined;
 }
 
+export interface SchedulePrecheckContext {
+  readonly precheckScript?: string;
+  readonly precheckCode?: string;
+  readonly precheckFailures?: number;
+}
+
 export function scheduleCheckDetails(result: {
   readonly status: unknown;
   readonly decision: unknown;
@@ -26,16 +32,36 @@ export function scheduleCheckDetails(result: {
   readonly aborted?: unknown;
   readonly checkDiagnosis?: unknown;
   readonly checkPluginName?: unknown;
-}): { readonly checkDiagnosis?: ScheduleCheckDiagnosis; readonly checkPluginName?: string } {
+  readonly precheckScript?: unknown;
+  readonly precheckCode?: unknown;
+  readonly precheckFailures?: unknown;
+}): SchedulePrecheckContext & { readonly checkDiagnosis?: ScheduleCheckDiagnosis; readonly checkPluginName?: string } {
   if (result.decision !== "block" || result.aborted !== false || (result.status !== "failed" && result.status !== "timed_out")) return {};
+  const { precheckScript, precheckCode, precheckFailures } = result;
+  const context: SchedulePrecheckContext = {
+    ...(typeof precheckScript === "string" && /^[\p{L}\p{N}_. -]{1,128}\.(?:js|mjs|cjs|py|sh|ps1|bat|cmd|exe)$/iu.test(precheckScript)
+      && [...precheckScript].length <= 128 ? { precheckScript } : {}),
+    ...(typeof precheckCode === "string" && /^(?:HTTP [45]\d{2}|exit -?\d{1,10}|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOENT|EACCES|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|SyntaxError|TypeError|ReferenceError)$/u.test(precheckCode)
+      ? { precheckCode } : {}),
+    ...(typeof precheckFailures === "number" && Number.isInteger(precheckFailures) && precheckFailures > 0 && precheckFailures <= 0xffff_ffff
+      ? { precheckFailures } : {})
+  };
   const checkDiagnosis = result.checkDiagnosis;
   if (checkDiagnosis === "plugin-disabled" || checkDiagnosis === "plugin-removed") {
     const checkPluginName = scheduleCheckPluginName(result.checkPluginName);
-    return checkPluginName ? { checkDiagnosis, checkPluginName } : {};
+    return checkPluginName ? { ...context, checkDiagnosis, checkPluginName } : context;
   }
   return result.status === "failed" && result.stdoutTruncated === false &&
     (checkDiagnosis === "auth" || checkDiagnosis === "dns" || checkDiagnosis === "timeout" || checkDiagnosis === "rate-limit")
-    ? { checkDiagnosis } : {};
+    ? { ...context, checkDiagnosis } : context;
+}
+
+export function schedulePrecheckSummary(result: Parameters<typeof scheduleCheckDetails>[0] | undefined,
+  streak: (failures: number) => string): string {
+  if (!result) return "";
+  const { precheckScript, precheckCode, precheckFailures } = scheduleCheckDetails(result);
+  return [precheckScript, precheckCode, precheckFailures && precheckFailures > 1 ? streak(precheckFailures) : undefined]
+    .filter(Boolean).join(" · ");
 }
 
 /** Skip is also used for backoff. Only a complete, explicitly healthy probe clears a precheck failure. */

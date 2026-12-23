@@ -227,13 +227,14 @@ describe("scheduled isolated workspaces", () => {
     const schedule = fixture.store.getSchedule(id);
     const execution = withoutNewWorktree(schedule.executionSnapshot);
     fixture.store.upsertSchedule(worktreeSchedule(id, { sessionMode: "bound", sessionId, expectedRevision: schedule.revision,
-      executionSnapshot: { ...execution, scheduler: { ...(execution["scheduler"] as object), preRunHook: { command: "check", filePath: "" } } } }));
+      executionSnapshot: { ...execution, scheduler: { ...(execution["scheduler"] as object), preRunHook: { command: "node ./private/check.mjs", filePath: "" } } } }));
     const checked = await scheduler.runNowWithResult(id, "bound-precheck");
     expect(checked.status).toBe(status);
     expect(scheduleHookPluginIssue).toHaveBeenCalledTimes(status === "failed" ? 1 : 0);
     if (status === "failed") {
       expect(fixture.store.listScheduleRuns(id).find(run => run.runId === checked.runId)?.detail)
-        .toMatchObject({ preRunSourceSessionId: sessionId, preRunHook: { decision: "block", checkDiagnosis: "plugin-disabled", checkPluginName: "sample" } });
+        .toMatchObject({ preRunSourceSessionId: sessionId, preRunHook: { decision: "block", checkDiagnosis: "plugin-disabled", checkPluginName: "sample",
+          precheckScript: "check.mjs", precheckCode: "exit 1", precheckFailures: 1 } });
     }
     await fixture.host.reconcileScheduledWorktrees();
     expect(fixture.store.getSession(sessionId).descriptor.archived).toBe(status === "skipped");

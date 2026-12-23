@@ -29,6 +29,14 @@ it("keeps an uncertain status card separate from a confirmed text delivery", () 
   expect(render({}, "zh-CN")).not.toContain("任务状态卡");
 });
 
+it("renders only validated precheck context for the original blocked check", () => {
+  const preRun = { decision: "block", status: "failed", durationMs: 1, stdoutTruncated: false, stderrTruncated: false,
+    timedOut: false, aborted: false, precheckScript: "deploy.py", precheckCode: "HTTP 429", precheckFailures: 4 } as const;
+  expect(render({ state: "failed", preRun }, "zh-CN")).toContain("deploy.py · HTTP 429 · 连续失败 4 次");
+  const invalid = render({ state: "failed", preRun: { ...preRun, precheckScript: "/private/token.py", precheckCode: "raw secret", precheckFailures: 0 } });
+  expect(invalid).not.toMatch(/token.py|raw secret|consecutive failures/);
+});
+
 it("opens the original task and shows a localized plugin diagnosis for a blocked gate", () => {
   const html = render({ state: "failed", preRunSourceSessionId: "original-task", error: "fallback",
     preRun: { decision: "block", status: "failed", durationMs: 1, stdoutTruncated: false, stderrTruncated: false,

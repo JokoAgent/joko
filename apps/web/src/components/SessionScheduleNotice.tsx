@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
 import { AlertTriangle, X } from "lucide-react";
+import { schedulePrecheckSummary } from "@joko/contracts";
 import type { ScheduleRunHistoryView, ScheduleView, SessionView, TimelineItemView } from "../model.js";
 import {
   compareScheduleFailureDismissals,
@@ -148,10 +149,12 @@ export function SessionScheduleNotice({
   }, [foreground, ownerId, records, revision, sessionId]);
 
   if (!visible && !readFailed) return <span ref={captureRoot} hidden aria-hidden="true" />;
+  const precheck = schedulePrecheckSummary(latest?.run.preRun, count => t("scheduler.check.streak", { count }));
   return <div ref={captureRoot} className="error-tail-banner" role="status">
     {visible && latest !== undefined && latestFailure !== undefined && <>
       <AlertTriangle aria-hidden="true" />
       <div><strong>{latest.schedule.name} · {t("scheduler.runFailed")}</strong>
+        {precheck && <p>{precheck}</p>}
         {latest.run.preRun?.checkDiagnosis
           ? <p>{t(`scheduler.check.${latest.run.preRun.checkDiagnosis}`, { plugin: latest.run.preRun.checkPluginName ?? "" })}</p>
           : latest.run.error !== undefined && <p>{latest.run.error}</p>}

@@ -34,6 +34,8 @@ import {
   durableSchedulePreRunHookResult,
   executeSchedulePreRunHook,
   isIndependentPullRequestGate,
+  PRECHECK_HISTORY_LIMIT,
+  withSchedulePrecheckContext,
   schedulePreRunFailureSummary,
   schedulePreRunSkipSummary,
   withScheduleHookPluginIssue,
@@ -1489,6 +1491,10 @@ export class ScheduleCoordinator {
         }
       });
       assertCurrent();
+      if (result.decision === "block" && !result.aborted) {
+        result = withSchedulePrecheckContext(result, hook.command,
+          this.#store.listEarlierScheduleRuns(schedule.id, scheduledAt, PRECHECK_HISTORY_LIMIT));
+      }
       result = withScheduleHookPluginIssue(result, this.#hookResources,
         { backendId: schedule.backendId, targetId: schedule.targetId, command: hook.command });
     } catch (error) {
