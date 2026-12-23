@@ -208,7 +208,10 @@ export async function recoverSimulatorApplicationLaunch({ locateProcess, assertC
 export const simulatorApplicationLookupLabels = Object.freeze({
   "installed": "locate-installed-application",
   "after-install-timeout": "locate-application-after-install-timeout",
-  "before-launch-retry": "locate-application-before-launch-retry"
+  "before-launch-retry": "locate-application-before-launch-retry",
+  "pre-ui-build": "locate-pre-ui-build-application",
+  "post-ui-build": "locate-post-ui-build-application",
+  "post-ui-test": "locate-ui-tested-application"
 });
 
 export async function locateInstalledSimulatorApplication({ owner, command, getReceipt, isCurrent, signal, onRetry, phase = "installed" }) {

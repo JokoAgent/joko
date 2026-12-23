@@ -707,16 +707,22 @@ function startWorkspacePdfFixture() {
 }
 
 async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHash, reopenedPid, minimumOsVersion, workspacePdf) {
-  const owner = { udid, bundleId, installedExecutable };
+  const owner = { simulatorUdid: udid, deviceName, bundleId, installedExecutable };
+  const isCurrent = () => udid === owner.simulatorUdid && deviceName === owner.deviceName
+    && bundleId === owner.bundleId && installedExecutable === owner.installedExecutable && !metroClosed;
   const assertIdentity = async (phase) => {
     abort.signal.throwIfAborted();
-    if (udid !== owner.udid || bundleId !== owner.bundleId || installedExecutable !== owner.installedExecutable) {
+    if (!isCurrent()) {
       throw new Error("The owned Simulator application identity changed during UI testing.");
     }
     if (await command("git", ["rev-parse", "HEAD"]) !== expectedSha || await hashFile(join(app, executable)) !== expectedHash) {
       throw new Error("The source or compiled application changed during UI testing; refusing a different artifact identity.");
     }
-    const container = await sim("get_app_container", owner.udid, owner.bundleId, "app");
+    const identityStage = stage;
+    const container = await locateInstalledSimulatorApplication({ owner, command, phase, signal: abort.signal, isCurrent,
+      getReceipt: () => startupCommandReceipts.at(-1),
+      onRetry: () => { stage = `retry ${identityStage}`; } });
+    stage = identityStage;
     const installed = realpathSync(join(container, executable));
     if (installed !== owner.installedExecutable || await hashFile(installed) !== expectedHash) throw new Error("The installed application changed during UI testing.");
     installedExecutable = installed;
@@ -768,9 +774,9 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const sha256 = await hashFile(image);
     // Let the owned Simulator start its Photos service before XCTest drives
     // the app. addmedia can otherwise wait for first-use library initialization.
-    await command("xcrun", ["simctl", "launch", owner.udid, "com.apple.mobileslideshow"],
+    await command("xcrun", ["simctl", "launch", owner.simulatorUdid, "com.apple.mobileslideshow"],
       { timeout: 45_000, startupLabel: "launch-owned-photo-library" });
-    await command("xcrun", ["simctl", "addmedia", owner.udid, image],
+    await command("xcrun", ["simctl", "addmedia", owner.simulatorUdid, image],
       { timeout: simulatorPhotoImportTimeoutMs, startupLabel: "import-owned-wallpaper-photo" });
     photoImport = { result: "passed", sha256 };
   };
@@ -841,7 +847,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       request.resume();
       if (protectedPdfShareFinished === undefined) {
         protectedPdfShareFinished = (async () => {
-          const container = await sim("get_app_container", owner.udid, owner.bundleId, "data");
+          const container = await sim("get_app_container", owner.simulatorUdid, owner.bundleId, "data");
           const cache = join(container, "Library", "Caches", "joko-file-share");
           if (!existsSync(cache) || !lstatSync(cache).isDirectory()) return { verified: false };
           const files = readdirSync(cache, { withFileTypes: true }).filter(entry => entry.isDirectory())

@@ -311,7 +311,10 @@ test("leaves extra time only for the last read of the installed app before relau
   const killed = { error, receipt: { result: "failed", exitCode: null, errorCode: null, signal: "SIGTERM", killed: true, elapsedMs: 30_001 } };
   const container = "/Users/runner/Devices/owned/Joko.app";
   for (const [phase, label, retryTimeout] of [["after-install-timeout", "locate-application-after-install-timeout", 30_000],
-    ["before-launch-retry", "locate-application-before-launch-retry", 90_000]]) {
+    ["before-launch-retry", "locate-application-before-launch-retry", 90_000],
+    ["pre-ui-build", "locate-pre-ui-build-application", 30_000],
+    ["post-ui-build", "locate-post-ui-build-application", 30_000],
+    ["post-ui-test", "locate-ui-tested-application", 30_000]]) {
     const lookup = containerLookup([killed, container]);
     assert.equal(await locateInstalledSimulatorApplication({ ...lookup.options, phase }), container);
     const args = ["simctl", "get_app_container", lookup.options.owner.simulatorUdid, lookup.options.owner.bundleId, "app"];
@@ -323,6 +326,18 @@ test("leaves extra time only for the last read of the installed app before relau
     await assert.rejects(locateInstalledSimulatorApplication({ ...unresponsive.options, phase }), error);
     assert.equal(unresponsive.calls.length, 2);
   }
+});
+
+test("rejects a late UI container read after the original installed app or Metro retires", async () => {
+  const lookup = containerLookup(["", "/Users/runner/Devices/owned/Joko.app"]);
+  const command = lookup.options.command;
+  lookup.options.command = async (...args) => {
+    const result = await command(...args);
+    if (lookup.calls.length === 2) lookup.retire();
+    return result;
+  };
+  await assert.rejects(locateInstalledSimulatorApplication({ ...lookup.options, phase: "post-ui-build" }), /No owned Simulator/);
+  assert.equal(lookup.calls.length, 2);
 });
 
 test("never repeats a query after owner replacement or cancellation", async () => {
