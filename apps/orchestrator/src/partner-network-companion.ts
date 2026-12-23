@@ -72,7 +72,7 @@ function decodeSettings(input: contract.PartnerNetworkCompanionSettings, revisio
   const { backendId, selection } = input.modelOverride;
   if (!selection?.model || selection.fastMode && selection.ultrafastMode) throw new ConnectError("Invalid companion model.", Code.InvalidArgument);
   const route: PartnerModelRouteRecord = { backendId, providerId: selection.model.providerId, modelId: selection.model.modelId,
-    ...(selection.effortId === undefined ? {} : { effort: selection.effortId }), fastMode: contract.decodeModelSpeed(selection) };
+    ...(selection.effortId ? { effort: selection.effortId } : {}), fastMode: contract.decodeModelSpeed(selection) };
   checkCompanionRoute(route, models);
   return { ...base, route };
 }

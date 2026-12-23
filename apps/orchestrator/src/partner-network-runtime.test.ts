@@ -316,6 +316,30 @@ describe("Built-in conversation authority and execution", () => {
     expect(toJsonString(contract.PartnerNetworkSnapshotSchema, snapshot)).not.toContain("selected-");
   }, 25_000);
 
+  it("keeps group instructions and a chosen model without reasoning levels across a binary save and dispatch", async () => {
+    const plain = { ...profile, id: "plain-model", models: [{ ...profile.models[0]!, thinkingLevels: [] }] };
+    const adapter = new FakeBackendAdapter(plain), send = vi.spyOn(adapter, "send");
+    const f = await fixture({ extraAdapters: [adapter] });
+    const actor = f.room.members.find(member => member.kind === "partner")!;
+    const target = { roomId: f.room.id, hostServerId: f.room.hostServerId, actorId: actor.id, partnerId: actor.partnerId, accessRevision: actor.accessRevision };
+    const read = await f.owner.configurePartnerNetworkCompanion(target);
+    const modelOverride = read.models.find(item => item.route?.backendId === plain.id)!.route!;
+    expect(modelOverride.selection?.effortId).toBe("");
+    const replacement = { modelOverride, projectMode: "none", systemPrompt: "Keep it short." };
+    const update = { ...target, operationId: "plain", expectedRevision: read.revision, replacement };
+    await expect(f.owner.configurePartnerNetworkCompanion({ ...update, operationId: "unknown-effort", replacement: {
+      ...replacement, modelOverride: { ...modelOverride, selection: { ...modelOverride.selection!, effortId: "medium" } }
+    } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const saved = await f.owner.configurePartnerNetworkCompanion(update);
+    expect(saved).toMatchObject({ revision: 1n, settings: replacement });
+    expect(await f.owner.configurePartnerNetworkCompanion(update)).toEqual(saved);
+    expect((await f.owner.configurePartnerNetworkCompanion(target)).settings).toEqual(saved.settings);
+    await f.owner.sendPartnerNetwork({ operationId: "ask-plain", roomId: f.room.id, text: "Summarize", mentions: [actor.id] });
+    await f.network.tick(); await finished(f);
+    expect(send).toHaveBeenCalledOnce();
+    expect(f.host.storage.executions(f.room.id).at(-1)).toMatchObject({ actorId: actor.id, status: "completed" });
+  });
+
   it("keeps group instructions and a chosen model on the original companion Home across replay, edits and reset", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
     const target = { roomId: f.room.id, hostServerId: f.room.hostServerId, actorId: actor.id, partnerId: actor.partnerId, accessRevision: actor.accessRevision };
