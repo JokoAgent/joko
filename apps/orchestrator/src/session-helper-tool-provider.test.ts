@@ -31,12 +31,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(47);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(47);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(49);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(49);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(22);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(11);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(13);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "github")).toHaveLength(3);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "terminal")).toHaveLength(7);
@@ -48,7 +48,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       categories: [
         { name: "product", tool_count: 3 },
         { name: "control", tool_count: 22 },
-        { name: "history", tool_count: 11 },
+        { name: "history", tool_count: 13 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
         { name: "terminal", tool_count: 7 }
@@ -490,6 +490,10 @@ describe("SessionHelperToolBridgeProvider", () => {
     const tasks = resultData(await callNested(provider, "list_tasks", { query: "private" }));
     expect(tasks).toMatchObject({ tasks: [], queryMatched: false });
     expect(JSON.stringify(tasks)).not.toMatch(/private partner note|hidden-task|background task note/u);
+    expect(resultData(await callNested(provider, "get_task_digest", { session_id: "session-b" }))).toMatchObject({
+      last_user_ask: "ordinary keyword", last_assistant_line: null
+    });
+    expect(errorData(await callNested(provider, "get_task_digest", { session_id: "hidden-task" }))).toMatchObject({ errorCode: "NOT_FOUND" });
   });
 
   it("freezes the task and Partner sender snapshot on an explicitly delivered message", async () => {
@@ -639,6 +643,8 @@ describe("SessionHelperToolBridgeProvider", () => {
 
     expect(resultData(await callNested(provider, "get_session_runtime", { session_id: "session-b" })))
       .toMatchObject({ phase: "running", active: true, current_action_summary: "running" });
+    expect(resultData(await callNested(provider, "list_tasks", { view: "working" }))).toMatchObject({ tasks: [{ id: "session-b", phase: "running" }] });
+    expect(resultData(await callNested(provider, "get_task_digest", { session_id: "session-b" }))).toMatchObject({ phase: "running" });
   });
 
   it("round trips persistent effort for runtime edits and new task handoffs and rejects non-string efforts", async () => {
@@ -672,6 +678,9 @@ describe("SessionHelperToolBridgeProvider", () => {
     })) as Record<string, unknown>;
     const createdId = String(created["target_session_id"]);
     const createdQueue = store.getQueueItem(String(created["queued_message_id"]));
+    expect(resultData(await callNested(provider, "list_dispatched_tasks", {}))).toMatchObject({
+      total: 1, tasks: [{ session_id: createdId, phase: "provisioning" }]
+    });
     expect(resultData(await callNested(provider, "list_tasks", { scope: "mine" }))).toMatchObject({
       tasks: [{ id: createdId, phase: "provisioning", queuedCount: 1 }]
     });

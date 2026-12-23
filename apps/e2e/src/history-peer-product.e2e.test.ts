@@ -88,6 +88,7 @@ it("continues history from two authorized computers through real Pi and drops an
       () => tool("get_chat_history", { session_ids: [qualified(privateId)], order: "asc", limit: 50 }),
       results => tool("get_chat_history", { session_ids: [qualified(privateId)], order: "asc", limit: 50, cursor: results[5]?.data?.nextCursor }),
       () => tool("list_tasks", { device: "all", query: sameTitle }),
+      () => tool("get_task_digest", { session_id: qualified(remoteId) }),
       () => {
         holdPeerReply = true;
         return tool("get_chat_history", { session_ids: [qualified(privateId)], limit: 1 });
@@ -139,8 +140,11 @@ it("continues history from two authorized computers through real Pi and drops an
       })] }),
       expect.objectContaining({ deviceId: offline.deviceId, errorCode: "REMOTE_DEVICE_OFFLINE" })
     ]) } });
-    expect(replies[8]).toMatchObject({ ok: false, errorCode: "REMOTE_ACCESS_REVOKED" });
-    expect(replies[9]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED" });
+    expect(replies[8]).toMatchObject({ ok: true, data: { session_id: qualified(remoteId), title: sameTitle,
+      sessionUrl: "joko://task/" + encodeURIComponent(remoteId) + "?server=" + encodeURIComponent(remote.application.serverId) } });
+    expect(Buffer.byteLength(JSON.stringify(replies[8]!.data))).toBeLessThanOrEqual(2048);
+    expect(replies[9]).toMatchObject({ ok: false, errorCode: "REMOTE_ACCESS_REVOKED" });
+    expect(replies[10]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED" });
     expect(JSON.stringify(replies.slice(7))).not.toContain(revokedText);
   } finally {
     releaseReply();
@@ -161,9 +165,12 @@ it("pages the saved teammate and its original task from a separate Pi owner task
     providerResponder: ({ request }) => {
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
       if (last?.role === "tool") replies.push(JSON.parse(last.content) as HistoryResult);
+      if (last?.role !== "tool" && replies.length) return { kind: "text", text: "The delegated review is complete." };
       if (!replies.length) return tool("list_teammates", {});
       if (replies.length === 1) return tool("list_teammates", { teammate_id: partnerId });
       if (replies.length === 2) return tool("list_sessions", { teammate_id: partnerId, time_field: "activity", source: "bot" });
+      if (replies.length === 3) return tool("send_to_session", { title: "Delegated review", message: "Review this source." });
+      if (replies.length === 4) return tool("list_dispatched_tasks", {});
       return { kind: "text", text: "The original teammate task was found." };
     }
   });
@@ -184,7 +191,7 @@ it("pages the saved teammate and its original task from a separate Pi owner task
     if (generation === undefined) throw new Error("Missing Pi runtime generation.");
     expect((await submit(owner.clients.operation, owner.connectionId,
       sendInputMutation(id, generation, "Find the reviewer's original task."))).state).toBe(OperationState.SUCCEEDED);
-    await waitFor(async () => replies.length, count => count === 3, "the owner directory and original relationships", 30_000);
+    await waitFor(async () => replies.length, count => count === 5, "the owner directory, original relationships and admitted dispatch", 30_000);
     expect(replies[0]).toMatchObject({ ok: true, data: { teammates: expect.arrayContaining([
       expect.objectContaining({ id: partnerId, name: "History reviewer" })
     ]) } });
@@ -195,6 +202,9 @@ it("pages the saved teammate and its original task from a separate Pi owner task
       expect.objectContaining({ id: canonical, source: "bot", companion: { id: partnerId, role: "canonical", name: "History reviewer" } })
     ]) } });
     expect(JSON.stringify(replies)).not.toContain("Review changes in your own home.");
+    expect(replies[3]).toMatchObject({ ok: true, data: { wake_kind: "created", target_session_id: expect.any(String) } });
+    const child = (replies[3]!.data as { target_session_id: string }).target_session_id;
+    expect(replies[4]).toMatchObject({ ok: true, data: { total: 1, tasks: [{ session_id: child }] } });
   } finally { await fixture.close(); }
 });
 

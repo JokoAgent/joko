@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { DevicePeerHostedAgentResultSchema, HostedAgentPeerMethod } from "@joko/contracts";
 import { createInProcessDevicePeerHarness } from "@joko/device-peer";
-import { OperationalStore } from "@joko/store";
+import { OperationalStore, TaskShareStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { createDevicePeerHistoryRemote, withHistoryReadPeerPort } from "./history-peer.js";
@@ -268,6 +268,56 @@ describe("cross-device history discovery, search, and read", () => {
       { deviceId: "dev-mac", deviceName: "Mac Studio", local: false, available: true },
       { deviceId: "dev-offline", deviceName: "Offline Server", local: false, available: false, unavailableReason: "REMOTE_DEVICE_OFFLINE" }
     ]);
+  });
+
+  it("binds task digests to the exact device and masks shared exchanges, tools, questions and queues", async () => {
+    const { remoteStore, remoteProvider, localProvider } = setupTwoNodes();
+    const digest = (id: string) => callNested(localProvider, "get_task_digest", { session_id: "dev-mac::" + id });
+    expect(await digest("remote-s1")).toMatchObject({ ok: true, data: {
+      session_id: "dev-mac::remote-s1", device: "dev-mac", phase: "idle", sessionUrl: "joko://task/remote-s1?server=remote-server",
+      last_user_ask: "Why did alpha deployment checklist fail on Mac Studio?", last_assistant_line: "Found stale cache on Mac Studio."
+    } });
+    expect(await remoteProvider.executeRemoteHistoryQuery("get_task_digest", { session_id: "dev-mac::remote-s1" }))
+      .toMatchObject({ errorCode: "INVALID_ARGS" });
+    remoteStore.openInteraction({ sessionId: "remote-s1", traceId: "prompt", generation: 7, payload: {
+      id: "p", kind: "question", title: "Choose", prompt: "Pending private question",
+      fields: [{ id: "answer", kind: "text", label: "Answer", required: true, multiline: false }]
+    } });
+    expect(await digest("remote-s1")).toMatchObject({ data: { phase: "waiting-answer", pending_question: "Pending private question" } });
+    new TaskShareStore(remoteStore).create({ sessionId: "remote-s1", shareId: "shared", invitationSha256Hex: "1".repeat(64) });
+    const shared = await digest("remote-s1");
+    expect(shared).toMatchObject({ data: { shared_task: true, pending_question: null, last_user_ask: null, last_assistant_line: null } });
+    expect(JSON.stringify(shared)).not.toMatch(/stale cache|private question|queue_paused|tool_in_flight|invitation/u);
+    remoteStore.updateSession("remote-s2", { title: "超".repeat(255) }, remoteStore.getSession("remote-s2").revision, NOW);
+    const large = await digest("remote-s2");
+    expect(large).toMatchObject({ ok: true, data: { session_id: "dev-mac::remote-s2", title: expect.any(String) } });
+    expect(Buffer.byteLength(JSON.stringify(large["data"]))).toBeLessThanOrEqual(2048);
+  });
+
+  it("continues dispatched tasks by activity and ID and never includes shared lines or unrelated handoffs", async () => {
+    const { localStore: store, localProvider } = setupTwoNodes();
+    const list = (args: Record<string, unknown> = {}) => callNested(localProvider, "list_dispatched_tasks", args);
+    seedNode(store, "local", Array.from({ length: 34 }, (_, index) => ({
+      id: "child-" + index, title: "回".repeat(90), messages: [{ id: "letter-" + index, role: "user", text: "private " + index }]
+    })));
+    for (let i = 0; i < 34; i++) {
+      recordSessionHandoff(store, i ? "local-caller" : "another-task", "child-" + i, "local-target", "/work/local");
+    }
+    store.updateSession("child-1", { archived: true }, store.getSession("child-1").revision, NOW);
+    new TaskShareStore(store).create({ sessionId: "child-33", shareId: "shared", invitationSha256Hex: "a".repeat(64) });
+    const first = await list();
+    expect(first).toMatchObject({ ok: true, data: { total: 32, truncated: true, next_cursor: expect.any(String) } });
+    const page = first["data"] as { tasks: { session_id: string }[]; next_cursor: string };
+    expect(page.tasks.length).toBeLessThanOrEqual(30);
+    expect(page.tasks[0]?.session_id).toBe("child-33");
+    expect(JSON.stringify(first)).not.toContain("private 33");
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(12288);
+    const second = (await list({ cursor: page.next_cursor }))["data"] as typeof page;
+    expect(new Set([...page.tasks, ...second.tasks].map(task => task.session_id))).toEqual(
+      new Set(Array.from({ length: 32 }, (_, i) => "child-" + (i + 2))));
+    expect(await list({ include_archived: true })).toMatchObject({ data: { total: 33 } });
+    expect(await list({ cursor: "malformed" })).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(await list({ origin_session_id: "another-task" })).toMatchObject({ errorCode: "INVALID_ARGS" });
   });
 
   it("uses saved teammate relationships across devices and removes archived profiles from every remote history tool", async () => {

@@ -149,6 +149,28 @@ export function qualifyTaskPage(page: Readonly<Item>, deviceId: string): Item {
     ...(Array.isArray(page["recentInView"]) ? { recentInView: qualify(page["recentInView"]) } : {}) };
 }
 
+export function activeTurn(store: OperationalStore, sessionId: string): ReturnType<OperationalStore["listRuns"]>[number] | undefined {
+  return store.listRuns({
+    sessionId,
+    states: ["running", "waiting", "retrying", "dispatch_unknown"],
+    limit: 1
+  })[0];
+}
+
+export function dispatchedBy(store: OperationalStore, context: TaskHistoryContext, origin: string) {
+  const children = new Set(sessionHandoffChildren(store, origin).map(link => link.sessionId));
+  return (sessionId: string) => {
+    if (children.has(sessionId) || context.partnerLink?.(sessionId)?.parentSessionId === origin) return true;
+    const incoming = incomingPairedWorker(store, sessionId);
+    if (incoming) return incoming.controllerDeviceId + "::" + incoming.open.leadSessionId === origin;
+    const worker = store.findCollaborationWorkerBySession(sessionId);
+    if (!worker) return false;
+    const parent = worker.parentWorkerId ? store.findCollaborationWorker(worker.parentWorkerId)?.sessionId
+      : store.findCollaborationGoal(worker.goalId)?.leadSessionId;
+    return parent === origin;
+  };
+}
+
 export function listHistoryTasks(
   store: OperationalStore, context: TaskHistoryContext, args: TaskListInput, now: number, callerId?: string
 ): Item {
@@ -160,7 +182,7 @@ export function listHistoryTasks(
   const origin = args.origin_session_id ?? (args.scope === "mine" && !teammate ? callerId : undefined);
   const visible = historyVisibility(store, context, !callerId, callerLink?.partnerId);
   const hiddenOrigin = !!origin && !origin.includes("::") && !visible(origin);
-  const children = new Set(origin ? sessionHandoffChildren(store, origin).map(link => link.sessionId) : []);
+  const dispatched = origin ? dispatchedBy(store, context, origin) : undefined;
   const schedules = store.listSchedules({ enabledOnly: true });
   const followed = new Set(schedules.map(schedule => schedule.sessionId));
   const scheduleIds = new Set(schedules.map(schedule => schedule.id));
@@ -174,14 +196,8 @@ export function listHistoryTasks(
     if ((args.teammate_id || args.scope === "mine") && (link?.role === "canonical" || link?.role === "history")) continue;
     const incoming = incomingPairedWorker(store, sessionId);
     if (incoming && (incoming.state === "ready" || incoming.state === "opening")) continue;
-    if (origin && !children.has(sessionId) && link?.parentSessionId !== origin) {
-      const worker = store.findCollaborationWorkerBySession(sessionId);
-      const parent = incoming ? incoming.controllerDeviceId + "::" + incoming.open.leadSessionId
-        : worker?.parentWorkerId ? store.findCollaborationWorker(worker.parentWorkerId)?.sessionId
-        : worker ? store.findCollaborationGoal(worker.goalId)?.leadSessionId : undefined;
-      if (parent !== origin) continue;
-    }
-    const run = store.listRuns({ sessionId, limit: 1 })[0]?.descriptor;
+    if (dispatched && !dispatched(sessionId)) continue;
+    const run = (activeTurn(store, sessionId) ?? store.listRuns({ sessionId, limit: 1 })[0])?.descriptor;
     const open = task.archived ? [] : store.listInteractions({ sessionId, status: "open" })
       .filter(row => row.generation === task.binding.generation);
     const waiting = !task.archived && (run?.state === "waiting" || open.length > 0);
