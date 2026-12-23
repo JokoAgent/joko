@@ -165,11 +165,25 @@ it("keeps the original Goal, project and Worker queue on C while A runs the appr
     const result = await invoke("create_worker", request, "b");
     expect(result.isError, JSON.stringify(result.structuredContent)).toBe(false);
     const worker = c.store.listCollaborationWorkers()[0]!, session = c.store.getSession(worker.sessionId!).descriptor;
-    expect(session).toMatchObject({ targetId: "target", backendId: remote.backendId });
-    expect(worker).toMatchObject({ backendId: remote.backendId, targetId: "target", sessionGeneration: session.binding.generation });
+    expect(session).toMatchObject({ targetId: "target", backendId: remote.backendId, permissionMode: "ask" });
+    expect(worker).toMatchObject({ backendId: remote.backendId, targetId: "target", sessionGeneration: session.binding.generation, permissionMode: "ask" });
     expect(c.groups.taskMember(session.id)?.nodeId).toBe("A");
     expect(a.store.listCollaborationWorkers()).toEqual([]);
-    await vi.waitFor(() => expect(c.store.listQueueItems({ sessionId: session.id }).map(item => item.state)).toEqual(["completed"]), { timeout: 30_000 });
+    // The lead's bypass mode cannot grant the worker's tools access. Decisions
+    // belong to the project owner on C even though inference runs on A.
+    const approved = new Set<string>();
+    await vi.waitFor(() => {
+      for (const interaction of c.store.listInteractions({ sessionId: session.id, status: "open" })) {
+        expect(interaction.kind).toBe("permission");
+        expect(c.store.listQueueItems({ sessionId: session.id }).map(item => item.state)).toEqual(["backend_accepted"]);
+        c.host.resolveInteraction(interaction.id, interaction.generation, { kind: "permission", decision: "allow_once" }, "project-owner");
+        approved.add(interaction.id);
+      }
+      expect(c.store.listQueueItems({ sessionId: session.id }).map(item => item.state)).toEqual(["completed"]);
+    }, { timeout: 30_000 });
+    expect(approved.size).toBeGreaterThan(0);
+    expect(c.store.listInteractions({ sessionId: session.id, status: "open" })).toEqual([]);
+    expect(a.store.listInteractions({ status: "open" })).toEqual([]);
     const outputs = (JSON.parse(f.calls.at(-1)!.body).messages as { role: string; content: unknown }[]).filter(message => message.role === "tool");
     expect(JSON.stringify(outputs)).toContain("PRIVATE_PROJECT_ON_C");
     expect(JSON.stringify(outputs)).toContain(leadId);
