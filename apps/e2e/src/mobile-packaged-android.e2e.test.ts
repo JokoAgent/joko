@@ -89,7 +89,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "native-user-quote-menu" | "native-assistant-quote-menu"
   | "paired-draft-reopened" | "paired-draft-reopen-error" | "paired-draft-after-scroll-error"
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
-  | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
+  | "html-guide-link" | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
   | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
@@ -748,13 +748,14 @@ async function runNativeScenario(): Promise<void> {
   await tap("Files");
   await tap("Open directory html-guide");
   await tap("Preview file index.html");
-  await tap("Open the guide");
   const detailsAddress = "html-guide/details.html#chapter";
   const isAddressField = (node: AndroidUiNode) => node.className === "android.widget.EditText" && node.contentDescription === "Page address";
   const waitAddress = (value: string) => waitNode((node) => isAddressField(node) && (node.text ?? "") === value,
     value === "" ? "cleared HTML address field" : "HTML display path " + value);
   const chapter = "Workspace guide chapter";
   const refreshedChapter = "Refreshed Workspace guide chapter";
+  await waitAddress("html-guide/index.html");
+  await tapWorkspaceGuideLink(isAddressField);
   await waitAddress(detailsAddress);
   await assertAndroidWebViewText(chapter, "html-guide-chapter");
   await tap("Previous page");
@@ -1859,6 +1860,39 @@ async function verifyAndroidToolFocus(): Promise<void> {
   const fallback = await adapter.snapshot(serial, signal);
   expect(fallback.currentApp).toMatchObject(expected);
   expect(observed).toEqual(focusQueries);
+}
+
+async function tapWorkspaceGuideLink(isAddressField: (node: AndroidUiNode) => boolean): Promise<void> {
+  await interaction("tap", async () => {
+    const matches = (entry: AndroidUiNode) => entry.text === "Open the guide" || entry.contentDescription === "Open the guide";
+    const ready = await waitFor(async () => (await nodes()).find(matches), Boolean, "rendered guide link", 10_000)
+      .catch(() => undefined);
+    const items = ready ? [ready] : await nodes();
+    const link = items.find(matches);
+    const frame = await screenshot("html-guide-link");
+    if (link) {
+      if (!link.enabled) throw new Error("The workspace guide link was disabled.");
+      await tapNode(link);
+      return;
+    }
+
+    // UiAutomation may expose just the toolbar. Require the exact visible link
+    // below the original address, and use the same physical tap as a node hit.
+    const address = items.find(node => isAddressField(node) && node.text === "html-guide/index.html");
+    if (!address) throw new Error("The original workspace guide address disappeared before the link tap.");
+    const words = readAndroidOcrWords(await readAndroidScreenshotText(frame.file, true));
+    const hits = words.filter(word => word.text === "open" && word.y >= address.bounds.y2).flatMap(open => {
+      const y = open.y + open.h / 2;
+      const [the, guide] = words.filter(word => word.x > open.x && y >= word.y && y <= word.y + word.h)
+        .sort((left, right) => left.x - right.x);
+      if (the?.text !== "the" || guide?.text !== "guide" || the.x - open.x - open.w > open.h || guide.x - the.x - the.w > the.h) return [];
+      return [{ x: Math.round(the.x + the.w / 2), y: Math.round(y) }];
+    });
+    if (hits.length !== 1) throw new Error("Expected one visible Open the guide link below the original page address.");
+    const point = hits[0]!;
+    console.log(JSON.stringify({ phase: activeStep?.name, observation: "screenshot-ocr", screenshot: frame.file, sha256: frame.sha256, point }));
+    await adb("shell", "input", "tap", String(point.x), String(point.y));
+  });
 }
 
 async function assertAndroidWebViewText(expectedText: string, name: EvidenceScreenshot): Promise<void> {
