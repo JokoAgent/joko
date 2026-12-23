@@ -130,6 +130,7 @@ import { materializedRuntimeCommands, SESSION_RUNTIME_COMMANDS_SETTING_KEY } fro
 import { providerRateLimitSettingKey } from "./provider-rate-limit.js";
 import { MANAGED_GGUF_PROVIDER_ID } from "./managed-gguf-provider.js";
 import { readProvisionalSession } from "./session-prewarm.js";
+import { readTaskDigest } from "./task-history-digest.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { mapRun } from "./connect-services.js";
 import { waitForStandaloneTurn } from "./standalone-task.js";
@@ -1230,9 +1231,12 @@ describe("SessionHost", () => {
       patch: { backendId, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
     const send = (text: string) => f.host.enqueueInput({ operationId: `runtime-${text}`, connection, sessionId,
       prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const digest = () => readTaskDigest(f.store, {}, f.store.getSession(sessionId).descriptor,
+      f.host.getSessionRuntimeControl(sessionId), Date.now());
     const originalRun = send("before-switch");
     await eventually(() => f.store.getRun(originalRun.runId).descriptor.state === "running");
     expect(await select(second.id)).toMatchObject({ status: "deferred", effectiveBoundary: "next_send" });
+    expect(digest()).not.toHaveProperty("last_route_change");
     await select(first.id);
     expect(new SessionRuntimeHandoffStore(f.store).read(sessionId)?.pending).toBeUndefined();
     await select(second.id);
@@ -1258,6 +1262,7 @@ describe("SessionHost", () => {
     expect(secondSend.mock.calls[0]![0].text).toContain("[Answered question]\nWhich files should be checked?\nScope\nDocumentation only");
     expect(secondSend.mock.calls[0]![0].text).toMatch(/while-away$/u);
     expect(f.store.getQueueItem(switched.queueItemId).body.text).toBe("while-away");
+    expect(digest()["last_route_change"]).toMatchObject({ by: "agent", from: { harness: first.id }, to: { harness: second.id } });
     expect(f.store.getAttempt(f.store.getQueueItem(switched.queueItemId).attemptId!).descriptor.generation)
       .toBe(f.store.getSession(sessionId).descriptor.binding.generation);
     const cloned = await f.host.deriveSession({ operationId: "clone-handed-off", connection, sourceSessionId: sessionId, kind: "clone", title: "Derived work" });
@@ -1273,6 +1278,7 @@ describe("SessionHost", () => {
     const returned = send("after-return");
     await eventually(() => f.store.getRun(returned.runId).descriptor.state === "completed");
     expect(firstCreate).toHaveBeenCalledTimes(1); expect(firstResume.mock.calls[0]![0].opaqueRef).toBe(original.binding.opaqueRef);
+    expect(digest()["last_route_change"]).toMatchObject({ by: "agent", from: { harness: second.id }, to: { harness: first.id } });
     expect(firstSend.mock.calls.at(-1)![0].text).toContain("worked on this conversation before");
     expect(firstSend.mock.calls.at(-1)![0].text).toContain("while-away");
     expect(firstSend.mock.calls.at(-1)![0].text).toContain("[Historical plan review]\nRequested a revised plan\nReview the docs and the relevant fixtures.\nInclude reference links.");
@@ -3890,6 +3896,17 @@ describe("SessionHost", () => {
       patch: { providerId: "provider-b", modelId: "reasoner" }
     });
 
+    const digest = () => readTaskDigest(fixture.store, {}, fixture.store.getSession(sessionId).descriptor,
+      fixture.host.getSessionRuntimeControl(sessionId), Date.now());
+    const applied = digest()["last_route_change"];
+    expect(applied).toMatchObject({ by: "agent", from: { provider_id: "provider-a", provider_device_id: "local" },
+      to: { provider_id: "provider-b", provider_device_id: "local" } });
+    for (const kind of ["device", "share"] as const) {
+      const projected = readTaskDigest(fixture.store, { hostedSource: () => ({ deviceId: "paired", kind, adapterKind: "pi-stdio" }) },
+        fixture.store.getSession(sessionId).descriptor, fixture.host.getSessionRuntimeControl(sessionId), Date.now());
+      expect(projected).toMatchObject({ current_route: { harness: "pi", source_kind: kind, provider_device_id: "paired" },
+        last_route_change: { from: { harness: "pi", provider_device_id: "paired" }, to: { provider_device_id: "paired" } } });
+    }
     const observed = await fixture.host.applyUserSessionRuntimeAxes(sessionId, {
       effort: "high",
       fastMode: false
@@ -3902,6 +3919,12 @@ describe("SessionHost", () => {
       baseline: { providerId: "provider-a", modelId: "reasoner", effort: "high" },
       effective: { providerId: "provider-b", modelId: "reasoner", effort: "high" }
     });
+    expect(digest()["last_route_change"]).toEqual(applied);
+    const previous = fixture.host.getSessionRuntimeControl(sessionId).effective;
+    fixture.host.recordUserSessionRuntimeSelection(sessionId, previous);
+    expect(digest()["last_route_change"]).toMatchObject({ by: "user", from: { provider_id: "provider-b" }, to: { provider_id: "provider-a" } });
+    new TaskShareStore(fixture.store).create({ sessionId, shareId: "private-route", invitationSha256Hex: "2".repeat(64) });
+    expect(digest()).not.toHaveProperty("last_route_change");
   });
 
   it.each([
@@ -9197,6 +9220,8 @@ describe("SessionHost", () => {
     await eventually(() => fixture.store.getRun(turn.value.runId).descriptor.state === "completed"
       && fixture.host.getSessionRuntimeControl(sessionId).pending === undefined);
     expect(fixture.host.getSessionRuntimeControl(sessionId).effective).toMatchObject(original);
+    expect(readTaskDigest(fixture.store, {}, fixture.store.getSession(sessionId).descriptor,
+      fixture.host.getSessionRuntimeControl(sessionId), Date.now())).not.toHaveProperty("last_route_change");
   });
 
   it("keeps a claimed Provider route exact when a later runtime switch is deferred", async () => {

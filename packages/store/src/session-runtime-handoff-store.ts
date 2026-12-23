@@ -34,7 +34,12 @@ export interface RuntimeHandoffSource extends ParkedRuntimeBinding {
   readonly promptDigest: string;
   readonly nativeHistoryEmpty?: true;
 }
+export const RUNTIME_ROUTE_ACTORS = ["user", "agent", "fallback", "model-group", "provider-group", "config-sync", "scheduler", "unknown"] as const;
+export type RuntimeRouteActor = (typeof RUNTIME_ROUTE_ACTORS)[number];
+
 export interface PendingRuntimeHandoff {
+  /** Attribution for the eventual applied route. Never used for routing or authorization. */
+  readonly routeActor?: RuntimeRouteActor;
   readonly generation: number; readonly source: "agent" | "fallback";
   readonly profile: RuntimeHandoffProfile;
   readonly phase: "pending" | "closed" | "effect" | "ready" | "unknown";
@@ -169,7 +174,7 @@ export class SessionRuntimeHandoffStore {
     readRuntimeHandoffRecord(record);
     this.store.setSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId, record);
   }
-  stage(sessionId: string, generation: number, profile: RuntimeHandoffProfile, source: "agent" | "fallback", fresh = false, nativeProvider = false, pairedAccountQueueItemId?: string): void {
+  stage(sessionId: string, generation: number, profile: RuntimeHandoffProfile, source: "agent" | "fallback", fresh = false, nativeProvider = false, pairedAccountQueueItemId?: string, routeActor?: RuntimeRouteActor): void {
     this.store.transaction(() => {
       const current = this.read(sessionId);
       if (generation <= (current?.generation ?? -1)) throw new StoreError("Runtime selection generation did not advance.");
@@ -179,6 +184,7 @@ export class SessionRuntimeHandoffStore {
       this.save(sessionId, { format: 1, generation, parked: current?.parked ?? [],
         ...(current?.injection === undefined ? {} : { injection: current.injection }),
         pending: { generation, profile, source, phase: current?.pending?.phase === "closed" ? "closed" : "pending",
+          ...(routeActor === undefined ? {} : { routeActor }),
           ...(fresh ? { fresh: true } : {}),
           ...(nativeProvider ? { nativeProvider: true } : {}),
           ...(pairedAccountQueueItemId === undefined ? {} : { pairedAccountQueueItemId }),
@@ -192,7 +198,9 @@ export class SessionRuntimeHandoffStore {
         throw new StoreError("Runtime handoff lost its exact durable intent.");
       }
       const owner = current.pending.pairedAccountQueueItemId;
-      const next = { ...current, pending: owner === undefined ? pending : { ...pending, pairedAccountQueueItemId: owner } };
+      const next = { ...current, pending: { ...pending,
+        ...(owner === undefined ? {} : { pairedAccountQueueItemId: owner }),
+        ...(current.pending.routeActor === undefined ? {} : { routeActor: current.pending.routeActor }) } };
       this.save(sessionId, next); return next;
     });
   }
@@ -329,8 +337,9 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
     || value["format"] !== 1 || !integer(value["generation"]) || !Array.isArray(value["parked"])
     || !value["parked"].every(parked) || new Set(value["parked"].map(row => row.backendId)).size !== value["parked"].length) throw invalid();
   const pending = value["pending"];
-  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "fresh", "nativeProvider", "pairedAccountQueueItemId"])
+  if (pending !== undefined && (!object(pending) || !keys(pending, ["generation", "source", "routeActor", "profile", "phase", "origin", "effect", "backendInstanceGeneration", "binding", "resumed", "handoff", "handoffMetrics", "fresh", "nativeProvider", "pairedAccountQueueItemId"])
     || pending["generation"] !== value["generation"] || !["agent", "fallback"].includes(String(pending["source"]))
+    || pending["routeActor"] !== undefined && !RUNTIME_ROUTE_ACTORS.some(actor => actor === pending["routeActor"])
     || !profile(pending["profile"]) || !["pending", "closed", "effect", "ready", "unknown"].includes(String(pending["phase"]))
     || pending["origin"] !== undefined && !origin(pending["origin"])
     || pending["phase"] !== "pending" && !origin(pending["origin"])

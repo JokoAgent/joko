@@ -20983,6 +20983,7 @@ async function dispatchMutation(
         readonly fastMode: boolean | "ultrafast";
       } | undefined;
       let providerHandoff = false;
+      let previousRoute: ReturnType<SessionHost["getSessionRuntimeControl"]>["effective"];
       const execution = await host.mutate({
         operationId,
         connection,
@@ -20990,6 +20991,7 @@ async function dispatchMutation(
         body: mutation,
         effect: async () => {
           if (!axisOnly) {
+            previousRoute = host.getSessionRuntimeControl(payload.value.sessionId).effective;
             providerHandoff = await host.stageUserModelProviderHandoff({
               sessionId: payload.value.sessionId,
               patch: { providerId: modelKey.providerId, modelId: modelKey.modelId,
@@ -21040,7 +21042,7 @@ async function dispatchMutation(
           return { accepted: true, resultCase: "session", entityId: payload.value.sessionId } satisfies OperationOutcome;
         }
       });
-      if (!execution.replayed && !axisOnly && !providerHandoff) host.recordUserSessionRuntimeSelection(payload.value.sessionId);
+      if (!execution.replayed && !axisOnly && !providerHandoff) host.recordUserSessionRuntimeSelection(payload.value.sessionId, previousRoute);
       return presented(execution);
     }
     case "setSessionPermission": {

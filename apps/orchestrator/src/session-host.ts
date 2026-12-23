@@ -120,7 +120,8 @@ import type {
   StoredSession,
   UsageReferenceRequest
 } from "@joko/store";
-import type { PendingRuntimeHandoff, RuntimeHandoffSource } from "@joko/store";
+import { recordAppliedRoute } from "./session-route-change.js";
+import type { PendingRuntimeHandoff, RuntimeHandoffSource, RuntimeRouteActor } from "@joko/store";
 import type { ExternalNativeImportRequest, StagedExternalNativeImport } from "./external-import-native-source.js";
 import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
@@ -1452,8 +1453,8 @@ export class SessionHost {
             return injection?.generation === options.recoverGeneration && injection.binding.opaqueRef === session.binding.opaqueRef
               && injection.binding.nativeSessionId === session.binding.nativeSessionId && sameProfile(current.effective) ? "committed" : "unknown";
           }
-        } else if (options.fresh) this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", fresh: true, ...(options.localAccounts ? { nativeProvider: true } : {}) }, this.#store.getSession(sessionId), current);
-        else await this.setSessionRuntimeControl({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", assertAuthority: assertCurrent, ...(options.localAccounts ? { allowNativeProviderHandoff: true } : {}) });
+        } else if (options.fresh) this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", routeActor: "provider-group", fresh: true, ...(options.localAccounts ? { nativeProvider: true } : {}) }, this.#store.getSession(sessionId), current);
+        else await this.setSessionRuntimeControl({ sessionId, expectedGeneration: current.generation, patch: profile, source: "fallback", routeActor: "provider-group", assertAuthority: assertCurrent, ...(options.localAccounts ? { allowNativeProviderHandoff: true } : {}) });
         assertCurrent(); const pending = this.#runtimeHandoffs.read(sessionId)?.pending;
         if (pending) options.onPrepared?.(pending.generation);
         const applied = pending ? await this.#performSessionRuntimeHandoff(sessionId, assertCurrent) : await this.#applyPendingSessionRuntimeControl(sessionId, true, assertCurrent);
@@ -3203,6 +3204,7 @@ export class SessionHost {
     readonly expectedGeneration: number;
     readonly patch: SessionRuntimePatch;
     readonly source?: SessionRuntimeMutationSource;
+    readonly routeActor?: RuntimeRouteActor;
     readonly assertAuthority?: () => void;
     readonly allowNativeProviderHandoff?: boolean;
     readonly ownerOperationId?: string;
@@ -3321,6 +3323,7 @@ export class SessionHost {
         );
       }
       const source = input.source ?? "agent";
+      const routeActor = input.routeActor ?? (input.ownerOperationId ? "user" : source);
       const assertSharedRoute = input.sharedTaskBackendId === undefined ? undefined : (selection: SessionRuntimeProfile) => {
         input.assertSharedMembership?.();
         const session = this.#store.getSession(input.sessionId);
@@ -3336,13 +3339,13 @@ export class SessionHost {
       assertCurrent();
       if (this.#sessionRuntimeMutationMustDefer(input.sessionId)) {
         if (routeExplicit) {
-          this.#sessionRuntimeControl.acceptDeferred(input.sessionId, source, profile, snapshot.effective, assertSharedRoute);
+          this.#sessionRuntimeControl.acceptDeferred(input.sessionId, source, profile, snapshot.effective, assertSharedRoute, routeActor);
         } else {
           this.#sessionRuntimeControl.acceptDeferredAxis(
             input.sessionId,
             source,
             snapshot.effective!,
-            pendingProfile ?? profile, assertSharedRoute
+            pendingProfile ?? profile, assertSharedRoute, routeActor
           );
         }
         const accepted = this.#sessionRuntimeControl.snapshot(input.sessionId, snapshot.baseline);
@@ -3370,7 +3373,7 @@ export class SessionHost {
           this.#sessionRuntimeControl.acceptAppliedAxis(input.sessionId, source, profile, pendingProfile);
         }
         const accepted = this.#sessionRuntimeControl.snapshot(input.sessionId, snapshot.baseline);
-        this.#publishSessionRuntimeControlChanged(this.#store.getSession(input.sessionId));
+        this.#publishSessionRuntimeControlChanged(this.#store.getSession(input.sessionId), { by: routeActor, from: snapshot.effective });
         return {
           status: "applied",
           generation: accepted.generation,
@@ -3445,7 +3448,7 @@ export class SessionHost {
     }
     const profile = resolved.choice.profile;
     const result = await this.setSessionRuntimeControl({ sessionId, expectedGeneration: resolved.runtimeGeneration,
-      patch: profile, source: offered ? "agent" : "fallback", assertAuthority, allowNativeProviderHandoff: true });
+      patch: profile, source: offered ? "agent" : "fallback", routeActor: "model-group", assertAuthority, allowNativeProviderHandoff: true });
     return () => {
       assertAuthority();
       const control = this.getSessionRuntimeControl(sessionId);
@@ -3538,7 +3541,7 @@ export class SessionHost {
         ...(input.effort === undefined ? {} : { effort: input.effort }),
         ...(input.fastMode === undefined ? {} : { fastMode: input.fastMode })
       },
-      source: "agent",
+      source: "agent", routeActor: "model-group",
       assertAuthority: () => { input.assertAuthority?.(); choice.assertCurrent(); },
       allowNativeProviderHandoff: true
     });
@@ -3592,7 +3595,7 @@ export class SessionHost {
         assertChoice();
         const patch = choice.profile;
         if (patch.backendId !== stored.descriptor.backendId || snapshot.handoffState === "closed") {
-          this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: input.expectedGeneration, patch, onStaged: bind }, stored, snapshot);
+          this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: input.expectedGeneration, patch, routeActor: "model-group", onStaged: bind }, stored, snapshot);
           if (this.#sessionRuntimeRecoveries.has(sessionId)) this.#clearSessionRuntimeRecovery(sessionId);
           return;
         }
@@ -3603,7 +3606,7 @@ export class SessionHost {
         if (!profile) throw new StoreError("The selected model no longer supports the requested settings.");
         if (await this.#requiresNativeProviderHandoff(stored, profile.providerId, assertChoice)) {
           this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: input.expectedGeneration, patch: profile,
-            onStaged: bind, nativeProvider: true }, stored, snapshot);
+            onStaged: bind, nativeProvider: true, routeActor: "model-group" }, stored, snapshot);
           if (this.#sessionRuntimeRecoveries.has(sessionId)) this.#clearSessionRuntimeRecovery(sessionId);
           return;
         }
@@ -3617,7 +3620,7 @@ export class SessionHost {
             store.updateSession(sessionId, { providerId: profile.providerId, modelId: profile.modelId,
               effort: profile.effort ?? null, fastMode: profile.fastMode });
           });
-          this.recordUserSessionRuntimeSelection(sessionId);
+          this.recordUserSessionRuntimeSelection(sessionId, snapshot.effective, "model-group");
         } catch (error) {
           await active.adapter.closeSession(stored.descriptor.binding, this.contextFor(stored)).catch(() => undefined);
           this.deleteActiveSession(sessionId, active);
@@ -3716,7 +3719,7 @@ export class SessionHost {
   }
 
   /** A complete owner selection becomes the new durable baseline and cancels temporary routing. */
-  recordUserSessionRuntimeSelection(sessionId: string): number {
+  recordUserSessionRuntimeSelection(sessionId: string, from?: SessionRuntimeProfile, by: RuntimeRouteActor = "user"): number {
     this.#assertOpen();
     const stored = this.#store.getSession(sessionId);
     this.getSessionRuntimeControl(sessionId);
@@ -3727,7 +3730,7 @@ export class SessionHost {
     this.#preparedRuntimeHandoffPrompts.delete(sessionId);
     const generation = this.#sessionRuntimeControl.recordUserSelection(sessionId);
     this.#clearSessionRuntimeRecovery(sessionId);
-    this.#publishSessionRuntimeControlChanged(stored);
+    this.#publishSessionRuntimeControlChanged(stored, { from, by });
     return generation;
   }
 
@@ -3743,7 +3746,7 @@ export class SessionHost {
       const snapshot = this.getSessionRuntimeControl(input.sessionId);
       if (!snapshot.effective || !await this.#requiresNativeProviderHandoff(stored, input.patch.providerId, input.assertOwner)) return false;
       this.#stageSessionRuntimeHandoff({ sessionId: input.sessionId, expectedGeneration: snapshot.generation,
-        patch: input.patch, nativeProvider: true }, stored, snapshot);
+        patch: input.patch, nativeProvider: true, routeActor: "user" }, stored, snapshot);
       return true;
     });
   }
@@ -3828,7 +3831,7 @@ export class SessionHost {
                 models, fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true }));
           this.#clearSessionRuntimeRecovery(input.sessionId);
           this.#publishSessionRuntimeControlChanged(this.#store.getSession(input.sessionId));
-        } else this.recordUserSessionRuntimeSelection(input.sessionId);
+        } else this.recordUserSessionRuntimeSelection(input.sessionId, runtime.effective, "config-sync");
         return result;
       } catch (error) {
         if (active) {
@@ -8237,6 +8240,7 @@ export class SessionHost {
   #stageSessionRuntimeHandoff(input: {
     readonly sessionId: string; readonly expectedGeneration: number; readonly patch: SessionRuntimePatch;
     readonly source?: SessionRuntimeMutationSource;
+    readonly routeActor?: RuntimeRouteActor;
     readonly fresh?: boolean;
     readonly nativeProvider?: boolean;
     readonly engineAccount?: EngineAccountHandoff;
@@ -8251,14 +8255,15 @@ export class SessionHost {
     const current = snapshot.pending?.profile ?? snapshot.effective!;
     const profile = this.#resolveRuntimeHandoffProfile(stored, input.patch, current, input.engineAccount, input.pairedAccountQueueItemId !== undefined);
     const source = input.source ?? "agent";
+    const routeActor = input.routeActor ?? (input.ownerOperationId ? "user" : source);
     this.#store.transaction(() => {
       input.onStaged?.();
       this.#pairedWorkerRuntimeHandoffs?.stage(stored, snapshot.generation + 1, profile, input.ownerOperationId);
-      this.#runtimeHandoffs.stage(input.sessionId, snapshot.generation + 1, profile, source, input.fresh, input.nativeProvider, input.pairedAccountQueueItemId);
+      this.#runtimeHandoffs.stage(input.sessionId, snapshot.generation + 1, profile, source, input.fresh, input.nativeProvider, input.pairedAccountQueueItemId, routeActor);
       if (input.engineAccount) stageEngineAccountHandoff(this.#store, input.sessionId, input.engineAccount);
     });
     this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
-    const accepted = this.#sessionRuntimeControl.acceptDeferred(input.sessionId, source, profile, snapshot.effective);
+    const accepted = this.#sessionRuntimeControl.acceptDeferred(input.sessionId, source, profile, snapshot.effective, undefined, routeActor);
     this.#publishSessionRuntimeControlChanged(stored);
     return { status: "deferred", effectiveBoundary: "next_send", generation: accepted.generation,
       effective: snapshot.effective!, pending: accepted.pending };
@@ -8281,6 +8286,7 @@ export class SessionHost {
     try {
       if (!this.#serviceRuntimePrompts.has(sessionId)) await this.refreshServiceRuntimePrompt(sessionId);
       let stored = this.#store.getSession(sessionId); this.#assertRuntimeHandoffSession(stored);
+      const previousRoute = this.getSessionRuntimeControl(sessionId).effective;
       const nativeProvider = pending.nativeProvider === true;
       if (nativeProvider && !this.#taskModelGroupSwitchAllowed(stored)) {
         throw new StoreError("The ordinary local Provider handoff is no longer authorized.");
@@ -8489,6 +8495,8 @@ export class SessionHost {
       stored = this.#store.transaction(store => {
         const workerIntent = this.#pairedWorkerRuntimeHandoffs?.pending(stored, generation, profile);
         const adopted = store.adoptSessionRuntimeHandoff(sessionId, generation);
+        recordAppliedRoute(store, adopted.descriptor, pending!.routeActor ?? (pending!.source === "fallback" ? "fallback" : "unknown"),
+          previousRoute, profile, Date.now());
         this.#pairedWorkerRuntimeHandoffs?.adopt(store, workerIntent, adopted);
         if (workerIntent && this.#providerGroups?.store.binding(sessionId)) this.#providerGroups.service.release(sessionId);
         if (engineMove) accountPool!.adoptHandoff(sessionId, engineMove);
@@ -8583,7 +8591,7 @@ export class SessionHost {
         await this.#applySessionRuntimeProfile(sessionId, active, pending.profile, assertCurrent);
         assertCurrent();
         if (!this.#sessionRuntimeControl.settlePending(sessionId, pending.generation)) return false;
-        this.#publishSessionRuntimeControlChanged(this.#store.getSession(sessionId));
+        this.#publishSessionRuntimeControlChanged(this.#store.getSession(sessionId), { by: pending.routeActor ?? pending.source, from: snapshot.effective });
         return true;
       } catch (error) {
         if (sharedRouteRetired()) return true;
@@ -8770,16 +8778,18 @@ export class SessionHost {
     }
   }
 
-  #publishSessionRuntimeControlChanged(stored: StoredSession): void {
-    this.#store.appendEvent({
-      id: randomUUID(),
-      backendId: stored.descriptor.backendId,
-      targetId: stored.descriptor.targetId,
-      sessionId: stored.descriptor.id,
-      generation: stored.descriptor.binding.generation,
-      emittedAt: Date.now(),
-      traceId: `runtime-control:${stored.descriptor.id}:${randomUUID()}`,
-      payload: { type: "session_changed" }
+  #publishSessionRuntimeControlChanged(stored: StoredSession, change?: { by: RuntimeRouteActor; from?: SessionRuntimeProfile }): void {
+    const session = stored.descriptor, emittedAt = Date.now();
+    this.#store.transaction(store => {
+      if (change) {
+        const current = this.#sessionRuntimeControl.snapshot(session.id, sessionRuntimeBaseline(session)).effective;
+        recordAppliedRoute(store, session, change.by, change.from, current, emittedAt);
+      }
+      store.appendEvent({
+        id: randomUUID(), backendId: session.backendId, targetId: session.targetId,
+        sessionId: session.id, generation: session.binding.generation, emittedAt,
+        traceId: `runtime-control:${session.id}:${randomUUID()}`, payload: { type: "session_changed" }
+      });
     });
   }
 

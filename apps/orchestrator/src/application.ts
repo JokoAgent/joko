@@ -1497,6 +1497,12 @@ export async function createOrchestratorApplication(
     sharingHost: () => taskSharingHost,
     taskHistory: {
       serverId,
+      hostedSource: backendId => {
+        const entry = hostedAgentSources?.groupCatalog().find(row => row.backendId === backendId);
+        if (!entry?.available) return;
+        return { adapterKind: entry.catalog.nativeAdapterKind, kind: entry.received ? "share" : "device",
+          deviceId: entry.received ? entry.catalog.nodeId : entry.source.targetDeviceId };
+      },
       partnerLink: sessionId => partnerStore.getSessionLink(sessionId),
       profiles: () => partnerStore.listPartners(),
       relationships: id => partnerStore.listSessionLinks(id)

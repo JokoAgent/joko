@@ -1,3 +1,4 @@
+import type { RuntimeRouteActor } from "@joko/store";
 import type { ProviderModel } from "@joko/core";
 import { MODEL_EFFORT_ORDER, supportsConversationOutput } from "@joko/contracts";
 
@@ -29,6 +30,7 @@ export interface SessionRuntimeAxisPatch {
 }
 
 export interface PendingSessionRuntimeMutation {
+  readonly routeActor?: RuntimeRouteActor;
   readonly generation: number;
   readonly source: SessionRuntimeMutationSource;
   readonly profile: SessionRuntimeProfile;
@@ -108,11 +110,12 @@ export class SessionRuntimeControlRegistry {
     source: SessionRuntimeMutationSource,
     profile: SessionRuntimeProfile,
     previous?: SessionRuntimeProfile,
-    assertSharedRoute?: PendingSessionRuntimeMutation["assertSharedRoute"]
+    assertSharedRoute?: PendingSessionRuntimeMutation["assertSharedRoute"],
+    routeActor?: RuntimeRouteActor
   ): SessionRuntimeControlSnapshot {
     const state = this.#stateFor(sessionId);
     state.generation += 1;
-    state.pending = { generation: state.generation, source, profile, assertSharedRoute };
+    state.pending = { generation: state.generation, source, profile, assertSharedRoute, ...(routeActor ? { routeActor } : {}) };
     this.#recordRouteMutation(state, source, profile, previous);
     return this.snapshot(sessionId, undefined);
   }
@@ -142,12 +145,13 @@ export class SessionRuntimeControlRegistry {
     source: SessionRuntimeMutationSource,
     effectiveProfile: SessionRuntimeProfile,
     pendingProfile: SessionRuntimeProfile,
-    assertSharedRoute?: PendingSessionRuntimeMutation["assertSharedRoute"]
+    assertSharedRoute?: PendingSessionRuntimeMutation["assertSharedRoute"],
+    routeActor?: RuntimeRouteActor
   ): SessionRuntimeControlSnapshot {
     const state = this.#stateFor(sessionId);
     state.generation += 1;
     state.pending = state.pending === undefined
-      ? { generation: state.generation, source, profile: pendingProfile, assertSharedRoute }
+      ? { generation: state.generation, source, profile: pendingProfile, assertSharedRoute, ...(routeActor ? { routeActor } : {}) }
       : { ...state.pending, generation: state.generation, profile: pendingProfile, assertSharedRoute: assertSharedRoute ?? state.pending.assertSharedRoute };
     this.#recordAxisMutation(state, source);
     return this.snapshot(sessionId, undefined);

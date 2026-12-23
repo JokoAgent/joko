@@ -3,6 +3,7 @@ import { TaskShareStore, type OperationalStore } from "@joko/store";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import { readSessionCodeHostReferences } from "./session-code-host-context.js";
 import type { SessionRuntimeControlSnapshot, SessionRuntimeProfile } from "./session-runtime-control.js";
+import { lastAppliedRoute } from "./session-route-change.js";
 import { activeTurn, dispatchedBy, historyVisibility, taskUrl, type TaskHistoryContext } from "./task-history-list.js";
 
 type Row = Record<string, unknown>;
@@ -85,6 +86,21 @@ function taskFacts(store: OperationalStore, session: SessionDescriptor, shared: 
   return { phase, exchange, at, since, prStatus, tool, prompt, error: run?.error ?? head?.error, quota };
 }
 
+function routeSource(store: OperationalStore, context: TaskHistoryContext, backendId: string) {
+  const hosted = context.hostedSource?.(backendId);
+  let kind = hosted?.adapterKind;
+  if (!kind) {
+    try {
+      const backend = store.getBackend(backendId).descriptor;
+      if (backend.adapterKind === "hosted" || backend.capabilities.get("model.remote_execution")?.supported) return;
+      kind = backend.adapterKind;
+    } catch { return; }
+  }
+  const harness = kind === "pi-stdio" ? "pi" : kind === "claude-agent-sdk-stdio" ? "claude-code"
+    : kind === "plugin-acp" ? "acp" : kind === "codex" ? "codex" : backendId;
+  return { harness, provider_device_id: hosted?.deviceId ?? "local", source_kind: hosted?.kind ?? "local" };
+}
+
 export function digestRoute(profile: SessionRuntimeProfile): Row {
   return { harness: profile.backendId, model: profile.modelId, provider_id: profile.providerId,
     effort: profile.effort ?? null, fast: profile.fastMode };
@@ -100,6 +116,10 @@ export function readTaskDigest(store: OperationalStore, context: TaskHistoryCont
   const link = context.partnerLink?.(sessionId);
   const route = runtime?.effective ?? (session.providerId && session.modelId ? { backendId: session.backendId, modelId: session.modelId,
     providerId: session.providerId, fastMode: session.fastMode, effort: session.effort } : undefined);
+  const lastChange = !shared && route ? lastAppliedRoute(store, session, route) : undefined;
+  const previous = lastChange && routeSource(store, context, lastChange.from.harness);
+  const current = route && routeSource(store, context, route.backendId);
+  const pending = !shared && runtime?.pending?.profile;
   const paused = store.getQueueControl(sessionId).paused;
   const queueCount = store.countQueueItems({ sessionId, states: queueStates });
   return {
@@ -108,9 +128,13 @@ export function readTaskDigest(store: OperationalStore, context: TaskHistoryCont
     last_user_ask: facts.exchange?.user ?? null, last_assistant_line: facts.exchange?.assistant ?? null,
     pending_question: !shared && question ? clip(question, 300) : null,
     error: !shared && facts.error ? clip(facts.error.message, 300) : null,
-    current_route: route ? digestRoute(route) : null,
+    current_route: route ? { ...digestRoute(route), ...current } : null,
+    ...(lastChange && previous && current ? { last_route_change: { ...lastChange,
+      from: { ...lastChange.from, harness: previous.harness, provider_device_id: previous.provider_device_id },
+      to: { ...lastChange.to, harness: current.harness, provider_device_id: current.provider_device_id }
+    } } : {}),
     runtime_generation: runtime?.generation ?? null,
-    suggested_route: !shared && runtime?.pending ? digestRoute(runtime.pending.profile) : null,
+    suggested_route: pending ? { ...digestRoute(pending), ...routeSource(store, context, pending.backendId) } : null,
     pr_status: facts.prStatus, queued_count: queueCount,
     follower_bot_id: link?.role === "routine" ? link.partnerId : null,
     creator_bot_id: link?.parentSessionId ? context.partnerLink?.(link.parentSessionId)?.partnerId ?? null : null,
@@ -135,7 +159,7 @@ export function boundDigest(value: Readonly<Row>, sessionId: string, device: str
     if (byteLength(result) <= 2048) return result;
     result[key] = null;
   }
-  for (const key of ["current_action_summary", "queue_block", "queue_paused", "sessionUrl"]) {
+  for (const key of ["last_route_change", "current_action_summary", "queue_block", "queue_paused", "sessionUrl"]) {
     if (byteLength(result) <= 2048) return result;
     delete result[key];
   }

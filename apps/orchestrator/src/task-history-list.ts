@@ -38,6 +38,7 @@ interface DirectoryProfile {
 }
 
 export interface TaskHistoryContext {
+  readonly hostedSource?: (backendId: string) => { adapterKind: string; kind: "device" | "share"; deviceId: string } | undefined;
   readonly profiles?: () => readonly DirectoryProfile[];
   readonly relationships?: (partnerId: string) => readonly (TaskHistoryOwner & { readonly sessionId: string })[];
   readonly partnerLink?: (sessionId: string) => TaskHistoryOwner | undefined;
