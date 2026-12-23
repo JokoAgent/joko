@@ -35,9 +35,56 @@ export const MOBILE_IMPORT_SOURCE_LABELS: ReadonlyArray<readonly [string, string
 
 export interface MobileExternalSessionImportApi {
   readonly ownerKey: string;
+  /** Lifetime of the original authenticated connection, shared by refreshed API wrappers. */
+  readonly scanScope?: AbortSignal;
   readonly deviceName: string;
   readonly client: ExternalSessionImportClient;
   openResult(requestId: string, key: string, sessionId: string, signal: AbortSignal): Promise<void>;
+}
+
+interface CachedImportScan {
+  readonly ownerKey: string;
+  readonly scan: ScanExternalSessionsResponse;
+  readonly savedAt: number;
+}
+
+// Metadata only. Selections, confirmations, job receipts and clients never outlive the sheet.
+const sessionScans = new WeakMap<AbortSignal, Map<string, CachedImportScan>>();
+const scanRetentionMs = 5 * 60_000;
+
+function cachedImportScan(api: MobileExternalSessionImportApi, locale: string) {
+  const scope = api.scanScope;
+  if (!scope || scope.aborted) return;
+  const entries = sessionScans.get(scope);
+  const key = JSON.stringify([api.ownerKey, locale]);
+  const entry = entries?.get(key);
+  if (!entries || !entry) return;
+  entries.delete(key);
+  const age = Date.now() - entry.savedAt;
+  if (age < 0 || age > scanRetentionMs) return;
+  entries.set(key, entry);
+  return entry.scan;
+}
+
+function rememberImportScan(api: MobileExternalSessionImportApi, locale: string, scan: ScanExternalSessionsResponse) {
+  const scope = api.scanScope;
+  if (!scope || scope.aborted) return;
+  let entries = sessionScans.get(scope);
+  if (!entries) {
+    entries = new Map();
+    sessionScans.set(scope, entries);
+    scope.addEventListener("abort", () => sessionScans.delete(scope), { once: true });
+  }
+  const key = JSON.stringify([api.ownerKey, locale]);
+  entries.delete(key);
+  entries.set(key, { ownerKey: api.ownerKey, scan, savedAt: Date.now() });
+  if (entries.size > 16) entries.delete(entries.keys().next().value!);
+}
+
+function forgetImportScans(api: MobileExternalSessionImportApi) {
+  const entries = api.scanScope && sessionScans.get(api.scanScope);
+  if (!entries) return;
+  for (const [key, entry] of entries) if (entry.ownerKey === api.ownerKey) entries.delete(key);
 }
 
 export interface MobileSessionImportSheetProps {
@@ -150,7 +197,7 @@ export function MobileSessionImportSheet({
   onRefresh
 }: MobileSessionImportSheetProps) {
   const copy = useMemo(() => copyFor(locale), [locale]);
-  const [scan, setScan] = useState<ScanExternalSessionsResponse>();
+  const [scan, setScan] = useState<ScanExternalSessionsResponse | undefined>(() => online ? cachedImportScan(api, locale) : undefined);
   const [job, setJob] = useState<ExternalSessionImportJob>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -167,8 +214,8 @@ export function MobileSessionImportSheet({
   const starting = useRef(false);
   // Settings keys this sheet by connection and generation, but creates new
   // client wrappers on refresh. Keep the current scan and watch for that owner.
-  const handles = useRef({ client: api.client, onRefresh });
-  handles.current = { client: api.client, onRefresh };
+  const handles = useRef({ api, onRefresh, locale });
+  handles.current = { api, onRefresh, locale };
 
   useEffect(() => {
     alive.current = true;
@@ -180,7 +227,9 @@ export function MobileSessionImportSheet({
     scanning.current?.abort();
     const abort = new AbortController();
     scanning.current = abort;
-    const { client } = handles.current;
+    const { api: owner, locale: language } = handles.current;
+    const client = owner.client;
+    if (force) forgetImportScans(owner);
     setConfirming(false);
     setError(false);
     setOpeningFailed(false);
@@ -189,17 +238,22 @@ export function MobileSessionImportSheet({
       const latest = await client.getJob(undefined, abort.signal).catch(() => undefined);
       if (abort.signal.aborted) return;
       if (latest?.status === "running") {
+        forgetImportScans(owner);
+        setScan(undefined);
         setJob(latest);
         return;
       }
       const next = await client.scan({ force }, abort.signal);
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted || owner.scanScope?.aborted || owner.ownerKey !== handles.current.api.ownerKey
+        || owner.scanScope !== handles.current.api.scanScope) return;
+      rememberImportScan(owner, language, next);
       setJob(undefined);
       setScan(next);
       const keys = new Set(next.candidates.filter(c => !c.unsupportedVersion).map(c => c.key));
       setSelected(prev => new Set([...prev].filter(k => keys.has(k))));
     } catch {
       if (!abort.signal.aborted) {
+        forgetImportScans(owner);
         setScan(undefined);
         setSelected(new Set());
         setError(true);
@@ -211,8 +265,21 @@ export function MobileSessionImportSheet({
   }, []);
 
   useEffect(() => {
+    const scope = api.scanScope;
+    const retire = () => {
+      scanning.current?.abort();
+      setScan(undefined);
+      setSelected(new Set());
+      setConfirming(false);
+    };
+    if (scope?.aborted) { retire(); return; }
+    scope?.addEventListener("abort", retire, { once: true });
     void load(false);
-  }, [load]);
+    return () => {
+      scope?.removeEventListener("abort", retire);
+      scanning.current?.abort();
+    };
+  }, [load, api.ownerKey, api.scanScope]);
 
   useEffect(() => {
     if (!job || job.status !== "running") return;
@@ -249,7 +316,7 @@ export function MobileSessionImportSheet({
       if (polling || settled || !alive.current || abort.signal.aborted) return settled;
       polling = true;
       try {
-        const latest = await handles.current.client.getJob(requestId, abort.signal).catch(() => undefined);
+        const latest = await handles.current.api.client.getJob(requestId, abort.signal).catch(() => undefined);
         if (!latest || !alive.current || abort.signal.aborted || settled) return settled;
         return finishIfTerminal(latest);
       } finally {
@@ -265,7 +332,7 @@ export function MobileSessionImportSheet({
     void (async () => {
       while (alive.current && !abort.signal.aborted && !settled) {
         try {
-          for await (const update of handles.current.client.watch(requestId, abort.signal)) {
+          for await (const update of handles.current.api.client.watch(requestId, abort.signal)) {
             delayMs = 400;
             if (finishIfTerminal(update)) return;
           }
@@ -332,6 +399,7 @@ export function MobileSessionImportSheet({
     setBusy(true);
     setError(false);
     try {
+      forgetImportScans(api);
       const nextJob = await api.client.start(picked.map(c => c.key));
       if (!alive.current) return;
       setJob(nextJob);

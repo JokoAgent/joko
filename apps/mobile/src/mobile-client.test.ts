@@ -2753,6 +2753,8 @@ describe("mobile external history navigation", () => {
     const app = client(network, storage);
     await app.start();
     const api = app.externalSessionImportApi()!;
+    expect(api.scanScope?.aborted).toBe(false);
+    expect(app.externalSessionImportApi()?.scanScope).toBe(api.scanScope);
     expect(app.state.selectedId).toBe("session");
     expect(app.state.owner?.sessions.some(item => item.sessionId === sessionId)).toBe(false);
     vi.mocked(storage.saveSelection).mockClear();
@@ -2782,6 +2784,8 @@ describe("mobile external history navigation", () => {
 
     vi.mocked(network.readSession).mockResolvedValue(detail);
     await api.openResult(requestId, key, sessionId, new AbortController().signal);
+    expect(api.scanScope?.aborted).toBe(true);
+    expect(app.externalSessionImportApi()?.scanScope).not.toBe(api.scanScope);
     expect(getJob).toHaveBeenLastCalledWith(requestId, expect.any(AbortSignal));
     expect(network.readSession).toHaveBeenLastCalledWith(expect.objectContaining(credential), sessionId, expect.any(AbortSignal));
     expect(storage.saveSelection).toHaveBeenCalledExactlyOnceWith(credential.profileId, sessionId);

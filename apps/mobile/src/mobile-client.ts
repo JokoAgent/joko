@@ -17135,6 +17135,7 @@ export class MobileClient {
 
   externalSessionImportApi(): {
     readonly ownerKey: string;
+    readonly scanScope?: AbortSignal;
     readonly deviceName: string;
     readonly client: import("@joko/connection-transport").ExternalSessionImportClient;
     openResult(requestId: string, key: string, sessionId: string, signal: AbortSignal): Promise<void>;
@@ -17155,6 +17156,7 @@ export class MobileClient {
     };
     return {
       ownerKey,
+      scanScope: owner.signal,
       deviceName: this.#state.node?.displayName || credential.origin,
       openResult: async (requestId, key, sessionId, caller) => {
         const signal = AbortSignal.any([owner.signal, caller]);

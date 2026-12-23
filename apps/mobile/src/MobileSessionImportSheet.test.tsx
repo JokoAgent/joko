@@ -183,6 +183,59 @@ async function renderSheet(props: Partial<Parameters<typeof MobileSessionImportS
 }
 
 describe("MobileSessionImportSheet", () => {
+  it.each(["same", "other-device", "other-scope", "other-language", "expired", "imported"] as const)(
+    "previews a recent scan only for its live owner while refreshing (%s)", async mode => {
+      const session = new AbortController();
+      const cached = create(ScanExternalSessionsResponseSchema, { candidates: [makeCandidate({ key: "claude:first", title: "First scan" })] });
+      const common = { ownerKey: "node-1:conn-1", scanScope: session.signal, deviceName: "Mac", openResult: vi.fn(async () => undefined) };
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+      try {
+        const first = await renderSheet({ api: { ...common, client: makeClient({ scan: async () => cached }) } });
+        const row = '[data-testid="mobile-session-import-row-claude:first"]';
+        expect(first.host.textContent).toContain("First scan");
+        await act(async () => first.host.querySelector<HTMLButtonElement>(row)!.click());
+        if (mode === "imported") await act(async () => first.host.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-start"]')!.click());
+        await act(async () => root?.unmount());
+        first.host.remove();
+        if (mode === "expired") clock.mockReturnValue(301_001);
+        let release!: (data: typeof cached) => void;
+        const scan = vi.fn(() => new Promise<typeof cached>(resolve => { release = resolve; }));
+        const current = mode === "other-scope" ? new AbortController() : session;
+        const second = await renderSheet({ locale: mode === "other-language" ? "zh-CN" : "en", api: {
+          ...common, scanScope: current.signal, ownerKey: mode === "other-device" ? "node-2:conn-2" : common.ownerKey,
+          client: makeClient({ scan })
+        } });
+        expect(scan).toHaveBeenCalledWith({ force: false }, expect.any(AbortSignal));
+        const preview = second.host.querySelector<HTMLButtonElement>(row);
+        if (mode === "same") expect(preview?.disabled).toBe(true);
+        else expect(preview).toBeNull();
+        await act(async () => release(create(ScanExternalSessionsResponseSchema, {
+          candidates: [makeCandidate({ key: "claude:first", title: "Fresh scan" })]
+        })));
+        expect(second.host.textContent).not.toContain("First scan");
+        expect(second.host.textContent).toContain("Fresh scan");
+        expect(second.host.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-start"]')?.disabled).toBe(true);
+        await act(async () => current.abort());
+        expect(second.host.textContent).not.toContain("Fresh scan");
+      } finally { clock.mockRestore(); }
+    }
+  );
+
+  it("does not restore scan metadata after a revoked connection returns late", async () => {
+    const session = new AbortController();
+    const response = create(ScanExternalSessionsResponseSchema, {
+      candidates: [makeCandidate({ key: "claude:first", title: "Private scan" })]
+    });
+    let finish!: (value: typeof response) => void;
+    const client = makeClient({ scan: () => new Promise<typeof response>(resolve => { finish = resolve; }) });
+    const view = await renderSheet({ api: {
+      ownerKey: "node:old", scanScope: session.signal, deviceName: "Mac", client, openResult: vi.fn(async () => undefined)
+    } });
+    await act(async () => { session.abort(); finish(response); });
+    expect(view.host.textContent).not.toContain("Private scan");
+    expect(client.start).not.toHaveBeenCalled();
+  });
+
   it("shows an unconfirmed folder and keeps its handoff closed until relocation", async () => {
     const key = "claude:unknown";
     const client = makeClient({
