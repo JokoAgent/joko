@@ -34,6 +34,7 @@ export interface SchedulePullRequestWakeup {
   readonly observedAt: number;
   readonly url: string;
   readonly retryAt?: number;
+  readonly mergeRequest?: { readonly identity: string; readonly observation: Observation };
 }
 
 interface Observation {
@@ -45,6 +46,7 @@ interface Observation {
   readonly pipelineId?: string;
   readonly pipelineFinishedAt?: number;
   readonly pipelineStatus?: string;
+  readonly blockingDiscussionsResolved?: boolean;
   readonly mergeState?: string;
   readonly hasConflicts?: boolean;
   readonly reviewDecision?: string;
@@ -128,6 +130,7 @@ export class SchedulePullRequestWatcher {
   private readonly nextPoll = new Map<string, {
     readonly identity: string; readonly at: number; readonly baseline: boolean;
     readonly ownerRevision: string; readonly mergedAt?: number;
+    readonly mergeRequest?: Observation;
   }>();
   private readonly healthyUrls = new Map<string, string>();
   private running = false;
@@ -208,9 +211,16 @@ export class SchedulePullRequestWatcher {
     }
     const at = now();
     const poll = this.nextPoll.get(scheduleId);
+    const { identity, rule: { url } } = watched;
+    const followsGitLabState = watched.rule.change === "any" && watched.reference.webUrl.includes("/-/merge_requests/");
+    const wakeup = (observation: Observation): SchedulePullRequestWakeup => ({
+      operationId: `pull-request-schedule-${randomUUID()}`, observedAt: now(), url,
+      ...(followsGitLabState ? { mergeRequest: { identity, observation } } : {})
+    });
     if (poll?.identity !== watched.identity || (poll.baseline && state === undefined) || at >= poll.at) {
       const read = await this.readProvider(watched, signal);
       if (!isCurrent()) return;
+      let mergeRequest: Observation | undefined;
       if (read.result !== undefined) {
         this.healthyUrls.set(scheduleId, watched.rule.url.toLowerCase());
         const github = watched.reference.host === "github.com";
@@ -221,9 +231,10 @@ export class SchedulePullRequestWatcher {
           ...(previous === undefined ? {} : { previousState: previous.state }),
           state: current.state
         });
-        const baseline = { ...previous, ...current };
+        const pushed = !!previous?.headSha && !!current.headSha && previous.headSha !== current.headSha;
+        const baseline = { ...(pushed && !github ? undefined : previous), ...current };
         // A missing GitHub summary is not a change. Never carry it across a push.
-        const githubPush = github && !!previous?.headSha && !!current.headSha && previous.headSha !== current.headSha;
+        const githubPush = github && pushed;
         if (githubPush) {
           if (current.mergeState === undefined) delete baseline.mergeState;
           if (current.hasConflicts === undefined) delete baseline.hasConflicts;
@@ -233,14 +244,14 @@ export class SchedulePullRequestWatcher {
         // A complete rollup supersedes older details. Reappearing details with
         // the same totals must not wake the task a second time.
         if (github && current.checks === undefined && (githubPush || current.checkCounts !== undefined)) delete baseline.checks;
-        const followsGitLabState = watched.rule.change === "any" && watched.reference.webUrl.includes("/-/merge_requests/");
+        if (followsGitLabState) mergeRequest = current;
         const terminalAt = current.state === "merged" && (watched.rule.change === "merged" || watched.rule.change === "any")
           ? read.result.activity?.mergedAt
           : current.state === "closed" && followsGitLabState ? read.result.activity?.closedAt : undefined;
         const changed = previous === undefined
           ? terminalAt !== undefined && terminalAt > watched.schedule.createdAt && terminalAt > (watched.schedule.lastRunAt ?? 0)
           : matchesChange(watched.rule, previous, current, github);
-        const pending = changed ? { operationId: `pull-request-schedule-${randomUUID()}`, observedAt: now(), url: watched.rule.url } : state?.pending;
+        const pending = changed ? wakeup(baseline) : state?.pending;
         if (state === undefined || changed || !equalObservation(baseline, state.baseline)) {
           state = { format: 1, identity: watched.identity, baseline,
             ...(state?.lastDispatchedAt === undefined ? {} : { lastDispatchedAt: state.lastDispatchedAt }),
@@ -254,6 +265,7 @@ export class SchedulePullRequestWatcher {
       }
       const mergedAt = read.result?.state === "merged" ? read.result.activity?.mergedAt : undefined;
       this.nextPoll.set(scheduleId, { identity: watched.identity, ownerRevision: watched.ownerRevision,
+        ...(mergeRequest ? { mergeRequest } : {}),
         at: now() + read.delayMs, baseline: state !== undefined, ...(mergedAt === undefined ? {} : { mergedAt }) });
     }
     if (!isCurrent()) return;
@@ -268,6 +280,18 @@ export class SchedulePullRequestWatcher {
       return;
     }
     if (timed?.revision === schedule.revision) {
+      // Only a scheduled check can recover an already actionable open MR.
+      // A regular poll still establishes a quiet baseline. Do not treat
+      // missing summary fields or a failed read as current work.
+      const mr = observed?.ownerRevision === ownerRevision && observed.identity === watched.identity ? observed.mergeRequest : undefined;
+      if (followsGitLabState && state && !state.pending && mr?.state === "open" && !mr.draft) {
+        const last = store.latestScheduleMergeRequestObservation(scheduleId, watched.identity);
+        const work = reconcileMergeRequest(watched.rule, mr, last);
+        if (work) {
+          state = { ...state, pending: wakeup(work) };
+          store.setSetting("service", scheduleId, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY, state);
+        }
+      }
       const advanced = await timed.fire();
       // Only our own status receipt may advance the revision used to dispatch
       // a change detected by the very same poll. An intervening edit wins.
@@ -280,7 +304,6 @@ export class SchedulePullRequestWatcher {
     const pending = state?.pending;
     if (state === undefined || pending === undefined || !isCurrent() || (pending.retryAt ?? 0) > now() ||
       (state.lastDispatchedAt !== undefined && now() - state.lastDispatchedAt < MIN_RETRIGGER_MS)) return;
-    const identity = watched.identity;
     const ownsRule = () => !signal.aborted && ownsScheduler() && authority.current(scheduleId)?.identity === identity;
     const accepted = await this.options.dispatch(watched.schedule, pending, ownsRule);
     if (!accepted || signal.aborted || !ownsScheduler() || authority.current(scheduleId)?.identity !== watched.identity) return;
@@ -338,12 +361,29 @@ function observe(result: CodeHostProviderResult, github: boolean): Observation {
     ...(activity?.pipelineFinishedAt === undefined ? {} : { pipelineFinishedAt: activity.pipelineFinishedAt }),
     ...(activity?.pipelineStatus === undefined ? {} : { pipelineStatus: activity.pipelineStatus }),
     ...(mergeState === undefined ? {} : { mergeState }),
-    ...(github && result.hasConflicts !== undefined ? { hasConflicts: result.hasConflicts } : {}),
+    ...(result.hasConflicts !== undefined ? { hasConflicts: result.hasConflicts } : {}),
+    ...(!github && activity?.blockingDiscussionsResolved !== undefined
+      ? { blockingDiscussionsResolved: activity.blockingDiscussionsResolved } : {}),
     ...(activity?.reviewDecision === undefined ? {} : { reviewDecision: activity.reviewDecision }),
     ...(threadsKnown ? { threads } : {}),
     ...(activity?.commentCount === undefined ? {} : { comments: activity.commentCount }),
     ...(activity?.reviewCommentCount === undefined ? {} : { reviewComments: activity.reviewCommentCount })
   };
+}
+
+function reconcileMergeRequest(rule: SchedulePullRequestRule, current: Observation, saved: unknown): Observation | undefined {
+  const failed = (parseCheckCounts(current.checkCounts)?.[1] ?? 0) > 0;
+  const unresolved = (current.threads ?? 0) > 0;
+  if (!saved || typeof saved !== "object" || !("state" in saved) || !("draft" in saved)) {
+    return current.hasConflicts || failed || unresolved || current.pipelineStatus === "FAILED"
+      || current.blockingDiscussionsResolved === false ? current : undefined;
+  }
+  const previous = saved as Observation;
+  if (!matchesChange(rule, previous, current, false) && !(failed && !previous.checkCounts)
+    && !(unresolved && previous.threads === undefined)
+    && !(current.hasConflicts && previous.hasConflicts === undefined)
+    && !(current.blockingDiscussionsResolved === false && previous.blockingDiscussionsResolved === undefined)) return;
+  return current.headSha && previous.headSha === current.headSha ? { ...previous, ...current } : current;
 }
 
 function parseCheckCounts(value: string | undefined): readonly [number, number, number, number, number] | undefined {
@@ -366,15 +406,17 @@ function matchesChange(rule: SchedulePullRequestRule, previous: Observation, cur
   const changed = (key: keyof Observation) => previous[key] !== undefined && current[key] !== undefined && previous[key] !== current[key];
   const pipelineChanged = (["pipelineId", "pipelineFinishedAt", "pipelineStatus"] as const)
     .some(key => current[key] !== undefined && previous[key] !== current[key]);
-  const compareRollups = github && current.checkCounts !== undefined && (previous.checks === undefined || current.checks === undefined);
+  // GitLab's job details mirror the totals. A first readable summary fills
+  // the baseline. Only the due check can reconcile pre-existing failures.
+  const compareRollups = current.checkCounts !== undefined && (!github || previous.checks === undefined || current.checks === undefined);
   const checkActivityChanged = compareRollups
-    ? previous.checkCounts !== current.checkCounts
+    ? (github || previous.checkCounts !== undefined) && previous.checkCounts !== current.checkCounts
     : (current.checks !== undefined && previous.checks !== current.checks) || changed("checkCounts");
   const checksChanged = checkActivityChanged || pipelineChanged;
   const reviewDecisionChanged = current.reviewDecision !== undefined && previous.reviewDecision !== current.reviewDecision;
   // Only GitHub treats the first verified count (including zero) as review activity.
   const threadsChanged = github ? current.threads !== undefined && previous.threads !== current.threads : changed("threads");
-  const review = reviewDecisionChanged || threadsChanged || changed("reviewComments");
+  const review = reviewDecisionChanged || threadsChanged || changed("reviewComments") || changed("blockingDiscussionsResolved");
   const comments = changed("comments");
   const mergeabilityChanged = changed("mergeState") || changed("hasConflicts") ||
     (github && (

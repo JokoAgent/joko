@@ -19717,6 +19717,22 @@ export class OperationalStore {
     `).get(scheduleId, since) !== undefined;
   }
 
+  /** A timed MR check can reconcile against completed work. While delivery is
+   * still possible, the admitted observation also fences a second dispatch. */
+  latestScheduleMergeRequestObservation(scheduleId: string, identity: string): unknown {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT json_extract(detail_json, '$.mergeRequest.observation') AS observation
+      FROM schedule_run_history
+      WHERE schedule_id = ? AND json_extract(detail_json, '$.mergeRequest.identity') = ?
+        AND json_type(detail_json, '$.mergeRequest.observation') = 'object'
+        AND (lower(status) IN ('completed', 'success', 'succeeded', 'queued', 'running', 'waiting', 'retrying', 'dispatch_unknown')
+          OR json_extract(detail_json, '$.error.stateMayHaveChanged') = 1)
+      ORDER BY fired_at DESC, id DESC LIMIT 1
+    `).get(scheduleId, identity) as Row | undefined;
+    return row === undefined ? undefined : parseJson<unknown>(stringValue(row["observation"]));
+  }
+
   markScheduleRunRead(
     scheduleId: string, id: bigint, readAt = this.now(), intent: "viewed" | "explicit" = "viewed"
   ): ScheduleRunRecord {

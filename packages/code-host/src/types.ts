@@ -92,6 +92,7 @@ export interface CodeHostPullRequestActivity {
   readonly pipelineId?: string;
   readonly pipelineFinishedAt?: number;
   readonly pipelineStatus?: string;
+  readonly blockingDiscussionsResolved?: boolean;
   readonly checks?: readonly string[];
   readonly mergeState?: string;
   readonly reviewDecision?: string;

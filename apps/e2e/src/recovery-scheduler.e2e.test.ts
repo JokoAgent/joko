@@ -11,7 +11,7 @@ import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
+import { OrchestratorE2eFixture, waitFor, type FixtureOptions } from "./fixture.js";
 import {
   createManualScheduleMutation,
   createSessionMutation,
@@ -492,6 +492,57 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     clock += 60_001;
     await expect.poll(() => reads).toBe(2);
     expect((await followedRuns()).map(run => run.sessionId)).toEqual(count ? [sessionId] : []);
+  });
+
+  it("recovers an actionable GitLab MR on the original timer and retains the successful observation after restart",
+    { timeout: 30_000 }, async () => {
+    let clock = Date.now(), pipelineId = "1";
+    const url = "https://git.team.example/group/project/-/merge_requests/7";
+    const scheduler: FixtureOptions["scheduler"] = { now: () => clock, heartbeatLeaseMs: 20 * 60_000,
+      pullRequestProviders: authority => [{ capability: "code-host.pull-request", supports: ref => ref.webUrl === url,
+        getPullRequest: async (ref, options) => {
+          const grant = authority.authorize(options.sessionOwnerId, ref);
+          if (!grant || !authority.isCurrent(grant, ref) || options.purpose !== "follow") throw new Error("Missing follow grant");
+          return { state: "open", draft: false, title: "Blocked MR", headBranch: "feature",
+            activity: { headSha: "a".repeat(40), pipelineId, pipelineStatus: "FAILED" } };
+        } }] };
+    const host = fixture = await OrchestratorE2eFixture.start({ scheduler });
+    const { clients, connectionId } = await host.pair("MR owner");
+    const backendId = host.adapter().id, targetId = host.targetId();
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId, targetId })));
+    const request = createManualScheduleMutation({ backendId, targetId, sessionId, sessionMode: ScheduleSessionMode.BOUND,
+      text: "Check the failed pipeline.", execution: { followPullRequest: schedulePullRequestRuleToProto({ url, change: "any" }) } });
+    if (request.payload.case !== "createSchedule" || !request.payload.value.schedule) throw new Error("Missing schedule input.");
+    request.payload.value.schedule.recurrence = create(ScheduleRecurrenceSchema, { kind: { case: "interval", value: {
+      interval: { seconds: 300n }, anchorAt: { seconds: BigInt(Math.ceil(clock / 1_000) + 60) }
+    } } });
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, request));
+    const { store } = host.application;
+    const due = store.getSchedule(scheduleId).nextRunAt!;
+    clock = due;
+    await host.application.scheduler.tick();
+    const history = async () => (await clients.scheduler.listScheduleRunHistory({ scheduleId })).history;
+    await expect.poll(async () => (await history()).map(run => run.outcome)).toEqual([ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.SKIPPED]);
+    const original = (await history())[0]!;
+    expect(original).toMatchObject({ sessionId, pullRequestUrl: url, resultText: "" });
+    expect(store.getScheduleRun(BigInt(original.triggerId)).detail).toMatchObject({
+      mergeRequest: { observation: { pipelineStatus: "FAILED", pipelineId } }
+    });
+    expect(host.adapter().sendCalls).toHaveLength(1);
+    await host.close({ removeRoot: false });
+    clock = due + 300_000;
+    const reopened = fixture = await OrchestratorE2eFixture.start({ rootDirectory: host.rootDirectory, scheduler });
+    const owner = await reopened.pair("Reopened MR owner");
+    const outcomes = async () => (await owner.clients.scheduler.listScheduleRunHistory({ scheduleId })).history.map(run => run.outcome);
+    const { SKIPPED, SUCCEEDED } = ScheduleRunOutcome;
+    await reopened.application.scheduler.tick();
+    await expect.poll(outcomes).toEqual([SKIPPED, SUCCEEDED, SKIPPED]);
+    expect(reopened.adapter().sendCalls).toHaveLength(0);
+    pipelineId = "2";
+    clock += 300_000;
+    await reopened.application.scheduler.tick();
+    await expect.poll(outcomes).toEqual([SUCCEEDED, SKIPPED, SKIPPED, SUCCEEDED, SKIPPED]);
+    expect(reopened.adapter().sendCalls).toHaveLength(1);
   });
 
   it("follows the current GitLab pipeline across identical job counts, partial fields and repeated polls", async () => {

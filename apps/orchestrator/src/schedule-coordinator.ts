@@ -122,6 +122,7 @@ interface ScheduleOccurrenceOptions {
   readonly source?: "automatic" | "run-now";
   readonly canDispatch?: () => boolean;
   readonly pullRequestUrl?: string;
+  readonly mergeRequest?: SchedulePullRequestWakeup["mergeRequest"];
   readonly pluginBatch?: SchedulePluginBatch;
 }
 
@@ -831,6 +832,7 @@ export class ScheduleCoordinator {
       preserveNextRun: true,
       ignoreMisfire: true,
       pullRequestUrl: wakeup.url,
+      mergeRequest: wakeup.mergeRequest,
       canDispatch: isCurrent
     });
     if (result === undefined) return false;
@@ -1421,6 +1423,7 @@ export class ScheduleCoordinator {
       ...(restoredArchivedTarget || createdFreshSession ? { quietArchiveSince } : {}),
       ...(boundBackendId === undefined ? {} : { boundBackendId }),
       ...(options.pullRequestUrl === undefined ? {} : { pullRequestUrl: options.pullRequestUrl }),
+      mergeRequest: options.mergeRequest,
       ...(options.pluginBatch === undefined ? {} : { eventContext: schedulePluginEventContext(options.pluginBatch) }),
       // The admitted Run consumes a one-shot, even when Run Now fired it early.
       ...(schedule.kind === "one_shot" || nextRunAt === undefined ? {} : { nextRunAt })

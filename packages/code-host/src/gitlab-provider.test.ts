@@ -98,7 +98,7 @@ it("keeps self-managed merge requests readable when their GraphQL schema lacks t
     if (url === graphql) return Response.json({ errors: [{ message: "Field is not available on this instance" }] });
     expect(url).toBe(rest);
     return Response.json({ iid, state: "closed", title: "Older GitLab merge request", work_in_progress: true,
-      has_conflicts: false, source_branch: "feature/older", sha: "b".repeat(40), closed_at: finishedAt,
+      has_conflicts: false, blocking_discussions_resolved: false, source_branch: "feature/older", sha: "b".repeat(40), closed_at: finishedAt,
       user_notes_count: 2, head_pipeline: { id: 17, status: "success", finished_at: finishedAt } });
   });
   const provider = createGitLabCodeHostProvider({ authorization: { authorize: () => auth, isCurrent: () => true },
@@ -108,7 +108,7 @@ it("keeps self-managed merge requests readable when their GraphQL schema lacks t
   expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([[graphql, "POST"], [rest, "GET"]]);
   expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ redirect: "error", credentials: "omit", headers: { authorization: "Bearer fixture-account" } });
   await expect(provider.getPullRequest(reference, { ...input, purpose: "follow" })).resolves.toEqual({ ...basic, activity: {
-    headSha: "b".repeat(40), closedAt: Date.parse(finishedAt), commentCount: 2, mergeState: "no_conflicts",
+    headSha: "b".repeat(40), closedAt: Date.parse(finishedAt), commentCount: 2, mergeState: "no_conflicts", blockingDiscussionsResolved: false,
     pipelineId: "gid://gitlab/Ci::Pipeline/17", pipelineStatus: "SUCCESS", pipelineFinishedAt: Date.parse(finishedAt)
   } });
   iid = 8;
@@ -119,6 +119,38 @@ it("keeps self-managed merge requests readable when their GraphQL schema lacks t
   });
   await expect(provider.getPullRequest(reference, input)).rejects.toMatchObject({ name: "CodeHostProviderUnavailableError" });
   expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it("reads the blocking discussion flag only on the same authorized open MR head", async () => {
+  const reference = parseCodeHostPullRequestReference("https://git.room.example/group/sub/project/-/merge_requests/7")!;
+  const auth = { sessionOwnerId: "schedule", referenceKey: reference.key, ownerRevision: "1" };
+  const head = "b".repeat(40);
+  let token = "fixture-account", rotate = false;
+  const mr = { iid: 7, state: "opened", sha: head, blocking_discussions_resolved: false as unknown };
+  const fetcher = vi.fn<typeof fetch>(async url => {
+    if (url === "https://git.room.example/api/graphql") return Response.json({ data: { project: { mergeRequest: {
+      state: "opened", draft: false, title: "Check discussion", sourceBranch: "feature", diffHeadSha: head,
+      resolvableDiscussionsCount: 0, resolvedDiscussionsCount: 0
+    } } } });
+    expect(url).toBe("https://git.room.example/api/v4/projects/group%2Fsub%2Fproject/merge_requests/7");
+    if (rotate) token = "another-account";
+    return Response.json(mr);
+  });
+  const provider = createGitLabCodeHostProvider({ authorization: { authorize: () => auth, isCurrent: () => true },
+    readToken: async () => token, fetch: fetcher });
+  const input = { sessionOwnerId: auth.sessionOwnerId, signal: new AbortController().signal };
+  const follow = () => provider.getPullRequest(reference, { ...input, purpose: "follow" });
+  expect((await provider.getPullRequest(reference, input)).activity).toBeUndefined();
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect((await follow()).activity?.blockingDiscussionsResolved).toBe(false);
+  mr.blocking_discussions_resolved = "false";
+  expect((await follow()).activity).not.toHaveProperty("blockingDiscussionsResolved");
+  mr.blocking_discussions_resolved = true;
+  mr.sha = "c".repeat(40);
+  await expect(follow()).rejects.toMatchObject({ name: "CodeHostProviderUnavailableError" });
+  mr.sha = head;
+  rotate = true;
+  await expect(follow()).rejects.toMatchObject({ name: "CodeHostProviderUnavailableError" });
 });
 
 it.each([401, 403, 429])("retains GitLab auth or rate-limit status %s without another outbound request", async status => {

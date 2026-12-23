@@ -171,6 +171,87 @@ describe("ending recurring PR follows", () => {
   });
 });
 
+describe("timed GitLab work recovery", () => {
+  const url = "https://git.team.example/group/project/-/merge_requests/7";
+  const rule = { url, change: "any" } as const;
+  const headSha = "a".repeat(40);
+  const due = async (f: ReturnType<typeof createFixture>) => {
+    const schedule = f.store.getSchedule("sched-pr");
+    const fire = vi.fn(async () => schedule);
+    await f.watcher.tick(new Map([[schedule.id, { revision: schedule.revision, fire }]]));
+    expect(fire).toHaveBeenCalledOnce();
+  };
+  it.each([
+    ["conflict", { hasConflicts: true }, 1],
+    ["failed jobs", { checks: { total: 1, passed: 0, pending: 0, skipped: 0, failed: 1 } }, 1],
+    ["discussion", { unresolvedReviewThreadCount: 1 }, 1],
+    ["failed pipeline", { activity: { headSha, pipelineStatus: "FAILED" } }, 1],
+    ["blocking discussion", { activity: { headSha, blockingDiscussionsResolved: false } }, 1],
+    ["draft", { draft: true, hasConflicts: true }, 0],
+    ["healthy", { unresolvedReviewThreadCount: 0 }, 0],
+    ["unknown", {}, 0]
+  ] as const)("reconciles an open MR with %s only on a due any-change check", async (_, changes, expected) => {
+    const mr = prResult(changes);
+    const f = createFixture([mr], rule, true);
+    await f.pollOnce();
+    expect(f.dispatch).not.toHaveBeenCalled();
+    await due(f);
+    expect(f.dispatch).toHaveBeenCalledTimes(expected);
+    const checks = createFixture([mr], { url, change: "checks" }, true);
+    await due(checks);
+    expect(checks.dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1])("waits for the timer on the first GitLab job summary (%i failures)", async failed => {
+    const unknown = { state: "open", draft: false, title: "Test", headBranch: "feat", activity: { headSha } } as const;
+    const known = { ...unknown, checks: { total: 1, passed: 1 - failed, failed, pending: 0, skipped: 0 },
+      activity: { headSha, checks: [`failed:${failed}`, `passed:${1 - failed}`] } };
+    const f = createFixture([unknown, known], rule, true);
+    await due(f);
+    f.advance(65_000);
+    await f.pollOnce();
+    expect(f.dispatch).not.toHaveBeenCalled();
+    await due(f);
+    expect(f.dispatch).toHaveBeenCalledTimes(failed);
+  });
+
+  it.each(["success", "queued", "running", "dispatch_unknown", "ambiguous", "failed"])(
+    "keeps the original %s observation across restart and incomplete summaries", async status => {
+      const mr = prResult({ activity: { headSha, pipelineId: "1" }, unresolvedReviewThreadCount: 1 });
+      const f = createFixture([mr, prResult({ activity: { headSha, pipelineId: "1" } }), mr], rule, true);
+      await due(f);
+      const receipt = f.dispatch.mock.calls[0]![1];
+      f.store.recordScheduleOccurrence({ scheduleId: "sched-pr", runId: "original", sessionId: "s1",
+        status: status === "ambiguous" ? "failed" : status, firedAt: receipt.observedAt,
+        detail: { pullRequestUrl: url, mergeRequest: receipt.mergeRequest,
+          ...(status === "ambiguous" ? { error: { stateMayHaveChanged: true } } : {}) } });
+      f.watcher.stop();
+      f.advance(300_000);
+      await due(f);
+      expect(f.dispatch).toHaveBeenCalledTimes(1);
+      f.advance(300_000);
+      await due(f);
+      expect(f.dispatch).toHaveBeenCalledTimes(status === "failed" ? 2 : 1);
+    });
+
+  it("preserves the pending operation and never carries an old summary onto a new head", async () => {
+    const mr = prResult({ activity: { headSha }, unresolvedReviewThreadCount: 1 });
+    const pushed = { state: "open", draft: false, title: "Next", headBranch: "next", activity: { headSha: "b".repeat(40) } } as const;
+    const f = createFixture([mr, mr, pushed], rule, true);
+    f.dispatch.mockResolvedValueOnce(false);
+    await due(f);
+    f.watcher.stop();
+    f.advance(300_000);
+    await due(f);
+    expect(f.dispatch.mock.calls[1]![1]).toEqual(f.dispatch.mock.calls[0]![1]);
+    f.advance(300_000);
+    await due(f);
+    expect(f.dispatch.mock.calls[2]![1].mergeRequest?.observation).toMatchObject({ headSha: pushed.activity.headSha });
+    expect(f.dispatch.mock.calls[2]![1].mergeRequest?.observation).not.toHaveProperty("threads");
+    expect(f.dispatch.mock.calls[2]![1].mergeRequest?.observation).not.toHaveProperty("checkCounts");
+  });
+});
+
 describe("SchedulePullRequestWatcher CI jitter and draft filtering", () => {
   it.each([
     ["any", "dirty", undefined, 1],

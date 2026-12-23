@@ -73,12 +73,15 @@ export function createGitLabCodeHostProvider(options: {
         if (error instanceof CodeHostPullRequestNotFoundError) { await confirmToken(); throw error; }
         return undefined;
       }) : undefined;
-      if (result) {
+      // A discussion count is not a merge gate. An open MR may still be
+      // blocked even when the summary has no unresolved threads to show.
+      if (result && (!follow || result.state !== "open" || result.draft || !result.activity?.headSha
+        || (result.unresolvedReviewThreadCount ?? 0) > 0)) {
         await confirmToken();
         return result;
       }
 
-      // Older self-managed instances may not expose the GraphQL fields used for the summary.
+      // REST also supplies the summary on older self-managed instances.
       await confirmToken();
       const rest = await send(`/api/v4/projects/${encodeURIComponent(project)}/merge_requests/${reference.number}`, {
         method: "GET", headers, signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)])
@@ -88,6 +91,13 @@ export function createGitLabCodeHostProvider(options: {
       if (!rest.ok) throw new CodeHostProviderUnavailableError();
       const raw = await readGitLabResponse(rest);
       await confirmToken();
+      if (result) {
+        const mr = record(raw);
+        if (mr?.["iid"] !== reference.number || mr["state"] !== "opened" || mr["sha"] !== result.activity?.headSha
+          || (mr["draft"] ?? mr["work_in_progress"]) === true) throw new CodeHostProviderUnavailableError();
+        const resolved = mr["blocking_discussions_resolved"];
+        return typeof resolved === "boolean" ? { ...result, activity: { ...result.activity, blockingDiscussionsResolved: resolved } } : result;
+      }
       return parseRestMergeRequest(raw, reference.number, follow);
     }
   };
@@ -121,6 +131,7 @@ function parseRestMergeRequest(value: unknown, number: number, follow: boolean):
     state: mr["state"], draft: (mr["draft"] ?? mr["work_in_progress"]) === true, conflicts: mr["has_conflicts"],
     title: mr["title"], sourceBranch: mr["source_branch"], diffHeadSha: mr["sha"],
     mergedAt: mr["merged_at"], closedAt: mr["closed_at"], userNotesCount: mr["user_notes_count"],
+    blockingDiscussionsResolved: mr["blocking_discussions_resolved"],
     headPipeline: pipeline && {
       id: typeof pipelineId === "number" && Number.isSafeInteger(pipelineId) && pipelineId > 0 ? `gid://gitlab/Ci::Pipeline/${pipelineId}` : undefined,
       status: typeof pipelineStatus === "string" ? pipelineStatus.toUpperCase() : undefined,
@@ -154,6 +165,7 @@ function projectMergeRequest(mr: Record<string, unknown>, follow: boolean): Code
       ...(typeof pipelineStatus === "string" && /^[A-Z_]{1,64}$/u.test(pipelineStatus) ? { pipelineStatus } : {}),
       ...(Number.isSafeInteger(pipelineFinishedAt) ? { pipelineFinishedAt } : {}),
       ...(typeof approved === "boolean" ? { reviewDecision: approved ? "approved" : "not_approved" } : {}),
+      ...(typeof mr["blockingDiscussionsResolved"] === "boolean" ? { blockingDiscussionsResolved: mr["blockingDiscussionsResolved"] } : {}),
       ...(typeof comments === "number" && Number.isSafeInteger(comments) && comments >= 0 ? { commentCount: comments } : {}),
       ...(checks ? { checks: Object.entries(checks).map(([status, count]) => `${status}:${count}`) } : {}),
       ...(typeof mr["conflicts"] === "boolean" ? { mergeState: mr["conflicts"] ? "conflicts" : "no_conflicts" } : {})

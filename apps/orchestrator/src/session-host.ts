@@ -129,6 +129,7 @@ import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoff, estimateSessionHandoff
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
 import { boundOneShotScheduleProvider, scheduleExtensionSnapshot, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
+import type { SchedulePullRequestWakeup } from "./schedule-pull-request-watcher.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 import type { ProviderGroupSessionPort, ProviderGroupRecoveryLease, ProviderGroupRecoveryHandoff } from "./provider-group-service.js";
 import type { ProviderGroupAssignment } from "./provider-group-router.js";
@@ -5277,6 +5278,7 @@ export class SessionHost {
     readonly boundBackendId?: string;
     readonly nextRunAt?: number;
     readonly pullRequestUrl?: string;
+    readonly mergeRequest?: SchedulePullRequestWakeup["mergeRequest"];
     readonly eventContext?: string;
     readonly quietArchiveSince?: bigint;
   }): OperationExecution<EnqueueResult> {
@@ -5402,7 +5404,8 @@ export class SessionHost {
           input.schedule.id,
           runId,
           validationFailure === undefined ? "queued" : "failed",
-          input.pullRequestUrl === undefined ? validationFailure : { ...validationFailure, pullRequestUrl: input.pullRequestUrl },
+          input.pullRequestUrl === undefined ? validationFailure : { ...validationFailure, pullRequestUrl: input.pullRequestUrl,
+            ...(input.mergeRequest ? { mergeRequest: input.mergeRequest } : {}) },
           input.scheduledAt
         );
         if (validationFailure === undefined) input.admitDelivery?.(sessionId);
