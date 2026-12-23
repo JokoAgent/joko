@@ -15400,7 +15400,7 @@ export class OperationalStore {
     };
   }
 
-  searchSessionMessages(input: SearchSessionMessagesInput): SessionMessageSearchPage {
+  searchSessionMessages(input: SearchSessionMessagesInput, permittedSessionIds?: ReadonlySet<string>): SessionMessageSearchPage {
     this.assertOpen();
     const query = normalizeMessageSearchQuery(input.query);
     const parsed = parseConversationSearchQuery(query);
@@ -15409,7 +15409,13 @@ export class OperationalStore {
     if (input.publicTaskMessagesOnly && (scope.kind !== "session" || input.semantic !== undefined)) {
       throw new StoreError("Shared task search requires one Session and keyword search.");
     }
-    const filters = normalizeMessageSearchFilters(input.filters);
+    const requested = normalizeMessageSearchFilters(input.filters);
+    // The host's visibility set is independent of client filter limits. Always
+    // intersect it before ranking, counting and binding the pagination token.
+    const filters = permittedSessionIds === undefined ? requested : {
+      ...requested,
+      sessionIds: requested.sessionIds?.filter(id => permittedSessionIds.has(id)) ?? [...permittedSessionIds].sort()
+    };
     const semantic = normalizeMessageSearchSemantic(input.semantic, this.messageVectorAvailable);
     const retrievalProviderId = input.retrievalProviderId ?? semantic?.providerId;
     const retrievalProviderGenerationId = input.retrievalProviderGenerationId ?? semantic?.providerGenerationId;
@@ -23032,6 +23038,11 @@ function messageSearchStructuredFilterSql(
     if (values === undefined) return;
     if (values.length === 0) {
       conditions.push("1 = 0");
+      return;
+    }
+    if (values.length > MAX_MESSAGE_SEARCH_FILTER_VALUES) {
+      conditions.push(`${column} IN (SELECT value FROM json_each(?))`);
+      params.push(JSON.stringify(values));
       return;
     }
     conditions.push(`${column} IN (${values.map(() => "?").join(",")})`);

@@ -25,7 +25,8 @@ import type {
   McpToolDescriptor
 } from "./mcp-router.js";
 import type { AsyncUserQuestionInput, SessionHost } from "./session-host.js";
-import { boundTaskPage, listHistoryTasks, qualifyTaskPage, taskListInput, taskListOffset, taskListSchema,
+import { boundTaskPage, historySource, historyVisibility, listHistoryTasks, qualifyTaskPage, taskListInput, taskListOffset, taskListSchema,
+  taskUrl, visibleTeammates,
   type TaskHistoryContext } from "./task-history-list.js";
 import { recordSessionHandoff } from "./session-handoff-links.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
@@ -126,6 +127,10 @@ const HISTORY_FILTER_PROPERTIES = {
   }
 } as const;
 
+const TEAMMATE_FILTERS = {
+  teammate_id: { type: "string", minLength: 1, maxLength: 256, description: "Exact teammate ID from list_teammates. Uses persisted task links." },
+  source: { type: "string", minLength: 1, maxLength: 64, description: "Exact creation source, such as task, bot or telegram." }
+};
 const HISTORY_DEVICE_SCHEMA = {
   type: "string",
   minLength: 1,
@@ -555,6 +560,18 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     true
   ),
   nestedTool(
+    "list_teammates",
+    "history",
+    "List teammate profiles or pass teammate_id for their saved task relationships. Archived profiles are local only. " + HISTORY_DEVICE_TOOL_DESCRIPTION,
+    objectSchema({
+      device: HISTORY_DEVICE_SCHEMA,
+      teammate_id: TEAMMATE_FILTERS.teammate_id,
+      limit: { type: "integer", minimum: 1, maximum: 1000, default: 100 },
+      cursor: { type: "string", maxLength: 4096 }
+    }),
+    true
+  ),
+  nestedTool(
     "list_tasks",
     "history",
     "List inbox tasks by view, phase, teammate, dispatch origin, activity age or keywords. Includes counts, previews, waiting reasons and links. " + HISTORY_DEVICE_TOOL_DESCRIPTION,
@@ -567,6 +584,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     "List task metadata and current queued counts. Use get_chat_history for message content. " + HISTORY_DEVICE_TOOL_DESCRIPTION,
     objectSchema({
       device: HISTORY_DEVICE_SCHEMA,
+      ...TEAMMATE_FILTERS,
+      time_field: { type: "string", enum: ["created", "activity"], default: "created" },
       workdir: { type: "string", minLength: 1, maxLength: 4_096 },
       from: { type: "string", minLength: 1, maxLength: 128 },
       to: { type: "string", minLength: 1, maxLength: 128 },
@@ -612,6 +631,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
       device: HISTORY_DEVICE_SCHEMA,
       query: { type: "string", minLength: 1, maxLength: 4_096 },
       ...HISTORY_FILTER_PROPERTIES,
+      ...TEAMMATE_FILTERS,
       context_radius: { type: "integer", minimum: 0, maximum: 10, default: 2 },
       limit: { type: "integer", minimum: 1, maximum: 50, default: 10 },
       cursor: { type: "string", maxLength: 32_768 }
@@ -911,6 +931,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       if (device !== undefined && device !== "local") {
         throw new SessionHelperError("INVALID_ARGS", "Remote history queries must target device=\"local\".");
       }
+      if (tool === "list_teammates") return { ok: true, ...this.#listTeammatesLocal(args, true) };
       if (tool === "list_tasks") {
         const input = parseTaskList(args);
         if (input.scope === "mine") {
@@ -954,7 +975,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     context.assertCurrent?.();
     if (caller.hidden || caller.remoteWorkspace !== undefined
       || isActiveIncomingPairedWorker(this.#store, caller.id)
-      || this.#isPartnerCanonicalTask(caller.id)) {
+      || this.#taskHistory.partnerLink?.(caller.id) || this.#isPartnerCanonicalTask(caller.id)) {
       throw new SessionHelperError("HISTORY_SCOPE_DENIED", "Only ordinary local owner tasks can query cross-device history.");
     }
     const remote = this.#historyRemote();
@@ -982,7 +1003,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   }
 
   async #queryHistoryDevices(
-    tool: "list_tasks" | "list_sessions" | "search_chat_history",
+    tool: "list_tasks" | "list_teammates" | "list_sessions" | "search_chat_history",
     input: Readonly<Record<string, unknown>>,
     device: string,
     caller: SessionDescriptor,
@@ -1035,6 +1056,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         };
         try {
           context.assertCurrent?.();
+          if (tool === "list_teammates" && target.local) {
+            return { ok: true, ...this.#listTeammatesLocal(queryArgs), ...target };
+          }
           if (tool === "list_tasks" && target.local) {
             const page = listHistoryTasks(this.#store, this.#taskHistory, parseTaskList(queryArgs), this.#now(), caller.id);
             return boundTaskPage({ ...page, ...target }, taskListOffset(input["cursor"])!);
@@ -1369,7 +1393,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "scan_importable_sessions": return this.#scanImportableSessions(input, context, signal);
       case "import_sessions": return this.#importSessions(input, context, signal);
       case "get_session_import_status": return this.#getSessionImportStatus(input, context);
-      case "list_workdirs": return this.#listWorkdirs(input);
+      case "list_teammates": return this.#listTeammates(input, caller, context, signal);
+      case "list_workdirs": return this.#listWorkdirs(input, this.#historyOwner(caller));
       case "list_history_devices": return this.#listHistoryDevices(input, caller, context);
       case "list_tasks": return this.#listTasks(input, caller, context, signal);
       case "list_sessions": return this.#listSessions(input, caller, context, signal);
@@ -2506,7 +2531,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     return host;
   }
 
-  #listWorkdirs(input: Readonly<Record<string, unknown>>): unknown {
+  #listWorkdirs(input: Readonly<Record<string, unknown>>, ownerId?: string): unknown {
     assertKeys(input, ["limit", "cursor", "order"]);
     const limit = optionalInteger(input["limit"], "limit", 1, 500) ?? 50;
     const order = historyOrder(input["order"]);
@@ -2519,8 +2544,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       lastSessionAt: number;
       agentKinds: Set<string>;
     }>();
+    const visible = historyVisibility(this.#store, this.#taskHistory, false, ownerId);
     for (const stored of this.#store.listSessions({ includeArchived: true, excludeHidden: true })) {
       const session = stored.descriptor;
+      if (!visible(session.id)) continue;
       const workingDir = effectiveWorkdir(this.#store, session);
       const current = groups.get(workingDir);
       if (current === undefined) {
@@ -2560,6 +2587,71 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     };
   }
 
+  async #listTeammates(
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> {
+    assertKeys(input, ["device", "teammate_id", "limit", "cursor"]);
+    if (this.#historyOwner(caller)) {
+      throw new SessionHelperError("HISTORY_SCOPE_DENIED", "The teammate directory is unavailable to this task.");
+    }
+    const device = optionalText(input["device"], "device", 256)?.trim() ?? "local";
+    return device === "local" ? this.#listTeammatesLocal(input)
+      : this.#queryHistoryDevices("list_teammates", input, device, caller, context, signal);
+  }
+
+  #listTeammatesLocal(input: Readonly<Record<string, unknown>>, remote = false): Record<string, unknown> {
+    assertKeys(input, ["device", "teammate_id", "limit", "cursor"]);
+    const id = optionalText(input["teammate_id"], "teammate_id", 256);
+    const limit = optionalInteger(input["limit"], "limit", 1, 1000) ?? 100;
+    const cursor = optionalText(input["cursor"], "cursor", 4096);
+    if (!this.#taskHistory.profiles || !this.#taskHistory.relationships) {
+      throw new SessionHelperError("HOST_NOT_READY", "The teammate directory is not available on this host.");
+    }
+    const profiles = visibleTeammates(this.#taskHistory, remote);
+    const rows = id === undefined ? [...profiles.values()].map(profile => ({
+      key: profile.id, value: { id: profile.id, name: profile.displayName, status: profile.lifecycle, hiddenAt: null }
+    })) : (profiles.has(id) ? this.#taskHistory.relationships(id) : []).flatMap(link => {
+      const session = this.#store.findSession(link.sessionId)?.descriptor;
+      if (!session || session.hidden || session.deletedAt !== undefined || link.partnerId !== id) return [];
+      return [{ key: link.role + "\0" + session.id, value: { sessionId: session.id, role: link.role, archived: session.archived } }];
+    });
+    let after = "";
+    if (cursor) {
+      try {
+        const token = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as unknown;
+        if (isRecord(token) && token["v"] === 1 && token["partner"] === (id ?? null) && typeof token["key"] === "string") {
+          after = token["key"];
+        }
+      } catch { /* malformed directory cursors start at the beginning */ }
+    }
+    // A changed directory must not shift an offset past an unseen entry.
+    const candidates = rows.filter(row => row.key > after).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    const selected = sliceBySoftBytes(candidates.slice(0, limit), remote ? HISTORY_PEER_RESPONSE_SOFT_BYTES : undefined);
+    const hasMore = candidates.length > selected.length;
+    const items = selected.map(row => row.value);
+    return {
+      ...(id ? { teammateId: id, relationships: items } : { teammates: items }),
+      scope: "local", hasMore,
+      nextCursor: hasMore
+        ? Buffer.from(JSON.stringify({ v: 1, partner: id ?? null, key: selected.at(-1)!.key })).toString("base64url")
+        : null
+    };
+  }
+
+  #historyOwner(caller: SessionDescriptor): string | undefined {
+    if (caller.hidden || isActiveIncomingPairedWorker(this.#store, caller.id)) {
+      throw new SessionHelperError("HISTORY_SCOPE_DENIED", "This task cannot query owner history.");
+    }
+    const link = this.#taskHistory.partnerLink?.(caller.id);
+    if (!link && this.#isPartnerCanonicalTask(caller.id)) {
+      throw new SessionHelperError("HISTORY_SCOPE_DENIED", "The original teammate link is unavailable.");
+    }
+    return link?.partnerId;
+  }
+
   async #listTasks(
     input: Readonly<Record<string, unknown>>,
     caller: SessionDescriptor,
@@ -2592,15 +2684,16 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     context: BridgeToolCallContext,
     signal: AbortSignal | undefined
   ): Promise<unknown> {
-    assertKeys(input, ["device", "workdir", "from", "to", "agent_kind", "include_deleted", "limit", "cursor", "order"]);
+    assertKeys(input, ["device", "workdir", "from", "to", "agent_kind", "include_deleted", "limit", "cursor", "order",
+      "teammate_id", "source", "time_field"]);
     const device = optionalText(input["device"], "device", 256)?.trim() || "local";
     if (device !== "local") return this.#queryHistoryDevices("list_sessions", input, device, caller, context, signal);
-    return this.#listSessionsLocal(input);
+    return this.#listSessionsLocal(input, undefined, this.#historyOwner(caller));
   }
 
-  #listSessionsLocal(input: Readonly<Record<string, unknown>>, softBudgetBytes?: number): Readonly<Record<string, unknown>> {
+  #listSessionsLocal(input: Readonly<Record<string, unknown>>, softBudgetBytes?: number, ownerId?: string): Readonly<Record<string, unknown>> {
     assertKeys(input, [
-      "device",
+      "device", "teammate_id", "source", "time_field",
       "workdir",
       "from",
       "to",
@@ -2620,14 +2713,32 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const order = historyOrder(input["order"]);
     const cursorText = optionalText(input["cursor"], "cursor", 4_096);
     const cursor = decodeOffsetCursor(cursorText, "sessions");
+    const timeField = input["time_field"] ?? "created";
+    if (timeField !== "created" && timeField !== "activity") throw new SessionHelperError("INVALID_ARGS", "Invalid time_field.");
+    const teammate = optionalText(input["teammate_id"], "teammate_id", 256);
+    const source = optionalText(input["source"], "source", 64);
+    const remote = softBudgetBytes !== undefined;
+    const visible = historyVisibility(this.#store, this.#taskHistory, remote, ownerId);
+    const profiles = visibleTeammates(this.#taskHistory, remote);
     const sessions = this.#store.listSessions({ includeArchived: true, includeDeleted, excludeHidden: true })
+      .filter((stored) => visible(stored.descriptor.id))
       .filter((stored) => workdir === undefined || effectiveWorkdir(this.#store, stored.descriptor) === workdir)
-      .filter((stored) => from === undefined || stored.descriptor.createdAt >= from)
-      .filter((stored) => to === undefined || stored.descriptor.createdAt < to)
       .filter((stored) => agentKind === undefined || stored.descriptor.backendId === agentKind)
+      .flatMap(({ descriptor }) => {
+        const link = this.#taskHistory.partnerLink?.(descriptor.id);
+        if (teammate && link?.partnerId !== teammate) return [];
+        const originalSource = historySource(this.#store, descriptor.id, link);
+        if (source && originalSource !== source) return [];
+        const lastActivityAt = Math.max(descriptor.createdAt, descriptor.updatedAt, this.#store.listEvents({
+          sessionId: descriptor.id, messageCompleteOnly: true, order: "desc", limit: 1
+        })[0]?.emittedAt ?? 0);
+        const time = timeField === "created" ? descriptor.createdAt : lastActivityAt;
+        if (from !== undefined && time < from || to !== undefined && time >= to) return [];
+        return [{ descriptor, link, originalSource, time, lastActivityAt }];
+      })
       .sort((left, right) => compareNumberThenText(
-        left.descriptor.createdAt,
-        right.descriptor.createdAt,
+        left.time,
+        right.time,
         left.descriptor.id,
         right.descriptor.id,
         order
@@ -2635,6 +2746,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const page = offsetPage(sessions, cursor?.offset ?? 0, limit, "sessions");
     const mapped = page.items.map((stored) => {
         const session = stored.descriptor;
+        const profile = stored.link ? profiles.get(stored.link.partnerId) : undefined;
+        const url = remote ? undefined : taskUrl(session.id, this.#taskHistory.serverId);
         const queuedCount = this.#store.countQueueItems({
           sessionId: session.id,
           states: QUEUE_STATES
@@ -2651,7 +2764,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
               : "target",
           model: session.modelId ?? "",
           status: session.deletedAt !== undefined ? "deleted" : session.archived ? "archived" : "active",
-          source: "task",
+          source: stored.originalSource,
+          pinned: session.pinned,
+          lastActivityAt: iso(stored.lastActivityAt),
+          ...(url ? { sessionUrl: url } : {}),
+          ...(profile && stored.link ? { companion: { id: profile.id, name: profile.displayName, role: stored.link.role } } : {}),
           createdAt: iso(session.createdAt),
           updatedAt: iso(session.updatedAt),
           messageCount: countConversationMessages(this.#store, session.id),
@@ -2662,6 +2779,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const finalPage = bounded.length < mapped.length ? offsetPage(sessions, cursor?.offset ?? 0, bounded.length, "sessions") : page;
     return {
       sessions: bounded,
+      ...(remote && this.#taskHistory.serverId ? { taskServerId: this.#taskHistory.serverId } : {}),
       nextCursor: finalPage.nextCursor,
       hasMore: finalPage.hasMore,
       query: {
@@ -2670,6 +2788,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         to: input["to"] ?? null,
         agent_kind: agentKind ?? null,
         include_deleted: includeDeleted,
+        time_field: timeField,
+        ...(teammate ? { teammate_id: teammate } : {}),
+        ...(source ? { source } : {}),
         limit,
         order
       },
@@ -2729,10 +2850,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       }
       return this.#readRemoteChatHistory(remoteIds[0]!, input, caller, context, signal);
     }
-    return this.#getChatHistoryLocal(input);
+    return this.#getChatHistoryLocal(input, undefined, this.#historyOwner(caller));
   }
 
-  #getChatHistoryLocal(input: Readonly<Record<string, unknown>>, softBudgetBytes?: number): Readonly<Record<string, unknown>> {
+  #getChatHistoryLocal(input: Readonly<Record<string, unknown>>, softBudgetBytes?: number, ownerId?: string): Readonly<Record<string, unknown>> {
     assertKeys(input, [
       "session_ids",
       "workdir",
@@ -2767,7 +2888,12 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const order = historyOrder(input["order"]);
     const cursorText = optionalText(input["cursor"], "cursor", 4_096);
     const cursor = decodeHistoryCursor(cursorText);
-    const sessions = historySessionScope(this.#store, requestedSessionIds, workdir, agentKind);
+    const visible = historyVisibility(this.#store, this.#taskHistory, softBudgetBytes !== undefined, ownerId);
+    if (requestedSessionIds?.some(id => !visible(id))) {
+      throw new SessionHelperError("NOT_FOUND", "The requested task is not visible.");
+    }
+    const sessions = historySessionScope(this.#store, requestedSessionIds, workdir, agentKind)
+      .filter(session => visible(session.descriptor.id));
     const page = this.#scanHistory({
       sessionIds: sessions.map((session) => session.descriptor.id),
       roles,
@@ -2878,7 +3004,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     signal: AbortSignal | undefined
   ): Promise<unknown> {
     assertKeys(input, [
-      "device", "query", "session_ids", "workdir", "from", "to", "agent_kind", "roles",
+      "device", "query", "session_ids", "workdir", "from", "to", "agent_kind", "roles", "teammate_id", "source",
       "context_radius", "limit", "cursor"
     ]);
     const device = optionalText(input["device"], "device", 256)?.trim() || "local";
@@ -2887,16 +3013,17 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     if (requestedSessionIds?.some(id => id.includes("::"))) {
       throw new SessionHelperError("INVALID_ARGS", "Remote session_ids must specify the matching device.");
     }
-    return this.#searchChatHistoryLocal(input, signal);
+    return this.#searchChatHistoryLocal(input, signal, undefined, this.#historyOwner(caller));
   }
 
   async #searchChatHistoryLocal(
     input: Readonly<Record<string, unknown>>,
     signal: AbortSignal | undefined,
-    softBudgetBytes?: number
+    softBudgetBytes?: number,
+    ownerId?: string
   ): Promise<Readonly<Record<string, unknown>>> {
     assertKeys(input, [
-      "device",
+      "device", "teammate_id", "source",
       "query",
       "session_ids",
       "workdir",
@@ -2919,14 +3046,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     const contextRadius = optionalInteger(input["context_radius"], "context_radius", 0, 10) ?? 2;
     const limit = optionalInteger(input["limit"], "limit", 1, 50) ?? 10;
     const cursor = optionalText(input["cursor"], "cursor", 32_768);
-    const scopedSessions = requestedSessionIds === undefined && workdir === undefined
-      ? agentKind === undefined
-        ? undefined
-        : historySessionScope(this.#store, undefined, undefined, agentKind)
-      : historySessionScope(this.#store, requestedSessionIds, workdir, agentKind);
-    if (scopedSessions !== undefined && scopedSessions.length === 0) {
-      return emptySearchHistoryResult(query, roles, contextRadius, limit);
-    }
+    const teammate = optionalText(input["teammate_id"], "teammate_id", 256);
+    const source = optionalText(input["source"], "source", 64);
+    const needsScope = ownerId || softBudgetBytes !== undefined || teammate || source || requestedSessionIds || workdir || agentKind;
     if (!roles.some((role) => role === "user" || role === "assistant" || role === "ask_user" || role === "plan_review")) {
       return emptySearchHistoryResult(query, roles, contextRadius, limit);
     }
@@ -2938,11 +3060,20 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         .catch(() => ({ skipReason: "Semantic query generation failed; keyword search was used." }));
     signal?.throwIfAborted();
     const semanticInput = semantic !== undefined && "semantic" in semantic ? semantic.semantic : undefined;
+    // Resolve the durable directory after asynchronous embedding so revocation and
+    // archival during that request also apply to counts, hits and surrounding text.
+    const visible = historyVisibility(this.#store, this.#taskHistory, softBudgetBytes !== undefined, ownerId);
+    const permitted = needsScope ? new Set(historySessionScope(this.#store, requestedSessionIds, workdir, agentKind)
+      .filter(({ descriptor }) => {
+        if (!visible(descriptor.id)) return false;
+        const link = this.#taskHistory.partnerLink?.(descriptor.id);
+        return (!teammate || link?.partnerId === teammate) && (!source || historySource(this.#store, descriptor.id, link) === source);
+      }).map(session => session.descriptor.id)) : undefined;
+    if (permitted?.size === 0) return emptySearchHistoryResult(query, roles, contextRadius, limit);
     const baseSearch = {
       scope: { owner: true as const },
       query,
       filters: {
-        ...(scopedSessions === undefined ? {} : { sessionIds: scopedSessions.map((session) => session.descriptor.id) }),
         ...(agentKind === undefined ? {} : { backendIds: [agentKind] }),
         ...(from === undefined ? {} : { messageCreatedFrom: from }),
         ...(to === undefined ? {} : { messageCreatedBefore: to })
@@ -2954,11 +3085,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     let cursorWarning = false;
     let page;
     try {
-      page = this.#store.searchSessionMessages({ ...baseSearch, ...(cursor === undefined ? {} : { pageToken: cursor }) });
+      page = this.#store.searchSessionMessages({ ...baseSearch, ...(cursor === undefined ? {} : { pageToken: cursor }) }, permitted);
     } catch (error) {
       if (cursor === undefined || !(error instanceof StoreError)) throw error;
       cursorWarning = true;
-      page = this.#store.searchSessionMessages(baseSearch);
+      page = this.#store.searchSessionMessages(baseSearch, permitted);
     }
     const roleSet = new Set(roles);
     const allHits = page.matches.flatMap((match) => {
@@ -3006,7 +3137,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         ...baseSearch,
         limit: hits.length,
         ...(!cursorWarning && cursor !== undefined ? { pageToken: cursor } : {})
-      });
+      }, permitted);
       nextCursor = trimmedPage.nextPageToken ?? null;
     }
     return {
@@ -3020,6 +3151,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       hasMore: nextCursor !== null,
       query: {
         query,
+        ...(teammate ? { teammate_id: teammate } : {}),
+        ...(source ? { source } : {}),
         session_ids: requestedSessionIds ?? null,
         workdir: workdir ?? null,
         from: input["from"] ?? null,
@@ -3924,11 +4057,18 @@ export function qualifyHistoryPayload(
   if (value["ok"] !== true) return { ...value };
   const qualify = (id: string) => `${deviceId}::${id}`;
   if (Array.isArray(value["tasks"])) return qualifyTaskPage(value, deviceId);
+  if (Array.isArray(value["relationships"])) {
+    return { ...value, relationships: value["relationships"].map((entry: Record<string, unknown>) => ({
+      ...entry, sessionId: qualify(String(entry["sessionId"]))
+    })) };
+  }
   if (Array.isArray(value["sessions"])) {
+    const { taskServerId, ...rest } = value;
     return {
-      ...value,
-      sessions: value["sessions"].map((entry: Record<string, unknown>) => ({
+      ...rest,
+      sessions: value["sessions"].map(({ sessionUrl: _url, ...entry }: Record<string, unknown>) => ({
         ...entry,
+        ...(taskServerId ? { sessionUrl: taskUrl(String(entry["id"]), taskServerId) } : {}),
         id: qualify(String(entry["id"])),
         ...(typeof entry["parentSessionId"] === "string"
           ? { parentSessionId: qualify(entry["parentSessionId"]) }

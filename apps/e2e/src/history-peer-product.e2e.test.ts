@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { DesktopHostedAgentService, DeviceKind, HostedAgentPeerMethod, OperationMutationSchema, OperationState, PermissionMode } from "@joko/contracts";
+import { DesktopHostedAgentService, DeviceKind, HostedAgentPeerMethod, OperationMutationSchema, OperationState, PartnerDraftSchema, PermissionMode } from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerNativeAgentPort } from "@joko/device-peer";
 import { expect, it } from "vitest";
@@ -151,6 +151,51 @@ it("continues history from two authorized computers through real Pi and drops an
       finally { await Promise.all([local.close(), remote?.close()]); }
     }
   }
+});
+
+it("pages the saved teammate and its original task from a separate Pi owner task", { timeout: 90_000 }, async () => {
+  const replies: HistoryResult[] = [];
+  let partnerId = "";
+  const fixture = await RealPiSystemFixture.start({
+    workspaceTrusted: true, enableInternalServer: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content) as HistoryResult);
+      if (!replies.length) return tool("list_teammates", {});
+      if (replies.length === 1) return tool("list_teammates", { teammate_id: partnerId });
+      if (replies.length === 2) return tool("list_sessions", { teammate_id: partnerId, time_field: "activity", source: "bot" });
+      return { kind: "text", text: "The original teammate task was found." };
+    }
+  });
+  try {
+    const owner = authorizeDesktop(fixture, "Directory owner");
+    const directory = await owner.clients.partner.getPartnerDirectory({});
+    const profile = (await owner.clients.partner.createPartner({ requestId: randomUUID(), expectedDirectoryRevision: directory.directory!.revision,
+      draft: create(PartnerDraftSchema, { displayName: "History reviewer", avatar: { value: { case: "presetId", value: "orbit" } },
+        identitySource: "Review changes in your own home.", templateId: "general", usesDirectoryDefaults: false,
+        capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }],
+          permissionMode: PermissionMode.AUTO, planMode: false } }) })).partner!;
+    partnerId = profile.partnerId;
+    const canonical = profile.canonicalSessionId;
+    expect(canonical).toBeTruthy();
+    const id = await createTask(owner, "Review task ownership");
+    const task = await owner.clients.session.getSession({ sessionId: id });
+    const generation = task.session?.nativeBinding?.runtimeGeneration;
+    if (generation === undefined) throw new Error("Missing Pi runtime generation.");
+    expect((await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(id, generation, "Find the reviewer's original task."))).state).toBe(OperationState.SUCCEEDED);
+    await waitFor(async () => replies.length, count => count === 3, "the owner directory and original relationships", 30_000);
+    expect(replies[0]).toMatchObject({ ok: true, data: { teammates: expect.arrayContaining([
+      expect.objectContaining({ id: partnerId, name: "History reviewer" })
+    ]) } });
+    expect(replies[1]).toMatchObject({ ok: true, data: { teammateId: partnerId, relationships: expect.arrayContaining([
+      expect.objectContaining({ sessionId: canonical, role: "canonical" })
+    ]) } });
+    expect(replies[2]).toMatchObject({ ok: true, data: { sessions: expect.arrayContaining([
+      expect.objectContaining({ id: canonical, source: "bot", companion: { id: partnerId, role: "canonical", name: "History reviewer" } })
+    ]) } });
+    expect(JSON.stringify(replies)).not.toContain("Review changes in your own home.");
+  } finally { await fixture.close(); }
 });
 
 function tool(name: string, args: Record<string, unknown>): RealPiProviderReply {

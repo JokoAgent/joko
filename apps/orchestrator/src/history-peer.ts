@@ -4,7 +4,7 @@ import type { DevicePeerNativeAgentPort } from "@joko/device-peer";
 import type { OperationalStore } from "@joko/store";
 import { DevicePeerAuthorityError, type DevicePeerOwner } from "./device-peer-owner.js";
 
-export type HistoryQueryTool = "list_tasks" | "list_sessions" | "search_chat_history" | "get_chat_history";
+export type HistoryQueryTool = "list_tasks" | "list_teammates" | "list_sessions" | "search_chat_history" | "get_chat_history";
 
 export interface HistoryDevice {
   readonly deviceId: string;
@@ -37,7 +37,7 @@ interface HistoryPeerRequestEnvelope {
 }
 
 function isHistoryQueryTool(value: unknown): value is HistoryQueryTool {
-  return value === "list_tasks" || value === "list_sessions" || value === "search_chat_history" || value === "get_chat_history";
+  return value === "list_tasks" || value === "list_teammates" || value === "list_sessions" || value === "search_chat_history" || value === "get_chat_history";
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

@@ -31,9 +31,44 @@ export interface TaskHistoryOwner {
   readonly parentSessionId?: string;
   readonly role: string;
 }
+interface DirectoryProfile {
+  readonly id: string;
+  readonly displayName: string;
+  readonly lifecycle: "active" | "paused" | "archived" | "deleted";
+}
+
 export interface TaskHistoryContext {
+  readonly profiles?: () => readonly DirectoryProfile[];
+  readonly relationships?: (partnerId: string) => readonly (TaskHistoryOwner & { readonly sessionId: string })[];
   readonly partnerLink?: (sessionId: string) => TaskHistoryOwner | undefined;
   readonly serverId?: string;
+}
+
+export function visibleTeammates(context: TaskHistoryContext, remote: boolean) {
+  return new Map((context.profiles?.() ?? [])
+    .filter(profile => profile.lifecycle !== "deleted" && (!remote || profile.lifecycle !== "archived"))
+    .map(profile => [profile.id, profile] as const));
+}
+
+export function historyVisibility(store: OperationalStore, context: TaskHistoryContext, remote: boolean, ownerId?: string) {
+  const profiles = remote ? visibleTeammates(context, true) : undefined;
+  return (sessionId: string) => {
+    const link = context.partnerLink?.(sessionId);
+    if (ownerId && link?.partnerId !== ownerId) return false;
+    if (!remote) return true;
+    if (link) return profiles!.has(link.partnerId);
+    return store.sessionCreationServiceKind(sessionId) !== "partner";
+  };
+}
+
+export function historySource(store: OperationalStore, sessionId: string, link: TaskHistoryOwner | undefined): string {
+  const createdBy = store.sessionCreationServiceKind(sessionId);
+  // A later IM takeover never changes the task's creation source.
+  if (createdBy === "messaging") {
+    const lane = store.findMessagingConversationBySessionId(sessionId);
+    return lane && store.findMessagingConnection(lane.connectionId)?.channel || "messaging";
+  }
+  return link || createdBy === "partner" ? "bot" : createdBy ?? "task";
 }
 
 export function taskListOffset(cursor: unknown): number | undefined {
@@ -72,7 +107,7 @@ function short(value: string, length = 256): string {
   return redactSecrets(value).replace(/\s+/gu, " ").trim().slice(0, length);
 }
 
-function taskUrl(id: string, serverId: unknown): string | undefined {
+export function taskUrl(id: string, serverId: unknown): string | undefined {
   if (typeof serverId !== "string" || !serverId || serverId.length > 256 || /[\u0000-\u001f]/u.test(serverId)) return undefined;
   return "joko://task/" + encodeURIComponent(id) + "?server=" + encodeURIComponent(serverId);
 }
@@ -123,6 +158,8 @@ export function listHistoryTasks(
   const callerLink = callerId ? context.partnerLink?.(callerId) : undefined;
   const teammate = args.teammate_id ?? callerLink?.partnerId;
   const origin = args.origin_session_id ?? (args.scope === "mine" && !teammate ? callerId : undefined);
+  const visible = historyVisibility(store, context, !callerId, callerLink?.partnerId);
+  const hiddenOrigin = !!origin && !origin.includes("::") && !visible(origin);
   const children = new Set(origin ? sessionHandoffChildren(store, origin).map(link => link.sessionId) : []);
   const schedules = store.listSchedules({ enabledOnly: true });
   const followed = new Set(schedules.map(schedule => schedule.sessionId));
@@ -133,7 +170,8 @@ export function listHistoryTasks(
     const task = stored.descriptor;
     const sessionId = task.id;
     const link = context.partnerLink?.(sessionId);
-    if (teammate && link?.partnerId !== teammate) continue;
+    if (hiddenOrigin || !visible(sessionId) || teammate && link?.partnerId !== teammate) continue;
+    if ((args.teammate_id || args.scope === "mine") && (link?.role === "canonical" || link?.role === "history")) continue;
     const incoming = incomingPairedWorker(store, sessionId);
     if (incoming && (incoming.state === "ready" || incoming.state === "opening")) continue;
     if (origin && !children.has(sessionId) && link?.parentSessionId !== origin) {

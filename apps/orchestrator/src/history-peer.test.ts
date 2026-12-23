@@ -173,9 +173,12 @@ describe("cross-device history discovery, search, and read", () => {
     localStore.setDeviceControlRelation({ controllerDeviceId: localConn.deviceId, targetDeviceId: legacyConn.deviceId, outboundEnabled: true, inboundAllowed: true });
     localStore.setDeviceControlRelation({ controllerDeviceId: localConn.deviceId, targetDeviceId: disabledConn.deviceId, outboundEnabled: true, inboundAllowed: false });
 
+    const links: { sessionId: string; partnerId: string; role: string }[] = [];
+    const profiles: { id: string; displayName: string; lifecycle: "active" | "paused" | "archived" }[] = [];
     const remoteProvider = new SessionHelperToolBridgeProvider({
       store: remoteStore,
-      taskHistory: { serverId: "remote-server" },
+      taskHistory: { serverId: "remote-server", profiles: () => profiles, partnerLink: id => links.find(link => link.sessionId === id),
+        relationships: id => links.filter(link => link.partnerId === id) },
       host: () => undefined,
       now: () => NOW
     });
@@ -248,7 +251,7 @@ describe("cross-device history discovery, search, and read", () => {
       peers,
       macLease,
       localProvider,
-      remoteProvider,
+      remoteProvider, links, profiles,
       setPartnerCanonical: (value: boolean) => { partnerCanonical = value; }
     };
   }
@@ -265,6 +268,62 @@ describe("cross-device history discovery, search, and read", () => {
       { deviceId: "dev-mac", deviceName: "Mac Studio", local: false, available: true },
       { deviceId: "dev-offline", deviceName: "Offline Server", local: false, available: false, unavailableReason: "REMOTE_DEVICE_OFFLINE" }
     ]);
+  });
+
+  it("uses saved teammate relationships across devices and removes archived profiles from every remote history tool", async () => {
+    const { remoteStore, localProvider, remoteProvider, links, profiles } = setupTwoNodes();
+    links.push({ sessionId: "remote-s1", partnerId: "a", role: "routine" }, { sessionId: "remote-s2", partnerId: "b", role: "history" });
+    profiles.push({ id: "a", displayName: "Ada", lifecycle: "paused" }, { id: "b", displayName: "Ben", lifecycle: "archived" });
+    const read = (tool: string, args: Record<string, unknown> = {}) => callNested(localProvider, tool, { device: "dev-mac", ...args });
+    expect(await read("list_teammates")).toMatchObject({ data: { groups: [{
+      teammates: [{ id: "a", name: "Ada", status: "paused" }], hasMore: false
+    }] } });
+    expect(await read("list_teammates", { teammate_id: "a" })).toMatchObject({ data: { groups: [{
+      relationships: [{ sessionId: "dev-mac::remote-s1", role: "routine" }]
+    }] } });
+    expect(await read("list_teammates", { teammate_id: "b" })).toMatchObject({ data: { groups: [{ relationships: [] }] } });
+    expect(await read("list_sessions", { teammate_id: "a", source: "bot" })).toMatchObject({ data: { groups: [{
+      sessions: [{ id: "dev-mac::remote-s1", source: "bot", companion: { id: "a", role: "routine" },
+        sessionUrl: "joko://task/remote-s1?server=remote-server" }]
+    }] } });
+    expect(await read("list_tasks")).toMatchObject({ data: { groups: [{ tasks: [{ id: "dev-mac::remote-s1", ownerBotId: "a" }] }] } });
+    expect(await read("search_chat_history", { query: "stale cache", source: "bot", teammate_id: "a" }))
+      .toMatchObject({ data: { groups: [{ hits: [{ sessionId: "dev-mac::remote-s1" }] }] } });
+    expect(await read("search_chat_history", { query: "stale cache", source: "task" })).toMatchObject({ data: { groups: [{ hits: [] }] } });
+    expect(await read("search_chat_history", { query: "Chunk" })).toMatchObject({ data: { groups: [{ hits: [], pool_size: 0 }] } });
+    expect(await callNested(localProvider, "get_chat_history", { session_ids: ["dev-mac::remote-s2"] })).toMatchObject({ errorCode: "NOT_FOUND" });
+    expect(await remoteProvider.executeRemoteHistoryQuery("list_teammates", { device: "all" })).toMatchObject({ errorCode: "INVALID_ARGS" });
+    const owner = new SessionHelperToolBridgeProvider({ store: remoteStore, host: () => undefined, taskHistory: {
+      profiles: () => profiles, relationships: id => links.filter(link => link.partnerId === id)
+    } });
+    seedNode(remoteStore, "local", [{ id: "local-caller", title: "owner", messages: [] }]);
+    const first = await callNested(owner, "list_teammates", { limit: 1, cursor: "bad" });
+    expect(first).toMatchObject({ data: { teammates: [{ id: "a" }], hasMore: true } });
+    profiles.shift();
+    expect(await callNested(owner, "list_teammates", { cursor: (first["data"] as { nextCursor: string }).nextCursor }))
+      .toMatchObject({ data: { teammates: [{ id: "b", status: "archived" }], hasMore: false } });
+  });
+
+  it("orders and filters by the latest task activity independently of creation time", async () => {
+    const { localProvider, remoteStore } = setupTwoNodes();
+    const from = new Date(NOW + 10000).toISOString();
+    remoteStore.appendEvent({ id: "late", sessionId: "remote-s1", generation: 7, traceId: "late", backendId: "pi",
+      targetId: "remote-target", emittedAt: NOW + 10000, payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "late" }] } });
+    expect(await callNested(localProvider, "list_sessions", { device: "dev-mac", from })).toMatchObject({ data: { groups: [{ sessions: [] }] } });
+    expect(await callNested(localProvider, "list_sessions", { device: "dev-mac", time_field: "activity", from }))
+      .toMatchObject({ data: { groups: [{ sessions: [{ id: "dev-mac::remote-s1", lastActivityAt: from, source: "task" }] }] } });
+    expect(await callNested(localProvider, "list_sessions", { time_field: "unknown" })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  });
+
+  it("intersects host visibility before counting and ranking even beyond the client ID filter limit", () => {
+    const { remoteStore } = setupTwoNodes();
+    const permitted = new Set(["remote-s2", ...Array.from({ length: 1001 }, (_, i) => "other-" + i)]);
+    const input = { query: "stale cache", scope: { owner: true as const }, limit: 5 };
+    expect(remoteStore.searchSessionMessages(input, permitted)).toMatchObject({ totalSize: 0, matches: [] });
+    permitted.add("remote-s1");
+    expect(remoteStore.searchSessionMessages(input, permitted)).toMatchObject({ totalSize: 1, matches: [{ sessionId: "remote-s1" }] });
+    expect(remoteStore.searchSessionMessages({ ...input, filters: { sessionIds: ["remote-s2"] } }, permitted)).toMatchObject({ totalSize: 0 });
+    expect(() => remoteStore.searchSessionMessages({ ...input, filters: { sessionIds: [...permitted] } }, permitted)).toThrow(/at most/);
   });
 
   it("uses the owner inbox projection without revealing interactions, archived tasks or private task data", async () => {
