@@ -859,6 +859,7 @@ interface NormalizedMessageSearchScope {
 }
 
 interface NormalizedMessageSearchFilters {
+  readonly historyRoles?: readonly string[];
   readonly taskSource?: NonNullable<SearchSessionMessagesInput["filters"]>["taskSource"];
   readonly targetIds?: readonly string[];
   readonly sessionIds?: readonly string[];
@@ -15400,7 +15401,10 @@ export class OperationalStore {
     };
   }
 
-  searchSessionMessages(input: SearchSessionMessagesInput, permittedSessionIds?: ReadonlySet<string>): SessionMessageSearchPage {
+  searchSessionMessages(input: SearchSessionMessagesInput, history?: {
+    readonly permittedSessionIds?: ReadonlySet<string>;
+    readonly roles: readonly string[];
+  }): SessionMessageSearchPage {
     this.assertOpen();
     const query = normalizeMessageSearchQuery(input.query);
     const parsed = parseConversationSearchQuery(query);
@@ -15412,9 +15416,13 @@ export class OperationalStore {
     const requested = normalizeMessageSearchFilters(input.filters);
     // The host's visibility set is independent of client filter limits. Always
     // intersect it before ranking, counting and binding the pagination token.
-    const filters = permittedSessionIds === undefined ? requested : {
+    const permitted = history?.permittedSessionIds;
+    const filters = history === undefined ? requested : {
       ...requested,
-      sessionIds: requested.sessionIds?.filter(id => permittedSessionIds.has(id)) ?? [...permittedSessionIds].sort()
+      historyRoles: [...new Set(history.roles)].sort(),
+      ...(permitted === undefined ? {} : {
+        sessionIds: requested.sessionIds?.filter(id => permitted.has(id)) ?? [...permitted].sort()
+      })
     };
     const semantic = normalizeMessageSearchSemantic(input.semantic, this.messageVectorAvailable);
     const retrievalProviderId = input.retrievalProviderId ?? semantic?.providerId;
@@ -23051,6 +23059,13 @@ function messageSearchStructuredFilterSql(
   inList(`${eventAlias}.target_id`, filters.targetIds);
   inList(`${eventAlias}.session_id`, filters.sessionIds);
   inList(`${sessionAlias}.backend_id`, filters.backendIds);
+  if (filters.historyRoles !== undefined) {
+    conditions.push(`json_extract(${eventAlias}.payload_json, '$.payload.partnerPrivateOrigin') IS NULL`);
+    inList(`CASE json_extract(${eventAlias}.payload_json, '$.payload.type')
+      WHEN 'message_complete' THEN json_extract(${eventAlias}.payload_json, '$.payload.role')
+      WHEN 'interaction_opened' THEN CASE json_extract(${eventAlias}.payload_json, '$.payload.interaction.kind')
+        WHEN 'question' THEN 'ask_user' WHEN 'plan_review' THEN 'plan_review' END END`, filters.historyRoles);
+  }
   if (filters.taskSource !== undefined) {
     const source = taskSourcePredicate(`${eventAlias}.session_id`, filters.taskSource);
     conditions.push(source.clause);
@@ -23080,7 +23095,7 @@ function messageSearchStructuredFilterSql(
 
 function hasMessageSearchStructuredFilters(filters: NormalizedMessageSearchFilters): boolean {
   return filters.targetIds !== undefined || filters.sessionIds !== undefined || filters.backendIds !== undefined
-    || filters.taskSource !== undefined
+    || filters.taskSource !== undefined || filters.historyRoles !== undefined
     || filters.sessionStatus !== undefined || filters.sessionActivityFrom !== undefined
     || filters.messageCreatedFrom !== undefined || filters.messageCreatedBefore !== undefined;
 }
@@ -23177,6 +23192,7 @@ function messageSearchQueryHash(
     filters.messageCreatedFrom ?? null,
     filters.messageCreatedBefore ?? null,
     ...(filters.taskSource === undefined ? [] : [{ taskSource: filters.taskSource }]),
+    ...(filters.historyRoles === undefined ? [] : [{ historyRoles: filters.historyRoles }]),
     { querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION }
   ]);
   return createHash("sha256")

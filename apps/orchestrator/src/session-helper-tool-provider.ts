@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath, sep as pathSep } from "node:path";
 
 import { MODEL_REASONING_EFFORTS } from "@joko/contracts";
-import { isInternalContinuation, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
+import { isInternalContinuation, sanitizePublicError, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
 import {
   InvalidStateTransitionError,
   NotFoundError,
@@ -77,7 +77,7 @@ const DEFAULT_WORKDIR_WINDOW_MS = 180 * 24 * 60 * 60_000;
 const HISTORY_SCAN_PAGE_SIZE = 1_000;
 const QUEUE_SCAN_PAGE_SIZE = 1_000;
 const QUEUE_STATES = ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"] as const;
-const HISTORY_ROLES = [
+const SEARCH_HISTORY_ROLES = [
   "user",
   "assistant",
   "tool_use",
@@ -86,6 +86,7 @@ const HISTORY_ROLES = [
   "plan_review",
   "thinking"
 ] as const;
+const HISTORY_ROLES = [...SEARCH_HISTORY_ROLES, "error"] as const;
 const DEFAULT_HISTORY_ROLES = ["user", "assistant", "ask_user", "plan_review"] as const;
 
 type HelperCategory = "product" | "control" | "history" | "handoff" | "github" | "terminal";
@@ -646,6 +647,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     "Read durable raw chat history with exact task/workdir/time/role filters and cursor pagination. At least one main filter is required. Cross-device read-only history accepts exactly one session_id in deviceId::sessionId form from an online authorized computer.",
     objectSchema({
       ...HISTORY_FILTER_PROPERTIES,
+      roles: { ...HISTORY_FILTER_PROPERTIES.roles,
+        description: "Defaults to user, assistant, ask_user and plan_review. Include error for redacted terminal diagnostics." },
       include_rewound: { type: "boolean", default: false },
       include_full_history: { type: "boolean", default: false },
       limit: { type: "integer", minimum: 1, maximum: 1_000, default: 200 },
@@ -662,6 +665,8 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
       device: HISTORY_DEVICE_SCHEMA,
       query: { type: "string", minLength: 1, maxLength: 4_096 },
       ...HISTORY_FILTER_PROPERTIES,
+      roles: { ...HISTORY_FILTER_PROPERTIES.roles, maxItems: SEARCH_HISTORY_ROLES.length,
+        items: { type: "string", enum: SEARCH_HISTORY_ROLES } },
       ...TEAMMATE_FILTERS,
       context_radius: { type: "integer", minimum: 0, maximum: 10, default: 2 },
       limit: { type: "integer", minimum: 1, maximum: 50, default: 10 },
@@ -3174,6 +3179,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     assertTimeRange(from, to);
     const agentKind = optionalAgentKind(input["agent_kind"]);
     const roles = historyRoles(input["roles"]);
+    if (roles.includes("error")) throw new SessionHelperError("INVALID_ARGS", "Use get_chat_history for terminal errors.");
     const contextRadius = optionalInteger(input["context_radius"], "context_radius", 0, 10) ?? 2;
     const limit = optionalInteger(input["limit"], "limit", 1, 50) ?? 10;
     const cursor = optionalText(input["cursor"], "cursor", 32_768);
@@ -3216,20 +3222,23 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     let cursorWarning = false;
     let page;
     try {
-      page = this.#store.searchSessionMessages({ ...baseSearch, ...(cursor === undefined ? {} : { pageToken: cursor }) }, permitted);
+      page = this.#store.searchSessionMessages({ ...baseSearch, ...(cursor === undefined ? {} : { pageToken: cursor }) },
+        { permittedSessionIds: permitted, roles });
     } catch (error) {
       if (cursor === undefined || !(error instanceof StoreError)) throw error;
       cursorWarning = true;
-      page = this.#store.searchSessionMessages(baseSearch, permitted);
+      page = this.#store.searchSessionMessages(baseSearch, { permittedSessionIds: permitted, roles });
     }
     const roleSet = new Set(roles);
     const allHits = page.matches.flatMap((match) => {
       const event = this.#store.findEvent(match.eventId);
       const hit = event === undefined ? undefined : historyMessageFromEvent(event);
       if (hit === undefined || !roleSet.has(hit.role)) return [];
-      const context = this.#store.listEventsAround(match.sessionId, match.eventId, contextRadius * 2 + 1)
-        .map(historyMessageFromEvent)
-        .filter((message): message is HistoryMessage => message !== undefined && roleSet.has(message.role));
+      const neighbors = (order: "asc" | "desc") => this.#scanHistory({
+        sessionIds: [match.sessionId], roles, order, includeTombstoned: false,
+        cursor: hit.event.globalCursor, limit: contextRadius
+      }).items;
+      const context = contextRadius === 0 ? [hit] : [...[...neighbors("desc")].reverse(), hit, ...neighbors("asc")];
       return [{
         messageId: hit.event.id,
         sessionId: hit.event.sessionId,
@@ -3268,7 +3277,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         ...baseSearch,
         limit: hits.length,
         ...(!cursorWarning && cursor !== undefined ? { pageToken: cursor } : {})
-      }, permitted);
+      }, { permittedSessionIds: permitted, roles });
       nextCursor = trimmedPage.nextPageToken ?? null;
     }
     return {
@@ -3872,6 +3881,11 @@ function historyMessageFromEvent(event: PersistedEvent): HistoryMessage | undefi
         toolUseId: event.payload.callId,
         ...(agentMeta === undefined ? {} : { agentMeta })
       };
+    case "error": {
+      if (!event.payload.terminal) return undefined;
+      const { code, phase, message, retryable, stateMayHaveChanged, recovery } = sanitizePublicError(event.payload.error);
+      return { event, role: "error", content: { code, phase, message, retryable, stateMayHaveChanged, recovery } };
+    }
     case "thinking_delta":
       return {
         event,

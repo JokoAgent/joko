@@ -270,6 +270,42 @@ describe("cross-device history discovery, search, and read", () => {
     ]);
   });
 
+  it("only reads terminal errors on explicit request and sanitizes every returned diagnostic field", async () => {
+    const { remoteStore, localProvider } = setupTwoNodes();
+    for (const terminal of [false, true]) {
+      remoteStore.appendEvent({ id: "diagnostic-" + String(terminal), sessionId: "remote-s1", backendId: "pi", targetId: "remote-target",
+        generation: 7, emittedAt: NOW + 100, traceId: "diagnostic", payload: { type: "error", terminal, error: {
+          code: "SILENT_STOP_EXHAUSTED", phase: "stream", message: "Failed at /home/user/private/agent.json",
+          retryable: false, stateMayHaveChanged: true, recovery: "Protect token=sk-test0123456789abcdefghijk"
+        } } });
+    }
+    const session_ids = ["dev-mac::remote-s1"];
+    const read = (args: Record<string, unknown> = {}) => callNested(localProvider, "get_chat_history", { session_ids, order: "asc", ...args });
+    expect(await read()).toMatchObject({ data: { messages: [{ role: "user" }, { role: "assistant" }] } });
+    const first = await read({ roles: ["user", "error"], limit: 1 });
+    expect(first).toMatchObject({ data: { messages: [{ role: "user" }], hasMore: true } });
+    const next = await read({ roles: ["user", "error"], limit: 1, cursor: (first["data"] as { nextCursor: string }).nextCursor });
+    expect(next).toMatchObject({ data: { messages: [{ role: "error", id: "diagnostic-true", sessionId: "dev-mac::remote-s1",
+      content: { code: "SILENT_STOP_EXHAUSTED", message: expect.stringContaining("[redacted-absolute-path]") } }], hasMore: false } });
+    expect(JSON.stringify(next)).not.toMatch(/agent\.json|test0123456789|diagnostic-false/u);
+    expect(await callNested(localProvider, "search_chat_history", { roles: ["error"], query: "Failed" })).toMatchObject({ errorCode: "INVALID_ARGS" });
+  });
+
+  it("filters search roles before counting, paging and expanding same-role context", async () => {
+    const { localProvider, localStore: store } = setupTwoNodes();
+    seedNode(store, "local", [{ id: "roles", title: "Test", messages: [
+      { id: "q-first", role: "user", text: "earlier prompt" },
+      ...Array.from({ length: 10 }, (_, i) => ({ id: "a" + i, role: "assistant" as const, text: "needle" })),
+      { id: "q-match", role: "user", text: "needle" },
+      ...Array.from({ length: 10 }, (_, i) => ({ id: "b" + i, role: "assistant" as const, text: "needle" })),
+      { id: "q-last", role: "user", text: "next prompt" }
+    ] }]);
+    const search = await callNested(localProvider, "search_chat_history",
+      { session_ids: ["roles"], roles: ["user"], query: "needle", context_radius: 1, limit: 1 });
+    expect(search).toMatchObject({ ok: true, data: { pool_size: 1, hasMore: false,
+      hits: [{ messageId: "q-match", context: [{ id: "q-first" }, { id: "q-match", isHit: true }, { id: "q-last" }] }] } });
+  });
+
   it("binds task digests to the exact device and masks shared exchanges, tools, questions and queues", async () => {
     const { remoteStore, remoteProvider, localProvider } = setupTwoNodes();
     const digest = (id: string) => callNested(localProvider, "get_task_digest", { session_id: "dev-mac::" + id });
@@ -369,11 +405,11 @@ describe("cross-device history discovery, search, and read", () => {
     const { remoteStore } = setupTwoNodes();
     const permitted = new Set(["remote-s2", ...Array.from({ length: 1001 }, (_, i) => "other-" + i)]);
     const input = { query: "stale cache", scope: { owner: true as const }, limit: 5 };
-    expect(remoteStore.searchSessionMessages(input, permitted)).toMatchObject({ totalSize: 0, matches: [] });
+    expect(remoteStore.searchSessionMessages(input, { permittedSessionIds: permitted, roles: ["assistant"] })).toMatchObject({ totalSize: 0, matches: [] });
     permitted.add("remote-s1");
-    expect(remoteStore.searchSessionMessages(input, permitted)).toMatchObject({ totalSize: 1, matches: [{ sessionId: "remote-s1" }] });
-    expect(remoteStore.searchSessionMessages({ ...input, filters: { sessionIds: ["remote-s2"] } }, permitted)).toMatchObject({ totalSize: 0 });
-    expect(() => remoteStore.searchSessionMessages({ ...input, filters: { sessionIds: [...permitted] } }, permitted)).toThrow(/at most/);
+    expect(remoteStore.searchSessionMessages(input, { permittedSessionIds: permitted, roles: ["assistant"] })).toMatchObject({ totalSize: 1, matches: [{ sessionId: "remote-s1" }] });
+    expect(remoteStore.searchSessionMessages({ ...input, filters: { sessionIds: ["remote-s2"] } }, { permittedSessionIds: permitted, roles: ["assistant"] })).toMatchObject({ totalSize: 0 });
+    expect(() => remoteStore.searchSessionMessages({ ...input, filters: { sessionIds: [...permitted] } }, { permittedSessionIds: permitted, roles: ["assistant"] })).toThrow(/at most/);
   });
 
   it("uses the owner inbox projection without revealing interactions, archived tasks or private task data", async () => {
