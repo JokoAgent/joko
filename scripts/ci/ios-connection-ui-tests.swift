@@ -1031,15 +1031,43 @@ final class JokoConnectionUITests: XCTestCase {
                 return frame
             }
         }
-        let ready = NSPredicate { _, _ in
-            activeFrames().count == 1
+        // Applying runtime settings can invalidate both header reads. Recover
+        // only through a visible native read action, never by reapplying settings.
+        let retryIDs = ["task.header-role.retry", "task.partner-read.retry"]
+        var attempted = Set<String>()
+        func recovery(_ ids: [String]) -> XCUIElement? {
+            guard header.exists, header.label == "Loading…" else { return nil }
+            for id in ids {
+                let buttons = app.buttons.matching(identifier: id)
+                guard buttons.count == 1 else { continue }
+                let button = buttons.firstMatch
+                if button.exists && button.isEnabled && button.isHittable { return button }
+            }
+            return nil
         }
-        guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 30) == .completed,
-              let frame = activeFrames().first else {
-            let headerExists = header.exists
-            let headerLabel = headerExists ? header.label : "<none>"
+        let deadline = ProcessInfo.processInfo.systemUptime + 30
+        var confirmed: CGRect?
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            let pending = retryIDs.filter { !attempted.contains($0) }
+            let ready = NSPredicate { _, _ in
+                activeFrames().count == 1 || recovery(pending) != nil
+            }
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0, XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)],
+                                                timeout: remaining) == .completed else { break }
+            let matches = activeFrames()
+            if matches.count == 1 { confirmed = matches.first; break }
+            guard let button = recovery(pending), pending.contains(button.identifier) else { continue }
+            let id = button.identifier
+            guard let fresh = recovery([id]) else { continue }
+            attempted.insert(id)
+            fresh.tap()
+        }
+        guard let frame = confirmed else {
+            let matched = header.exists && header.label == title
+            let loading = header.exists && header.label == "Loading…"
             let candidates = back.allElementsBoundByIndex.compactMap { try? $0.snapshot().frame }
-            XCTFail("The original task must own one visible Back button before leaving \(title). headerExists=\(headerExists), headerLabel=\(headerLabel), task buttons=\(candidates).")
+            XCTFail("The original task must own one visible Back button. titleMatched=\(matched), loading=\(loading), attemptedReads=\(attempted.sorted()), task buttons=\(candidates).")
             return
         }
         // SwiftUI can retain inaccessible buttons while the controls sheet closes.
