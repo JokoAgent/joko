@@ -356,10 +356,11 @@ describe("Built-in conversation authority and execution", () => {
     expect(saved).toMatchObject({ revision: 1n, settings: replacement });
     expect(await f.owner.configurePartnerNetworkCompanion(update)).toEqual(saved);
     expect((await f.owner.configurePartnerNetworkCompanion(target)).settings).toEqual(saved.settings);
-    await f.owner.sendPartnerNetwork({ operationId: "ask-plain", roomId: f.room.id, text: "Summarize", mentions: [actor.id] });
+    const source = (await f.owner.sendPartnerNetwork({ operationId: "ask-plain", roomId: f.room.id, text: "Summarize", mentions: [actor.id] })).message!;
     await f.network.tick(); await finished(f);
     expect(send).toHaveBeenCalledOnce();
-    expect(f.host.storage.executions(f.room.id).at(-1)).toMatchObject({ actorId: actor.id, status: "completed" });
+    expect(f.host.storage.executions(f.room.id).filter(job => job.sourceMessageId === source.id))
+      .toMatchObject([{ actorId: actor.id, status: "completed" }]);
   });
 
   it("keeps group instructions and a chosen model on the original companion Home across replay, edits and reset", async () => {
