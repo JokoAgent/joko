@@ -1,4 +1,5 @@
 import { randomUuid } from "../web-crypto.js";
+import { advertisedPermissionModes } from "./backend-control-capabilities.js";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { ErrorInfoSchema, PAIRED_WORKER_SELECTION_CHANGED_CODE } from "@joko/contracts";
 import {
@@ -373,6 +374,8 @@ export function CollaborationGoalPanel({
     ? controller.state.snapshot.targets.filter((candidate) => !candidate.archived)
     : targets;
   const draftTarget = workerTargets.find((candidate) => candidate.id === workerDraft.targetId);
+  const permissions = workerPermissions(controller.state.snapshot.backends.find(candidate => candidate.id === draftTarget?.backendId));
+  const validPermission = permissions.includes(workerDraft.permissionMode);
   const draftModels = models.filter((candidate) => candidate.available && candidate.backendId === draftTarget?.backendId);
   const draftModel = modelForKey(draftModels, workerDraft.modelKey);
   const localProject = draftTarget !== undefined && draftTarget.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
@@ -430,7 +433,7 @@ export function CollaborationGoalPanel({
       });
       return;
     }
-    if (draftTarget === undefined || !speedSupported || (workerDraft.taskModelGroupId && !canSelectGroup)) return;
+    if (draftTarget === undefined || !validPermission || !speedSupported || (workerDraft.taskModelGroupId && !canSelectGroup)) return;
     const draft: CollaborationWorkerDraftView = {
       ...(workerDraft.partner && { partner: workerDraft.partner }),
       ...(workerDraft.parentWorkerId === "" ? {} : { parentWorkerId: workerDraft.parentWorkerId }),
@@ -587,7 +590,9 @@ export function CollaborationGoalPanel({
                 const targetId = event.currentTarget.value;
                 const nextTarget = workerTargets.find((candidate) => candidate.id === targetId);
                 const nextModel = models.find((candidate) => candidate.available && candidate.backendId === nextTarget?.backendId);
-                setWorkerDraft((current) => ({ ...current, targetId, partner: undefined, taskModelGroupId: undefined, modelKey: nextModel === undefined ? "" : modelKey(nextModel), effort: "", fastMode: false, workingDirectory: "", createWorktree: false, sourceRef: "" }));
+                const modes = workerPermissions(controller.state.snapshot.backends.find(candidate => candidate.id === nextTarget?.backendId));
+                setWorkerDraft((current) => ({ ...current, targetId, partner: undefined, taskModelGroupId: undefined, modelKey: nextModel === undefined ? "" : modelKey(nextModel), effort: "", fastMode: false, workingDirectory: "", createWorktree: false, sourceRef: "",
+                  permissionMode: modes.includes(current.permissionMode) ? current.permissionMode : "ask" }));
               }}>{workerTargets.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select></label>
               {localProject && <>
                 <label className="is-wide">{t("collaboration.workerDirectory")}<input value={workerDraft.workingDirectory} maxLength={32768} placeholder={inheritedDirectory ?? t("collaboration.workerInheritDirectory")} onChange={event => { const value = event.currentTarget.value; setWorkerDraft(current => ({ ...current, workingDirectory: value })); }} /></label>
@@ -604,12 +609,18 @@ export function CollaborationGoalPanel({
                 onChange={taskModelGroupId => setWorkerDraft(current => ({ ...current, taskModelGroupId, modelKey: "", effort: "", fastMode: false }))} />}
               <label>{t("controls.model")}<select disabled={!!workerDraft.taskModelGroupId} value={workerDraft.modelKey} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, modelKey: value, effort: "", fastMode: false })); }}><option value="">{t("common.none")}</option>{draftModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>
               <label>{t("controls.effort")}<select value={workerDraft.effort} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, effort: value })); }}><option value="">{t("common.none")}</option>{draftModel?.efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></label>
-              <label>{t("controls.permission")}<select value={workerDraft.permissionMode} onChange={(event) => { const value = event.currentTarget.value as PermissionMode; setWorkerDraft((current) => ({ ...current, permissionMode: value })); }}><option value="ask">{t("permission.ask")}</option>{controller.state.snapshot.backends.find(candidate => candidate.id === draftTarget?.backendId)?.capabilities.get("permission.modes")?.options.includes("acceptEdits") && <option value="acceptEdits">{t("permission.edits")}</option>}<option value="auto">{t("permission.auto")}</option><option value="bypassPermissions">{t("permission.full")}</option></select></label>
+              <label>{t("controls.permission")}<select value={workerDraft.permissionMode} onChange={(event) => {
+                const value = event.currentTarget.value as PermissionMode;
+                if (permissions.includes(value)) setWorkerDraft((current) => ({ ...current, permissionMode: value }));
+              }}>
+                {!validPermission && <option disabled value={workerDraft.permissionMode}>{permissionLabel(workerDraft.permissionMode, t)}</option>}
+                {permissions.map(mode => <option key={mode} value={mode}>{permissionLabel(mode, t)}</option>)}
+              </select></label>
               <ModelSpeedControl value={workerDraft.fastMode} supportsFast={draftModel?.supportsFast === true} supportsUltrafast={draftModel?.supportsUltrafast === true} disabled={pendingAction !== undefined} className="collaboration-panel__choice" t={t} onChange={fastMode => setWorkerDraft(current => ({ ...current, fastMode }))} />
               <label className="collaboration-panel__choice"><CheckboxControl checked={workerDraft.planMode} onChange={(event) => { const checked = event.currentTarget.checked; setWorkerDraft((current) => ({ ...current, planMode: checked })); }} />{t("controls.plan")}</label>
               </>}
               <Button tone="primary" type="submit" disabled={collaborationReadOnly || pendingAction !== undefined
-                || (remote === undefined ? workerTargets.length === 0 || !speedSupported : !remote)}>
+                || (remote === undefined ? workerTargets.length === 0 || !validPermission || !speedSupported : !remote)}>
                 <Plus aria-hidden="true" />{t(remote === undefined ? "collaboration.addWorker" : "collaboration.addPairedWorker")}</Button>
             </form>
           </details>}
@@ -826,6 +837,11 @@ export function CollaborationGoalPanel({
   </section>;
 }
 
+function workerPermissions(backend: BackendView | undefined): readonly PermissionMode[] {
+  const advertised = advertisedPermissionModes(backend);
+  return advertised.length ? advertised : ["ask"];
+}
+
 function initialWorkerDraft(
   session: SessionView,
   targets: readonly TargetView[],
@@ -853,11 +869,8 @@ function initialWorkerDraft(
     : savedModel
       ? resolveSavedFastMode(saved?.fastMode, chosenModel)
       : session.fastMode;
-  const preferredPermission = saved?.permissionMode ?? defaultWorkerPermissionMode ?? session.permissionMode;
-  const supportsAcceptEdits = backend?.capabilities.get("permission.modes")?.options.includes("acceptEdits") === true;
-  const permissionMode: PermissionMode = preferredPermission === "acceptEdits" && !supportsAcceptEdits
-    ? session.permissionMode
-    : preferredPermission;
+  const preferredPermission = saved?.permissionMode ?? defaultWorkerPermissionMode ?? "ask";
+  const permissionMode = workerPermissions(backend).includes(preferredPermission) ? preferredPermission : "ask";
   return {
     label: "",
     role: saved?.role ?? "",

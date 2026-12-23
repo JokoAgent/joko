@@ -106,6 +106,7 @@ describe("RuntimeGovernanceSettings", () => {
 
     const defaultPermission = container.querySelector<HTMLSelectElement>('select[aria-label="Default Worker Permission"]')!;
     expect(defaultPermission.value).toBe("");
+    expect(defaultPermission.selectedOptions[0]?.textContent).toBe("Default (Ask before actions)");
     await act(async () => {
       defaultPermission.value = "auto";
       defaultPermission.dispatchEvent(new Event("change", { bubbles: true }));

@@ -211,7 +211,7 @@ export function createCollaborationConnectService<Actor>(
             ...(request.modelId === undefined ? {} : { modelId: request.modelId }),
             ...(request.effort === undefined ? {} : { effort: request.effort }),
             fastMode: contract.decodeModelSpeed(request),
-            permissionMode: fromProtoPermissionMode(request.permissionMode),
+            ...(request.permissionMode === contract.PermissionMode.UNSPECIFIED ? {} : { permissionMode: fromProtoPermissionMode(request.permissionMode) }),
             planMode: request.planMode
           }
         }, assertCaller);
@@ -623,7 +623,7 @@ function fromProtoPermissionMode(value: contract.PermissionMode): "ask" | "accep
   if (value === contract.PermissionMode.AUTO) return "auto";
   if (value === contract.PermissionMode.ACCEPT_EDITS) return "acceptEdits";
   if (value === contract.PermissionMode.BYPASS_PERMISSIONS) return "bypassPermissions";
-  throw new ConnectError("A collaboration worker permission mode is required.", Code.InvalidArgument);
+  throw new ConnectError("Unknown collaboration worker permission mode.", Code.InvalidArgument);
 }
 
 function toProtoPermissionMode(value: "ask" | "acceptEdits" | "auto" | "bypassPermissions"): contract.PermissionMode {

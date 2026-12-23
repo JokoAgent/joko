@@ -46,7 +46,7 @@ beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); host = docum
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.useRealTimers(); });
 function api(view: MobileCollaborationView = { role: "ordinary" }, ownerKey = "owner"): MobileCollaborationApi {
   return { ownerKey, sessionId: "task", generation: 7n, profileId: "profile", writable: true, initialTargetId: "target",
-    targets: [{ id: "target", name: "Project", backendId: "backend", backendName: "Backend", models: [], permissionModes: [PermissionMode.AUTO, PermissionMode.BYPASS_PERMISSIONS], canSetEffort: false, canSetFastMode: false }],
+    targets: [{ id: "target", name: "Project", backendId: "backend", backendName: "Backend", models: [], permissionModes: [PermissionMode.AUTO, PermissionMode.ASK, PermissionMode.BYPASS_PERMISSIONS], canSetEffort: false, canSetFastMode: false }],
     restore: vi.fn(async () => undefined), load: vi.fn(async () => view), enable: vi.fn(async (): Promise<MobileCollaborationView> => ({ role: "lead" })), create: vi.fn(), archive: vi.fn(async () => view), end: vi.fn(), openWorker: vi.fn(), openLead: vi.fn(), resolveReport: vi.fn() };
 }
 async function render(value: MobileCollaborationApi) { await act(async () => root.render(createElement(MobileCollaborationSheet, { visible: true, api: value, colors, locale: "en", disabled: false, onClose() {} }))); }
@@ -111,12 +111,21 @@ describe("mobile collaboration native form controller", () => {
       expect(host.querySelector('[aria-label="Fast"]')).toBeNull();
     }
     await press("Enable collaboration");
-    expect(value.enable).toHaveBeenCalledWith(expect.objectContaining({ model: { providerId: "provider", modelId: "chosen", fastMode: "ultrafast" } }), expect.any(AbortSignal));
+    expect(value.enable).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: PermissionMode.ASK, model: { providerId: "provider", modelId: "chosen", fastMode: "ultrafast" } }), expect.any(AbortSignal));
   });
+
+  it.each([["auto", PermissionMode.AUTO], ["acceptEdits", PermissionMode.ASK], ["", PermissionMode.ASK]] as const)(
+    "uses the latest owner preference %s only when supported", async (saved, expected) => {
+      const value = api({ role: "ordinary", settings: { $typeName: "joko.v1.CollaborationSettings", workerSoftLimit: 4, workerHardLimit: 12,
+        workerIdleReleaseMinutes: 15, customized: true, defaultWorkerPermissionMode: saved } });
+      await render({ ...value, targets: [{ ...value.targets[0]!, defaultPermissionMode: PermissionMode.BYPASS_PERMISSIONS }] });
+      await press("Enable collaboration");
+      expect(value.enable).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: expected }), expect.any(AbortSignal));
+    });
 
   it("creates a waiting worker only after explicit full-permission confirmation and keeps the form after partial enable failure", async () => {
     const value = api(); vi.mocked(value.enable).mockRejectedValueOnce(new Error("Worker creation was not confirmed")); await render(value);
-    await press("Allow safe actions"); await press("Full access"); await press("Enable collaboration");
+    await press("Ask before actions"); await press("Full access"); await press("Enable collaboration");
     expect(value.enable).not.toHaveBeenCalled(); expect(host.textContent).toContain("Allow full permissions?");
     await press("Confirm"); expect(host.textContent).toContain("Worker creation was not confirmed");
     expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("");

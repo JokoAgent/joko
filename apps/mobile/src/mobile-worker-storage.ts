@@ -1,7 +1,7 @@
 import type { MobileConnectionProfile, MobilePlainStorageDriver } from "./connection-storage";
 import { pairedOwnerDigest } from "./mobile-paired-workers";
-import { PermissionMode } from "@joko/contracts";
-import { normalizeMobileWorkerForm, type MobileWorkerForm, type MobileWorkerTarget } from "./mobile-collaboration";
+import type { CollaborationSettings, PermissionMode } from "@joko/contracts";
+import { mobileWorkerPermissionMode, normalizeMobileWorkerForm, type MobileWorkerForm, type MobileWorkerTarget } from "./mobile-collaboration";
 import { resolveMobileModelSpeed, type MobileModelControlSelection } from "./mobile-runtime-controls";
 
 export interface MobileWorkerFormIdentity {
@@ -37,7 +37,7 @@ export function workerFormSourceMatches(scope: string | undefined, digest: strin
 /** Preferences never retain role/task text. Recovery forms never authorize a replay. */
 export class MobileWorkerStorage {
   constructor(readonly driver: MobilePlainStorageDriver) {}
-  async defaults(profileId: string, targets: readonly MobileWorkerTarget[], initialTargetId: string): Promise<MobileWorkerForm | undefined> {
+  async defaults(profileId: string, targets: readonly MobileWorkerTarget[], initialTargetId: string, settings?: CollaborationSettings): Promise<MobileWorkerForm | undefined> {
     const raw = await this.driver.getItem(preferenceKey(profileId));
     let preferences: WorkerPreferences | undefined;
     if (raw !== null) {
@@ -57,8 +57,7 @@ export class MobileWorkerStorage {
         ...(target.canSetEffort && route.efforts.some(value => value.id === selection.effortId) ? { effortId: selection.effortId } : {}),
         fastMode: resolveMobileModelSpeed(route, selection.fastMode, target.canSetFastMode && route.canSetFastMode !== false) }
       : target.defaultModel;
-    const permissionMode = preference && target.permissionModes.includes(preference.permissionMode) ? preference.permissionMode
-      : target.permissionModes.includes(PermissionMode.AUTO) ? PermissionMode.AUTO : target.permissionModes[0]!;
+    const permissionMode = mobileWorkerPermissionMode(target, settings, preference?.permissionMode);
     return { role: "developer", targetId: target.id, permissionMode, initialTask: "", ...(model === undefined ? {} : { model }) };
   }
   async remember(profileId: string, target: MobileWorkerTarget, input: MobileWorkerForm): Promise<void> {

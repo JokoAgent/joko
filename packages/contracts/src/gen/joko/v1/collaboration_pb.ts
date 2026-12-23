@@ -1810,6 +1810,8 @@ export type CreateCollaborationWorkerRequest = Message<"joko.v1.CreateCollaborat
   fastMode?: boolean | undefined;
 
   /**
+   * UNSPECIFIED uses the owner's saved Worker mode when supported, otherwise ASK.
+   *
    * @generated from field: joko.v1.PermissionMode permission_mode = 14;
    */
   permissionMode: PermissionMode;

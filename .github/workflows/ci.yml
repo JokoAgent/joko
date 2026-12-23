@@ -448,7 +448,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-tool-provider.test.ts src/set-worker-runtime.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-tool-provider.test.ts src/collaboration-connect-service.test.ts src/set-worker-runtime.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx -t 'dispatch shortcuts'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileCollaborationMessageCard.test.tsx -t 'dispatch shortcuts'
           pnpm --filter @joko/contracts exec node --test test/partner-group-view.test.mjs
@@ -485,7 +485,7 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-sharing.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/paired-worker.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/collaboration.e2e.test.ts -t 'uses the installed native (Worker|Lead)'
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx src/gateway.collaboration.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx src/gateway.collaboration.test.ts src/components/RuntimeGovernanceSettings.test.tsx src/gateway.runtime-governance.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx src/components/SessionPane.objective-handoff.test.tsx src/components/sidebar-archive-search.test.ts src/components/Sidebar.machine-search.test.ts -t 'original Worker|originating Lead|local app ownership|archived collaboration Worker'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/local-agent-service.test.ts src/local-agent-tools.test.ts src/hosted-agent-source-mcp.test.ts src/provider-group-hosted-lifecycle.test.ts src/hosted-agent-guest-peer.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/local-agent-review.test.ts test/preload-deep-link.test.ts

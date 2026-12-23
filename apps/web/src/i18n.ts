@@ -7555,7 +7555,7 @@ const en = {
   ,"settings.collaboration.idleReleaseHint": "Use 0 to keep idle workers; a positive value releases them after this many minutes."
   ,"settings.collaboration.defaultWorkerPermission": "Default Worker Permission"
   ,"settings.collaboration.defaultWorkerPermissionHint": "Permission mode used when creating new Workers without an explicit override."
-  ,"settings.collaboration.inheritLeadPermission": "Inherit Lead task"
+  ,"settings.collaboration.askByDefault": "Default (Ask before actions)"
   ,"settings.agentResource.title": "Agent Resource Usage"
   ,"settings.agentResource.description": "Limit local agent command concurrency, process priority, and toolchain parallelism so foreground work stays responsive. Concurrency changes apply immediately; priority restoration and thread caps apply to newly started processes."
   ,"settings.agentResource.preset": "Profile"
@@ -12780,7 +12780,7 @@ const zhBase: Record<MessageKey, string> = {
   "settings.collaboration.idleReleaseHint": "设为 0 时保留空闲 Worker；正数表示空闲超过该时长后释放。",
   "settings.collaboration.defaultWorkerPermission": "默认 Worker 权限",
   "settings.collaboration.defaultWorkerPermissionHint": "新建 Worker 未显式指定权限模式时采用的默认权限。",
-  "settings.collaboration.inheritLeadPermission": "继承主任务权限",
+  "settings.collaboration.askByDefault": "默认（执行前询问）",
   "settings.agentResource.title": "Agent 资源占用",
   "settings.agentResource.description": "限制本机 Agent 的命令并发、进程优先级与工具链并行度，让前台操作保持流畅。并发调整立即生效；恢复优先级和工具链限核对新启动的进程生效。",
   "settings.agentResource.preset": "档位",

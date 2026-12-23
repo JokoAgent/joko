@@ -469,6 +469,7 @@ message CreateCollaborationWorkerRequest {
   optional string model_id = 11;
   optional string effort = 12;
   optional bool fast_mode = 13;
+  // UNSPECIFIED uses the owner's saved Worker mode when supported, otherwise ASK.
   PermissionMode permission_mode = 14;
   bool plan_mode = 15;
   CollaborationWorkerWorkspaceRequest workspace = 16;

@@ -582,13 +582,18 @@ describe("CollaborationToolBridgeProvider", () => {
       permission_mode: "ask"
     }) as { worker: PublicWorker };
     expect(store.getCollaborationWorker(explicitWorker.id).permissionMode).toBe("ask");
+    const escalated = await rawNestedCall(provider, lead("4"), "create_worker", {
+      label: "Unapproved Full", role: "builder", permission_mode: "bypassPermissions"
+    });
+    expect(errorData(escalated)).toMatchObject({ errorCode: "AuthorizationError", message: expect.stringContaining("approved by the owner") });
+    expect(store.listCollaborationWorkers()).toHaveLength(2);
   });
 
-  it("falls back to the Lead permission mode when saved defaultWorkerPermissionMode is unsupported by the target backend", async () => {
+  it.each([undefined, "acceptEdits"] as const)("asks instead of inheriting full Lead access when the owner preference is missing or unsupported (%s)", async saved => {
     const { store, provider, leadSessionId } = await createFixture({
       ...DEFAULT_COLLABORATION_SETTINGS,
-      defaultWorkerPermissionMode: "acceptEdits"
-    }, undefined, ["ask", "auto", "bypassPermissions"]);
+      ...(saved ? { defaultWorkerPermissionMode: saved } : {})
+    }, undefined, ["ask", "auto", "bypassPermissions"], "bypassPermissions");
     const lead = (seed: string) => context(store, leadSessionId, seed);
     await nestedCall(provider, lead("1"), "start_goal", {
       title: "Unsupported default permission goal",
@@ -600,13 +605,20 @@ describe("CollaborationToolBridgeProvider", () => {
       role: "builder"
     }) as { worker: PublicWorker };
     expect(store.getCollaborationWorker(fallbackWorker.id).permissionMode).toBe("ask");
+    expect(store.getSession(fallbackWorker.session_id!).descriptor.permissionMode).toBe("ask");
+    const elevated = await rawNestedCall(provider, lead("3"), "create_worker", {
+      label: "Unapproved Auto", role: "builder", permission_mode: "auto"
+    });
+    expect(errorData(elevated)).toMatchObject({ errorCode: "AuthorizationError", message: expect.stringContaining("approved by the owner") });
+    expect(store.listCollaborationWorkers()).toHaveLength(1);
   });
 });
 
 async function createFixture(
   settings: CollaborationSettings = DEFAULT_COLLABORATION_SETTINGS,
   assertWorkerAdmission?: (leadId: string) => void,
-  permissionModes?: readonly ("ask" | "acceptEdits" | "auto" | "bypassPermissions")[]
+  permissionModes?: readonly ("ask" | "acceptEdits" | "auto" | "bypassPermissions")[],
+  leadPermissionMode: "ask" | "bypassPermissions" = "ask"
 ) {
   const directory = mkdtempSync(join(tmpdir(), "joko-collaboration-tools-"));
   const store = new OperationalStore(join(directory, "operational.db"));
@@ -646,7 +658,7 @@ async function createFixture(
     targetId: "target-one",
     title: "Lead",
     fastMode: false,
-    permissionMode: "ask",
+    permissionMode: leadPermissionMode,
     planMode: false
   })).value.sessionId;
   const manager = new CollaborationGoalManager({ store, sessionHost: host, readSettings: () => settings, ...(assertWorkerAdmission ? { assertWorkerAdmission } : {}) });

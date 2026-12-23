@@ -24,6 +24,22 @@ afterEach(async () => {
 });
 
 describe("CollaborationService", () => {
+  it("uses the owner preference for an omitted Worker permission and respects explicit ask", async () => {
+    const { manager, leadSessionId, leadGeneration } = await createFixture({ ...DEFAULT_COLLABORATION_SETTINGS, defaultWorkerPermissionMode: "auto" });
+    const service = createCollaborationConnectService(manager, () => undefined);
+    const { goal } = manager.createGoal({ operationId: "mode-goal", leadSessionId, expectedSessionGeneration: leadGeneration, title: "Team", objective: "Review" });
+    const input = (label: string, permissionMode?: contract.PermissionMode) => create(contract.CreateCollaborationWorkerRequestSchema, {
+      operationId: label, goalId: goal.id, callerLeadSessionId: leadSessionId, label, role: "review", targetId: "target-one",
+      expectedGoalRevision: revision(manager.getTreeForSession(goal.id, leadSessionId).goal.revision), permissionMode
+    });
+    await expect(service.createCollaborationWorker(input("invalid", 99 as contract.PermissionMode), context())).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const original = input("default");
+    const first = (await service.createCollaborationWorker(original, context())).worker!;
+    expect(first.route?.permissionMode).toBe(contract.PermissionMode.AUTO);
+    expect((await service.createCollaborationWorker(input("ask", contract.PermissionMode.ASK), context())).worker?.route?.permissionMode).toBe(contract.PermissionMode.ASK);
+    expect((await service.createCollaborationWorker(original, context())).worker?.workerId).toBe(first.workerId);
+  });
+
   it("returns a typed active label conflict and lets a replacement reuse its archived name without rebinding the first Session", async () => {
     const { manager, leadSessionId, leadGeneration } = await createFixture();
     const service = createCollaborationConnectService(manager, () => undefined);

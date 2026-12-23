@@ -463,19 +463,17 @@ export class CollaborationGoalManager {
     });
   }
 
-  resolveDefaultWorkerPermissionMode(targetId: string, fallback: PermissionMode, leadSessionId?: string): PermissionMode {
-    if (leadSessionId !== undefined && isExtensionTaskControlled(this.#store, leadSessionId)) {
-      return resolveExtensionWorkerPermissionMode(this.#store, leadSessionId) ?? fallback;
+  resolveDefaultWorkerPermissionMode(targetId: string, leadPermission: PermissionMode, leadSessionId: string): PermissionMode {
+    if (isExtensionTaskControlled(this.#store, leadSessionId)) {
+      return resolveExtensionWorkerPermissionMode(this.#store, leadSessionId) ?? leadPermission;
     }
     const saved = this.#readSettings().defaultWorkerPermissionMode;
-    if (!saved) return fallback;
+    if (!saved) return "ask";
     const target = this.#store.findTarget(targetId);
-    if (!target) return fallback;
+    if (!target) return "ask";
     const backend = this.#store.listBackends().find((entry) => entry.descriptor.id === target.descriptor.backendId);
     const permissionModes = backend?.descriptor.capabilities.get("permission.modes");
-    if (permissionModes !== undefined && (!permissionModes.supported || (permissionModes.options && !permissionModes.options.includes(saved)))) {
-      return fallback;
-    }
+    if (!permissionModes?.supported || (permissionModes.options && !permissionModes.options.includes(saved))) return "ask";
     return saved;
   }
 
@@ -495,7 +493,7 @@ export class CollaborationGoalManager {
     readonly workspace?: WorkerWorkspaceRequest;
     readonly images?: CollaborationImageHandoff;
     readonly signal?: AbortSignal;
-  }, assertCaller?: () => void): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
+  }, assertCaller?: () => void, source: "owner" | "lead-tool" = "owner"): Promise<{ readonly tree: CollaborationGoalTreeView; readonly worker: CollaborationWorkerRecord }> {
     return this.#withLock(`goal:${input.goalId}`, async () => {
       this.#assertOpen();
       const assertCurrent = () => { input.signal?.throwIfAborted(); assertCaller?.(); input.images?.assertCurrent(); };
@@ -523,6 +521,14 @@ export class CollaborationGoalManager {
       const lead = this.#store.getSession(goal.leadSessionId).descriptor;
       const resolvedPermissionMode = input.route.permissionMode
         ?? this.resolveDefaultWorkerPermissionMode(input.route.targetId, lead.permissionMode, input.callerLeadSessionId);
+      const assertWorkerPermission = () => {
+        if (resolvedPermissionMode === "ask" || source === "owner" && input.route.permissionMode !== undefined
+          || isExtensionTaskControlled(this.#store, input.callerLeadSessionId)) return;
+        if (resolvedPermissionMode !== this.resolveDefaultWorkerPermissionMode(input.route.targetId, lead.permissionMode, input.callerLeadSessionId)) {
+          throw new AuthorizationError("The Worker permission mode must be approved by the owner.");
+        }
+      };
+      assertWorkerPermission();
       const resolvedRoute = { ...input.route, permissionMode: resolvedPermissionMode };
       this.#assertWorkerAdmission?.(input.callerLeadSessionId);
       assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, { ...input, route: resolvedRoute });
@@ -576,6 +582,7 @@ export class CollaborationGoalManager {
           (store) => {
             assertCurrent();
             this.#assertWorkerAdmission?.(input.callerLeadSessionId);
+            assertWorkerPermission();
             const goalLimitCountsRuntimes = assertExtensionWorkerPlan(store, input.callerLeadSessionId, { ...input, route: resolvedRoute });
             const currentPartner = capturePartner();
             if (currentPartner) store.setSetting("service", workerId, COLLABORATION_PARTNER_KEY, partnerSnapshot(currentPartner));

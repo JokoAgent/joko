@@ -2520,7 +2520,7 @@ export type CollaborationSettings = Message<"joko.v1.CollaborationSettings"> & {
 
   /**
    * Saved default permission mode for newly created Workers when omitted.
-   * Empty / unset inherits the Lead task's permission mode.
+   * Empty or unset defaults to asking for permission.
    *
    * @generated from field: optional string default_worker_permission_mode = 6;
    */
@@ -7876,7 +7876,7 @@ export type CollaborationSettingsPatch = Message<"joko.v1.CollaborationSettingsP
 
   /**
    * Set to "ask", "acceptEdits", "auto", or "bypassPermissions", or "" to
-   * clear back to inheriting the Lead task's permission mode.
+   * clear the owner preference and default to asking for permission.
    *
    * @generated from field: optional string default_worker_permission_mode = 5;
    */

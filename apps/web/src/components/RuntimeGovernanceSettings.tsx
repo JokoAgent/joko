@@ -280,7 +280,7 @@ function CollaborationSettings({ controller, settings, commitWithRollback, runAc
               controller.updateCollaborationSettings({ defaultWorkerPermissionMode: next }));
           }}
         >
-          <option value="">{t("settings.collaboration.inheritLeadPermission")}</option>
+          <option value="">{t("settings.collaboration.askByDefault")}</option>
           <option value="ask">{t("permission.ask")}</option>
           <option value="acceptEdits">{t("permission.edits")}</option>
           <option value="auto">{t("permission.auto")}</option>

@@ -73,7 +73,8 @@ const WORKER_ROUTE_PROPERTIES = Object.freeze({
   model_id: ID_SCHEMA,
   effort: { type: "string", minLength: 1, maxLength: 64 },
   fast_mode: { anyOf: [{ type: "boolean" }, { const: "ultrafast" }] },
-  permission_mode: { type: "string", enum: ["ask", "acceptEdits", "auto", "bypassPermissions"] },
+  permission_mode: { type: "string", enum: ["ask", "acceptEdits", "auto", "bypassPermissions"],
+    description: "Omit to use the owner's Worker preference. Use ask for approval. Other modes require the owner's matching approval." },
   plan_mode: { type: "boolean" }
 });
 
@@ -1002,7 +1003,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       assertPartnerOwner?.();
       signal?.throwIfAborted(); context.assertCurrent?.();
       if (nativeAttachments) { context.assertNativeRoot?.(); context.nativeRootQueueInput?.assertCurrent(); }
-    });
+    }, "lead-tool");
     const receipt = this.#manager.initialTaskReceipt(created.worker);
     if (created.worker.sessionId && !["unknown", "not_delivered"].includes(receipt.state)) {
       signal?.throwIfAborted(); context.assertCurrent?.();

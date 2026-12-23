@@ -875,7 +875,7 @@ message CollaborationSettings {
   bool customized = 4;
   EntityVersion version = 5;
   // Saved default permission mode for newly created Workers when omitted.
-  // Empty / unset inherits the Lead task's permission mode.
+  // Empty or unset defaults to asking for permission.
   optional string default_worker_permission_mode = 6;
 }
 
@@ -2077,7 +2077,7 @@ message CollaborationSettingsPatch {
   optional uint32 worker_idle_release_minutes = 3;
   bool reset_all = 4;
   // Set to "ask", "acceptEdits", "auto", or "bypassPermissions", or "" to
-  // clear back to inheriting the Lead task's permission mode.
+  // clear the owner preference and default to asking for permission.
   optional string default_worker_permission_mode = 5;
 }
 

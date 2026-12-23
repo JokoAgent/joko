@@ -8,7 +8,7 @@ import { DevicePeerRouteIdentitySchema } from "@joko/contracts";
 import { assertExecutionSelection, placementRoute, type MobileWorkerDiscovery } from "./mobile-paired-workers";
 import { MobileCollaborationViewContent, mobileWorkerFormValid, type MobileCollaborationViewProps } from "./MobileCollaborationView";
 import { MobileCollaborationNativeSheet } from "./MobileCollaborationNativeSheet";
-import { normalizeMobileWorkerForm, type MobileCollaborationApi, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerTarget } from "./mobile-collaboration";
+import { mobileWorkerPermissionMode, normalizeMobileWorkerForm, type MobileCollaborationApi, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerTarget } from "./mobile-collaboration";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
 import type { MobileWorkerStorage } from "./mobile-worker-storage";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
@@ -53,8 +53,8 @@ export function MobileCollaborationSheet(props: {
       const targets = api?.targets ?? configure?.targets ?? [], initialTargetId = api?.initialTargetId ?? configure?.initialTargetId ?? "";
       const profileId = api?.profileId ?? configure?.profileId;
       const target = targets.find(value => value.id === initialTargetId) ?? targets[0];
-      const initial = restored ?? (profileId ? await context.current.props.storage?.defaults(profileId, targets, initialTargetId) : undefined)
-        ?? (target ? defaultForm(target) : undefined);
+      const initial = restored ?? (profileId ? await context.current.props.storage?.defaults(profileId, targets, initialTargetId, loaded?.settings) : undefined)
+        ?? (target ? defaultForm(target, loaded?.settings) : undefined);
       const discovery = configure?.execution ?? (loaded && loaded.role !== "worker" && api?.devices && api.projects ? {
         devices: (signal: AbortSignal) => api.devices!(loaded, signal), projects: (device: ReturnType<typeof placementRoute>, signal: AbortSignal) => api.projects!(loaded, device, signal)
       } : undefined);
@@ -117,7 +117,7 @@ export function MobileCollaborationSheet(props: {
     if (!projectsFor || !signal || props.disabled || busy || signal.aborted) return;
     const before = form, original = owner;
     const current = () => token === routing.current && mounted.current && context.current.owner === original && !signal.aborted;
-    const replace = (target: MobileWorkerTarget | undefined) => { if (target) setForm({ ...defaultForm(target),
+    const replace = (target: MobileWorkerTarget | undefined) => { if (target) setForm({ ...defaultForm(target, view?.settings),
       ...(before && { role: before.role, initialTask: before.initialTask }) }); };
     setError(undefined);
     if (!id) { const local = api ?? configure!; setExecution(undefined); replace(local.targets.find(item => item.id === local.initialTargetId) ?? local.targets[0]); return; }
@@ -156,8 +156,8 @@ export function MobileCollaborationSheet(props: {
     const target = targets.find(value => value.id === id);
     if (!target || !form || props.disabled || busy) return;
     const original = owner, profileId = props.api?.profileId ?? props.configure?.profileId, before = form;
-    const pendingForm = { ...defaultForm(target), role: form.role, initialTask: form.initialTask }; setForm(pendingForm);
-    if (profileId && !target.placement) void props.storage?.defaults(profileId, [target], id).then(value => {
+    const pendingForm = { ...defaultForm(target, view?.settings), role: form.role, initialTask: form.initialTask }; setForm(pendingForm);
+    if (profileId && !target.placement) void props.storage?.defaults(profileId, [target], id, view?.settings).then(value => {
       if (value && mounted.current && context.current.owner === original && context.current.props.visible) setForm(current => current === pendingForm
         ? { ...value, role: current.role, initialTask: current.initialTask } : current);
     }).catch(failure => { if (mounted.current && context.current.owner === original && context.current.props.visible) setError(errorText(failure, props.locale)); });
@@ -194,13 +194,14 @@ export function MobileCollaborationSheet(props: {
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}><MobileCollaborationViewContent {...content} /></ScrollView>
     </SafeAreaView></MobileKeyboardAvoidingView></Modal>;
 }
-function defaultForm(target: MobileWorkerTarget): MobileWorkerForm {
+function defaultForm(target: MobileWorkerTarget, settings?: MobileCollaborationView["settings"]): MobileWorkerForm {
+  const permissionMode = mobileWorkerPermissionMode(target, settings);
   if (target.placement) {
     const model = target.models[0]!;
-    return { placement: target.placement, role: "developer", targetId: target.id, permissionMode: PermissionMode.ASK, initialTask: "",
+    return { placement: target.placement, role: "developer", targetId: target.id, permissionMode, initialTask: "",
       model: { providerId: model.providerId, modelId: model.modelId, fastMode: false } };
   }
-  return { role: "developer", targetId: target.id, initialTask: "", permissionMode: target.permissionModes.includes(PermissionMode.AUTO) ? PermissionMode.AUTO : target.permissionModes[0]!,
+  return { role: "developer", targetId: target.id, initialTask: "", permissionMode,
     ...(target.defaultModel ? { model: target.defaultModel } : {}) };
 }
 function errorText(value: unknown, locale: MobileSupportedLocale): string { return value instanceof Error ? value.message : mobileCollaborationCopy(locale).error; }

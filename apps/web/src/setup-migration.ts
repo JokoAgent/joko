@@ -452,7 +452,7 @@ export function planSetupGroups(source: SetupSettingsOverrides | undefined, loca
     { key: "workerHardLimit", label: "settings.collaboration.workerHardLimit" },
     { key: "workerIdleReleaseMinutes", label: "settings.collaboration.idleRelease" },
     { key: "defaultWorkerPermissionMode", label: "settings.collaboration.defaultWorkerPermission", display: value => {
-      if (value === "" || value === undefined) return "settings.collaboration.inheritLeadPermission";
+      if (value === "" || value === undefined) return "settings.collaboration.askByDefault";
       if (value === "ask") return "permission.ask";
       if (value === "acceptEdits") return "permission.edits";
       if (value === "auto") return "permission.auto";

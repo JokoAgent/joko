@@ -612,11 +612,19 @@ describe("CollaborationGoalPanel", () => {
     expect(createCollaborationGoal).not.toHaveBeenCalled();
     expect(stopCollaborationWorker).not.toHaveBeenCalled();
   });
+  it("starts a Worker in ask mode even when its Lead has full permissions", async () => {
+    await render(panel(controller(), "owner-without-prefs", () => undefined, session({ permissionMode: "bypassPermissions" })));
+    const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
+    const label = required([...form.querySelectorAll("label")].find(item => item.textContent?.startsWith("controls.permission")));
+    expect(required(label.querySelector("select")).value).toBe("ask");
+  });
+
   it("initializes Worker drafts from Orchestrator defaultWorkerPermissionMode and persists owner creation prefs across reopen", async () => {
     const createCollaborationWorker = vi.fn().mockResolvedValue(tree());
     const snapshot = {
       ...emptySnapshot(),
       targets: [target()],
+      backends: [{ id: "backend-one", capabilities: new Map([["permission.modes", { supported: true, options: ["ask", "auto", "bypassPermissions"] }]]) }],
       settings: {
         ...emptySnapshot().settings,
         collaboration: {

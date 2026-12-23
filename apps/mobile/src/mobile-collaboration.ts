@@ -40,6 +40,7 @@ export interface MobileWorkerTarget {
   readonly models: readonly Pick<MobileModelRoute, "key" | "providerId" | "providerName" | "modelId" | "displayName" | "efforts" | "canSetFastMode" | "supportsFastMode" | "supportsUltrafastMode">[];
   readonly defaultModel?: MobileModelControlSelection;
   readonly permissionModes: readonly PermissionMode[];
+  readonly defaultPermissionMode?: PermissionMode;
   readonly canSetEffort: boolean;
   readonly canSetFastMode: boolean;
 }
@@ -89,6 +90,20 @@ export interface MobileCollaborationApi {
   resolveReport(origin: CollaborationReportOrigin, signal: AbortSignal): Promise<string>;
 }
 
+function workerSetting(settings: CollaborationSettings): PermissionMode {
+  switch (settings.defaultWorkerPermissionMode) {
+    case "acceptEdits": return PermissionMode.ACCEPT_EDITS;
+    case "auto": return PermissionMode.AUTO;
+    case "bypassPermissions": return PermissionMode.BYPASS_PERMISSIONS;
+    default: return PermissionMode.ASK;
+  }
+}
+
+export function mobileWorkerPermissionMode(target: MobileWorkerTarget, settings?: CollaborationSettings, saved?: PermissionMode): PermissionMode {
+  const preferred = saved ?? (settings ? workerSetting(settings) : target.defaultPermissionMode);
+  return preferred !== undefined && target.permissionModes.includes(preferred) ? preferred : PermissionMode.ASK;
+}
+
 export function mobileWorkerTargets(owner: Snapshot | undefined): readonly MobileWorkerTarget[] {
   if (!owner) return [];
   return owner.targets.flatMap(target => {
@@ -98,6 +113,7 @@ export function mobileWorkerTargets(owner: Snapshot | undefined): readonly Mobil
     return [{ id: target.targetId, name: target.displayName || target.targetId, backendId: target.backendId,
       backendName: authority.backend.displayName || target.backendId, models: authority.canSelectModel ? authority.models : [],
       defaultModel: resolveMobileNewTaskDefaultModelAuthority(owner, target.backendId)?.selection,
+      ...(owner.settings?.collaboration && { defaultPermissionMode: workerSetting(owner.settings.collaboration) }),
       permissionModes: authority.permissionModes, canSetEffort: authority.canSetEffort, canSetFastMode: authority.canSetFastMode }];
   });
 }
