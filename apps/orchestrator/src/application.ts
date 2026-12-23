@@ -3425,10 +3425,6 @@ export async function createOrchestratorApplication(
   schedulerForBridgeTools = scheduler;
   partnerRoutines = new PartnerRoutineManager({ partners, store, scheduler,
     storage: new PartnerRoutineStore(join(config.dataDirectory, "partner-routines"), store) });
-  const partnerAutonomy = new PartnerAutonomyManager({ store, profiles: partnerStore, partners, tasks: partnerSessionTasks,
-    network: { serverId, rooms: () => [...networkHost.list(), ...networkHome.directory()], home: networkHome,
-      localTasks: room => partnerNetwork?.localTasks(room) ?? [] },
-    home: () => partnerHomeRuntime, peers: devicePeers });
   partnerRoutines.engine.attachScheduleEvents(scheduler.pluginEvents);
   const extensionRoutineRuntime = new ExtensionRoutineRuntime({ catalog: extensionCatalog, resources: piResources, store,
     surfaces: extensionMainViews, engine: partnerRoutines.engine, ...(config.browser ? { executablePath: config.browser.executablePath } : {}),
@@ -3693,6 +3689,10 @@ export async function createOrchestratorApplication(
         validate: raw => parsePlanDecision(raw, input.mode, members) === null ? undefined : raw });
       return result.status === "ok" ? parsePlanDecision(result.text, input.mode, members) : null;
     } });
+  const partnerAutonomy = new PartnerAutonomyManager({ store, profiles: partnerStore, partners, tasks: partnerSessionTasks,
+    network: { serverId, rooms: () => [...networkHost.list(), ...networkHome.directory()], home: networkHome,
+      localTasks: room => partnerNetwork?.localTasks(room) ?? [] },
+    home: () => partnerHomeRuntime, peers: devicePeers });
   const partnerIdentity = new PartnerIdentityDirectory({ store, serverId, origin: advertisedOrigin, endpointPublicKey: linkspanIdentity.publicKey, vault: credentialVault, home: taskSharingHome,
     partner: id => {
       const profile = partners.getPartner(id);
