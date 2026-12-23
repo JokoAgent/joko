@@ -2,7 +2,7 @@ import { modelSelectionAliases } from "../model-selection-alias.js";
 import { contextTokens } from "./context-token-input.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { Check, CircleHelp, Minus, SlidersHorizontal } from "lucide-react";
-import { contextBudgetOptions, formatWorkingContextPresetTokens, preferredPublicProviderInterface, publicModelNativeApi, publicModelRecommendedBackend, publicProviderCatalogId } from "@joko/contracts";
+import { MODEL_EFFORT_ORDER, contextBudgetOptions, formatWorkingContextPresetTokens, preferredPublicProviderInterface, publicModelNativeApi, publicModelRecommendedBackend, publicProviderCatalogId } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, ModelImageInputChoiceView, ModelPriceOverrideView, ModelView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView, ProviderCompatibilityView, ProviderConfigurationView } from "../model.js";
 import { isConversationModel } from "../model-capabilities.js";
@@ -14,7 +14,6 @@ import { Button, Modal, SelectControl, Spinner, SwitchControl } from "./ui.js";
 import { ManagedModelContextSettings } from "./ManagedModelRuntimeSettings.js";
 import "./model-advanced-drawer.css";
 
-const EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 export function ModelAdvancedDrawer({ controller, snapshot, routes, aliasMembers, onSelectMember, configuration, ownerId, ownerKey, priceRevision, onClose, onEditPrice, onSetEnabled, t }: {
   readonly controller: AppController; readonly snapshot: AppSnapshot; readonly routes: readonly ModelView[];
@@ -579,7 +578,7 @@ function ModelPricing({ controller, model, ownerKey, refreshRevision, disabled, 
 function Section({ title, hint, children }: { readonly title: string; readonly hint?: string; readonly children: ReactNode }): JSX.Element { return <section className="model-advanced-section"><h3>{title}</h3>{hint && <p className="model-advanced-section__hint">{hint}</p>}{children}</section>; }
 function Fact({ label, children }: { readonly label: string; readonly children: ReactNode }): JSX.Element { return <div className="model-advanced-fact"><span>{label}</span><div>{children}</div></div>; }
 function Capability({ value, t }: { readonly value?: boolean; readonly t: Translator }): JSX.Element { const Icon = value === true ? Check : value === false ? Minus : CircleHelp; return <span className="model-advanced-capability"><Icon aria-hidden="true" />{t(value === true ? "settings.modelAdvanced.supported" : value === false ? "settings.modelAdvanced.unsupported" : "settings.modelAdvanced.undeclared")}</span>; }
-function effortRank(value: string): number { const rank = EFFORT_ORDER.indexOf(value); return rank < 0 ? EFFORT_ORDER.length : rank; }
+function effortRank(value: string): number { const rank = MODEL_EFFORT_ORDER.indexOf(value); return rank < 0 ? MODEL_EFFORT_ORDER.length : rank; }
 function adaptedEffort(value: string, supported: readonly string[]): string | undefined { if (supported.includes(value)) return value; return [...supported].sort((a, b) => effortRank(b) - effortRank(a)).find(item => effortRank(item) <= effortRank(value)) ?? [...supported].sort((a, b) => effortRank(a) - effortRank(b))[0]; }
 function protocolLabel(value: string): string { if (value === "anthropic-messages") return providerCompatibilityLabel("anthropic"); if (value === "openai-responses") return providerCompatibilityLabel("openaiResponses"); if (value === "openai-completions" || value === "openai-chat") return providerCompatibilityLabel("openaiChat"); if (value === "google-generative-ai") return providerCompatibilityLabel("google"); return value; }
 

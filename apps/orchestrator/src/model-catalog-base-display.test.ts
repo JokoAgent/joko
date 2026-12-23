@@ -13,6 +13,8 @@ it("projects only explicit public display metadata and quarantines invalid sibli
   });
   expect(readBaseModelDisplay({ [id]: { name: "Invalid entry", arbitraryEndpoint: "https://example.test" } })).toEqual({ partial: true });
   expect(readBaseModelDisplay({ [id]: { supportsImageInput: false } })).toEqual({ partial: true });
+  expect(readBaseModelDisplay({ "openai/gpt-6.2-sol": { name: "Native", efforts: ["high", "persistent"], defaultEffort: "persistent" } }))
+    .toEqual({ partial: true, values: { "openai/gpt-6.2-sol": { name: "Native" } } });
 });
 
 it("resolves the declared route and Backend before using only an exact unique public alias", () => {

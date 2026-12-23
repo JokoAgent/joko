@@ -1,3 +1,4 @@
+import { MODEL_REASONING_EFFORTS } from "@joko/contracts";
 import { redactSecrets, type PermissionMode, type RunDescriptor, type SessionDescriptor } from "@joko/core";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { incomingPairedWorker, type IncomingPairedWorker, type PairedWorkerExecution } from "./paired-worker-execution.js";
@@ -158,7 +159,7 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
       provider_id: { anyOf: [{ type: "string", minLength: 1, maxLength: 256 }, { type: "null" }] },
       model: { type: "string", minLength: 1, maxLength: 256 },
       model_group: { type: "string", minLength: 1, maxLength: 96 },
-      effort: { type: "string", enum: ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] },
+      effort: { type: "string", enum: MODEL_REASONING_EFFORTS },
       fast: { anyOf: [{ type: "boolean" }, { type: "string", enum: ["ultrafast"] }] },
       expected_generation: GENERATION_SCHEMA
     }, ["worker_id"])
@@ -636,7 +637,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         : optionalText(providerValue, "provider_id", 256)?.trim();
       const modelId = optionalText(input["model"], "model", 256)?.trim();
       const modelGroup = optionalText(input["model_group"], "model_group", 96)?.trim();
-      const effort = optionalEnum(input["effort"], "effort", ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const);
+      const effort = optionalEnum(input["effort"], "effort", MODEL_REASONING_EFFORTS);
       const fastRaw = input["fast"];
       let fastMode: boolean | "ultrafast" | undefined;
       if (fastRaw !== undefined) {

@@ -448,7 +448,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-tool-provider.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-tool-provider.test.ts src/set-worker-runtime.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/CollaborationGoalPanel.test.tsx -t 'dispatch shortcuts'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileCollaborationMessageCard.test.tsx -t 'dispatch shortcuts'
           pnpm --filter @joko/contracts exec node --test test/partner-group-view.test.mjs
@@ -470,7 +470,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Composer.command-palette.test.tsx -t 'keeps following successive paired drafts|keeps selection ownership, command navigation'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/paired-composer-draft.test.ts src/mobile-workspace-mentions.test.ts
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/paired-draft.test.ts
-          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'translates a complete turn with|rechecks the selected local directory'
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'translates a complete turn with|rechecks the selected local directory|uses persistent effort'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/application.maker-memory.test.ts src/application.test.ts -t 'withholds the private index|startup and current same-task snapshots|omits ordinary Maker Memory'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-host.test.ts -t 'confirms only the original paired native run|previously denied open|inference receipts|carries native admission rejection|keeps an uncertain startup'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-source-native.test.ts -t 'tries another authorized group computer|routes an approved local application'
@@ -689,7 +689,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/proto-mapper.test.ts src/session-host.test.ts src/hosted-agent-sources.test.ts src/session-runtime-control.test.ts -t 'effective conversation and speech outputs|only conversation outputs|unrestricted non-switching native default|publishes actual paired native sources|unqualified model to a conversation source'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-runtime-control.test.ts -t 'supported target default'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-runtime-control.test.ts -t 'supported target default|keeps persistent effort'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'reconciles required-thinking|reconciles optional-thinking'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/generation-smoke.test.ts -t 'restores the switched Pi reasoning'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/voice-conversation/model-purpose.test.ts

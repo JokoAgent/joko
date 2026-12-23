@@ -6562,6 +6562,28 @@ describe("CodexBackendAdapter", () => {
     await expect(setup.adapter.setFastMode("ultrafast", active)).rejects.toMatchObject({ publicError: { code: "CODEX_FAST_MODE_UNAVAILABLE" } });
   });
 
+  it("uses persistent effort only while the native Codex model advertises it", async () => {
+    const setup = await createSetup();
+    const original = setup.fake.modelList;
+    setup.fake.modelList = original.map(model => ({ ...model, supportedReasoningEfforts: [
+      { reasoningEffort: "high", description: "" }, { reasoningEffort: "persistent", description: "" }
+    ] }));
+    expect((await setup.adapter.describe()).models[0]?.thinkingLevels).toContain("persistent");
+    const base = context(setup.target, [], { backendInstanceGeneration: 7 });
+    const binding = await setup.adapter.createSession({ ...sessionInput(setup.target), effort: "high" }, base);
+    const active = { ...base, binding, operationId: "native-persistent" };
+    await setup.adapter.setEffort("persistent", active);
+    expect(setup.fake.transport?.requests.findLast(request => request.method === "thread/settings/update")?.params)
+      .toMatchObject({ threadId: binding.nativeSessionId, effort: "persistent" });
+    await setup.adapter.send(prompt("Keep the requested effort"), active);
+    expect(setup.fake.transport?.requests.findLast(request => request.method === "turn/start")?.params).toMatchObject({ effort: "persistent" });
+    await setup.fake.completeTurn(binding.nativeSessionId!);
+    setup.fake.modelList = original;
+    await setup.adapter.listModels();
+    await expect(setup.adapter.setEffort("persistent", active)).rejects.toMatchObject({ publicError: { code: "CODEX_EFFORT_UNAVAILABLE" } });
+    expect(setup.fake.transport?.requests.filter(request => request.method === "thread/settings/update")).toHaveLength(1);
+  });
+
   it("applies advertised reasoning effort and Fast Mode to creation, turns, and live settings", async () => {
     const setup = await createSetup();
     await setup.adapter.describe();

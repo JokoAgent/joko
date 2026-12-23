@@ -637,6 +637,23 @@ describe("SessionHelperToolBridgeProvider", () => {
       .toMatchObject({ phase: "running", active: true, current_action_summary: "running" });
   });
 
+  it("round trips persistent effort for runtime edits and new task handoffs and rejects non-string efforts", async () => {
+    const { provider, hostState, store } = fixture();
+    for (const name of ["set_session_runtime", "send_to_session"]) {
+      expect(SESSION_HELPER_NESTED_TOOLS.find(tool => tool.name === name)?.inputSchema)
+        .toMatchObject({ properties: { effort: { enum: expect.arrayContaining(["persistent"]) } } });
+    }
+    for (const effort of [["persistent"], "persistent-extra"]) {
+      expect((await callNested(provider, "set_session_runtime", { effort, expected_generation: 0 })).isError).toBe(true);
+    }
+    expect(hostState.setSessionRuntimeControl).not.toHaveBeenCalled();
+    const result = resultData(await callNested(provider, "set_session_runtime", { effort: "persistent", expected_generation: 0 }));
+    expect(result).toMatchObject({ session_id: "session-a", effective: { effort: "persistent" } });
+    const created = resultData(await callNested(provider, "send_to_session", { message: "Verify the result", effort: "persistent" })) as Record<string, unknown>;
+    expect(created).toMatchObject({ wake_kind: "created", effort: "persistent" });
+    expect(store.getSession(String(created["target_session_id"])).descriptor.effort).toBe("persistent");
+  });
+
   it("creates a visible Backend task with inherited execution settings and fails closed for mismatched Backends, unknown roots, or Worktree errors", async () => {
     const { store, provider, hostState, roots } = fixture();
     const created = resultData(await callNested(provider, "send_to_session", {

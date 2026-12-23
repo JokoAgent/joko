@@ -96,6 +96,20 @@ describe("ProviderSettings model advanced journey", () => {
     expect(mounted.api.updateBackendSettings).not.toHaveBeenCalled();
   });
 
+  it("uses persistent effort only for an advertising route and keeps the nearest lower effort for its sibling", async () => {
+    await mount({ models: [
+      model("a", "model-primary", { efforts: ["high", "persistent", "ultra"] }),
+      model("b", "model-secondary", { efforts: ["low", "xhigh"] })
+    ] });
+    await open();
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>(".model-advanced-efforts button")];
+    expect(buttons.map(button => button.textContent)).toEqual(["low", "high", "xhigh", "ultra", "persistent"]);
+    await clickText("persistent", ".model-advanced-efforts");
+    const saved = readModelPickerOwnerPreferences("node");
+    expect(readModelConfiguration(saved, "a", "provider", "model-primary")?.effort).toBe("persistent");
+    expect(readModelConfiguration(saved, "b", "provider", "model-secondary")?.effort).toBe("xhigh");
+  });
+
   it.each([true, "ultrafast"] as const)("applies effort to exact routes and preserves the stored speed %s", async fast => {
     setModelConfiguration("node", "a", "provider", "model-primary", { effort: "high", fast });
     setModelConfiguration("node", "b", "provider", "model-secondary", { effort: "low" });

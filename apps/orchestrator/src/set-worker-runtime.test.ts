@@ -343,6 +343,23 @@ it("revalidates the original team and Worker under the runtime lock without fenc
 });
 
 describe("set_worker_runtime collaboration tool (D3-A3)", () => {
+  it("passes persistent effort to the requested Codex Worker route without changing the running route", async () => {
+    const f = await createFixture();
+    const tool = COLLABORATION_GOAL_NESTED_TOOLS.find(item => item.name === "set_worker_runtime");
+    expect(tool).toMatchObject({ inputSchema: { properties: { effort: { enum: expect.arrayContaining(["persistent"]) } } } });
+    const result = await f.callTool("lead-session", "set_worker_runtime", {
+      worker_id: f.worker.id, backend_id: "codex", model: "native", effort: "persistent", expected_generation: 4
+    });
+    expect(result.isError, JSON.stringify(result.structuredContent)).toBe(false);
+    expect(result.structuredContent).toMatchObject({ data: {
+      status: "deferred", effective_boundary: "next_send", effective: { backend_id: "pi", effort: "low" },
+      pending: { profile: { backend_id: "codex", model: "native", effort: "persistent" } }
+    } });
+    expect(f.setSessionRuntimeControl).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: "worker-session", expectedGeneration: 4, patch: expect.objectContaining({ effort: "persistent" })
+    }));
+  });
+
   it("rejects a Worker revision change while waiting for the worker lock", async () => {
     const f = await createFixture();
     const worker = f.store.getCollaborationWorker(f.worker.id);

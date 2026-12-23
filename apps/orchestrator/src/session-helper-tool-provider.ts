@@ -2,6 +2,7 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute as isAbsolutePath, relative as relativePath, resolve as resolvePath, sep as pathSep } from "node:path";
 
+import { MODEL_REASONING_EFFORTS } from "@joko/contracts";
 import { isInternalContinuation, TASK_TAG_COLORS, type PromptInput, type SessionDescriptor, type TaskTagColor, type TaskMessageOrigin } from "@joko/core";
 import {
   InvalidStateTransitionError,
@@ -527,7 +528,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
       backend_id: ID_SCHEMA,
       provider_id: { anyOf: [{ type: "string", minLength: 1, maxLength: 256 }, { type: "null" }] },
       model: { type: "string", minLength: 1, maxLength: 256 },
-      effort: { type: "string", enum: ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] },
+      effort: { type: "string", enum: MODEL_REASONING_EFFORTS },
       fast: { anyOf: [{ type: "boolean" }, { type: "string", enum: ["ultrafast"] }] },
       expected_generation: { type: "integer", minimum: 0 }
     }, ["expected_generation"]),
@@ -625,7 +626,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
         description: "Optional destination Backend ID."
       },
       model: { type: "string", minLength: 1, maxLength: 256 },
-      effort: { type: "string", enum: ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"] },
+      effort: { type: "string", enum: MODEL_REASONING_EFFORTS },
       fast: { anyOf: [{ type: "boolean" }, { type: "string", enum: ["ultrafast"] }] }
     }, ["message"]),
     false
@@ -3304,10 +3305,10 @@ function assertAgentKindMatches(requested: string | undefined, backendId: string
 
 function optionalEffort(value: unknown): string | undefined {
   if (value === undefined) return undefined;
-  if (!["minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(String(value))) {
+  if (typeof value !== "string" || !MODEL_REASONING_EFFORTS.some(level => level === value)) {
     throw new SessionHelperError("INVALID_ARGS", "effort is invalid.");
   }
-  return String(value);
+  return value;
 }
 
 function historyOrder(value: unknown): "asc" | "desc" {

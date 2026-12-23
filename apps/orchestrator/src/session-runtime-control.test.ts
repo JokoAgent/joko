@@ -30,6 +30,20 @@ const models = [
 ] as const;
 
 describe("session runtime control", () => {
+  it("keeps persistent effort on an advertised native route, rejects an unsupported request and downgrades inherited effort", () => {
+    const current = { ...baseline, backendId: "native-codex", effort: "persistent" };
+    const input = { current, baseline: current, adapterKind: "codex", fastModeSupported: true, patch: { providerId: "provider-b" } };
+    for (const level of ["ultra", "max", "xhigh", "high"]) {
+      const target = { ...models[1], thinkingLevels: ["low", level] };
+      expect(resolveSessionRuntimeProfile({ ...input, models: [target] })).toMatchObject({ effort: level });
+      const request = { ...input, patch: { ...input.patch, effort: "persistent" } };
+      expect(resolveSessionRuntimeProfile({ ...request, models: [target] })).toBeUndefined();
+      const capable = { ...target, thinkingLevels: [...target.thinkingLevels, "persistent"] };
+      expect(resolveSessionRuntimeProfile({ ...request, models: [capable] })).toMatchObject({ effort: "persistent" });
+      expect(resolveSessionRuntimeProfile({ ...input, current: { ...current, effort: "ultra" }, models: [capable] })).toMatchObject({ effort: level });
+    }
+  });
+
   it("resolves an unqualified model to a conversation source and keeps the bound route for an axis-only change", () => {
     const speech = { ...models[0]!, providerId: "speech", modelId: "shared", outputModalities: ["audio"] as const };
     const text = { ...models[1]!, modelId: "shared" };

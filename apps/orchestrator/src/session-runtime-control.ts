@@ -1,5 +1,5 @@
 import type { ProviderModel } from "@joko/core";
-import { supportsConversationOutput } from "@joko/contracts";
+import { MODEL_EFFORT_ORDER, supportsConversationOutput } from "@joko/contracts";
 
 export type SessionRuntimeMutationSource = "agent" | "fallback";
 
@@ -384,8 +384,6 @@ export function pickSessionRuntimeFallback(input: {
   return undefined;
 }
 
-const SESSION_RUNTIME_EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
-
 function supportsSpeed(model: ProviderModel, value: boolean | "ultrafast"): boolean {
   return value === false || (value === "ultrafast" ? model.supportsUltrafastMode === true : value === true && model.supportsFastMode === true);
 }
@@ -396,13 +394,13 @@ function compatibleSessionRuntimeEffort(
 ): string | undefined {
   if (levels.length === 0) return undefined;
   if (requested !== undefined && levels.includes(requested)) return requested;
-  const requestedRank = requested === undefined
-    ? -1
-    : SESSION_RUNTIME_EFFORT_ORDER.indexOf(requested as (typeof SESSION_RUNTIME_EFFORT_ORDER)[number]);
-  if (requestedRank < 0) return levels[0];
-  return [...levels].sort((left, right) => {
-    const leftRank = SESSION_RUNTIME_EFFORT_ORDER.indexOf(left as (typeof SESSION_RUNTIME_EFFORT_ORDER)[number]);
-    const rightRank = SESSION_RUNTIME_EFFORT_ORDER.indexOf(right as (typeof SESSION_RUNTIME_EFFORT_ORDER)[number]);
+  // Never promote an ordinary inherited level to persistent by numerical proximity.
+  const candidates = levels.filter(level => level !== "persistent");
+  const requestedRank = requested === undefined ? -1 : MODEL_EFFORT_ORDER.indexOf(requested);
+  if (requestedRank < 0) return candidates[0];
+  return candidates.sort((left, right) => {
+    const leftRank = MODEL_EFFORT_ORDER.indexOf(left);
+    const rightRank = MODEL_EFFORT_ORDER.indexOf(right);
     const leftDistance = leftRank < 0 ? Number.MAX_SAFE_INTEGER : Math.abs(leftRank - requestedRank);
     const rightDistance = rightRank < 0 ? Number.MAX_SAFE_INTEGER : Math.abs(rightRank - requestedRank);
     return leftDistance - rightDistance;

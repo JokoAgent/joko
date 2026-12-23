@@ -1,3 +1,4 @@
+import { MODEL_REASONING_EFFORTS } from "@joko/contracts";
 import { isPublicLocalModelReference } from "@joko/local-model-runtime";
 import { z } from "zod";
 
@@ -7,7 +8,7 @@ export type BaseModelDisplayOverrides = Readonly<Record<string, BaseModelDisplay
 const text = (length: number) => z.string().max(length).refine(value => value.trim().length > 0);
 const word = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/u);
 const modalities = z.array(word).max(16).refine(values => new Set(values).size === values.length);
-const effort = z.enum(["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+const effort = z.enum(MODEL_REASONING_EFFORTS);
 const capacity = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const sourceEntry = z.object({
   name: text(256), description: text(2000), group: text(128),
