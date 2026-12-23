@@ -5,6 +5,7 @@ import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DevicePeerOwner } from "./device-peer-owner.js";
 import { createDevicePeerHistoryRemote, withHistoryReadPeerPort } from "./history-peer.js";
+import { recordSessionHandoff } from "./session-handoff-links.js";
 import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 
 const NOW = Date.UTC(2026, 6, 1, 12, 0, 0);
@@ -174,6 +175,7 @@ describe("cross-device history discovery, search, and read", () => {
 
     const remoteProvider = new SessionHelperToolBridgeProvider({
       store: remoteStore,
+      taskHistory: { serverId: "remote-server" },
       host: () => undefined,
       now: () => NOW
     });
@@ -263,6 +265,91 @@ describe("cross-device history discovery, search, and read", () => {
       { deviceId: "dev-mac", deviceName: "Mac Studio", local: false, available: true },
       { deviceId: "dev-offline", deviceName: "Offline Server", local: false, available: false, unavailableReason: "REMOTE_DEVICE_OFFLINE" }
     ]);
+  });
+
+  it("uses the owner inbox projection without revealing interactions, archived tasks or private task data", async () => {
+    const { localProvider, localStore: store } = setupTwoNodes();
+    seedNode(store, "local", ["grant", "answer", "busy", "later", "archive"].map(id => ({
+      id, title: id === "answer" ? "产品的发布计划" : id, messages: []
+    })));
+    store.openInteraction({ sessionId: "grant", generation: 7, traceId: "permission", payload: {
+      id: "p", kind: "permission", title: "Permission", summary: "do not reveal", toolName: "write", risk: "high", choices: ["deny_once"]
+    } });
+    store.openInteraction({ sessionId: "answer", generation: 7, traceId: "question", payload: {
+      id: "q", kind: "question", title: "Question", prompt: "do not reveal",
+      fields: [{ id: "answer", kind: "text", label: "Answer", required: true, multiline: false }]
+    } });
+    store.createRun({ id: "ongoing", sessionId: "busy", state: "running", source: "user", createdAt: NOW });
+    store.setSessionSnooze("later", NOW + 100_000, NOW);
+    store.updateSession("archive", { archived: true }, store.getSession("archive").revision, NOW);
+    const list = (args: Record<string, unknown>) => callNested(localProvider, "list_tasks", args);
+    const all = await list({});
+    expect(all).toMatchObject({ ok: true, data: { totalMatching: 5, counts: {
+      inbox: 3, working: 1, snoozed: 1, archived: 1, needsAttention: 2
+    }, tasks: expect.arrayContaining([expect.objectContaining({ id: "local-caller", isCurrent: true })]) } });
+    expect(JSON.stringify(all)).not.toContain("do not reveal");
+    expect(await list({ view: "needs_attention", phase: "waiting-permission" })).toMatchObject({
+      data: { tasks: [{ id: "grant", section: "inbox", waitingKind: "permission", phase: "waiting_interaction" }] }
+    });
+    expect(await list({ view: "inbox", phase: "waiting-answer", query: "产品发布" })).toMatchObject({
+      data: { tasks: [{ id: "answer", waitingKind: "answer" }] }
+    });
+    expect(await list({ view: "working", active_within_minutes: 1 })).toMatchObject({ data: { tasks: [{ id: "busy", phase: "running" }] } });
+    expect(await list({ view: "snoozed" })).toMatchObject({ data: { tasks: [{ id: "later", snoozedUntil: new Date(NOW + 100_000).toISOString() }] } });
+    expect(await list({ view: "archived" })).toMatchObject({ data: { tasks: [{ id: "archive", archived: true }] } });
+    expect(await list({ idle_at_least_minutes: 1 })).toMatchObject({ data: { tasks: [] } });
+    for (const invalid of [{ limit: 101 }, { scope: "all", teammate_id: "one" }, { cursor: "e30" }, { view: "unknown" }, { include_deleted: true }]) {
+      expect(await list(invalid)).toMatchObject({ ok: false, errorCode: "INVALID_ARGS" });
+    }
+  });
+
+  it("qualifies task results and no-match suggestions and keeps mine tied to the original controller", async () => {
+    const { localProvider, localStore, remoteStore, remoteProvider } = setupTwoNodes();
+    recordSessionHandoff(remoteStore, "dev-local::local-caller", "remote-s1", "remote-target", "/work/remote");
+    recordSessionHandoff(remoteStore, "local-caller", "remote-s2", "remote-target", "/work/remote");
+    const list = (args: Record<string, unknown>) => callNested(localProvider, "list_tasks", args);
+    expect(await list({ device: "all", scope: "mine" })).toMatchObject({ ok: true, data: {
+      partial: true, groups: expect.arrayContaining([
+        expect.objectContaining({ deviceId: "local", tasks: [] }),
+        expect.objectContaining({ deviceId: "dev-mac", tasks: [expect.objectContaining({
+          id: "dev-mac::remote-s1", sessionUrl: "joko://task/remote-s1?server=remote-server"
+        })] }),
+        expect.objectContaining({ deviceId: "dev-offline", errorCode: "REMOTE_DEVICE_OFFLINE" })
+      ])
+    } });
+    expect(await list({ device: "dev-mac", query: "nonexistent", limit: 1 })).toMatchObject({ data: { groups: [{
+      totalMatching: 0, tasks: [], queryMatched: false, recentInView: [{ id: "dev-mac::remote-s2" }]
+    }] } });
+    expect(await list({ device: "dev-mac", query: "stale cache" })).toMatchObject({ data: { groups: [{
+      tasks: [{ id: "dev-mac::remote-s1", preview: "Found stale cache on Mac Studio." }]
+    }] } });
+    expect(await remoteProvider.executeRemoteHistoryQuery("list_tasks", { device: "all" })).toMatchObject({ errorCode: "INVALID_ARGS" });
+    expect(await remoteProvider.executeRemoteHistoryQuery("list_tasks", { scope: "mine" })).toMatchObject({ errorCode: "INVALID_ARGS" });
+
+    const partner = new SessionHelperToolBridgeProvider({ store: localStore, host: () => undefined,
+      taskHistory: { partnerLink: id => id === "local-caller" ? { partnerId: "alice", role: "canonical" } : undefined } });
+    seedNode(localStore, "local", [{ id: "unrelated", title: "private", messages: [] }]);
+    expect(await callNested(partner, "list_tasks", { scope: "all" })).toMatchObject({ data: { tasks: [{ id: "local-caller", ownerBotId: "alice" }] } });
+    for (const args of [{ teammate_id: "bob" }, { device: "all" }]) {
+      expect(await callNested(partner, "list_tasks", args)).toMatchObject({ errorCode: "HISTORY_SCOPE_DENIED" });
+    }
+  });
+
+  it("paginates tasks within the byte budget even after qualifying a page of long Unicode titles", async () => {
+    const { localProvider, remoteStore } = setupTwoNodes();
+    seedNode(remoteStore, "remote", Array.from({ length: 70 }, (_, i) => ({ id: "long-" + i, title: "查".repeat(240), messages: [] })));
+    let cursor: string | null = null;
+    const ids: string[] = [];
+    do {
+      const result = await callNested(localProvider, "list_tasks", { device: "dev-mac", limit: 100, query: "查", ...(cursor ? { cursor } : {}) });
+      const page = (result["data"] as { groups: Array<{ tasks: { id: string }[]; nextCursor: string | null }> }).groups[0]!;
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(16384);
+      expect(page.tasks.length).toBeGreaterThan(0);
+      ids.push(...page.tasks.map(item => item.id));
+      expect(ids.length).toBeLessThanOrEqual(70);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(new Set(ids)).toEqual(new Set(Array.from({ length: 70 }, (_, i) => "dev-mac::long-" + i)));
   });
 
   it("lists and searches across all authorized computers with grouped per-device pagination and qualified IDs", async () => {

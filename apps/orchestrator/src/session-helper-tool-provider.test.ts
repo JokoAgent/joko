@@ -3,7 +3,7 @@ import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { Capability, PartnerPrivateMessageOrigin, PromptInput, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
+import type { Capability, PartnerPrivateMessageOrigin, SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { OperationalStore, type OperationExecution } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -31,12 +31,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
     expect(provider.tools.map((tool) => tool.requiresPermission)).toEqual([false, true]);
-    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(45);
-    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(45);
+    expect(SESSION_HELPER_NESTED_TOOL_NAMES).toHaveLength(46);
+    expect(new Set(SESSION_HELPER_NESTED_TOOL_NAMES).size).toBe(46);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "product")).toHaveLength(3);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "control")).toHaveLength(22);
     expect(SESSION_HELPER_NESTED_TOOL_NAMES).toContain("request_phone_diagnostic_logs");
-    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(9);
+    expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "history")).toHaveLength(10);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "handoff")).toHaveLength(1);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "github")).toHaveLength(3);
     expect(SESSION_HELPER_NESTED_TOOLS.filter((tool) => tool.category === "terminal")).toHaveLength(7);
@@ -48,7 +48,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       categories: [
         { name: "product", tool_count: 3 },
         { name: "control", tool_count: 22 },
-        { name: "history", tool_count: 9 },
+        { name: "history", tool_count: 10 },
         { name: "handoff", tool_count: 1 },
         { name: "github", tool_count: 3 },
         { name: "terminal", tool_count: 7 }
@@ -487,6 +487,9 @@ describe("SessionHelperToolBridgeProvider", () => {
     const search = resultData(await callNested(provider, "search_chat_history", { query: "ordinary", context_radius: 2 }));
     expect(search).toMatchObject({ hits: [expect.objectContaining({ messageId: "ordinary-hit" })] });
     expect(JSON.stringify(search)).not.toContain("private partner note");
+    const tasks = resultData(await callNested(provider, "list_tasks", { query: "private" }));
+    expect(tasks).toMatchObject({ tasks: [], queryMatched: false });
+    expect(JSON.stringify(tasks)).not.toMatch(/private partner note|hidden-task|background task note/u);
   });
 
   it("freezes the task and Partner sender snapshot on an explicitly delivered message", async () => {
@@ -511,6 +514,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       queued_message_id: expect.any(String)
     });
     expect(hostState.resume).toHaveBeenCalledWith("session-b");
+    expect(resultData(await callNested(provider, "list_tasks", { scope: "mine" }))).toMatchObject({ tasks: [] });
     const queueItemId = String(sent["queued_message_id"]);
     expect(store.getQueueItem(queueItemId)).toMatchObject({
       sessionId: "session-b",
@@ -668,6 +672,9 @@ describe("SessionHelperToolBridgeProvider", () => {
     })) as Record<string, unknown>;
     const createdId = String(created["target_session_id"]);
     const createdQueue = store.getQueueItem(String(created["queued_message_id"]));
+    expect(resultData(await callNested(provider, "list_tasks", { scope: "mine" }))).toMatchObject({
+      tasks: [{ id: createdId, phase: "provisioning", queuedCount: 1 }]
+    });
     expect(store.getOperation(createdQueue.operationId).body).toMatchObject({ taskMessageOrigin: { senderSessionId: "session-a" } });
     expect(created).toMatchObject({
       wake_kind: "created",
@@ -1209,14 +1216,7 @@ function createSession(
 
 function enqueueService(
   store: OperationalStore,
-  input: {
-    operationId: string;
-    sessionId: string;
-    prompt: PromptInput;
-    source: "schedule" | "system";
-    originSessionId?: string;
-    taskMessageOrigin?: TaskMessageOrigin;
-  }
+  input: EnqueueServiceInput
 ): OperationExecution<{ sessionId: string; runId: string; attemptId: string; queueItemId: string }> {
   const suffix = input.operationId.replace(/[^A-Za-z0-9]/gu, "").slice(-24);
   const runId = `run-${suffix}`;
@@ -1259,7 +1259,9 @@ function enqueueService(
         body: input.prompt,
         createdAt: NOW + 5_000
       });
-      return { sessionId: input.sessionId, runId, attemptId, queueItemId };
+      const receipt = { sessionId: input.sessionId, runId, attemptId, queueItemId };
+      input.onAdmitted?.(transactionStore, receipt);
+      return receipt;
     }
   );
 }

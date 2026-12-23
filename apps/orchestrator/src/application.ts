@@ -1489,6 +1489,7 @@ export async function createOrchestratorApplication(
     messageSearch: () => messageSearchForHelperTools,
     externalSessionImport: () => externalSessionImport,
     historyRemote: () => historyRemote,
+    taskHistory: { serverId, partnerLink: sessionId => partnerStore.getSessionLink(sessionId) },
     githubRead: () => githubReadService,
     terminals: () => terminals,
     requestPhoneDiagnostics: (context, purpose) => phoneDiagnostics.request(context, credentials.redactText(purpose)).requestId,

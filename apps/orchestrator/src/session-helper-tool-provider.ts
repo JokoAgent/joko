@@ -25,6 +25,8 @@ import type {
   McpToolDescriptor
 } from "./mcp-router.js";
 import type { AsyncUserQuestionInput, SessionHost } from "./session-host.js";
+import { boundTaskPage, listHistoryTasks, qualifyTaskPage, taskListInput, taskListOffset, taskListSchema,
+  type TaskHistoryContext } from "./task-history-list.js";
 import { recordSessionHandoff } from "./session-handoff-links.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-language.js";
@@ -553,6 +555,13 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
     true
   ),
   nestedTool(
+    "list_tasks",
+    "history",
+    "List inbox tasks by view, phase, teammate, dispatch origin, activity age or keywords. Includes counts, previews, waiting reasons and links. " + HISTORY_DEVICE_TOOL_DESCRIPTION,
+    taskListSchema,
+    true
+  ),
+  nestedTool(
     "list_sessions",
     "history",
     "List task metadata and current queued counts. Use get_chat_history for message content. " + HISTORY_DEVICE_TOOL_DESCRIPTION,
@@ -743,6 +752,7 @@ export interface SessionHelperToolProviderOptions {
   readonly host: () => HelperHost | undefined;
   readonly messageSearch?: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly externalSessionImport?: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
+  readonly taskHistory?: TaskHistoryContext;
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
   readonly githubRead?: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly terminals?: () => TerminalProvider | undefined;
@@ -820,6 +830,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #host: () => HelperHost | undefined;
   readonly #messageSearch: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly #externalSessionImport: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
+  readonly #taskHistory: TaskHistoryContext;
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
   readonly #githubRead: () => Pick<GithubReadService, "readForSession"> | undefined;
   readonly #terminals: () => TerminalProvider | undefined;
@@ -838,6 +849,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#host = options.host;
     this.#messageSearch = options.messageSearch ?? (() => undefined);
     this.#externalSessionImport = options.externalSessionImport ?? (() => undefined);
+    this.#taskHistory = options.taskHistory ?? {};
     this.#historyRemote = options.historyRemote ?? (() => undefined);
     this.#githubRead = options.githubRead ?? (() => undefined);
     this.#terminals = options.terminals ?? (() => undefined);
@@ -898,6 +910,13 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       const device = args["device"];
       if (device !== undefined && device !== "local") {
         throw new SessionHelperError("INVALID_ARGS", "Remote history queries must target device=\"local\".");
+      }
+      if (tool === "list_tasks") {
+        const input = parseTaskList(args);
+        if (input.scope === "mine") {
+          throw new SessionHelperError("INVALID_ARGS", "Remote tasks need an explicit teammate or dispatch origin.");
+        }
+        return listHistoryTasks(this.#store, this.#taskHistory, input, this.#now());
       }
       if (tool === "list_sessions") {
         const result = this.#listSessionsLocal(args, HISTORY_PEER_RESPONSE_SOFT_BYTES);
@@ -963,7 +982,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   }
 
   async #queryHistoryDevices(
-    tool: "list_sessions" | "search_chat_history",
+    tool: "list_tasks" | "list_sessions" | "search_chat_history",
     input: Readonly<Record<string, unknown>>,
     device: string,
     caller: SessionDescriptor,
@@ -1016,6 +1035,10 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         };
         try {
           context.assertCurrent?.();
+          if (tool === "list_tasks" && target.local) {
+            const page = listHistoryTasks(this.#store, this.#taskHistory, parseTaskList(queryArgs), this.#now(), caller.id);
+            return boundTaskPage({ ...page, ...target }, taskListOffset(input["cursor"])!);
+          }
           const result: Record<string, unknown> = target.local
             ? {
                 ok: true,
@@ -1028,6 +1051,9 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
                 target.deviceId
               );
           context.assertCurrent?.();
+          if (tool === "list_tasks" && result["ok"] === true) {
+            return boundTaskPage({ ...result, ...target }, taskListOffset(input["cursor"])!);
+          }
           return { ...result, ...target };
         } catch (error) {
           if (error instanceof SessionHelperError) {
@@ -1345,6 +1371,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "get_session_import_status": return this.#getSessionImportStatus(input, context);
       case "list_workdirs": return this.#listWorkdirs(input);
       case "list_history_devices": return this.#listHistoryDevices(input, caller, context);
+      case "list_tasks": return this.#listTasks(input, caller, context, signal);
       case "list_sessions": return this.#listSessions(input, caller, context, signal);
       case "list_session_queue": return this.#listSessionQueue(input);
       case "get_chat_history": return this.#getChatHistory(input, caller, context, signal);
@@ -2533,6 +2560,32 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     };
   }
 
+  async #listTasks(
+    input: Readonly<Record<string, unknown>>,
+    caller: SessionDescriptor,
+    context: BridgeToolCallContext,
+    signal: AbortSignal | undefined
+  ): Promise<unknown> {
+    const args = parseTaskList(input);
+    const owner = this.#taskHistory.partnerLink?.(caller.id);
+    if (caller.hidden || isActiveIncomingPairedWorker(this.#store, caller.id)
+      || (this.#isPartnerCanonicalTask(caller.id) && !owner)
+      || (owner && args.teammate_id && args.teammate_id !== owner.partnerId)) {
+      throw new SessionHelperError("HISTORY_SCOPE_DENIED", "The requested tasks are outside the caller's history scope.");
+    }
+    context.assertCurrent?.();
+    if (args.device && args.device !== "local") {
+      if (owner) throw new SessionHelperError("HISTORY_SCOPE_DENIED", "Teammate tasks can only list their own local history.");
+      const { scope, ...filters } = args;
+      const implicitOrigin = scope === "mine" && !args.teammate_id && !args.origin_session_id;
+      return this.#queryHistoryDevices("list_tasks", implicitOrigin
+        ? { ...filters, scope, origin_session_id: caller.id } : filters, args.device, caller, context, signal);
+    }
+    const { ok, ...page } = listHistoryTasks(this.#store, this.#taskHistory, args, this.#now(), caller.id);
+    if (!ok) throw new SessionHelperError("TASK_PAGE_TOO_LARGE", "The task exceeds the page size limit.");
+    return page;
+  }
+
   async #listSessions(
     input: Readonly<Record<string, unknown>>,
     caller: SessionDescriptor,
@@ -3118,6 +3171,12 @@ class SessionHelperError extends Error {
     super(message);
     this.name = "SessionHelperError";
   }
+}
+
+function parseTaskList(input: Readonly<Record<string, unknown>>) {
+  const parsed = taskListInput.safeParse(input);
+  if (!parsed.success) throw new SessionHelperError("INVALID_ARGS", "Check the task filters, teammate scope and pagination cursor.");
+  return parsed.data;
 }
 
 function nestedTool(
@@ -3864,6 +3923,7 @@ export function qualifyHistoryPayload(
 ): Record<string, unknown> {
   if (value["ok"] !== true) return { ...value };
   const qualify = (id: string) => `${deviceId}::${id}`;
+  if (Array.isArray(value["tasks"])) return qualifyTaskPage(value, deviceId);
   if (Array.isArray(value["sessions"])) {
     return {
       ...value,

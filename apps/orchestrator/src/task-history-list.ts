@@ -1,0 +1,210 @@
+import { classifyTaskInbox, taskSnoozeDeadline } from "@joko/contracts";
+import { isInternalContinuation, redactSecrets } from "@joko/core";
+import type { OperationalStore } from "@joko/store";
+import { z } from "zod";
+import { incomingPairedWorker } from "./paired-worker-execution.js";
+import { sessionHandoffChildren } from "./session-handoff-links.js";
+import { sessionTaskActivity } from "./session-task-activity.js";
+
+const id = z.string().trim().min(1).max(256).regex(/^[^\0]+$/u);
+const inputSchema = z.strictObject({
+  device: id.optional().describe("local (default), all, or the exact deviceId from list_history_devices."),
+  scope: z.enum(["mine", "all"]).optional().describe("Default all visible tasks. Use mine for my teammate's tasks or my own dispatched tasks."),
+  teammate_id: id.optional().describe("Filter by teammate ID. Cannot be combined with scope=all."),
+  origin_session_id: z.string().trim().min(1).max(512).regex(/^[^\0]+$/u).optional().describe("Exact dispatching task ID, qualified with deviceId:: for a cross-computer origin."),
+  view: z.enum(["inbox", "working", "needs_attention", "snoozed", "archived", "all"]).optional().describe("Default all unarchived tasks."),
+  phase: z.enum(["provisioning", "running", "waiting-permission", "waiting-answer", "waiting_interaction",
+    "errored", "finished", "idle", "needs_attention"]).optional(),
+  idle_at_least_minutes: z.int().min(1).max(525600).optional(),
+  active_within_minutes: z.int().min(1).max(43200).optional(),
+  query: z.string().max(200).optional().describe("Match the title, project, preview or current action."),
+  cursor: z.string().min(1).max(128).optional(),
+  limit: z.int().min(1).max(100).optional().describe("Up to 100 tasks per device, default 30. Each page is limited to 16 KiB.")
+});
+export const taskListSchema = z.toJSONSchema(inputSchema, { target: "draft-7" });
+export const taskListInput = inputSchema.refine(args => args.scope !== "all" || !args.teammate_id)
+  .refine(args => args.cursor === undefined || taskListOffset(args.cursor) !== undefined);
+type TaskListInput = z.infer<typeof taskListInput>;
+
+export interface TaskHistoryOwner {
+  readonly partnerId: string;
+  readonly parentSessionId?: string;
+  readonly role: string;
+}
+export interface TaskHistoryContext {
+  readonly partnerLink?: (sessionId: string) => TaskHistoryOwner | undefined;
+  readonly serverId?: string;
+}
+
+export function taskListOffset(cursor: unknown): number | undefined {
+  if (cursor === undefined) return 0;
+  if (typeof cursor !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(cursor)) return undefined;
+  try {
+    const bytes = Buffer.from(cursor, "base64url");
+    if (bytes.toString("base64url") !== cursor) return undefined;
+    const value: unknown = JSON.parse(bytes.toString("utf8"));
+    return z.strictObject({ o: z.int().min(0).max(100000) }).safeParse(value).data?.o;
+  } catch { return undefined; }
+}
+
+function matchesTaskQuery(haystack: string, query: string): boolean {
+  const lower = haystack.toLowerCase();
+  return query.toLowerCase().split(/[\s,，、;；:：/\\|()（）[\]【】_-]+/u).every(term => {
+    if (lower.includes(term)) return true;
+    const parts = term.match(/[\p{Script=Han}]+|[^\p{Script=Han}]+/gu) ?? [];
+    return parts.every(part => {
+      if (lower.includes(part)) return true;
+      if (part.length < 3 || !/^\p{Script=Han}/u.test(part)) return false;
+      const pairs = Array.from({ length: part.length - 1 }, (_, i) => lower.includes(part.slice(i, i + 2)));
+      if (pairs.every((hit, i) => hit || (i % 2 !== 0 && i < pairs.length - 1))) return true;
+      let start = 0;
+      for (const char of part) {
+        const index = lower.indexOf(char, start);
+        if (index < 0) return false;
+        start = index + char.length;
+      }
+      return pairs.filter(Boolean).length * 2 >= pairs.length;
+    });
+  });
+}
+
+function short(value: string, length = 256): string {
+  return redactSecrets(value).replace(/\s+/gu, " ").trim().slice(0, length);
+}
+
+function taskUrl(id: string, serverId: unknown): string | undefined {
+  if (typeof serverId !== "string" || !serverId || serverId.length > 256 || /[\u0000-\u001f]/u.test(serverId)) return undefined;
+  return "joko://task/" + encodeURIComponent(id) + "?server=" + encodeURIComponent(serverId);
+}
+
+type Item = Record<string, unknown>;
+
+// Reapply the same budget after the peer ID, device name and links have been attached.
+export function boundTaskPage(page: Item, offset: number): Item {
+  const tasks = page["tasks"] as Item[];
+  const recent = page["recentInView"] as Item[] | undefined;
+  const fits = () => Buffer.byteLength(JSON.stringify(page)) <= 16_384;
+  if (fits()) return page;
+  for (const field of ["preview", "action", "sessionUrl"]) {
+    for (const row of recent ?? tasks) delete row[field];
+    if (fits()) return page;
+  }
+  while (recent?.length && !fits()) recent.pop();
+  while (tasks.length > 1 && !fits()) {
+    tasks.pop();
+    page["hasMore"] = true;
+    page["nextCursor"] = encodeOffset(offset + tasks.length);
+  }
+  return fits() ? page : { ok: false, errorCode: "TASK_PAGE_TOO_LARGE" };
+}
+
+function encodeOffset(o: number): string {
+  return Buffer.from(JSON.stringify({ o })).toString("base64url");
+}
+
+export function qualifyTaskPage(page: Readonly<Item>, deviceId: string): Item {
+  const { taskServerId, ...rest } = page;
+  const qualify = (rows: Item[]) => rows.map(row => {
+    const { sessionUrl: _url, isCurrent: _current, id, ...fields } = row;
+    if (typeof id !== "string" || !id || id.includes("::")) throw new Error("Invalid remote task identity.");
+    const url = taskUrl(id, taskServerId);
+    return { ...fields, id: deviceId + "::" + id, ...(url ? { sessionUrl: url } : {}) };
+  });
+  return { ...rest, tasks: qualify(page["tasks"] as Item[]),
+    ...(Array.isArray(page["recentInView"]) ? { recentInView: qualify(page["recentInView"]) } : {}) };
+}
+
+export function listHistoryTasks(
+  store: OperationalStore, context: TaskHistoryContext, args: TaskListInput, now: number, callerId?: string
+): Item {
+  const view = args.view ?? "all";
+  const limit = args.limit ?? 30;
+  const offset = taskListOffset(args.cursor)!;
+  const callerLink = callerId ? context.partnerLink?.(callerId) : undefined;
+  const teammate = args.teammate_id ?? callerLink?.partnerId;
+  const origin = args.origin_session_id ?? (args.scope === "mine" && !teammate ? callerId : undefined);
+  const children = new Set(origin ? sessionHandoffChildren(store, origin).map(link => link.sessionId) : []);
+  const schedules = store.listSchedules({ enabledOnly: true });
+  const followed = new Set(schedules.map(schedule => schedule.sessionId));
+  const scheduleIds = new Set(schedules.map(schedule => schedule.id));
+  const counts = { inbox: 0, working: 0, needsAttention: 0, snoozed: 0, archived: 0 };
+  const entries = [];
+  for (const stored of store.listSessions({ includeArchived: true, excludeHidden: true })) {
+    const task = stored.descriptor;
+    const sessionId = task.id;
+    const link = context.partnerLink?.(sessionId);
+    if (teammate && link?.partnerId !== teammate) continue;
+    const incoming = incomingPairedWorker(store, sessionId);
+    if (incoming && (incoming.state === "ready" || incoming.state === "opening")) continue;
+    if (origin && !children.has(sessionId) && link?.parentSessionId !== origin) {
+      const worker = store.findCollaborationWorkerBySession(sessionId);
+      const parent = incoming ? incoming.controllerDeviceId + "::" + incoming.open.leadSessionId
+        : worker?.parentWorkerId ? store.findCollaborationWorker(worker.parentWorkerId)?.sessionId
+        : worker ? store.findCollaborationGoal(worker.goalId)?.leadSessionId : undefined;
+      if (parent !== origin) continue;
+    }
+    const run = store.listRuns({ sessionId, limit: 1 })[0]?.descriptor;
+    const open = task.archived ? [] : store.listInteractions({ sessionId, status: "open" })
+      .filter(row => row.generation === task.binding.generation);
+    const waiting = !task.archived && (run?.state === "waiting" || open.length > 0);
+    const waitingKind = waiting ? open.some(entry => entry.kind === "permission") ? "permission" : "answer" : undefined;
+    const running = !task.archived && !waiting && (run?.state === "running" || run?.state === "retrying" || run?.state === "queued");
+    const errored = !task.archived && !waiting && !running && task.attention?.unread === true && task.attention.kind === "error";
+    const unread = !task.archived && (task.attention?.unread === true || store.unreadScheduleRunsForSession(sessionId, now).length > 0);
+    const attention = waiting || errored || unread;
+    const following = followed.has(sessionId) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId);
+    const section = classifyTaskInbox({ ...task, awaiting: waiting || errored, running, unread, subscribed: following,
+      teammate: sessionTaskActivity(store, stored)?.completionNotification === "teammate" }, now) ?? null;
+    if (section) counts[section]++;
+    if (attention) counts.needsAttention++;
+    if (view === "all" ? task.archived : view === "needs_attention" ? !attention : section !== view) continue;
+    const phase = waiting ? "waiting_interaction" : running ? run?.state === "queued" ? "provisioning" : "running"
+      : errored ? "error" : run?.state === "completed" ? "completed" : "idle";
+    if (args.phase && !(args.phase === "needs_attention" ? attention : args.phase === "waiting-permission" ? waitingKind === "permission"
+      : args.phase === "waiting-answer" ? waitingKind === "answer" : args.phase === "finished" ? phase === "completed"
+      : args.phase === "errored" ? errored : args.phase === phase)) continue;
+
+    const event = store.listEvents({ sessionId, messageCompleteOnly: true, order: "desc", limit: 1 })[0];
+    const message = event?.payload.type === "message_complete" && !event.payload.partnerPrivateOrigin
+      && !isInternalContinuation(event.payload) ? event : undefined;
+    const at = Math.max(task.createdAt, task.updatedAt, run?.createdAt ?? 0, run?.startedAt ?? 0, run?.endedAt ?? 0,
+      ...open.map(row => row.createdAt), message?.emittedAt ?? 0);
+    const idleMinutes = Math.max(0, Math.floor((now - at) / 60000));
+    if (args.idle_at_least_minutes && idleMinutes < args.idle_at_least_minutes
+      || args.active_within_minutes && at < now - args.active_within_minutes * 60000) continue;
+
+    const preview = message?.payload.type === "message_complete" && (message.payload.role === "assistant" || message.payload.role === "user")
+      ? short(message.payload.blocks.filter(block => block.kind === "text").map(block => block.text).join(" "), 320) : "";
+    const latest = running && run ? store.listEvents({ sessionId, runId: run.id, order: "desc", limit: 1 })[0]?.payload : undefined;
+    const action = latest?.type === "tool_start" ? short(latest.name, 96) : undefined;
+    const project = task.projectId ? short(store.findTarget(task.projectId)?.descriptor.displayName ?? "", 128) : "";
+    const title = short(task.title);
+    const queuedCount = !task.archived && store.countQueueItems({ sessionId, states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"] });
+    const deadline = taskSnoozeDeadline(task.snooze);
+    const sessionUrl = callerId && taskUrl(sessionId, context.serverId);
+    const item = {
+      id: sessionId, title, kind: link?.role === "canonical" ? "companion" : "task", section, phase, attention, idleMinutes,
+      lastActivityAt: new Date(at).toISOString(),
+      ...(sessionUrl ? { sessionUrl } : {}), ...(project ? { project } : {}), ...(waiting ? { waiting, waitingKind } : {}),
+      ...(errored ? { errored } : {}), ...(unread ? { unread } : {}), ...(following ? { following } : {}),
+      ...(task.pinned ? { pinned: true } : {}), ...(task.archived ? { archived: true } : {}),
+      ...(section === "snoozed" && Number.isFinite(deadline) ? { snoozedUntil: new Date(deadline).toISOString() } : {}),
+      ...(link ? { ownerBotId: link.partnerId } : {}), ...(queuedCount ? { queuedCount } : {}),
+      ...(callerId === sessionId ? { isCurrent: true } : {}), ...(action ? { action } : {}), ...(preview ? { preview } : {})
+    };
+    const rank = task.archived ? 4 : waiting || errored ? 0 : running ? 2 : unread ? 1 : 3;
+    entries.push({ item, at, rank, deadline, text: [title, project, preview, action].join(" ") });
+  }
+
+  entries.sort((a, b) => a.rank - b.rank || b.at - a.at || b.item.id.localeCompare(a.item.id));
+  const query = args.query?.trim();
+  const matches = query ? entries.filter(entry => matchesTaskQuery(entry.text, query)) : entries;
+  const recent = query && !matches.length && entries.length && !offset ? entries.slice(0, Math.min(5, limit)) : undefined;
+  if (view === "snoozed") matches.sort((a, b) => a.deadline - b.deadline || a.item.id.localeCompare(b.item.id));
+  const tasks = matches.slice(offset, offset + limit).map(entry => entry.item);
+  const hasMore = offset + tasks.length < matches.length;
+  return boundTaskPage({ ok: true, tasks, view, counts, totalMatching: matches.length, hasMore,
+    nextCursor: hasMore ? encodeOffset(offset + tasks.length) : null,
+    ...(!callerId && context.serverId ? { taskServerId: context.serverId } : {}),
+    ...(recent ? { queryMatched: false, recentInView: recent.map(entry => entry.item) } : {}) }, offset);
+}

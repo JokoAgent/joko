@@ -87,6 +87,7 @@ it("continues history from two authorized computers through real Pi and drops an
       () => tool("get_chat_history", { session_ids: [qualified(remoteId)] }),
       () => tool("get_chat_history", { session_ids: [qualified(privateId)], order: "asc", limit: 50 }),
       results => tool("get_chat_history", { session_ids: [qualified(privateId)], order: "asc", limit: 50, cursor: results[5]?.data?.nextCursor }),
+      () => tool("list_tasks", { device: "all", query: sameTitle }),
       () => {
         holdPeerReply = true;
         return tool("get_chat_history", { session_ids: [qualified(privateId)], limit: 1 });
@@ -129,8 +130,17 @@ it("continues history from two authorized computers through real Pi and drops an
     expect(pageMessages).toHaveLength(12);
     expect(new Set(pageMessages.map(message => message.id)).size).toBe(12);
     expect(pageMessages.every(message => message.sessionId === qualified(privateId))).toBe(true);
-    expect(replies[7]).toMatchObject({ ok: false, errorCode: "REMOTE_ACCESS_REVOKED" });
-    expect(replies[8]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED" });
+    expect(replies[7]).toMatchObject({ ok: true, data: { partial: true, groups: expect.arrayContaining([
+      expect.objectContaining({ deviceId: "local", tasks: [expect.objectContaining({ id: localId, isCurrent: true,
+        sessionUrl: "joko://task/" + encodeURIComponent(localId) + "?server=" + encodeURIComponent(local.application.serverId) })] }),
+      expect.objectContaining({ deviceId: peer.deviceId, totalMatching: 1, tasks: [expect.objectContaining({
+        id: qualified(remoteId), title: sameTitle,
+        sessionUrl: "joko://task/" + encodeURIComponent(remoteId) + "?server=" + encodeURIComponent(remote.application.serverId)
+      })] }),
+      expect.objectContaining({ deviceId: offline.deviceId, errorCode: "REMOTE_DEVICE_OFFLINE" })
+    ]) } });
+    expect(replies[8]).toMatchObject({ ok: false, errorCode: "REMOTE_ACCESS_REVOKED" });
+    expect(replies[9]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED" });
     expect(JSON.stringify(replies.slice(7))).not.toContain(revokedText);
   } finally {
     releaseReply();
