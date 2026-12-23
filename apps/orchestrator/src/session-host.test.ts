@@ -112,6 +112,7 @@ import { SchedulerRuntimeState } from "./scheduler-runtime-state.js";
 import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
 import { isSilentTaskRun } from "./session-task-activity.js";
 import type { ScheduleScriptInput, ScheduleScriptCapabilityContext } from "./schedule-script-runner.js";
+import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { SessionHost, type InteractionDecisionSubmission, type WorkspaceRunCapture, type PartnerLearningHostPort } from "./session-host.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { activeNativeTimeline } from "./snapshot-projector.js";
@@ -12791,18 +12792,30 @@ describe("SessionHost", () => {
       code: "DISPATCH_FAILED", message: "The dispatched task failed.", phase: "dispatch", retryable: false, stateMayHaveChanged: false,
       recovery: "Review the failed run."
     }));
-    const params = { message: "inspect the workspace", title: "Dispatched task", target_session_id: existingSessionId, ...(silent && { silent }) };
+    const params = { message: "inspect the workspace", title: "Dispatched task", target_session_id: existingSessionId, ...(silent && { silent }),
+      ...(wakeKind === "queued" && { idempotency_key: "queued-once" }) };
     const scriptPath = join(fixture.directory, "schedule-dispatch.mjs");
     writeFileSync(scriptPath, [
       "import { createInterface } from 'node:readline';",
       "const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });",
+      "let dispatch;",
       "for await (const line of lines) {",
       "  const frame = JSON.parse(line);",
       "  if (frame.type === 'start') {",
       `    console.log(JSON.stringify({ protocol: 'joko-schedule-script/1', type: 'call', id: 'dispatch-1', method: 'sessions.dispatch', params: ${JSON.stringify(params)} }));`,
       "  } else if (frame.type === 'call_result') {",
       "    if (!frame.ok) process.exit(4);",
-      "    console.log(JSON.stringify({ protocol: 'joko-schedule-script/1', type: 'complete', resultText: JSON.stringify(frame.result), primarySessionId: frame.result.target_session_id }));",
+      ...(wakeKind === "queued" ? [
+        "    if (frame.id === 'dispatch-1') {",
+        "      dispatch = frame.result;",
+        "      if (!dispatch.delivery_id) process.exit(5);",
+        "      console.log(JSON.stringify({ protocol: 'joko-schedule-script/1', type: 'call', id: 'status', method: 'sessions.delivery_status', params: { target_session_id: dispatch.target_session_id, delivery_id: dispatch.delivery_id, idempotency_key: 'queued-once' } }));",
+        "      continue;",
+        "    }",
+        "    if (frame.id !== 'status' || frame.result.delivery_id !== dispatch.delivery_id || frame.result.state !== 'pending') process.exit(6);"
+      ] : []),
+      "    const receipt = dispatch ?? frame.result;",
+      "    console.log(JSON.stringify({ protocol: 'joko-schedule-script/1', type: 'complete', resultText: JSON.stringify(receipt), primarySessionId: receipt.target_session_id }));",
       "  }",
       "}"
     ].join("\n"), "utf8");
@@ -12875,7 +12888,12 @@ describe("SessionHost", () => {
     const sessionId = (await f.host.createSession({ operationId: "delivery-target", connection: f.connection, targetId: "target-one",
       providerId: "test", modelId: "text", effort: "medium",
       title: "Delivery recipient", permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
-    seedScriptSchedule(f, "delivery");
+    const schedule = seedScriptSchedule(f, "delivery");
+    const send = f.adapter.send.bind(f.adapter);
+    vi.spyOn(f.adapter, "send").mockImplementation(async (input, context) => {
+      await context.emit({ type: "message_complete", role: "user", blocks: [{ kind: "text", text: input.text }] });
+      await send(input, context);
+    });
     const attempts: Array<Record<string, unknown>> = [];
     const coordinator = new ScheduleCoordinator(f.store, f.host, { executeScript: async input => {
       const results: Record<string, unknown> = {};
@@ -12908,7 +12926,7 @@ describe("SessionHost", () => {
       });
       expect(attempt["retry"]).toEqual(attempt["send"]);
       for (const id of ["changed", "silence"]) expect(attempt[id]).toMatchObject({ error: { code: "CONFLICT" } });
-      return attempt["send"] as { run_id: string };
+      return attempt["send"] as { run_id: string; delivery_id: string };
     };
     const receipt = await dispatch("first-delivery");
     await eventually(() => f.store.getRun(receipt.run_id).descriptor.state === "completed");
@@ -12922,6 +12940,59 @@ describe("SessionHost", () => {
     expect(f.store.listRuns({ sessionId }).map(row => row.descriptor.id)).toEqual([receipt.run_id]);
     const item = f.store.findQueueItemByRunId(sessionId, receipt.run_id, { includeCleared: true })!;
     expect(JSON.stringify(f.store.getOperation(item.operationId).body)).not.toContain("private-delivery-key");
+    const broker = new HostScheduleScriptCapabilityBroker(f.store, f.host);
+    const read = () => broker.call({ id: "read", method: "sessions.delivery_status", params: {
+      target_session_id: sessionId, idempotency_key: "private-delivery-key", delivery_id: receipt.delivery_id
+    } }, new Set(["sessions.dispatch"]), { schedule, runId: "read-only", signal: new AbortController().signal, assertCurrent() {} });
+    expect(receipt.delivery_id).toMatch(/^schedule-delivery:[0-9a-f]{64}$/);
+    const before = f.store.readRevision();
+    expect(await read()).toEqual({ target_session_id: sessionId, delivery_id: receipt.delivery_id, state: "accepted" });
+    expect(f.store.readRevision()).toBe(before);
+    expect(f.store.getSession(sessionId).descriptor.archived).toBe(true);
+    expect(f.adapter.send).toHaveBeenCalledTimes(1);
+    const eventId = f.store.findVisibleSessionMessageOrigin({ sessionId, role: "user" })!.eventId;
+    f.store.runOperation({ id: "remove-delivered", kind: "delete_session_message", body: { sessionId, eventId } }, owner =>
+      owner.commitMessageDeletion({ sessionId, requestedEventId: eventId, deletedEventIds: [eventId],
+        operationId: "remove-delivered", traceId: "remove-delivered" }).deletedEventIds);
+    expect(await read()).toMatchObject({ state: "removed" });
+  });
+
+  it("reads a script delivery without sending, crossing automation boundaries or retaining a revoked grant", async () => {
+    const f = await createFixture(new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE));
+    const sessionId = (await f.host.createSession({ operationId: "delivery-status-target", connection: f.connection, targetId: "target-one",
+      providerId: "test", modelId: "text", effort: "medium", title: "Target", permissionMode: "ask", planMode: false, fastMode: false })).value.sessionId;
+    const bound = { sessionMode: "bound" as const, sessionId };
+    const schedule = seedScriptSchedule(f, "delivery-status", bound);
+    const second = seedScriptSchedule(f, "other-schedule", bound);
+    f.store.setQueuePaused({ sessionId, paused: true, traceId: "schedule-status" });
+    const broker = new HostScheduleScriptCapabilityBroker(f.store, f.host);
+    const scope = { schedule, runId: "status-only", signal: new AbortController().signal, assertCurrent() {} };
+    const call = (method: string, params: Record<string, unknown>, owner = schedule, allowed = true) =>
+      broker.call({ id: "status", method, params }, new Set(allowed ? ["sessions.dispatch"] : []), { ...scope, schedule: owner });
+    const key = { idempotency_key: "private-stable-key" };
+    const status = "sessions.delivery_status";
+    await expect(call(status, key, schedule, false)).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    for (const invalid of [{}, { ...key, message: "must not send" }, { ...key, target_session_id: "other" }, { ...key, delivery_id: "unrelated" }]) {
+      await expect(call(status, invalid)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+    }
+    const catalog = await call("host.capabilities", {});
+    expect(catalog).toMatchObject({ methods: expect.arrayContaining([expect.objectContaining({ method: status, capability: "sessions.dispatch", available: true })]) });
+    const before = f.store.readRevision();
+    const empty = await call(status, key) as { delivery_id: string };
+    expect(empty).toEqual({ target_session_id: sessionId, delivery_id: expect.any(String), state: "unknown" });
+    expect(f.store.readRevision()).toBe(before);
+    expect(f.store.listQueueItems({ sessionId })).toHaveLength(0);
+    const sent = await call("sessions.dispatch", { ...key, message: "one message" }) as { run_id: string };
+    expect(sent).toMatchObject({ delivery_id: empty.delivery_id, target_session_id: sessionId });
+    expect(await call(status, key)).toEqual({ ...empty, state: "pending" });
+    expect(await call(status, key, second)).toEqual({ target_session_id: sessionId, delivery_id: expect.not.stringMatching(empty.delivery_id), state: "unknown" });
+    await expect(call(status, { ...key, delivery_id: empty.delivery_id }, second)).rejects.toMatchObject({ code: "INVALID_ARGS" });
+    const item = f.store.findQueueItemByRunId(sessionId, sent.run_id)!;
+    f.store.cancelQueueItem({ queueItemId: item.id, traceId: "withdraw" });
+    expect(await call(status, key)).toEqual({ ...empty, state: "removed" });
+    seedScriptSchedule(f, schedule.id, { ...bound, executionSnapshot: CURRENT_AGENT_SCHEDULE_EXECUTION_SNAPSHOT, expectedRevision: schedule.revision });
+    await expect(call(status, key)).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+    expect(f.store.listQueueItems({ sessionId })).toHaveLength(1);
   });
 
   it.each(["agent", "script"] as const)("rechecks the execution slot after a passing %s precheck and retries the one-shot", async mode => {

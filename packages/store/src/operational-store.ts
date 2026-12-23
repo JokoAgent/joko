@@ -11010,6 +11010,16 @@ export class OperationalStore {
     return value;
   }
 
+  hasRemovedRunInput(sessionId: string, runId: string): boolean {
+    this.assertOpen();
+    return this.database.prepare(`SELECT 1 FROM events AS event
+      JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
+      WHERE event.session_id = ? AND event.run_id = ?
+        AND json_extract(event.payload_json, '$.payload.type') = 'message_complete'
+        AND json_extract(event.payload_json, '$.payload.role') = 'user'
+      LIMIT 1`).get(sessionId, runId) !== undefined;
+  }
+
   findLatestAssistantReplyForRuns(sessionId: string, runIds: readonly string[]): PersistedEvent | undefined {
     this.assertOpen();
     if (runIds.length === 0) return undefined;

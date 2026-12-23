@@ -43,10 +43,16 @@ const METHOD_CATALOG = [
     description: "Describe the protocol, granted capabilities, and callable methods."
   },
   {
+    method: "sessions.delivery_status",
+    capability: "sessions.dispatch" as const,
+    params: "{idempotency_key,target_session_id?,delivery_id?}",
+    description: "Read this automation's delivery without waking the task. State is pending, accepted, removed or unknown. Unknown does not authorize resending."
+  },
+  {
     method: "sessions.dispatch",
     capability: "sessions.dispatch" as const,
     params: "{message,title?,target_session_id?,idempotency_key?,silent?}",
-    description: "Queue one message. A target allows a stable delivery key. Silent suppresses only the dispatched turn's successful completion notice."
+    description: "Queue one message. A target and an idempotency key return a stable delivery_id. Silent suppresses only the dispatched turn's successful completion notice."
   }
 ] as const;
 
@@ -175,37 +181,49 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
         throw new ScheduleScriptCapabilityError("USAGE_UNAVAILABLE", "The local usage source changed or is unavailable.");
       }
     }
-    if (request.method !== "sessions.dispatch") {
+    const reading = request.method === "sessions.delivery_status";
+    if (!reading && request.method !== "sessions.dispatch") {
       throw new ScheduleScriptCapabilityError(
         "METHOD_NOT_FOUND",
         `Script capability method is unavailable: ${request.method}`
       );
     }
     requireCapability(granted, "sessions.dispatch");
-    assertOnlyKeys(request.params, ["message", "title", "target_session_id", "idempotency_key", "silent"]);
-
-    const schedule = this.requireScriptSchedule(context.schedule);
-    const message = requiredSafeText(request.params["message"], "message", 262_144);
-    const title = request.params["title"] === undefined
-      ? schedule.name
-      : requiredSafeText(request.params["title"], "title", 256);
+    assertOnlyKeys(request.params, reading ? ["target_session_id", "idempotency_key", "delivery_id"]
+      : ["message", "title", "target_session_id", "idempotency_key", "silent"]);
+    const schedule = this.readContext(context, "sessions.dispatch").schedule;
     const requestedSessionId = request.params["target_session_id"] === undefined
       ? schedule.sessionMode === "bound" ? schedule.sessionId : undefined
       : requiredText(request.params["target_session_id"], "target_session_id", 256);
     if (schedule.sessionMode === "bound" && requestedSessionId !== schedule.sessionId) {
       throw new ScheduleScriptCapabilityError("INVALID_ARGS", "A bound Schedule can only dispatch to its bound task.");
     }
-    if (request.params["silent"] !== undefined && typeof request.params["silent"] !== "boolean") {
-      throw new ScheduleScriptCapabilityError("INVALID_ARGS", "silent must be a boolean.");
-    }
-    const silent = request.params["silent"] === true;
     const deliveryKey = request.params["idempotency_key"] === undefined
       ? undefined : requiredText(request.params["idempotency_key"], "idempotency_key", 512);
     if (deliveryKey !== undefined && requestedSessionId === undefined) {
       throw new ScheduleScriptCapabilityError("INVALID_ARGS", "idempotency_key requires a target task.");
     }
-    const operationId = deliveryKey === undefined ? capabilityOperationId(context.runId, request.id)
-      : `schedule-script-delivery-${digest([schedule.id, schedule.createdAt, requestedSessionId, deliveryKey])}`;
+    // Keep the existing operation identity, including the schedule incarnation,
+    // so keyed sends admitted before status support remain observable.
+    const deliveryHash = deliveryKey === undefined ? undefined : digest([schedule.id, schedule.createdAt, requestedSessionId, deliveryKey]);
+    const operationId = deliveryHash === undefined ? capabilityOperationId(context.runId, request.id) : `schedule-script-delivery-${deliveryHash}`;
+    const delivery = deliveryHash === undefined ? {} : { delivery_id: `schedule-delivery:${deliveryHash}` };
+    if (reading) {
+      if (!requestedSessionId || !delivery.delivery_id || request.params["delivery_id"] !== undefined && request.params["delivery_id"] !== delivery.delivery_id) {
+        throw new ScheduleScriptCapabilityError("INVALID_ARGS", "A matching target, idempotency_key and optional delivery_id are required.");
+      }
+      this.requireTargetSession(schedule, requestedSessionId, true);
+      return { target_session_id: requestedSessionId, ...delivery, state: this.deliveryState(schedule.id, requestedSessionId, `${operationId}-send`) };
+    }
+
+    const message = requiredSafeText(request.params["message"], "message", 262_144);
+    const title = request.params["title"] === undefined
+      ? schedule.name
+      : requiredSafeText(request.params["title"], "title", 256);
+    if (request.params["silent"] !== undefined && typeof request.params["silent"] !== "boolean") {
+      throw new ScheduleScriptCapabilityError("INVALID_ARGS", "silent must be a boolean.");
+    }
+    const silent = request.params["silent"] === true;
     const requestDigest = digest([message, request.params["title"] ?? null, requestedSessionId, silent]);
     if (requestedSessionId !== undefined) {
       this.requireTargetSession(schedule, requestedSessionId, schedule.sessionMode !== "bound");
@@ -217,14 +235,14 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
           owner["requestDigest"] !== requestDigest || typeof owner["targetTitle"] !== "string") {
           throw new ScheduleScriptCapabilityError("CONFLICT", "The original delivery does not match this request.");
         }
-        return { target_session_id: requestedSessionId, run_id: previous.response.runId, wake_kind: "queued", target_title: owner["targetTitle"] };
+        return { target_session_id: requestedSessionId, run_id: previous.response.runId, wake_kind: "queued", target_title: owner["targetTitle"], ...delivery };
       }
     }
     const since = this.store.readRevision();
     const { sessionId, restored } = requestedSessionId === undefined
       ? { sessionId: await this.createSession(schedule, title, operationId, context), restored: false }
       : await this.prepareTargetSession(schedule, requestedSessionId, operationId, context);
-    context.assertCurrent();
+    this.readContext(context, "sessions.dispatch");
     const session = this.requireTargetSession(schedule, sessionId, false);
     const execution = scheduleCreationSnapshot(schedule.executionSnapshot);
     const targetTitle = redactSecrets(session.title);
@@ -243,9 +261,25 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
     return {
       target_session_id: sessionId,
       run_id: sent.value.runId,
+      ...delivery,
       wake_kind: requestedSessionId === undefined ? "created" : "queued",
       target_title: targetTitle
     };
+  }
+
+  private deliveryState(scheduleId: string, sessionId: string, operationId: string): "pending" | "accepted" | "removed" | "unknown" {
+    const operation = this.store.findOperation<{ sessionId: string; runId: string; queueItemId: string }>(operationId);
+    const receipt = operation?.response;
+    if (!operation || operation.kind !== "service_send_input" || operation.connectionId !== undefined || operation.status !== "completed"
+      || !receipt || receipt.sessionId !== sessionId || !isRecord(operation.body) || operation.body["source"] !== "schedule"
+      || !isRecord(operation.body["scheduleScriptDispatch"]) || operation.body["scheduleScriptDispatch"]["scheduleId"] !== scheduleId) return "unknown";
+    const item = this.store.findQueueItemByRunId(sessionId, receipt.runId, { includeCleared: true });
+    if (!item || item.id !== receipt.queueItemId || item.operationId !== operationId) return "unknown";
+    if (!this.store.findQueueItemByRunId(sessionId, receipt.runId) || this.store.hasRemovedRunInput(sessionId, receipt.runId)) return "removed";
+    if (item.backendAcceptedAt !== undefined || item.state === "backend_accepted" || item.state === "completed") return "accepted";
+    if (item.state === "cancelled") return "removed";
+    if (item.state === "accepted" || item.state === "dispatching") return "pending";
+    return "unknown";
   }
 
   private feishuTask(schedule: ScheduleRecord): string | undefined {
