@@ -186,6 +186,7 @@ import { ordinaryMemoryTarget, projectMemoryPolicy, savedMemoryProjects } from "
 import { assignedPartner, PRIVATE_WORKER_RESOURCES_KEY } from "./collaboration-partners.js";
 import { isCollaborationWorkerSession, sessionBindingKey as pairedWorkerSessionBindingKey } from "./paired-worker-binding.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprovalPolicy, contactsToolEffect, isReadOnlyComputerToolCall } from "@joko/core";
+import { SESSION_HELPER_TOOL_PROVIDER_ID } from "./session-helper-tool-provider.js";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
 import { assertProvisionalSessionOwner, PROVISIONAL_SESSION_KEY, provisionalConfiguration, readProvisionalSession, SessionPrewarmer, validDraftId } from "./session-prewarm.js";
@@ -20680,6 +20681,11 @@ export class SessionHost {
     signal.throwIfAborted();
     const stored = this.#store.getSession(sessionId), target = this.targetForSession(stored);
     const policy = policySnapshotFor(this.#store, target);
+    const sharingAction = nativeBridge && serverId === SESSION_HELPER_TOOL_PROVIDER_ID && toolName === "call_tool"
+      ? args["name"] === "get_shared_task_state" ? "state" as const
+        : args["name"] === "create_shared_task_invitation" ? "invite" as const : undefined
+      : undefined;
+    const invitation = sharingAction === "invite";
     const contactEffect = serverId === CONTACT_TOOL_PROVIDER_ID ? contactsToolEffect(toolName, args) : undefined;
     const contactWrite = contactEffect === "write" || contactEffect === "sensitive";
     const computerPolicy = serverId === COMPUTER_TOOL_PROVIDER_ID ? computerToolApprovalPolicy(toolName, args) : undefined;
@@ -20689,7 +20695,7 @@ export class SessionHost {
       risk: policyRiskForToolRisk(
         contactEffect === "read" || computerReadOnly
           ? "safe_read"
-          : contactEffect === "sensitive" || computerPromptEachTime
+          : invitation || contactEffect === "sensitive" || computerPromptEachTime
             ? "dangerous"
             : "ambiguous"
       ), toolProviderId: serverId, toolName });
@@ -20705,6 +20711,14 @@ export class SessionHost {
     if (guestMemory && guest?.sessionId !== sessionId) throw new AuthorizationError("The guest memory request has no unique active input.");
     const messageQueue = currentQueue?.body.messagingOrigin ? currentQueue : undefined;
     const mode = messageQueue ? "ask" : currentQueue?.executionOverrides?.permissionMode ?? stored.descriptor.permissionMode;
+    if (sharingAction && (!currentQueue?.attemptId || !target.trusted || authority || messageQueue
+      || this.#store.hasAdmittedTaskGuestInput(sessionId))) throw new AuthorizationError("Only the task owner can manage sharing.");
+    const sharingOwner = sharingAction && currentQueue?.attemptId
+      ? this.captureOwnerInputConnection(sessionId, { id: currentQueue.id, runId: currentQueue.runId, attemptId: currentQueue.attemptId })
+      : undefined;
+    const originalShare = () => new TaskShareStore(this.#store).list().find(row => row.sessionId === sessionId && row.status === "active");
+    const beforeApproval = invitation ? originalShare() : undefined;
+    const sharingApproval = invitation && mode !== "bypassPermissions" && mode !== "auto";
     const assertContactInput = contactWrite ? this.#captureContactToolInput(stored, currentQueue) : undefined;
     const contactApproval = contactEffect === "sensitive" || contactEffect === "write" && mode !== "bypassPermissions";
     const computerApproval = computerPromptEachTime;
@@ -20808,6 +20822,14 @@ export class SessionHost {
         && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) throw new StoreError("Plan mode permits only read-only Contacts actions.");
       if (computerPolicy !== undefined && !computerReadOnly
         && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) throw new StoreError("Plan mode permits only read-only computer inspection tools.");
+      if (sharingOwner) {
+        sharingOwner.assertCurrent();
+        if (this.#store.hasAdmittedTaskGuestInput(sessionId) || current.descriptor.permissionMode !== stored.descriptor.permissionMode
+          || current.descriptor.binding.opaqueRef !== stored.descriptor.binding.opaqueRef
+          || invitation && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) {
+          throw new AuthorizationError("The owner's sharing permission is unavailable or changed.");
+        }
+      }
       assertContactInput?.();
     };
     const pathTool = serverId === DOCUMENT_TOOL_PROVIDER_ID ? "document" : serverId === COMPUTER_TOOL_PROVIDER_ID ? "computer" : undefined;
@@ -20825,6 +20847,7 @@ export class SessionHost {
         } catch { return undefined; } // No audience proof: omit hints and deduplication, retain normal access checks.
       } : undefined;
     const admission = { assertCurrent: guard,
+      ...(sharingAction ? { taskSharingAction: sharingAction } : {}),
       ...(privateMemoryOwner && toolName === "memory_read" ? { privateMemoryReader: privateMemoryOwner } : {}),
       ...(privateMemoryOwner && newMemory ? { canListRecentMemory: () => {
         if (!privateMemoryOwner() || !ordinaryProject()) return false;
@@ -20846,26 +20869,34 @@ export class SessionHost {
     if (delegated?.authorizationRevision !== undefined) revision = delegated.authorizationRevision;
     guard();
     if (delegated?.verdict === "block") throw new StoreError(delegated.reason ?? "The delegated task denied this MCP action.");
-    if (!guestMemory && destinationAction !== "ask" && !contactApproval && !computerApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
-    const approvalQueue = messageQueue ?? (acpBridge || memoryAccess !== undefined || contactWrite || computerApproval ? currentQueue : undefined);
+    if (!guestMemory && destinationAction !== "ask" && !contactApproval && !computerApproval && !sharingApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
+    const approvalQueue = messageQueue ?? (acpBridge || memoryAccess !== undefined || contactWrite || computerApproval || invitation ? currentQueue : undefined);
     const approve = async () => {
       guard();
       const context = this.makeContext(sessionId, target, stored.descriptor.binding.generation, stored.descriptor.binding,
         approvalQueue?.runId, approvalQueue?.attemptId, approvalQueue?.operationId);
       const answer = await context.requestInteraction({ id: `${guestMemory || selectedProject ? GUEST_MEMORY_APPROVAL_PREFIX : "mcp-app-permission-"}${randomUUID()}`, kind: "permission",
-        title: selectedProject ? `Allow ${toolName} in ${selectedProject.descriptor.displayName}?` : guestMemory ? "Allow this guest's memory request?" : contactWrite ? "Allow this Contacts action?" : computerApproval ? "Allow this computer control action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
+        title: invitation ? "Create a transferable invitation to this task?" : selectedProject ? `Allow ${toolName} in ${selectedProject.descriptor.displayName}?` : guestMemory ? "Allow this guest's memory request?" : contactWrite ? "Allow this Contacts action?" : computerApproval ? "Allow this computer control action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
         ...(guest ? { guestMemory: { displayName: redactSecrets(guest.displayName), scopes: guestMemoryScopes(toolName, args, personalMemory) } } : {}),
-        summary: memoryMaintenance !== undefined && memoryReview
+        summary: invitation
+          ? "Anyone with this link can join, read the full history, tool results and attachments, and use the agent with this task’s permissions. This replaces any previous invitation. No message will be sent."
+          : memoryMaintenance !== undefined && memoryReview
           ? `Send ${personalMemory ? "personal and authorized project memories" : "this workspace's curated memory"} to the configured auxiliary model for a review. Provider usage may apply.`
           : scopedMerge
             ? (selectedProject ? "Merge curated entries in the selected project and delete unchanged sources. "
               : `Merge personal and authorized project entries into ${args["scope"] === "user" ? "personal" : "project"} memory and delete unchanged sources. `)
                 + redactSecrets(JSON.stringify(args)).slice(0, 7800)
             : redactSecrets(JSON.stringify(args)).slice(0, 8000),
-        risk: contactEffect === "sensitive" || computerApproval ? "high" : "medium", choices: ["allow_once", "deny_once"] }, { signal });
+        risk: invitation || contactEffect === "sensitive" || computerApproval ? "high" : "medium", choices: ["allow_once", "deny_once"] }, { signal });
       guard();
       if (!(answer.kind === "confirmed" && answer.confirmed || answer.kind === "selected" && answer.value === "allow_once"))
         throw new StoreError("MCP App tool was not approved.");
+      if (invitation) {
+        const currentShare = originalShare();
+        if (currentShare?.shareId !== beforeApproval?.shareId || currentShare?.revision !== beforeApproval?.revision) {
+          throw new AuthorizationError("Task sharing changed during approval. Check its current state first.");
+        }
+      }
     };
     if (memoryMaintenance !== undefined && !guestMemory) return { ...admission,
       memoryMaintenance: { sourceOperationId: memoryMaintenance.sourceOperationId, authorize: approve } };

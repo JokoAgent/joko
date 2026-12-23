@@ -157,6 +157,7 @@ import { advertisedLinkspanOrigin } from "./linkspan-connector.js";
 import type { Identity as LinkspanIdentity } from "@jokoagent/linkspan-noise";
 import { McpAppsManager } from "./mcp-apps/manager.js";
 import { McpAppSurfaces } from "./mcp-apps/surface.js";
+import type { TaskSharingHost } from "./task-sharing-host.js";
 import { TaskSharingHome } from "./task-sharing-home.js";
 import { ApnsMobilePushProvider } from "./apns-mobile-push-provider.js";
 import { FcmMobilePushProvider } from "./fcm-mobile-push-provider.js";
@@ -516,6 +517,7 @@ export function composeCodeHostProviders(
 
 export interface OrchestratorApplication {
   readonly taskSharingHome?: TaskSharingHome;
+  readonly attachTaskSharingHost?: (host: TaskSharingHost) => void;
   readonly partnerIdentity?: PartnerIdentityDirectory;
   readonly config: OrchestratorConfig;
   readonly store: OperationalStore;
@@ -1483,6 +1485,7 @@ export async function createOrchestratorApplication(
   });
   const phoneDiagnostics = new PhoneDiagnosticRequests({ store, connections, artifacts,
     host: () => sessionHostForHelperTools, computerName: contactSyncDisplayName() });
+  let taskSharingHost: TaskSharingHost | undefined;
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     store,
     host: () => sessionHostForHelperTools,
@@ -1491,6 +1494,7 @@ export async function createOrchestratorApplication(
     historyRemote: () => historyRemote,
     artifacts,
     sharedProgress: taskSharingHome,
+    sharingHost: () => taskSharingHost,
     taskHistory: {
       serverId,
       partnerLink: sessionId => partnerStore.getSessionLink(sessionId),
@@ -4605,6 +4609,7 @@ export async function createOrchestratorApplication(
   return {
     config,
     taskSharingHome,
+    attachTaskSharingHost: host => { taskSharingHost = host; },
     store,
     connections,
     phoneDiagnostics,

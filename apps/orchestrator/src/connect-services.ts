@@ -1669,6 +1669,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       runtime: createTaskSharingRuntime(dependencies, new TaskSharingReads(dependencies, () => generation))
     });
     taskSharingHosts.set(application, host);
+    application.attachTaskSharingHost?.(host);
     application.registerServiceCleanup?.(() => host.close());
     application.partnerIdentity?.attachHost(host);
     sharingHost = host;

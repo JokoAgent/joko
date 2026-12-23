@@ -283,6 +283,7 @@ export interface BridgeToolPolicyDeclaration {
 }
 
 export interface NativeBridgeToolAdmission {
+  readonly taskSharingAction?: "state" | "invite";
   readonly assertCurrent: () => void;
   readonly privateMemoryReader?: () => string | undefined;
   readonly canListRecentMemory?: () => boolean;
@@ -300,6 +301,7 @@ export interface NativeBridgeToolAdmission {
 
 /** Product scope authenticated from the durable Session binding, never from tool arguments. */
 export interface BridgeToolCallContext {
+  readonly taskSharingAction?: NativeBridgeToolAdmission["taskSharingAction"];
   readonly canListRecentMemory?: NativeBridgeToolAdmission["canListRecentMemory"];
   /** Only a fully projected inline result can seed the private read cache. */
   /** Partner reads require the original native tool proof and the projected, inline result. */
@@ -1630,6 +1632,7 @@ export class McpRouter {
               },
               ...(assertNativeRoot === undefined ? {} : { assertNativeRoot }),
               ...(nativeRootQueueInput === undefined ? {} : { nativeRootQueueInput }),
+              ...(admission?.taskSharingAction ? { taskSharingAction: admission.taskSharingAction } : {}),
               ...(admission?.inputQueueItem === undefined ? {} : { inputQueueItem: admission.inputQueueItem }),
               ...(!input.hostedExecutor && grant.productScope !== undefined ? { localProductScope: true as const } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.personalMemory ? { personalMemory: true as const } : {}),

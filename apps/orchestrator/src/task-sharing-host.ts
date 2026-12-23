@@ -31,6 +31,37 @@ export class TaskSharingHost {
     this.media = options.artifacts === undefined ? undefined : new TaskSharingHostMedia(options.store, this.shares, options.artifacts);
     this.#stopStore = options.store.subscribe(() => this.reconcile());
   }
+  ownerTaskState(sessionId: string) {
+    if (this.#closed) throw denied("Task sharing is unavailable.");
+    if (!this.options.runtime.canShare(sessionId)) return { available: false, sharedTaskId: null };
+    const active = this.shares.list().find(row => row.sessionId === sessionId && row.status === "active");
+    if (active) this.assertShareEligible(this.shares.active(active.shareId));
+    return { available: true, sharedTaskId: active?.shareId ?? null };
+  }
+
+  inviteOwnerTask(sessionId: string, effectIdentity: string, assertCurrent: () => void) {
+    const key = operationBodyHash({ sessionId, effectIdentity });
+    // The creation receipt also pins an existing share. A replay after the
+    // share ended must never adopt its replacement or rotate the new link.
+    const result = this.options.store.transaction(() => {
+      assertCurrent();
+      if (!this.ownerTaskState(sessionId).available) throw denied("This task cannot be shared.");
+      const share = this.create({ operationId: `task-helper-open-${key}`, sessionId });
+      if (share.sessionId !== sessionId || this.ownerTaskState(sessionId).sharedTaskId !== share.shareId) {
+        throw denied("The original share is no longer active.");
+      }
+      assertCurrent();
+      const reply = this.invite({ operationId: `task-helper-invite-${key}`, shareId: share.shareId });
+      assertCurrent();
+      if (reply.share.shareId !== share.shareId || reply.share.sessionId !== sessionId) throw denied("Task sharing changed.");
+      return { available: true, sharedTaskId: share.shareId, invitationLink: reply.invitation };
+    });
+    assertCurrent();
+    if (this.ownerTaskState(sessionId).sharedTaskId !== result.sharedTaskId
+      || this.previewInvitation(result.invitationLink).sessionId !== sessionId) throw denied("Task sharing changed.");
+    return result;
+  }
+
   list(): readonly contract.TaskShare[] {
     return this.shares.list().map(share => this.publicShare(share));
   }
@@ -61,9 +92,13 @@ export class TaskSharingHost {
       this.#invitationReplies.delete(input.operationId);
       throw new ConnectError("The invitation is no longer available. Create a new invitation explicitly.", Code.FailedPrecondition);
     }
-    this.#invitationReplies.set(input.operationId, invitation);
-    // Invitations are private, short-lived replies rather than durable receipts.
-    setTimeout(() => this.#invitationReplies.delete(input.operationId), 60_000).unref();
+    const reply = invitation;
+    this.options.store.afterCommit(() => {
+      if (this.#closed) return;
+      this.#invitationReplies.set(input.operationId, reply);
+      // A rolled-back invitation must never enter the private replay cache.
+      setTimeout(() => this.#invitationReplies.delete(input.operationId), 60_000).unref();
+    });
     return { share: this.publicShare(current), invitation };
   }
   remove(input: { readonly operationId: string; readonly shareId: string; readonly memberId: string; readonly memberGeneration: bigint }): contract.TaskShare {

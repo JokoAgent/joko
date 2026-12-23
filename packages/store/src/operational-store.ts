@@ -12969,7 +12969,7 @@ export class OperationalStore {
       }
       if (input.operationId !== undefined) this.getOperation(input.operationId);
       let payload = parseCurrentRunUsageEventPayload(parseCurrentTaskTagEventPayload(parseCurrentResourceUsageEventPayload(
-        parseCurrentInteractionEventPayload(redactSubagentEventPayload(input.payload))
+        parseCurrentInteractionEventPayload(redactSubagentEventPayload(privateInvitationProjection(input.payload)))
       )));
       if (payload.type === "run_state") {
         if (payload.usage !== undefined && input.runId === undefined) throw new StoreError("A Run usage event requires exact Run routing.");
@@ -13133,7 +13133,7 @@ export class OperationalStore {
         existing.backendId === input.backendId &&
         existing.targetId === input.targetId &&
         existing.sessionId === input.sessionId &&
-        serializeJson(existing.payload) === serializeJson(input.payload) &&
+        serializeJson(existing.payload) === serializeJson(privateInvitationProjection(input.payload)) &&
         serializeJson(existing.pi ?? null) === serializeJson(input.pi ?? null) &&
         serializeJson(existing.metadata ?? null) === serializeJson(input.metadata ?? null);
       if (!sameProjection) {
@@ -25372,6 +25372,26 @@ function boundedSubagentPageSize(value: number | undefined, maximum: number): nu
     throw new StoreError("Subagent page size must be a positive integer.");
   }
   return Math.min(value, maximum);
+}
+
+// A native invitation is a transient reply to the owner. Never copy the
+// bearer link into the durable tool timeline, search index or guest feed.
+function privateInvitationProjection(payload: EventPayload): EventPayload {
+  const hide = (text: string) => text.replace(/joko:\/\/shared-task\/join#[^\s"<>\\]+/giu, "[private task invitation]");
+  if (payload.type === "tool_start") return { ...payload, input: hide(payload.input) };
+  if (payload.type === "tool_result" || payload.type === "tool_update") {
+    return { ...payload, output: hide(payload.output),
+      ...(payload.type === "tool_update" && payload.input !== undefined ? { input: hide(payload.input) } : {}),
+      ...(payload.parts ? { parts: payload.parts.map(part => part.kind === "text" ? { ...part, text: hide(part.text) } : part) } : {}) };
+  }
+  if (payload.type === "message_complete" && payload.role === "assistant") {
+    return { ...payload, blocks: payload.blocks.map(block => {
+      if (block.kind === "tool_result") return { ...block, output: hide(block.output) };
+      if (block.kind === "tool_call") return { ...block, input: hide(block.input) };
+      return block;
+    }) };
+  }
+  return payload;
 }
 
 function redactSubagentEventPayload(payload: EventPayload): EventPayload {

@@ -1027,6 +1027,44 @@ describe("SessionHost", () => {
     }
   }, 30_000);
 
+  it("binds task invitation permission to the current owner attempt and never approves a service turn", async () => {
+    const adapter = new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE);
+    vi.spyOn(adapter, "send").mockResolvedValue(undefined);
+    const { host, store, connection } = await createFixture(adapter);
+    const prompt = { text: "Invite someone to this task", images: [], files: [], mentions: [], disposition: "prompt" as const };
+    const read = "get_shared_task_state", invite = "create_shared_task_invitation";
+    const authorize = (sessionId: string, name: string) => host.authorizeNativeBridgeTool(sessionId, "joko_session_helper",
+      "call_tool", { name, args: {} }, new AbortController().signal);
+    for (const owner of [false, true]) {
+      const { sessionId } = (await host.createSession({ operationId: randomUUID(), connection, targetId: "target-one",
+        title: "Sharing approval", fastMode: false, permissionMode: "ask", planMode: false })).value;
+      const { queueItemId, runId } = (owner
+        ? host.enqueueInput({ operationId: randomUUID(), connection, sessionId, prompt })
+        : host.enqueueServiceInput({ operationId: randomUUID(), sessionId, source: "system", prompt })).value;
+      await eventually(() => store.getQueueItem(queueItemId).state === "backend_accepted");
+      if (!owner) {
+        await expect(authorize(sessionId, invite)).rejects.toThrow();
+        await expect(authorize(sessionId, read)).rejects.toThrow();
+        expect(store.listInteractions({ sessionId, status: "open" })).toHaveLength(0);
+        continue;
+      }
+      expect(await authorize(sessionId, read)).toMatchObject({ taskSharingAction: "state", inputQueueItem: { id: queueItemId } });
+      const pending = authorize(sessionId, invite);
+      void pending.catch(() => undefined);
+      await eventually(() => store.listInteractions({ sessionId, status: "open" }).length === 1);
+      const permission = store.listInteractions({ sessionId, status: "open" })[0]!;
+      expect(permission).toMatchObject({ runId, payload: { kind: "permission", risk: "high", summary: expect.stringContaining("full history") } });
+      host.resolveInteraction(permission.id, permission.generation, { kind: "permission", decision: "allow_once" }, randomUUID());
+      const approved = await pending;
+      expect(approved).toMatchObject({ taskSharingAction: "invite", inputQueueItem: { id: queueItemId, runId } });
+      approved.assertCurrent();
+      store.updateSession(sessionId, { planMode: true });
+      expect(() => approved.assertCurrent()).toThrow();
+      await expect(authorize(sessionId, invite)).rejects.toThrow();
+      expect((await authorize(sessionId, read)).taskSharingAction).toBe("state");
+    }
+  });
+
   it.each(["ask", "auto", "group"] as const)("binds Contacts approval to the active %s input", async mode => {
     const adapter = new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE);
     vi.spyOn(adapter, "send").mockResolvedValue(undefined);

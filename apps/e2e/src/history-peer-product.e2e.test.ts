@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { DesktopHostedAgentService, DeviceKind, HostedAgentPeerMethod, OperationMutationSchema, OperationState, PartnerDraftSchema, PermissionMode } from "@joko/contracts";
+import { DesktopHostedAgentService, DeviceKind, HostedAgentPeerMethod, OperationMutationSchema, OperationState, PartnerDraftSchema, PermissionMode, parseTaskShareInvitation } from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerNativeAgentPort } from "@joko/device-peer";
 import { expect, it } from "vitest";
@@ -205,6 +205,50 @@ it("pages the saved teammate and its original task from a separate Pi owner task
     expect(replies[3]).toMatchObject({ ok: true, data: { wake_kind: "created", target_session_id: expect.any(String) } });
     const child = (replies[3]!.data as { target_session_id: string }).target_session_id;
     expect(replies[4]).toMatchObject({ ok: true, data: { total: 1, tasks: [{ session_id: child }] } });
+  } finally { await fixture.close(); }
+});
+
+it("reads one local managed message and opens only the requesting Pi owner's task through its existing sharing host", { timeout: 90_000 }, async () => {
+  const replies: HistoryResult[] = [];
+  let source = "";
+  const eventId = randomUUID();
+  const fixture = await RealPiSystemFixture.start({
+    workspaceTrusted: true, enableInternalServer: true, taskSharing: true,
+    providerResponder: ({ request }) => {
+      const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
+      if (last?.role === "tool") replies.push(JSON.parse(last.content) as HistoryResult);
+      if (!replies.length) return tool("read_session_attachment", { session_id: source, message_id: eventId, attachment_index: 0, offset: 1, length: 3 });
+      if (replies.length === 1 || replies.length === 3) return tool("get_shared_task_state", {});
+      if (replies.length === 2) return tool("create_shared_task_invitation", {});
+      return { kind: "text", text: "The owner's invitation was created." };
+    }
+  });
+  try {
+    const owner = authorizeDesktop(fixture, "Sharing owner");
+    source = await createTask(owner, "Original file");
+    const { store, artifacts } = fixture.application;
+    const task = store.getSession(source).descriptor;
+    const row = await artifacts.ingestBytes(Buffer.from("report"), { mimeType: "text/plain", fileName: "report.txt" });
+    const blob = store.putArtifact({ ...store.getArtifact(row.id).blob, id: randomUUID(), sessionId: source, storageKey: row.storagePath }).blob;
+    store.appendEvent({ id: eventId, backendId: task.backendId, targetId: task.targetId, sessionId: source, generation: task.binding.generation,
+      emittedAt: task.createdAt + 1, traceId: "managed-file", payload: { type: "message_complete", role: "assistant",
+        blocks: [{ kind: "artifact", blob, label: "report.txt" }] } });
+    const id = await createTask(owner, "Sharing target");
+    const generation = (await owner.clients.session.getSession({ sessionId: id })).session?.nativeBinding?.runtimeGeneration;
+    if (generation === undefined) throw new Error("Missing Pi runtime generation.");
+    expect((await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(id, generation, "Read the report and create an invitation to this task."))).state).toBe(OperationState.SUCCEEDED);
+    await waitFor(async () => replies.length, count => count === 4, "the current owner's sharing and media replies", 30_000);
+    expect(replies[0]).toMatchObject({ ok: true, data: { offset: 1, nextOffset: 4, base64: Buffer.from("epo").toString("base64"), sha256: blob.sha256 } });
+    expect(replies[1]).toMatchObject({ ok: true, data: { sessionId: id, available: true, sharedTaskId: null } });
+    const receipt = replies[2]?.data as { invitationLink?: string; sharedTaskId?: string } | undefined;
+    expect(Boolean(replies[2]?.ok && receipt?.invitationLink)).toBe(true);
+    const parsed = parseTaskShareInvitation(receipt!.invitationLink!);
+    expect(parsed.shareId).toBe(receipt?.sharedTaskId);
+    expect(replies[3]).toMatchObject({ ok: true, data: { sessionId: id, available: true, sharedTaskId: parsed.shareId } });
+    const events = store.listEvents({ sessionId: id, limit: 500 });
+    expect(events.some(event => event.payload.type === "tool_result")).toBe(true);
+    expect(events.some(event => JSON.stringify(event.payload).includes(parsed.inviteSecret))).toBe(false);
   } finally { await fixture.close(); }
 });
 

@@ -28,6 +28,7 @@ import type { AsyncUserQuestionInput, SessionHost } from "./session-host.js";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { ArtifactStore } from "./artifact-store.js";
 import { captureHistoryAttachment } from "./history-attachment.js";
+import type { TaskSharingHost } from "./task-sharing-host.js";
 import type { TaskSharingHome } from "./task-sharing-home.js";
 import { boundDigest, dispatchedTasks, readTaskDigest } from "./task-history-digest.js";
 import { activeTurn, boundTaskPage, historySource, historyVisibility, listHistoryTasks, qualifyTaskPage, taskListInput, taskListOffset, taskListSchema,
@@ -349,6 +350,20 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   ...EXTERNAL_SESSION_IMPORT_TOOLS,
   ...GITHUB_READ_TOOLS,
   ...TERMINAL_HELPER_TOOLS,
+  nestedTool(
+    "get_shared_task_state",
+    "control",
+    "Check native sharing on this calling task only. No arguments. available=false means unsupported. A null sharedTaskId means no active share was found. This does not open sharing, issue an invitation or prove delivery.",
+    objectSchema({}),
+    true
+  ),
+  nestedTool(
+    "create_shared_task_invitation",
+    "control",
+    "Create a transferable invitation to this calling task only. Opens or reuses its share and replaces the previous link. Invitees can read history, attachments and tool results and use the same agent with existing permissions. Owner only, unavailable in Plan mode. Sends nothing. Return the link unchanged only to the requesting owner. Never log or save it. After an uncertain result check get_shared_task_state before any new request.",
+    objectSchema({}),
+    false
+  ),
   nestedTool(
     "request_phone_diagnostic_logs",
     "control",
@@ -825,6 +840,7 @@ export interface SessionHelperToolProviderOptions {
   readonly messageSearch?: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly externalSessionImport?: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
   readonly artifacts?: Pick<ArtifactStore, "readVerifiedChunk">;
+  readonly sharingHost?: () => Pick<TaskSharingHost, "ownerTaskState" | "inviteOwnerTask"> | undefined;
   readonly sharedProgress?: Pick<TaskSharingHome, "progress">;
   readonly taskHistory?: TaskHistoryContext;
   readonly historyRemote?: () => SessionHelperHistoryRemote | undefined;
@@ -905,6 +921,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
   readonly #messageSearch: () => Pick<MessageSearchEmbeddingCoordinator, "embedQuery"> | undefined;
   readonly #externalSessionImport: () => Pick<ExternalSessionImportManager, "scan" | "start" | "getJob"> | undefined;
   readonly #artifacts: SessionHelperToolProviderOptions["artifacts"];
+  readonly #sharingHost: SessionHelperToolProviderOptions["sharingHost"];
   readonly #sharedProgress: SessionHelperToolProviderOptions["sharedProgress"];
   readonly #taskHistory: TaskHistoryContext;
   readonly #historyRemote: () => SessionHelperHistoryRemote | undefined;
@@ -926,6 +943,7 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
     this.#messageSearch = options.messageSearch ?? (() => undefined);
     this.#externalSessionImport = options.externalSessionImport ?? (() => undefined);
     this.#artifacts = options.artifacts;
+    this.#sharingHost = options.sharingHost;
     this.#sharedProgress = options.sharedProgress;
     this.#taskHistory = options.taskHistory ?? {};
     this.#historyRemote = options.historyRemote ?? (() => undefined);
@@ -1455,6 +1473,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "unarchive_sessions": return this.#setArchived(input, caller, false);
       case "update_session_queued_message": return this.#updateQueuedMessage(input, caller);
       case "cancel_session_queued_message": return this.#cancelQueuedMessage(input, caller);
+      case "get_shared_task_state": return this.#manageSharing("state", input, context);
+      case "create_shared_task_invitation": return this.#manageSharing("invite", input, context);
       case "request_phone_diagnostic_logs": {
         assertKeys(input, ["purpose"]);
         if (!this.#requestPhoneDiagnostics) throw new SessionHelperError("CAPABILITY_NOT_AVAILABLE", "This node cannot request phone diagnostics.");
@@ -2664,6 +2684,39 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       hasMore: page.hasMore,
       ...(cursorText !== undefined && cursor === undefined ? { warning: "INVALID_CURSOR_FALLBACK_TO_FIRST_PAGE" } : {})
     };
+  }
+
+  #manageSharing(action: "state" | "invite", input: Readonly<Record<string, unknown>>, context: BridgeToolCallContext) {
+    assertKeys(input, []);
+    const host = this.#sharingHost?.();
+    const assertCurrent = () => {
+      context.assertCurrent?.();
+      const session = this.#requireCaller(context);
+      if (!context.localProductScope || context.taskSharingAction !== action || !context.assertCurrent || !context.inputQueueItem
+        || this.#sharingHost?.() !== host || session.hidden || isExtensionTaskControlled(this.#store, session.id)
+        || isActiveIncomingPairedWorker(this.#store, session.id) || this.#store.hasAdmittedTaskGuestInput(session.id)) {
+        throw new SessionHelperError("PERMISSION_DENIED", "Sharing requires the original task owner's current input.");
+      }
+      if (action === "invite" && session.planMode) throw new SessionHelperError("PLAN_MODE", "Sharing cannot be opened in Plan mode.");
+    };
+    assertCurrent();
+    const identity = { sessionId: context.sessionId, device: "local" };
+    let started = false;
+    try {
+      const state = host?.ownerTaskState(context.sessionId) ?? { available: false, sharedTaskId: null };
+      assertCurrent();
+      if (action === "state") return { ...identity, ...state };
+      if (!host || !state.available) throw new SessionHelperError("UNSUPPORTED_CAPABILITY", "This task does not support sharing.");
+      if (!context.effectIdentity) throw new SessionHelperError("PERMISSION_DENIED", "A native invitation request is required.");
+      started = true;
+      const receipt = host.inviteOwnerTask(context.sessionId, context.effectIdentity, assertCurrent);
+      assertCurrent();
+      return { ...identity, ...receipt };
+    } catch (error) {
+      if (started) throw new SessionHelperError("SHARED_TASK_RESULT_UNKNOWN", "Check get_shared_task_state before deciding whether to create another invitation.");
+      if (error instanceof SessionHelperError) throw error;
+      throw new SessionHelperError("SHARED_TASK_UNAVAILABLE", "The host could not confirm the task's sharing state.");
+    }
   }
 
   async #readSessionAttachment(input: Readonly<Record<string, unknown>>, context: BridgeToolCallContext, signal?: AbortSignal) {

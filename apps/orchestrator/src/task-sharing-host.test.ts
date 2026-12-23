@@ -8,6 +8,7 @@ import * as contract from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { afterEach, expect, it, vi } from "vitest";
 import { TaskSharingHost, type TaskSharingRuntimePort } from "./task-sharing-host.js";
+import { SessionHelperToolBridgeProvider } from "./session-helper-tool-provider.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
@@ -44,6 +45,74 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1:4327"
   return { store, artifacts, host, prepare, member, share, invitation, canShare };
 }
 const signal = () => new AbortController().signal;
+
+it("issues only the caller's invitation and reconciles replays, replacement and restart without reissuing", async () => {
+  const { host, store, invitation, share, canShare } = await fixture();
+  let current = host;
+  const provider = new SessionHelperToolBridgeProvider({ store, host: () => undefined, sharingHost: () => current });
+  const control = (action: "invite" | "state", effectIdentity = "first", args = {}, sessionId = "other-session") =>
+    provider.callTool("call_tool", { name: action === "invite" ? "create_shared_task_invitation" : "get_shared_task_state", args },
+      undefined, { sessionId, targetId: "target", generation: 1, localProductScope: true, assertCurrent: () => {},
+        taskSharingAction: action, inputQueueItem: { id: "input", runId: "run", attemptId: "attempt" }, effectIdentity });
+  const invite = async (id: string) => {
+    const reply = await control("invite", id);
+    expect(reply.isError).toBe(false);
+    return reply.structuredContent?.["data"] as { sharedTaskId: string; invitationLink: string };
+  };
+  expect((await control("state")).structuredContent).toMatchObject({ ok: true, data: {
+    available: true, sessionId: "other-session", sharedTaskId: null, device: "local" } });
+  expect((await control("invite", "redirect", { session_id: "session" })).isError).toBe(true);
+  store.updateSession("other-session", { planMode: true });
+  expect((await control("invite")).structuredContent).toMatchObject({ errorCode: "PLAN_MODE" });
+  expect((await control("state")).isError).toBe(false);
+  store.updateSession("other-session", { planMode: false });
+  canShare.mockReturnValueOnce(false);
+  expect((await control("state")).structuredContent).toMatchObject({ data: { available: false, sharedTaskId: null } });
+  expect(host.list()).toHaveLength(1);
+  const first = await invite("first");
+  expect(host.previewInvitation(first.invitationLink).sessionId).toBe("other-session");
+  expect((await invite("first")).invitationLink === first.invitationLink).toBe(true);
+  expect((await control("state")).structuredContent).toMatchObject({ data: { sharedTaskId: first.sharedTaskId } });
+  expect(host.previewInvitation(invitation).shareId).toBe(share.shareId);
+  const second = await invite("second");
+  expect(second.sharedTaskId).toBe(first.sharedTaskId);
+  expect(() => host.previewInvitation(first.invitationLink)).toThrow();
+  expect((await control("invite")).structuredContent).toMatchObject({ errorCode: "SHARED_TASK_RESULT_UNKNOWN" });
+  expect(host.previewInvitation(second.invitationLink).shareId).toBe(first.sharedTaskId);
+  host.close();
+  current = new TaskSharingHost(host.options);
+  try {
+    expect((await control("invite", "second")).structuredContent).toMatchObject({ errorCode: "SHARED_TASK_RESULT_UNKNOWN" });
+    expect(current.previewInvitation(second.invitationLink).sessionId).toBe("other-session");
+    current.end({ operationId: "end-original", shareId: first.sharedTaskId });
+    const newShare = await invite("third");
+    expect(newShare.sharedTaskId).not.toBe(first.sharedTaskId);
+    expect((await control("invite", "second")).structuredContent).toMatchObject({ errorCode: "SHARED_TASK_RESULT_UNKNOWN" });
+    expect(current.previewInvitation(newShare.invitationLink).shareId).toBe(newShare.sharedTaskId);
+  } finally { current.close(); }
+});
+
+it("rolls back a lost owner before committing an invitation and withholds private links from durable tool output", async () => {
+  const { store, host, invitation } = await fixture();
+  const issue = vi.spyOn(host, "invite");
+  expect(() => host.inviteOwnerTask("other-session", "interrupted", () => {
+    if (issue.mock.calls.length) throw new Error("owner retired");
+  })).toThrow("owner retired");
+  expect(host.ownerTaskState("other-session").sharedTaskId).toBeNull();
+  const output = JSON.stringify({ invitationLink: invitation });
+  const input = { id: "invitation-result", sessionId: "session", backendId: "backend", targetId: "target",
+    generation: 1, traceId: "private", emittedAt: 20,
+    payload: { type: "tool_result" as const, name: "call_tool", callId: "tool", isError: false, output,
+      parts: [{ kind: "text" as const, text: output }] } };
+  const saved = store.appendEventIfAbsent(input);
+  expect(store.appendEventIfAbsent(input).id).toBe(saved.id);
+  for (const event of [saved, store.findEvent(saved.id)]) {
+    expect(JSON.stringify(event?.payload)).toContain("[private task invitation]");
+    expect(JSON.stringify(event?.payload).includes(invitation)).toBe(false);
+  }
+  expect(host.previewInvitation(invitation).sessionId).toBe("session");
+});
+
 function reply(operationId: string): Uint8Array {
   return toBinary(contract.SubmitOperationResponseSchema, create(contract.SubmitOperationResponseSchema, { operation: { operationId } }));
 }
