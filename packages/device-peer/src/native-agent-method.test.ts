@@ -76,21 +76,25 @@ it("fences native effects before acceptance, forwards only the closed native met
   } finally { await executor.retire(); expect(retire).toHaveBeenCalledTimes(1);
     if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true }); }
 });
-it("gates read-only cross-device history queries behind supportsHistoryRead and request size limits", async () => {
+it.each([
+  ["history", HostedAgentPeerMethod.HISTORY_QUERY, DevicePeerCapabilityKind.HISTORY_READ, "supportsHistoryRead"],
+  ["Provider script", HostedAgentPeerMethod.PROVIDER_SCRIPT_READ, DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ, "supportsProviderScriptRead"]
+] as const)("gates read-only cross-device %s queries behind the advertised capability and request size limits", async (_, method, capability, flag) => {
   const root = await mkdtemp(join(tmpdir(), "joko-history-peer-")), invoke = vi.fn(async () => new Uint8Array());
   const basic = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "basic.json"), nativeAgents: { invoke, retire: async () => {} } });
-  const enabled = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "enabled.json"), nativeAgents: { invoke, retire: async () => {}, supportsHistoryRead: true } });
+  const enabled = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "enabled.json"), nativeAgents: { invoke, retire: async () => {}, [flag]: true } });
   try {
     const signal = new AbortController().signal, emit = vi.fn();
-    const request = command(HostedAgentPeerMethod.HISTORY_QUERY, DevicePeerEffectKind.READ_ONLY);
-    request.capability = DevicePeerCapabilityKind.HISTORY_READ;
-    expect(basic.capabilities).not.toContain(DevicePeerCapabilityKind.HISTORY_READ);
+    const request = command(method, DevicePeerEffectKind.READ_ONLY);
+    await expect(enabled.execute(request, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
+    request.capability = capability;
+    expect(basic.capabilities).not.toContain(capability);
     await expect(basic.execute(request, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.CAPABILITY_UNAVAILABLE });
-    expect(enabled.capabilities).toContain(DevicePeerCapabilityKind.HISTORY_READ);
+    expect(enabled.capabilities).toContain(capability);
     const sideEffect = clone(DevicePeerCommandSchema, request); sideEffect.effect = DevicePeerEffectKind.SIDE_EFFECT;
     await expect(enabled.execute(sideEffect, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
     const tooBig = clone(DevicePeerCommandSchema, request);
-    tooBig.action = { case: "invokeHostedAgent", value: { $typeName: "joko.v1.DevicePeerInvokeHostedAgentAction", method: HostedAgentPeerMethod.HISTORY_QUERY, requestBytes: new Uint8Array(32 * 1024 + 1) } };
+    tooBig.action = { case: "invokeHostedAgent", value: { $typeName: "joko.v1.DevicePeerInvokeHostedAgentAction", method, requestBytes: new Uint8Array(32 * 1024 + 1) } };
     await expect(enabled.execute(tooBig, signal, emit)).rejects.toMatchObject({ code: DevicePeerFailureCode.INVALID_REQUEST });
     expect(invoke).not.toHaveBeenCalled();
     await enabled.execute(request, signal, emit);

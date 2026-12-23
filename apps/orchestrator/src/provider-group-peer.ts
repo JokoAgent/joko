@@ -54,7 +54,18 @@ export function withProviderGroupPeerPort(base: DevicePeerNativeAgentPort, optio
   // A multipart usage report spans requests. Its service owner must survive
   // each request so an incomplete batch never replaces a complete snapshot.
   const controllers = new Map<string, Client<typeof contract.ProviderGroupService>>();
-  return { supportsExtensionSync: base.supportsExtensionSync, supportsCollaborationWorkers: base.supportsCollaborationWorkers, supportsHistoryRead: base.supportsHistoryRead, invoke: async (kind, bytes, signal, authority) => {
+  return { supportsExtensionSync: base.supportsExtensionSync, supportsCollaborationWorkers: base.supportsCollaborationWorkers,
+    supportsHistoryRead: base.supportsHistoryRead, supportsProviderScriptRead: !!options.readScriptProviders,
+    invoke: async (kind, bytes, signal, authority) => {
+    if (kind === contract.HostedAgentPeerMethod.PROVIDER_SCRIPT_READ) {
+      if (!options.readScriptProviders || !authority.controllerDeviceId) throw new ConnectError("Device read unavailable.", Code.PermissionDenied);
+      const active = AbortSignal.any([signal, lifetime.signal]);
+      const check = () => { active.throwIfAborted(); assertAuthorityCurrent(); };
+      check();
+      const result = await options.readScriptProviders(bytes, active, check);
+      check();
+      return result;
+    }
     const method = providerGroupPeerDescriptor(kind); if (!method) return base.invoke(kind, bytes, signal, authority);
     assertAuthorityCurrent(); lifetime.signal.throwIfAborted(); signal.throwIfAborted();
     const principal = { id: authority.controllerDeviceId, trust: "owner" as const, management: false,

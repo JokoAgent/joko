@@ -1,8 +1,7 @@
 import * as contract from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
 
-import type { ScheduleScriptCapabilityContext } from "./schedule-script-runner.js";
-import { isLocalScriptDevice, safeUsageId } from "./schedule-script-usage.js";
+import { isLocalScriptDevice, safeUsageId, type ProviderReadContext } from "./schedule-script-usage.js";
 
 export const settingsMethods = [
   {
@@ -28,7 +27,7 @@ function capabilityError(code: string, message: string): Error {
   return Object.assign(new Error(redactSecrets(message).slice(0, 2_048)), { code });
 }
 
-function safeMemberId(value: unknown): string {
+export function safeMemberId(value: unknown): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(value) || redactSecrets(value) !== value) {
     throw capabilityError("INVALID_ARGS", "A valid local memberId is required.");
   }
@@ -42,8 +41,8 @@ export class ScheduleScriptSettings {
   read(
     method: typeof settingsMethods[number]["method"],
     params: Readonly<Record<string, unknown>>,
-    context: ScheduleScriptCapabilityContext
-  ): Readonly<Record<string, unknown>> {
+    context: ProviderReadContext
+  ) {
     context.signal.throwIfAborted();
     context.assertCurrent();
     const allowedKeys = method === "settings.list_provider_share_members"
@@ -77,7 +76,8 @@ export class ScheduleScriptSettings {
     context.signal.throwIfAborted();
     context.assertCurrent();
     const scopedShares = owned.filter(
-      (share) => share.backendId === backendId && (providerId === undefined || share.providerId === providerId)
+      (share) => share.backendId === backendId && (!context.providers || context.providers.has(share.providerId))
+        && (providerId === undefined || share.providerId === providerId)
     );
     if (method === "settings.list_provider_share_members") {
       const members = scopedShares.flatMap((share) =>

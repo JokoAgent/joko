@@ -13,7 +13,8 @@ import type { SessionHost } from "./session-host.js";
 import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
 import { isLocalScriptDevice, safeUsageId, usageMethods, type ScheduleScriptUsage } from "./schedule-script-usage.js";
 import { githubMethods, type ScheduleScriptGithub } from "./schedule-script-github.js";
-import { settingsMethods, type ScheduleScriptSettings } from "./schedule-script-settings.js";
+import { safeMemberId, settingsMethods, type ScheduleScriptSettings } from "./schedule-script-settings.js";
+import type { ScheduleScriptDevices } from "./schedule-script-device.js";
 import { jiraMethods, type ScheduleScriptJira, type ScheduleScriptJiraMethod } from "./schedule-script-jira.js";
 
 export type ScheduleScriptMessaging = Pick<import("./messaging-manager.js").MessagingManager,
@@ -76,7 +77,8 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
     private readonly github?: ScheduleScriptGithub,
     private readonly messaging?: ScheduleScriptMessaging,
     private readonly settings?: ScheduleScriptSettings,
-    private readonly jira?: ScheduleScriptJira
+    private readonly jira?: ScheduleScriptJira,
+    private readonly devices?: ScheduleScriptDevices
   ) {}
 
   hasActiveCalls(runId: string): boolean { return this.#active.has(runId); }
@@ -102,11 +104,16 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
       const feishuAvailable = granted.has("feishu.read") && this.hasFeishuChat(context);
       const jiraReadAvailable = granted.has("jira.read") && this.jira?.isAvailable(context.schedule.targetId, "jira.read") === true;
       const jiraCommentAvailable = granted.has("jira.comment") && this.jira?.isAvailable(context.schedule.targetId, "jira.comment") === true;
+      const paired = this.devices && granted.has("providers.paired.read") && (granted.has("usage.read") || granted.has("settings.read"));
+      if (paired) this.readContext(context, granted.has("usage.read") ? "usage.read" : "settings.read", true);
       return {
         protocol: "joko-schedule-script/1",
         granted: [...granted].sort(),
+        ...(paired ? { pairedProviderDevices: this.devices!.list(context.schedule.backendId) } : {}),
         methods: METHOD_CATALOG.map((entry) => ({
           ...entry,
+          ...(paired && (entry.capability === "usage.read" || entry.capability === "settings.read")
+            ? { description: entry.description + " To read an authorized paired computer instead, set device to an ID from pairedProviderDevices." } : {}),
           available: entry.capability === null || (granted.has(entry.capability) &&
             (entry.capability !== "usage.read" || this.usage !== undefined) &&
             (entry.capability !== "settings.read" || this.settings !== undefined) &&
@@ -118,6 +125,29 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
       };
     }
     const settingsMethod = settingsMethods.find(entry => entry.method === request.method);
+    const usage = usageMethods.find(entry => entry.method === request.method);
+    const device = request.params["device"];
+    if ((settingsMethod || usage) && this.devices && this.usage && !isLocalScriptDevice(device, this.usage.nodeId)) {
+      const permission = settingsMethod ? "settings.read" : "usage.read";
+      requireCapability(granted, permission);
+      requireCapability(granted, "providers.paired.read");
+      const access = request.method === "settings.get_provider_share_model_access";
+      const optional = request.method === "settings.list_provider_share_members" || request.method === "usage.get_subscription_usage";
+      assertOnlyKeys(request.params, access ? ["providerId", "device", "memberId"] : ["providerId", "device"]);
+      const providerId = request.params["providerId"];
+      if (typeof device !== "string" || !device || device.length > 512 || /[\0\r\n]/u.test(device) ||
+        (providerId === undefined ? !optional : typeof providerId !== "string" || !safeUsageId(providerId))) {
+        throw new ScheduleScriptCapabilityError("INVALID_ARGS", "Choose a paired device and a valid Provider.");
+      }
+      const memberId = access ? safeMemberId(request.params["memberId"]) : undefined;
+      const read = this.readContext(context, permission, true);
+      try {
+        return await this.devices.read(device, request.method, typeof providerId === "string" ? providerId : undefined, memberId, read);
+      } catch {
+        read.assertCurrent();
+        throw new ScheduleScriptCapabilityError("DEVICE_UNAVAILABLE", "The paired device or its Provider is no longer available.");
+      }
+    }
     if (settingsMethod) {
       requireCapability(granted, "settings.read");
       if (!this.settings) throw new ScheduleScriptCapabilityError("UNSUPPORTED_CAPABILITY", "Provider share settings reads are unavailable on this host.");
@@ -160,7 +190,6 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
       if (!this.github) throw new ScheduleScriptCapabilityError("UNSUPPORTED_CAPABILITY", "GitHub reads are unavailable on this host.");
       return this.github.read(request.method, request.params, this.readContext(context, "github.read"));
     }
-    const usage = usageMethods.find(entry => entry.method === request.method);
     if (usage) {
       requireCapability(granted, "usage.read");
       if (!this.usage) throw new ScheduleScriptCapabilityError("UNSUPPORTED_CAPABILITY", "Usage reads are unavailable on this host.");
@@ -297,14 +326,15 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
     }
   }
 
-  private readContext(context: ScheduleScriptCapabilityContext, permission: ScheduleScriptCapability): ScheduleScriptCapabilityContext {
+  private readContext(context: ScheduleScriptCapabilityContext, permission: ScheduleScriptCapability, paired = false): ScheduleScriptCapabilityContext {
     const assertCurrent = () => {
       context.assertCurrent();
       const schedule = this.requireScriptSchedule(context.schedule);
       const live = this.store.getSchedule(schedule.id);
+      const capabilities = scheduleExtensionSnapshot(live.executionSnapshot).scriptConfig?.capabilities;
       if (live.backendId !== schedule.backendId || live.targetId !== schedule.targetId || live.createdAt !== schedule.createdAt ||
         live.sessionId !== schedule.sessionId || live.sessionMode !== schedule.sessionMode ||
-        !scheduleExtensionSnapshot(live.executionSnapshot).scriptConfig?.capabilities.includes(permission)) {
+        !capabilities?.includes(permission) || (paired && !capabilities.includes("providers.paired.read"))) {
         throw new ScheduleScriptCapabilityError("CAPABILITY_DENIED", "Script read permission is no longer active.");
       }
     };

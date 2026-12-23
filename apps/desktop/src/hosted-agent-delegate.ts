@@ -61,6 +61,7 @@ export async function createDesktopHostedAgentDelegate(options: DesktopHostedAge
     supportsExtensionSync: opened.supportsExtensionSync,
     supportsCollaborationWorkers: opened.supportsCollaborationWorkers,
     supportsHistoryRead: opened.supportsHistoryRead,
+    supportsProviderScriptRead: opened.supportsProviderScriptRead,
     invoke: async (method, bytes, signal, authority) => {
       lifetime.signal.throwIfAborted(); signal.throwIfAborted(); await assertCurrent();
       if (devicePeerNativeAgentMethodEffect(method) === undefined || !(bytes instanceof Uint8Array) || bytes.byteLength > DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES ||

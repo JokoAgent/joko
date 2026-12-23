@@ -93,6 +93,7 @@ export interface MobileAutomationDraft {
   readonly scriptDispatchSessions: boolean;
   readonly scriptReadUsage?: boolean;
   readonly scriptReadSettings?: boolean;
+  readonly scriptPairedProviderRead?: boolean;
   readonly scriptReadGithub?: boolean;
   readonly scriptReadJira?: boolean;
   readonly scriptCommentJira?: boolean;
@@ -361,6 +362,7 @@ export function createMobileAutomationDraft(
     scriptDispatchSessions: schedule?.script?.dispatchSessions ?? false,
     scriptReadUsage: schedule?.script?.readUsage ?? false,
     scriptReadSettings: schedule?.script?.readSettings ?? false,
+    scriptPairedProviderRead: schedule?.script?.pairedProviderRead ?? false,
     scriptReadGithub: schedule?.script?.readGithub ?? false,
     scriptReadJira: schedule?.script?.readJira ?? false,
     scriptCommentJira: schedule?.script?.commentJira ?? false,
@@ -616,6 +618,7 @@ export function buildMobileAutomationScheduleInput(
           ...(draft.scriptDispatchSessions ? [ScheduleScriptCapability.SESSIONS_DISPATCH] : []),
           ...(draft.scriptReadUsage ? [ScheduleScriptCapability.USAGE_READ] : []),
           ...(draft.scriptReadSettings ? [ScheduleScriptCapability.SETTINGS_READ] : []),
+          ...(draft.scriptPairedProviderRead && (draft.scriptReadUsage || draft.scriptReadSettings) ? [ScheduleScriptCapability.PAIRED_PROVIDER_READ] : []),
           ...(draft.scriptReadGithub ? [ScheduleScriptCapability.GITHUB_READ] : []),
           ...(draft.scriptReadJira ? [ScheduleScriptCapability.JIRA_READ] : []),
           ...(draft.scriptCommentJira ? [ScheduleScriptCapability.JIRA_COMMENT] : []),

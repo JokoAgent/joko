@@ -3,6 +3,7 @@ import { ScheduleScriptCapability } from "./gen/joko/v1/runtime_pb.js";
 const scriptPermissions = {
   "sessions.dispatch": ScheduleScriptCapability.SESSIONS_DISPATCH,
   "usage.read": ScheduleScriptCapability.USAGE_READ,
+  "providers.paired.read": ScheduleScriptCapability.PAIRED_PROVIDER_READ,
   "github.read": ScheduleScriptCapability.GITHUB_READ,
   "feishu.read": ScheduleScriptCapability.FEISHU_READ,
   "settings.read": ScheduleScriptCapability.SETTINGS_READ,

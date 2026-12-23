@@ -81,6 +81,7 @@ export interface ScheduleCoordinatorOptions {
   readonly scriptGithub?: import("./schedule-script-github.js").ScheduleScriptGithub;
   readonly scriptMessaging?: import("./schedule-script-capability-broker.js").ScheduleScriptMessaging;
   readonly scriptSettings?: import("./schedule-script-settings.js").ScheduleScriptSettings;
+  readonly scriptDevices?: import("./schedule-script-device.js").ScheduleScriptDevices;
   readonly scriptJira?: import("./schedule-script-jira.js").ScheduleScriptJira;
   readonly maxConcurrentRuns?: number | (() => number);
   readonly maxConcurrentPrechecks?: number;
@@ -220,7 +221,8 @@ export class ScheduleCoordinator {
       options.scriptGithub,
       options.scriptMessaging,
       options.scriptSettings,
-      options.scriptJira
+      options.scriptJira,
+      options.scriptDevices
     );
     this.#onConcurrencyGateHolding = options.onConcurrencyGateHolding;
     this.#runtime = new SchedulerRuntimeState({

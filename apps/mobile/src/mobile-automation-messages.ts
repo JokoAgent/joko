@@ -173,6 +173,7 @@ const rows = [
   ["automation.editor.timeout", "Timeout seconds (optional)", "超时秒数（可选）", "逾時秒數（選填）", "タイムアウト秒数（省略可）", "제한 시간(초, 선택 사항)"],
   ["automation.editor.allowDispatch", "Allow task dispatch", "允许分派任务", "允許分派任務", "タスクのディスパッチを許可", "작업 전달 허용"],
   ["automation.editor.readUsage", "Read local usage and quotas", "读取本机用量与额度", "讀取本機用量與額度", "ローカルの使用量と上限を読み取る", "로컬 사용량 및 한도 읽기"],
+  ["automation.editor.pairedProviderRead", "Also allow these reads on my paired computers", "也允许在我的配对电脑上读取以上信息", "也允許在我的配對電腦上讀取上述資訊", "ペアリング済みの自分のパソコンでも上記の読み取りを許可", "페어링한 내 컴퓨터에서도 위 정보 읽기 허용"],
   ["automation.editor.readSettings", "Read local Provider sharing members and model access", "读取本机供应商分享成员与模型访问范围", "讀取本機供應商分享成員與模型存取範圍", "ローカルのプロバイダー共有メンバーとモデルアクセスを読み取る", "로컬 공급자 공유 멤버 및 모델 액세스 읽기"],
   ["automation.editor.readGithub", "Read public and task-authorized GitHub pull requests", "读取公开或任务已授权的 GitHub 拉取请求", "讀取公開或任務已授權的 GitHub 拉取要求", "公開またはタスクで許可された GitHub PR を読み取る", "공개 또는 작업에 승인된 GitHub PR 읽기"],
   ["automation.editor.readJira", "Read Jira issues via an authorized workspace plugin", "通过工作区已授权插件读取 Jira 问题", "透過工作區已授權外掛讀取 Jira 問題", "ワークスペースで許可されたプラグイン経由で Jira の課題を読み取る", "작업 공간에 승인된 플러그인으로 Jira 이슈 읽기"],

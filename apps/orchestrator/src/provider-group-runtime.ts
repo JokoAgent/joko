@@ -8,6 +8,8 @@ import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import { ProviderGroupDirectory, type ProviderGroupDirectorySource } from "./provider-group-directory.js";
 import { ScheduleScriptUsage } from "./schedule-script-usage.js";
+import { ScheduleScriptDevices, serveProviderScriptRead } from "./schedule-script-device.js";
+import type { ScheduleScriptSettings } from "./schedule-script-settings.js";
 import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
 import { ProviderGroupLeases } from "./provider-group-leases.js";
 import { ProviderGroupRouter } from "./provider-group-router.js";
@@ -39,6 +41,7 @@ export interface ProviderGroupRuntimeOptions {
    * hosted use. This is not the count of open native sessions. */
   readonly activeTurns: (backendId: string, providerId: string) => number;
   readonly assertRemoteAllowed: (key: ProviderGroupKey) => void;
+  readonly scriptSettings?: ScheduleScriptSettings;
   readonly refreshSources?: (signal: AbortSignal) => Promise<void>;
   readonly sharing?: ProviderSharingDirectoryPort;
   readonly ownedRecipients?: (group: ProviderGroupKey) => readonly ProviderSharingRecipient[];
@@ -50,6 +53,7 @@ export interface ProviderGroupTaskMember {
 }
 export class ProviderGroupRuntime {
   readonly scriptUsage: ScheduleScriptUsage;
+  readonly scriptDevices: ScheduleScriptDevices;
   readonly store: ProviderGroupStore; readonly usage: ProviderGroupUsage; readonly service: ProviderGroupService;
   readonly directory: ProviderGroupDirectory; readonly router: ProviderGroupRouter; readonly leases: ProviderGroupLeases;
   readonly guestSwitch: ProviderGroupGuestSwitch;
@@ -118,6 +122,7 @@ export class ProviderGroupRuntime {
     this.store = new ProviderGroupStore(options.store, options.nodeId);
     options.sources.installGroupStore(this.store);
     this.usage = new ProviderGroupUsage(this.store, new ProviderGroupUsageStore(options.store, options.nodeId), now);
+    this.scriptDevices = new ScheduleScriptDevices(options.sources);
     this.scriptUsage = new ScheduleScriptUsage({
       store: options.store, nodeId: options.nodeId, ownerGeneration: () => options.ownerGeneration(),
       readAccountUsage: (backendId, providerId, signal) => options.readAccountUsage(backendId, providerId, signal),
@@ -217,6 +222,10 @@ export class ProviderGroupRuntime {
   }
   connectOptions(authenticate: ProviderGroupConnectOptions["authenticate"]): ProviderGroupConnectOptions {
     return { service: this.service, usage: this.usage, taskModels: this.taskModels, localOpenAiPools: this.localOpenAiPools, authenticate, assertRemoteAllowed: this.#options.assertRemoteAllowed,
+      readScriptProviders: (bytes, signal, check) => serveProviderScriptRead({
+        usage: this.scriptUsage, settings: this.#options.scriptSettings, sources: () => this.sources(),
+        assertRemoteAllowed: this.#options.assertRemoteAllowed
+      }, bytes, signal, check),
       memberAccountUsage: (key, revision, memberKey, signal) => this.memberAccountUsage(key, revision, memberKey, signal),
       schedulingState: async (key, _modelId, signal) => {
         this.#options.assertRemoteAllowed(key);

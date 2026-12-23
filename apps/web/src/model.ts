@@ -362,7 +362,7 @@ export interface DevicePeerView {
   readonly name: string;
   readonly kind: "desktop" | "service";
   readonly platform: string;
-  readonly capabilities: readonly ("files" | "process" | "terminal" | "forwarding" | "remote_desktop" | "native_agents" | "extension_sync" | "collaboration_workers" | "history_read")[];
+  readonly capabilities: readonly ("files" | "process" | "terminal" | "forwarding" | "remote_desktop" | "native_agents" | "extension_sync" | "collaboration_workers" | "history_read" | "provider_script_read")[];
 }
 
 export interface CollaborationExecutionView {
@@ -3252,6 +3252,7 @@ export interface ScheduleDraft {
   readonly scriptDispatchSessions: boolean;
   readonly scriptReadUsage?: boolean;
   readonly scriptReadSettings?: boolean;
+  readonly scriptPairedProviderRead?: boolean;
   readonly scriptReadGithub?: boolean;
   readonly scriptReadJira?: boolean;
   readonly scriptCommentJira?: boolean;

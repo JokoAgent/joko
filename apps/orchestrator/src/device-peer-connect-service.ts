@@ -1347,6 +1347,7 @@ function toProtoCapability(value: DevicePeerCapability): contract.DevicePeerCapa
     case "extension_sync": return contract.DevicePeerCapabilityKind.EXTENSION_SYNC;
     case "collaboration_workers": return contract.DevicePeerCapabilityKind.COLLABORATION_WORKERS;
     case "desktop_setup_settings": return contract.DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS;
+    case "provider_script_read": return contract.DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ;
     case "history_read": return contract.DevicePeerCapabilityKind.HISTORY_READ;
   }
 }
@@ -1362,6 +1363,7 @@ function fromProtoCapability(value: contract.DevicePeerCapabilityKind): DevicePe
     case contract.DevicePeerCapabilityKind.EXTENSION_SYNC: return "extension_sync";
     case contract.DevicePeerCapabilityKind.COLLABORATION_WORKERS: return "collaboration_workers";
     case contract.DevicePeerCapabilityKind.DESKTOP_SETUP_SETTINGS: return "desktop_setup_settings";
+    case contract.DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ: return "provider_script_read";
     case contract.DevicePeerCapabilityKind.HISTORY_READ: return "history_read";
     default: throw new ConnectError("The Device peer capability is invalid.", Code.InvalidArgument);
   }

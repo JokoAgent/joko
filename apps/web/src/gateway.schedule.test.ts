@@ -490,6 +490,7 @@ describe("schedule gateway snapshots", () => {
       } as any, [], [], [])
     };
     expect(draft.scriptReadSettings).toBe(true);
+    expect(draft.scriptPairedProviderRead).toBe(false);
     expect(draft.scriptReadJira).toBe(true);
     expect(draft.scriptCommentJira).toBe(true);
     expect(draft.scriptReadFeishu).toBe(true);
@@ -514,6 +515,10 @@ describe("schedule gateway snapshots", () => {
       ScheduleScriptCapability.JIRA_READ,
       ScheduleScriptCapability.JIRA_COMMENT
     ]);
+    await gateway.saveSchedule(undefined, { ...draft, scriptPairedProviderRead: true });
+    expect(payloads[2]?.value?.schedule?.execution?.script?.capabilities).toContain(ScheduleScriptCapability.PAIRED_PROVIDER_READ);
+    await gateway.saveSchedule(undefined, { ...draft, scriptPairedProviderRead: true, scriptReadUsage: false, scriptReadSettings: false });
+    expect(payloads[3]?.value?.schedule?.execution?.script?.capabilities).not.toContain(ScheduleScriptCapability.PAIRED_PROVIDER_READ);
     gateway.disconnect();
   });
 });

@@ -47,6 +47,7 @@ import type { ProviderSharingDirectoryPort, ProviderSharingReceivedEntry, Provid
 import { providerSharingBackendId } from "./provider-sharing-ports.js";
 import { sharedModelSource } from "./provider-sharing-budget.js";
 import { createProviderGroupPeerTransport } from "./provider-group-peer.js";
+import { pairedProviderReader } from "./schedule-script-device.js";
 import { fromGroupAccountUsage } from "./provider-group-wire.js";
 import { createHostedAgentGuestPeerCapture } from "./hosted-agent-guest-peer-capture.js";
 import type { ProviderGroupGuestSwitch } from "./provider-group-guest-switch.js";
@@ -203,6 +204,22 @@ export class HostedAgentSources {
     for (const id of retired) {
       await this.#options.registry.refresh(id).catch(() => undefined);
     }
+  }
+  /** Script reads require their own capability on the original owned route. */
+  captureProviderScriptReader(backendId: string) {
+    const entry = this.#entries.get(backendId);
+    if (!entry || entry.record.received || !entry.available || !entry.record.remoteControlEnabled || !entry.catalog.nodeId) {
+      throw new Error("The paired Provider source is unavailable.");
+    }
+    const { source } = entry.record, catalog = entry.catalog;
+    const authority = this.#options.peers.captureBinding(source.controllerDeviceId, source.targetDeviceId, ["native_agents", "provider_script_read"]);
+    return pairedProviderReader(this.#options.peers, authority, () => {
+      if (this.#closed || this.#entries.get(backendId) !== entry || entry.catalog !== catalog || entry.record.received ||
+        !entry.available || !entry.record.remoteControlEnabled || entry.record.source.targetDeviceId !== source.targetDeviceId ||
+        entry.record.source.controllerDeviceId !== source.controllerDeviceId || entry.record.source.backendId !== source.backendId) {
+        throw new Error("The original paired Provider source changed.");
+      }
+    });
   }
   /** An owner-only coordinator uses the exact existing Device route. A
    * received Provider grant cannot obtain group management or quota access. */

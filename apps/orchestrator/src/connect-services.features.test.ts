@@ -5520,6 +5520,7 @@ describe("Connect typed feature boundaries", () => {
             command: "node task.mjs",
             timeout: create(DurationSchema, { seconds: 45n }),
             capabilities: [contract.ScheduleScriptCapability.SESSIONS_DISPATCH, contract.ScheduleScriptCapability.USAGE_READ,
+              contract.ScheduleScriptCapability.PAIRED_PROVIDER_READ,
               contract.ScheduleScriptCapability.GITHUB_READ, contract.ScheduleScriptCapability.FEISHU_READ]
           }),
           notify: create(contract.ScheduleNotificationSchema, { desktop: false }),
@@ -5538,7 +5539,7 @@ describe("Connect typed feature boundaries", () => {
           scriptConfig: {
             command: "node task.mjs",
             timeoutMs: 45_000,
-            capabilities: ["sessions.dispatch", "usage.read", "github.read", "feishu.read"]
+            capabilities: ["sessions.dispatch", "usage.read", "providers.paired.read", "github.read", "feishu.read"]
           },
           silentWhenIdle: false,
           notify: { desktop: false },

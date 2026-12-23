@@ -16,7 +16,558 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/hosted_agent.proto.
  */
 export const file_joko_v1_hosted_agent: GenFile = /*@__PURE__*/
-  fileDesc("Chpqb2tvL3YxL2hvc3RlZF9hZ2VudC5wcm90bxIHam9rby52MSKFAQoaSG9zdGVkQWdlbnRHdWVzdFJlbGF5U2NvcGUSEAoIcmVsYXlfaWQYASABKAkSEgoKYmFja2VuZF9pZBgCIAEoCRITCgtwcm92aWRlcl9pZBgDIAEoCRIRCgltb2RlbF9pZHMYBCADKAkSGQoRYXBwbGljYXRpb25fZ3JvdXAYBSABKAgieAocSG9zdGVkQWdlbnRHdWVzdFJlbGF5UmVxdWVzdBIyCgVzY29wZRgBIAEoCzIjLmpva28udjEuSG9zdGVkQWdlbnRHdWVzdFJlbGF5U2NvcGUSFQoNcmVxdWVzdF9ieXRlcxgCIAEoDBINCgVwdXJnZRgDIAEoCCKwAwoaSG9zdGVkQWdlbnRQcm92aWRlckNhdGFsb2cSEwoLcHJvdmlkZXJfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEiEKGXJlbW90ZV9pbnZvY2F0aW9uX2VuYWJsZWQYAyABKAgSEQoJY29ubmVjdGVkGAQgASgIEigKBm1vZGVscxgFIAMoCzIYLmpva28udjEuTW9kZWxEZXNjcmlwdG9yEhMKC2FjY2Vzc19raW5kGAYgASgJEhYKDmFjY2Vzc19wcm9kdWN0GAcgASgJEiwKBWdyb3VwGAggASgLMh0uam9rby52MS5Qcm92aWRlckdyb3VwU3VtbWFyeRI1Cgxtb2RlbF9hY2Nlc3MYCSABKAsyHy5qb2tvLnYxLkhvc3RlZEFnZW50TW9kZWxBY2Nlc3MSMwoRbWFuYWdlYWJsZV9tb2RlbHMYCiADKAsyGC5qb2tvLnYxLk1vZGVsRGVzY3JpcHRvchIgChhzdWJzY3JpcHRpb25fZmluZ2VycHJpbnQYCyABKAkSHgoWcHVibGljX3Byb3ZpZGVyX2ZhbWlseRgMIAEoCSKWAgoZSG9zdGVkQWdlbnRCYWNrZW5kQ2F0YWxvZxISCgpiYWNrZW5kX2lkGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCRI2Cglwcm92aWRlcnMYAyADKAsyIy5qb2tvLnYxLkhvc3RlZEFnZW50UHJvdmlkZXJDYXRhbG9nEikKDGNhcGFiaWxpdGllcxgEIAMoCzITLmpva28udjEuQ2FwYWJpbGl0eRIPCgd2ZXJzaW9uGAUgASgJEhsKE25hdGl2ZV9hZGFwdGVyX2tpbmQYBiABKAkSDwoHbm9kZV9pZBgHIAEoCRIbChNpbnN0YW5jZV9nZW5lcmF0aW9uGAggASgEEhAKCG1heF9ydW5zGAkgASgNIi4KHEdldEhvc3RlZEFnZW50Q2F0YWxvZ1JlcXVlc3QSDgoGZm9ybWF0GAEgASgNIoUBCh1HZXRIb3N0ZWRBZ2VudENhdGFsb2dSZXNwb25zZRIOCgZmb3JtYXQYASABKA0SHgoWcmVtb3RlX2NvbnRyb2xfZW5hYmxlZBgCIAEoCBI0CghiYWNrZW5kcxgDIAMoCzIiLmpva28udjEuSG9zdGVkQWdlbnRCYWNrZW5kQ2F0YWxvZyI/ChZIb3N0ZWRBZ2VudE1vZGVsQWNjZXNzEhIKCmFsbF9tb2RlbHMYASABKAgSEQoJbW9kZWxfaWRzGAIgAygJIpABCh1Ib3N0ZWRBZ2VudFByb3ZpZGVyUGVybWlzc2lvbhISCgpiYWNrZW5kX2lkGAEgASgJEhMKC3Byb3ZpZGVyX2lkGAIgASgJEg8KB2VuYWJsZWQYAyABKAgSNQoMbW9kZWxfYWNjZXNzGAQgASgLMh8uam9rby52MS5Ib3N0ZWRBZ2VudE1vZGVsQWNjZXNzInoKHkhvc3RlZEFnZW50UHJvdmlkZXJNb2RlbEFjY2VzcxISCgpiYWNrZW5kX2lkGAEgASgJEhMKC3Byb3ZpZGVyX2lkGAIgASgJEi8KBmFjY2VzcxgDIAEoCzIfLmpva28udjEuSG9zdGVkQWdlbnRNb2RlbEFjY2VzcyI2ChFIb3N0ZWRBZ2VudExpbWl0cxISCgpwZXJfZGV2aWNlGAEgASgNEg0KBXRvdGFsGAIgASgNIj4KHUhvc3RlZEFnZW50R3Vlc3RIb21lUmV0ZW50aW9uEg8KB2VuYWJsZWQYASABKAgSDAoEZGF5cxgCIAEoESJPChVIb3N0ZWRBZ2VudExpbWl0VXNhZ2USDQoFdG90YWwYASABKA0SDwoHZGV2aWNlcxgCIAEoDRIWCg5tYXhpbXVtX2RldmljZRgDIAEoDSL7AgoTSG9zdGVkQWdlbnRTZXR0aW5ncxIQCghyZXZpc2lvbhgBIAEoBBIeChZyZW1vdGVfY29udHJvbF9lbmFibGVkGAIgASgIEjkKCXByb3ZpZGVycxgDIAMoCzImLmpva28udjEuSG9zdGVkQWdlbnRQcm92aWRlclBlcm1pc3Npb24SKgoGbGltaXRzGAQgASgLMhouam9rby52MS5Ib3N0ZWRBZ2VudExpbWl0cxIZChFsaW1pdHNfb3ZlcnJpZGRlbhgFIAEoCBItCgV1c2FnZRgGIAEoCzIeLmpva28udjEuSG9zdGVkQWdlbnRMaW1pdFVzYWdlEhwKFGlkbGVfcmVsZWFzZV9taW51dGVzGAcgASgNEh0KFXByb3ZpZGVyX2lkbGVfbWludXRlcxgIIAEoDRJEChRndWVzdF9ob21lX3JldGVudGlvbhgJIAEoCzImLmpva28udjEuSG9zdGVkQWdlbnRHdWVzdEhvbWVSZXRlbnRpb24iHwodR2V0SG9zdGVkQWdlbnRTZXR0aW5nc1JlcXVlc3QiUAoeR2V0SG9zdGVkQWdlbnRTZXR0aW5nc1Jlc3BvbnNlEi4KCHNldHRpbmdzGAEgASgLMhwuam9rby52MS5Ib3N0ZWRBZ2VudFNldHRpbmdzIjUKIkhvc3RlZEFnZW50UmVtb3RlQ29udHJvbFBlcm1pc3Npb24SDwoHZW5hYmxlZBgBIAEoCCIYChZIb3N0ZWRBZ2VudFJlc2V0TGltaXRzIvsDCiBVcGRhdGVIb3N0ZWRBZ2VudFNldHRpbmdzUmVxdWVzdBIZChFleHBlY3RlZF9yZXZpc2lvbhgBIAEoBBJFCg5yZW1vdGVfY29udHJvbBgCIAEoCzIrLmpva28udjEuSG9zdGVkQWdlbnRSZW1vdGVDb250cm9sUGVybWlzc2lvbkgAEjoKCHByb3ZpZGVyGAMgASgLMiYuam9rby52MS5Ib3N0ZWRBZ2VudFByb3ZpZGVyUGVybWlzc2lvbkgAEiwKBmxpbWl0cxgEIAEoCzIaLmpva28udjEuSG9zdGVkQWdlbnRMaW1pdHNIABI3CgxyZXNldF9saW1pdHMYBSABKAsyHy5qb2tvLnYxLkhvc3RlZEFnZW50UmVzZXRMaW1pdHNIABI/Cgxtb2RlbF9hY2Nlc3MYBiABKAsyJy5qb2tvLnYxLkhvc3RlZEFnZW50UHJvdmlkZXJNb2RlbEFjY2Vzc0gAEh4KFGlkbGVfcmVsZWFzZV9taW51dGVzGAcgASgNSAASHwoVcHJvdmlkZXJfaWRsZV9taW51dGVzGAggASgNSAASRgoUZ3Vlc3RfaG9tZV9yZXRlbnRpb24YCSABKAsyJi5qb2tvLnYxLkhvc3RlZEFnZW50R3Vlc3RIb21lUmV0ZW50aW9uSABCCAoGdXBkYXRlIlMKIVVwZGF0ZUhvc3RlZEFnZW50U2V0dGluZ3NSZXNwb25zZRIuCghzZXR0aW5ncxgBIAEoCzIcLmpva28udjEuSG9zdGVkQWdlbnRTZXR0aW5ncyI7ChZPcGVuSG9zdGVkQWdlbnRSZXF1ZXN0Eg4KBmZvcm1hdBgBIAEoDRIRCglvcGVuX2pzb24YAiABKAwikgEKF09wZW5Ib3N0ZWRBZ2VudFJlc3BvbnNlEg4KBmZvcm1hdBgBIAEoDRIOCgZydW5faWQYAiABKAkSFAoMdmlydHVhbF9yb290GAMgASgJEkEKEmNhcGFjaXR5X3JlamVjdGlvbhgEIAEoDjIlLmpva28udjEuSG9zdGVkQWdlbnRDYXBhY2l0eVJlamVjdGlvbiJfChZDYWxsSG9zdGVkQWdlbnRSZXF1ZXN0Eg4KBmZvcm1hdBgBIAEoDRIOCgZydW5faWQYAiABKAkSDwoHY2FsbF9pZBgDIAEoCRIUCgxjb21tYW5kX2pzb24YBCABKAwigQEKF0NhbGxIb3N0ZWRBZ2VudFJlc3BvbnNlEg4KBmZvcm1hdBgBIAEoDRITCgtyZXN1bHRfanNvbhgCIAEoDBJBChJjYXBhY2l0eV9yZWplY3Rpb24YAyABKA4yJS5qb2tvLnYxLkhvc3RlZEFnZW50Q2FwYWNpdHlSZWplY3Rpb24iTAoVSG9zdGVkQWdlbnRQb2xsQ3Vyc29yEg4KBnJ1bl9pZBgBIAEoCRINCgVhZnRlchgCIAEoBBIUCgxob2xkc19uYXRpdmUYAyABKAgicwoSSG9zdGVkQWdlbnRQb2xsUnVuEg4KBnJ1bl9pZBgBIAEoCRIOCgZjdXJzb3IYAiABKAQSEAoIZmluaXNoZWQYAyABKAgSEwoLZnJhbWVzX2pzb24YBCABKAwSFgoOaWRsZV9yZWNsYWltZWQYBSABKAgiWgoXUG9sbEhvc3RlZEFnZW50c1JlcXVlc3QSDgoGZm9ybWF0GAEgASgNEi8KB2N1cnNvcnMYAiADKAsyHi5qb2tvLnYxLkhvc3RlZEFnZW50UG9sbEN1cnNvciJVChhQb2xsSG9zdGVkQWdlbnRzUmVzcG9uc2USDgoGZm9ybWF0GAEgASgNEikKBHJ1bnMYAiADKAsyGy5qb2tvLnYxLkhvc3RlZEFnZW50UG9sbFJ1biJiChdSZXBseUhvc3RlZEFnZW50UmVxdWVzdBIOCgZmb3JtYXQYASABKA0SDgoGcnVuX2lkGAIgASgJEhIKCnJlcXVlc3RfaWQYAyABKAkSEwoLcmVzdWx0X2pzb24YBCABKAwiKgoYUmVwbHlIb3N0ZWRBZ2VudFJlc3BvbnNlEg4KBmZvcm1hdBgBIAEoDSJ8Ch5SZWFkSG9zdGVkQWdlbnRBcnRpZmFjdFJlcXVlc3QSDgoGZm9ybWF0GAEgASgNEg4KBnJ1bl9pZBgCIAEoCRITCgthcnRpZmFjdF9pZBgDIAEoCRIOCgZvZmZzZXQYBCABKAQSFQoNbWF4aW11bV9ieXRlcxgFIAEoDSI/Ch9SZWFkSG9zdGVkQWdlbnRBcnRpZmFjdFJlc3BvbnNlEg4KBmZvcm1hdBgBIAEoDRIMCgRkYXRhGAIgASgMIjkKF0Nsb3NlSG9zdGVkQWdlbnRSZXF1ZXN0Eg4KBmZvcm1hdBgBIAEoDRIOCgZydW5faWQYAiABKAkiKgoYQ2xvc2VIb3N0ZWRBZ2VudFJlc3BvbnNlEg4KBmZvcm1hdBgBIAEoDSqQCgoVSG9zdGVkQWdlbnRQZWVyTWV0aG9kEigKJEhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9VTlNQRUNJRklFRBAAEikKJUhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HRVRfU0VUVElOR1MQARIsCihIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfVVBEQVRFX1NFVFRJTkdTEAISIQodSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX09QRU4QAxIhCh1IT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfQ0FMTBAEEiEKHUhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9QT0xMEAUSIgoeSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX1JFUExZEAYSKgomSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX1JFQURfQVJUSUZBQ1QQBxIiCh5IT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfQ0xPU0UQCBIoCiRIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR0VUX0NBVEFMT0cQCRImCiJIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR1JPVVBfR0VUEAoSJwojSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0dST1VQX1BJQ0sQCxInCiNIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR1JPVVBfQ09PTBAMEikKJUhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HUk9VUF9MRUFTRVMQDRIvCitIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR1JPVVBfVVNBR0VfUkVQT1JUEA4SKAokSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0dST1VQX1VTQUdFEA8SMwovSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0dST1VQX1NDSEVEVUxJTkdfU1RBVEUQEBIwCixIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR1VFU1RfUkVMQVlfQ0FUQUxPRxAREi0KKUhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HVUVTVF9SRUxBWV9PUEVOEBISLQopSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0dVRVNUX1JFTEFZX0NBTEwQExItCilIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR1VFU1RfUkVMQVlfUE9MTBAUEi4KKkhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HVUVTVF9SRUxBWV9SRVBMWRAVEjYKMkhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HVUVTVF9SRUxBWV9SRUFEX0FSVElGQUNUEBYSLgoqSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0dVRVNUX1JFTEFZX0NMT1NFEBcSKwonSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0VYVEVOU0lPTl9TWU5DEBgSKwonSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX1dPUktFUl9DQVRBTE9HEBkSKwonSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX1dPUktFUl9DT01NQU5EEBoSLgoqSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX1dPUktFUl9TRVRUTEVNRU5UEBsSKgomSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0hJU1RPUllfUVVFUlkQHCqyAQocSG9zdGVkQWdlbnRDYXBhY2l0eVJlamVjdGlvbhIvCitIT1NURURfQUdFTlRfQ0FQQUNJVFlfUkVKRUNUSU9OX1VOU1BFQ0lGSUVEEAASMAosSE9TVEVEX0FHRU5UX0NBUEFDSVRZX1JFSkVDVElPTl9ERVZJQ0VfTElNSVQQARIvCitIT1NURURfQUdFTlRfQ0FQQUNJVFlfUkVKRUNUSU9OX1RPVEFMX0xJTUlUEAIygAcKEkhvc3RlZEFnZW50U2VydmljZRJmChVHZXRIb3N0ZWRBZ2VudENhdGFsb2cSJS5qb2tvLnYxLkdldEhvc3RlZEFnZW50Q2F0YWxvZ1JlcXVlc3QaJi5qb2tvLnYxLkdldEhvc3RlZEFnZW50Q2F0YWxvZ1Jlc3BvbnNlEmkKFkdldEhvc3RlZEFnZW50U2V0dGluZ3MSJi5qb2tvLnYxLkdldEhvc3RlZEFnZW50U2V0dGluZ3NSZXF1ZXN0Gicuam9rby52MS5HZXRIb3N0ZWRBZ2VudFNldHRpbmdzUmVzcG9uc2UScgoZVXBkYXRlSG9zdGVkQWdlbnRTZXR0aW5ncxIpLmpva28udjEuVXBkYXRlSG9zdGVkQWdlbnRTZXR0aW5nc1JlcXVlc3QaKi5qb2tvLnYxLlVwZGF0ZUhvc3RlZEFnZW50U2V0dGluZ3NSZXNwb25zZRJUCg9PcGVuSG9zdGVkQWdlbnQSHy5qb2tvLnYxLk9wZW5Ib3N0ZWRBZ2VudFJlcXVlc3QaIC5qb2tvLnYxLk9wZW5Ib3N0ZWRBZ2VudFJlc3BvbnNlElQKD0NhbGxIb3N0ZWRBZ2VudBIfLmpva28udjEuQ2FsbEhvc3RlZEFnZW50UmVxdWVzdBogLmpva28udjEuQ2FsbEhvc3RlZEFnZW50UmVzcG9uc2USVwoQUG9sbEhvc3RlZEFnZW50cxIgLmpva28udjEuUG9sbEhvc3RlZEFnZW50c1JlcXVlc3QaIS5qb2tvLnYxLlBvbGxIb3N0ZWRBZ2VudHNSZXNwb25zZRJXChBSZXBseUhvc3RlZEFnZW50EiAuam9rby52MS5SZXBseUhvc3RlZEFnZW50UmVxdWVzdBohLmpva28udjEuUmVwbHlIb3N0ZWRBZ2VudFJlc3BvbnNlEmwKF1JlYWRIb3N0ZWRBZ2VudEFydGlmYWN0Eicuam9rby52MS5SZWFkSG9zdGVkQWdlbnRBcnRpZmFjdFJlcXVlc3QaKC5qb2tvLnYxLlJlYWRIb3N0ZWRBZ2VudEFydGlmYWN0UmVzcG9uc2USVwoQQ2xvc2VIb3N0ZWRBZ2VudBIgLmpva28udjEuQ2xvc2VIb3N0ZWRBZ2VudFJlcXVlc3QaIS5qb2tvLnYxLkNsb3NlSG9zdGVkQWdlbnRSZXNwb25zZWIGcHJvdG8z", [file_joko_v1_model, file_joko_v1_capability, file_joko_v1_provider_group]);
+  fileDesc("Chpqb2tvL3YxL2hvc3RlZF9hZ2VudC5wcm90bxIHam9rby52MSKAAgoZUHJvdmlkZXJTY3JpcHRSZWFkUmVxdWVzdBIPCgdub2RlX2lkGAEgASgJEhIKCmJhY2tlbmRfaWQYAiABKAkSGwoTaW5zdGFuY2VfZ2VuZXJhdGlvbhgDIAEoBBIUCgxwcm92aWRlcl9pZHMYBCADKAkSFwoNc3Vic2NyaXB0aW9ucxgFIAEoCEgAEhEKB2hpc3RvcnkYBiABKAlIABIPCgVncm91cBgHIAEoCUgAEhEKB21lbWJlcnMYCCABKAhIABIyCgZhY2Nlc3MYCSABKAsyIC5qb2tvLnYxLlByb3ZpZGVyU2NyaXB0TWVtYmVyS2V5SABCBwoFcXVlcnkiQQoXUHJvdmlkZXJTY3JpcHRNZW1iZXJLZXkSEwoLcHJvdmlkZXJfaWQYASABKAkSEQoJbWVtYmVyX2lkGAIgASgJIoABChRQcm92aWRlclNjcmlwdFdpbmRvdxIUCgx1c2VkX3BlcmNlbnQYASABKAESGwoOd2luZG93X21pbnV0ZXMYAiABKAFIAIgBARIVCghyZXNldF9hdBgDIAEoAUgBiAEBQhEKD193aW5kb3dfbWludXRlc0ILCglfcmVzZXRfYXQiXAoZUHJvdmlkZXJTY3JpcHRNb2RlbFdpbmRvdxIQCghtb2RlbF9pZBgBIAEoCRItCgZ3aW5kb3cYAiABKAsyHS5qb2tvLnYxLlByb3ZpZGVyU2NyaXB0V2luZG93IoQEChVQcm92aWRlclNjcmlwdEFjY291bnQSEwoLcHJvdmlkZXJfaWQYASABKAkSEwoLdW5hdmFpbGFibGUYAiABKAgSFgoJcGxhbl90eXBlGAMgASgJSACIAQESGgoNbGltaXRfcmVhY2hlZBgEIAEoCEgBiAEBEhcKCnVwZGF0ZWRfYXQYBSABKAFIAogBARI1Cg5wcmltYXJ5X3dpbmRvdxgGIAEoCzIdLmpva28udjEuUHJvdmlkZXJTY3JpcHRXaW5kb3cSNwoQc2Vjb25kYXJ5X3dpbmRvdxgHIAEoCzIdLmpva28udjEuUHJvdmlkZXJTY3JpcHRXaW5kb3cSOQoNbW9kZWxfd2luZG93cxgIIAMoCzIiLmpva28udjEuUHJvdmlkZXJTY3JpcHRNb2RlbFdpbmRvdxITCgZwYXVzZWQYCSABKAhIA4gBARIVCghjYXBhY2l0eRgKIAEoAUgEiAEBEhMKBndlaWdodBgLIAEoAUgFiAEBEh8KEnVubGltaXRlZF9jYXBhY2l0eRgMIAEoCEgGiAEBQgwKCl9wbGFuX3R5cGVCEAoOX2xpbWl0X3JlYWNoZWRCDQoLX3VwZGF0ZWRfYXRCCQoHX3BhdXNlZEILCglfY2FwYWNpdHlCCQoHX3dlaWdodEIVChNfdW5saW1pdGVkX2NhcGFjaXR5IkoKFlByb3ZpZGVyU2NyaXB0QWNjb3VudHMSMAoIYWNjb3VudHMYASADKAsyHi5qb2tvLnYxLlByb3ZpZGVyU2NyaXB0QWNjb3VudCJYChlQcm92aWRlclNjcmlwdEdyb3VwQ29uZmlnEhAKCHN0cmF0ZWd5GAEgASgJEhMKC2F1dG9fc3dpdGNoGAIgASgIEhQKDG1lbWJlcl9jb3VudBgDIAEoDSKPAQoTUHJvdmlkZXJTY3JpcHRHcm91cBITCgtwcm92aWRlcl9pZBgBIAEoCRIvCgdtZW1iZXJzGAIgAygLMh4uam9rby52MS5Qcm92aWRlclNjcmlwdEFjY291bnQSMgoGY29uZmlnGAMgASgLMiIuam9rby52MS5Qcm92aWRlclNjcmlwdEdyb3VwQ29uZmlnIp4DChZQcm92aWRlclNjcmlwdFVzYWdlUm93EgsKA2RheRgBIAEoCRIVCghtb2RlbF9pZBgCIAEoCUgAiAEBEhQKDGlucHV0X3Rva2VucxgDIAEoARIVCg1vdXRwdXRfdG9rZW5zGAQgASgBEhkKEWNhY2hlX3JlYWRfdG9rZW5zGAUgASgBEhoKEmNhY2hlX3dyaXRlX3Rva2VucxgGIAEoARIUCgx0b3RhbF90b2tlbnMYByABKAESEwoLY29zdF9taWNyb3MYCCABKAESFQoNY3VycmVuY3lfY29kZRgJIAEoCRIVCg1jb3N0X2NvbXBsZXRlGAogASgIEhEKCWVzdGltYXRlZBgLIAEoCBISCgV0dXJucxgMIAEoAUgBiAEBEhwKD3Rva2Vuc19jb21wbGV0ZRgNIAEoCEgCiAEBEhUKCGZpcnN0X2F0GA4gASgBSAOIAQESDwoHbGFzdF9hdBgPIAEoAUILCglfbW9kZWxfaWRCCAoGX3R1cm5zQhIKEF90b2tlbnNfY29tcGxldGVCCwoJX2ZpcnN0X2F0Il4KFVByb3ZpZGVyU2NyaXB0SGlzdG9yeRITCgtwcm92aWRlcl9pZBgBIAEoCRIwCgdoaXN0b3J5GAIgAygLMh8uam9rby52MS5Qcm92aWRlclNjcmlwdFVzYWdlUm93Im4KFFByb3ZpZGVyU2NyaXB0TWVtYmVyEhAKCHNoYXJlX2lkGAEgASgJEhMKC3Byb3ZpZGVyX2lkGAIgASgJEhEKCW1lbWJlcl9pZBgDIAEoCRIMCgRuYW1lGAQgASgJEg4KBnN0YXR1cxgFIAEoCSJHChVQcm92aWRlclNjcmlwdE1lbWJlcnMSLgoHbWVtYmVycxgBIAMoCzIdLmpva28udjEuUHJvdmlkZXJTY3JpcHRNZW1iZXIi2gEKGVByb3ZpZGVyU2NyaXB0TW9kZWxBY2Nlc3MSEAoIc2hhcmVfaWQYASABKAkSEwoLcHJvdmlkZXJfaWQYAiABKAkSEQoJbWVtYmVyX2lkGAMgASgJEi8KBm1vZGVscxgEIAEoCzIfLmpva28udjEuSG9zdGVkQWdlbnRNb2RlbEFjY2VzcxI4Cg9wcm92aWRlcl9tb2RlbHMYBSABKAsyHy5qb2tvLnYxLkhvc3RlZEFnZW50TW9kZWxBY2Nlc3MSGAoQYXZhaWxhYmxlX21vZGVscxgGIAMoCSLtAgoaUHJvdmlkZXJTY3JpcHRSZWFkUmVzcG9uc2USDwoHbm9kZV9pZBgBIAEoCRISCgpiYWNrZW5kX2lkGAIgASgJEhsKE2luc3RhbmNlX2dlbmVyYXRpb24YAyABKAQSOAoNc3Vic2NyaXB0aW9ucxgEIAEoCzIfLmpva28udjEuUHJvdmlkZXJTY3JpcHRBY2NvdW50c0gAEjEKB2hpc3RvcnkYBSABKAsyHi5qb2tvLnYxLlByb3ZpZGVyU2NyaXB0SGlzdG9yeUgAEi0KBWdyb3VwGAYgASgLMhwuam9rby52MS5Qcm92aWRlclNjcmlwdEdyb3VwSAASMQoHbWVtYmVycxgHIAEoCzIeLmpva28udjEuUHJvdmlkZXJTY3JpcHRNZW1iZXJzSAASNAoGYWNjZXNzGAggASgLMiIuam9rby52MS5Qcm92aWRlclNjcmlwdE1vZGVsQWNjZXNzSABCCAoGcmVzdWx0IoUBChpIb3N0ZWRBZ2VudEd1ZXN0UmVsYXlTY29wZRIQCghyZWxheV9pZBgBIAEoCRISCgpiYWNrZW5kX2lkGAIgASgJEhMKC3Byb3ZpZGVyX2lkGAMgASgJEhEKCW1vZGVsX2lkcxgEIAMoCRIZChFhcHBsaWNhdGlvbl9ncm91cBgFIAEoCCJ4ChxIb3N0ZWRBZ2VudEd1ZXN0UmVsYXlSZXF1ZXN0EjIKBXNjb3BlGAEgASgLMiMuam9rby52MS5Ib3N0ZWRBZ2VudEd1ZXN0UmVsYXlTY29wZRIVCg1yZXF1ZXN0X2J5dGVzGAIgASgMEg0KBXB1cmdlGAMgASgIIrADChpIb3N0ZWRBZ2VudFByb3ZpZGVyQ2F0YWxvZxITCgtwcm92aWRlcl9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkSIQoZcmVtb3RlX2ludm9jYXRpb25fZW5hYmxlZBgDIAEoCBIRCgljb25uZWN0ZWQYBCABKAgSKAoGbW9kZWxzGAUgAygLMhguam9rby52MS5Nb2RlbERlc2NyaXB0b3ISEwoLYWNjZXNzX2tpbmQYBiABKAkSFgoOYWNjZXNzX3Byb2R1Y3QYByABKAkSLAoFZ3JvdXAYCCABKAsyHS5qb2tvLnYxLlByb3ZpZGVyR3JvdXBTdW1tYXJ5EjUKDG1vZGVsX2FjY2VzcxgJIAEoCzIfLmpva28udjEuSG9zdGVkQWdlbnRNb2RlbEFjY2VzcxIzChFtYW5hZ2VhYmxlX21vZGVscxgKIAMoCzIYLmpva28udjEuTW9kZWxEZXNjcmlwdG9yEiAKGHN1YnNjcmlwdGlvbl9maW5nZXJwcmludBgLIAEoCRIeChZwdWJsaWNfcHJvdmlkZXJfZmFtaWx5GAwgASgJIpYCChlIb3N0ZWRBZ2VudEJhY2tlbmRDYXRhbG9nEhIKCmJhY2tlbmRfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJEjYKCXByb3ZpZGVycxgDIAMoCzIjLmpva28udjEuSG9zdGVkQWdlbnRQcm92aWRlckNhdGFsb2cSKQoMY2FwYWJpbGl0aWVzGAQgAygLMhMuam9rby52MS5DYXBhYmlsaXR5Eg8KB3ZlcnNpb24YBSABKAkSGwoTbmF0aXZlX2FkYXB0ZXJfa2luZBgGIAEoCRIPCgdub2RlX2lkGAcgASgJEhsKE2luc3RhbmNlX2dlbmVyYXRpb24YCCABKAQSEAoIbWF4X3J1bnMYCSABKA0iLgocR2V0SG9zdGVkQWdlbnRDYXRhbG9nUmVxdWVzdBIOCgZmb3JtYXQYASABKA0ihQEKHUdldEhvc3RlZEFnZW50Q2F0YWxvZ1Jlc3BvbnNlEg4KBmZvcm1hdBgBIAEoDRIeChZyZW1vdGVfY29udHJvbF9lbmFibGVkGAIgASgIEjQKCGJhY2tlbmRzGAMgAygLMiIuam9rby52MS5Ib3N0ZWRBZ2VudEJhY2tlbmRDYXRhbG9nIj8KFkhvc3RlZEFnZW50TW9kZWxBY2Nlc3MSEgoKYWxsX21vZGVscxgBIAEoCBIRCgltb2RlbF9pZHMYAiADKAkikAEKHUhvc3RlZEFnZW50UHJvdmlkZXJQZXJtaXNzaW9uEhIKCmJhY2tlbmRfaWQYASABKAkSEwoLcHJvdmlkZXJfaWQYAiABKAkSDwoHZW5hYmxlZBgDIAEoCBI1Cgxtb2RlbF9hY2Nlc3MYBCABKAsyHy5qb2tvLnYxLkhvc3RlZEFnZW50TW9kZWxBY2Nlc3MiegoeSG9zdGVkQWdlbnRQcm92aWRlck1vZGVsQWNjZXNzEhIKCmJhY2tlbmRfaWQYASABKAkSEwoLcHJvdmlkZXJfaWQYAiABKAkSLwoGYWNjZXNzGAMgASgLMh8uam9rby52MS5Ib3N0ZWRBZ2VudE1vZGVsQWNjZXNzIjYKEUhvc3RlZEFnZW50TGltaXRzEhIKCnBlcl9kZXZpY2UYASABKA0SDQoFdG90YWwYAiABKA0iPgodSG9zdGVkQWdlbnRHdWVzdEhvbWVSZXRlbnRpb24SDwoHZW5hYmxlZBgBIAEoCBIMCgRkYXlzGAIgASgRIk8KFUhvc3RlZEFnZW50TGltaXRVc2FnZRINCgV0b3RhbBgBIAEoDRIPCgdkZXZpY2VzGAIgASgNEhYKDm1heGltdW1fZGV2aWNlGAMgASgNIvsCChNIb3N0ZWRBZ2VudFNldHRpbmdzEhAKCHJldmlzaW9uGAEgASgEEh4KFnJlbW90ZV9jb250cm9sX2VuYWJsZWQYAiABKAgSOQoJcHJvdmlkZXJzGAMgAygLMiYuam9rby52MS5Ib3N0ZWRBZ2VudFByb3ZpZGVyUGVybWlzc2lvbhIqCgZsaW1pdHMYBCABKAsyGi5qb2tvLnYxLkhvc3RlZEFnZW50TGltaXRzEhkKEWxpbWl0c19vdmVycmlkZGVuGAUgASgIEi0KBXVzYWdlGAYgASgLMh4uam9rby52MS5Ib3N0ZWRBZ2VudExpbWl0VXNhZ2USHAoUaWRsZV9yZWxlYXNlX21pbnV0ZXMYByABKA0SHQoVcHJvdmlkZXJfaWRsZV9taW51dGVzGAggASgNEkQKFGd1ZXN0X2hvbWVfcmV0ZW50aW9uGAkgASgLMiYuam9rby52MS5Ib3N0ZWRBZ2VudEd1ZXN0SG9tZVJldGVudGlvbiIfCh1HZXRIb3N0ZWRBZ2VudFNldHRpbmdzUmVxdWVzdCJQCh5HZXRIb3N0ZWRBZ2VudFNldHRpbmdzUmVzcG9uc2USLgoIc2V0dGluZ3MYASABKAsyHC5qb2tvLnYxLkhvc3RlZEFnZW50U2V0dGluZ3MiNQoiSG9zdGVkQWdlbnRSZW1vdGVDb250cm9sUGVybWlzc2lvbhIPCgdlbmFibGVkGAEgASgIIhgKFkhvc3RlZEFnZW50UmVzZXRMaW1pdHMi+wMKIFVwZGF0ZUhvc3RlZEFnZW50U2V0dGluZ3NSZXF1ZXN0EhkKEWV4cGVjdGVkX3JldmlzaW9uGAEgASgEEkUKDnJlbW90ZV9jb250cm9sGAIgASgLMisuam9rby52MS5Ib3N0ZWRBZ2VudFJlbW90ZUNvbnRyb2xQZXJtaXNzaW9uSAASOgoIcHJvdmlkZXIYAyABKAsyJi5qb2tvLnYxLkhvc3RlZEFnZW50UHJvdmlkZXJQZXJtaXNzaW9uSAASLAoGbGltaXRzGAQgASgLMhouam9rby52MS5Ib3N0ZWRBZ2VudExpbWl0c0gAEjcKDHJlc2V0X2xpbWl0cxgFIAEoCzIfLmpva28udjEuSG9zdGVkQWdlbnRSZXNldExpbWl0c0gAEj8KDG1vZGVsX2FjY2VzcxgGIAEoCzInLmpva28udjEuSG9zdGVkQWdlbnRQcm92aWRlck1vZGVsQWNjZXNzSAASHgoUaWRsZV9yZWxlYXNlX21pbnV0ZXMYByABKA1IABIfChVwcm92aWRlcl9pZGxlX21pbnV0ZXMYCCABKA1IABJGChRndWVzdF9ob21lX3JldGVudGlvbhgJIAEoCzImLmpva28udjEuSG9zdGVkQWdlbnRHdWVzdEhvbWVSZXRlbnRpb25IAEIICgZ1cGRhdGUiUwohVXBkYXRlSG9zdGVkQWdlbnRTZXR0aW5nc1Jlc3BvbnNlEi4KCHNldHRpbmdzGAEgASgLMhwuam9rby52MS5Ib3N0ZWRBZ2VudFNldHRpbmdzIjsKFk9wZW5Ib3N0ZWRBZ2VudFJlcXVlc3QSDgoGZm9ybWF0GAEgASgNEhEKCW9wZW5fanNvbhgCIAEoDCKSAQoXT3Blbkhvc3RlZEFnZW50UmVzcG9uc2USDgoGZm9ybWF0GAEgASgNEg4KBnJ1bl9pZBgCIAEoCRIUCgx2aXJ0dWFsX3Jvb3QYAyABKAkSQQoSY2FwYWNpdHlfcmVqZWN0aW9uGAQgASgOMiUuam9rby52MS5Ib3N0ZWRBZ2VudENhcGFjaXR5UmVqZWN0aW9uIl8KFkNhbGxIb3N0ZWRBZ2VudFJlcXVlc3QSDgoGZm9ybWF0GAEgASgNEg4KBnJ1bl9pZBgCIAEoCRIPCgdjYWxsX2lkGAMgASgJEhQKDGNvbW1hbmRfanNvbhgEIAEoDCKBAQoXQ2FsbEhvc3RlZEFnZW50UmVzcG9uc2USDgoGZm9ybWF0GAEgASgNEhMKC3Jlc3VsdF9qc29uGAIgASgMEkEKEmNhcGFjaXR5X3JlamVjdGlvbhgDIAEoDjIlLmpva28udjEuSG9zdGVkQWdlbnRDYXBhY2l0eVJlamVjdGlvbiJMChVIb3N0ZWRBZ2VudFBvbGxDdXJzb3ISDgoGcnVuX2lkGAEgASgJEg0KBWFmdGVyGAIgASgEEhQKDGhvbGRzX25hdGl2ZRgDIAEoCCJzChJIb3N0ZWRBZ2VudFBvbGxSdW4SDgoGcnVuX2lkGAEgASgJEg4KBmN1cnNvchgCIAEoBBIQCghmaW5pc2hlZBgDIAEoCBITCgtmcmFtZXNfanNvbhgEIAEoDBIWCg5pZGxlX3JlY2xhaW1lZBgFIAEoCCJaChdQb2xsSG9zdGVkQWdlbnRzUmVxdWVzdBIOCgZmb3JtYXQYASABKA0SLwoHY3Vyc29ycxgCIAMoCzIeLmpva28udjEuSG9zdGVkQWdlbnRQb2xsQ3Vyc29yIlUKGFBvbGxIb3N0ZWRBZ2VudHNSZXNwb25zZRIOCgZmb3JtYXQYASABKA0SKQoEcnVucxgCIAMoCzIbLmpva28udjEuSG9zdGVkQWdlbnRQb2xsUnVuImIKF1JlcGx5SG9zdGVkQWdlbnRSZXF1ZXN0Eg4KBmZvcm1hdBgBIAEoDRIOCgZydW5faWQYAiABKAkSEgoKcmVxdWVzdF9pZBgDIAEoCRITCgtyZXN1bHRfanNvbhgEIAEoDCIqChhSZXBseUhvc3RlZEFnZW50UmVzcG9uc2USDgoGZm9ybWF0GAEgASgNInwKHlJlYWRIb3N0ZWRBZ2VudEFydGlmYWN0UmVxdWVzdBIOCgZmb3JtYXQYASABKA0SDgoGcnVuX2lkGAIgASgJEhMKC2FydGlmYWN0X2lkGAMgASgJEg4KBm9mZnNldBgEIAEoBBIVCg1tYXhpbXVtX2J5dGVzGAUgASgNIj8KH1JlYWRIb3N0ZWRBZ2VudEFydGlmYWN0UmVzcG9uc2USDgoGZm9ybWF0GAEgASgNEgwKBGRhdGEYAiABKAwiOQoXQ2xvc2VIb3N0ZWRBZ2VudFJlcXVlc3QSDgoGZm9ybWF0GAEgASgNEg4KBnJ1bl9pZBgCIAEoCSIqChhDbG9zZUhvc3RlZEFnZW50UmVzcG9uc2USDgoGZm9ybWF0GAEgASgNKsMKChVIb3N0ZWRBZ2VudFBlZXJNZXRob2QSKAokSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX1VOU1BFQ0lGSUVEEAASKQolSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0dFVF9TRVRUSU5HUxABEiwKKEhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9VUERBVEVfU0VUVElOR1MQAhIhCh1IT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfT1BFThADEiEKHUhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9DQUxMEAQSIQodSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX1BPTEwQBRIiCh5IT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfUkVQTFkQBhIqCiZIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfUkVBRF9BUlRJRkFDVBAHEiIKHkhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9DTE9TRRAIEigKJEhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HRVRfQ0FUQUxPRxAJEiYKIkhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HUk9VUF9HRVQQChInCiNIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR1JPVVBfUElDSxALEicKI0hPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HUk9VUF9DT09MEAwSKQolSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0dST1VQX0xFQVNFUxANEi8KK0hPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HUk9VUF9VU0FHRV9SRVBPUlQQDhIoCiRIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR1JPVVBfVVNBR0UQDxIzCi9IT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR1JPVVBfU0NIRURVTElOR19TVEFURRAQEjAKLEhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HVUVTVF9SRUxBWV9DQVRBTE9HEBESLQopSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0dVRVNUX1JFTEFZX09QRU4QEhItCilIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR1VFU1RfUkVMQVlfQ0FMTBATEi0KKUhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9HVUVTVF9SRUxBWV9QT0xMEBQSLgoqSE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0dVRVNUX1JFTEFZX1JFUExZEBUSNgoySE9TVEVEX0FHRU5UX1BFRVJfTUVUSE9EX0dVRVNUX1JFTEFZX1JFQURfQVJUSUZBQ1QQFhIuCipIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfR1VFU1RfUkVMQVlfQ0xPU0UQFxIrCidIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfRVhURU5TSU9OX1NZTkMQGBIrCidIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfV09SS0VSX0NBVEFMT0cQGRIrCidIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfV09SS0VSX0NPTU1BTkQQGhIuCipIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfV09SS0VSX1NFVFRMRU1FTlQQGxIqCiZIT1NURURfQUdFTlRfUEVFUl9NRVRIT0RfSElTVE9SWV9RVUVSWRAcEjEKLUhPU1RFRF9BR0VOVF9QRUVSX01FVEhPRF9QUk9WSURFUl9TQ1JJUFRfUkVBRBAdKrIBChxIb3N0ZWRBZ2VudENhcGFjaXR5UmVqZWN0aW9uEi8KK0hPU1RFRF9BR0VOVF9DQVBBQ0lUWV9SRUpFQ1RJT05fVU5TUEVDSUZJRUQQABIwCixIT1NURURfQUdFTlRfQ0FQQUNJVFlfUkVKRUNUSU9OX0RFVklDRV9MSU1JVBABEi8KK0hPU1RFRF9BR0VOVF9DQVBBQ0lUWV9SRUpFQ1RJT05fVE9UQUxfTElNSVQQAjKABwoSSG9zdGVkQWdlbnRTZXJ2aWNlEmYKFUdldEhvc3RlZEFnZW50Q2F0YWxvZxIlLmpva28udjEuR2V0SG9zdGVkQWdlbnRDYXRhbG9nUmVxdWVzdBomLmpva28udjEuR2V0SG9zdGVkQWdlbnRDYXRhbG9nUmVzcG9uc2USaQoWR2V0SG9zdGVkQWdlbnRTZXR0aW5ncxImLmpva28udjEuR2V0SG9zdGVkQWdlbnRTZXR0aW5nc1JlcXVlc3QaJy5qb2tvLnYxLkdldEhvc3RlZEFnZW50U2V0dGluZ3NSZXNwb25zZRJyChlVcGRhdGVIb3N0ZWRBZ2VudFNldHRpbmdzEikuam9rby52MS5VcGRhdGVIb3N0ZWRBZ2VudFNldHRpbmdzUmVxdWVzdBoqLmpva28udjEuVXBkYXRlSG9zdGVkQWdlbnRTZXR0aW5nc1Jlc3BvbnNlElQKD09wZW5Ib3N0ZWRBZ2VudBIfLmpva28udjEuT3Blbkhvc3RlZEFnZW50UmVxdWVzdBogLmpva28udjEuT3Blbkhvc3RlZEFnZW50UmVzcG9uc2USVAoPQ2FsbEhvc3RlZEFnZW50Eh8uam9rby52MS5DYWxsSG9zdGVkQWdlbnRSZXF1ZXN0GiAuam9rby52MS5DYWxsSG9zdGVkQWdlbnRSZXNwb25zZRJXChBQb2xsSG9zdGVkQWdlbnRzEiAuam9rby52MS5Qb2xsSG9zdGVkQWdlbnRzUmVxdWVzdBohLmpva28udjEuUG9sbEhvc3RlZEFnZW50c1Jlc3BvbnNlElcKEFJlcGx5SG9zdGVkQWdlbnQSIC5qb2tvLnYxLlJlcGx5SG9zdGVkQWdlbnRSZXF1ZXN0GiEuam9rby52MS5SZXBseUhvc3RlZEFnZW50UmVzcG9uc2USbAoXUmVhZEhvc3RlZEFnZW50QXJ0aWZhY3QSJy5qb2tvLnYxLlJlYWRIb3N0ZWRBZ2VudEFydGlmYWN0UmVxdWVzdBooLmpva28udjEuUmVhZEhvc3RlZEFnZW50QXJ0aWZhY3RSZXNwb25zZRJXChBDbG9zZUhvc3RlZEFnZW50EiAuam9rby52MS5DbG9zZUhvc3RlZEFnZW50UmVxdWVzdBohLmpva28udjEuQ2xvc2VIb3N0ZWRBZ2VudFJlc3BvbnNlYgZwcm90bzM", [file_joko_v1_model, file_joko_v1_capability, file_joko_v1_provider_group]);
+
+/**
+ * DevicePeer-only owner view. There is no script body, arbitrary method
+ * name, account identity, invitation or credential in either direction.
+ *
+ * @generated from message joko.v1.ProviderScriptReadRequest
+ */
+export type ProviderScriptReadRequest = Message<"joko.v1.ProviderScriptReadRequest"> & {
+  /**
+   * @generated from field: string node_id = 1;
+   */
+  nodeId: string;
+
+  /**
+   * @generated from field: string backend_id = 2;
+   */
+  backendId: string;
+
+  /**
+   * @generated from field: uint64 instance_generation = 3;
+   */
+  instanceGeneration: bigint;
+
+  /**
+   * @generated from field: repeated string provider_ids = 4;
+   */
+  providerIds: string[];
+
+  /**
+   * @generated from oneof joko.v1.ProviderScriptReadRequest.query
+   */
+  query: {
+    /**
+     * @generated from field: bool subscriptions = 5;
+     */
+    value: boolean;
+    case: "subscriptions";
+  } | {
+    /**
+     * @generated from field: string history = 6;
+     */
+    value: string;
+    case: "history";
+  } | {
+    /**
+     * @generated from field: string group = 7;
+     */
+    value: string;
+    case: "group";
+  } | {
+    /**
+     * @generated from field: bool members = 8;
+     */
+    value: boolean;
+    case: "members";
+  } | {
+    /**
+     * @generated from field: joko.v1.ProviderScriptMemberKey access = 9;
+     */
+    value: ProviderScriptMemberKey;
+    case: "access";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptReadRequest.
+ * Use `create(ProviderScriptReadRequestSchema)` to create a new message.
+ */
+export const ProviderScriptReadRequestSchema: GenMessage<ProviderScriptReadRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 0);
+
+/**
+ * @generated from message joko.v1.ProviderScriptMemberKey
+ */
+export type ProviderScriptMemberKey = Message<"joko.v1.ProviderScriptMemberKey"> & {
+  /**
+   * @generated from field: string provider_id = 1;
+   */
+  providerId: string;
+
+  /**
+   * @generated from field: string member_id = 2;
+   */
+  memberId: string;
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptMemberKey.
+ * Use `create(ProviderScriptMemberKeySchema)` to create a new message.
+ */
+export const ProviderScriptMemberKeySchema: GenMessage<ProviderScriptMemberKey> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 1);
+
+/**
+ * @generated from message joko.v1.ProviderScriptWindow
+ */
+export type ProviderScriptWindow = Message<"joko.v1.ProviderScriptWindow"> & {
+  /**
+   * @generated from field: double used_percent = 1;
+   */
+  usedPercent: number;
+
+  /**
+   * @generated from field: optional double window_minutes = 2;
+   */
+  windowMinutes?: number | undefined;
+
+  /**
+   * @generated from field: optional double reset_at = 3;
+   */
+  resetAt?: number | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptWindow.
+ * Use `create(ProviderScriptWindowSchema)` to create a new message.
+ */
+export const ProviderScriptWindowSchema: GenMessage<ProviderScriptWindow> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 2);
+
+/**
+ * @generated from message joko.v1.ProviderScriptModelWindow
+ */
+export type ProviderScriptModelWindow = Message<"joko.v1.ProviderScriptModelWindow"> & {
+  /**
+   * @generated from field: string model_id = 1;
+   */
+  modelId: string;
+
+  /**
+   * @generated from field: joko.v1.ProviderScriptWindow window = 2;
+   */
+  window?: ProviderScriptWindow | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptModelWindow.
+ * Use `create(ProviderScriptModelWindowSchema)` to create a new message.
+ */
+export const ProviderScriptModelWindowSchema: GenMessage<ProviderScriptModelWindow> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 3);
+
+/**
+ * @generated from message joko.v1.ProviderScriptAccount
+ */
+export type ProviderScriptAccount = Message<"joko.v1.ProviderScriptAccount"> & {
+  /**
+   * @generated from field: string provider_id = 1;
+   */
+  providerId: string;
+
+  /**
+   * @generated from field: bool unavailable = 2;
+   */
+  unavailable: boolean;
+
+  /**
+   * @generated from field: optional string plan_type = 3;
+   */
+  planType?: string | undefined;
+
+  /**
+   * @generated from field: optional bool limit_reached = 4;
+   */
+  limitReached?: boolean | undefined;
+
+  /**
+   * @generated from field: optional double updated_at = 5;
+   */
+  updatedAt?: number | undefined;
+
+  /**
+   * @generated from field: joko.v1.ProviderScriptWindow primary_window = 6;
+   */
+  primaryWindow?: ProviderScriptWindow | undefined;
+
+  /**
+   * @generated from field: joko.v1.ProviderScriptWindow secondary_window = 7;
+   */
+  secondaryWindow?: ProviderScriptWindow | undefined;
+
+  /**
+   * @generated from field: repeated joko.v1.ProviderScriptModelWindow model_windows = 8;
+   */
+  modelWindows: ProviderScriptModelWindow[];
+
+  /**
+   * @generated from field: optional bool paused = 9;
+   */
+  paused?: boolean | undefined;
+
+  /**
+   * @generated from field: optional double capacity = 10;
+   */
+  capacity?: number | undefined;
+
+  /**
+   * @generated from field: optional double weight = 11;
+   */
+  weight?: number | undefined;
+
+  /**
+   * @generated from field: optional bool unlimited_capacity = 12;
+   */
+  unlimitedCapacity?: boolean | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptAccount.
+ * Use `create(ProviderScriptAccountSchema)` to create a new message.
+ */
+export const ProviderScriptAccountSchema: GenMessage<ProviderScriptAccount> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 4);
+
+/**
+ * @generated from message joko.v1.ProviderScriptAccounts
+ */
+export type ProviderScriptAccounts = Message<"joko.v1.ProviderScriptAccounts"> & {
+  /**
+   * @generated from field: repeated joko.v1.ProviderScriptAccount accounts = 1;
+   */
+  accounts: ProviderScriptAccount[];
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptAccounts.
+ * Use `create(ProviderScriptAccountsSchema)` to create a new message.
+ */
+export const ProviderScriptAccountsSchema: GenMessage<ProviderScriptAccounts> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 5);
+
+/**
+ * @generated from message joko.v1.ProviderScriptGroupConfig
+ */
+export type ProviderScriptGroupConfig = Message<"joko.v1.ProviderScriptGroupConfig"> & {
+  /**
+   * @generated from field: string strategy = 1;
+   */
+  strategy: string;
+
+  /**
+   * @generated from field: bool auto_switch = 2;
+   */
+  autoSwitch: boolean;
+
+  /**
+   * @generated from field: uint32 member_count = 3;
+   */
+  memberCount: number;
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptGroupConfig.
+ * Use `create(ProviderScriptGroupConfigSchema)` to create a new message.
+ */
+export const ProviderScriptGroupConfigSchema: GenMessage<ProviderScriptGroupConfig> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 6);
+
+/**
+ * @generated from message joko.v1.ProviderScriptGroup
+ */
+export type ProviderScriptGroup = Message<"joko.v1.ProviderScriptGroup"> & {
+  /**
+   * @generated from field: string provider_id = 1;
+   */
+  providerId: string;
+
+  /**
+   * @generated from field: repeated joko.v1.ProviderScriptAccount members = 2;
+   */
+  members: ProviderScriptAccount[];
+
+  /**
+   * @generated from field: joko.v1.ProviderScriptGroupConfig config = 3;
+   */
+  config?: ProviderScriptGroupConfig | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptGroup.
+ * Use `create(ProviderScriptGroupSchema)` to create a new message.
+ */
+export const ProviderScriptGroupSchema: GenMessage<ProviderScriptGroup> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 7);
+
+/**
+ * @generated from message joko.v1.ProviderScriptUsageRow
+ */
+export type ProviderScriptUsageRow = Message<"joko.v1.ProviderScriptUsageRow"> & {
+  /**
+   * @generated from field: string day = 1;
+   */
+  day: string;
+
+  /**
+   * @generated from field: optional string model_id = 2;
+   */
+  modelId?: string | undefined;
+
+  /**
+   * @generated from field: double input_tokens = 3;
+   */
+  inputTokens: number;
+
+  /**
+   * @generated from field: double output_tokens = 4;
+   */
+  outputTokens: number;
+
+  /**
+   * @generated from field: double cache_read_tokens = 5;
+   */
+  cacheReadTokens: number;
+
+  /**
+   * @generated from field: double cache_write_tokens = 6;
+   */
+  cacheWriteTokens: number;
+
+  /**
+   * @generated from field: double total_tokens = 7;
+   */
+  totalTokens: number;
+
+  /**
+   * @generated from field: double cost_micros = 8;
+   */
+  costMicros: number;
+
+  /**
+   * @generated from field: string currency_code = 9;
+   */
+  currencyCode: string;
+
+  /**
+   * @generated from field: bool cost_complete = 10;
+   */
+  costComplete: boolean;
+
+  /**
+   * @generated from field: bool estimated = 11;
+   */
+  estimated: boolean;
+
+  /**
+   * @generated from field: optional double turns = 12;
+   */
+  turns?: number | undefined;
+
+  /**
+   * @generated from field: optional bool tokens_complete = 13;
+   */
+  tokensComplete?: boolean | undefined;
+
+  /**
+   * @generated from field: optional double first_at = 14;
+   */
+  firstAt?: number | undefined;
+
+  /**
+   * @generated from field: double last_at = 15;
+   */
+  lastAt: number;
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptUsageRow.
+ * Use `create(ProviderScriptUsageRowSchema)` to create a new message.
+ */
+export const ProviderScriptUsageRowSchema: GenMessage<ProviderScriptUsageRow> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 8);
+
+/**
+ * @generated from message joko.v1.ProviderScriptHistory
+ */
+export type ProviderScriptHistory = Message<"joko.v1.ProviderScriptHistory"> & {
+  /**
+   * @generated from field: string provider_id = 1;
+   */
+  providerId: string;
+
+  /**
+   * @generated from field: repeated joko.v1.ProviderScriptUsageRow history = 2;
+   */
+  history: ProviderScriptUsageRow[];
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptHistory.
+ * Use `create(ProviderScriptHistorySchema)` to create a new message.
+ */
+export const ProviderScriptHistorySchema: GenMessage<ProviderScriptHistory> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 9);
+
+/**
+ * @generated from message joko.v1.ProviderScriptMember
+ */
+export type ProviderScriptMember = Message<"joko.v1.ProviderScriptMember"> & {
+  /**
+   * @generated from field: string share_id = 1;
+   */
+  shareId: string;
+
+  /**
+   * @generated from field: string provider_id = 2;
+   */
+  providerId: string;
+
+  /**
+   * @generated from field: string member_id = 3;
+   */
+  memberId: string;
+
+  /**
+   * @generated from field: string name = 4;
+   */
+  name: string;
+
+  /**
+   * @generated from field: string status = 5;
+   */
+  status: string;
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptMember.
+ * Use `create(ProviderScriptMemberSchema)` to create a new message.
+ */
+export const ProviderScriptMemberSchema: GenMessage<ProviderScriptMember> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 10);
+
+/**
+ * @generated from message joko.v1.ProviderScriptMembers
+ */
+export type ProviderScriptMembers = Message<"joko.v1.ProviderScriptMembers"> & {
+  /**
+   * @generated from field: repeated joko.v1.ProviderScriptMember members = 1;
+   */
+  members: ProviderScriptMember[];
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptMembers.
+ * Use `create(ProviderScriptMembersSchema)` to create a new message.
+ */
+export const ProviderScriptMembersSchema: GenMessage<ProviderScriptMembers> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 11);
+
+/**
+ * @generated from message joko.v1.ProviderScriptModelAccess
+ */
+export type ProviderScriptModelAccess = Message<"joko.v1.ProviderScriptModelAccess"> & {
+  /**
+   * @generated from field: string share_id = 1;
+   */
+  shareId: string;
+
+  /**
+   * @generated from field: string provider_id = 2;
+   */
+  providerId: string;
+
+  /**
+   * @generated from field: string member_id = 3;
+   */
+  memberId: string;
+
+  /**
+   * @generated from field: joko.v1.HostedAgentModelAccess models = 4;
+   */
+  models?: HostedAgentModelAccess | undefined;
+
+  /**
+   * @generated from field: joko.v1.HostedAgentModelAccess provider_models = 5;
+   */
+  providerModels?: HostedAgentModelAccess | undefined;
+
+  /**
+   * @generated from field: repeated string available_models = 6;
+   */
+  availableModels: string[];
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptModelAccess.
+ * Use `create(ProviderScriptModelAccessSchema)` to create a new message.
+ */
+export const ProviderScriptModelAccessSchema: GenMessage<ProviderScriptModelAccess> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 12);
+
+/**
+ * @generated from message joko.v1.ProviderScriptReadResponse
+ */
+export type ProviderScriptReadResponse = Message<"joko.v1.ProviderScriptReadResponse"> & {
+  /**
+   * @generated from field: string node_id = 1;
+   */
+  nodeId: string;
+
+  /**
+   * @generated from field: string backend_id = 2;
+   */
+  backendId: string;
+
+  /**
+   * @generated from field: uint64 instance_generation = 3;
+   */
+  instanceGeneration: bigint;
+
+  /**
+   * @generated from oneof joko.v1.ProviderScriptReadResponse.result
+   */
+  result: {
+    /**
+     * @generated from field: joko.v1.ProviderScriptAccounts subscriptions = 4;
+     */
+    value: ProviderScriptAccounts;
+    case: "subscriptions";
+  } | {
+    /**
+     * @generated from field: joko.v1.ProviderScriptHistory history = 5;
+     */
+    value: ProviderScriptHistory;
+    case: "history";
+  } | {
+    /**
+     * @generated from field: joko.v1.ProviderScriptGroup group = 6;
+     */
+    value: ProviderScriptGroup;
+    case: "group";
+  } | {
+    /**
+     * @generated from field: joko.v1.ProviderScriptMembers members = 7;
+     */
+    value: ProviderScriptMembers;
+    case: "members";
+  } | {
+    /**
+     * @generated from field: joko.v1.ProviderScriptModelAccess access = 8;
+     */
+    value: ProviderScriptModelAccess;
+    case: "access";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message joko.v1.ProviderScriptReadResponse.
+ * Use `create(ProviderScriptReadResponseSchema)` to create a new message.
+ */
+export const ProviderScriptReadResponseSchema: GenMessage<ProviderScriptReadResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_hosted_agent, 13);
 
 /**
  * Only the authenticated private Device route accepts this envelope. The group
@@ -60,7 +611,7 @@ export type HostedAgentGuestRelayScope = Message<"joko.v1.HostedAgentGuestRelayS
  * Use `create(HostedAgentGuestRelayScopeSchema)` to create a new message.
  */
 export const HostedAgentGuestRelayScopeSchema: GenMessage<HostedAgentGuestRelayScope> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 0);
+  messageDesc(file_joko_v1_hosted_agent, 14);
 
 /**
  * @generated from message joko.v1.HostedAgentGuestRelayRequest
@@ -90,7 +641,7 @@ export type HostedAgentGuestRelayRequest = Message<"joko.v1.HostedAgentGuestRela
  * Use `create(HostedAgentGuestRelayRequestSchema)` to create a new message.
  */
 export const HostedAgentGuestRelayRequestSchema: GenMessage<HostedAgentGuestRelayRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 1);
+  messageDesc(file_joko_v1_hosted_agent, 15);
 
 /**
  * A complete, credential-free view of actual native factories on this node.
@@ -172,7 +723,7 @@ export type HostedAgentProviderCatalog = Message<"joko.v1.HostedAgentProviderCat
  * Use `create(HostedAgentProviderCatalogSchema)` to create a new message.
  */
 export const HostedAgentProviderCatalogSchema: GenMessage<HostedAgentProviderCatalog> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 2);
+  messageDesc(file_joko_v1_hosted_agent, 16);
 
 /**
  * @generated from message joko.v1.HostedAgentBackendCatalog
@@ -236,7 +787,7 @@ export type HostedAgentBackendCatalog = Message<"joko.v1.HostedAgentBackendCatal
  * Use `create(HostedAgentBackendCatalogSchema)` to create a new message.
  */
 export const HostedAgentBackendCatalogSchema: GenMessage<HostedAgentBackendCatalog> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 3);
+  messageDesc(file_joko_v1_hosted_agent, 17);
 
 /**
  * @generated from message joko.v1.GetHostedAgentCatalogRequest
@@ -253,7 +804,7 @@ export type GetHostedAgentCatalogRequest = Message<"joko.v1.GetHostedAgentCatalo
  * Use `create(GetHostedAgentCatalogRequestSchema)` to create a new message.
  */
 export const GetHostedAgentCatalogRequestSchema: GenMessage<GetHostedAgentCatalogRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 4);
+  messageDesc(file_joko_v1_hosted_agent, 18);
 
 /**
  * @generated from message joko.v1.GetHostedAgentCatalogResponse
@@ -280,7 +831,7 @@ export type GetHostedAgentCatalogResponse = Message<"joko.v1.GetHostedAgentCatal
  * Use `create(GetHostedAgentCatalogResponseSchema)` to create a new message.
  */
 export const GetHostedAgentCatalogResponseSchema: GenMessage<GetHostedAgentCatalogResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 5);
+  messageDesc(file_joko_v1_hosted_agent, 19);
 
 /**
  * An explicit empty selection denies every model. all_models also includes
@@ -305,7 +856,7 @@ export type HostedAgentModelAccess = Message<"joko.v1.HostedAgentModelAccess"> &
  * Use `create(HostedAgentModelAccessSchema)` to create a new message.
  */
 export const HostedAgentModelAccessSchema: GenMessage<HostedAgentModelAccess> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 6);
+  messageDesc(file_joko_v1_hosted_agent, 20);
 
 /**
  * @generated from message joko.v1.HostedAgentProviderPermission
@@ -337,7 +888,7 @@ export type HostedAgentProviderPermission = Message<"joko.v1.HostedAgentProvider
  * Use `create(HostedAgentProviderPermissionSchema)` to create a new message.
  */
 export const HostedAgentProviderPermissionSchema: GenMessage<HostedAgentProviderPermission> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 7);
+  messageDesc(file_joko_v1_hosted_agent, 21);
 
 /**
  * @generated from message joko.v1.HostedAgentProviderModelAccess
@@ -364,7 +915,7 @@ export type HostedAgentProviderModelAccess = Message<"joko.v1.HostedAgentProvide
  * Use `create(HostedAgentProviderModelAccessSchema)` to create a new message.
  */
 export const HostedAgentProviderModelAccessSchema: GenMessage<HostedAgentProviderModelAccess> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 8);
+  messageDesc(file_joko_v1_hosted_agent, 22);
 
 /**
  * @generated from message joko.v1.HostedAgentLimits
@@ -386,7 +937,7 @@ export type HostedAgentLimits = Message<"joko.v1.HostedAgentLimits"> & {
  * Use `create(HostedAgentLimitsSchema)` to create a new message.
  */
 export const HostedAgentLimitsSchema: GenMessage<HostedAgentLimits> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 9);
+  messageDesc(file_joko_v1_hosted_agent, 23);
 
 /**
  * Optional on older hosts. Disabled by default (-1). Enabled days are 1..3650.
@@ -410,7 +961,7 @@ export type HostedAgentGuestHomeRetention = Message<"joko.v1.HostedAgentGuestHom
  * Use `create(HostedAgentGuestHomeRetentionSchema)` to create a new message.
  */
 export const HostedAgentGuestHomeRetentionSchema: GenMessage<HostedAgentGuestHomeRetention> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 10);
+  messageDesc(file_joko_v1_hosted_agent, 24);
 
 /**
  * @generated from message joko.v1.HostedAgentLimitUsage
@@ -437,7 +988,7 @@ export type HostedAgentLimitUsage = Message<"joko.v1.HostedAgentLimitUsage"> & {
  * Use `create(HostedAgentLimitUsageSchema)` to create a new message.
  */
 export const HostedAgentLimitUsageSchema: GenMessage<HostedAgentLimitUsage> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 11);
+  messageDesc(file_joko_v1_hosted_agent, 25);
 
 /**
  * @generated from message joko.v1.HostedAgentSettings
@@ -499,7 +1050,7 @@ export type HostedAgentSettings = Message<"joko.v1.HostedAgentSettings"> & {
  * Use `create(HostedAgentSettingsSchema)` to create a new message.
  */
 export const HostedAgentSettingsSchema: GenMessage<HostedAgentSettings> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 12);
+  messageDesc(file_joko_v1_hosted_agent, 26);
 
 /**
  * @generated from message joko.v1.GetHostedAgentSettingsRequest
@@ -512,7 +1063,7 @@ export type GetHostedAgentSettingsRequest = Message<"joko.v1.GetHostedAgentSetti
  * Use `create(GetHostedAgentSettingsRequestSchema)` to create a new message.
  */
 export const GetHostedAgentSettingsRequestSchema: GenMessage<GetHostedAgentSettingsRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 13);
+  messageDesc(file_joko_v1_hosted_agent, 27);
 
 /**
  * @generated from message joko.v1.GetHostedAgentSettingsResponse
@@ -529,7 +1080,7 @@ export type GetHostedAgentSettingsResponse = Message<"joko.v1.GetHostedAgentSett
  * Use `create(GetHostedAgentSettingsResponseSchema)` to create a new message.
  */
 export const GetHostedAgentSettingsResponseSchema: GenMessage<GetHostedAgentSettingsResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 14);
+  messageDesc(file_joko_v1_hosted_agent, 28);
 
 /**
  * @generated from message joko.v1.HostedAgentRemoteControlPermission
@@ -546,7 +1097,7 @@ export type HostedAgentRemoteControlPermission = Message<"joko.v1.HostedAgentRem
  * Use `create(HostedAgentRemoteControlPermissionSchema)` to create a new message.
  */
 export const HostedAgentRemoteControlPermissionSchema: GenMessage<HostedAgentRemoteControlPermission> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 15);
+  messageDesc(file_joko_v1_hosted_agent, 29);
 
 /**
  * @generated from message joko.v1.HostedAgentResetLimits
@@ -559,7 +1110,7 @@ export type HostedAgentResetLimits = Message<"joko.v1.HostedAgentResetLimits"> &
  * Use `create(HostedAgentResetLimitsSchema)` to create a new message.
  */
 export const HostedAgentResetLimitsSchema: GenMessage<HostedAgentResetLimits> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 16);
+  messageDesc(file_joko_v1_hosted_agent, 30);
 
 /**
  * @generated from message joko.v1.UpdateHostedAgentSettingsRequest
@@ -629,7 +1180,7 @@ export type UpdateHostedAgentSettingsRequest = Message<"joko.v1.UpdateHostedAgen
  * Use `create(UpdateHostedAgentSettingsRequestSchema)` to create a new message.
  */
 export const UpdateHostedAgentSettingsRequestSchema: GenMessage<UpdateHostedAgentSettingsRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 17);
+  messageDesc(file_joko_v1_hosted_agent, 31);
 
 /**
  * @generated from message joko.v1.UpdateHostedAgentSettingsResponse
@@ -646,7 +1197,7 @@ export type UpdateHostedAgentSettingsResponse = Message<"joko.v1.UpdateHostedAge
  * Use `create(UpdateHostedAgentSettingsResponseSchema)` to create a new message.
  */
 export const UpdateHostedAgentSettingsResponseSchema: GenMessage<UpdateHostedAgentSettingsResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 18);
+  messageDesc(file_joko_v1_hosted_agent, 32);
 
 /**
  * Native Adapter values use the closed current-v1 codec at the service boundary.
@@ -672,7 +1223,7 @@ export type OpenHostedAgentRequest = Message<"joko.v1.OpenHostedAgentRequest"> &
  * Use `create(OpenHostedAgentRequestSchema)` to create a new message.
  */
 export const OpenHostedAgentRequestSchema: GenMessage<OpenHostedAgentRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 19);
+  messageDesc(file_joko_v1_hosted_agent, 33);
 
 /**
  * @generated from message joko.v1.OpenHostedAgentResponse
@@ -704,7 +1255,7 @@ export type OpenHostedAgentResponse = Message<"joko.v1.OpenHostedAgentResponse">
  * Use `create(OpenHostedAgentResponseSchema)` to create a new message.
  */
 export const OpenHostedAgentResponseSchema: GenMessage<OpenHostedAgentResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 20);
+  messageDesc(file_joko_v1_hosted_agent, 34);
 
 /**
  * @generated from message joko.v1.CallHostedAgentRequest
@@ -736,7 +1287,7 @@ export type CallHostedAgentRequest = Message<"joko.v1.CallHostedAgentRequest"> &
  * Use `create(CallHostedAgentRequestSchema)` to create a new message.
  */
 export const CallHostedAgentRequestSchema: GenMessage<CallHostedAgentRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 21);
+  messageDesc(file_joko_v1_hosted_agent, 35);
 
 /**
  * @generated from message joko.v1.CallHostedAgentResponse
@@ -763,7 +1314,7 @@ export type CallHostedAgentResponse = Message<"joko.v1.CallHostedAgentResponse">
  * Use `create(CallHostedAgentResponseSchema)` to create a new message.
  */
 export const CallHostedAgentResponseSchema: GenMessage<CallHostedAgentResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 22);
+  messageDesc(file_joko_v1_hosted_agent, 36);
 
 /**
  * @generated from message joko.v1.HostedAgentPollCursor
@@ -792,7 +1343,7 @@ export type HostedAgentPollCursor = Message<"joko.v1.HostedAgentPollCursor"> & {
  * Use `create(HostedAgentPollCursorSchema)` to create a new message.
  */
 export const HostedAgentPollCursorSchema: GenMessage<HostedAgentPollCursor> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 23);
+  messageDesc(file_joko_v1_hosted_agent, 37);
 
 /**
  * @generated from message joko.v1.HostedAgentPollRun
@@ -832,7 +1383,7 @@ export type HostedAgentPollRun = Message<"joko.v1.HostedAgentPollRun"> & {
  * Use `create(HostedAgentPollRunSchema)` to create a new message.
  */
 export const HostedAgentPollRunSchema: GenMessage<HostedAgentPollRun> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 24);
+  messageDesc(file_joko_v1_hosted_agent, 38);
 
 /**
  * @generated from message joko.v1.PollHostedAgentsRequest
@@ -854,7 +1405,7 @@ export type PollHostedAgentsRequest = Message<"joko.v1.PollHostedAgentsRequest">
  * Use `create(PollHostedAgentsRequestSchema)` to create a new message.
  */
 export const PollHostedAgentsRequestSchema: GenMessage<PollHostedAgentsRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 25);
+  messageDesc(file_joko_v1_hosted_agent, 39);
 
 /**
  * @generated from message joko.v1.PollHostedAgentsResponse
@@ -876,7 +1427,7 @@ export type PollHostedAgentsResponse = Message<"joko.v1.PollHostedAgentsResponse
  * Use `create(PollHostedAgentsResponseSchema)` to create a new message.
  */
 export const PollHostedAgentsResponseSchema: GenMessage<PollHostedAgentsResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 26);
+  messageDesc(file_joko_v1_hosted_agent, 40);
 
 /**
  * @generated from message joko.v1.ReplyHostedAgentRequest
@@ -908,7 +1459,7 @@ export type ReplyHostedAgentRequest = Message<"joko.v1.ReplyHostedAgentRequest">
  * Use `create(ReplyHostedAgentRequestSchema)` to create a new message.
  */
 export const ReplyHostedAgentRequestSchema: GenMessage<ReplyHostedAgentRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 27);
+  messageDesc(file_joko_v1_hosted_agent, 41);
 
 /**
  * @generated from message joko.v1.ReplyHostedAgentResponse
@@ -925,7 +1476,7 @@ export type ReplyHostedAgentResponse = Message<"joko.v1.ReplyHostedAgentResponse
  * Use `create(ReplyHostedAgentResponseSchema)` to create a new message.
  */
 export const ReplyHostedAgentResponseSchema: GenMessage<ReplyHostedAgentResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 28);
+  messageDesc(file_joko_v1_hosted_agent, 42);
 
 /**
  * @generated from message joko.v1.ReadHostedAgentArtifactRequest
@@ -962,7 +1513,7 @@ export type ReadHostedAgentArtifactRequest = Message<"joko.v1.ReadHostedAgentArt
  * Use `create(ReadHostedAgentArtifactRequestSchema)` to create a new message.
  */
 export const ReadHostedAgentArtifactRequestSchema: GenMessage<ReadHostedAgentArtifactRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 29);
+  messageDesc(file_joko_v1_hosted_agent, 43);
 
 /**
  * @generated from message joko.v1.ReadHostedAgentArtifactResponse
@@ -984,7 +1535,7 @@ export type ReadHostedAgentArtifactResponse = Message<"joko.v1.ReadHostedAgentAr
  * Use `create(ReadHostedAgentArtifactResponseSchema)` to create a new message.
  */
 export const ReadHostedAgentArtifactResponseSchema: GenMessage<ReadHostedAgentArtifactResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 30);
+  messageDesc(file_joko_v1_hosted_agent, 44);
 
 /**
  * @generated from message joko.v1.CloseHostedAgentRequest
@@ -1006,7 +1557,7 @@ export type CloseHostedAgentRequest = Message<"joko.v1.CloseHostedAgentRequest">
  * Use `create(CloseHostedAgentRequestSchema)` to create a new message.
  */
 export const CloseHostedAgentRequestSchema: GenMessage<CloseHostedAgentRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 31);
+  messageDesc(file_joko_v1_hosted_agent, 45);
 
 /**
  * @generated from message joko.v1.CloseHostedAgentResponse
@@ -1023,7 +1574,7 @@ export type CloseHostedAgentResponse = Message<"joko.v1.CloseHostedAgentResponse
  * Use `create(CloseHostedAgentResponseSchema)` to create a new message.
  */
 export const CloseHostedAgentResponseSchema: GenMessage<CloseHostedAgentResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_hosted_agent, 32);
+  messageDesc(file_joko_v1_hosted_agent, 46);
 
 /**
  * Closed dispatch surface for the authenticated Device route. This cannot
@@ -1180,6 +1731,11 @@ export enum HostedAgentPeerMethod {
    * @generated from enum value: HOSTED_AGENT_PEER_METHOD_HISTORY_QUERY = 28;
    */
   HISTORY_QUERY = 28,
+
+  /**
+   * @generated from enum value: HOSTED_AGENT_PEER_METHOD_PROVIDER_SCRIPT_READ = 29;
+   */
+  PROVIDER_SCRIPT_READ = 29,
 }
 
 /**

@@ -2,7 +2,14 @@ import { redactSecrets, type ProviderAccountUsageSnapshot, type ProviderAccountU
 import type { OperationalStore, ProviderGroupSnapshot, ProviderGroupUsageRow } from "@joko/store";
 
 import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
-import type { ScheduleScriptCapabilityContext } from "./schedule-script-runner.js";
+
+export interface ProviderReadContext {
+  readonly schedule: { readonly backendId: string };
+  readonly signal: AbortSignal;
+  /** Present only on the owning computer for an authorized Device read. */
+  readonly providers?: ReadonlySet<string>;
+  assertCurrent(): void;
+}
 
 type Source = Pick<ProviderGroupDirectorySource, "key" | "kind" | "nodeId" | "backendId" | "providerId" |
   "accessKind" | "available" | "subscriptionSourceKey" | "assertCurrent">;
@@ -62,7 +69,7 @@ export class ScheduleScriptUsage {
 
   get nodeId(): string { return this.ports.nodeId; }
 
-  async read(method: typeof usageMethods[number]["method"], providerId: string | undefined, context: ScheduleScriptCapabilityContext) {
+  async read(method: typeof usageMethods[number]["method"], providerId: string | undefined, context: ProviderReadContext) {
     const { backendId } = context.schedule;
     const generation = this.ports.ownerGeneration();
     const guard = () => {
@@ -70,7 +77,9 @@ export class ScheduleScriptUsage {
       context.assertCurrent();
       if (this.ports.ownerGeneration() !== generation) throw new Error("Usage authority changed.");
     };
-    const local = () => this.ports.sources().filter(source => source.kind === "local" && source.nodeId === this.ports.nodeId &&
+    const allowed = (id: string) => !context.providers || context.providers.has(id);
+    if (providerId && !allowed(providerId)) throw new Error("Provider unavailable.");
+    const local = () => this.ports.sources().filter(source => allowed(source.providerId) && source.kind === "local" && source.nodeId === this.ports.nodeId &&
       source.backendId === backendId && safeUsageId(source.providerId));
     guard();
     const sources = local();
@@ -113,7 +122,7 @@ export class ScheduleScriptUsage {
       const members = [];
       for (const member of group.config?.members ?? []) {
         if (member.kind !== "local" || member.nodeId !== this.ports.nodeId || member.backendId !== backendId ||
-          !safeUsageId(member.providerId)) continue;
+          !safeUsageId(member.providerId) || !allowed(member.providerId)) continue;
         const source = sources.find(item => item.key === member.key && item.providerId === member.providerId);
         const account = source ? await read(source) : { providerId: member.providerId, unavailable: true };
         members.push({ ...account, paused: member.paused, capacity: member.capacity, weight: member.weight,
@@ -122,11 +131,11 @@ export class ScheduleScriptUsage {
       verify();
       if (this.ports.group(backendId, providerId).revision !== group.revision) throw new Error("Provider group changed.");
       return { scope: "local", providerId, members, config: group.config ? {
-        strategy: group.config.strategy, autoSwitch: group.config.autoSwitch, memberCount: group.config.members.length
+        strategy: group.config.strategy, autoSwitch: group.config.autoSwitch, memberCount: context.providers ? members.length : group.config.members.length
       } : null };
     }
     const rows = group.config
-      ? this.ports.history(backendId, providerId).filter(row => row.nodeId === this.ports.nodeId && row.backendId === backendId)
+      ? this.ports.history(backendId, providerId).filter(row => row.nodeId === this.ports.nodeId && row.backendId === backendId && allowed(row.providerId))
       : this.ports.store.listUsageLedger({ ownerId: this.ports.nodeId, backendId, providerId });
     const history = rows.map(row => ({
       day: row.day, ...(safeUsageId(row.modelId) ? { modelId: row.modelId } : {}),

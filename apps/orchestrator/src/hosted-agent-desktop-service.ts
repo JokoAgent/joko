@@ -118,6 +118,7 @@ export class HostedAgentDesktopDelegates {
         }
         return create(contract.OpenDesktopHostedAgentDelegateResponseSchema, { format: FORMAT, delegateId: entry.id, serverId: this.options.serverId,
           supportsExtensionSync: entry.port.supportsExtensionSync === true, supportsCollaborationWorkers: entry.port.supportsCollaborationWorkers === true,
+          supportsProviderScriptRead: entry.port.supportsProviderScriptRead === true,
           supportsHistoryRead: entry.port.supportsHistoryRead === true });
       }),
       invokeDesktopHostedAgentDelegate: (request, context) => invoke(request.format, context, async authority => {

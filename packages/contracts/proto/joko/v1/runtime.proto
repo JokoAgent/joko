@@ -1013,6 +1013,8 @@ enum ScheduleScriptCapability {
   SCHEDULE_SCRIPT_CAPABILITY_SETTINGS_READ = 5;
   SCHEDULE_SCRIPT_CAPABILITY_JIRA_READ = 6;
   SCHEDULE_SCRIPT_CAPABILITY_JIRA_COMMENT = 7;
+  // Extends only explicitly granted usage/settings reads to owned devices.
+  SCHEDULE_SCRIPT_CAPABILITY_PAIRED_PROVIDER_READ = 8;
 }
 
 message ScheduleScriptExecution {

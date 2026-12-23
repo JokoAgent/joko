@@ -26,6 +26,7 @@ import { toProtoBackend, toProtoCapability, toProtoModelDescriptor } from "./pro
 import { RemoteExecutionRouter } from "./remote-execution-router.js";
 import { RemoteWorkspaceService } from "./remote-workspace-service.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
+import { ScheduleScriptDevices } from "./schedule-script-device.js";
 import { SessionHost } from "./session-host.js";
 import { WorkspaceService } from "./workspace-service.js";
 
@@ -401,6 +402,72 @@ it("preserves a paired Source's remote project authority and follows an adopted 
     scheduler.stop(); await host.dispose(); await sources.close(); await peers.shutdown(); await workspaces.close(); store.close();
     if (!root.startsWith(temporaryRoot + sep)) throw new Error("Unsafe test cleanup.");
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+it("reads script usage on the original paired Source and drops its late reply when control is revoked", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-paired-script-")));
+  const store = new OperationalStore(join(root, "store.sqlite"));
+  const peers = new DevicePeerOwner({ store }), registry = new BackendInstanceRegistry(store);
+  const host = new SessionHost(store, new ArtifactStore({ rootDirectory: join(root, "artifacts"),
+    repository: new OperationalArtifactRepository(store), ingestRoots: [root] }), []);
+  const sources = new HostedAgentSources({ store, peers, registry, host, temporaryRoot: join(root, "incoming"),
+    readPolicy: () => ({ revision: "source-policy", permissionMode: "ask", planMode: false, approvedRoots: [], confirmCredentials: true }),
+    readBlob: async () => { throw new Error("Script reads have no file authority."); } });
+  const controller = store.createConnection({ id: "controller", deviceId: "home", name: "Home", authKeyDigest: "home-digest",
+    device: { defaultName: "Home", kind: "web", platform: "web" } });
+  const target = store.createConnection({ id: "paired", deviceId: "peer", name: "Peer", authKeyDigest: "peer-digest",
+    device: { defaultName: "Peer", kind: "service", platform: process.platform } });
+  store.setDeviceRemoteControlEnabled(target.deviceId, true);
+  let reads = 0;
+  const native = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "recent.json"), nativeAgents: {
+    supportsProviderScriptRead: true, retire: async () => {},
+    invoke: async (method, bytes, _signal, authority) => {
+      if (method === contract.HostedAgentPeerMethod.GET_CATALOG) return toBinary(contract.GetHostedAgentCatalogResponseSchema,
+        create(contract.GetHostedAgentCatalogResponseSchema, { format: 1, remoteControlEnabled: true, backends: [{
+          backendId: "pi", nodeId: "remote", instanceGeneration: 3n, nativeAdapterKind: "pi", displayName: "Pi", version: "1",
+          providers: [{ providerId: "sub", displayName: "Subscription", connected: true, remoteInvocationEnabled: true,
+            models: [{ backendId: "pi", key: { providerId: "sub", modelId: "model" }, displayName: "Model", api: "openai-completions",
+              contextWindowTokens: 32768n, maximumOutputTokens: 1024n, inputModalities: [contract.ModelInputModality.TEXT] }] }]
+        }] }));
+      expect(method).toBe(contract.HostedAgentPeerMethod.PROVIDER_SCRIPT_READ);
+      expect(authority.controllerDeviceId).toBe(controller.deviceId);
+      const request = fromBinary(contract.ProviderScriptReadRequestSchema, bytes);
+      expect(request).toMatchObject({ nodeId: "remote", backendId: "pi", instanceGeneration: 3n,
+        providerIds: ["sub"], query: { case: "subscriptions", value: true } });
+      if (++reads === 2) store.setDeviceRemoteControlEnabled(target.deviceId, false);
+      return toBinary(contract.ProviderScriptReadResponseSchema, create(contract.ProviderScriptReadResponseSchema, {
+        nodeId: "remote", backendId: "pi", instanceGeneration: 3n,
+        result: { case: "subscriptions", value: { accounts: [{ providerId: "sub", planType: "pro" }] } }
+      }));
+    }
+  } });
+  const harness = createInProcessDevicePeerHarness({ targetDeviceId: target.deviceId, capabilities: ["native_agents", "provider_script_read"], agent: {
+    handle: async (frame, signal) => {
+      let value: contract.DevicePeerAgentResult["payload"] | undefined;
+      await native.execute(frame.payload as contract.DevicePeerCommand, signal, async result => {
+        if (result.phase === contract.DevicePeerResponsePhase.COMPLETED) value = result.payload;
+      });
+      return { outcome: "completed", value };
+    }, retire: () => native.retire()
+  } });
+  peers.registerRoute(target, harness.transport);
+  try {
+    await sources.initialize(); await host.initialize(); await sources.refresh(controller);
+    const devices = new ScheduleScriptDevices(sources);
+    const read = () => devices.read("peer", "usage.get_subscription_usage", "sub", undefined, {
+      schedule: { backendId: "pi" }, signal: new AbortController().signal, assertCurrent() {}
+    });
+    expect(devices.list("unrelated")).toEqual([]);
+    expect(devices.list("pi")).toEqual(["peer"]);
+    await expect(read()).resolves.toMatchObject({ scope: "device", deviceId: "peer", accounts: [{ providerId: "sub", planType: "pro" }] });
+    await expect(read()).rejects.toThrow();
+    expect(devices.list("pi")).toEqual([]);
+    expect(reads).toBe(2);
+  } finally {
+    await host.dispose(); await sources.close(); await peers.shutdown(); store.close();
+    if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup.");
+    await rm(root, { recursive: true, force: true });
   }
 });
 

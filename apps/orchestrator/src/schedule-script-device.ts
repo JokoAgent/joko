@@ -1,0 +1,207 @@
+import { create, fromBinary, isMessage, toBinary, toJson } from "@bufbuild/protobuf";
+import * as contract from "@joko/contracts";
+import { redactSecrets } from "@joko/core";
+import type { DevicePeerAuthority, DevicePeerOwner } from "./device-peer-owner.js";
+import type { HostedAgentSources } from "./hosted-agent-sources.js";
+import type { ProviderGroupDirectorySource } from "./provider-group-directory.js";
+import { safeMemberId, type ScheduleScriptSettings } from "./schedule-script-settings.js";
+import { safeUsageId, type ProviderReadContext, type ScheduleScriptUsage } from "./schedule-script-usage.js";
+
+const required = ["native_agents", "provider_script_read"] as const;
+const maxRequest = 32 * 1024;
+const maxResponse = 256 * 1024;
+type ReadQuery = contract.ProviderScriptReadRequest["query"];
+type ReadResult = contract.ProviderScriptReadResponse["result"];
+type LocalSource = Pick<ProviderGroupDirectorySource, "kind" | "backendId" | "providerId" | "nodeId" | "available" |
+  "nativeBackendInstanceGeneration" | "subscriptionSourceKey" | "assertCurrent">;
+
+function unavailable(): never { throw new Error("The paired Provider read is unavailable."); }
+
+interface OwnerPorts {
+  readonly usage: ScheduleScriptUsage;
+  readonly settings?: ScheduleScriptSettings;
+  sources(): readonly LocalSource[];
+  assertRemoteAllowed(key: { backendId: string; providerId: string }): void;
+}
+
+/** All reads terminate at this node. A controller cannot select a received
+ * share, forward to a third node, or request a raw Provider settings record. */
+export async function serveProviderScriptRead(ports: OwnerPorts, bytes: Uint8Array, signal: AbortSignal, check: () => void) {
+  check();
+  signal.throwIfAborted();
+  if (bytes.length > maxRequest) unavailable();
+  const request = fromBinary(contract.ProviderScriptReadRequestSchema, bytes);
+  const { nodeId, backendId, instanceGeneration, providerIds, query } = request;
+  const providers = new Set(providerIds);
+  if (!nodeId || nodeId !== ports.usage.nodeId || !backendId || !providers.size || providers.size > 256 ||
+    providers.size !== providerIds.length || !providerIds.every(safeUsageId)) unavailable();
+  const local = () => ports.sources().filter(source => source.kind === "local" && source.nodeId === nodeId &&
+    source.backendId === backendId && source.available && providers.has(source.providerId) &&
+    source.nativeBackendInstanceGeneration !== undefined && BigInt(source.nativeBackendInstanceGeneration) === instanceGeneration);
+  const initial = new Map(local().map(source => [source.providerId, source]));
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    check();
+    const sources = new Map(local().map(source => [source.providerId, source]));
+    for (const providerId of providers) {
+      const original = initial.get(providerId);
+      const current = sources.get(providerId);
+      if (!original || !current || original.subscriptionSourceKey !== current.subscriptionSourceKey) unavailable();
+      original.assertCurrent();
+      ports.assertRemoteAllowed({ backendId, providerId });
+    }
+  };
+  const context: ProviderReadContext = { schedule: { backendId }, providers, signal, assertCurrent };
+  assertCurrent();
+  const result = await readProjection(ports, query, context);
+  assertCurrent();
+  const response = toBinary(contract.ProviderScriptReadResponseSchema,
+    create(contract.ProviderScriptReadResponseSchema, { nodeId, backendId, instanceGeneration, result }));
+  if (response.length > maxResponse) unavailable();
+  return response;
+}
+
+async function readProjection({ usage, settings }: OwnerPorts, query: ReadQuery, context: ProviderReadContext): Promise<ReadResult> {
+  switch (query.case) {
+    case "subscriptions": {
+      if (!query.value) unavailable();
+      const { accounts } = await usage.read("usage.get_subscription_usage", undefined, context);
+      if (!accounts) unavailable();
+      return { case: query.case, value: create(contract.ProviderScriptAccountsSchema, { accounts }) };
+    }
+    case "history": {
+      const { history } = await usage.read("usage.get_provider_usage_history", query.value, context);
+      if (!history) unavailable();
+      return { case: query.case, value: create(contract.ProviderScriptHistorySchema, { providerId: query.value, history }) };
+    }
+    case "group": {
+      const { members, config } = await usage.read("usage.get_provider_group", query.value, context);
+      if (!members) unavailable();
+      return { case: query.case, value: create(contract.ProviderScriptGroupSchema, { providerId: query.value, members, config: config ?? undefined }) };
+    }
+    case "members": {
+      if (!settings || !query.value) unavailable();
+      const { members } = settings.read("settings.list_provider_share_members", {}, context);
+      if (!members) unavailable();
+      return { case: query.case, value: create(contract.ProviderScriptMembersSchema, { members }) };
+    }
+    case "access": {
+      if (!settings) unavailable();
+      const { providerId, memberId } = query.value;
+      const access = settings.read("settings.get_provider_share_model_access", { providerId, memberId }, context);
+      if (!access.shareId) unavailable();
+      return { case: query.case, value: create(contract.ProviderScriptModelAccessSchema, {
+        shareId: access.shareId, providerId, memberId, models: contract.toRemoteModelAccess(access.models ?? undefined),
+        providerModels: contract.toRemoteModelAccess(access.providerModels ?? undefined), availableModels: access.availableModels
+      }) };
+    }
+    default: return unavailable();
+  }
+}
+
+export function pairedProviderReader(peers: Pick<DevicePeerOwner, "dispatch">, authority: DevicePeerAuthority, check: () => void) {
+  return async (request: contract.ProviderScriptReadRequest, signal: AbortSignal) => {
+    const active = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+    const guard = () => { active.throwIfAborted(); authority.assertCurrent(required); check(); };
+    guard();
+    const requestBytes = toBinary(contract.ProviderScriptReadRequestSchema, request);
+    if (requestBytes.length > maxRequest) unavailable();
+    const response = await peers.dispatch(authority, {
+      capability: "provider_script_read", effectKind: "read_only", action: "invokeHostedAgent", signal: active,
+      payload: create(contract.DevicePeerCommandSchema, {
+        capability: contract.DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ, effect: contract.DevicePeerEffectKind.READ_ONLY,
+        action: { case: "invokeHostedAgent", value: { method: contract.HostedAgentPeerMethod.PROVIDER_SCRIPT_READ, requestBytes } }
+      })
+    });
+    guard();
+    if (response.outcome !== "completed") unavailable();
+    const payload = response.value as { case?: unknown; value?: unknown } | undefined;
+    if (payload?.case !== "hostedAgent" || !isMessage(payload.value, contract.DevicePeerHostedAgentResultSchema)
+      || payload.value.responseBytes.length > maxResponse) unavailable();
+    return fromBinary(contract.ProviderScriptReadResponseSchema, payload.value.responseBytes);
+  };
+}
+
+function resultView(request: contract.ProviderScriptReadRequest, response: contract.ProviderScriptReadResponse) {
+  const { result } = response;
+  if (response.nodeId !== request.nodeId || response.backendId !== request.backendId ||
+    response.instanceGeneration !== request.instanceGeneration || result.case !== request.query.case) unavailable();
+  const valid = (row: { providerId: string }) => request.providerIds.includes(row.providerId);
+  const output = { alwaysEmitImplicit: true };
+  switch (result.case) {
+    case "subscriptions":
+      if (!result.value.accounts.every(valid)) unavailable();
+      return toJson(contract.ProviderScriptAccountsSchema, result.value, output);
+    case "history":
+      if (result.value.providerId !== request.query.value) unavailable();
+      return { ...toJson(contract.ProviderScriptHistorySchema, result.value, output) as object, coverageStart: null };
+    case "group":
+      if (result.value.providerId !== request.query.value || !result.value.members.every(valid)) unavailable();
+      return { config: null, ...toJson(contract.ProviderScriptGroupSchema, result.value, output) as object };
+    case "members":
+      if (!result.value.members.every(valid)) unavailable();
+      return { members: result.value.members.map(({ providerId, memberId, shareId, name, status }) =>
+        ({ providerId, memberId: safeMemberId(memberId), shareId, name: redactSecrets(name), status })) };
+    case "access": {
+      const access = result.value;
+      if (request.query.case !== "access" || access.providerId !== request.query.value.providerId ||
+        access.memberId !== request.query.value.memberId || !access.models || !access.providerModels) unavailable();
+      return { providerId: access.providerId, memberId: access.memberId, shareId: access.shareId,
+        models: contract.readRemoteModelAccess(access.models) ?? null,
+        providerModels: contract.readRemoteModelAccess(access.providerModels) ?? null,
+        availableModels: access.availableModels.filter(safeUsageId) };
+    }
+    default: return unavailable();
+  }
+}
+
+type Sources = Pick<HostedAgentSources, "groupCatalog" | "captureProviderScriptReader">;
+
+export class ScheduleScriptDevices {
+  constructor(private readonly sources: Sources) {}
+
+  #routes(backendId: string) {
+    return this.sources.groupCatalog().filter(entry => !entry.received && entry.available && entry.catalog.nodeId &&
+      entry.catalog.backendId === entry.source.backendId &&
+      (entry.backendId === backendId || entry.source.backendId === backendId));
+  }
+
+  list(backendId: string): string[] {
+    const routes = this.#routes(backendId);
+    return routes.flatMap(entry => {
+      const id = entry.source.targetDeviceId;
+      if (!id || routes.filter(item => item.source.targetDeviceId === id).length !== 1 ||
+        !entry.catalog.providers.some(provider => provider.connected && provider.remoteInvocationEnabled)) return [];
+      try { this.sources.captureProviderScriptReader(entry.backendId); return [id]; }
+      catch { return []; }
+    });
+  }
+
+  async read(deviceId: string, method: string, providerId: string | undefined, memberId: string | undefined, context: ProviderReadContext) {
+    context.assertCurrent();
+    const routes = this.#routes(context.schedule.backendId).filter(item => item.source.targetDeviceId === deviceId);
+    if (routes.length !== 1) unavailable();
+    const entry = routes[0]!;
+    const providers = entry.catalog.providers.filter(provider => provider.connected && provider.remoteInvocationEnabled &&
+      safeUsageId(provider.providerId)).map(provider => provider.providerId);
+    if (!providers.length || providerId && !providers.includes(providerId)) unavailable();
+    let query: ReadQuery;
+    switch (method) {
+      case "usage.get_subscription_usage": query = { case: "subscriptions", value: true }; break;
+      case "usage.get_provider_usage_history": query = { case: "history", value: providerId ?? unavailable() }; break;
+      case "usage.get_provider_group": query = { case: "group", value: providerId ?? unavailable() }; break;
+      case "settings.list_provider_share_members": query = { case: "members", value: true }; break;
+      case "settings.get_provider_share_model_access": query = { case: "access",
+        value: create(contract.ProviderScriptMemberKeySchema, { providerId: providerId ?? unavailable(), memberId: safeMemberId(memberId) }) }; break;
+      default: return unavailable();
+    }
+    const { nodeId, backendId, instanceGeneration } = entry.catalog;
+    const providerIds = !providerId || query.case === "group" || query.case === "history" ? providers : [providerId];
+    const request = create(contract.ProviderScriptReadRequestSchema, { nodeId, backendId, instanceGeneration, providerIds, query });
+    const read = this.sources.captureProviderScriptReader(entry.backendId);
+    const response = await read(request, context.signal);
+    context.assertCurrent();
+    context.signal.throwIfAborted();
+    return { scope: "device", deviceId, ...resultView(request, response) as object };
+  }
+}

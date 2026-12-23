@@ -2680,7 +2680,9 @@ export async function createOrchestratorApplication(
       ?? Promise.resolve({ verdict: "ask", unavailable: true, reason: "Automatic review is unavailable; confirm this action explicitly." }) });
   await hostedAgentSources.initialize();
   const providerGroupOwnerGeneration = randomUUID();
+  const scriptSettings = new ScheduleScriptSettings({ nodeId: serverId, listOwnedShares: () => providerSharing!.host.list() });
   providerGroups = new ProviderGroupRuntime({ store, registry: backendInstances, sources: hostedAgentSources, nodeId: serverId,
+    scriptSettings,
     nodeName: () => hostname().trim() || "This computer", sessions: sessionHost.providerGroupSessionPort(),
     ownerGeneration: () => { if (closed) throw new Error("Provider groups have closed."); return providerGroupOwnerGeneration; },
     publicProviderFamily: (backendId, providerId) => providers.publicProviderFamily(backendId, providerId),
@@ -3375,9 +3377,7 @@ export async function createOrchestratorApplication(
   const scheduler = new ScheduleCoordinator(store, sessionHost, {
     resultDelivery,
     scriptUsage: providerGroups.scriptUsage,
-    scriptSettings: providerSharing
-      ? new ScheduleScriptSettings({ nodeId: serverId, listOwnedShares: () => providerSharing!.host.list() })
-      : undefined,
+    scriptSettings, scriptDevices: providerGroups.scriptDevices,
     scriptJira: new ScheduleScriptJira({
       store,
       listCandidates: (targetId) => {

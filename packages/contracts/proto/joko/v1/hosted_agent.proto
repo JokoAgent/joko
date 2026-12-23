@@ -55,6 +55,97 @@ enum HostedAgentPeerMethod {
   HOSTED_AGENT_PEER_METHOD_WORKER_SETTLEMENT = 27;
   // Read-only owner history discovery, listing, search, and message read.
   HOSTED_AGENT_PEER_METHOD_HISTORY_QUERY = 28;
+  HOSTED_AGENT_PEER_METHOD_PROVIDER_SCRIPT_READ = 29;
+}
+
+// DevicePeer-only owner view. There is no script body, arbitrary method
+// name, account identity, invitation or credential in either direction.
+message ProviderScriptReadRequest {
+  string node_id = 1;
+  string backend_id = 2;
+  uint64 instance_generation = 3;
+  repeated string provider_ids = 4;
+  oneof query {
+    bool subscriptions = 5;
+    string history = 6;
+    string group = 7;
+    bool members = 8;
+    ProviderScriptMemberKey access = 9;
+  }
+}
+message ProviderScriptMemberKey { string provider_id = 1; string member_id = 2; }
+message ProviderScriptWindow {
+  double used_percent = 1;
+  optional double window_minutes = 2;
+  optional double reset_at = 3;
+}
+message ProviderScriptModelWindow { string model_id = 1; ProviderScriptWindow window = 2; }
+message ProviderScriptAccount {
+  string provider_id = 1;
+  bool unavailable = 2;
+  optional string plan_type = 3;
+  optional bool limit_reached = 4;
+  optional double updated_at = 5;
+  ProviderScriptWindow primary_window = 6;
+  ProviderScriptWindow secondary_window = 7;
+  repeated ProviderScriptModelWindow model_windows = 8;
+  optional bool paused = 9;
+  optional double capacity = 10;
+  optional double weight = 11;
+  optional bool unlimited_capacity = 12;
+}
+message ProviderScriptAccounts { repeated ProviderScriptAccount accounts = 1; }
+message ProviderScriptGroupConfig { string strategy = 1; bool auto_switch = 2; uint32 member_count = 3; }
+message ProviderScriptGroup {
+  string provider_id = 1;
+  repeated ProviderScriptAccount members = 2;
+  ProviderScriptGroupConfig config = 3;
+}
+message ProviderScriptUsageRow {
+  string day = 1;
+  optional string model_id = 2;
+  double input_tokens = 3;
+  double output_tokens = 4;
+  double cache_read_tokens = 5;
+  double cache_write_tokens = 6;
+  double total_tokens = 7;
+  double cost_micros = 8;
+  string currency_code = 9;
+  bool cost_complete = 10;
+  bool estimated = 11;
+  optional double turns = 12;
+  optional bool tokens_complete = 13;
+  optional double first_at = 14;
+  double last_at = 15;
+}
+message ProviderScriptHistory { string provider_id = 1; repeated ProviderScriptUsageRow history = 2; }
+message ProviderScriptMember {
+  string share_id = 1;
+  string provider_id = 2;
+  string member_id = 3;
+  string name = 4;
+  string status = 5;
+}
+message ProviderScriptMembers { repeated ProviderScriptMember members = 1; }
+message ProviderScriptModelAccess {
+  string share_id = 1;
+  string provider_id = 2;
+  string member_id = 3;
+  HostedAgentModelAccess models = 4;
+  HostedAgentModelAccess provider_models = 5;
+  repeated string available_models = 6;
+}
+message ProviderScriptReadResponse {
+  string node_id = 1;
+  string backend_id = 2;
+  uint64 instance_generation = 3;
+  oneof result {
+    ProviderScriptAccounts subscriptions = 4;
+    ProviderScriptHistory history = 5;
+    ProviderScriptGroup group = 6;
+    ProviderScriptMembers members = 7;
+    ProviderScriptModelAccess access = 8;
+  }
 }
 
 // Only the authenticated private Device route accepts this envelope. The group

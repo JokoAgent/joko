@@ -20,6 +20,7 @@ export function withCollaborationWorkerCatalog(base: DevicePeerNativeAgentPort, 
   const lifetime = new AbortController();
   return {
     supportsExtensionSync: base.supportsExtensionSync, supportsCollaborationWorkers: true, supportsHistoryRead: base.supportsHistoryRead,
+    supportsProviderScriptRead: base.supportsProviderScriptRead,
     async invoke(method, request, signal, principal) {
       if (method === contract.HostedAgentPeerMethod.WORKER_COMMAND || method === contract.HostedAgentPeerMethod.WORKER_SETTLEMENT) {
         if (!execution || request.byteLength > 192_000) throw new Error("Paired Worker commands are unavailable.");

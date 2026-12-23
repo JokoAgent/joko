@@ -5602,6 +5602,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
               ...(draft.scriptDispatchSessions ? [ScheduleScriptCapability.SESSIONS_DISPATCH] : []),
               ...(draft.scriptReadUsage ? [ScheduleScriptCapability.USAGE_READ] : []),
               ...(draft.scriptReadSettings ? [ScheduleScriptCapability.SETTINGS_READ] : []),
+              ...(draft.scriptPairedProviderRead && (draft.scriptReadUsage || draft.scriptReadSettings) ? [ScheduleScriptCapability.PAIRED_PROVIDER_READ] : []),
               ...(draft.scriptReadGithub ? [ScheduleScriptCapability.GITHUB_READ] : []),
               ...(draft.scriptReadJira ? [ScheduleScriptCapability.JIRA_READ] : []),
               ...(draft.scriptCommentJira ? [ScheduleScriptCapability.JIRA_COMMENT] : []),
@@ -23589,6 +23590,7 @@ function mapDevicePeer(descriptor: ProtoDevicePeerDescriptor): DevicePeerView {
     else if (capability === DevicePeerCapabilityKind.NATIVE_AGENTS) capabilities.push("native_agents");
     else if (capability === DevicePeerCapabilityKind.EXTENSION_SYNC) capabilities.push("extension_sync");
     else if (capability === DevicePeerCapabilityKind.COLLABORATION_WORKERS) capabilities.push("collaboration_workers");
+    else if (capability === DevicePeerCapabilityKind.PROVIDER_SCRIPT_READ) capabilities.push("provider_script_read");
     else if (capability === DevicePeerCapabilityKind.HISTORY_READ) capabilities.push("history_read");
     else throw new GatewayError("Orchestrator returned an unknown Device peer capability.");
   }

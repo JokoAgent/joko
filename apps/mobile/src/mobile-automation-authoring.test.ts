@@ -63,6 +63,11 @@ describe("mobile Automation authoring", () => {
     expect(draft.model).toBeUndefined(); expect(draft.sessionId).toBe("session");
     expect(draft.scriptReadUsage).toBe(true);
     expect(draft.scriptReadSettings).toBe(true);
+    expect(draft.scriptPairedProviderRead).toBe(false);
+    const paired = createMobileAutomationDraft(owner, { ...existing, script: { ...existing.script!, readUsage: true, pairedProviderRead: true } });
+    expect(buildMobileAutomationScheduleInput(owner, paired, existing, undefined).schedule.execution?.script?.capabilities).toEqual([1, 2, 8]);
+    expect(buildMobileAutomationScheduleInput(owner, { ...paired, scriptReadUsage: false }, existing, undefined)
+      .schedule.execution?.script?.capabilities).toEqual([1]);
     expect(draft.scriptReadGithub).toBe(true);
     expect(draft.scriptReadJira).toBe(true);
     expect(draft.scriptCommentJira).toBe(true);

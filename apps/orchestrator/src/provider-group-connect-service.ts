@@ -20,6 +20,8 @@ export interface ProviderGroupPrincipal {
   refreshTaskModelSources?(): Promise<void>;
 }
 export interface ProviderGroupConnectOptions {
+  /** DevicePeer only. Never exposed as an owner management or guest RPC. */
+  readonly readScriptProviders?: (request: Uint8Array, signal: AbortSignal, check: () => void) => Promise<Uint8Array>;
   readonly service: ProviderGroupService; readonly usage: ProviderGroupUsage;
   readonly taskModels?: TaskModelGroups;
   readonly localOpenAiPools?: LocalOpenAiPools;
