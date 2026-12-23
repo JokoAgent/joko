@@ -444,6 +444,9 @@ message PartnerTaskGroup {
   string partner_id = 5;
   string actor_id = 6;
   uint64 access_revision = 7;
+  // The paired Home owns this assistant's tasks. There is no Partner profile.
+  // actor_id and access_revision identify the assistant and its current grant.
+  bool assistant = 8;
 }
 
 message GetPartnerRequest {

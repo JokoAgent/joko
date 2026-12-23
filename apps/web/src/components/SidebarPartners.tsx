@@ -39,7 +39,8 @@ export function useSidebarPartners(controller: AppController | undefined, enable
     const partners = ready.map(row => ({ key: JSON.stringify([source.key, row.id]), source, profile, row, local,
       name: row.displayName, members: [{ partnerId: row.id, revision: row.revision }] as PartnerTaskMember[] }));
     const rooms = partnerTaskGroups(source.taskGroups).flatMap(room => {
-      const members = room.members.flatMap(group => {
+      const members = room.members.flatMap<PartnerTaskMember>(group => {
+        if (group.assistant) return [{ partnerId: "", revision: group.accessRevision, group }];
         const row = ready.find(item => item.id === group.partnerId);
         return row ? [{ partnerId: row.id, revision: row.revision, group }] : [];
       });
@@ -70,14 +71,19 @@ export function useSidebarPartners(controller: AppController | undefined, enable
       reading = true;
       try {
         let remote: AppSnapshot | undefined;
-        const rows = await readPartnerTaskRows(selected.members, request.signal, async ({ partnerId, revision }) => {
+        const rows = await readPartnerTaskRows(selected.members, request.signal, async ({ partnerId, revision, group }) => {
+          const assistant = group?.assistant ? group : undefined;
           if (local) {
             if (!api) throw new Error("The Partner task source is unavailable.");
-            const observed = await readPartnerGlance(api, partnerId, request.signal, false);
-            if (observed.partnerId !== partnerId || observed.partnerRevision?.value !== revision) throw new Error("The Partner changed.");
+            const observed = await readPartnerGlance(api, partnerId, request.signal, false, assistant);
+            if (observed.partnerId !== partnerId || (observed.assistantGroup?.accessRevision ?? observed.partnerRevision?.value) !== revision) {
+              throw new Error("The Partner changed.");
+            }
             return observed.rows;
           }
-          const observed = await controllerRef.current?.readSourcePartnerTasks?.(sourceKey, partnerId, revision, request.signal);
+          const readTasks = controllerRef.current?.readSourcePartnerTasks;
+          const observed = assistant ? await readTasks?.(sourceKey, partnerId, revision, request.signal, assistant)
+            : await readTasks?.(sourceKey, partnerId, revision, request.signal);
           if (!observed || remote && remote.generation !== observed.snapshot.generation) throw new Error("The saved Partner task source changed.");
           remote = observed.snapshot;
           return observed.rows;
@@ -108,7 +114,8 @@ export function useSidebarPartners(controller: AppController | undefined, enable
   current.current = { key, displayed };
   const confirm = async (sessionId: string, open: (session: SessionView) => void) => {
     const scoped = displayed.find(task => task.session.id === sessionId);
-    const member = selected?.members.find(item => item.partnerId === scoped?.row.creatorPartnerId);
+    const member = selected?.members.find(item => item.group?.assistant ? scoped?.row.group?.assistant
+      : item.partnerId === scoped?.row.creatorPartnerId);
     if (!key || !scoped || !sourceKey || !member) return;
     const { partnerId, revision } = member;
     const request = new AbortController(); opening.current?.abort(); opening.current = request;

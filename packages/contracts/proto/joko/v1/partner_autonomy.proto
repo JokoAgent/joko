@@ -63,6 +63,9 @@ message GetPartnerGlanceRequest {
   string snapshot_token = 2;
   uint32 offset = 3;
   bool include_workspace = 4;
+  // Mutually exclusive with partner_id and include_workspace. Only the local
+  // sender's tasks are observable, never another room member's task IDs.
+  PartnerTaskGroup assistant_group = 5;
 }
 // Observation only. Project labels do not grant directory access, and no
 // automation instructions, run output or backing schedules are included.
@@ -97,4 +100,6 @@ message GetPartnerGlanceResponse {
   google.protobuf.Timestamp observed_at = 10;
   PartnerGlanceWorkspace workspace = 11;
   bool workspace_unavailable = 12;
+  // Echoes the verified Home scope instead of a Partner profile revision.
+  PartnerTaskGroup assistant_group = 13;
 }

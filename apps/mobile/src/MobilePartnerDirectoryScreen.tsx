@@ -22,13 +22,13 @@ import {
 } from "./mobile-partner-directory";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import { MobilePartnerAvatar, MobilePartnerAvatarProvider } from "./MobilePartnerAvatar";
-import type { MobilePartnerRoster, MobilePartnerRosterShard, MobilePartnerRosterDisplay, MobilePartnerRosterSource } from "./mobile-partner-roster";
+import type { MobilePartnerRoster, MobilePartnerRosterShard, MobilePartnerRosterDisplay, MobilePartnerRosterSource, MobilePartnerTaskOwner } from "./mobile-partner-roster";
 import { MobilePartnerInitializationScreen } from "./MobilePartnerInitializationScreen";
 import type { MobilePartnerInitializationTransport } from "./mobile-partner-initialization";
 import type { MobilePartnerCreationTransport } from "./mobile-partner-creation";
 import { MobilePartnerCreateSheet } from "./MobilePartnerCreateSheet";
 import { MobilePartnerImportSheet } from "./MobilePartnerImportSheet";
-import { partnerImportMessages, partnerIdentityMessages, type PartnerGlanceRow, type PartnerImportEditor } from "@joko/contracts";
+import { partnerImportMessages, partnerIdentityMessages, samePartnerTaskGroup, type PartnerGlanceRow, type PartnerImportEditor } from "@joko/contracts";
 import { MobilePartnerPresenceRing } from "./MobilePartnerPresenceRing";
 import { mobilePartnerActivityState, mobilePartnerDirectoryPreview, type MobilePartnerDirectoryObservation } from "./mobile-partner-activity";
 import { mobilePartnerDirectoryWorkingStatus, type MobilePartnerWorkingTransport } from "./mobile-partner-working";
@@ -94,7 +94,7 @@ export interface MobilePartnerDirectoryScreenProps {
     signal: AbortSignal) => Promise<MobilePartnerOfflineConversation>;
   readonly onOpenSource?: (source: MobilePartnerRosterSource, partner: MobilePartnerDirectoryProfile,
     mode: "conversation" | "settings", signal: AbortSignal) => Promise<void>;
-  readonly onOpenSourceTask?: (source: MobilePartnerRosterSource, partner: MobilePartnerDirectoryProfile,
+  readonly onOpenSourceTask?: (source: MobilePartnerRosterSource, partner: MobilePartnerTaskOwner,
     task: PartnerGlanceRow, signal: AbortSignal) => Promise<void>;
   readonly onOpenSourceInitialization?: (source: MobilePartnerRosterSource, partner: MobilePartnerDirectoryProfile,
     signal: AbortSignal) => Promise<{ readonly ownerKey: string; readonly partnerId: string }>;
@@ -405,11 +405,11 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     }).catch((error: unknown) => { if (!abort.signal.aborted) setActionError(error instanceof Error ? error.message : String(error)); })
       .finally(() => { if (!abort.signal.aborted) setSourceOpening(undefined); });
   };
-  const openSource = (source: MobilePartnerRosterSource, partner: MobilePartnerDirectoryProfile, mode: "conversation" | "settings",
+  const openSource = (source: MobilePartnerRosterSource, partner: MobilePartnerTaskOwner, mode: "conversation" | "settings",
     task?: PartnerGlanceRow): void => {
     if (sourceOpening || !rosterActive || !roster?.transport(source.key)) return;
     const invoke = task && onOpenSourceTask ? (signal: AbortSignal) => onOpenSourceTask(source, partner, task, signal)
-      : !task && onOpenSource ? (signal: AbortSignal) => onOpenSource(source, partner, mode, signal) : undefined;
+      : !task && onOpenSource && !("actorId" in partner) ? (signal: AbortSignal) => onOpenSource(source, partner, mode, signal) : undefined;
     if (!invoke) return;
     const abort = new AbortController(); sourceOpenRef.current = abort;
     setSourceOpening(`${source.key}:${partner.partnerId}`); setActionError(undefined);
@@ -456,6 +456,14 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     if (shard && entry.kind === "group" && groupRoster?.transport(entry.sourceKey)
       && groupShard?.catalog?.groups.some(group => group.id === entry.id && !group.deleting)) {
       openGroupSource(shard.source, entry.id); return;
+    }
+    if (entry.kind === "assistant-task") {
+      const groups = shard?.catalog?.taskGroups?.filter(group => group.assistant && samePartnerTaskGroup(group, entry.group));
+      if (shard && groups?.length === 1 && samePartnerTaskGroup(entry.task.group, entry.group)
+        && entry.task.creatorPartnerId === undefined && onOpenSourceTask && roster?.transport(entry.sourceKey)) {
+        openSource(shard.source, groups[0]!, "conversation", entry.task);
+      } else setActionError(mobileMessage(locale, "partnerDirectory.unavailable"));
+      return;
     }
     const partner = shard?.catalog?.partners.find(item => item.partnerId === entry.id && item.lifecycle !== "archived");
     if (shard && entry.kind === "partner-task" && partner?.revision === entry.revision && partner.lifecycle === "active"

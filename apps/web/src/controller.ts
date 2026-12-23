@@ -37,7 +37,7 @@ import {
   type SetupBuiltinCredentialProgress, type SetupPluginCredentialProgress
 } from "./setup-credential-migration.js";
 import { resourceKindsForBackend } from "./resource-capabilities.js";
-import { confirmPartnerGlanceTask, encodeRendererPreferences, samePartnerGlanceTask, type PartnerGlanceRow } from "@joko/contracts";
+import { confirmPartnerGlanceTask, encodeRendererPreferences, samePartnerGlanceTask, type PartnerGlanceRow, type PartnerTaskGroup } from "@joko/contracts";
 import { memoryTidyReceipt, type MemoryTidyApi } from "./memory-tidy.js";
 import { firstPortablePreview } from "./setup-first-preview.js";
 import { installSetupAppearanceHost } from "./setup-appearance-host.js";
@@ -430,7 +430,7 @@ export interface AppController extends OperationApi {
   readonly memoryTidy?: MemoryTidyApi;
   refreshPartnerSource?(sourceKey: string): Promise<void>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: "session" | "settings" | "preparation"): Promise<void>;
-  readSourcePartnerTasks?(sourceKey: string, partnerId: string, revision: bigint, signal: AbortSignal): Promise<PartnerSourceTaskView>;
+  readSourcePartnerTasks?(sourceKey: string, partnerId: string, revision: bigint, signal: AbortSignal, assistant?: PartnerTaskGroup): Promise<PartnerSourceTaskView>;
   openSourcePartnerTask?(sourceKey: string, partnerId: string, revision: bigint, row: PartnerGlanceRow, signal: AbortSignal): Promise<void>;
   readSourcePartnerAvatar?(sourceKey: string, partnerId: string, revision: bigint, image: import("./partner-avatar.js").PartnerAvatarImageView, signal: AbortSignal): Promise<string>;
   searchRemoteSessionMessages(query: string, options?: RemoteSessionMessageSearchOptions): Promise<readonly FederatedSessionMessageSearchOutcome[]>;
@@ -2895,8 +2895,9 @@ export function useAppController(): AppController {
     const request = navigationRequestRef.current, location = window.location.hash;
     const current = () => !signal.aborted && navigationRequestRef.current === request && window.location.hash === location
       && profilesRef.current.some(candidate => partnerSourceKey(candidate) === sourceKey);
-    if (!profile || !current() || row.creatorPartnerId !== partnerId) return;
-    const verified = await directory.readTasks(sourceKey, partnerId, revision, signal);
+    const assistant = row.group?.assistant ? row.group : undefined;
+    if (!profile || !current() || row.creatorPartnerId !== (assistant ? undefined : partnerId)) return;
+    const verified = await directory.readTasks(sourceKey, partnerId, revision, signal, assistant);
     if (!current()) return;
     if (!verified.rows.some(candidate => samePartnerGlanceTask(row, candidate))) throw new Error("The original Partner task changed.");
     await openMachineSession(profile.id, row.sessionId, { serverId: profile.serverId, expectedGeneration: row.generation,
@@ -5610,7 +5611,8 @@ export function useAppController(): AppController {
     multiDeviceSchedules,
     openMachineSession,
     openSourcePartnerTask,
-    readSourcePartnerTasks: (sourceKey, partnerId, revision, signal) => partnerDirectoryRef.current!.readTasks(sourceKey, partnerId, revision, signal),
+    readSourcePartnerTasks: (sourceKey, partnerId, revision, signal, assistant) =>
+      partnerDirectoryRef.current!.readTasks(sourceKey, partnerId, revision, signal, assistant),
     readRemoteSession,
     renameRemoteSession,
     pinRemoteSession,

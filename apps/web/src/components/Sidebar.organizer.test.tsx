@@ -133,6 +133,35 @@ describe("Sidebar organizer display controls", () => {
     for (const task of sessions) expect(view.container.querySelectorAll(`[data-session-id="${task.id}"]`)).toHaveLength(1);
   });
 
+  it("only moves matching visible Partner or group assistant tasks and rejects another join before opening", async () => {
+    const machineControl = activeProfileMachineControl("local"), activeProfile = machineControl.activeProfile;
+    const task = { ...session(), id: "assistant-work", generation: 7n, name: "Group draft", state: "running" as const };
+    const snapshot = { ...scheduleSnapshot([task]), generation: 1n };
+    const group = create(PartnerTaskGroupSchema, { hostServerId: "team", roomId: "same", joinId: "original",
+      actorId: "assistant", assistant: true, name: "Research", accessRevision: 3n });
+    const page = (joinId: string) => create(GetPartnerGlanceResponseSchema, { assistantGroup: { ...group, joinId },
+      rows: [{ sessionId: task.id, generation: task.generation, title: task.name, targetId: task.targetId, online: true, group: { ...group, joinId } }] });
+    const glance = vi.fn(async () => page("original"));
+    const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1, activeProfile,
+      snapshot, route: { kind: "session" }, partnerSources: [{ key: partnerSourceKey(activeProfile), profileId: activeProfile.id,
+        name: "Local", epoch: 1, status: "online", rows: [], taskGroups: [group] }] },
+      partnerAutonomyApi: () => ({ glance }) } as unknown as AppController;
+    const onNavigate = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot, machineControl,
+      partnerController: controller, onNavigate });
+    await act(async () => required(view.container.querySelector<HTMLButtonElement>(".sidebar-partners .partner-group-directory-row")).click());
+    expect(glance).toHaveBeenCalledWith("", expect.any(AbortSignal), undefined, false, group);
+    const nested = () => required(view.container.querySelector<HTMLButtonElement>('.sidebar-partner-tasks [data-session-id="assistant-work"]'));
+    expect(view.container.querySelectorAll('[data-session-id="assistant-work"]')).toHaveLength(1);
+    await act(async () => nested().click());
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: task.id });
+    glance.mockResolvedValueOnce(page("other-join"));
+    await act(async () => nested().click());
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector(".sidebar-partner-tasks [data-session-id]")).toBeNull();
+    expect(view.container.querySelectorAll('[data-session-id="assistant-work"]')).toHaveLength(1);
+  });
+
   it("keeps a second node's displayed Partner task and duplicate suppression bound to its original profile", async () => {
     const active = activeProfileMachineControl("local");
     const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };

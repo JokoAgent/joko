@@ -2,7 +2,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OperationalStore, PartnerStore } from "@joko/store";
+import { create } from "@bufbuild/protobuf";
+import { PartnerNetworkRoomSchema, PartnerNetworkLocalTaskSchema, PartnerNetworkSnapshotSchema, PartnerTaskGroupSchema } from "@joko/contracts";
+import { NETWORK_ASSISTANT_ID, OperationalStore, PartnerStore } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
@@ -47,6 +49,41 @@ async function fixture(permissionMode: "ask" | "bypassPermissions" = "ask") {
 }
 
 describe("Partner task observation", () => {
+  it("rechecks the original group assistant on every page and retires a revoked or replaced Home during refresh", async () => {
+    const f = await fixture();
+    const original = create(PartnerNetworkRoomSchema, { id: "team", hostServerId: "studio", joinId: "join", selfId: "sender",
+      name: "Team", revision: 5n, assistantId: NETWORK_ASSISTANT_ID, assistantRevision: 3, state: "active", availability: "available",
+      members: [{ id: "sender", kind: "human", state: "joined" }] });
+    const tasks = Array.from({ length: 51 }, (_, index) => create(PartnerNetworkLocalTaskSchema, {
+      sessionId: f.task("owned-" + index).id, current: index === 0
+    }));
+    let room = original;
+    const snapshot = vi.fn(async () => create(PartnerNetworkSnapshotSchema, { room }));
+    const manager = new PartnerAutonomyManager({ ...f.autonomy.options, network: { serverId: "local", rooms: () => [room],
+      home: { snapshot }, localTasks: () => tasks } });
+    const groups = manager.taskGroups(new Set());
+    expect(groups).toMatchObject([{ assistant: true, actorId: NETWORK_ASSISTANT_ID, partnerId: "", accessRevision: "3" }]);
+    const group = create(PartnerTaskGroupSchema, { ...groups[0]!, accessRevision: 3n });
+    const read = (token = "", offset = 0) => manager.assistantGlance(group, token, offset, new AbortController().signal, () => {});
+    const first = await read();
+    expect(first.rows).toHaveLength(50);
+    expect(first.rows.every(row => !row.creatorPartnerId && row.group?.assistant)).toBe(true);
+    expect((await read(first.snapshotToken, first.nextOffset)).rows).toMatchObject([{ sessionId: "owned-50" }]);
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    f.store.updateSession("owned-50", { archived: true });
+    await expect(read(first.snapshotToken, first.nextOffset)).rejects.toThrow("expired");
+    for (const change of [{ assistantRevision: 4 }, { removedFromList: true }, { assistantId: "" }, { selfId: "stranger" },
+      { hostServerId: "other" }, { joinId: "replaced" }, { availability: "denied" }]) {
+      room = original;
+      snapshot.mockImplementationOnce(async () => {
+        room = { ...original, ...change };
+        return create(PartnerNetworkSnapshotSchema, { room });
+      });
+      await expect(read()).rejects.toThrow();
+      expect(manager.taskGroups(new Set())).not.toContainEqual(groups[0]);
+    }
+  });
+
   it("keeps older active work in the same paged observation and expires the full token on a later-page edit", async () => {
     const f = await fixture();
     f.store.transaction(() => {

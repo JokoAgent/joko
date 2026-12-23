@@ -113,7 +113,8 @@ export function createPartnerConnectService(
         const partners = active.listPartners(lifecycle);
         const ready = new Set(partners.filter(row => row.lifecycle === "active" && row.initializationState === "ready").map(row => row.id));
         return create(contract.ListPartnersResponseSchema, {
-          taskGroups: autonomy?.taskGroups(ready).map(group => ({ ...group, accessRevision: BigInt(group.accessRevision) })),
+          taskGroups: autonomy?.taskGroups(ready, lifecycle === undefined || lifecycle === "active")
+            .map(group => ({ ...group, accessRevision: BigInt(group.accessRevision) })),
           partners: partners.map((partner) =>
             toProtoProfile(partner, activity(partner.id))),
           directory: toProtoDirectory(active.directory()),

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { partnerAutonomyMessages, partnerGroupMessages, partnerTaskGroups, readPartnerTaskRows, type PartnerGlanceRow,
+import { partnerAutonomyMessages, partnerGroupMessages, partnerTaskGroups, readPartnerTaskRows, samePartnerGlanceTask, type PartnerGlanceRow,
   type PartnerTaskGroup, type Snapshot } from "@joko/contracts";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -11,7 +11,7 @@ import { MobilePartnerDirectoryRow } from "./MobilePartnerDirectoryScreen";
 import { MobileActionSheet } from "./MobileActionSheet";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobilePartnerDirectoryProfile } from "./mobile-partner-directory";
-import type { MobilePartnerRoster, MobilePartnerRosterShard } from "./mobile-partner-roster";
+import type { MobilePartnerRoster, MobilePartnerRosterShard, MobilePartnerTaskOwner } from "./mobile-partner-roster";
 import { mobilePartnerTasks } from "./home-navigation";
 import type { MobilePartnerGroupRoster, MobilePartnerGroupDisplay } from "./mobile-partner-group-roster";
 import { mobileRadius } from "./mobile-surface-style";
@@ -19,7 +19,14 @@ import { mobileRadius } from "./mobile-surface-style";
 export type MobileHomePartnerEntry = { readonly kind: "create" } | { readonly kind: "create-group" }
   | { readonly kind: "partner"; readonly sourceKey: string; readonly id: string }
   | { readonly kind: "partner-task"; readonly sourceKey: string; readonly id: string; readonly revision: bigint; readonly task: PartnerGlanceRow }
+  | { readonly kind: "assistant-task"; readonly sourceKey: string; readonly group: PartnerTaskGroup; readonly task: PartnerGlanceRow }
   | { readonly kind: "group"; readonly sourceKey: string; readonly id: string };
+interface TaskMember {
+  readonly partner: MobilePartnerTaskOwner;
+  readonly partnerId: string;
+  readonly revision: bigint;
+  readonly group?: PartnerTaskGroup;
+}
 interface HomeEntry {
   readonly key: string; readonly source: MobilePartnerRosterShard; readonly id: string;
   readonly kind: "partner" | "group"; readonly name: string; readonly at: number;
@@ -123,10 +130,11 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     const catalog = shard.catalog;
     if (!catalog || shard.status !== "online" || !roster.transport(shard.source.key)?.tasks) return [];
     return partnerTaskGroups(catalog.taskGroups).flatMap(room => {
-      const members = room.members.flatMap(group => {
+      const members = room.members.flatMap<TaskMember>(group => {
+        if (group.assistant) return [{ partner: group, partnerId: "", revision: group.accessRevision, group }];
         const partner = catalog.partners.find(row => row.partnerId === group.partnerId && row.lifecycle === "active"
           && row.initializationState === "ready");
-        return partner ? [{ partner, group }] : [];
+        return partner ? [{ partner, partnerId: partner.partnerId, revision: partner.revision, group }] : [];
       });
       return members.length ? [{ key: JSON.stringify([shard.source.key, "room", room.key]), name: room.name,
         source: shard.source, members }] : [];
@@ -134,10 +142,10 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   }), [active, visible, folded, search, !!onOpenTask, shards, roster]);
   const room = rooms.find(item => item.key === expandedPartner);
   const expandedSource = expandedEntry?.source.source ?? room?.source;
-  const members: readonly { partner: MobilePartnerDirectoryProfile; group?: PartnerTaskGroup }[] = room?.members
-    ?? (expandedEntry?.partner ? [{ partner: expandedEntry.partner }] : []);
-  const taskKey = members.length ? JSON.stringify([expandedPartner, members.map(({ partner, group }) =>
-    [partner.partnerId, String(partner.revision), group?.actorId, group?.accessRevision.toString()])]) : undefined;
+  const members: readonly TaskMember[] = room?.members ?? (expandedEntry?.partner ? [{ partner: expandedEntry.partner,
+    partnerId: expandedEntry.partner.partnerId, revision: expandedEntry.partner.revision }] : []);
+  const taskKey = members.length ? JSON.stringify([expandedPartner, members.map(({ partnerId, revision, group }) =>
+    [partnerId, String(revision), group?.actorId, group?.accessRevision.toString()])]) : undefined;
   const transport = expandedSource ? roster.transport(expandedSource.key) : undefined;
   const tasks = transport?.tasks, taskOwner = transport?.ownerKey;
   useEffect(() => { setShowAllTasks(false); }, [expandedPartner]);
@@ -150,9 +158,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
       if (reading || request.signal.aborted) return;
       reading = true;
       try {
-        const rows = await readPartnerTaskRows(members.map(({ partner, group }) =>
-          ({ partner, partnerId: partner.partnerId, revision: partner.revision, group })), request.signal, member =>
-          tasks.list(member.partner, request.signal));
+        const rows = await readPartnerTaskRows(members, request.signal, member => tasks.list(member.partner, request.signal));
         if (!request.signal.aborted) { setTaskPage({ owner: taskOwner, key: taskKey, rows }); setTaskFailed(false); }
       } catch {
         if (!request.signal.aborted) { setTaskPage(undefined); setTaskFailed(true); }
@@ -177,19 +183,22 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   const reachable = observed?.sidebar ?? NO_VISIBLE_TASKS;
   const displayed = useMemo(() => showAllTasks ? reachable : reachable.slice(0, 5), [reachable, showAllTasks]);
   const currentTasks = expandedSource?.current ? displayed : NO_VISIBLE_TASKS;
-  useLayoutEffect(() => { onVisibleTasks?.(currentTasks); }, [currentTasks, onVisibleTasks]);
+  const visibleTasks = useRef(currentTasks);
+  useLayoutEffect(() => { visibleTasks.current = currentTasks; onVisibleTasks?.(currentTasks); }, [currentTasks, onVisibleTasks]);
   useLayoutEffect(() => () => { onVisibleTasks?.(NO_VISIBLE_TASKS); }, [onVisibleTasks]);
   const openTask = async (row: PartnerGlanceRow) => {
-    const expanded = members.find(item => item.partner.partnerId === row.creatorPartnerId)?.partner;
+    const expanded = members.find(item => item.group?.assistant ? row.group?.assistant : item.partnerId === row.creatorPartnerId)?.partner;
     if (!tasks || !expanded || !expandedSource || !onOpenTask || !transport?.isCurrent()) return;
     if (!expandedSource.current) {
-      open({ kind: "partner-task", sourceKey: expandedSource.key, id: expanded.partnerId, revision: expanded.revision, task: row });
+      if ("actorId" in expanded) open({ kind: "assistant-task", sourceKey: expandedSource.key, group: expanded, task: row });
+      else open({ kind: "partner-task", sourceKey: expandedSource.key, id: expanded.partnerId, revision: expanded.revision, task: row });
       return;
     }
     const request = new AbortController(); taskOpen.current?.abort(); taskOpen.current = request;
     try {
       const sessionId = await tasks.confirm(expanded, row, request.signal);
-      if (!request.signal.aborted && live.current && transport?.isCurrent()) onOpenTask(sessionId);
+      if (!request.signal.aborted && live.current && transport.isCurrent() && sessionId === row.sessionId
+        && visibleTasks.current.some(current => samePartnerGlanceTask(current, row))) onOpenTask(sessionId);
     } catch { if (!request.signal.aborted && live.current) { setTaskPage(undefined); setTaskFailed(true); } }
   };
   const taskMessages = partnerAutonomyMessages(locale);
@@ -224,7 +233,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     return readAvatar && digest ? <MobilePartnerGroupAvatar owner={groupTransport} groupKey={entry.key} size={size}
       digest={digest} fallback={fallback} read={signal => readAvatar(entry.id, digest, signal)} /> : fallback;
   };
-  if (!visible || !entries.length && (!showCreate || shards.some(shard => !shard.settled && shard.status === "loading")) && !failed) return null;
+  if (!visible || !entries.length && !rooms.length && (!showCreate || shards.some(shard => !shard.settled && shard.status === "loading")) && !failed) return null;
   return <View testID="home.partners" style={{ backgroundColor: colors.surface, borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }}>
     <View style={styles.header}>
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, folded ? "home.partners.expand" : "home.partners.collapse")}

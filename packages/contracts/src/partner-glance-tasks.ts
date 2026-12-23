@@ -58,14 +58,27 @@ export function partnerGlanceTasks<T>(rows: readonly PartnerGlanceRow[], session
 
 // A stale continuation must invalidate the entire observation. Mixing pages
 // would let an old owner's task survive a change of profile or home device.
-export async function readPartnerGlance(api: PartnerAutonomyApi, partnerId: string, signal: AbortSignal, includeWorkspace = true) {
-  const first = await api.glance(partnerId, signal, undefined, includeWorkspace);
+export async function readPartnerGlance(api: PartnerAutonomyApi, partnerId: string, signal: AbortSignal, includeWorkspace = true,
+  assistantGroup?: PartnerTaskGroup) {
+  if (assistantGroup && (partnerId || includeWorkspace || !assistantGroup.assistant || assistantGroup.partnerId)) {
+    throw new Error("Invalid group assistant task source.");
+  }
+  const readPage = async (page?: { token: string; offset: number }) => {
+    const result = assistantGroup ? await api.glance("", signal, page, false, assistantGroup)
+      : page ? await api.glance(partnerId, signal, page) : await api.glance(partnerId, signal, undefined, includeWorkspace);
+    if (!samePartnerTaskGroup(assistantGroup, result.assistantGroup) || assistantGroup && (result.partnerId || result.partnerRevision
+      || result.workspace || result.rows.some(row => row.creatorPartnerId !== undefined || !samePartnerTaskGroup(row.group, assistantGroup)))) {
+      throw new Error("The group assistant task source changed.");
+    }
+    return result;
+  };
+  const first = await readPage();
   signal.throwIfAborted();
   const rows = [...first.rows];
   let next = first.nextOffset;
   while (next !== undefined) {
     if (!first.snapshotToken || next !== rows.length || next < 1 || next >= 200) throw new Error("Invalid task observation offset.");
-    const page = await api.glance(partnerId, signal, { token: first.snapshotToken, offset: next });
+    const page = await readPage({ token: first.snapshotToken, offset: next });
     signal.throwIfAborted();
     if (page.partnerId !== partnerId || page.snapshotToken !== first.snapshotToken || page.partnerRevision?.value !== first.partnerRevision?.value
       || !page.rows.length) throw new Error("The task observation changed.");
@@ -78,10 +91,12 @@ export async function readPartnerGlance(api: PartnerAutonomyApi, partnerId: stri
 
 export async function confirmPartnerGlanceTask(api: PartnerAutonomyApi, partnerId: string, row: PartnerGlanceRow, signal: AbortSignal,
   expectedPartnerRevision?: bigint) {
-  const page = await readPartnerGlance(api, partnerId, signal, false);
+  const group = row.group?.assistant ? row.group : undefined;
+  const page = await readPartnerGlance(api, partnerId, signal, false, group);
   const tasks = page.rows.filter(task => task.sessionId === row.sessionId);
   const current = tasks[0];
-  if (expectedPartnerRevision !== undefined && (page.partnerId !== partnerId || page.partnerRevision?.value !== expectedPartnerRevision)
+  if (expectedPartnerRevision !== undefined && (page.partnerId !== partnerId
+      || (page.assistantGroup?.accessRevision ?? page.partnerRevision?.value) !== expectedPartnerRevision)
     || tasks.length !== 1 || !current || !samePartnerGlanceTask(row, current)) {
     throw new Error("The observed task changed. Refresh the Partner activity.");
   }
@@ -98,14 +113,15 @@ export function samePartnerGlanceTask(left: PartnerGlanceRow, right: PartnerGlan
 export function samePartnerTaskGroup(left: PartnerTaskGroup | undefined, right: PartnerTaskGroup | undefined): boolean {
   if (!left || !right) return left === right;
   return left.roomId === right.roomId && left.hostServerId === right.hostServerId && left.joinId === right.joinId
-    && left.partnerId === right.partnerId && left.actorId === right.actorId && left.accessRevision === right.accessRevision;
+    && left.assistant === right.assistant && left.partnerId === right.partnerId && left.actorId === right.actorId && left.accessRevision === right.accessRevision;
 }
 
 export function partnerTaskGroups(groups: readonly PartnerTaskGroup[] | undefined) {
   const rooms = new Map<string, { key: string; name: string; members: PartnerTaskGroup[] }>();
   const ambiguous = new Set<string>();
   for (const group of groups ?? []) {
-    if (!group.hostServerId || !group.roomId || !group.partnerId || !group.actorId || !group.name.trim() || group.accessRevision < 1n) continue;
+    if (!group.hostServerId || !group.roomId || (group.assistant ? !!group.partnerId : !group.partnerId)
+      || !group.actorId || !group.name.trim() || group.accessRevision < 1n) continue;
     const key = JSON.stringify([group.hostServerId, group.roomId, group.joinId]);
     const room = rooms.get(key);
     if (!room) rooms.set(key, { key, name: group.name, members: [group] });
@@ -132,7 +148,8 @@ export async function readPartnerTaskRows<T extends PartnerTaskMember>(members: 
     const observed = await read(member);
     signal.throwIfAborted();
     for (const row of observed) {
-      if (!row.online || row.creatorPartnerId !== member.partnerId || !samePartnerTaskGroup(row.group, member.group)) continue;
+      if (!row.online || row.creatorPartnerId !== (member.group?.assistant ? undefined : member.partnerId)
+        || !samePartnerTaskGroup(row.group, member.group)) continue;
       if (rows.has(row.sessionId)) throw new Error("Ambiguous Partner task owner.");
       rows.set(row.sessionId, row);
     }

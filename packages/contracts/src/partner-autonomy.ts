@@ -1,18 +1,19 @@
 import type { GetPartnerGlanceResponse } from "./gen/joko/v1/partner_autonomy_pb.js";
-import type { ListPartnerTaskOutputsResponse, PartnerTaskOutput } from "./gen/joko/v1/partner_pb.js";
+import type { ListPartnerTaskOutputsResponse, PartnerTaskGroup, PartnerTaskOutput } from "./gen/joko/v1/partner_pb.js";
 import type { PartnerNightlyLearningApi } from "./partner-nightly-learning.js";
 import type { PartnerRoutineApi } from "./partner-routines.js";
 
 export const PARTNER_TODO_CHECK_CREATION_REQUEST_ID = "builtin-todo-check-v1";
 export interface PartnerAutonomyApi {
   readonly ownerKey: string;
-  glance(partnerId: string, signal: AbortSignal, page?: { readonly token: string; readonly offset: number }, includeWorkspace?: boolean): Promise<GetPartnerGlanceResponse>;
+  glance(partnerId: string, signal: AbortSignal, page?: { readonly token: string; readonly offset: number }, includeWorkspace?: boolean,
+    assistantGroup?: PartnerTaskGroup): Promise<GetPartnerGlanceResponse>;
   outputs(partnerId: string, signal: AbortSignal): Promise<readonly PartnerTaskOutput[]>;
   nightlyLearning?(partnerId: string): PartnerNightlyLearningApi;
   routines?(partnerId: string): Pick<PartnerRoutineApi, "ownerKey" | "list" | "save">;
 }
 interface AutonomyRpc {
-  getPartnerGlance(request: { partnerId: string; snapshotToken: string; offset: number; includeWorkspace: boolean }, options: { signal: AbortSignal }): Promise<GetPartnerGlanceResponse>;
+  getPartnerGlance(request: { partnerId: string; snapshotToken: string; offset: number; includeWorkspace: boolean; assistantGroup?: PartnerTaskGroup }, options: { signal: AbortSignal }): Promise<GetPartnerGlanceResponse>;
   listPartnerTaskOutputs(request: { partnerId: string; forGlance: boolean }, options: { signal: AbortSignal }): Promise<ListPartnerTaskOutputsResponse>;
 }
 /** Web and Mobile share generated payloads and the same connection retirement fence. */
@@ -25,10 +26,11 @@ export function createPartnerAutonomyApi(input: { readonly rpc: AutonomyRpc; rea
   return { ownerKey: input.ownerKey,
     ...(input.nightlyLearning === undefined ? {} : { nightlyLearning: input.nightlyLearning }),
     ...(input.routines === undefined ? {} : { routines: input.routines }),
-    glance: (partnerId, signal, page, includeWorkspace = false) => invoke(signal, async () => {
+    glance: (partnerId, signal, page, includeWorkspace = false, assistantGroup) => invoke(signal, async () => {
       const value = await input.rpc.getPartnerGlance({ partnerId, snapshotToken: page?.token ?? "", offset: page?.offset ?? 0,
-        includeWorkspace: !page && includeWorkspace }, { signal });
-      if (value.partnerId !== partnerId || !value.partnerRevision || !value.snapshotToken || value.rows.length > 50
+        includeWorkspace: !page && includeWorkspace, ...(assistantGroup ? { assistantGroup } : {}) }, { signal });
+      if (value.partnerId !== partnerId || (assistantGroup ? !value.assistantGroup || value.partnerRevision : !value.partnerRevision || value.assistantGroup)
+        || !value.snapshotToken || value.rows.length > 50
         || page && value.snapshotToken !== page.token || value.nextOffset !== undefined && value.nextOffset !== (page?.offset ?? 0) + 50
         || new Set(value.rows.map(row => row.sessionId)).size !== value.rows.length
         || value.rows.some(row => !row.sessionId || !row.targetId || row.generation < 1n || !row.phaseSince)) {

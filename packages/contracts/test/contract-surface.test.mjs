@@ -984,7 +984,20 @@ test("Partner activity exposes workspace labels and separate online snooze autho
   assert.equal(field(contract.ListPartnersResponseSchema, "task_groups").number, 5);
   assert.equal(field(contract.PartnerGlanceRowSchema, "group").number, 16);
   assert.deepEqual(fields(contract.PartnerTaskGroupSchema).map(candidate => candidate.name),
-    ["host_server_id", "room_id", "join_id", "name", "partner_id", "actor_id", "access_revision"]);
+    ["host_server_id", "room_id", "join_id", "name", "partner_id", "actor_id", "access_revision", "assistant"]);
+  assert.equal(field(contract.PartnerTaskGroupSchema, "assistant").number, 8);
+  assert.equal(field(contract.GetPartnerGlanceRequestSchema, "assistant_group").number, 5);
+  assert.equal(field(contract.GetPartnerGlanceResponseSchema, "assistant_group").number, 13);
+  const assistantGroup = roundTrip(contract.GetPartnerGlanceRequestSchema, { assistantGroup: {
+    hostServerId: "studio", roomId: "room", name: "Team", actorId: "assistant", assistant: true, accessRevision: 3n
+  } }).assistantGroup;
+  assert.equal(assistantGroup.assistant, true);
+  assert.equal(assistantGroup.partnerId, "");
+  const observed = roundTrip(contract.GetPartnerGlanceResponseSchema, { assistantGroup, rows: [{ sessionId: "local", group: assistantGroup }] });
+  assert.equal(observed.partnerRevision, undefined);
+  assert.equal(observed.rows[0].creatorPartnerId, undefined);
+  assert.deepEqual(observed.rows[0].group, assistantGroup);
+  assert.equal(roundTrip(contract.PartnerTaskGroupSchema, { partnerId: "ada", actorId: "member" }).assistant, false);
   assert.equal(field(contract.SessionSchema, "partner_snooze_allowed").proto.proto3Optional, true);
   assert.equal(field(contract.SessionSchema, "inbox_snooze_allowed").proto.proto3Optional, true);
   assert.deepEqual(fields(contract.PartnerGlanceWorkspaceSchema).map(candidate => candidate.name),

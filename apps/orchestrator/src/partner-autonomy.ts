@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
+import { create } from "@bufbuild/protobuf";
 import type { SessionDescriptor } from "@joko/core";
-import type { PartnerNetworkRoom } from "@joko/contracts";
-import type { OperationalStore, PartnerStore } from "@joko/store";
+import { GetPartnerNetworkRequestSchema, isJoinedPartnerNetworkGroup, type PartnerNetworkLocalTask, type PartnerNetworkRoom,
+  type PartnerTaskGroup } from "@joko/contracts";
+import { NETWORK_ASSISTANT_ID, type OperationalStore, type PartnerStore } from "@joko/store";
+import type { PartnerNetworkHome } from "./partner-network-home.js";
 import type { PartnerManager } from "./partner-manager.js";
 import type { PartnerSessionTaskManager } from "./partner-session-tasks.js";
 import type { PartnerHomeRuntimeAdapter } from "./partner-home-runtime.js";
@@ -11,6 +14,7 @@ type GlancePhase = "running" | "waiting-permission" | "waiting-answer" | "errore
 interface TaskGroup {
   readonly hostServerId: string; readonly roomId: string; readonly joinId: string; readonly name: string;
   readonly partnerId: string; readonly actorId: string; readonly accessRevision: string;
+  readonly assistant?: boolean;
 }
 export interface PartnerObservedTask {
   readonly sessionId: string; readonly targetId: string; readonly generation: number; readonly title: string;
@@ -24,7 +28,8 @@ export interface PartnerObservedTask {
 export class PartnerAutonomyManager {
   constructor(readonly options: { readonly store: OperationalStore; readonly profiles: PartnerStore; readonly partners: PartnerManager;
     readonly tasks: PartnerSessionTaskManager; readonly home?: () => PartnerHomeRuntimeAdapter | undefined;
-    readonly network?: { readonly serverId: string; rooms(): readonly PartnerNetworkRoom[] };
+    readonly network?: { readonly serverId: string; rooms(): readonly PartnerNetworkRoom[];
+      readonly home?: Pick<PartnerNetworkHome, "snapshot">; localTasks?(room: PartnerNetworkRoom): readonly PartnerNetworkLocalTask[] };
     readonly peers?: Pick<DevicePeerOwner, "captureBinding">; readonly now?: () => number }) {}
 
   // Only an independent task admitted by the owner's original room lane can
@@ -54,12 +59,62 @@ export class PartnerAutonomyManager {
     return groups;
   }
 
-  taskGroups(partners: ReadonlySet<string>) {
+  #assistantGroup(room: PartnerNetworkRoom): TaskGroup | undefined {
+    if (!isJoinedPartnerNetworkGroup(room) || room.removedFromList || room.assistantId !== NETWORK_ASSISTANT_ID || !room.assistantRevision) return;
+    return { hostServerId: room.hostServerId, roomId: room.id, joinId: room.joinId, name: room.name,
+      actorId: room.assistantId, accessRevision: String(room.assistantRevision), partnerId: "", assistant: true };
+  }
+
+  #assistantSessions(room: PartnerNetworkRoom) {
+    const { network, store, tasks } = this.options;
+    return (network?.localTasks?.(room) ?? []).flatMap(task => {
+      if (task.archived || tasks.creatorForSession(task.sessionId)) return [];
+      const session = store.findSession(task.sessionId)?.descriptor;
+      return session && !session.archived && !session.hidden && session.deletedAt === undefined
+        && !session.derivationOrigin?.sideChat && !store.findCollaborationWorkerBySession(session.id) ? [session] : [];
+    });
+  }
+
+  taskGroups(partners: ReadonlySet<string>, includeAssistants = true) {
     const unique = new Map<string, TaskGroup>();
     for (const group of this.#groupTasks(partners).values()) {
       unique.set(JSON.stringify([group.hostServerId, group.roomId, group.joinId, group.actorId]), group);
     }
+    const network = this.options.network;
+    if (includeAssistants && network?.localTasks) {
+      for (const room of network.rooms()) {
+        const group = this.#assistantGroup(room);
+        if (group && this.#assistantSessions(room).length) {
+          unique.set(JSON.stringify([group.hostServerId, group.roomId, group.joinId, group.actorId]), group);
+        }
+      }
+    }
     return [...unique.values()];
+  }
+
+  async assistantGlance(request: PartnerTaskGroup, token: string, offset: number, signal: AbortSignal, assertCurrent: () => void) {
+    const network = this.options.network;
+    if (!network?.localTasks || !request.assistant || request.partnerId || request.actorId !== NETWORK_ASSISTANT_ID) {
+      throw new Error("Missing assistant task source.");
+    }
+    const resolve = () => {
+      assertCurrent();
+      const rooms = network.rooms().filter(room => room.hostServerId === request.hostServerId
+        && room.id === request.roomId && room.joinId === request.joinId);
+      const room = rooms.length === 1 ? rooms[0] : undefined;
+      const group = room && this.#assistantGroup(room);
+      if (!room || !group || group.accessRevision !== String(request.accessRevision)) throw new Error("The group assistant changed.");
+      return { room, group };
+    };
+    const original = resolve();
+    if (request.joinId) {
+      if (!network.home) throw new Error("The original group is unavailable.");
+      await network.home.snapshot(create(GetPartnerNetworkRequestSchema, { roomId: request.roomId, joinId: request.joinId }), { signal, assertCurrent });
+    }
+    const { room, group } = resolve();
+    if (room.selfId !== original.room.selfId) throw new Error("The group membership changed.");
+    const rows = this.#assistantSessions(room).slice(0, 200).map(session => ({ ...this.#row(session, undefined), group }));
+    return { ...this.#page(rows, [group, room.selfId], token, offset), partnerId: "", partnerRevision: undefined, assistantGroup: group };
   }
 
   glance(partnerId: string, token = "", offset = 0) {
@@ -99,11 +154,15 @@ export class PartnerAutonomyManager {
     const rows = sessions.slice(0, 200).map(session => ({
       ...this.#row(session, tasks.creatorForSession(session.id) ?? creators.get(session.id)), group: groups.get(session.id)
     }));
-    const snapshotToken = hash(JSON.stringify([partnerId, String(partner.revision), rows]));
+    return { ...this.#page(rows, [partnerId, String(partner.revision)], token, offset), partnerId, partnerRevision: partner.revision, assistantGroup: undefined };
+  }
+
+  #page(rows: PartnerObservedTask[], scope: readonly unknown[], token: string, offset: number) {
+    const snapshotToken = hash(JSON.stringify([...scope, rows]));
     if (token && token !== snapshotToken) throw new Error("The task observation page expired. Refresh the list.");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > rows.length || !token && offset !== 0) throw new Error("The task observation offset is invalid.");
     const end = offset + 50;
-    return { partnerId, partnerRevision: partner.revision, snapshotToken, rows: rows.slice(offset, end),
+    return { snapshotToken, rows: rows.slice(offset, end),
       ...(end < rows.length ? { nextOffset: end } : {}), observedAt: (this.options.now ?? Date.now)(),
       workingCount: rows.filter(row => row.phase === "running" || row.phase === "usage-limit").length,
       waitingCount: rows.filter(row => row.phase === "waiting-permission" || row.phase === "waiting-answer").length };

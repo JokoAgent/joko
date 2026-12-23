@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema } from "@joko/contracts";
+import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerTaskGroupSchema } from "@joko/contracts";
 import { rememberEndpointTransport, trustedEndpointPublicKey, trustedEndpointTransport } from "@joko/connection-transport/trust";
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type OrchestratorGateway } from "./gateway.js";
@@ -54,6 +54,23 @@ it("rejects a Partner task whose original Partner revision advances during remot
   });
   expect(view.app()!.state.route.kind).toBe("partners");
   expect(view.taskReads).toEqual(["source:node-b", "active:node-b"]);
+});
+it.each([false, true])("rechecks a group assistant task on the adopted node, with changed authority %s", async drift => {
+  const view = await mount(drift);
+  const row = assistantTask(second), signal = new AbortController().signal;
+  await act(async () => {
+    const source = partnerSourceKey(second);
+    const observed = await view.app()!.readSourcePartnerTasks!(source, "", 1n, signal, row.group);
+    expect(observed.rows).toEqual([row]);
+    const opened = view.app()!.openSourcePartnerTask!(source, "", 1n, row, signal);
+    if (drift) await expect(opened).rejects.toThrow("group assistant task source changed");
+    else await opened;
+    await settle();
+  });
+  if (drift) expect(view.app()!.state.route.kind).toBe("partners");
+  else await vi.waitFor(() => expect(view.app()!.state.route).toMatchObject({ kind: "session", profileId: second.id, sessionId: row.sessionId }));
+  expect(view.taskReads).toEqual(["source:node-b", "source:node-b", "active:node-b"]);
+  expect(view.reads).toEqual([]);
 });
 it.each(["pending", "error"] as const)("adopts an original %s Partner without a canonical task and opens only its initialization card", async state => {
   const view = await mount(false, state);
@@ -139,12 +156,17 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
     return { connect: async () => { callbacks.onSnapshot?.(snapshot); callbacks.onState?.("connected"); }, disconnect: () => undefined,
       taskSharingApi: () => undefined,
       inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
-      partnerAutonomyApi: (ownerKey: string) => ({ ownerKey, glance: async () => {
+      partnerAutonomyApi: (ownerKey: string) => ({ ownerKey, glance: async (id: string) => {
         taskReads.push((active ? "active:" : "source:") + value.serverId);
         const revision = drift && active && value.id === second.id ? 2n : 1n;
+        if (id === "") {
+          const task = assistantTask(value, revision);
+          return create(GetPartnerGlanceResponseSchema, { assistantGroup: task.group, rows: [task] });
+        }
         return create(GetPartnerGlanceResponseSchema, { partnerId: "same-partner", partnerRevision: { value: revision }, rows: [independentTask(value)] });
       } }),
-      refresh: async () => callbacks.onSnapshot?.(snapshot), listPartners: async () => ({ partners: [currentProfile()], directory: { revision: 1n, templates: [], avatarPresets: ["orbit"], activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1 } }),
+      refresh: async () => callbacks.onSnapshot?.(snapshot), listPartners: async () => ({ partners: [currentProfile()], taskGroups: [assistantTask(value).group],
+        directory: { revision: 1n, templates: [], avatarPresets: ["orbit"], activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1 } }),
       getPartner: async () => { reads.push((active ? "active:" : "source:") + value.serverId); return { ...currentProfile(), ...(drift && active && value.id === second.id ? preparing ? { homeTargetId: "changed-home" } : { canonicalSessionId: "changed" } : {}) }; },
       listPartnerSessions: async () => { linkReads(); return [{ partnerId: "same-partner", sessionId: "session-" + value.serverId, role: "canonical", profileVersion: 1n, available: true, readOnly: false, archived: false, deleted: false, displayName: "Task", createdAt: 1 }]; }
     } as unknown as OrchestratorGateway;
@@ -166,6 +188,12 @@ function ownerSnapshot(owner: ConnectionProfile): AppSnapshot { return { ...empt
   backends: [{ id: "backend", name: "Backend", version: "1", health: "healthy", capabilities: new Map() }],
   targets: [{ id: "home-" + owner.serverId, revision: 1n, backendId: "backend", name: "Home", workspaceId: "workspace", workspaceName: "Home", trusted: true, archived: false, pinned: false }],
   sessions: ["session-" + owner.serverId, "same-independent"].map(id => ({ id, targetId: "home-" + owner.serverId, backendId: "backend", name: "Task", state: "idle", pinned: false, archived: false, generation: 1n, fastMode: false, planMode: false, permissionMode: "ask", updatedAt: 1 })) }; }
+function assistantTask(owner: ConnectionProfile, revision = 1n) {
+  const group = create(PartnerTaskGroupSchema, { assistant: true, hostServerId: owner.serverId, roomId: "room",
+    actorId: "assistant", name: "Team", accessRevision: revision });
+  return create(PartnerGlanceRowSchema, { sessionId: "same-independent", targetId: "home-" + owner.serverId, generation: 1n,
+    title: "Assistant task", group, online: true });
+}
 function independentTask(owner: ConnectionProfile) {
   return create(PartnerGlanceRowSchema, { sessionId: "same-independent", targetId: "home-" + owner.serverId, generation: 1n,
     creatorPartnerId: "same-partner", title: "Independent task", online: true });

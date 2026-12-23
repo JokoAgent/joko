@@ -21,13 +21,21 @@ export function createPartnerAutonomyConnectMethods(manager: PartnerAutonomyMana
     getPartnerGlance: async (request, context) => {
       current(context);
       const observer = owner();
+      if (request.assistantGroup && (request.partnerId || request.includeWorkspace)) {
+        throw new ConnectError("Choose one task owner.", Code.InvalidArgument);
+      }
       const include = request.includeWorkspace && !request.offset && !request.snapshotToken;
       const workspace = include && workbench
         ? await workbench.readGlance(request.partnerId).then(toProtoGlanceWorkspace).catch(() => undefined) : undefined;
       current(context);
-      const result = observer.glance(request.partnerId, request.snapshotToken, request.offset);
+      const result = request.assistantGroup
+        ? await observer.assistantGlance(request.assistantGroup, request.snapshotToken, request.offset, context.signal, () => current(context))
+          .catch(() => { current(context); throw new ConnectError("The original group task source changed.", Code.FailedPrecondition); })
+        : observer.glance(request.partnerId, request.snapshotToken, request.offset);
       current(context);
-      return create(contract.GetPartnerGlanceResponseSchema, { partnerId: result.partnerId, partnerRevision: toProtoRevision(result.partnerRevision),
+      return create(contract.GetPartnerGlanceResponseSchema, { partnerId: result.partnerId,
+        partnerRevision: result.partnerRevision === undefined ? undefined : toProtoRevision(result.partnerRevision),
+        assistantGroup: result.assistantGroup && { ...result.assistantGroup, accessRevision: BigInt(result.assistantGroup.accessRevision) },
         workspace, workspaceUnavailable: include && !workspace,
         snapshotToken: result.snapshotToken, nextOffset: result.nextOffset, waitingCount: result.waitingCount, workingCount: result.workingCount,
         observedAt: toProtoTimestamp(result.observedAt), rows: result.rows.map(row => ({ sessionId: row.sessionId,

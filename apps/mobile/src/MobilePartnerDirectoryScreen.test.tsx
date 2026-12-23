@@ -481,6 +481,34 @@ it("opens only the original room task and leaves private and replaced membership
   expect(container.textContent).not.toContain(task.title);
 });
 
+it("opens only the original room task for a group assistant without inventing a Partner profile", async () => {
+  const group = create(groupWire.PartnerTaskGroupSchema, { hostServerId: "studio", roomId: "research", joinId: "first-join",
+    actorId: "assistant", assistant: true, name: "Team room", accessRevision: 3n });
+  const task = create(groupWire.PartnerGlanceRowSchema, { sessionId: "assistant", targetId: "project", generation: 3n,
+    group, title: "Assistant work", online: true });
+  const other = { ...task, group: { ...group, joinId: "second-join" }, sessionId: "wrong", title: "Other group" };
+  const list = vi.fn(async () => [task, other]), confirm = vi.fn(async () => task.sessionId);
+  const f = pairedGroupsFixture(id => id === "first" ? { list, confirm } : undefined,
+    undefined, id => id === "first" ? { ...catalog, partners: [], taskGroups: [group] } : catalog);
+  const onVisibleTasks = vi.fn(), onOpenTask = vi.fn();
+  container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
+  await act(async () => root.render(createElement(MobileHomePartners, { roster: f.roster, groups: f.groupRoster,
+    storage: { getItem: async () => null, setItem: async () => undefined }, colors, locale: "en", query: "", active: true, visible: true,
+    canCreate: false, snapshot: create(SnapshotSchema, { sessions: [task, other].map(row => ({ sessionId: row.sessionId, targetId: row.targetId,
+      nativeBinding: { runtimeGeneration: row.generation } })) }), onVisibleTasks, onOpen: vi.fn(), onOpenTask })));
+  await vi.waitFor(() => expect(container.querySelector('button[aria-label="Team room · Tasks"]')).not.toBeNull());
+  await press("Team room · Tasks");
+  expect(list).toHaveBeenCalledExactlyOnceWith(group, expect.any(AbortSignal));
+  expect(onVisibleTasks).toHaveBeenLastCalledWith([task]);
+  expect(container.textContent).not.toContain(other.title);
+  confirm.mockResolvedValueOnce(other.sessionId);
+  await press(task.title);
+  expect(onOpenTask).not.toHaveBeenCalled();
+  await press(task.title);
+  expect(confirm).toHaveBeenCalledWith(group, task, expect.any(AbortSignal));
+  expect(onOpenTask).toHaveBeenCalledExactlyOnceWith(task.sessionId);
+});
+
 it("keeps a second node's Partner task separate from the current home list and hands off its exact source", async () => {
   const task = create(groupWire.PartnerGlanceRowSchema, { sessionId: "same-task", targetId: "original-project", generation: 3n,
     creatorPartnerId: ada.partnerId, title: "Second node follow-up", online: true });

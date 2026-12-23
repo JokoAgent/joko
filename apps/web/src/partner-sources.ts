@@ -1,5 +1,5 @@
 import { isEndpointTrustError } from "@joko/connection-transport";
-import { readPartnerGlance, type PartnerGlanceRow } from "@joko/contracts";
+import { readPartnerGlance, samePartnerTaskGroup, type PartnerGlanceRow, type PartnerTaskGroup } from "@joko/contracts";
 import type { AppSnapshot, ConnectionProfile, PartnerListView, PartnerProfileView, PartnerSessionView, SessionView } from "./model.js";
 import type { OrchestratorGateway, GatewayCallbacks } from "./gateway.js";
 import type { PartnerAvatarView } from "./partner-avatar.js";
@@ -255,7 +255,7 @@ export class PartnerSourceDirectory {
       return partner;
     } finally { finish(); }
   }
-  async readTasks(key: string, partnerId: string, revision: bigint, signal: AbortSignal): Promise<PartnerSourceTaskView> {
+  async readTasks(key: string, partnerId: string, revision: bigint, signal: AbortSignal, assistant?: PartnerTaskGroup): Promise<PartnerSourceTaskView> {
     await this.#sources.get(key)?.flight;
     signal.throwIfAborted();
     const source = this.#sources.get(key);
@@ -264,16 +264,26 @@ export class PartnerSourceDirectory {
     try {
       const { gateway, epoch } = source;
       const request = AbortSignal.any([signal, source.abort.signal]);
-      const partner = await resolvePartnerSourceProfile(gateway, partnerId, request, () => this.#assertOwner(source, epoch));
-      const api = gateway.partnerAutonomyApi?.(JSON.stringify([key, epoch]));
-      if (!api || partner.revision !== revision || partner.lifecycle !== "active" || partner.initializationState !== "ready") {
-        throw new Error("The Partner profile changed on its original source.");
+      if (assistant) {
+        if (!assistant.assistant || assistant.accessRevision !== revision || !source.taskGroups?.some(group => samePartnerTaskGroup(group, assistant))) {
+          throw new Error("The original group assistant changed.");
+        }
+      } else {
+        const partner = await resolvePartnerSourceProfile(gateway, partnerId, request, () => this.#assertOwner(source, epoch));
+        if (partner.revision !== revision || partner.lifecycle !== "active" || partner.initializationState !== "ready") {
+          throw new Error("The Partner profile changed on its original source.");
+        }
       }
-      const page = await readPartnerGlance(api, partnerId, request, false);
+      const api = gateway.partnerAutonomyApi?.(JSON.stringify([key, epoch]));
+      if (!api) throw new Error("The Partner task source is unavailable.");
+      const page = await readPartnerGlance(api, partnerId, request, false, assistant);
       this.#assertOwner(source, epoch);
-      if (page.partnerId !== partnerId || page.partnerRevision?.value !== revision) throw new Error("The Partner task observation changed.");
+      if (page.partnerId !== partnerId || (page.assistantGroup?.accessRevision ?? page.partnerRevision?.value) !== revision
+        || assistant && !source.taskGroups?.some(group => samePartnerTaskGroup(group, assistant))) {
+        throw new Error("The Partner task observation changed.");
+      }
       const snapshot = source.snapshot!;
-      return { snapshot, rows: page.rows.filter(row => row.creatorPartnerId === partnerId && row.online
+      return { snapshot, rows: page.rows.filter(row => row.creatorPartnerId === (assistant ? undefined : partnerId) && row.online
         && snapshot.sessions.filter(session => session.id === row.sessionId).length === 1
         && snapshot.sessions.some(session => matchesPartnerSourceTask(session, row))) };
     } finally { finish(); }

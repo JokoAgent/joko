@@ -187,6 +187,15 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   expect(localTask).toMatchObject({ current: true, archived: false, threadRootId: "" });
   expect(answered.snapshot!.messages.at(-1)).toMatchObject({ authorId: receipt.rooms[0]!.assistantId, text: "GROUP_ASSISTANT_FINISHED" });
   expect(JSON.stringify(answered.snapshot, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(localTask.sessionId);
+  const taskGroup = (await manager.clients.partner.listPartners({})).taskGroups.find(group => group.roomId === groupId && group.assistant)!;
+  expect(taskGroup).toMatchObject({ partnerId: "", actorId: receipt.rooms[0]!.assistantId, hostServerId: receipt.rooms[0]!.hostServerId });
+  const glance = () => manager.clients.partner.getPartnerGlance({ assistantGroup: taskGroup });
+  const original = await glance();
+  expect(original.partnerRevision).toBeUndefined();
+  expect(original.rows).toMatchObject([{ sessionId: localTask.sessionId, group: taskGroup, online: true }]);
+  expect(original.rows[0]!.creatorPartnerId).toBeUndefined();
+  await expect(manager.clients.partner.getPartnerGlance({ assistantGroup: taskGroup, partnerId: originalActor.partnerId })).rejects.toThrow();
+  await expect(manager.clients.partner.getPartnerGlance({ assistantGroup: { ...taskGroup, accessRevision: taskGroup.accessRevision + 1n } })).rejects.toThrow();
   await page.getByRole("button", { name: "Group settings", exact: true }).click();
   await settings.getByText("My group assistant tasks", { exact: true }).click();
   const openAssistant = settings.getByRole("button", { name: "Current task · " + localTask.title, exact: true });
@@ -250,6 +259,7 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   const restored = await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: workGroupId });
   const persisted = await readSettings();
   expect((await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId })).localTasks).toEqual([localTask]);
+  expect(wire.samePartnerGlanceTask(original.rows[0]!, (await glance()).rows[0]!)).toBe(true);
   expect(persisted.settings).toMatchObject({ systemPrompt: groupPrompt, projectMode: "none", modelOverride: { backendId: "pi" } });
   expect(persisted.revision).toBe(initial.revision + 1n);
   expect(planWorkDirectory(fixture, restored.snapshot!.room!, restored.snapshot!.plans.at(-1)!)).toBe(workDirectory);
@@ -263,6 +273,8 @@ mountedIt("recovers a new single-speaker group, delivers an attachment and decis
   expect(currentGroup.singleSpeaker).toBe(true);
   await manager.clients.partnerNetwork.managePartnerNetwork({ roomId: groupId, operationId: crypto.randomUUID(), expectedRevision: currentGroup.revision, action: "dissolve" });
   expect((await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: groupId })).snapshot!.room!.state).toBe("dissolved");
+  await expect(glance()).rejects.toThrow();
+  expect((await manager.clients.partner.listPartners({})).taskGroups.some(group => group.roomId === groupId)).toBe(false);
   for (const profile of profiles) expect(fixture.application.store.getSession(profile.canonicalSessionId!).descriptor.archived).toBe(false);
   expect(errors).toEqual([]);
 }, 180_000);

@@ -3408,7 +3408,7 @@ describe("paired Partner source roster", () => {
     await expect(app.partnerConversationTransport()!.resolve(new AbortController().signal)).rejects.toThrow(/source relationship/u);
     await expect(app.openPartnerRosterSource(credential.profileId, profilePartner, new AbortController().signal)).rejects.toThrow(/changed/u);
   });
-  it("opens a saved source's observed Partner task on that node even when the current node has the same task id", async () => {
+  it.each([false, true])("opens a saved source's observed Partner task on that node even when the current node has the same task id (group assistant %s)", async assistant => {
     const network = fakeNetwork();
     const remote = { ...otherCredential, origin: "http://192.168.1.21:4318", serverId: "node-2" };
     const saved = memoryStorage([credential, remote], credential.profileId);
@@ -3424,8 +3424,10 @@ describe("paired Partner source roster", () => {
       ? { connection: otherConnection, device: otherDevice, snapshot: peer } : { connection, device, snapshot: local });
     vi.mocked(network.readSession).mockImplementation(async owner => owner.profileId === remote.profileId
       ? create(SnapshotSchema, { ...peer, sessions: [remoteTask] }) : create(SnapshotSchema, { ...local, sessions: [localTask] }));
+    const group = create(PartnerTaskGroupSchema, { hostServerId: remote.serverId, roomId: "original", name: "Team",
+      actorId: "assistant", assistant: true, accessRevision: 5n });
     network.listPartnerCatalog = vi.fn(async () => ({ directory: { revision: 4n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1_000 },
-      partners: [profilePartner] }));
+      partners: [profilePartner], taskGroups: [group] }));
     const row = create(PartnerGlanceRowSchema, { sessionId, targetId: remoteTask.targetId, generation: 12n,
       title: remoteTask.displayName, creatorPartnerId: profilePartner.partnerId, online: true });
     const gaze = create(GetPartnerGlanceResponseSchema, { partnerId: profilePartner.partnerId, partnerRevision: { value: profilePartner.revision }, rows: [row] });
@@ -3445,7 +3447,16 @@ describe("paired Partner source roster", () => {
     expect(app.state.activeProfileId).toBe(credential.profileId);
 
     vi.mocked(network.readSession).mockClear();
-    await app.openPartnerRosterTaskSource(source, profilePartner, row, signal);
+    if (assistant) {
+      const original = create(PartnerGlanceRowSchema, { sessionId, targetId: remoteTask.targetId, generation: 12n,
+        title: remoteTask.displayName, online: true, group });
+      gaze.partnerId = ""; gaze.partnerRevision = undefined; gaze.assistantGroup = group;
+      gaze.rows = [{ ...original, group: { ...group, accessRevision: 6n } }];
+      await expect(app.openPartnerRosterTaskSource(source, group, original, signal)).rejects.toThrow();
+      expect(app.state.activeProfileId).toBe(credential.profileId);
+      gaze.rows = [original];
+      await app.openPartnerRosterTaskSource(source, group, original, signal);
+    } else await app.openPartnerRosterTaskSource(source, profilePartner, row, signal);
     expect(app.state).toMatchObject({ activeProfileId: remote.profileId, selectedId: sessionId, detail: { sessions: [{ displayName: "Second node task" }] } });
     const taskReads = vi.mocked(network.readSession).mock.calls.filter(([, id]) => id === sessionId);
     expect(taskReads.length).toBeGreaterThan(0);
