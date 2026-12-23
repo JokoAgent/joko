@@ -1362,6 +1362,19 @@ final class JokoConnectionUITests: XCTestCase {
                 sharedFile.swipeDown(velocity: .fast)
             }
         }
+        // The compact activity sheet can snap back after both drags. Only
+        // dismiss via the backdrop above this same file, away from actions.
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: files)
+        if XCTWaiter.wait(for: [gone], timeout: 3) == .timedOut,
+           sharedFile.exists, files.exists, files.isHittable {
+            let window = app.windows.firstMatch
+            let bounds = window.frame
+            let header = sharedFile.frame
+            if !header.isEmpty, bounds.contains(header), header.minY > bounds.midY,
+               files.frame.minY > header.maxY, header == sharedFile.frame, files.isHittable {
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
+            }
+        }
         wait(files, "exists == false", timeout: 15)
         tapModelControl(app.buttons["Back to Files"].firstMatch, "Back to Files after closing the system sheet")
         tapModelControl(app.buttons["Back to Task"].firstMatch, "Back to the original task after sharing")
