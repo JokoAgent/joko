@@ -441,7 +441,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx -t 'groups two original members|only moves matching visible Partner|keeps a second node|sidebar inbox dot|online Partner snooze|snooze action|rechecks the open task menu'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx -t 'groups two original members|only moves matching visible Partner|keeps a second node|sidebar inbox dot|online Partner snooze|snooze action|rechecks the open task menu|shows a paired draft badge only on unopened active tasks'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx -t 'wakes a Partner conversation online'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/partner-lifecycle.e2e.test.ts -t 'snoozes the original Partner'
       - name: Verify scoped Worker reads and reports to the owning Lead
