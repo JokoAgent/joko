@@ -562,14 +562,14 @@ async function scanWorkspace(
   const files: string[] = [];
   const directories: string[] = [root];
   const fileFingerprints = new Map<string, FileFingerprint>();
-  const queue: DirectoryWorkItem[] = [{ absolute: root, relative: "", inheritedRules: [] }];
+  const queue: DirectoryWorkItem[] = [{ absolute: root, relative: "", inheritedRules: await readRepositoryExcludes(root, control) }];
   let sourceFileCount = 0;
   let cursor = 0;
   while (cursor < queue.length) {
     control.check();
     const item = queue[cursor] as DirectoryWorkItem;
     cursor += 1;
-    const localRules = await readDirectoryIgnoreRules(item, root, control);
+    const localRules = await readIgnoreRules(resolve(item.absolute, ".gitignore"), item.relative, root, control);
     const rules = localRules.length === 0
       ? item.inheritedRules
       : Object.freeze([...item.inheritedRules, ...localRules]);
@@ -650,44 +650,62 @@ async function* readWorkspaceDirectoryEntries(
   }
 }
 
-async function readDirectoryIgnoreRules(
-  item: DirectoryWorkItem,
+// Repository excludes precede every per-directory .gitignore. A worktree
+// pointer or directory alias must never turn into access outside this root.
+async function readRepositoryExcludes(root: string, control: LspOperationControl): Promise<readonly GitIgnoreRule[]> {
+  const git = resolve(root, ".git");
+  const info = resolve(git, "info");
+  for (const directory of [git, info]) {
+    control.check();
+    const entry = await lstat(directory).catch((error: unknown) => {
+      if (isMissing(error)) return undefined;
+      throw new LspToolError("WORKSPACE_UNSAFE", "Repository exclusions could not be inspected safely.");
+    });
+    if (!entry || !entry.isDirectory() || entry.isSymbolicLink()) return [];
+    const canonical = await realpath(directory).catch(() => undefined);
+    if (!canonical || !samePath(canonical, directory) || !isWithin(canonical, root)) return [];
+  }
+  return readIgnoreRules(resolve(info, "exclude"), "", root, control);
+}
+
+async function readIgnoreRules(
+  path: string,
+  relativeDirectory: string,
   root: string,
   control: LspOperationControl
 ): Promise<readonly GitIgnoreRule[]> {
-  const path = resolve(item.absolute, ".gitignore");
   let before: Stats;
   try {
     before = await lstat(path);
   } catch (error) {
     if (isMissing(error)) return Object.freeze([]);
-    throw new LspToolError("WORKSPACE_UNSAFE", "A .gitignore file could not be inspected safely.");
+    throw new LspToolError("WORKSPACE_UNSAFE", "A Git ignore file could not be inspected safely.");
   }
   if (!before.isFile() || before.isSymbolicLink() || before.size > MAXIMUM_GITIGNORE_BYTES) {
-    throw new LspToolError("WORKSPACE_UNSAFE", "A .gitignore entry is not a bounded ordinary file.");
+    throw new LspToolError("WORKSPACE_UNSAFE", "A Git ignore entry is not a bounded ordinary file.");
   }
   const canonical = await realpath(path).catch(() => undefined);
   if (canonical === undefined || !samePath(canonical, path) || !isWithin(canonical, root)) {
-    throw new LspToolError("WORKSPACE_UNSAFE", "A .gitignore file contains an unsafe path alias.");
+    throw new LspToolError("WORKSPACE_UNSAFE", "A Git ignore file contains an unsafe path alias.");
   }
   const bytes = await readFile(path).catch(() => undefined);
   control.check();
   if (bytes === undefined || bytes.byteLength > MAXIMUM_GITIGNORE_BYTES) {
-    throw new LspToolError("WORKSPACE_UNSAFE", "A .gitignore file could not be read within its size limit.");
+    throw new LspToolError("WORKSPACE_UNSAFE", "A Git ignore file could not be read within its size limit.");
   }
   const after = await lstat(path).catch(() => undefined);
   if (after === undefined || !after.isFile() || after.isSymbolicLink() || !sameStableFile(before, after)) {
-    throw new LspToolError("WORKSPACE_UNSAFE", "A .gitignore file changed during indexing.");
+    throw new LspToolError("WORKSPACE_UNSAFE", "A Git ignore file changed during indexing.");
   }
   let source: string;
   try {
     source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    throw new LspToolError("WORKSPACE_UNSAFE", "A .gitignore file is not valid UTF-8.");
+    throw new LspToolError("WORKSPACE_UNSAFE", "A Git ignore file is not valid UTF-8.");
   } finally {
     bytes.fill(0);
   }
-  return parseGitIgnore(source, item.relative);
+  return parseGitIgnore(source, relativeDirectory);
 }
 
 class GovernedLanguageServiceHost implements ts.LanguageServiceHost {

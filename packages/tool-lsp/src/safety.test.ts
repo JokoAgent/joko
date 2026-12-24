@@ -14,6 +14,49 @@ afterEach(async () => {
 });
 
 describe("TypeScript LSP safety boundaries", () => {
+  it("respects repository exclusions, project overrides and live changes without hiding explicit queries", async () => {
+    const root = await temporaryRoot("repo-exclude");
+    const info = join(root, ".git", "info");
+    await mkdir(info, { recursive: true });
+    await writeFile(join(info, "exclude"), "*.local.ts\n");
+    await writeFile(join(root, "tsconfig.json"), JSON.stringify({ include: ["*.ts"] }));
+    await writeFile(join(root, ".gitignore"), "!keep.local.ts\n");
+    await writeFile(join(root, "main.ts"), "import { localSymbol } from './private.local'; localSymbol();\n");
+    await writeFile(join(root, "private.local.ts"), "export function localSymbol() {}\n");
+    await writeFile(join(root, "keep.local.ts"), "export function publicSymbol() {}\n");
+    const bridge = new TypeScriptLspBridge();
+    const symbols = async (query: string) => (await bridge.workspaceSymbol({ workspaceRoot: root, anchorFile: "main.ts", query }))
+      .items.map(item => item.location.path);
+    try {
+      expect(await symbols("localSymbol")).toEqual([]);
+      expect(await symbols("publicSymbol")).toEqual(["keep.local.ts"]);
+      await expect(bridge.hover({ workspaceRoot: root, file: "private.local.ts", line: 1, column: 17 }))
+        .resolves.toMatchObject({ items: [expect.objectContaining({ display: expect.stringContaining("localSymbol") })] });
+      await writeFile(join(info, "exclude"), "");
+      expect(await symbols("localSymbol")).toEqual(["private.local.ts"]);
+      await writeFile(join(info, "exclude"), "private.local.ts\n");
+      expect(await symbols("localSymbol")).toEqual([]);
+    } finally { bridge.dispose(); }
+  });
+
+  it("does not consult repository exclusions through a worktree pointer or linked metadata directory", async () => {
+    const root = await temporaryRoot("repo-alias"), outside = await temporaryRoot("repo-other");
+    const git = join(root, ".git");
+    await mkdir(join(outside, "info"), { recursive: true });
+    await writeFile(join(outside, "info", "exclude"), "visible.ts\n");
+    await writeFile(join(root, "visible.ts"), "export function visibleSymbol() {}\n");
+    await writeFile(git, "gitdir: " + outside + "\n");
+    const bridge = new TypeScriptLspBridge();
+    const symbols = () => bridge.workspaceSymbol({ workspaceRoot: root, anchorFile: "visible.ts", query: "visibleSymbol" });
+    try {
+      expect((await symbols()).items).toHaveLength(1);
+      await rm(git);
+      await mkdir(git);
+      await symlink(join(outside, "info"), join(git, "info"), process.platform === "win32" ? "junction" : "dir");
+      expect((await symbols()).items).toHaveLength(1);
+    } finally { bridge.dispose(); }
+  });
+
   it("filters .gitignore and dependency discovery results without denying explicit source queries", async () => {
     const root = await temporaryRoot("ignore");
     await writeFile(join(root, ".gitignore"), "ignored.ts\nignored-dir/\n", "utf8");
