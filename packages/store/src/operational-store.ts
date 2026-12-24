@@ -9558,6 +9558,22 @@ export class OperationalStore {
       && event.metadata.fields["nativeHydration"] === true && typeof turn === "string" && turn.length > 0 ? turn : undefined;
   }
 
+  /** Local history discovery needs adopted IDs across switches, never the private binding paths. */
+  listLocalNativeHistoryIdentities(nativeId?: string): { sessionId: string; backendId: string; nativeSessionId: string; deleted: boolean }[] {
+    this.assertOpen();
+    const filter = nativeId === undefined ? "IS NOT NULL" : "= ? COLLATE NOCASE";
+    const rows = this.database.prepare(`
+      SELECT owner.id, adoption.backend_id, adoption.native_session_id, owner.deleted_at
+      FROM native_binding_adoptions AS adoption JOIN product_sessions AS owner ON owner.id = adoption.session_id
+      WHERE owner.remote_location_kind IS NULL AND adoption.native_session_id ${filter}
+      UNION
+      SELECT id, backend_id, native_session_id, deleted_at FROM product_sessions
+      WHERE remote_location_kind IS NULL AND native_session_id ${filter}
+    `).all(...(nativeId === undefined ? [] : [nativeId, nativeId])) as Row[];
+    return rows.map(row => ({ sessionId: stringValue(row["id"]), backendId: stringValue(row["backend_id"]),
+      nativeSessionId: stringValue(row["native_session_id"]), deleted: row["deleted_at"] !== null }));
+  }
+
   /** Find every product owner that has adopted this exact native history source. */
   listNativeBindingOwners(backendId: string, opaqueRef: string): readonly string[] {
     this.assertOpen();

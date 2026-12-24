@@ -85,6 +85,7 @@ interface StagedImportImage {
 
 interface StoredImportRecord {
   readonly key: string;
+  readonly underlyingNativeKey?: string;
   readonly sessionId: string;
   readonly source: ImportSourceId;
   readonly sourceSessionId: string;
@@ -295,29 +296,36 @@ export class ExternalSessionImportManager {
     return this.#readImportRecords().find(record => record.sessionId === sessionId);
   }
 
-  #liveImportedMap(): Map<string, StoredImportRecord> {
-    const map = new Map<string, StoredImportRecord>();
-    for (const record of this.#readImportRecords()) {
-      const session = this.#store.findSession(record.sessionId);
-      if (session && session.descriptor.deletedAt === undefined) {
-        map.set(record.key, record);
-      }
-    }
-    return map;
+  #liveImport(key: string): StoredImportRecord | undefined {
+    const record = this.#store.findSetting<StoredImportRecord>("service", IMPORT_RECORDS_OWNER, key)?.value;
+    if (record?.key !== key || !record.sessionId) return undefined;
+    const session = this.#store.findSession(record.sessionId);
+    return session && session.descriptor.deletedAt === undefined ? record : undefined;
   }
 
-  #nativeDeletedKeys(): Set<string> {
-    const deleted = new Set<string>();
-    const backends = new Map(this.#store.listBackends().map(b => [b.descriptor.id, b] as const));
-    for (const session of this.#store.listSessions({ includeArchived: true, includeDeleted: true, excludeHidden: false })) {
-      if (session.descriptor.deletedAt === undefined) continue;
-      const nativeId = session.descriptor.binding.nativeSessionId;
-      if (!nativeId) continue;
-      const backend = backends.get(session.descriptor.backendId);
-      const harness = backend ? nativeHarnessForBackend(backend) : undefined;
-      if (harness) deleted.add(sessionImportKey(harness, nativeId));
+  #existingSourceKeys(nativeKey?: string) {
+    const records = this.#readImportRecords();
+    const importedKeys = new Set<string>();
+    for (const record of records) {
+      if (nativeKey && record.key !== nativeKey && record.underlyingNativeKey !== nativeKey) continue;
+      const session = this.#store.findSession(record.sessionId);
+      if (!session || session.descriptor.deletedAt !== undefined) continue;
+      importedKeys.add(record.key);
+      if (record.underlyingNativeKey) importedKeys.add(record.underlyingNativeKey);
     }
-    return deleted;
+    const nativeDeletedKeys = new Set<string>();
+    const importedSessions = new Set(records.map(record => record.sessionId));
+    const harnesses = new Map(this.#store.listBackends()
+      .filter(b => b.descriptor.adapterKind !== "hosted" && !b.descriptor.capabilities.get("model.remote_execution")?.supported)
+      .map(b => [b.descriptor.id, nativeHarnessForBackend(b)] as const));
+    const nativeId = nativeKey?.slice(nativeKey.indexOf(":") + 1);
+    for (const owner of this.#store.listLocalNativeHistoryIdentities(nativeId)) {
+      const harness = harnesses.get(owner.backendId);
+      if (!harness || !owner.nativeSessionId || (owner.deleted && importedSessions.has(owner.sessionId))) continue;
+      const id = harness === "codex" ? owner.nativeSessionId.toLowerCase() : owner.nativeSessionId;
+      (owner.deleted ? nativeDeletedKeys : importedKeys).add(sessionImportKey(harness, id));
+    }
+    return { importedKeys, nativeDeletedKeys };
   }
 
   async scan(filter: ExternalSessionScanFilter = {}): Promise<ImportScanResult> {
@@ -329,7 +337,6 @@ export class ExternalSessionImportManager {
     if (dir !== undefined && (!paths.isAbsolute(dir) || dir.includes("\0"))) {
       throw new ConnectError("Choose an absolute local project directory.", Code.InvalidArgument);
     }
-    const liveImported = this.#liveImportedMap();
     const result = await scanImportableSessions({
       homeDir: this.#homeDir,
       env: this.#env,
@@ -337,8 +344,7 @@ export class ExternalSessionImportManager {
       jokoPaths: this.#jokoPaths,
       ...(this.#classifyEnv ? { classifyEnv: this.#classifyEnv } : {}),
       ...(this.#adapters ? { adapters: this.#adapters } : {}),
-      importedKeys: new Set(liveImported.keys()),
-      nativeDeletedKeys: this.#nativeDeletedKeys(),
+      ...this.#existingSourceKeys(),
       force: filter.force,
       now: this.#now(),
       signal: filter.signal
@@ -573,6 +579,7 @@ export class ExternalSessionImportManager {
     for (const k of unique) this.#reservedKeys.add(k);
     try {
       const scan = await scanImportableSessions({
+        ...this.#existingSourceKeys(),
         homeDir: this.#homeDir,
         env: this.#env,
         platform: this.#platform,
@@ -584,10 +591,9 @@ export class ExternalSessionImportManager {
       // Scanning can outlive a paired connection or the native turn that requested it.
       // A committed batch belongs to the host and resumes independently after restart.
       assertAdmission();
-      const liveImported = this.#liveImportedMap();
       const now = this.#now();
       const items: ImportItemView[] = unique.map((key) => {
-        const already = liveImported.get(key);
+        const already = this.#liveImport(key);
         const found = scan.byKey.get(key);
         if (already) {
           return {
@@ -801,6 +807,7 @@ export class ExternalSessionImportManager {
     if (!byKey && job.view.items.some(item => item.status === "queued" || item.status === "running")) {
       try {
         const scanned = await scanImportableSessions({
+          ...this.#existingSourceKeys(),
           homeDir: this.#homeDir,
           env: this.#env,
           platform: this.#platform,
@@ -983,7 +990,7 @@ export class ExternalSessionImportManager {
       return;
     }
 
-    const existingLive = this.#liveImportedMap().get(item.key);
+    const existingLive = this.#liveImport(item.key);
     if (existingLive) {
       item.status = existingLive.status;
       item.issue = existingLive.issue;
@@ -1140,8 +1147,13 @@ export class ExternalSessionImportManager {
             view: { ...job.view, items: job.view.items.map(other => other === item ? receipt : other) } }, this.#now());
           return receipt;
         };
-        const raced = this.#liveImportedMap().get(item.key);
+        const raced = this.#liveImport(item.key);
         if (raced) return { adopted: false, receipt: recordReceipt(raced) };
+        // A task can adopt the original native history while this copy is being parsed.
+        const nativeKey = source.underlyingNativeKey ?? (adapter.native ? item.key : undefined);
+        if (nativeKey && this.#existingSourceKeys(nativeKey).importedKeys.has(nativeKey)) {
+          throw new Error("The native history was already adopted.");
+        }
         stagedNative?.assertCurrent();
         for (const image of stagedImages) {
           if (image.assertProjectCurrent && sourceRoot !== imageRoot) throw new Error("The imported image project changed.");
@@ -1211,6 +1223,7 @@ export class ExternalSessionImportManager {
         }
         const record: StoredImportRecord = {
           key: item.key,
+          ...(source.underlyingNativeKey ? { underlyingNativeKey: source.underlyingNativeKey } : {}),
           sessionId,
           source: source.source,
           sourceSessionId: source.sourceSessionId,

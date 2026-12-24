@@ -187,8 +187,9 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
     const root = await makeTempDir(), database = join(root, "store.db");
     const store = new OperationalStore(database);
     registerLocalBackends(store);
-    const pause = Promise.withResolvers<void>();
-    const [claude] = syntheticAdapters(root, root, () => pause.promise);
+    let release!: () => void;
+    const pause = new Promise<void>(resolve => { release = resolve; });
+    const [claude] = syntheticAdapters(root, root, () => pause);
     const [, cursor] = syntheticAdapters(root, root);
     const options = { dataDirectory: root, classifyEnv: { ...defaultClassifyEnv({ homeDir: root }), tempRoots: [] },
       adapters: [claude!, cursor!] };
@@ -212,7 +213,7 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
         items: [{ status: "cancelled", step: null, sessionId: null }, committed] } });
       expect(manager.cancel(id)).toEqual({ cancelled: false, job: cancelled.job });
       manager.close();
-      pause.resolve();
+      release();
       await manager.waitForJob(id);
       store.close();
       reopen = new OperationalStore(database);
@@ -223,13 +224,80 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       expect(rescan).not.toHaveBeenCalled();
       expect(reopen.listSessions().map(row => row.descriptor.id)).toEqual([committed?.sessionId]);
     } finally {
-      pause.resolve();
+      release();
       writes.mockRestore();
       manager.close();
       recovered?.close();
       reopen?.close();
       store.close();
     }
+  });
+
+  it("excludes current and earlier local native histories from discovery, wrapper fallback and direct import", async () => {
+    const root = await makeTempDir();
+    const store = new OperationalStore(":memory:");
+    registerLocalBackends(store);
+    const { descriptor: target } = store.upsertTarget({ id: "local-project", backendId: "claude-code", workspaceRoot: root,
+      displayName: "Project", managed: false, trusted: true });
+    const binding = (nativeSessionId: string, generation: number) => ({ generation, nativeSessionId, opaqueRef: "local:" + nativeSessionId });
+    store.createSession({ id: "original", backendId: target.backendId, targetId: target.id, title: "Native task",
+      binding: binding("cl-1", 1), permissionMode: "ask", pinned: false, archived: false, planMode: false, fastMode: false,
+      createdAt: 1, updatedAt: 1 });
+    store.updateSession("original", { binding: binding("cl-2", 2), archived: true });
+    const [claude] = syntheticAdapters(root, root);
+    const manager = new ExternalSessionImportManager({ store, dataDirectory: root,
+      classifyEnv: { ...defaultClassifyEnv({ homeDir: root }), tempRoots: [] },
+      adapters: [{ ...claude!, async scan(context) {
+        const result = await claude!.scan(context), base = result.sessions[0]!;
+        return { ...result, sessions: [base, { ...base, sourceSessionId: "cl-2" },
+          { ...base, source: "pi", sourceSessionId: "cl-1" },
+          { ...base, source: "t3", sourceSessionId: "wrapper", underlyingNativeKey: "claude:cl-1" }] };
+      } }] });
+    try {
+      const scan = await manager.scan({ includeHidden: true });
+      expect(scan.candidates.map(item => item.key)).toEqual(["pi:cl-1"]);
+      expect(scan.hiddenCounts.imported).toBe(2);
+      const job = await manager.start(["claude:cl-1", "claude:cl-2", "t3:wrapper"]);
+      expect(job.status).toBe("done");
+      expect(job.items.map(item => item.issue)).toEqual(["not-found", "not-found", "not-found"]);
+      expect(store.listSessions({ includeArchived: true })).toHaveLength(1);
+      store.updateSession("original", { deletedAt: Date.now() });
+      const deleted = await manager.scan();
+      expect(deleted.candidates.map(item => item.key)).toEqual(["pi:cl-1"]);
+      expect(deleted.hiddenCounts.imported).toBe(0);
+    } finally { manager.close(); store.close(); }
+  });
+
+  it("rechecks native adoption after parsing and remembers wrapper identity when the wrapper later disappears", async () => {
+    const root = await makeTempDir();
+    const store = new OperationalStore(":memory:");
+    registerLocalBackends(store);
+    const { descriptor: target } = store.upsertTarget({ id: "local-project", backendId: "claude-code", workspaceRoot: root,
+      displayName: "Project", managed: false, trusted: true });
+    const [claude] = syntheticAdapters(root, root, async () => {
+      store.createSession({ id: "adopted", backendId: target.backendId, targetId: target.id, title: "Native task",
+        binding: { nativeSessionId: "cl-1", opaqueRef: "local:cl-1", generation: 1 }, permissionMode: "ask", pinned: false,
+        archived: false, planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    });
+    const [, cursor] = syntheticAdapters(root, root);
+    let wrapperPresent = true;
+    const manager = new ExternalSessionImportManager({ store, dataDirectory: root,
+      classifyEnv: { ...defaultClassifyEnv({ homeDir: root }), tempRoots: [] },
+      adapters: [claude!, { ...cursor!, id: "t3", async scan(context) {
+        const result = await cursor!.scan(context), base = result.sessions[0]!;
+        return { ...result, sessions: wrapperPresent
+          ? [{ ...base, source: "t3", sourceSessionId: "wrapper", underlyingNativeKey: "claude:cl-2" }]
+          : [{ ...base, source: "claude", sourceSessionId: "cl-2" }] };
+      } }] });
+    try {
+      const { requestId } = await manager.start(["claude:cl-1", "t3:wrapper"]);
+      expect(await manager.waitForJob(requestId)).toMatchObject({
+        items: [{ status: "failed", sessionId: null }, { status: "ready", sessionId: expect.any(String) }]
+      });
+      wrapperPresent = false;
+      expect((await manager.scan({ force: true, includeHidden: true })).candidates).toEqual([]);
+      expect(store.listSessions()).toHaveLength(2);
+    } finally { manager.close(); store.close(); }
   });
 
   it("keeps project scans within the selected directory on POSIX and Windows", async () => {
