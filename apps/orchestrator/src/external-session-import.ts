@@ -370,12 +370,16 @@ export class ExternalSessionImportManager {
     };
   }
 
-  #persistJob(job: StoredImportJob): void {
-    if (this.#disposed) return;
+  #persistJob(job: StoredImportJob, required = false): void {
+    if (this.#disposed) {
+      if (required) throw new ConnectError("Session import is unavailable.", Code.Unavailable);
+      return;
+    }
     try {
       this.#store.setSetting("service", IMPORT_JOBS_OWNER, job.view.requestId, job, this.#now());
     } catch {
-      // Store may already be closed during teardown.
+      // Progress can be reconstructed from the last receipt. Admission and cancellation cannot.
+      if (required) throw new ConnectError("Could not save the import receipt.", Code.Internal);
     }
   }
 
@@ -466,6 +470,7 @@ export class ExternalSessionImportManager {
           return completed ?? { ...item, status: "queued", step: null };
         })
       };
+      this.#persistJob({ keys: saved.keys, view: resumedView });
       this.#launchJob(resumedView, [...saved.keys]);
     }
   }
@@ -652,11 +657,8 @@ export class ExternalSessionImportManager {
         startedAt: now,
         finishedAt: hasWork ? null : now
       };
-      if (!hasWork) {
-        this.#persistJob({ keys: unique, view });
-        return cloneJobView(view);
-      }
-      this.#launchJob(view, unique, scan.byKey);
+      this.#persistJob({ keys: unique, view }, true);
+      if (hasWork) this.#launchJob(view, unique, scan.byKey);
       return cloneJobView(view);
     } finally {
       for (const k of unique) this.#reservedKeys.delete(k);
@@ -668,14 +670,21 @@ export class ExternalSessionImportManager {
     if (!job || job.view.status !== "running") {
       return { cancelled: false, job: this.getJob(requestId) };
     }
-    job.controller.abort();
-    for (const item of job.view.items) {
-      if (item.status === "queued") {
+    const cancelled = cloneJobView(job.view);
+    cancelled.status = "cancelled";
+    cancelled.finishedAt = this.#now();
+    for (const item of cancelled.items) {
+      if (item.status === "queued" || item.status === "running") {
         item.status = "cancelled";
         item.step = null;
+        item.sessionId = null;
+        item.issue = null;
       }
     }
-    this.#persistJob({ keys: job.keys, view: job.view });
+    // Workers may still hold their old item during cleanup. Publish only the durable snapshot.
+    this.#persistJob({ keys: job.keys, view: cancelled }, true);
+    job.view = cancelled;
+    job.controller.abort();
     this.#emit(job.view);
     return { cancelled: true, job: cloneJobView(job.view) };
   }
@@ -780,7 +789,6 @@ export class ExternalSessionImportManager {
       done: Promise.resolve()
     };
     this.#jobs.set(view.requestId, job);
-    this.#persistJob({ keys, view });
     const run = this.#runJob(job, preScanned).catch(() => undefined);
     (job as { done: Promise<void> }).done = run;
   }
@@ -840,10 +848,7 @@ export class ExternalSessionImportManager {
     });
     try { await Promise.all(workers); }
     finally { for (const probe of probes) probe.close(); }
-    if (this.#disposed) {
-      this.#persistJob({ keys: job.keys, view: job.view });
-      return;
-    }
+    if (this.#disposed || job.view.status === "cancelled") return;
     for (const item of job.view.items) {
       if (item.status === "queued" || item.status === "running") {
         item.status = job.controller.signal.aborted ? "cancelled" : "failed";

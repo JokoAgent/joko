@@ -160,6 +160,78 @@ function syntheticAdapters(projectDir: string, missingDir: string, onParseDelay?
 }
 
 describe("ExternalSessionImportManager and ConnectRPC service", () => {
+  it("does not accept an import without a durable first receipt or leave an invisible worker", async () => {
+    const root = await makeTempDir();
+    const store = new OperationalStore(":memory:");
+    registerLocalBackends(store);
+    const parsed = vi.fn(async () => {});
+    const manager = new ExternalSessionImportManager({ store, dataDirectory: root,
+      classifyEnv: { ...defaultClassifyEnv({ homeDir: root }), tempRoots: [] },
+      adapters: syntheticAdapters(root, root, parsed) });
+    const writes = vi.spyOn(store, "setSetting");
+    try {
+      for (const key of ["claude:cl-1", "claude:not-found"]) {
+        writes.mockImplementationOnce(() => { throw new Error("private receipt file"); });
+        await expect(manager.start([key])).rejects.toMatchObject({ code: Code.Internal, rawMessage: "Could not save the import receipt." });
+        expect(manager.getJob()).toBeNull();
+        expect(store.listSettings("service", "external-session-import-jobs")).toHaveLength(0);
+      }
+      expect(parsed).not.toHaveBeenCalled();
+      const retry = await manager.start(["claude:cl-1"]);
+      expect(await manager.waitForJob(retry.requestId)).toMatchObject({ status: "done", items: [{ status: "ready" }] });
+      expect(parsed).toHaveBeenCalledOnce();
+    } finally { writes.mockRestore(); manager.close(); store.close(); }
+  });
+
+  it("commits cancellation before abort, preserves completed items and never resumes cancelled work after a crash", async () => {
+    const root = await makeTempDir(), database = join(root, "store.db");
+    const store = new OperationalStore(database);
+    registerLocalBackends(store);
+    const pause = Promise.withResolvers<void>();
+    const [claude] = syntheticAdapters(root, root, () => pause.promise);
+    const [, cursor] = syntheticAdapters(root, root);
+    const options = { dataDirectory: root, classifyEnv: { ...defaultClassifyEnv({ homeDir: root }), tempRoots: [] },
+      adapters: [claude!, cursor!] };
+    const manager = new ExternalSessionImportManager({ ...options, store });
+    let reopen: OperationalStore | undefined, recovered: ExternalSessionImportManager | undefined;
+    const writes = vi.spyOn(store, "setSetting");
+    try {
+      const job = await manager.start(["claude:cl-1", "cursor:cur-missing"]);
+      const id = job.requestId;
+      await new Promise<void>(resolve => {
+        const unsubscribe = manager.subscribeJob(id, view => {
+          if (view.items[1]?.status === "ready") { unsubscribe(); resolve(); }
+        });
+      });
+      const committed = manager.getJob(id)!.items[1];
+      writes.mockImplementationOnce(() => { throw new Error("private receipt file"); });
+      expect(() => manager.cancel(id)).toThrow("Could not save the import receipt.");
+      expect(manager.getJob(id)).toMatchObject({ status: "running", items: [{ status: "running" }, committed] });
+      const cancelled = manager.cancel(id);
+      expect(cancelled).toMatchObject({ cancelled: true, job: { status: "cancelled", finishedAt: expect.any(Number),
+        items: [{ status: "cancelled", step: null, sessionId: null }, committed] } });
+      expect(manager.cancel(id)).toEqual({ cancelled: false, job: cancelled.job });
+      manager.close();
+      pause.resolve();
+      await manager.waitForJob(id);
+      store.close();
+      reopen = new OperationalStore(database);
+      const rescan = vi.spyOn(claude!, "scan");
+      recovered = new ExternalSessionImportManager({ ...options, store: reopen });
+      recovered.recoverInterruptedImports();
+      expect(await recovered.waitForJob(id)).toEqual(cancelled.job);
+      expect(rescan).not.toHaveBeenCalled();
+      expect(reopen.listSessions().map(row => row.descriptor.id)).toEqual([committed?.sessionId]);
+    } finally {
+      pause.resolve();
+      writes.mockRestore();
+      manager.close();
+      recovered?.close();
+      reopen?.close();
+      store.close();
+    }
+  });
+
   it("keeps project scans within the selected directory on POSIX and Windows", async () => {
     const root = await makeTempDir();
     const store = new OperationalStore(":memory:");
