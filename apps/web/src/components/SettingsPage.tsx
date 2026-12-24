@@ -256,7 +256,7 @@ export function SettingsPage({ controller, snapshot, activeTargetId, returnRoute
     if (window.location.hash !== hash) window.history.replaceState(window.history.state, "", hash);
   };
   const clearImportProject = (): void => {
-    const hash = withoutImportProject(navigationHash);
+    const hash = withoutImportProject(window.location.hash);
     setNavigationHash(hash);
     window.history.replaceState(window.history.state, "", hash);
   };
@@ -2610,6 +2610,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     {controller.externalSessionImport && (
       <ExternalSessionImportPanel
         key={JSON.stringify([scanCacheKey, externalJobId])}
+        dismissalScope={controller.state.activeProfile && JSON.stringify([controller.state.activeProfile.serverId, controller.state.activeProfile.deviceId])}
         getClient={controller.externalSessionImport}
         projectDirectory={project?.directory}
         initialJobId={externalJobId}

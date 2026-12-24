@@ -236,6 +236,44 @@ describe("MobileSessionImportSheet", () => {
     expect(client.start).not.toHaveBeenCalled();
   });
 
+  it("keeps the original terminal result ahead of stale stop replies and clears the result on retirement", async () => {
+    const scope = new AbortController();
+    const running = create(ExternalSessionImportJobSchema, { requestId: "original", status: "running",
+      items: [{ key: "pi:1", status: "running", title: "Current", step: "copy" }] });
+    const finished = create(ExternalSessionImportJobSchema, { requestId: "original", status: "done",
+      items: [{ key: "pi:1", status: "ready", title: "Ready", sessionId: "s" },
+        { key: "pi:2", status: "action", title: "Choose folder", issue: "missing-dir" }] });
+    let settle!: () => void, release!: () => void;
+    const progress = new Promise<void>(resolve => { settle = resolve; });
+    const late = new Promise<void>(resolve => { release = resolve; });
+    const cancel = vi.fn(async () => { await late; return { cancelled: false, job: running }; })
+      .mockRejectedValueOnce(new Error("private diagnostic"));
+    const client = makeClient({
+      getJob: async () => running,
+      cancel,
+      async *watch() { await progress; yield finished; }
+    });
+    const { host, onRefresh } = await renderSheet({ api: {
+      ownerKey: "node:current", scanScope: scope.signal, deviceName: "Mac", client, openResult: vi.fn(async () => undefined)
+    } });
+    expect(host.textContent).toContain("Copying native history");
+    const stop = host.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-stop"]')!;
+    await act(async () => stop.click());
+    expect(host.textContent).toContain("Could not confirm the import stopped");
+    expect(host.textContent).not.toContain("private diagnostic");
+    await act(async () => { stop.click(); stop.click(); settle(); });
+    await act(async () => release());
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(onRefresh).toHaveBeenCalledOnce();
+    expect(host.textContent).not.toContain("Could not confirm");
+    expect(host.querySelector('[data-testid="mobile-session-import-stop"]')).toBeNull();
+    expect(Array.from(host.querySelectorAll('[data-testid^="mobile-session-import-result-"]'), row => row.getAttribute("data-testid")))
+      .toEqual(["mobile-session-import-result-pi:2", "mobile-session-import-result-pi:1"]);
+    await act(async () => scope.abort());
+    expect(host.textContent).not.toContain("Choose folder");
+    expect(host.querySelector('[data-testid="mobile-session-import-job"]')).toBeNull();
+  });
+
   it("shows an unconfirmed folder and keeps its handoff closed until relocation", async () => {
     const key = "claude:unknown";
     const client = makeClient({

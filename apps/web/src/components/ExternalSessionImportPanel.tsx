@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 import { AlertTriangle, Check, CheckCircle2, Clock, FolderOpen, RefreshCw, XCircle } from "lucide-react";
 import type { ExternalSessionImportCandidate, ExternalSessionImportJob, ScanExternalSessionsResponse } from "@joko/contracts";
-import type { ExternalSessionImportClient } from "@joko/connection-transport";
+import { followExternalSessionImport, type ExternalSessionImportClient } from "@joko/connection-transport";
 import { Button, CheckboxControl, SegmentedControl } from "./ui.js";
 
 const CONFIRM_COUNT = 50;
 const CONFIRM_BYTES = 1024 * 1024 * 1024;
 const MAX_IMPORT_KEYS = 500;
+const COLLAPSE_READY_ABOVE = 8;
 const DAY_MS = 86_400_000;
 type DateRange = "all" | "7d" | "30d";
 
@@ -41,6 +42,11 @@ interface Copy {
   readonly importButton: (count: number) => string;
   readonly confirmImport: string;
   readonly cancelImport: string;
+  readonly retry: string;
+  readonly readyRows: (count: number) => string;
+  readonly stopFailed: string;
+  readonly copying: string;
+  readonly verifying: string;
   readonly done: string;
   readonly running: (done: number, total: number) => string;
   readonly finished: (ready: number, action: number, failed: number) => string;
@@ -89,6 +95,11 @@ function externalImportCopy(locale: string): Copy {
       importButton: count => count > 0 ? `导入选中 (${count})` : "导入选中",
       confirmImport: "确认批量导入",
       cancelImport: "停止导入",
+      retry: "重试",
+      readyRows: count => `已就绪的任务 (${count})`,
+      stopFailed: "无法确认导入已停止。请检查进度或重试。",
+      copying: "正在复制原生会话",
+      verifying: "正在验证会话",
       done: "完成并重新扫描",
       running: (done, total) => `正在后台导入：${done} / ${total}`,
       finished: (ready, action, failed) => `导入结束：${ready} 个就绪 · ${action} 个需重定位目录 · ${failed} 个失败`,
@@ -135,6 +146,11 @@ function externalImportCopy(locale: string): Copy {
     importButton: count => count > 0 ? `Import selected (${count})` : "Import selected",
     confirmImport: "Confirm batch import",
     cancelImport: "Stop import",
+    retry: "Retry",
+    readyRows: count => `Ready tasks (${count})`,
+    stopFailed: "Could not confirm the import stopped. Check progress or try again.",
+    copying: "Copying native history",
+    verifying: "Verifying history",
     done: "Done & rescan",
     running: (done, total) => `Importing in background: ${done} / ${total}`,
     finished: (ready, action, failed) => `Import finished: ${ready} ready · ${action} need folder · ${failed} failed`,
@@ -163,6 +179,7 @@ export interface ExternalSessionImportPanelProps {
   readonly getClient: (signal?: AbortSignal) => ExternalSessionImportClient | undefined;
   readonly projectDirectory?: string;
   readonly initialJobId?: string;
+  readonly dismissalScope?: string;
   readonly locale: string;
   readonly onOpenSession: (sessionId: string) => void;
   readonly onRefreshSessions?: () => Promise<void> | void;
@@ -172,6 +189,7 @@ export function ExternalSessionImportPanel({
   getClient,
   projectDirectory,
   initialJobId,
+  dismissalScope,
   locale,
   onOpenSession,
   onRefreshSessions
@@ -195,6 +213,21 @@ export function ExternalSessionImportPanel({
   const scanRequest = useRef<AbortController | undefined>(undefined);
   const startingFlight = useRef(false);
   const requestedJob = useRef(initialJobId);
+  const [readyOpen, setReadyOpen] = useState(false);
+  const dismissalKey = dismissalScope && "joko.sessionImport.dismissedJob." + dismissalScope;
+  const dismissed = useRef<string | undefined>(undefined);
+
+  const replaceRequestedJob = (next: string | undefined) => {
+    const previous = requestedJob.current;
+    requestedJob.current = next;
+    if (!previous || !window.location.hash.startsWith("#/settings/import?")) return;
+    const params = new URLSearchParams(window.location.hash.slice("#/settings/import?".length));
+    if (params.getAll("job").length !== 1 || params.get("job") !== previous) return;
+    if (next) params.set("job", next);
+    else params.delete("job");
+    const hash = "#/settings/import" + (params.size ? "?" + params.toString() : "");
+    window.history.replaceState(window.history.state, "", hash);
+  };
 
   useEffect(() => {
     alive.current = true;
@@ -202,6 +235,7 @@ export function ExternalSessionImportPanel({
   }, []);
 
   const runScan = useCallback(async (force: boolean) => {
+    if (startingFlight.current) return;
     scanRequest.current?.abort();
     const request = new AbortController();
     const client = getClient(request.signal);
@@ -214,20 +248,24 @@ export function ExternalSessionImportPanel({
     try {
       const requestId = requestedJob.current;
       const latest = requestId === "" ? undefined : await client.getJob(requestId).catch(() => undefined);
+      if (!isCurrent()) return;
+      let ignored = dismissed.current;
+      try { if (dismissalKey && !ignored) ignored = localStorage.getItem(dismissalKey) ?? undefined; }
+      catch { /* The in-memory dismissal remains valid. */ }
+      const requested = latest && (requestId === undefined ? latest.requestId !== ignored : latest.requestId === requestId);
+      if (latest && requested && projectDirectory === undefined) {
+        setJob(current => current ?? latest);
+        if (latest.status !== "running") void onRefreshSessions?.();
+        return;
+      }
+      if (requestId !== undefined && !requested) setNotice(copy.jobUnavailable);
       const result = await client.scan({ ...scope, includeHidden, force });
       if (!isCurrent()) return;
-      if (latest && (requestId === undefined ? latest.status === "running" : latest.requestId === requestId)) {
-        if (projectDirectory === undefined) {
-          setJob(latest);
-          if (latest.status !== "running") void onRefreshSessions?.();
-        } else {
-          const scoped = includeHidden ? result : await client.scan({ ...scope, includeHidden: true });
-          if (!isCurrent()) return;
-          const keys = new Set(scoped.candidates.map(item => item.key));
-          if (latest.items.length && latest.items.every(item => keys.has(item.key))) setJob(latest);
-        }
-      } else if (requestId !== undefined) {
-        setNotice(copy.jobUnavailable);
+      if (latest && requested && (requestId !== undefined || latest.status === "running")) {
+        const scoped = includeHidden ? result : await client.scan({ ...scope, includeHidden: true });
+        if (!isCurrent()) return;
+        const keys = new Set(scoped.candidates.map(item => item.key));
+        if (latest.items.length && latest.items.every(item => keys.has(item.key))) setJob(current => current ?? latest);
       }
       setScan(result);
       const validKeys = new Set(result.candidates.map(c => c.key));
@@ -238,84 +276,29 @@ export function ExternalSessionImportPanel({
     } finally {
       if (isCurrent()) setScanning(false);
     }
-  }, [copy.jobUnavailable, getClient, includeHidden, onRefreshSessions, projectDirectory]);
+  }, [copy.jobUnavailable, dismissalKey, getClient, includeHidden, onRefreshSessions, projectDirectory]);
 
   useEffect(() => {
     void runScan(false);
   }, [runScan]);
 
+  const cancelCurrent = useRef<(() => Promise<void>) | undefined>(undefined);
+  const [stopFailed, setStopFailed] = useState(false);
   useEffect(() => {
     if (!job || job.status !== "running") return;
-    const requestId = job.requestId;
     const abort = new AbortController();
     const client = getClient(abort.signal);
     if (!client) return;
-    let settled = false;
-    let lastUpdateAt = Date.now();
-    let polling = false;
-    let delayMs = 400;
-    const timers = new Set<ReturnType<typeof setTimeout>>();
-
-    const finishIfTerminal = (next: ExternalSessionImportJob): boolean => {
-      if (!alive.current || abort.signal.aborted || settled) return true;
-      lastUpdateAt = Date.now();
+    setStopFailed(false);
+    cancelCurrent.current = followExternalSessionImport(client, job.requestId, abort.signal, next => {
       setJob(next);
       if (next.status !== "running") {
-        settled = true;
-        abort.abort();
+        setStopFailed(false);
         void onRefreshSessions?.();
-        return true;
       }
-      return false;
-    };
-
-    const wait = (ms: number) => new Promise<void>((resolve) => {
-      if (abort.signal.aborted) { resolve(); return; }
-      const done = () => { timers.delete(timer); clearTimeout(timer); abort.signal.removeEventListener("abort", done); resolve(); };
-      const timer = setTimeout(done, ms);
-      timers.add(timer);
-      abort.signal.addEventListener("abort", done, { once: true });
-    });
-
-    const probe = async (): Promise<boolean> => {
-      if (polling || settled || !alive.current || abort.signal.aborted) return settled;
-      polling = true;
-      try {
-        const latest = await client.getJob(requestId, abort.signal).catch(() => undefined);
-        if (!latest || !alive.current || abort.signal.aborted || settled) return settled;
-        return finishIfTerminal(latest);
-      } finally {
-        polling = false;
-      }
-    };
-
-    const safetyPoll = setInterval(() => {
-      if (settled || !alive.current || abort.signal.aborted) return;
-      if (Date.now() - lastUpdateAt >= 1_500) void probe();
-    }, 1_500);
-
-    void (async () => {
-      while (alive.current && !abort.signal.aborted && !settled) {
-        try {
-          for await (const update of client.watch(requestId, abort.signal)) {
-            delayMs = 400;
-            if (finishIfTerminal(update)) return;
-          }
-        } catch {
-          // Fall through to getJob recovery and bounded retry while the import is still running.
-        }
-        if (!alive.current || abort.signal.aborted || settled) return;
-        if (await probe()) return;
-        await wait(delayMs);
-        delayMs = Math.min(delayMs * 2, 1_500);
-      }
-    })();
-
+    }, () => setStopFailed(true));
     return () => {
-      settled = true;
-      clearInterval(safetyPoll);
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
+      cancelCurrent.current = undefined;
       abort.abort();
     };
   }, [job?.requestId, job?.status, getClient, onRefreshSessions]);
@@ -375,10 +358,11 @@ export function ExternalSessionImportPanel({
     });
   };
 
-  const startBatch = async () => {
+  const startBatch = async (retryKey?: string) => {
     const client = getClient();
-    if (!client || startingFlight.current || scanning || picked.length === 0 || picked.length > MAX_IMPORT_KEYS) return;
-    if (!confirming && (picked.length > CONFIRM_COUNT || pickedBytes > CONFIRM_BYTES)) {
+    const keys = retryKey === undefined ? picked.map(c => c.key) : [retryKey];
+    if (!client || startingFlight.current || scanning || relocatingId || keys.length === 0 || keys.length > MAX_IMPORT_KEYS) return;
+    if (!retryKey && !confirming && (picked.length > CONFIRM_COUNT || pickedBytes > CONFIRM_BYTES)) {
       setConfirming(true);
       return;
     }
@@ -387,8 +371,10 @@ export function ExternalSessionImportPanel({
     setError(undefined);
     setNotice(undefined);
     try {
-      const nextJob = await client.start(picked.map(c => c.key));
+      const nextJob = await client.start(keys);
       if (!alive.current) return;
+      replaceRequestedJob(nextJob.requestId);
+      setReadyOpen(false);
       setJob(nextJob);
       setSelected(new Set());
       setConfirming(false);
@@ -401,15 +387,17 @@ export function ExternalSessionImportPanel({
     }
   };
 
-  const cancelBatch = async () => {
-    const client = getClient();
-    if (!client || !job) return;
-    try {
-      const res = await client.cancel(job.requestId);
-      if (alive.current && res.job) setJob(res.job);
-    } catch (err) {
-      if (alive.current) setError(err instanceof Error ? err.message : String(err));
-    }
+  const closeJob = () => {
+    if (!job || startingFlight.current || relocatingId) return;
+    dismissed.current = job.requestId;
+    try { if (dismissalKey) localStorage.setItem(dismissalKey, job.requestId); }
+    catch { /* Closing the result does not depend on storage. */ }
+    replaceRequestedJob(undefined);
+    setJob(undefined);
+    setNotice(undefined);
+    setReadyOpen(false);
+    setRelocateInputs({});
+    void runScan(true);
   };
 
   const handleRelocate = async (sessionId: string) => {
@@ -425,7 +413,7 @@ export function ExternalSessionImportPanel({
       setNotice(copy.relocated);
       if (job) {
         const refreshed = await client.getJob(job.requestId).catch(() => undefined);
-        if (alive.current && refreshed) setJob(refreshed);
+        if (alive.current && refreshed?.requestId === job.requestId && refreshed.status !== "running") setJob(refreshed);
       }
       void onRefreshSessions?.();
     } catch (err) {
@@ -437,6 +425,11 @@ export function ExternalSessionImportPanel({
 
   const countStatus = (status: string) => job?.items.filter(i => i.status === status).length ?? 0;
   const completedCount = job ? job.items.length - countStatus("queued") - countStatus("running") : 0;
+  const order: Record<string, number> = { action: 0, failed: 1, cancelled: 2, ready: 3 };
+  const collapseReady = job?.status !== "running" && countStatus("ready") > COLLAPSE_READY_ABOVE;
+  const results = !job || job.status === "running" ? job?.items : job.items
+    .filter(item => item.status !== "ready" || !collapseReady || readyOpen)
+    .sort((a, b) => (order[a.status] ?? 4) - (order[b.status] ?? 4));
 
   return (
     <section className="task-import-surface" data-testid="external-session-import-panel" style={{ marginTop: 16 }}>
@@ -446,7 +439,7 @@ export function ExternalSessionImportPanel({
           <p style={{ margin: "4px 0 0", color: "var(--text-soft)", fontSize: "var(--text-12)" }}>{copy.description}</p>
         </div>
         <div className="task-import-header__actions">
-          <Button disabled={scanning || starting || job?.status === "running"} onClick={() => void runScan(true)}>
+          <Button disabled={scanning || starting || !!job} onClick={() => void runScan(true)}>
             <RefreshCw className={scanning ? "is-spinning" : undefined} aria-hidden="true" />
             {scanning ? copy.scanning : copy.scan}
           </Button>
@@ -465,13 +458,21 @@ export function ExternalSessionImportPanel({
                 : copy.finished(countStatus("ready"), countStatus("action"), countStatus("failed"))}
             </strong>
             {job.status === "running" ? (
-              <Button onClick={() => void cancelBatch()}>{copy.cancelImport}</Button>
+              <Button onClick={() => void cancelCurrent.current?.()}>{copy.cancelImport}</Button>
             ) : (
-              <Button tone="primary" onClick={() => { requestedJob.current = undefined; setJob(undefined); setNotice(undefined); void runScan(true); }}>{copy.done}</Button>
+              <Button tone="primary" disabled={starting || !!relocatingId} onClick={closeJob}>{copy.done}</Button>
             )}
           </div>
+          {job.status === "running" && stopFailed && <p className="inline-error" role="alert">{copy.stopFailed}</p>}
+          {job.status === "running" && <div className="background-task-progress" role="progressbar"
+            aria-label={copy.running(completedCount, job.items.length)} aria-valuemin={0} aria-valuemax={job.items.length} aria-valuenow={completedCount}>
+            <span style={{ width: `${100 * completedCount / Math.max(1, job.items.length)}%` }} />
+          </div>}
+          {collapseReady && <Button aria-expanded={readyOpen} onClick={() => setReadyOpen(value => !value)}>
+            {copy.readyRows(countStatus("ready"))}
+          </Button>}
           <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 6 }}>
-            {job.items.map(item => (
+            {results?.map(item => (
               <li key={item.key} data-testid={`external-import-item-${item.key}`} style={{
                 padding: "8px 10px",
                 border: "1px solid var(--line)",
@@ -488,19 +489,22 @@ export function ExternalSessionImportPanel({
                     <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.title}</span>
                     <small style={{ color: "var(--text-faint)" }}>{item.source}</small>
                   </div>
-                  {item.status === "ready" && item.sessionId && (
+                  {job.status !== "running" && item.status === "ready" && item.sessionId && (
                     <Button onClick={() => onOpenSession(item.sessionId!)}>{copy.openTask}</Button>
+                  )}
+                  {job.status !== "running" && item.status === "failed" && item.issue !== "unsupported-version" && item.issue !== "empty" && (
+                    <Button disabled={starting || scanning || !!relocatingId} onClick={() => void startBatch(item.key)}>{copy.retry}</Button>
                   )}
                 </div>
                 <small style={{ color: "var(--text-soft)" }}>
                   {item.status === "queued" ? copy.statusQueued
-                    : item.status === "running" ? copy.statusRunning(item.messagesWritten)
+                    : item.status === "running" ? (item.step === "copy" ? copy.copying : item.step === "verify" ? copy.verifying : copy.statusRunning(item.messagesWritten))
                       : item.status === "ready" ? copy.statusReady(item.mode ?? "handoff", item.harnessLabel || item.harness || "Joko")
                         : item.status === "action" ? (item.issue === "directory-unconfirmed" ? copy.verifyFolder : copy.statusAction)
                           : item.status === "cancelled" ? copy.statusCancelled
                             : copy.statusFailed(item.issue ?? "read-failed")}
                 </small>
-                {item.status === "action" && item.sessionId && (
+                {job.status !== "running" && item.status === "action" && item.sessionId && (
                   <div style={{ display: "flex", gap: 6 }}>
                     <input
                       type="text"
@@ -511,7 +515,7 @@ export function ExternalSessionImportPanel({
                       onChange={e => setRelocateInputs(prev => ({ ...prev, [item.sessionId!]: e.target.value }))}
                     />
                     <Button
-                      disabled={relocatingId === item.sessionId || !(relocateInputs[item.sessionId] ?? "").trim()}
+                      disabled={starting || !!relocatingId || !(relocateInputs[item.sessionId] ?? "").trim()}
                       onClick={() => void handleRelocate(item.sessionId!)}
                     >
                       <FolderOpen size={14} aria-hidden="true" />

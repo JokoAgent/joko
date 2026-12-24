@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { ExternalSessionImportCandidate, ExternalSessionImportJob, ScanExternalSessionsResponse } from "@joko/contracts";
-import type { ExternalSessionImportClient } from "@joko/connection-transport";
+import { followExternalSessionImport, type ExternalSessionImportClient } from "@joko/connection-transport";
 import type { MobileSettingsColors } from "./MobileSettingsScreen";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
@@ -126,6 +126,9 @@ function copyFor(locale: string) {
       confirmImport: (count: number) => `确认导入 (${count})`,
       importLabel: "导入",
       stop: "停止导入",
+      stopFailed: "无法确认导入已停止。请检查进度或重试。",
+      copying: "正在复制原生会话",
+      verifying: "正在验证会话",
       done: "完成",
       background: "导入正在这台电脑后台执行。",
       progressTitle: (count: number) => `正在导入 ${count} 个任务`,
@@ -166,6 +169,9 @@ function copyFor(locale: string) {
     confirmImport: (count: number) => `Confirm import (${count})`,
     importLabel: "Import",
     stop: "Stop import",
+    stopFailed: "Could not confirm the import stopped. Check progress or try again.",
+    copying: "Copying native history",
+    verifying: "Verifying history",
     done: "Done",
     background: "Import continues in the background on this computer.",
     progressTitle: (count: number) => `Importing ${count} tasks`,
@@ -268,9 +274,12 @@ export function MobileSessionImportSheet({
     const scope = api.scanScope;
     const retire = () => {
       scanning.current?.abort();
+      opening.current?.abort();
       setScan(undefined);
+      setJob(undefined);
       setSelected(new Set());
       setConfirming(false);
+      setOpeningKey(undefined);
     };
     if (scope?.aborted) { retire(); return; }
     scope?.addEventListener("abort", retire, { once: true });
@@ -281,79 +290,30 @@ export function MobileSessionImportSheet({
     };
   }, [load, api.ownerKey, api.scanScope]);
 
+  const cancelCurrent = useRef<(() => Promise<void>) | undefined>(undefined);
+  const [stopFailed, setStopFailed] = useState(false);
   useEffect(() => {
     if (!job || job.status !== "running") return;
-    const requestId = job.requestId;
     const abort = new AbortController();
-    let settled = false;
-    let lastUpdateAt = Date.now();
-    let polling = false;
-    let delayMs = 400;
-    const timers = new Set<ReturnType<typeof setTimeout>>();
-
-    const finishIfTerminal = (next: ExternalSessionImportJob): boolean => {
-      if (!alive.current || abort.signal.aborted || settled) return true;
-      lastUpdateAt = Date.now();
+    const scope = api.scanScope;
+    if (scope?.aborted) return;
+    const client = handles.current.api.client;
+    const retire = () => abort.abort();
+    scope?.addEventListener("abort", retire, { once: true });
+    setStopFailed(false);
+    cancelCurrent.current = followExternalSessionImport(client, job.requestId, abort.signal, next => {
       setJob(next);
       if (next.status !== "running") {
-        settled = true;
-        abort.abort();
+        setStopFailed(false);
         void handles.current.onRefresh?.();
-        return true;
       }
-      return false;
-    };
-
-    const wait = (ms: number) => new Promise<void>((resolve) => {
-      if (abort.signal.aborted) { resolve(); return; }
-      const done = () => { timers.delete(timer); clearTimeout(timer); abort.signal.removeEventListener("abort", done); resolve(); };
-      const timer = setTimeout(done, ms);
-      timers.add(timer);
-      abort.signal.addEventListener("abort", done, { once: true });
-    });
-
-    const probe = async (): Promise<boolean> => {
-      if (polling || settled || !alive.current || abort.signal.aborted) return settled;
-      polling = true;
-      try {
-        const latest = await handles.current.api.client.getJob(requestId, abort.signal).catch(() => undefined);
-        if (!latest || !alive.current || abort.signal.aborted || settled) return settled;
-        return finishIfTerminal(latest);
-      } finally {
-        polling = false;
-      }
-    };
-
-    const safetyPoll = setInterval(() => {
-      if (settled || !alive.current || abort.signal.aborted) return;
-      if (Date.now() - lastUpdateAt >= 1_500) void probe();
-    }, 1_500);
-
-    void (async () => {
-      while (alive.current && !abort.signal.aborted && !settled) {
-        try {
-          for await (const update of handles.current.api.client.watch(requestId, abort.signal)) {
-            delayMs = 400;
-            if (finishIfTerminal(update)) return;
-          }
-        } catch {
-          // Fall through to getJob recovery and bounded retry while the import is still running.
-        }
-        if (!alive.current || abort.signal.aborted || settled) return;
-        if (await probe()) return;
-        await wait(delayMs);
-        delayMs = Math.min(delayMs * 2, 1_500);
-      }
-    })();
-
+    }, () => setStopFailed(true));
     return () => {
-      settled = true;
-      clearInterval(safetyPoll);
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
+      cancelCurrent.current = undefined;
       abort.abort();
+      scope?.removeEventListener("abort", retire);
     };
-  }, [job?.requestId, job?.status]);
+  }, [job?.requestId, job?.status, api.ownerKey, api.scanScope]);
 
   const visibleItems = useMemo(() => {
     const kw = query.trim().toLowerCase();
@@ -390,7 +350,7 @@ export function MobileSessionImportSheet({
   };
 
   const start = async () => {
-    if (starting.current || scanning.current || loading || busy || !online || picked.length === 0) return;
+    if (starting.current || scanning.current || loading || busy || !online || api.scanScope?.aborted || picked.length === 0) return;
     if (!confirming && (picked.length > CONFIRM_COUNT || pickedBytes > CONFIRM_BYTES)) {
       setConfirming(true);
       return;
@@ -398,32 +358,28 @@ export function MobileSessionImportSheet({
     starting.current = true;
     setBusy(true);
     setError(false);
+    const current = () => alive.current && !api.scanScope?.aborted && api.ownerKey === handles.current.api.ownerKey
+      && api.scanScope === handles.current.api.scanScope;
     try {
       forgetImportScans(api);
       const nextJob = await api.client.start(picked.map(c => c.key));
-      if (!alive.current) return;
+      if (!current()) return;
       setJob(nextJob);
       setSelected(new Set());
       setConfirming(false);
       if (nextJob.status !== "running") void handles.current.onRefresh?.();
     } catch {
-      if (alive.current) setError(true);
+      if (current()) setError(true);
     } finally {
       starting.current = false;
       if (alive.current) setBusy(false);
     }
   };
 
-  const stop = async () => {
-    if (!job) return;
-    const res = await api.client.cancel(job.requestId).catch(() => undefined);
-    if (alive.current && res?.job) setJob(res.job);
-  };
-
   const running = job?.status === "running";
-  const canScan = online && !loading && !running && !busy && openingKey === undefined;
+  const canScan = online && !api.scanScope?.aborted && !loading && !running && !busy && openingKey === undefined;
   const open = async (requestId: string, key: string, sessionId: string) => {
-    if (opening.current || !online || !onOpenSession) return;
+    if (opening.current || !online || api.scanScope?.aborted || !onOpenSession) return;
     const request = new AbortController();
     opening.current = request;
     setOpeningKey(key);
@@ -443,6 +399,8 @@ export function MobileSessionImportSheet({
   const canStart = online && !loading && !busy && picked.length > 0;
   const countStatus = (s: string) => job?.items.filter(i => i.status === s).length ?? 0;
   const completedCount = job ? job.items.length - countStatus("queued") - countStatus("running") : 0;
+  const order: Record<string, number> = { action: 0, failed: 1, cancelled: 2, ready: 3 };
+  const results = !job || running ? job?.items : [...job.items].sort((a, b) => (order[a.status] ?? 4) - (order[b.status] ?? 4));
   const accentText = mobileAccentInk;
 
   return (
@@ -472,13 +430,14 @@ export function MobileSessionImportSheet({
               {running ? copy.progressTitle(job.items.length) : copy.resultTitle(countStatus("ready") + countStatus("action"))}
             </Text>
             {running && <Text style={[styles.note, { color: colors.muted }]}>{completedCount} / {job.items.length} · {copy.background}</Text>}
+            {running && stopFailed && <Text accessibilityRole="alert" style={[styles.note, { color: colors.negative }]}>{copy.stopFailed}</Text>}
             {openingFailed && <Text accessibilityRole="alert" style={[styles.note, { color: colors.negative }]}>{copy.openFailed}</Text>}
             <View style={[styles.box, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-              {job.items.map((item, idx) => {
+              {results?.map((item, idx) => {
                 const openable = !running && item.status === "ready" && Boolean(item.sessionId) && onOpenSession !== undefined;
                 const disabled = !openable || !online || openingKey !== undefined;
                 const statusText = item.status === "queued" ? copy.queued
-                  : item.status === "running" ? copy.writing(item.messagesWritten)
+                  : item.status === "running" ? (item.step === "copy" ? copy.copying : item.step === "verify" ? copy.verifying : copy.writing(item.messagesWritten))
                     : item.status === "ready" ? (item.mode === "native" ? copy.readyNative(item.harnessLabel || item.harness || "Joko") : copy.readyHandoff(item.harnessLabel || item.harness || "Joko"))
                       : item.status === "action" ? (item.issue === "directory-unconfirmed" ? copy.verifyFolder : copy.actionMissingDir)
                         : item.status === "cancelled" ? copy.cancelled
@@ -601,7 +560,8 @@ export function MobileSessionImportSheet({
             <Pressable
               testID={running ? "mobile-session-import-stop" : "mobile-session-import-done"}
               accessibilityRole="button"
-              onPress={() => { if (running) void stop(); else { setJob(undefined); void load(true); } }}
+              disabled={running && !online || openingKey !== undefined}
+              onPress={() => { if (running) void cancelCurrent.current?.(); else { setJob(undefined); void load(true); } }}
               style={[styles.primaryButton, { backgroundColor: running ? colors.surface : colors.accent, borderColor: running ? colors.border : colors.accent }]}
             >
               <Text style={[styles.primaryButtonText, { color: running ? colors.ink : accentText }]}>

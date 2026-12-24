@@ -1,11 +1,35 @@
 import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
-import { ExternalSessionImportService } from "@joko/contracts";
+import { create } from "@bufbuild/protobuf";
+import { ExternalSessionImportJobSchema, ExternalSessionImportService } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 
-import { createExternalSessionImportClient } from "./external-session-import.js";
+import { createExternalSessionImportClient, followExternalSessionImport } from "./external-session-import.js";
 
 const requestId = "00abcdef-1111-4222-8333-000000000001";
 const keys = ["pi:one", "claude:two"];
+
+it("ignores another batch and recovers a lost stop from the exact terminal receipt only once", async () => {
+  const scope = new AbortController();
+  const foreign = create(ExternalSessionImportJobSchema, { requestId: "other", status: "done" });
+  const final = create(ExternalSessionImportJobSchema, { requestId, status: "cancelled" });
+  const getJob = vi.fn(async () => final).mockResolvedValueOnce(foreign);
+  const publish = vi.fn(), stopFailed = vi.fn();
+  const cancel = followExternalSessionImport({
+    scan: vi.fn(), start: vi.fn(), relocate: vi.fn(), getJob,
+    cancel: async () => { throw new Error("Missing stop receipt"); },
+    async *watch() { yield foreign; }
+  }, requestId, scope.signal, publish, stopFailed);
+  try {
+    await vi.waitFor(() => expect(getJob).toHaveBeenCalledOnce());
+    expect(publish).not.toHaveBeenCalled();
+    await cancel();
+    await cancel();
+    expect(getJob).toHaveBeenCalledTimes(2);
+    expect(getJob.mock.calls).toEqual([[requestId, expect.any(AbortSignal)], [requestId, expect.any(AbortSignal)]]);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(final);
+    expect(stopFailed).not.toHaveBeenCalled();
+  } finally { scope.abort(); }
+});
 
 it.each(["original", "same keys", "different keys", "revoked", "conflict", "legacy"] as const)(
   "binds an import to its direct or recovered start receipt (%s)", async scenario => {

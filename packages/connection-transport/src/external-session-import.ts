@@ -20,6 +20,91 @@ export interface ExternalSessionImportClient {
   watch(requestId: string, signal?: AbortSignal): AsyncIterable<ExternalSessionImportJob>;
 }
 
+/** A stream, an idle poll and a stop receipt can all finish the same batch. */
+export function followExternalSessionImport(
+  client: ExternalSessionImportClient,
+  requestId: string,
+  signal: AbortSignal,
+  publish: (job: ExternalSessionImportJob) => void,
+  stopFailed: () => void
+): () => Promise<void> {
+  const lifetime = new AbortController();
+  const stop = () => lifetime.abort();
+  const active = lifetime.signal;
+  let lastUpdateAt = Date.now();
+  let received = 0;
+  let polling = false;
+  let cancelling = false;
+
+  function accept(next: ExternalSessionImportJob | undefined) {
+    if (!next || next.requestId !== requestId || active.aborted) return;
+    received++;
+    lastUpdateAt = Date.now();
+    if (next.status !== "running") stop();
+    publish(next);
+  }
+
+  async function poll() {
+    if (polling || active.aborted) return;
+    polling = true;
+    const before = received;
+    try {
+      const next = await client.getJob(requestId, active);
+      if (before === received || next?.status !== "running") accept(next);
+    } catch {
+      // Reconnect the original stream after a transient read failure.
+    } finally { polling = false; }
+  }
+
+  const pause = (delay: number) => new Promise<void>(resolve => {
+    const finish = () => { clearTimeout(timer); active.removeEventListener("abort", finish); resolve(); };
+    const timer = setTimeout(finish, delay);
+    active.addEventListener("abort", finish, { once: true });
+  });
+  const safetyPoll = setInterval(() => {
+    if (Date.now() - lastUpdateAt >= 1_500) void poll();
+  }, 1_500);
+  active.addEventListener("abort", () => {
+    clearInterval(safetyPoll);
+    signal.removeEventListener("abort", stop);
+  }, { once: true });
+  if (signal.aborted) stop();
+  else signal.addEventListener("abort", stop, { once: true });
+  void (async () => {
+    let delay = 400;
+    while (!active.aborted) {
+      try {
+        for await (const next of client.watch(requestId, active)) {
+          if (active.aborted) return;
+          if (next.requestId !== requestId) break;
+          delay = 400;
+          accept(next);
+          if (active.aborted) return;
+        }
+      } catch {
+        // The exact receipt is still readable when the stream disconnects.
+      }
+      await poll();
+      if (active.aborted) return;
+      await pause(delay);
+      delay = Math.min(delay * 2, 1_500);
+    }
+  })();
+
+  return async () => {
+    if (cancelling || active.aborted) return;
+    cancelling = true;
+    try {
+      const reply = await client.cancel(requestId);
+      if (reply.job?.status !== "running") accept(reply.job);
+      if (!active.aborted && !reply.cancelled) stopFailed();
+    } catch {
+      await poll();
+      if (!active.aborted) stopFailed();
+    } finally { cancelling = false; }
+  };
+}
+
 export function createExternalSessionImportClient(
   transport: Transport,
   scopeSignal?: AbortSignal,

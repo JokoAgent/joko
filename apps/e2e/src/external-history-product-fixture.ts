@@ -77,6 +77,18 @@ async function verifyHomeImport(page: Page, fixture: RealPiSystemFixture): Promi
   expect(imported).toBeDefined();
   await verifyOpenHistory(page, fixture, panel.getByTestId("external-import-item-pi:home-4").getByRole("button", { name: "Open task", exact: true }),
     historyTitle, imported!.descriptor.id);
+  await page.evaluate(() => { location.hash = "/settings/import"; });
+  await panel.getByText("Import finished: 3 ready · 0 need folder · 0 failed", { exact: true }).waitFor();
+  await panel.getByTestId("external-import-item-pi:home-4").getByText(historyTitle, { exact: true }).waitFor();
+  await panel.getByRole("button", { name: "Done & rescan", exact: true }).click();
+  const remaining = page.getByTestId("external-session-import-panel")
+    .getByRole("checkbox", { name: "History from project task 1", exact: true });
+  await remaining.waitFor();
+  await page.evaluate(() => { location.hash = "/projects/workspace-real-pi"; });
+  await remaining.waitFor({ state: "detached" });
+  await page.evaluate(() => { location.hash = "/settings/import"; });
+  await remaining.waitFor();
+  expect(await panel.count()).toBe(0);
   expect(fixture.application.store.listSessions()).toHaveLength(3);
 }
 

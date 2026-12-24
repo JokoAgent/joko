@@ -24,9 +24,60 @@ beforeAll(() => {
 afterEach(async () => {
   for (const root of roots.splice(0).reverse()) await act(async () => root.unmount());
   document.body.replaceChildren();
+  window.history.replaceState(null, "", "#");
 });
 
 describe("ExternalSessionImportPanel", () => {
+  it("recovers a completed batch without waiting for a scan, retries only a recoverable row and scopes dismissal to the editor", async () => {
+    const stored = "joko.sessionImport.dismissedJob.one";
+    localStorage.removeItem(stored);
+    const original = create(ExternalSessionImportJobSchema, { requestId: "previous", status: "done", items: [
+      ...Array.from({ length: 9 }, (_, i) => ({ key: "pi:" + i, status: "ready", title: "Ready " + i, sessionId: "s" + i })),
+      { key: "pi:empty", title: "Empty file", status: "failed", issue: "empty" },
+      { key: "pi:bad", title: "Old version", status: "failed", issue: "unsupported-version" },
+      { key: "pi:retry", title: "Try again", status: "failed", issue: "read-failed" },
+      { key: "pi:move", title: "Moved folder", status: "action", issue: "missing-dir" }
+    ] });
+    const retried = create(ExternalSessionImportJobSchema, { requestId: "retry", status: "done",
+      items: [{ key: "pi:retry", title: "Retried task", status: "ready", sessionId: "s10" }] });
+    let latest = original;
+    const start = vi.fn(async () => { latest = retried; return retried; });
+    const scan = vi.fn(async () => create(ScanExternalSessionsResponseSchema));
+    const client: ExternalSessionImportClient = { start, scan, getJob: async id => id === "previous" ? original : latest,
+      cancel: vi.fn(), relocate: vi.fn(), async *watch() {} };
+    const container = document.createElement("div"), root = createRoot(container);
+    roots.push(root);
+    const render = async (key: string, scope: string, initialJobId?: string) => act(async () => root.render(
+      <ExternalSessionImportPanel key={key} getClient={() => client} dismissalScope={scope} initialJobId={initialJobId}
+        locale="en" onOpenSession={() => undefined} />));
+    const click = async (text: string) => act(async () => {
+      Array.from(container.querySelectorAll("button")).find(el => el.textContent === text)!.click();
+    });
+    await render("original", "one");
+    expect(scan).not.toHaveBeenCalled();
+    expect(container.querySelector("li")?.textContent).toContain("Moved folder");
+    window.history.replaceState(null, "", "#/settings/import?help=1&job=previous");
+    await render("linked", "one", "previous");
+    expect(container.textContent).not.toContain("Ready 0");
+    await click("Ready tasks (9)");
+    expect(container.textContent).toContain("Ready 0");
+    expect(Array.from(container.querySelectorAll("button")).filter(el => el.textContent === "Retry")).toHaveLength(1);
+    await click("Retry");
+    expect(start).toHaveBeenCalledExactlyOnceWith(["pi:retry"]);
+    expect(window.location.hash).toBe("#/settings/import?help=1&job=retry");
+    expect(container.textContent).toContain("Retried task");
+    await click("Done & rescan");
+    expect(window.location.hash).toBe("#/settings/import?help=1");
+    expect(scan).toHaveBeenCalledExactlyOnceWith({ force: true, includeHidden: false });
+    await render("remount", "one");
+    expect(container.textContent).not.toContain("Retried task");
+    await render("different", "two");
+    expect(container.textContent).toContain("Retried task");
+    await render("direct", "one", "retry");
+    expect(container.textContent).toContain("Retried task");
+    localStorage.removeItem(stored);
+  });
+
   it("does not mistake an older same-key batch for a lost Home response or dismiss the retry", async () => {
     const ownerId = "home-receipt";
     const dismissal = "joko.homeEmptyImport.dismissed." + ownerId;
