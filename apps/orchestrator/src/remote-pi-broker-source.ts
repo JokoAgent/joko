@@ -892,10 +892,12 @@ async function waitForFingerprint(pid, deadline = Date.now() + START_TIMEOUT_MS)
   }
   fail();
 }
-async function waitForRecordedProcessExit(fingerprint, deadline) {
+async function waitForRecordedProcessExit(fingerprint, deadline, { requireAbsent = false } = {}) {
   for (;;) {
     try {
-      if (!fingerprintsMatch(await recordedProcessFingerprint(fingerprint), fingerprint)) return true;
+      const current = await recordedProcessFingerprint(fingerprint);
+      if (current === undefined) return true;
+      if (!fingerprintsMatch(current, fingerprint)) return !requireAbsent;
     } catch (error) {
       // Linux can clear cmdline/exe before publishing the exit state. This
       // interval proves neither a different owner nor a completed shutdown.
@@ -1712,14 +1714,9 @@ async function spawnBootstrapReaper(root, record, child) {
     String(child.pid), child.startTicks, child.commandHash, child.executableHash
   ], { detached: true, stdio: "ignore", env: safeDaemonEnvironment() });
   reaper.unref();
-  const deadline = Date.now() + START_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const current = await recordedProcessFingerprint(child);
-    if (current === undefined) return;
-    if (!fingerprintsMatch(current, child)) fail();
-    await new Promise((resolveWait) => setTimeout(resolveWait, 25));
-  }
-  fail();
+  // The reaper signals the child in a separate process. Keep the bootstrap
+  // marker until the manager has independently confirmed the PID is gone.
+  if (!(await waitForRecordedProcessExit(child, Date.now() + START_TIMEOUT_MS, { requireAbsent: true }))) fail();
 }
 async function spawnBootstrapSentinel(root, record) {
   const sentinel = spawn(process.execPath, [

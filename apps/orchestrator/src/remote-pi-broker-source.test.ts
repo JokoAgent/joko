@@ -1411,6 +1411,48 @@ try {
     }
   }, 15_000);
 
+  it("waits through an inconclusive bootstrap exit but rejects a replacement or an unconfirmed child", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "joko-bootstrap-exit-"));
+    const harnessPath = join(directory, "bootstrap-exit.mjs");
+    const harness = REMOTE_PI_BROKER_SOURCE.replace("main().catch(() => process.exit(1));", String.raw`
+if (process.argv[2] === "bootstrap-reaper") process.exit(0);
+const record = { identity: "session", launchHash: "launch", ownerIdentity: "owner" };
+const child = { pid: process.pid, startTicks: "1", commandHash: "command", executableHash: "executable" };
+async function observe(scenario) {
+  let reads = 0;
+  let time = 0;
+  Date.now = () => time;
+  recordedProcessFingerprint = async () => {
+    reads++;
+    if (reads === 1) return child;
+    if (reads === 2) {
+      if (scenario === "timeout") time += START_TIMEOUT_MS;
+      throw new ProcessIdentityUnconfirmed("fixture exit transition");
+    }
+    return scenario === "replaced" ? { ...child, startTicks: "2" } : undefined;
+  };
+  try {
+    await spawnBootstrapReaper(dirname(process.argv[1]), record, child);
+    return { confirmed: true, reads };
+  } catch {
+    return { confirmed: false, reads };
+  }
+}
+process.stdout.write(JSON.stringify([await observe("exit"), await observe("replaced"), await observe("timeout")]));
+`);
+    try {
+      await writeFile(harnessPath, harness, { mode: 0o600 });
+      const result = spawnSync(process.execPath, [harnessPath], { encoding: "utf8", timeout: 10_000, maxBuffer: 16 * 1024 });
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual([
+        { confirmed: true, reads: 3 }, { confirmed: false, reads: 3 }, { confirmed: false, reads: 2 }
+      ]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 15_000);
+
   it.runIf(process.platform === "darwin")("proves the stock macOS process birth, unjoined argv and bootstrap identity", async () => {
     const directory = await mkdtemp(join(await realpath("/tmp"), "joko-darwin-owner-"));
     const harnessPath = join(directory, "process-identity.mjs");
