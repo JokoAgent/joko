@@ -1,6 +1,6 @@
 import type { InteractionRecord, PersistedSessionEvent } from "@joko/store";
 import { describe, expect, it } from "vitest";
-import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoffText, fitSessionHandoffForInput, sessionHandoffMessages } from "./session-handoff-text.js";
+import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoff, buildSessionHandoffText, fitSessionHandoffForInput, sessionHandoffMessages } from "./session-handoff-text.js";
 
 const handoffOptions = { sessionId: "sess-1", fromLabel: "Pi", toLabel: "Claude Code", includeToolResults: true };
 
@@ -98,6 +98,16 @@ describe("work ledger in Session handoff", () => {
     expect(units).toBeLessThanOrEqual(12_000);
   });
 
+  it("uses the last input-only update without forgetting the tool's work kind", () => {
+    const ledger = workLedger([
+      historyEvent(1, "tools", { type: "tool_start", callId: "cmd", name: "Check", work: { kind: "execute" }, input: "old" }),
+      historyEvent(2, "tools", { type: "tool_update", callId: "cmd", name: "Check", output: "", input: '{"command":"pnpm test"}' }),
+      historyEvent(3, "tools", { type: "tool_result", callId: "cmd", name: "Check", output: "", isError: false })
+    ]);
+    expect(ledger).toContain("pnpm test → ok");
+    expect(ledger).not.toContain("old");
+  });
+
   it("keeps whole characters at path and command limits and both ends of a long tool input", () => {
     const history = [
       historyEvent(1, "long", { type: "tool_start", callId: "edit", name: "Edit",
@@ -174,6 +184,74 @@ describe("native Session handoff budget", () => {
     const note = buildSessionHandoffText(sessionHandoffMessages(history), options);
     expect(note).toContain("[User]\n" + user);
     expect(note).toContain("[Assistant]\n" + assistant);
+  });
+
+  it("protects the last direct instructions and attachment across repeated background inputs and long tools", () => {
+    const text = "Check scope " + "长".repeat(2800) + " keep release frozen";
+    const scheduled = "Nightly check " + "q".repeat(520) + " end of check";
+    const history = [
+      historyEvent(1, "direct", { type: "message_complete", role: "user", blocks: [{ kind: "text", text }] }),
+      historyEvent(2, "attachment", { type: "message_complete", role: "user", blocks: [{ kind: "image", blob: {
+        id: "private-image", sha256: "a".repeat(64), byteLength: 10, mimeType: "image/png", fileName: "release.png"
+      } }] }),
+      ...Array.from({ length: 60 }, (_, i) => historyEvent(3 + i, "schedule-" + i, { type: "message_complete", role: "user",
+        automationOrigin: { kind: "scheduler", scheduleName: "Recurring", scheduleId: "private-schedule" },
+        blocks: [{ kind: "text", text: scheduled }] })),
+      historyEvent(63, "update", { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Last analysis" }] }),
+      historyEvent(64, "tools", { type: "tool_start", callId: "call", name: "ReadRules", input: '{"path":"rules.txt"}' }),
+      historyEvent(65, "tools", { type: "tool_result", callId: "call", name: "ReadRules", isError: false,
+        output: "Begin results " + "🚀".repeat(15000) + " actual verdict" }),
+      historyEvent(66, "tools", { type: "tool_start", callId: "last", name: "NextCheck", input: "{}" })
+    ];
+    const messages = sessionHandoffMessages(history);
+    const complete = buildSessionHandoff(messages, options);
+    expect(complete.handoffMetrics.handoffCoverage).toBe("complete");
+    expect(complete.handoff.split(scheduled)).toHaveLength(61);
+    for (const mode of ["full", "delta"] as const) {
+      const { handoff, handoffMetrics } = buildSessionHandoff(messages, { ...handoffOptions, mode });
+      expect(handoffMetrics.handoffCoverage).toBe("condensed");
+      expect(handoff.length).toBeLessThanOrEqual(16_000);
+      expect(handoff.split(scheduled)).toHaveLength(2);
+      expect(handoff).not.toMatch(/private-|\uFFFD/u);
+      let position = -1;
+      for (const field of ["Check scope", "keep release frozen", "release.png", "Same scheduled instruction",
+        scheduled, "Last analysis", "ReadRules", "rules.txt", "Begin results", "actual verdict", "NextCheck"]) {
+        const next = handoff.indexOf(field);
+        expect(next, field).toBeGreaterThan(position);
+        position = next;
+      }
+    }
+  });
+
+  it("uses durable event order even when clocks regress and a partial reply never closes", () => {
+    const messages = sessionHandoffMessages([
+      { ...historyEvent(1, "a", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "First" }] }), emittedAt: 10 },
+      historyEvent(2, "a", { type: "text_delta", blockId: "p", delta: "Partial" }),
+      historyEvent(3, "b", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Second" }] })
+    ]);
+    expect(messages.map(message => message.content)).toEqual(["First", "Partial", "Second"]);
+  });
+
+  it("never substitutes a repeat when schedules differ or the later instruction will not fit", () => {
+    const text = "Review the release " + "x".repeat(12_000) + " before sending";
+    const messages = ["one", "two", "two"].map((scheduleId, createdAt) => ({
+      role: "user", content: text, createdAt, scheduleId, background: true as const
+    }));
+    for (const [window, byteLimit] of [[4_000, 1_300], [20_000, 6_000], [1_000_000, 13_500]] as const) {
+      const { handoff, handoffMetrics } = buildSessionHandoff(messages, {
+        ...options, targetContextWindow: window, maxUtf8Bytes: byteLimit
+      });
+      expect(handoffMetrics.handoffCoverage).toBe("condensed");
+      expect(handoffMetrics.handoffTokens).toBeLessThanOrEqual(Math.floor(window * 0.30));
+      expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(byteLimit);
+      if (handoff.includes("Same scheduled instruction")) {
+        expect(handoff.match(/Same scheduled instruction/gu)).toHaveLength(1);
+        expect(handoff).toContain(text);
+      } else {
+        expect(handoff).toContain("Review the release");
+        expect(handoff).toContain("before sending");
+      }
+    }
   });
 
   it("bounds scheduled handoff injection even when the ordinary turn would carry the entire note", () => {
