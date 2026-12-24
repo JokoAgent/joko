@@ -787,6 +787,54 @@ describe("TerminalProvider", () => {
     }
   });
 
+  test("counts one unconfirmed terminal only once after a failed restart", async () => {
+    const { provider, scope, ptys, dispose } = await setup({ maximumTerminals: 2, maximumTerminalsPerSession: 1 });
+    try {
+      const first = await provider.create({ ...scope, id: "original" });
+      const original = ref(scope, first);
+      for (const listener of ptys[0]!.exitListeners) {
+        listener({ exitCode: -1, failureCode: "HOST_EXITED", processExitConfirmed: false });
+      }
+      await provider.snapshot(original);
+      await expect(provider.restart(original)).rejects.toMatchObject({ code: "CLEANUP_UNKNOWN" });
+      await expect(provider.create({ ...scope, id: "next" })).rejects.toMatchObject({ code: "TERMINAL_LIMIT" });
+      await expect(provider.create({ ...scope, sessionId: "peer", id: "peer" })).resolves.toMatchObject({ status: "running" });
+    } finally {
+      for (const listener of ptys[0]!.exitListeners) listener({ exitCode: 0, processExitConfirmed: true });
+      await dispose();
+    }
+  });
+
+  test("reserves active owner slots for both creation and restart while retaining exited history", async () => {
+    const { provider, scope, ptys, dispose } = await setup({ maximumTerminals: 2, maximumTerminalsPerSession: 1 });
+    const peer = { ...scope, sessionId: "peer" };
+    try {
+      const first = await provider.create({ ...scope, id: "original" });
+      ptys[0]!.exit(0);
+      const original = ref(scope, first);
+      expect((await provider.snapshot(original)).terminal.exitConfirmed).toBe(true);
+
+      const [second] = await Promise.all([
+        provider.create({ ...scope, id: "next" }),
+        expect(provider.restart(original)).rejects.toMatchObject({ code: "TERMINAL_LIMIT" })
+      ]);
+      await expect(provider.restart(original)).rejects.toMatchObject({ code: "TERMINAL_LIMIT" });
+      await provider.create({ ...peer, id: "independent" });
+      expect(provider.list(scope)).toHaveLength(2);
+
+      ptys[1]!.exit(0);
+      await provider.snapshot(ref(scope, second));
+      const [restarted] = await Promise.all([
+        provider.restart(original),
+        expect(provider.create({ ...scope, id: "overlap" })).rejects.toMatchObject({ code: "TERMINAL_LIMIT" })
+      ]);
+      expect(restarted.status).toBe("running");
+      expect(ptys).toHaveLength(4);
+    } finally {
+      await dispose();
+    }
+  });
+
   test("excludes confirmed exited history from active concurrency capacity while guarding active, unconfirmed, restarting, and bounded settled records", async () => {
     const fixture = await setup({ maximumTerminals: 2, maximumSettledTerminals: 2 });
     try {

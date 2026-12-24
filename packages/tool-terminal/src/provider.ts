@@ -201,19 +201,32 @@ export class TerminalProvider {
   }
 
   hasActiveTerminals(): boolean {
-    return this.#activeTerminalCount() > 0;
+    return this.#activeTerminalScopes().size > 0;
   }
 
   #isActiveRecord(record: TerminalRecord): boolean {
     return !record.processExitConfirmed || record.restarting;
   }
 
-  #activeTerminalCount(): number {
-    let active = this.#creating.size + this.#uncertainScopes.size;
-    for (const record of this.#records.values()) {
-      if (this.#isActiveRecord(record)) active += 1;
+  #activeTerminalScopes(): Map<string, TerminalScope> {
+    // A failed restart can leave the same ID in both the live and unconfirmed sets.
+    const active = new Map(this.#uncertainScopes);
+    for (const [id, pending] of this.#creating) active.set(id, pending.scope);
+    for (const [id, record] of this.#records) {
+      if (this.#isActiveRecord(record)) active.set(id, record.scope);
     }
     return active;
+  }
+
+  #assertCapacity(sessionId: string): void {
+    const active = this.#activeTerminalScopes();
+    if (active.size >= this.#maximumTerminals) {
+      throw new TerminalError("TERMINAL_LIMIT", "Active terminal limit reached. Close or stop an active terminal before starting another.");
+    }
+    if (this.#maximumTerminalsPerSession !== undefined
+      && [...active.values()].filter(scope => scope.sessionId === sessionId).length >= this.#maximumTerminalsPerSession) {
+      throw new TerminalError("TERMINAL_LIMIT", "Terminal owner capacity reached. Close or stop an active terminal before starting another.");
+    }
   }
 
   #recordSettled(record: TerminalRecord): void {
@@ -276,16 +289,7 @@ export class TerminalProvider {
         return { ...result };
       } catch (error) { throw cancelledStart(error, signal); }
     }
-    if (this.#activeTerminalCount() >= this.#maximumTerminals) {
-      throw new TerminalError("TERMINAL_LIMIT", "Active terminal limit reached. Close or stop an active terminal before starting another.");
-    }
-    if (this.#maximumTerminalsPerSession !== undefined) {
-      const reservations = [...this.#records.values(), ...this.#creating.values()].map(item => item.scope).concat([...this.#uncertainScopes.values()]);
-      if (reservations.length >= this.#maximumTerminals
-        || reservations.filter(scope => scope.sessionId === input.sessionId).length >= this.#maximumTerminalsPerSession) {
-        throw new TerminalError("TERMINAL_LIMIT", "Terminal owner capacity reached. Close a terminal before starting another.");
-      }
-    }
+    this.#assertCapacity(input.sessionId);
     const abort = new AbortController();
     const combined = signal === undefined ? abort.signal : AbortSignal.any([signal, abort.signal]);
     const scope: TerminalScope = { sessionId: input.sessionId, targetId: input.targetId, workspaceRoot: paths.resolve(input.workspaceRoot),
@@ -495,9 +499,8 @@ export class TerminalProvider {
     if (old.acceptingInput || old.descriptor.status === "running" || old.restarting) {
       throw new TerminalError("TERMINAL_BUSY", "Stop the terminal before restarting it.");
     }
-    if (!this.#isActiveRecord(old) && this.#activeTerminalCount() >= this.#maximumTerminals) {
-      throw new TerminalError("TERMINAL_LIMIT", "Active terminal limit reached. Close or stop an active terminal before restarting another.");
-    }
+    if (this.#uncertainScopes.has(reference.id)) throw new TerminalError("CLEANUP_UNKNOWN", "A previous terminal process exit could not be confirmed.", true);
+    if (!this.#isActiveRecord(old)) this.#assertCapacity(old.scope.sessionId);
     this.#settledOrder.delete(old.descriptor.id);
     old.restarting = true;
     this.#activity();
