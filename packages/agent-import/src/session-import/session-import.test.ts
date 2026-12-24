@@ -121,6 +121,40 @@ describe('session-import 21-harness catalog, safety limits, and deduplication', 
     expect(SOURCE_ADAPTERS.map((a) => a.id)).toEqual([...IMPORT_SOURCE_IDS]);
   });
 
+  it('chooses a single readable fallback for a missing native task and does not expose a hidden original through a wrapper', async () => {
+    const base = { cwd: '/project', createdAt: 1, updatedAt: 2, archived: false, sizeBytes: 40, locator: 'fixture' };
+    const wrappers = [
+      { ...base, source: 'paseo' as const, sourceSessionId: 'p', title: 'Index', underlyingNativeKey: 'pi:one', unsupportedVersion: 'metadata-only' },
+      { ...base, source: 'orca' as const, sourceSessionId: 'o', title: 'Old', underlyingNativeKey: 'pi:one', unsupportedVersion: 'v8' },
+      { ...base, source: 't3' as const, sourceSessionId: 't', title: 'Complete', underlyingNativeKey: 'pi:one' },
+      { ...base, source: 'orca' as const, sourceSessionId: 'o2', title: 'Duplicate', underlyingNativeKey: 'pi:one' },
+    ];
+    const classifyEnv = syntheticScan().options.classifyEnv!;
+    const fallback = mergeScannedSessions({ classifyEnv, rawSessions: wrappers });
+    expect([...fallback.byKey.keys()]).toEqual(['t3:t']);
+    const scan = await scanImportableSessions({
+      homeDir: classifyEnv.homeDir, classifyEnv,
+      adapters: wrappers.slice(2).map(wrapper => ({
+        id: wrapper.source, label: wrapper.title,
+        async scan() {
+          if (wrapper.source === 't3') await new Promise(resolve => setImmediate(resolve));
+          return { sessions: [wrapper], internalCount: 0, unreadableCount: 0 };
+        },
+        parse() { throw new Error('Scan is metadata only.'); },
+      })),
+    });
+    expect([...scan.byKey.keys()]).toEqual(['t3:t']);
+    const original = { ...base, source: 'pi' as const, sourceSessionId: 'one', title: 'Pi', ranByJoko: true };
+    const hidden = mergeScannedSessions({ classifyEnv, rawSessions: [...wrappers, original] });
+    expect(hidden.candidates).toHaveLength(0);
+    expect(hidden.byKey.size).toBe(0);
+    for (const ordered of [wrappers, [...wrappers].reverse()]) {
+      const imported = mergeScannedSessions({ classifyEnv, rawSessions: ordered, importedKeys: new Set(['orca:o2']) });
+      expect(imported.byKey.size).toBe(0);
+      expect(imported.hiddenCounts.imported).toBe(1);
+    }
+  });
+
   it('applies the exact imported and deleted identities even when their counts are unchanged', async () => {
     const { options } = syntheticScan();
     const scan = (imported: string, deleted: string, force = false) => scanImportableSessions({

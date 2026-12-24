@@ -153,7 +153,9 @@ export function mergeScannedSessions(input: {
     admit(session);
   }
 
-  // Reconcile wrapper sessions (T3 / Orca / Paseo) against underlying native candidates
+  // An excluded native source is still present. A wrapper cannot stand in for it.
+  const nativeKeys = new Set(nonWrappers.map(s => sessionImportKey(s.source, s.sourceSessionId)));
+  const fallback = new Map<string, SourceSession>();
   for (const wrapper of wrappers) {
     const wrapperKey = sessionImportKey(wrapper.source, wrapper.sourceSessionId);
     const underlyingKey = wrapper.underlyingNativeKey!;
@@ -185,11 +187,11 @@ export function mergeScannedSessions(input: {
     }
 
     // Underlying native file absent on disk: allow wrapper to stand on its own unless metadata-only
-    if (wrapper.unsupportedVersion === 'metadata-only') {
-      continue;
-    }
-    admit(wrapper);
+    if (nativeKeys.has(underlyingKey) || wrapper.unsupportedVersion === 'metadata-only') continue;
+    const previous = fallback.get(underlyingKey);
+    if (!previous || (previous.unsupportedVersion && !wrapper.unsupportedVersion)) fallback.set(underlyingKey, wrapper);
   }
+  for (const wrapper of fallback.values()) admit(wrapper);
 
   const candidates = [...byKey.values()]
     .map((entry) => entry.candidate)
@@ -246,13 +248,12 @@ export async function scanImportableSessions(
   const sourceErrors: Array<{ id: ImportSourceId; message: string }> = [];
   let internalCount = 0;
 
-  await Promise.all(
+  // Preserve catalog priority when several wrappers can supply the same conversation.
+  const results = await Promise.all(
     adapters.map(async (adapter) => {
       try {
         options.signal?.throwIfAborted();
-        const res = await adapter.scan(options);
-        rawSessions.push(...res.sessions);
-        internalCount += res.internalCount;
+        return await adapter.scan(options);
       } catch (error) {
         if (options.signal?.aborted) return;
         sourceErrors.push({
@@ -264,6 +265,11 @@ export async function scanImportableSessions(
   );
 
   options.signal?.throwIfAborted();
+  for (const result of results) {
+    if (!result) continue;
+    rawSessions.push(...result.sessions);
+    internalCount += result.internalCount;
+  }
 
   const result = mergeScannedSessions({
     rawSessions,
