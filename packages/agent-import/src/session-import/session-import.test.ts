@@ -148,6 +148,9 @@ describe('session-import 21-harness catalog, safety limits, and deduplication', 
     const hidden = mergeScannedSessions({ classifyEnv, rawSessions: [...wrappers, original] });
     expect(hidden.candidates).toHaveLength(0);
     expect(hidden.byKey.size).toBe(0);
+    const optIn = mergeScannedSessions({ classifyEnv, rawSessions: [...wrappers, original], includePreviouslyRun: true });
+    expect(optIn.candidates).toMatchObject([{ key: 'pi:one', hidden: 'joko' }]);
+    expect(optIn.hiddenCounts.joko).toBe(1);
     for (const ordered of [wrappers, [...wrappers].reverse()]) {
       const imported = mergeScannedSessions({ classifyEnv, rawSessions: ordered, importedKeys: new Set(['orca:o2']) });
       expect(imported.byKey.size).toBe(0);

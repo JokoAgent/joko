@@ -345,6 +345,7 @@ export class ExternalSessionImportManager {
       ...(this.#classifyEnv ? { classifyEnv: this.#classifyEnv } : {}),
       ...(this.#adapters ? { adapters: this.#adapters } : {}),
       ...this.#existingSourceKeys(),
+      includePreviouslyRun: filter.includeHidden,
       force: filter.force,
       now: this.#now(),
       signal: filter.signal
@@ -580,6 +581,7 @@ export class ExternalSessionImportManager {
     try {
       const scan = await scanImportableSessions({
         ...this.#existingSourceKeys(),
+        includePreviouslyRun: true,
         homeDir: this.#homeDir,
         env: this.#env,
         platform: this.#platform,
@@ -808,6 +810,7 @@ export class ExternalSessionImportManager {
       try {
         const scanned = await scanImportableSessions({
           ...this.#existingSourceKeys(),
+          includePreviouslyRun: true,
           homeDir: this.#homeDir,
           env: this.#env,
           platform: this.#platform,

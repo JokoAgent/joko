@@ -265,6 +265,14 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       const deleted = await manager.scan();
       expect(deleted.candidates.map(item => item.key)).toEqual(["pi:cl-1"]);
       expect(deleted.hiddenCounts.imported).toBe(0);
+      const revealed = await manager.scan({ includeHidden: true, source: "claude" });
+      expect(revealed.candidates.map(item => [item.key, item.hidden])).toEqual([["claude:cl-1", "joko"], ["claude:cl-2", "joko"]]);
+      const selected = await manager.start(["claude:cl-1"]);
+      const restored = await manager.waitForJob(selected.requestId);
+      expect(restored?.items).toMatchObject([{ status: "ready", mode: "handoff" }]);
+      expect(restored!.items[0]!.sessionId).not.toBe("original");
+      expect(store.getSession("original").descriptor.deletedAt).toBeDefined();
+      expect((await manager.scan({ includeHidden: true, source: "claude" })).candidates.map(item => item.key)).toEqual(["claude:cl-2"]);
     } finally { manager.close(); store.close(); }
   });
 

@@ -24,6 +24,8 @@ export const SCAN_CACHE_TTL_MS = 0;
 export interface ExistingSessionKeys {
   readonly importedKeys?: ReadonlySet<string>;
   readonly nativeDeletedKeys?: ReadonlySet<string>;
+  /** Applies only to external records already returned by eligible source adapters. */
+  readonly includePreviouslyRun?: boolean;
 }
 
 export interface ScanImportableSessionsOptions extends ScanContext, ExistingSessionKeys {
@@ -53,13 +55,11 @@ export function sessionImportKey(source: ImportSourceId, sourceSessionId: string
   return `${source}:${sourceSessionId}`;
 }
 
-export function mergeScannedSessions(input: {
+export function mergeScannedSessions(input: ExistingSessionKeys & {
   readonly rawSessions: readonly SourceSession[];
   readonly deferDirectoryCheck?: boolean;
   readonly classifyEnv: ClassifyEnv;
   readonly adapters?: readonly SourceAdapter[];
-  readonly importedKeys?: ReadonlySet<string>;
-  readonly nativeDeletedKeys?: ReadonlySet<string>;
   readonly initialInternalCount?: number;
   readonly sourceErrors?: ReadonlyArray<{ id: ImportSourceId; message: string }>;
   readonly now?: number;
@@ -105,7 +105,8 @@ export function mergeScannedSessions(input: {
       }
       return;
     }
-    if (nativeDeleted.has(key) || session.ranByJoko === true) {
+    const previouslyRun = nativeDeleted.has(key) || session.ranByJoko === true;
+    if (previouslyRun && !input.includePreviouslyRun) {
       hiddenJoko += 1;
       return;
     }
@@ -114,7 +115,7 @@ export function mergeScannedSessions(input: {
     const sourceLabel = adapter?.label ?? session.source;
     const storedCwd = normalizeWorkingDirForStorage(session.cwd);
     const group = groupFor(storedCwd, session.dialogue === true, input.classifyEnv, resolveWorktree);
-    const hidden = hiddenCategoryFor(storedCwd, input.classifyEnv);
+    const hidden = previouslyRun ? 'joko' : hiddenCategoryFor(storedCwd, input.classifyEnv);
     if (hidden === 'joko') hiddenJoko += 1;
     else if (hidden === 'temp') hiddenTemp += 1;
 
@@ -167,7 +168,7 @@ export function mergeScannedSessions(input: {
       }
       continue;
     }
-    if (nativeDeleted.has(wrapperKey) || nativeDeleted.has(underlyingKey) || wrapper.ranByJoko === true) {
+    if (!input.includePreviouslyRun && (nativeDeleted.has(wrapperKey) || nativeDeleted.has(underlyingKey) || wrapper.ranByJoko === true)) {
       hiddenJoko += 1;
       continue;
     }
@@ -278,6 +279,7 @@ export async function scanImportableSessions(
     adapters,
     importedKeys: options.importedKeys,
     nativeDeletedKeys: options.nativeDeletedKeys,
+    includePreviouslyRun: options.includePreviouslyRun,
     initialInternalCount: internalCount,
     sourceErrors,
     now,
