@@ -1357,8 +1357,21 @@ final class JokoConnectionUITests: XCTestCase {
             format: "label MATCHES %@", #"protected-reading(?:\.pdf)?(?:[,\n ]+\s*PDF [\s\S]*)?"#)).firstMatch
         let files = app.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR identifier == %@", "Save to Files", "com.apple.DocumentManagerUICore.SaveToFiles")).firstMatch
+        // During the sheet animation iOS may expose an actionGroupCell with
+        // no activation point. XCTest records a hard failure on isHittable
+        // in that state, even in a polling predicate. Wait for its layout first.
+        func onScreen(_ element: XCUIElement) -> Bool {
+            guard element.exists, let frame = try? element.snapshot().frame,
+                  !frame.isEmpty, !frame.isInfinite else { return false }
+            return self.app.windows.firstMatch.frame.contains(frame)
+        }
+        func actionable(_ element: XCUIElement) -> Bool {
+            guard onScreen(element), let frame = try? element.snapshot().frame else { return false }
+            Thread.sleep(forTimeInterval: 0.15)
+            return onScreen(element) && element.frame == frame && element.isHittable
+        }
         let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            sharedFile.exists && !sharedFile.frame.isEmpty && ((files.exists && files.isHittable) || (close.exists && close.isHittable))
+            onScreen(sharedFile) && (actionable(close) || actionable(files))
         }, object: nil)
         guard XCTWaiter.wait(for: [visible], timeout: 25) == .completed else {
             XCTFail("The system activity sheet must expose the original encrypted PDF and a visible activity or close control.")
@@ -1367,7 +1380,7 @@ final class JokoConnectionUITests: XCTestCase {
         let shared = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/share", method: "POST"))
         XCTAssertEqual(shared["verified"], "true", "The system share must lease the original encrypted bytes.")
         screenshot("protected-pdf-system-share")
-        if close.exists && close.isHittable {
+        if actionable(close) {
             tap(close, atCenter: true)
         } else {
             // Pull the measured header down. Do not select any share destination.
@@ -1386,7 +1399,7 @@ final class JokoConnectionUITests: XCTestCase {
             start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
             let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: files)
             if XCTWaiter.wait(for: [dismissed], timeout: 3) == .timedOut,
-               sharedFile.exists, sharedFile.isHittable, files.exists, files.isHittable, bounds.contains(sharedFile.frame) {
+               actionable(sharedFile), actionable(files), bounds.contains(sharedFile.frame) {
                 sharedFile.swipeDown(velocity: .fast)
             }
         }
@@ -1394,12 +1407,12 @@ final class JokoConnectionUITests: XCTestCase {
         // dismiss via the backdrop above this same file, away from actions.
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: files)
         if XCTWaiter.wait(for: [gone], timeout: 3) == .timedOut,
-           sharedFile.exists, files.exists, files.isHittable {
+           onScreen(sharedFile), actionable(files) {
             let window = app.windows.firstMatch
             let bounds = window.frame
             let header = sharedFile.frame
             if !header.isEmpty, bounds.contains(header), header.minY > bounds.midY,
-               files.frame.minY > header.maxY, header == sharedFile.frame, files.isHittable {
+               files.frame.minY > header.maxY, header == sharedFile.frame, actionable(files) {
                 window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
             }
         }
