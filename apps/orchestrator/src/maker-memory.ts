@@ -715,7 +715,7 @@ export class MakerMemoryController {
       const unknown = () => memoryMaintenanceError(operationId, "EFFECT_OUTCOME_UNKNOWN", "The original memory review result could not be adopted.", true);
       const result = await routing.run(plan, { system: MEMORY_REVIEW_SYSTEM, user, maxTokens: 800, timeoutMs: 60_000,
         ...(signal === undefined ? {} : { signal }), stillCurrent, stopOnUnknownOutcome: true,
-        validate: raw => redact(raw).trim().slice(0, 8_192) || undefined
+        validate: raw => redact(raw).trim().slice(0, 8_192).replace(/[\uD800-\uDBFF]$/u, "") || undefined
       }).catch(() => { throw unknown(); });
       if (result.status === "unavailable" || result.status === "exhausted") {
         throw memoryMaintenanceError(operationId, "MEMORY_REVIEW_UNAVAILABLE", "The auxiliary model chain produced no review. Check the available models in Settings.");
@@ -1102,31 +1102,57 @@ function memoryWriteFields(input: Readonly<Record<string, unknown>>): MemoryWrit
 function memoryReviewInput(entries: readonly MemoryReviewEntry[], redact: (value: string) => string): string {
   const opening = '{"entries":[';
   const closing = (omitted: number) => `],"omittedOlderEntries":${omitted}}`;
-  let room = MEMORY_REVIEW_CHARACTERS - opening.length - closing(entries.length).length;
-  const included: string[] = [];
-  const newestFirst = [...entries].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
-  for (const { id, kind, scope, title, description, body, updatedAt } of newestFirst) {
-    const record = { id, scope, type: kind, title: redact(title), description: redact(description),
-      body: redact(body), updatedAt: new Date(updatedAt).toISOString() };
-    const serialized = JSON.stringify(record);
-    const separator = included.length === 0 ? 0 : 1;
-    if (serialized.length + separator > room) {
-      if (included.length === 0) {
-        const shortened = { ...record, body: "…", bodyTruncated: true };
-        const overhead = JSON.stringify(shortened).length;
-        if (overhead <= room) {
-          // A UTF-16 code unit can cost up to six characters in JSON.
-          const end = Math.floor((room - overhead) / 6);
-          shortened.body = record.body.slice(0, end).replace(/[\uD800-\uDBFF]$/u, "") + "…";
-          included.push(JSON.stringify(shortened));
-        }
-      }
-      break;
+  const previewMinimum = 2_048;
+  const rows = [...entries].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+    .map(({ id, kind, scope, title, description, body, updatedAt }) => {
+      const record = { id, scope, type: kind, title: redact(title), description: redact(description),
+        body: redact(body), updatedAt: new Date(updatedAt).toISOString() };
+      return { record, text: JSON.stringify(record) };
+    });
+  const newest = rows[0];
+  if (!newest) return opening + closing(0);
+  const preview = (row: (typeof rows)[number], limit: number) => {
+    if (row.text.length <= limit) return row.text;
+    const clipped = (end: number) => JSON.stringify({ ...row.record, bodyTruncated: true,
+      body: row.record.body.slice(0, end).replace(/[\uD800-\uDBFF]$/u, "") + "…" });
+    // Search the escaped length, including the preview flag and closing punctuation.
+    let low = 0, high = row.record.body.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (clipped(mid).length <= limit) low = mid;
+      else high = mid - 1;
     }
-    room -= serialized.length + separator;
-    included.push(serialized);
+    const result = clipped(low);
+    return result.length <= limit ? result : undefined;
+  };
+
+  // Reserve the newest entry before filling the rest with the shortest complete records.
+  const selected = new Map<number, string>();
+  const newestReserve = Math.min(newest.text.length, Math.max(previewMinimum,
+    JSON.stringify({ ...newest.record, body: "…", bodyTruncated: true }).length));
+  let room = MEMORY_REVIEW_CHARACTERS - opening.length;
+  const shortestFirst = rows.map((row, index) => ({ index, length: row.text.length })).slice(1)
+    .sort((a, b) => a.length - b.length);
+  for (const { index, length } of shortestFirst) {
+    const omitted = rows.length - selected.size - 2;
+    if (length + 1 + newestReserve + closing(omitted).length > room) break;
+    selected.set(index, rows[index]!.text);
+    room -= length + 1;
   }
-  return opening + included.join(",") + closing(entries.length - included.length);
+  const omitted = rows.length - selected.size - 1;
+  const first = preview(newest, room - closing(omitted).length);
+  if (first === undefined) throw new Error("The newest memory's metadata exceeds the review budget.");
+  selected.set(0, first);
+  if (omitted > 0 && first === newest.text) {
+    const available = room - first.length - 1 - closing(omitted - 1).length;
+    if (available >= previewMinimum) {
+      const index = rows.findIndex((_, i) => !selected.has(i));
+      const extra = preview(rows[index]!, available);
+      if (extra !== undefined) selected.set(index, extra);
+    }
+  }
+  const included = [...selected.keys()].sort((a, b) => a - b).map(index => selected.get(index)!);
+  return opening + included.join(",") + closing(rows.length - included.length);
 }
 
 function memoryMaintenanceError(operationId: string, code: string, message: string, stateMayHaveChanged = false): JokoError {

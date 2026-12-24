@@ -453,7 +453,7 @@ describe("MakerMemoryController", () => {
     const common = { title: "Project entry", description: "Memory for review", kind: "project" as const };
     const latestFirst = Array.from({ length: 10 }, (_, index) => store.putMakerMemoryEntry({ ...common,
       targetId: "target-a", slug: `review-${index}`, updatedAt: 10 - index,
-      body: `Entry ${index}\n${'"\\\n'.repeat(2_000)}${index === 0 ? "redact-me" : "End of entry"}`
+      body: `Entry ${index} ${index === 0 ? "redact-me" : ""}\n${'"\\\n'.repeat(2_000)}${index === 0 ? "redact-me" : "End of entry"}`
     }));
     store.putMakerMemoryEntry({ ...common, targetId: "target-b", slug: "foreign", updatedAt: 12, body: "foreign review note" });
     memory.writeCompactionDigest({ backendId: "memory-capable", targetId: "target-a", sessionId: "session-a",
@@ -465,12 +465,35 @@ describe("MakerMemoryController", () => {
     expect(run).toHaveBeenCalledOnce();
     const request = run.mock.calls[0]![1];
     expect(request.user.length).toBeLessThanOrEqual(48_000);
-    const body = JSON.parse(request.user) as { entries: { id: string; body: string }[]; omittedOlderEntries: number };
-    expect(body.entries.map(({ id }) => id)).toEqual(latestFirst.slice(0, 3).map(({ id }) => id));
-    expect(body.omittedOlderEntries).toBe(7);
+    const body = JSON.parse(request.user) as { entries: { id: string; body: string; bodyTruncated?: true }[]; omittedOlderEntries: number };
+    expect(body.entries.map(({ id }) => id)).toEqual(latestFirst.slice(0, 4).map(({ id }) => id));
+    expect(body.omittedOlderEntries).toBe(6);
+    expect(body.entries[0]?.bodyTruncated).toBe(true);
+    expect(body.entries[0]?.body.length).toBeGreaterThan(2_048);
+    expect(body.entries.slice(1).map(entry => entry.body)).toEqual(latestFirst.slice(1, 4).map(entry => entry.body));
     expect(body.entries[0]?.body).toContain("[redacted]");
     expect(request.user).not.toMatch(/redact-me|foreign review note|digest review note/u);
     expect(memory.list("target-a", "project")).toHaveLength(10);
+  });
+
+  it("includes short older entries and an exact-sized preview of the first skipped memory in timestamp order", async () => {
+    const { memory, store } = createFixture();
+    const bodies = ["Current", "📋".repeat(1_948), '"'.repeat(7_500), '"'.repeat(7_500), '"'.repeat(7_500), "Short older note."];
+    const entries = bodies.map((body, index) => store.putMakerMemoryEntry({
+      targetId: "target-a", slug: "note-" + index, kind: "project", title: "Title", description: "Description",
+      updatedAt: 30 - index, body
+    }));
+    const { provider, run } = reviewFixture(memory);
+    await provider.callTool("memory_review", {}, undefined, maintenanceContext("mixed-budget"));
+    const request = run.mock.calls[0]![1].user;
+    const result = JSON.parse(request) as { entries: { id: string; body: string; bodyTruncated?: true }[]; omittedOlderEntries: number };
+    expect(request.length).toBeLessThanOrEqual(48_000);
+    expect(request.length).toBeGreaterThanOrEqual(47_997);
+    expect(result.entries.map(row => row.id)).toEqual(entries.map(row => row.id));
+    expect(result.omittedOlderEntries).toBe(0);
+    expect(result.entries.map(row => row.bodyTruncated === true)).toEqual([false, false, false, false, true, false]);
+    expect(result.entries[4]?.body).toMatch(/^"+…$/u);
+    expect(result.entries[5]?.body).toBe("Short older note.");
   });
 
   it("replays an empty review, fences late results and records the original unknown request", async () => {
