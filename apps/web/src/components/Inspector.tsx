@@ -361,7 +361,8 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
         }
         clearListChanges();
         const active = [...merged.values()].filter((record) => record.status !== "closed");
-        setTerminalRecords(Object.fromEntries(merged));
+        setTerminalRecords((current) => Object.fromEntries([...merged].map(([id, record]) =>
+          [id, terminalRecordUpdate(current[id], record)])));
         setTabBuckets((current) => {
           let next = current[session.id] ?? createInitialInspectorTabBucket();
           const ids = new Set(active.map((record) => record.id));
@@ -385,6 +386,13 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
     return () => { request.abort(); clearListChanges(); };
   }, [controller.state.connectionState, controller.getTerminalCapabilities, session.id, terminalOwner, terminalRefresh]);
 
+  const updateTerminalState = (value: TerminalView): void => {
+    if (terminalOwnerRef.current !== terminalOwner || value.sessionId !== session.id) return;
+    setTerminalRecords((current) => {
+      const record = terminalRecordUpdate(current[value.id], value);
+      return record === current[value.id] ? current : { ...current, [value.id]: record };
+    });
+  };
   const activeTerminalTabCount = bucket.tabs.filter((tab) => {
     if (tab.kind !== "terminal") return false;
     const record = terminalRecords[tab.id];
@@ -1155,7 +1163,7 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
           />}
           {tab.kind === "subagents" && canSubagents && <SubagentsPanel controller={controller} sessionId={session.id} focusRunId={subagentFocusRequest?.sessionId === session.id ? subagentFocusRequest.runId : undefined} focusRequestId={subagentFocusRequest?.sessionId === session.id ? subagentFocusRequest.requestId : undefined} locale={controller.state.effectiveLocale} t={t} runAction={runAction} />}
           {tab.kind === "shell" && canUserShell && <InspectorShellPanel controller={controller} session={session} timeline={timeline} t={t} runAction={runAction} />}
-          {tab.kind === "terminal" && terminalCapabilities !== undefined && <Suspense fallback={<p role="status">{t("terminal.connecting")}</p>}><InteractiveTerminalPanel controller={controller} sessionId={session.id} terminalId={tab.id} active={open && tabActive} capabilities={terminalCapabilities} viewDocument={ownerDocument} t={t} onState={(value) => setTerminalRecords((current) => current[value.id]?.generation === value.generation && current[value.id]?.status === value.status && current[value.id]?.shellLabel === value.shellLabel ? current : { ...current, [value.id]: value })} /></Suspense>}
+          {tab.kind === "terminal" && terminalCapabilities !== undefined && <Suspense fallback={<p role="status">{t("terminal.connecting")}</p>}><InteractiveTerminalPanel controller={controller} sessionId={session.id} terminalId={tab.id} active={open && tabActive} capabilities={terminalCapabilities} viewDocument={ownerDocument} t={t} onState={updateTerminalState} /></Suspense>}
           {tab.kind === "tools" && <ToolPanel
             toolItems={toolItems}
             resources={snapshot.resources}
@@ -1270,6 +1278,14 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
     </div>,
     activeDetachedHost.root
   );
+}
+
+function terminalRecordUpdate(current: TerminalView | undefined, incoming: TerminalView): TerminalView {
+  if (current?.generation !== incoming.generation) return incoming;
+  // A list response or a replayed frame can predate the final exit confirmation.
+  if (current.exitConfirmed && !incoming.exitConfirmed) return current;
+  return current.status === incoming.status && current.exitConfirmed === incoming.exitConfirmed
+    && current.shellLabel === incoming.shellLabel ? current : incoming;
 }
 
 function InspectorWindowControls({ host, t, onClose }: {

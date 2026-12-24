@@ -1154,6 +1154,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |
           pnpm --filter @joko/tool-terminal exec vitest run --reporter=verbose src/provider.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/InspectorWorkspace.test.tsx src/components/InteractiveTerminalPanel.test.tsx -t 'releases a failed terminal|moves a terminal|maps ResourceExhausted'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/personal-development-coordinator.test.ts src/session-helper-terminal-tools.test.ts src/terminal-connect-service.test.ts src/device-terminal-connect-service.test.ts src/device-ssh-authorized-keys.test.ts src/device-ssh-endpoint.test.ts src/device-ssh-connect-service.test.ts src/device-ssh-sessions.test.ts src/worktree-branch-sync-service.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/native-mobile-device-terminal.e2e.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopRemoteDesktopSettings.test.tsx
