@@ -502,7 +502,8 @@ function availableManagedProviderIds(
 export function composeCodeHostProviders(
   providers: readonly CodeHostProvider[] | undefined,
   authorization?: CodeHostSessionAuthorizationPort,
-  credentialSource?: GhCliTokenSource
+  credentialSource?: GhCliTokenSource,
+  gitLabConnections?: Pick<ExtensionNetworkSettings, "gitLabCredential">
 ): readonly CodeHostProvider[] {
   if (providers !== undefined) return providers;
   const publicProvider = createPublicCodeHostProvider();
@@ -510,7 +511,7 @@ export function composeCodeHostProviders(
     ? Object.freeze([publicProvider])
     : Object.freeze([
       createAuthenticatedCodeHostProvider({ authorization, ...(credentialSource === undefined ? {} : { credentialSource }) }),
-      createGitLabCodeHostProvider({ authorization }),
+      createGitLabCodeHostProvider({ authorization, readPluginCredential: host => gitLabConnections?.gitLabCredential(host) }),
       publicProvider
     ]);
 }
@@ -929,11 +930,6 @@ export async function createOrchestratorApplication(
   });
   const codeHostCredentials = dependencies.codeHostCredentials ?? (dependencies.codeHostProviders === undefined ? createGhCliTokenSource() : undefined);
   const projectCodeHost = new CodeHostProjectProvider(codeHostCredentials && { credentials: codeHostCredentials });
-  const codeHostProviders = composeCodeHostProviders(
-    dependencies.codeHostProviders,
-    new OperationalCodeHostSessionAuthorization(store),
-    codeHostCredentials
-  );
   const runtimeActivity = createRuntimeActivityTracker(store);
   const runtimeGovernance = new RuntimeGovernanceSettingsRepository({ store });
   const setupSilentStopAutoResume = new SetupSilentStopAutoResume(config.dataDirectory, store);
@@ -1370,6 +1366,9 @@ export async function createOrchestratorApplication(
   const extensionConnections = new ExtensionNetworkConnections({ store, credentials });
   const extensionNetwork = new ExtensionNetworkSettings({ catalog: extensionCatalog, connections: extensionConnections, credentials });
   await extensionNetwork.initialize();
+  const authorizedCodeHosts = (scope: CodeHostSessionAuthorizationPort) =>
+    composeCodeHostProviders(dependencies.codeHostProviders, scope, codeHostCredentials, extensionNetwork);
+  const codeHostProviders = authorizedCodeHosts(new OperationalCodeHostSessionAuthorization(store));
   const extensionFetch = createOutboundStreamingFetch({ resolveProxy: dependencies.resolveOutboundProxy, publicDestination: true,
     environmentProxyForTarget: target => environmentProxyForTarget(target, process.env) });
   const extensionOAuthAccounts = new ExtensionOAuthAccounts({ catalog: extensionCatalog, store, vault: credentialVault, credentials,
@@ -3034,7 +3033,7 @@ export async function createOrchestratorApplication(
     remoteProjects: partnerHomeProjects, homeTransit: partnerHomeWorkbench, homeChanging: partnerId => partnerHomeStorage.changing(partnerId),
     homeLocation: partnerId => partnerHomeRuntime ? partnerHomeStorage.current(partnerId, partnerHomeRuntime.local).location : undefined,
     briefs: new PartnerWorkbenchBriefReader(projectCodeHost), sessionTasks: () => partnerSessionTasks, routines: () => partnerRoutines,
-    pullRequestProviders: (authorization) => composeCodeHostProviders(dependencies.codeHostProviders, authorization, codeHostCredentials),
+    pullRequestProviders: authorizedCodeHosts,
     pullRequestCredentialRevision: () => codeHostCredentials?.authorityRevision ?? 0 });
   const partnerTaskGroupPublisher = new PartnerSessionTaskGroupPublisher(store, {
     capture: sessionId => partnerNetwork?.ownerTaskScope(sessionId), homeServerId: () => serverId, locale: () => persistedLocale(store),
@@ -3429,7 +3428,7 @@ export async function createOrchestratorApplication(
     maxConcurrentRuns: hostScheduleExecutionLimit,
     onActivityTransition: runtimeActivity.markBlockingActivity,
     isPairedPiBackend: (backendId) => hostedAgentSources?.isReadyPairedPiBackend(backendId) === true,
-    pullRequestProviders: authority => composeCodeHostProviders(dependencies.codeHostProviders, authority, codeHostCredentials),
+    pullRequestProviders: authorizedCodeHosts,
     onPullRequestObserved: (observation) => prMergedAutoSync.observePullRequest(observation),
     onSuspendGap: (gapMs) => sleepAware.noteClockJump(gapMs),
     observeSleepDecision: sleepAware.observe,
@@ -4775,8 +4774,7 @@ export async function createOrchestratorApplication(
     modelFavorites,
     sessionNavigation,
     codeHostProviders,
-    codeHostAssociationProviders: (scope: CodeHostSessionAuthorizationPort) =>
-      composeCodeHostProviders(dependencies.codeHostProviders, scope, codeHostCredentials),
+    codeHostAssociationProviders: authorizedCodeHosts,
     ...(codeHostCredentials === undefined ? {} : { codeHostCredentials }),
     prMergedAutoSync,
     githubReadService,

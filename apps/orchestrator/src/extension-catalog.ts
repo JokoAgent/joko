@@ -414,6 +414,21 @@ export class ExtensionCatalogManager {
     return this.#requireDefinition(extensionId).binding;
   }
 
+  /** Only the explicitly approved GitLab entry can supply the host's MR reader. */
+  approvedGitLabConnection() {
+    this.#assertInitialized();
+    const matches = [];
+    for (const definition of this.#definitions.values()) {
+      if (!definition.installed || !definition.enabled || definition.binding.kind !== "resource" || !definition.runtimeEntryPath) continue;
+      const declaration = gitLabConnection(definition.name, definition.runtime);
+      if (!declaration) continue;
+      const record = this.#requireRecord(definition.id);
+      if (!validAuthorization(definition, record.authorization, this.#credentials)) continue;
+      matches.push({ extensionId: definition.id, revision: record.revision, declaration });
+    }
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
   approvedTaskEngines(): readonly ApprovedExtensionTaskEngine[] {
     this.#assertInitialized();
     const result: ApprovedExtensionTaskEngine[] = [];
@@ -1008,7 +1023,14 @@ const NODE_WORKER_SETUP: SetupRequirement = { id: EXTENSION_NODE_PERMISSION_ID, 
   description: "Runs the installed worker on the service computer under its operating-system account. The worker can read verified downloads for this installation.",
   kind: "confirmation", required: false };
 
-function runtimeSetup(extensionId: string, runtime: ExtensionRuntimeDescriptor | undefined): readonly SetupRequirement[] {
+function gitLabConnection(name: string | undefined, runtime: ExtensionRuntimeDescriptor | undefined) {
+  return name === "joko-gitlab" ? runtime?.network?.connections?.find(connection =>
+    connection.key === "gitlab_conn" && connection.inject.header.toLowerCase() === "private-token" && connection.inject.format === "{value}") : undefined;
+}
+
+const gitLabReadAccess = "Tasks and schedules can check merge requests using the connection for that GitLab host. 任务和调度可用对应主机的 GitLab 连接查询合并请求。";
+
+function runtimeSetup(extensionId: string, runtime: ExtensionRuntimeDescriptor | undefined, name?: string): readonly SetupRequirement[] {
   const network = runtime?.network;
   const pick: readonly SetupRequirement[] = runtime?.pick ? [{ id: "directory-confirmation", label: "Allow directory selection", description: "The plugin can request a native chooser and receive a bounded read deposit only for a directory you explicitly select.", kind: "confirmation", required: true }] : [];
   const node = runtime?.node ? [NODE_WORKER_SETUP, ...browserPageControlSetup(runtime)] : [];
@@ -1017,7 +1039,8 @@ function runtimeSetup(extensionId: string, runtime: ExtensionRuntimeDescriptor |
     description: secret.hint ?? `Protected ${secret.inject.header} credential for ${(secret.inject.hosts ?? network.hosts).join(", ")}.`,
     kind: "secret" as const, required: true, credentialReferenceId: extensionNetworkCredentialReference(extensionId, network, secret),
     credentialKinds: ["header_secret" as const, "api_key" as const] })),
-    { id: "permission-confirmation", label: "Allow extension network access", description: `Allow HTTPS requests to ${[...network.hosts, ...(network.connections?.length ? ["addresses explicitly configured in connection settings"] : [])].join(", ")}.`, kind: "confirmation", required: true }, ...pick, ...node];
+    { id: "permission-confirmation", label: "Allow extension network access", description: `Allow HTTPS requests to ${[...network.hosts, ...(network.connections?.length ? ["addresses explicitly configured in connection settings"] : [])].join(", ")}.`
+      + (gitLabConnection(name, runtime) ? " " + gitLabReadAccess : ""), kind: "confirmation", required: true }, ...pick, ...node];
 }
 
 const require = createRequire(import.meta.url);
@@ -1178,6 +1201,7 @@ function projectDefinitions(
         description: `Uses the ${api} runtime extension capability.`,
         required: true
       })), ...runtimePermissions(detail.runtime, detail.form),
+        ...(gitLabConnection(detail.name, detail.runtime) ? [{ id: "gitlab-mr-read", label: "GitLab merge requests · 合并请求", description: gitLabReadAccess, required: true }] : []),
         ...engineSetup.map(({ id, label, description, required }) => ({ id, label, description, required }))];
       const authorityIdentity = digest({
         bindingKey,
@@ -1220,7 +1244,7 @@ function projectDefinitions(
         permissions,
         ...extensionListing(detail),
         recommendations: copyRecommendations(detail.recommendations ?? []),
-        setupRequirements: [...runtimeSetup(id, detail.runtime), ...engineSetup],
+        setupRequirements: [...runtimeSetup(id, detail.runtime, detail.name), ...engineSetup],
         authorityIdentity,
         projectionIdentity: digest({
           authorityIdentity,

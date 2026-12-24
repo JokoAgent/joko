@@ -912,6 +912,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'keeps precise computer group policies|shares smooth Provider group weights|opts a local subscription into an exact account pool|keeps a bound OpenAI subscription|keeps private OpenAI pool accounts selectable|routes and fails over across a pure multi-subscription|continues a settled local account|retains authorized lease reports'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderGroupSettings.test.tsx
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/gitlab-provider.test.ts src/public-provider.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/code-host.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-cards/network-settings.test.ts src/extension-cards/network-connections.test.ts src/session-code-host-context.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/schedule-pull-request-watcher.test.ts src/schedule-pr-adaptive-polling.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/recovery-scheduler.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/scheduler.log"
       - name: Check Mobile update rollback and Worker model selection

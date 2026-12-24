@@ -121,6 +121,57 @@ it("keeps self-managed merge requests readable when their GraphQL schema lacks t
   expect(fetcher).toHaveBeenCalledOnce();
 });
 
+it("pins the approved host connection through GraphQL and REST and rejects only that account", async () => {
+  const host = "git.room.example", reference = parseCodeHostPullRequestReference("https://" + host + "/group/sub/project/-/merge_requests/7")!;
+  const input = { sessionOwnerId: "task", signal: new AbortController().signal };
+  const auth = { sessionOwnerId: input.sessionOwnerId, referenceKey: reference.key, ownerRevision: "1" };
+  let connection: string | undefined = "first", active = true;
+  const readToken = vi.fn(async () => "cli-fixture");
+  const reject = vi.fn(() => { connection = undefined; });
+  const readPluginCredential = vi.fn((name: string) => name === host && connection
+    ? { token: "plugin-fixture", identity: connection, reject } : undefined);
+  const fetcher = vi.fn<typeof fetch>(async url => String(url).endsWith("/api/graphql") ? Response.json({ errors: [{}] })
+    : Response.json({ iid: 7, state: "closed", title: "Original", source_branch: "topic", draft: false }));
+  const provider = createGitLabCodeHostProvider({ authorization: { authorize: () => active ? auth : undefined, isCurrent: () => active },
+    readToken, readPluginCredential, fetch: fetcher });
+  await expect(provider.getPullRequest(reference, input)).resolves.toMatchObject({ title: "Original", state: "closed" });
+  expect(readToken).not.toHaveBeenCalled();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  for (const [url, init] of fetcher.mock.calls) {
+    expect(new URL(String(url)).host).toBe(host);
+    expect(init).toMatchObject({ redirect: "error", credentials: "omit" });
+    const headers = new Headers(init?.headers);
+    expect(headers.get("PRIVATE-TOKEN")).toBe("plugin-fixture");
+    expect(headers.has("authorization")).toBe(false);
+  }
+  fetcher.mockClear().mockImplementationOnce(async () => {
+    connection = "replacement";
+    return new Response(null, { status: 401 });
+  });
+  await expect(provider.getPullRequest(reference, input)).rejects.toThrow();
+  expect(reject).not.toHaveBeenCalled();
+  expect(fetcher).toHaveBeenCalledOnce();
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  await expect(provider.getPullRequest(reference, input)).rejects.toThrow();
+  expect(reject).toHaveBeenCalledOnce();
+  expect(readToken).not.toHaveBeenCalled();
+  fetcher.mockClear();
+  await expect(provider.getPullRequest(reference, input)).resolves.toMatchObject({ title: "Original" });
+  for (const [, init] of fetcher.mock.calls) {
+    const headers = new Headers(init?.headers);
+    expect(headers.get("authorization")).toBe("Bearer cli-fixture");
+    expect(headers.has("PRIVATE-TOKEN")).toBe(false);
+  }
+  fetcher.mockClear();
+  readToken.mockImplementationOnce(async () => { connection = "restored"; return "cli-fixture"; });
+  await expect(provider.getPullRequest(reference, input)).rejects.toThrow();
+  expect(fetcher).not.toHaveBeenCalled();
+  readPluginCredential.mockClear();
+  active = false;
+  await expect(provider.getPullRequest(reference, input)).rejects.toThrow();
+  expect(readPluginCredential).not.toHaveBeenCalled();
+});
+
 it("reads the blocking discussion flag only on the same authorized open MR head", async () => {
   const reference = parseCodeHostPullRequestReference("https://git.room.example/group/sub/project/-/merge_requests/7")!;
   const auth = { sessionOwnerId: "schedule", referenceKey: reference.key, ownerRevision: "1" };

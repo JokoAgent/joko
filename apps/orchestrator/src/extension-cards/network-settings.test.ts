@@ -2,11 +2,13 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
-import { create } from "@bufbuild/protobuf";
+import { create, toJsonString } from "@bufbuild/protobuf";
 import { ExtensionNetworkService, ExtensionNetworkStateSchema } from "@joko/contracts";
+import { parseCodeHostPullRequestReference } from "@joko/code-host";
 import { OperationalStore } from "@joko/store";
 import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionManager } from "../connection-manager.js";
+import { composeCodeHostProviders } from "../application.js";
 import { CredentialManager } from "../credential-manager.js";
 import { CredentialVault } from "../credential-vault.js";
 import { ExtensionCatalogManager } from "../extension-catalog.js";
@@ -20,17 +22,17 @@ import { ExtensionNetwork } from "./network.js";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const close of cleanup.splice(0).reverse()) await close(); });
-async function fixture() {
+async function fixture(name = "Fixture service", slotKey = "service", inject = { header: "Authorization", format: "Bearer {value}" }) {
   const root = await mkdtemp(join(tmpdir(), "joko-network-settings-")), store = new OperationalStore(join(root, "store.db"));
   cleanup.push(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   const vault = await CredentialVault.open(join(root, "vault.key")), storagePath = join(root, "credentials.json");
   const credentials = new CredentialManager({ vault, storagePath }); await credentials.initialize();
   const catalog = new ExtensionCatalogManager({ store, credentials }); catalog.initialize();
   const runtime = parseExtensionRuntime({ html: "ui/runtime.html", tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" }, readOnly: true }],
-    network: { connections: [{ key: "service", label: "Service", maxConnections: 2, inject: { header: "Authorization", format: "Bearer {value}" } }] } });
+    network: { connections: [{ key: slotKey, label: "Service", maxConnections: 2, inject }] } });
   const resource = { id: "resource", backendId: "runtime", kind: "package", scope: "managed", state: "installed", enabled: true, sourceKind: "local",
     sourceDisplay: "Fixture service", discoveredRevision: "sha256:fixture", versionNumber: 1n,
-    resourceDetails: [{ kind: "extension", name: "Fixture service", entryPath: "extensions/main.js", runtime, compatibility: "supported", compatibilityIssues: [], detectedApis: [] }] } as unknown as PiResourceDescriptor;
+    resourceDetails: [{ kind: "extension", name, entryPath: "extensions/main.js", runtime, compatibility: "supported", compatibilityIssues: [], detectedApis: [] }] } as unknown as PiResourceDescriptor;
   const entry = catalog.reconcile([resource], []).entries[0]!, connections = new ExtensionNetworkConnections({ store, credentials });
   const settings = new ExtensionNetworkSettings({ catalog, connections, credentials }); await settings.initialize(); cleanup.push(() => settings.dispose());
   const pairedConnections = new ConnectionManager(store), challenge = pairedConnections.issuePairing("Settings");
@@ -41,7 +43,7 @@ async function fixture() {
   const client = createClient(ExtensionNetworkService, createRouterTransport(router => router.service(ExtensionNetworkService, createExtensionNetworkConnectService(settings, pairedConnections, () => {}))));
   const get = async () => (await client.get({ extensionId: entry.id }, { headers })).state!;
   const begin = async (host: string, label?: string) => {
-    const state = await get(); return (await client.beginCredential({ extensionId: entry.id, expectedRevision: state.revision, slotKey: "service", host, ...(label === undefined ? {} : { label }) }, { headers })).ticket!;
+    const state = await get(); return (await client.beginCredential({ extensionId: entry.id, expectedRevision: state.revision, slotKey, host, ...(label === undefined ? {} : { label }) }, { headers })).ticket!;
   };
   const save = async (host: string, token: string, label?: string) => {
     const ticket = await begin(host, label); credentials.upload(ticket.ticketId, token, paired.connection.id);
@@ -49,6 +51,71 @@ async function fixture() {
   };
   return { root, store, vault, storagePath, credentials, catalog, resource, runtime, entry, connections, settings, client, pairedConnections, paired, other, headers, otherHeaders, get, begin, save };
 }
+
+function approve(f: Awaited<ReturnType<typeof fixture>>) {
+  const extensionId = f.entry.id, attempt = f.catalog.beginSetup(extensionId, f.catalog.get(extensionId).revision);
+  const confirmed = f.catalog.submitSetupInteraction({ extensionId, attemptId: attempt.setup.attemptId!,
+    fieldId: "permission-confirmation", value: true, expectedRevision: attempt.revision });
+  return f.catalog.completeSetup(extensionId, attempt.setup.attemptId!, confirmed.revision);
+}
+
+it("uses the approved GitLab connection only for the original MR host and retires a rejected or superseded account", async () => {
+  const host = "gitlab.example.test";
+  const f = await fixture("joko-gitlab", "gitlab_conn", { header: "PRIVATE-TOKEN", format: "{value}" });
+  await f.save("other.example.test", "other-host-fixture");
+  await f.save(host, "original-host-fixture");
+  expect(f.settings.gitLabCredential(host)).toBeUndefined();
+  const approved = approve(f);
+  expect(approved.permissions).toContainEqual(expect.objectContaining({ id: "gitlab-mr-read", granted: true }));
+  expect(f.settings.gitLabCredential("missing.example.test")).toBeUndefined();
+  const original = f.settings.gitLabCredential(host)!;
+  expect(original.token).toBe("original-host-fixture");
+  const reference = parseCodeHostPullRequestReference("https://" + host + "/group/project/-/merge_requests/8")!;
+  const input = { sessionOwnerId: "task", signal: new AbortController().signal };
+  const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ data: { project: { mergeRequest: { state: "merged", title: "Current account", sourceBranch: "topic", draft: false } } } }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }));
+  const providers = composeCodeHostProviders(undefined, {
+    authorize: () => ({ sessionOwnerId: input.sessionOwnerId, referenceKey: reference.key, ownerRevision: "1" }), isCurrent: () => true
+  }, undefined, f.settings);
+  const provider = providers.find(candidate => candidate.supports(reference))!;
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  await expect(provider.getPullRequest(reference, input)).rejects.toThrow();
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith("https://" + host + "/api/graphql",
+    expect.objectContaining({ headers: expect.objectContaining({ "PRIVATE-TOKEN": original.token }) }));
+  now += 29_999;
+  expect(f.settings.gitLabCredential(host)).toBeUndefined();
+  expect(f.settings.gitLabCredential("other.example.test")?.token).toBe("other-host-fixture");
+  now++;
+  expect(f.settings.gitLabCredential(host)?.identity).toBe(original.identity);
+  clock.mockRestore();
+  fetcher.mockImplementationOnce(async () => {
+    await f.save(host, "new-host-fixture");
+    return Response.json({ data: { project: { mergeRequest: { state: "merged", title: "Old account", sourceBranch: "topic", draft: false } } } });
+  });
+  await expect(provider.getPullRequest(reference, input)).rejects.toThrow();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  original.reject();
+  expect(f.settings.gitLabCredential(host)?.token).toBe("new-host-fixture");
+  await expect(provider.getPullRequest(reference, input)).resolves.toMatchObject({ title: "Current account", state: "merged" });
+  expect(new Headers(fetcher.mock.calls.at(-1)?.[1]?.headers).get("PRIVATE-TOKEN")).toBe("new-host-fixture");
+  expect(toJsonString(ExtensionNetworkStateSchema, await f.get())).not.toContain("host-fixture");
+  expect(JSON.stringify(f.store.listSettings().map(row => row.value))).not.toContain("host-fixture");
+  f.catalog.reconcile([{ ...f.resource, enabled: false, state: "disabled" }], []);
+  expect(f.settings.gitLabCredential(host)).toBeUndefined();
+});
+
+it.each([
+  ["unrelated-plugin", "gitlab_conn", "PRIVATE-TOKEN", "{value}"],
+  ["joko-gitlab", "other_slot", "PRIVATE-TOKEN", "{value}"],
+  ["joko-gitlab", "gitlab_conn", "Authorization", "Bearer {value}"]
+])("does not repurpose an approved %s connection with %s and %s", async (name, key, header, format) => {
+  const f = await fixture(name, key, { header, format });
+  await f.save("gitlab.example.test", "unrelated-fixture");
+  approve(f);
+  expect(f.settings.gitLabCredential("gitlab.example.test")).toBeUndefined();
+});
 
 it("manages exact-host connections through the public settings contract, network owner and restart", async () => {
   const f = await fixture(), id = f.entry.id, declaration = f.runtime.network!.connections![0]!;

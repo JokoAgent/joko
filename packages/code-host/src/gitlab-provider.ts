@@ -15,9 +15,17 @@ const query = (follow: boolean) => `query MergeRequest($path: ID!, $iid: String!
   }
 }`;
 
+/** Host-only connection. The identity changes on replacement even if token bytes happen to match. */
+export interface GitLabPluginCredential {
+  readonly token: string;
+  readonly identity: string;
+  reject(): void;
+}
+
 export function createGitLabCodeHostProvider(options: {
   readonly authorization: CodeHostSessionAuthorizationPort;
   readonly readToken?: (host: string, signal: AbortSignal) => Promise<string | undefined>;
+  readonly readPluginCredential?: (host: string) => GitLabPluginCredential | undefined;
   readonly tokenSource?: GlabCliTokenSource;
   readonly fetch?: typeof fetch;
 }): CodeHostProvider {
@@ -34,13 +42,22 @@ export function createGitLabCodeHostProvider(options: {
       const authorization = options.authorization.authorize(input.sessionOwnerId, reference);
       if (authorization === undefined) throw new CodeHostProviderUnavailableError();
       const signal = AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]);
+      signal.throwIfAborted();
+      const readPlugin = () => {
+        try { return options.readPluginCredential?.(reference.host); }
+        catch { throw new CodeHostProviderUnavailableError(); }
+      };
+      const plugin = readPlugin();
       const assertCurrent = () => {
         signal.throwIfAborted();
         if (!options.authorization.isCurrent(authorization, reference)) throw new CodeHostProviderUnavailableError();
+        const current = readPlugin();
+        if (current?.identity !== plugin?.identity || current?.token !== plugin?.token) throw new CodeHostProviderUnavailableError();
       };
-      const token = await readToken(reference.host, signal);
+      const token = plugin ? plugin.token : await readToken(reference.host, signal);
       if (!token || !/^[\x21-\x7e]{1,4096}$/u.test(token)) throw new CodeHostProviderUnavailableError();
       const confirmToken = async () => {
+        if (plugin) return assertCurrent();
         if (tokenSource !== undefined) {
           const valid = await tokenSource.confirmToken(reference.host, token, signal);
           assertCurrent();
@@ -59,13 +76,16 @@ export function createGitLabCodeHostProvider(options: {
         }).catch(() => undefined);
         assertCurrent();
         if (response?.status === 401 || response?.status === 403) {
-          tokenSource?.rejectToken(reference.host, token);
+          if (plugin) plugin.reject();
+          else tokenSource?.rejectToken(reference.host, token);
           throw new CodeHostProviderUnavailableError();
         }
         if (response?.status === 429) throw new CodeHostProviderRetryableError();
         return response;
       };
-      const headers = { authorization: `Bearer ${token}`, accept: "application/json" };
+      const headers: Record<string, string> = { accept: "application/json" };
+      if (plugin) headers["PRIVATE-TOKEN"] = token;
+      else headers["authorization"] = `Bearer ${token}`;
       const summary = await send("/api/graphql", { method: "POST", headers: { ...headers, "content-type": "application/json" },
         signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]),
         body: JSON.stringify({ query: query(follow), variables: { path: project, iid: String(reference.number) } }) });

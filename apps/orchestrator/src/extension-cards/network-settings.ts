@@ -1,3 +1,4 @@
+import type { GitLabPluginCredential } from "@joko/code-host";
 import type { ExtensionCatalogManager } from "../extension-catalog.js";
 import type { CredentialManager } from "../credential-manager.js";
 import { ExtensionNetworkConnections, type ExtensionConnectionReservation } from "./network-connections.js";
@@ -17,6 +18,7 @@ interface Ticket {
 export class ExtensionNetworkSettings {
   readonly #tickets = new Map<string, Ticket>();
   readonly #references = new Set<string>();
+  readonly #rejectedGitLab = new Map<string, number>();
   #cleanup = Promise.resolve();
   #unsubscribe?: () => void;
   #stopped = false;
@@ -39,6 +41,27 @@ export class ExtensionNetworkSettings {
   #reserve(reference: string): void {
     this.options.credentials.reserveManagedSecret({ credentialReferenceId: reference, kind: "header_secret" });
     this.#references.add(reference);
+  }
+  gitLabCredential(host: string): GitLabPluginCredential | undefined {
+    if (this.#stopped) return;
+    const owner = this.options.catalog.approvedGitLabConnection();
+    if (!owner) return;
+    const { extensionId, revision, declaration } = owner;
+    const connections = this.options.connections;
+    const row = connections.list(extensionId, declaration).find(item => item.host === host && item.configured);
+    if (!row) return;
+    const key = JSON.stringify([extensionId, host, row.changeId]);
+    const now = Date.now();
+    for (const [id, until] of this.#rejectedGitLab) if (until <= now) this.#rejectedGitLab.delete(id);
+    if (this.#rejectedGitLab.has(key)) return;
+    const token = connections.token(extensionId, declaration, host);
+    if (!token) return;
+    const identity = JSON.stringify([key, revision, connections.identity(extensionId, declaration)]);
+    return { token, identity, reject: () => {
+      if (this.#stopped) return;
+      if (this.#rejectedGitLab.size >= 200) this.#rejectedGitLab.delete(this.#rejectedGitLab.keys().next().value!);
+      this.#rejectedGitLab.set(key, Date.now() + 30_000);
+    } };
   }
   #extension(extensionId: string, revision?: bigint) {
     if (this.#stopped) throw new Error("Extension connection settings stopped.");
