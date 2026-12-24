@@ -645,9 +645,11 @@ export class MakerMemoryController {
         catch (error) {
           if (!(error instanceof NotFoundError)) throw new Error("Every source must be a curated memory entry in this workspace.");
         }
-        if (source && (note || source.kind === "digest")) throw new Error("Every source must be a curated memory entry in this workspace.");
         const entry = note ?? source;
-        if (entry) candidates.set(id, { version: version(entry), personal: note !== undefined });
+        if (!entry || (source && (note || source.kind === "digest"))) {
+          throw new Error("Every source must be a curated memory entry in this workspace.");
+        }
+        candidates.set(id, { version: version(entry), personal: note !== undefined });
       }
       return { destination: prior && version(prior), priorId: prior?.id, candidates };
     };
@@ -850,7 +852,7 @@ export const MAKER_MEMORY_TOOLS: readonly McpToolDescriptor[] = [
     entry_id: stringProperty("Opaque entry ID returned by memory_list or memory_search.")
   }, ["entry_id"]), true),
   tool(MEMORY_REVIEW_TOOL, "Ask the configured auxiliary model to review curated memory available to this input, including personal and repository memory in eligible owner tasks. Returns suggestions. Provider usage may apply.", objectSchema({}), true),
-  tool(MEMORY_CONSOLIDATE_TOOL, "Merge curated entries and remove obsolete sources. Omit scope for this workspace only. In private owner tasks, set scope to merge personal and authorized repository entries into that scope. A project key selects only that project's curated entries. Changed sources are kept and reported in retainedSources.", objectSchema({
+  tool(MEMORY_CONSOLIDATE_TOOL, "Merge curated entries and remove obsolete sources. All source IDs must exist. Omit scope for this workspace only. In private owner tasks, set scope to merge personal and authorized repository entries into that scope. A project key selects only that project's curated entries. Changed sources are kept and reported in retainedSources.", objectSchema({
     scope: memoryScope,
     project: projectSelector,
     sources: { type: "array", items: stringProperty("Opaque entry ID returned by memory_list or memory_search."), minItems: 1, maxItems: 1_000 },

@@ -206,7 +206,7 @@ describe("MakerMemoryController", () => {
     const provider = new MakerMemoryBridgeProvider(memory);
     const context = { ...maintenanceContext("merge"), partnerLearningSave: { recordSaved },
       memoryMaintenance: { sourceOperationId: "send-input-a", authorize: approve } };
-    const request = { sources: [previous.id, source.id, source.id, "missing-source", ...olderSources], target };
+    const request = { sources: [previous.id, source.id, source.id, ...olderSources], target };
     const receipt = await provider.callTool("memory_consolidate", request, undefined, context);
     expect(receipt.structuredContent).toEqual({
       entryId: previous.id, deletedSources: [source.id, ...olderSources], operation_id: "mcp-memory:merge"
@@ -226,6 +226,29 @@ describe("MakerMemoryController", () => {
     expect(store.getOperation("mcp-memory:merge")).toMatchObject({ status: "completed", response: {
       entryId: previous.id, deletedSources: [source.id, ...olderSources]
     } });
+  });
+
+  it.each(["local", "project", "user"] as const)("rejects an absent consolidation source before writing a %s destination", async destination => {
+    const { memory, store } = createFixture();
+    const provider = new MakerMemoryBridgeProvider(memory);
+    const target = { type: "project", name: "merged-policy", title: "Merged", description: "Policy", body: "Proposed" };
+    const source = memory.write("target-a", { ...target, kind: "project", name: "original" });
+    const other = memory.write("target-a", { ...target, kind: "project", name: "other" });
+    const authorize = vi.fn(async () => { if (destination === "user") memory.delete("target-a", other.id); });
+    const request = { target, sources: [source.id, destination === "user" ? other.id : "missing-source"],
+      ...(destination === "local" ? {} : { scope: destination }) };
+    const context: BridgeToolCallContext = { ...maintenanceContext("missing-" + destination), localProductScope: true, personalMemory: true,
+      repositoryMemory: true, memoryMaintenance: { sourceOperationId: "send-input-a", authorize } };
+    const merge = () => provider.callTool("memory_consolidate", request, undefined, context);
+    await expect(merge()).rejects.toThrow("curated memory entry in this workspace");
+    await expect(merge()).rejects.toThrow("curated memory entry in this workspace");
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(store.getOperation("mcp-memory:missing-" + destination)).toMatchObject({
+      status: "failed", error: { stateMayHaveChanged: false }
+    });
+    expect(memory.read("target-a", source.id)).toEqual(source);
+    expect(memory.hasEntry("target-a", "project", target.name)).toBe(false);
+    expect(memory.personal.list()).toEqual([]);
   });
 
   it("rechecks the original checkout for local-only consolidation, reads and edits even at the same path", async () => {
