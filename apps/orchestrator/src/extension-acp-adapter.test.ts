@@ -830,6 +830,30 @@ it("releases hosted ACP routes after projection authority is retired and the pro
   expect(f.releaseHosted).toHaveBeenCalledOnce();
 });
 
+it("keeps ACP audio metadata and sibling results without persisting raw bytes before the display limit", async () => {
+  const f = acpLifecycleFixture();
+  try {
+    await f.start();
+    await f.send();
+    const raw = { content: [{ type: "audio", data: "voice-bytes".repeat(900), mimeType: "audio/wav" },
+      { type: "text", text: "transcript" }, { type: "audio", data: "not binary", mimeType: "text/plain" }] };
+    for (const [toolCallId, rawOutput] of [["object", raw], ["json", JSON.stringify(raw)]] as const) {
+      f.receive({ method: "session/update", params: { sessionId: "native", update: {
+        sessionUpdate: "tool_call", toolCallId, title: "Record", status: "completed", rawOutput,
+        rawInput: { source: { type: "image", data: "image-bytes".repeat(900) }, label: "retain me" }
+      } } });
+      await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({
+        type: "tool_result", callId: toolCallId, output: JSON.stringify({ content: [
+          { ...raw.content[0], data: "[audio omitted]" }, ...raw.content.slice(1)
+        ] })
+      })));
+    }
+    expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_start",
+      input: JSON.stringify({ source: "[image omitted]", label: "retain me" }) }));
+    expect(JSON.stringify(f.emit.mock.calls.map(([payload]) => payload))).not.toMatch(/voice-bytes|image-bytes/u);
+  } finally { await f.adapter.dispose(); }
+});
+
 it("summarizes ACP tools from their latest reported locations and original command result", async () => {
   const f = acpLifecycleFixture();
   const update = (toolCallId: string, sessionUpdate: string, fields: Record<string, unknown>) => {

@@ -97,6 +97,35 @@ describe("work ledger in Session handoff", () => {
     const units = [...note].reduce((sum, char) => sum + (char.codePointAt(0)! < 128 ? 4 : char.length * 10), 0);
     expect(units).toBeLessThanOrEqual(12_000);
   });
+
+  it("keeps whole characters at path and command limits and both ends of a long tool input", () => {
+    const history = [
+      historyEvent(1, "long", { type: "tool_start", callId: "edit", name: "Edit",
+        input: JSON.stringify({ path: "p".repeat(239) + "📄.txt", patch: "a".repeat(860), option: "keep-last-field" }) }),
+      historyEvent(2, "long", { type: "tool_start", callId: "cmd", name: "Bash",
+        input: JSON.stringify({ command: "c".repeat(119) + "📋 next" }) })
+    ];
+    const text = buildSessionHandoffText(sessionHandoffMessages(history), { ...handoffOptions, mode: "full" });
+    expect(text).not.toContain("\uFFFD");
+    expect(text).toContain("keep-last-field");
+    expect(text).not.toContain("a".repeat(800));
+  });
+
+  it("omits image payloads on both sides of tools and preserves ordinary literal results", () => {
+    const media = { type: "image", data: "private-pixels", mimeType: "image/png" };
+    const literal = ' { "text" : "ordinary", "length" : 10 } ';
+    const history = [
+      historyEvent(1, "media", { type: "tool_start", callId: "i", name: "Compare",
+        input: JSON.stringify({ before: media, after: "data:image/png;base64,ABCD" }) }),
+      historyEvent(2, "media", { type: "tool_result", callId: "i", name: "Compare",
+        output: JSON.stringify({ result: [media, "ok"] }), isError: false }),
+      historyEvent(3, "media", { type: "tool_result", callId: "l", name: "Read", output: literal, isError: false })
+    ];
+    const text = buildSessionHandoffText(sessionHandoffMessages(history), { ...handoffOptions, mode: "full" });
+    expect(text).not.toMatch(/private-pixels|ABCD/u);
+    expect(text.match(/\[image omitted\]/gu)).toHaveLength(3);
+    expect(text).toContain(literal);
+  });
 });
 
 describe("native Session handoff budget", () => {

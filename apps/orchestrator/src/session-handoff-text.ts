@@ -1,5 +1,6 @@
 import { isInternalContinuation, redactSecrets, type MessageBlock, type RuntimeHandoffMetrics, type ToolWorkDetails } from "@joko/core";
 import { MAXIMUM_RUNTIME_HANDOFF_CHARACTERS, questionAnswerValues, type InteractionRecord, type MessagingChannel, type PersistedEvent } from "@joko/store";
+import { toolTranscript } from "./tool-transcript.js";
 
 export interface HandoffSourceMessage {
   readonly role: string;
@@ -78,7 +79,15 @@ const COMMAND_TOOL_NAMES = new Set(['bash', 'powershell', 'shell', 'command', 'e
 
 function truncate(text: string, cap: number): string {
   if (text.length <= cap) return text;
-  return `${text.slice(0, cap)}…(truncated)`;
+  return text.slice(0, cap).replace(/[\uD800-\uDBFF]$/u, "") + "…(truncated)";
+}
+
+function excerpt(text: string, cap: number, marker = "\n…(middle omitted)…\n"): string {
+  if (text.length <= cap) return text;
+  const head = cap <= marker.length ? cap : Math.ceil((cap - marker.length) / 2);
+  const tail = cap - marker.length - head;
+  const start = text.slice(0, head).replace(/[\uD800-\uDBFF]$/u, "");
+  return tail <= 0 ? start : start + marker + text.slice(-tail).replace(/^[\uDC00-\uDFFF]/u, "");
 }
 
 function oneLine(text: string): string {
@@ -256,26 +265,6 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
   };
 }
 
-function toolResultText(content: unknown): string {
-  let value = content;
-  if (typeof value === 'string') {
-    try { value = JSON.parse(value); } catch { return value as string; }
-  }
-  if (typeof value === 'string') return value;
-  try {
-    return JSON.stringify(value, (_key, item: unknown) => {
-      if (item && typeof item === 'object') {
-        const block = item as Record<string, unknown>;
-        if (block.type === 'image' || block.type === 'input_image' || block.type === 'image_url' ||
-          (typeof block.mimeType === 'string' && block.mimeType.startsWith('image/'))) {
-          return '[image omitted]';
-        }
-      }
-      return item;
-    }) ?? '';
-  } catch { return '(result could not be summarized)'; }
-}
-
 function formatHistoricalImageMentions(text: string, opts: BuildHandoffOptions): string {
   if (!opts.toLabel.toLowerCase().includes('claude')
     || !/(^|\s)@(?="[^"\r\n]+\.(?:png|jpe?g|gif|webp)"|[^\s"]+\.(?:png|jpe?g|gif|webp)(?=\s|$))/iu.test(text)) {
@@ -307,22 +296,17 @@ function handoffReplayRecord(msg: HandoffSourceMessage, opts: BuildHandoffOption
     case "tool_use": {
       const content = objectRecord(msg.content);
       const name = typeof content?.toolName === "string" ? content.toolName : "(unknown)";
-      let input = "";
-      try {
-        const serialized = JSON.stringify(content?.input);
-        if (serialized !== undefined) input = formatHistoricalImageMentions(serialized, opts);
-      } catch { /* An incomplete input can still identify the tool. */ }
+      const input = formatHistoricalImageMentions(toolTranscript(content?.input, "input"), opts);
       const id = opts.includeToolResults === true ? toolUseIdOf(msg, content) : "";
       return { label: `[Tool] ${name}${id ? ` (id=${id})` : ""}${input ? ":" : ""}`,
-        text: truncate(input, 600), compactCharacters: TOOL_INPUT_CAP, inline: true };
+        text: excerpt(input, 600), compactCharacters: TOOL_INPUT_CAP, inline: true };
     }
     case "tool_result": {
       if (opts.includeToolResults !== true) return undefined;
       const content = objectRecord(msg.content);
       const id = toolUseIdOf(msg, content);
       const text = formatHistoricalImageMentions(
-        toolResultText(content?.fullText ?? content?.output ?? content?.content ?? msg.content)
-          .replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g, "[image omitted]"), opts
+        toolTranscript(content?.fullText ?? content?.output ?? content?.content ?? msg.content, "result"), opts
       );
       const status = content?.isError === true ? "failed" : "recorded; verify outcome from result";
       return { label: `[Tool result${id ? ` id=${id}` : ""}; ${status}]`, text: text || "(no text result retained)", compactCharacters: 1000 };
@@ -620,9 +604,8 @@ function handoffHeader(opts: BuildHandoffOptions, providerClosedTurn: boolean, w
     }
     const ledger = `== Work ledger (auto-extracted) ==\n${lines.join('\n')}`;
     const omitted = "\n…(ledger shortened)…\n";
-    const edge = Math.floor((ledgerCharacters - omitted.length) / 2);
     if (ledger.length <= ledgerCharacters) sections.push(ledger);
-    else if (edge > 0) sections.push(ledger.slice(0, edge) + omitted + ledger.slice(-edge));
+    else if (ledgerCharacters > omitted.length + 1) sections.push(excerpt(ledger, ledgerCharacters, omitted));
   }
   return sections.join("\n\n");
 }

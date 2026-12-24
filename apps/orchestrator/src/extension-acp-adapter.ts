@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createTwoFilesPatch } from "diff";
 import { AcpChildRuns } from "./acp-child-runs.js";
+import { toolTranscript } from "./tool-transcript.js";
 import { AcpSessionMcp, type OpenAcpMcp } from "./acp-session-mcp.js";
 import { EngineAccountUnavailable, type EngineAccountLease, type ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
 import type { EngineAccountHandoff } from "./extension-engine-account-handoff.js";
@@ -1511,12 +1512,13 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     // Only this binding's private namespace is reserved; ordinary ACP tools can use "plan:" IDs.
     if (id === undefined || id.startsWith(session.planPrefix) || session.closedTools.has(id)) return;
     let tool = session.tools.get(id);
+    const rawInput = update["rawInput"] == null ? undefined : displayAcpValue(toolTranscript(update["rawInput"], "result"));
     if (tool === undefined) {
       const turn = session.turn;
       if (turn?.cancelled) return;
       if (foreground && foreground === turn && foreground.blocks.length && !await this.flushTurnSegment(session, foreground)) return;
       const name = redactSecrets(safeIdentifier(update["title"]) ?? "Task engine tool");
-      tool = { name, turn, attemptId: turn?.context.inputAttemptId, input: displayAcpValue(update["rawInput"] ?? undefined),
+      tool = { name, turn, attemptId: turn?.context.inputAttemptId, input: rawInput ?? "",
         work: acpToolWorkDetails(update, {}), content: "", rawOutput: "" };
       session.tools.set(id, tool);
       await this.emitTool(session, tool, { type: "tool_start", callId: id, name, input: tool.input,
@@ -1526,8 +1528,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const previous = tool.content || tool.rawOutput;
     // ACP updates replace fields they carry and preserve omitted fields.
     if (update["content"] === null || Array.isArray(update["content"])) tool.content = displayAcpToolContent(update["content"]);
-    if (Object.hasOwn(update, "rawOutput")) tool.rawOutput = displayAcpValue(update["rawOutput"] ?? undefined);
-    const input = update["rawInput"] == null ? tool.input : displayAcpValue(update["rawInput"]);
+    if (Object.hasOwn(update, "rawOutput")) {
+      tool.rawOutput = displayAcpValue(toolTranscript(update["rawOutput"] ?? undefined, "acp-output"));
+    }
+    const input = rawInput ?? tool.input;
     const work = acpToolWorkDetails(update, tool.work);
     const replacesInput = input !== tool.input;
     const replacesWork = JSON.stringify(work) !== JSON.stringify(tool.work);
