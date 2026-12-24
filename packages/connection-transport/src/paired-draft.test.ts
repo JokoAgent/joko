@@ -22,6 +22,7 @@ import {
   followPairedDraft,
   listPairedDraftSummaries,
   pairedDraftDirection,
+  pairedDraftPort,
   pairedDraftPatch,
   prepareNewComposerClear,
   shouldRecordDraftCheckpoint,
@@ -71,7 +72,7 @@ describe("paired composer reconciliation", () => {
   });
 });
 
-it("leaves a legacy node's local draft alone and stops polling the missing method", async () => {
+it("leaves a legacy node's local draft alone and rechecks the missing method after fifteen minutes", async () => {
   vi.useFakeTimers();
   const read = vi.fn().mockRejectedValue(new ConnectError("old service", Code.Unimplemented));
   const encode = vi.fn(), install = vi.fn(), write = vi.fn(), checkpoint = vi.fn();
@@ -84,6 +85,58 @@ it("leaves a legacy node's local draft alone and stops polling the missing metho
     expect(checkpoint).not.toHaveBeenCalled();
     expect(install).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
+    read.mockResolvedValue(create(ComposerDraftStateSchema));
+    await vi.advanceTimersByTimeAsync(15 * 60_000 - 10_000 + 549);
+    expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(encode).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+  } finally { stop(); vi.useRealTimers(); }
+});
+
+it("shares missing draft methods across editors only until expiry or a new connection", async () => {
+  vi.useFakeTimers();
+  let probes = 0;
+  const transport = createRouterTransport(router => router.service(ComposerDraftService, {
+    getComposerDraft: () => {
+      if (++probes === 1) throw new ConnectError("legacy", Code.Unimplemented);
+      return { state: create(ComposerDraftStateSchema, { revision: 4n }) };
+    }
+  }));
+  const read = (id: string, peer = transport) => pairedDraftPort(peer, id, 1n, new AbortController().signal).read(false);
+  try {
+    await expect(read("one")).rejects.toMatchObject({ code: Code.Unimplemented });
+    await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
+    await expect(read("two")).rejects.toMatchObject({ code: Code.Unimplemented });
+    expect(probes).toBe(1);
+    await expect(read("two", { ...transport })).resolves.toMatchObject({ revision: 4n });
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(read("one")).resolves.toMatchObject({ revision: 4n });
+    expect(probes).toBe(3);
+  } finally { vi.useRealTimers(); }
+});
+
+it("recovers unopened draft badges after a node upgrade but never polls after revocation", async () => {
+  vi.useFakeTimers();
+  let probes = 0;
+  const transport = createRouterTransport(router => router.service(ComposerDraftService, {
+    listComposerDrafts: () => {
+      if (++probes === 1) throw new ConnectError("legacy", Code.Unimplemented);
+      if (probes === 2) return { drafts: [{ sessionId: "unopened", hasDraft: true }] };
+      throw new ConnectError("revoked", Code.PermissionDenied);
+    }
+  }));
+  const seen: string[][] = [];
+  const stop = watchPairedDraftPresence(transport, { mode: "poll", onChange: state => seen.push([...state.sessionIds]) });
+  try {
+    await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
+    expect(probes).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(seen).toEqual([[], ["unopened"]]);
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    expect(seen).toEqual([[], ["unopened"], []]);
+    expect(probes).toBe(3);
   } finally { stop(); vi.useRealTimers(); }
 });
 

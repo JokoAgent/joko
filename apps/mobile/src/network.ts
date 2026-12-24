@@ -545,8 +545,8 @@ export interface MobileNetwork {
   readAround(credential: PairedCredential, sessionId: string, eventId: string, signal?: AbortSignal): Promise<Event[]>;
   searchSessionMessages(credential: PairedCredential, query: string, status: SessionMessageSearchSessionStatus, signal?: AbortSignal): Promise<MobileSessionMessageSearchResult>;
   streamOwner(credential: PairedCredential, after: EventCursor, signal: AbortSignal, onReady?: () => void): AsyncIterable<Event>;
-  pairedDraft?(credential: PairedCredential, sessionId: string, generation: bigint, signal: AbortSignal): PairedDraftPort;
-  newComposerDraft?(credential: PairedCredential, signal: AbortSignal): PairedDraftPort;
+  pairedDraft?(credential: PairedCredential, sessionId: string, generation: bigint, signal: AbortSignal, connection?: AbortSignal): PairedDraftPort;
+  newComposerDraft?(credential: PairedCredential, signal: AbortSignal, connection?: AbortSignal): PairedDraftPort;
   watchPairedDraftPresence?(credential: PairedCredential, onChange: (state: PairedDraftPresenceState) => void, signal: AbortSignal): () => void;
   externalSessionImport?(credential: PairedCredential, signal?: AbortSignal): ExternalSessionImportClient;
   streamTaskActivity?(credential: PairedCredential, viewedSessionIds: readonly string[], signal: AbortSignal): AsyncIterable<import('@joko/contracts').TaskActivityState>;
@@ -3711,11 +3711,11 @@ export const mobileNetwork: MobileNetwork = {
       else if (!ready) { ready = true; onReady?.(); }
     }
   },
-  pairedDraft(credential, id, generation, signal) {
-    return pairedDraftPort(credentialTransport(credential), id, generation, signal);
+  pairedDraft(credential, id, generation, signal, connection) {
+    return pairedDraftPort(credentialTransport(credential), id, generation, signal, connection);
   },
-  newComposerDraft(credential, signal) {
-    return newComposerDraftPort(credentialTransport(credential), credential.serverId, signal);
+  newComposerDraft(credential, signal, connection) {
+    return newComposerDraftPort(credentialTransport(credential), credential.serverId, signal, connection);
   },
   watchPairedDraftPresence(credential, onChange, signal) {
     return watchPairedDraftPresence(credentialTransport(credential), { onChange, signal, mode: "poll" });

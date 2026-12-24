@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { ComposerDraftStateSchema, pairedDraftBytes, type PairedComposerDraft } from "@joko/contracts";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -56,6 +57,25 @@ it("replays only an edited new form after reopening storage and reconciles a los
   expect(await local.pendingNewComposerDraft(profile)).toBeUndefined();
   expect(await local.newComposerCheckpoint(profile)).toEqual({ revision: "1", digest: head.digest });
   expect(await local.readNewSessionDraft(scope)).toMatchObject({ text: "typed offline", modelId: "private-setting" });
+});
+
+it("keeps the original sent draft clear for the upgrade probe without marking it as acknowledged", async () => {
+  const local = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  const submitted = "e".repeat(64), operationId = "original";
+  vi.spyOn(local, "pendingNewComposerClear").mockResolvedValue({ origin, operationId, submitted, base: { revision: "5", digest: submitted } });
+  const finish = vi.spyOn(local, "finishNewComposerClear").mockResolvedValue(undefined);
+  const read = vi.fn(async () => receipt(5n, submitted)).mockRejectedValueOnce(new ConnectError("legacy", Code.Unimplemented));
+  const write = vi.fn(async () => receipt(6n, "")), afterUpgrade = vi.fn();
+  const flush = () => flushPairedDraftOutbox(local, profile, new AbortController().signal, () => false, () => undefined,
+    { current: () => true, open: () => ({ read, write }) }, afterUpgrade);
+  expect(await flush()).toBe(false);
+  expect(afterUpgrade).toHaveBeenCalledWith(15 * 60_000);
+  expect(write).not.toHaveBeenCalled();
+  expect(finish).not.toHaveBeenCalled();
+  expect(await flush()).toBe(false);
+  expect(write).toHaveBeenCalledExactlyOnceWith(5n);
+  expect(finish).toHaveBeenCalledExactlyOnceWith(profile, operationId);
 });
 
 it("keeps a saved task mention pending on an older node and publishes its identity after upgrade", async () => {

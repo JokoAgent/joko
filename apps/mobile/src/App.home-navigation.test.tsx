@@ -2399,6 +2399,20 @@ describe("actual Home navigation hosts", () => {
 });
 
 describe("actual Task Home navigation composition", () => {
+  it("rechecks a closed draft at the node upgrade deadline and retires the timer on opening the editor", async () => {
+    const pending = async (_signal: AbortSignal, afterUpgrade?: (ms: number) => void) => { afterUpgrade?.(700); return false; };
+    replayPairedNewTaskDraft.mockImplementationOnce(pending).mockImplementationOnce(pending);
+    await act(async () => root.render(createElement(App)));
+    await act(async () => { await vi.advanceTimersByTimeAsync(699); });
+    expect(replayPairedNewTaskDraft).toHaveBeenCalledOnce();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(replayPairedNewTaskDraft).toHaveBeenCalledTimes(2);
+    await press(message("common.new"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(replayPairedNewTaskDraft).toHaveBeenCalledTimes(2);
+    expect(replayPairedNewTaskDraft.mock.calls[1]![0].aborted).toBe(true);
+  });
+
   it("releases new-task draft replay while its editor is open and resumes it after returning Home", async () => {
     await act(async () => root.render(createElement(App)));
     expect(replayPairedNewTaskDraft).toHaveBeenCalledOnce();

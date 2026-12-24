@@ -4658,16 +4658,17 @@ export function useAppController(): AppController {
       if (lifetime.signal.aborted) return;
       if (running) { requested = true; return; }
       running = true;
+      let upgradeDelay: number | undefined;
       const retry = await flushPairedDraftOutbox(draftStore, profile, lifetime.signal, current,
         row => taskGateway().pairedDraft?.(row.id, row.generation, lifetime.signal),
         artifactGateway.newComposerDraft && routeRef.current.kind !== "newSession" ? {
           current: row => original(row.owner) && routeRef.current.kind !== "newSession"
             && !newTaskDraftOperationTailsRef.current.has(newSessionDraftScope(profile)) && newDraftOriginCurrent(row, snapshotRef.current),
           open: () => taskGateway().newComposerDraft?.(profile, lifetime.signal)
-        } : undefined).catch(() => true);
+        } : undefined, ms => { upgradeDelay = Math.min(upgradeDelay ?? ms, ms); }).catch(() => true);
       running = false;
-      if (!lifetime.signal.aborted && (requested || retry)) {
-        timer = setTimeout(run, requested ? 200 : delay);
+      if (!lifetime.signal.aborted && (requested || retry || upgradeDelay !== undefined)) {
+        timer = setTimeout(run, requested ? 200 : retry ? delay : upgradeDelay);
         delay = requested ? 2000 : Math.min(delay * 2, 60_000);
       }
       requested = false;

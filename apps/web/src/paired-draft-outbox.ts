@@ -1,6 +1,5 @@
-import { Code, ConnectError } from "@connectrpc/connect";
-import { LocalOnlyDraft, pairedDraftBytes } from "@joko/contracts";
-import { consumeNewComposerDraft, publishPairedDraftEdit, type DraftCheckpoint, type NewComposerClearReceipt, type PairedDraftPort } from "@joko/connection-transport";
+import { pairedDraftBytes } from "@joko/contracts";
+import { consumeNewComposerDraft, publishPairedDraftEdit, pairedDraftReplayFailure, type DraftCheckpoint, type NewComposerClearReceipt, type PairedDraftPort } from "@joko/connection-transport";
 import type { LocalState } from "./local-state.js";
 import type { AppSnapshot, ConnectionProfile, NewSessionLocalDraft, SessionView, TargetView } from "./model.js";
 import { dialogueBackends, newSessionTargets } from "./components/new-session-options.js";
@@ -38,9 +37,6 @@ export function newDraftOriginCurrent(row: PairedNewDraftOrigin, snapshot: AppSn
     && item.revision === project.revision && item.trusted);
 }
 
-const retryable = (error: unknown) => !(error instanceof LocalOnlyDraft) && ![Code.PermissionDenied, Code.Unauthenticated,
-  Code.NotFound, Code.FailedPrecondition, Code.InvalidArgument, Code.Unimplemented].includes(ConnectError.from(error).code);
-
 export async function preparePairedNewDraftClear(origin: PairedNewDraftOrigin, base: DraftCheckpoint | undefined,
   form: NewSessionLocalDraft, signal: AbortSignal): Promise<PairedNewDraftClear | undefined> {
   if (!base || !base.digest && !base.pending) return;
@@ -57,9 +53,11 @@ export async function flushPairedDraftOutbox(
     | "pendingNewComposerClear" | "finishNewComposerClear">,
   profile: ConnectionProfile, signal: AbortSignal,
   current: (row: PendingPairedDraft) => boolean, open: (row: PendingPairedDraft) => PairedDraftPort | undefined,
-  newComposer?: { current(row: PairedNewDraftOrigin): boolean; open(): PairedDraftPort | undefined }
+  newComposer?: { current(row: PairedNewDraftOrigin): boolean; open(): PairedDraftPort | undefined },
+  afterUpgrade?: (ms: number) => void
 ): Promise<boolean> {
   let retry = false;
+  const retryable = (error: unknown) => pairedDraftReplayFailure(error, afterUpgrade) === "retry";
   for (const row of await local.listPendingPairedDrafts(profile)) {
     if (signal.aborted) break;
     if (!current(row)) continue;
@@ -96,8 +94,10 @@ export async function flushPairedDraftOutbox(
           if (await active()) await local.finishNewComposerClear(profile, clear.operationId);
         }
       } catch (error) {
-        if (!signal.aborted && retryable(error)) retry = true;
-        else if (await active()) await local.finishNewComposerClear(profile, clear.operationId);
+        if (signal.aborted) return retry;
+        const action = pairedDraftReplayFailure(error, afterUpgrade);
+        if (action === "retry") retry = true;
+        else if (action === "stop" && await active()) await local.finishNewComposerClear(profile, clear.operationId);
       }
     }
     try {

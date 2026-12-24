@@ -33,31 +33,69 @@ export function shouldRecordDraftCheckpoint(prior: DraftCheckpoint | undefined, 
   return incoming > previous || (incoming === previous && prior.pending === undefined && next.pending !== undefined);
 }
 
-export function pairedDraftPort(transport: Transport, sessionId: string, generation: bigint, signal: AbortSignal): PairedDraftPort {
-  return composerDraftRpcPort(transport, { sessionId, generation }, signal);
+const DRAFT_UPGRADE_DELAY = 15 * 60_000;
+class DraftCapabilityPending extends LocalOnlyDraft {}
+class DraftMethodPending extends ConnectError {
+  constructor(readonly remaining: number) { super("Paired draft method unavailable", Code.Unimplemented); }
+}
+// A Transport or the connection's lifetime signal, never a saved credential or a task ID.
+const missingMethods = new WeakMap<object, Partial<Record<"read" | "write", number>>>();
+
+function draftUpgradeDelay(error: unknown): number | undefined {
+  // ConnectError implements structural instanceof for all subclasses.
+  if (error instanceof DraftMethodPending && typeof error.remaining === "number") return error.remaining;
+  if (error instanceof DraftCapabilityPending || ConnectError.from(error).code === Code.Unimplemented) return DRAFT_UPGRADE_DELAY;
+  return undefined;
 }
 
-export function newComposerDraftPort(transport: Transport, serverId: string, signal: AbortSignal): PairedDraftPort {
-  return composerDraftRpcPort(transport, { newComposer: { serverId } }, signal);
+export function pairedDraftReplayFailure(error: unknown, afterUpgrade?: (ms: number) => void): "retry" | "upgrade" | "stop" {
+  const delay = draftUpgradeDelay(error);
+  if (delay !== undefined) { afterUpgrade?.(delay); return "upgrade"; }
+  return error instanceof LocalOnlyDraft || [Code.PermissionDenied, Code.Unauthenticated, Code.NotFound,
+    Code.FailedPrecondition, Code.InvalidArgument].includes(ConnectError.from(error).code) ? "stop" : "retry";
+}
+
+export function pairedDraftPort(transport: Transport, sessionId: string, generation: bigint, signal: AbortSignal, connection: object = transport): PairedDraftPort {
+  return composerDraftRpcPort(transport, { sessionId, generation }, signal, connection);
+}
+
+export function newComposerDraftPort(transport: Transport, serverId: string, signal: AbortSignal, connection: object = transport): PairedDraftPort {
+  return composerDraftRpcPort(transport, { newComposer: { serverId } }, signal, connection);
 }
 
 function composerDraftRpcPort(transport: Transport, scope: { sessionId: string; generation: bigint } | { newComposer: { serverId: string } },
-  signal: AbortSignal): PairedDraftPort {
+  signal: AbortSignal, connection: object): PairedDraftPort {
   const client = createClient(ComposerDraftService, transport);
   const editor = { ...scope, supportsArtifactMentions: true, supportsWorkspaceMentions: true, supportsResourceMentions: true,
     supportsIndexedMentions: true, supportsLiteralFileQuotePaths: true, supportsLiteralWorkspaceMentionPaths: true,
     supportsPartnerQuotes: true, supportsRouteReferences: true };
-  function checked(state?: ComposerDraftState) {
+  async function call(method: "read" | "write", rpc: () => Promise<{ state?: ComposerDraftState }>) {
     signal.throwIfAborted();
+    const recorded = missingMethods.get(connection)?.[method];
+    if (recorded !== undefined) {
+      const age = Date.now() - recorded;
+      if (age >= 0 && age < DRAFT_UPGRADE_DELAY) throw new DraftMethodPending(DRAFT_UPGRADE_DELAY - age);
+    }
+    let state: ComposerDraftState | undefined;
+    try {
+      ({ state } = await rpc());
+    } catch (error) {
+      if (!signal.aborted && ConnectError.from(error).code === Code.Unimplemented)
+        missingMethods.set(connection, { ...missingMethods.get(connection), [method]: Date.now() });
+      throw error;
+    }
+    signal.throwIfAborted();
+    const cached = missingMethods.get(connection);
+    if (cached) delete cached[method];
     if (!state || state.digest !== "" && !/^[a-f0-9]{64}$/u.test(state.digest)) throw new Error("Invalid draft receipt.");
     return state;
   }
   return {
-    read: async includeDraft => checked((await client.getComposerDraft({ ...editor, includeDraft, includeFileDigests: !includeDraft }, { signal })).state),
-    writePatch: async (expectedRevision, patch) => checked((await client.writeComposerDraft({ ...editor, expectedRevision,
-      change: { case: "patch", value: patch } }, { signal })).state),
-    write: async (expectedRevision, draft) => checked((await client.writeComposerDraft({ ...editor, expectedRevision,
-      change: draft ? { case: "save", value: draft } : { case: "clear", value: true } }, { signal })).state)
+    read: includeDraft => call("read", () => client.getComposerDraft({ ...editor, includeDraft, includeFileDigests: !includeDraft }, { signal })),
+    writePatch: (expectedRevision, patch) => call("write", () => client.writeComposerDraft({ ...editor, expectedRevision,
+      change: { case: "patch", value: patch } }, { signal })),
+    write: (expectedRevision, draft) => call("write", () => client.writeComposerDraft({ ...editor, expectedRevision,
+      change: draft ? { case: "save", value: draft } : { case: "clear", value: true } }, { signal }))
   };
 }
 
@@ -267,7 +305,9 @@ export function watchPairedDraftPresence(
           const code = ConnectError.from(error).code;
           if (code === Code.Unimplemented || code === Code.PermissionDenied || code === Code.Unauthenticated) {
             publish(new Set<string>(), false);
-            return;
+            if (code !== Code.Unimplemented || signal.aborted) return;
+            await sleep(DRAFT_UPGRADE_DELAY, false);
+            continue;
           }
           nextDelay = errorDelay;
           errorDelay = Math.min(errorDelay * 2, 15_000);
@@ -306,7 +346,9 @@ export function watchPairedDraftPresence(
         const code = ConnectError.from(error).code;
         if (code === Code.Unimplemented || code === Code.PermissionDenied || code === Code.Unauthenticated) {
           publish(new Set<string>(), false);
-          return;
+          if (code !== Code.Unimplemented || signal.aborted) return;
+          await sleep(DRAFT_UPGRADE_DELAY, false);
+          continue;
         }
       }
       if (signal.aborted) return;
@@ -344,6 +386,7 @@ export function followPairedDraft(options: {
     if (busy || stopped || signal.aborted) return;
     if (!current()) { schedule(1000); return; }
     busy = true;
+    let upgrade: number | undefined;
     try {
       binding ??= await options.open(signal);
       if (!binding) { stopped = true; return; }
@@ -394,7 +437,10 @@ export function followPairedDraft(options: {
     } catch (error) {
       if (!current()) return;
       const code = ConnectError.from(error).code;
-      if (code === Code.Unimplemented || code === Code.PermissionDenied || code === Code.Unauthenticated) {
+      upgrade = draftUpgradeDelay(error);
+      if (upgrade !== undefined) {
+        options.notify(error instanceof LocalOnlyDraft ? { kind: "local" } : undefined);
+      } else if (code === Code.PermissionDenied || code === Code.Unauthenticated) {
         stopped = true;
         options.notify();
       } else if (error instanceof LocalOnlyDraft) {
@@ -403,7 +449,7 @@ export function followPairedDraft(options: {
       } else options.notify({ kind: "waiting" });
     } finally {
       busy = false;
-      if (!signal.aborted && !stopped) schedule(choice ? 0 : 3000);
+      if (!signal.aborted && !stopped) schedule(upgrade ?? (choice ? 0 : 3000));
     }
   }
   schedule(550);
@@ -420,6 +466,6 @@ export function assertNodeSupportsPairedDraftReferences(node: ComposerDraftState
     || !node.supportsLiteralWorkspaceMentionPaths && pairedDraftHasLiteralWorkspaceMentionPaths(draft)
     || !node.supportsPartnerQuotes && pairedDraftHasPartnerQuotes(draft)
     || !node.supportsRouteReferences && pairedDraftHasRouteReferences(draft))) {
-    throw new LocalOnlyDraft("This node cannot keep structured references in paired drafts.");
+    throw new DraftCapabilityPending("This node cannot keep structured references in paired drafts.");
   }
 }
