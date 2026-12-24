@@ -12,7 +12,7 @@ const executablePath = process.env["JOKO_BROWSER_EXECUTABLE"];
 
 it.skipIf(!executablePath)("uses approved Chromium message hooks on the original owner send and assistant reply and only selected memory providers", { timeout: 90_000 }, async () => {
   let search = false;
-  const fixture = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath,
+  const fixture = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath, enableInternalServer: true,
     providerResponder: ({ request }) => {
       if (search && JSON.stringify(request.body).includes("Find an external note.")) {
         search = false;
@@ -184,6 +184,7 @@ it.skipIf(!executablePath)("uses approved Chromium message hooks on the original
     const memoryRun = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
       sendInputMutation(privateId, task.runtimeGeneration, "Find an external note.")));
     await waitFor(async () => store.getRun(memoryRun).descriptor.state, state => state === "completed", "the selected private memory search", 30_000);
+    expect(search).toBe(false);
     const requests = fixture.providerRequests.map(item => JSON.stringify(item.body));
     expect(requests.some(text => text.includes("Purple orchid from sandbox") && text.includes(extensionId))).toBe(true);
     expect((await settings.setMemorySearchProvider({ ...enable, enabled: false, expectedRevision: saved.revision })).providers[0]?.enabled).toBe(false);
