@@ -924,7 +924,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/workspace-file-editor.test.ts src/components/WorkspaceFileBody.draft.test.tsx src/components/Inspector.workspace-discovery.test.tsx src/gateway.workspace-write.test.ts src/components/UsageHistorySection.test.tsx 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/web.log"
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/workspace-file-editor.test.ts src/components/WorkspaceFileBody.draft.test.tsx src/components/WorkspaceFileBody.html.test.tsx src/components/WorkspaceFilesRoute.leave-gate.test.tsx src/components/Inspector.workspace-discovery.test.tsx src/gateway.workspace-write.test.ts src/components/UsageHistorySection.test.tsx 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/web.log"
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/workspace-artifact-capability.e2e.test.ts -t 'saves a mixed-line-ending edit' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/file-save.log"
           pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/readSheet.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/sheets.log"
       - name: Check the Partner contract and access to existing tasks after a Home move

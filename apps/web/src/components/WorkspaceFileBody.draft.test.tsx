@@ -6,6 +6,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { SPREADSHEET_PREVIEW_MAX_FILE_BYTES } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
+import { currentAppShortcutPlatform } from "../app-shortcuts.js";
 import { deferred } from "../deferred.test-support.js";
 import type { SpreadsheetSheetPreviewView, WorkspaceFilePreviewView } from "../model.js";
 import { workspaceDocumentController } from "../workspace-document-controller.js";
@@ -316,6 +317,49 @@ it.each([false, true])("honors the newer disk revision that arrives before a wri
     expect(host.querySelector("textarea")?.value).toBe("Newer external text");
     expect(workspaceDocumentController.dirtyDocuments()).not.toContainEqual({ sessionId, workspaceId, path });
     expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("routes Save only to the focused visible file and leaves it alone behind a lightbox", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const write = vi.fn<AppController["writeWorkspaceTextFile"]>(async (_, { path }) => ({ path, name: path, revision: "saved" }));
+  const controller = { state: { effectiveLocale: "en", preferences: {} }, writeWorkspaceTextFile: write,
+    getArtifactUrl: vi.fn(), releaseArtifactUrl: vi.fn() } as unknown as AppController;
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  const mac = currentAppShortcutPlatform() === "darwin";
+  const save = async (target: HTMLElement) => {
+    const event = new KeyboardEvent("keydown", { key: "s", code: "KeyS", metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true });
+    await act(async () => { target.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  try {
+    await act(async () => root.render(<>{["hidden.txt", "other.txt", "active.txt"].map((path, index) =>
+      <WorkspaceFileBody key={path} controller={controller} sessionId="task" workspaceId="workspace"
+        path={path} canWrite visible={index !== 0} preview={{ kind: "text", name: path, path, text: path, revision: "disk", truncated: false }} />
+    )}</>));
+    const editors = [...host.querySelectorAll("textarea")];
+    expect(editors).toHaveLength(3);
+    await act(async () => {
+      for (const editor of editors) {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "edit " + editor.value);
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      editors[2]!.focus();
+    });
+    const lightbox = host.appendChild(document.createElement("div"));
+    lightbox.className = "workspace-image-lightbox";
+    expect(await save(editors[2]!)).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    lightbox.remove();
+    expect(await save(editors[2]!)).toBe(true);
+    expect(write).toHaveBeenCalledExactlyOnceWith("workspace", expect.objectContaining({ path: "active.txt", text: "edit active.txt" }));
+    editors[2]!.blur();
+    expect(await save(document.body)).toBe(true);
+    expect(write.mock.calls.map(([, request]) => request.path)).toEqual(["active.txt", "other.txt"]);
   } finally {
     await act(async () => root.unmount());
     host.remove();

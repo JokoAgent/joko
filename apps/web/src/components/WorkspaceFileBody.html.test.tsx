@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
+import { currentAppShortcutPlatform } from "../app-shortcuts.js";
 import type { WorkspaceFilePreviewView } from "../model.js";
 import { translate } from "../i18n.js";
 import { WorkspaceFileBody } from "./WorkspaceFileBody.js";
@@ -33,6 +34,72 @@ async function flush(): Promise<void> {
 }
 
 describe("WorkspaceFileBody inline HTML and XHTML preview", () => {
+  const page = (version: number): WorkspaceFilePreviewView => ({
+    path: "report.html", name: "report.html", kind: "text", mediaType: "text/html",
+    text: "<p>report " + version + "</p>", revision: "rev-" + version, byteSize: 15, truncated: false
+  });
+
+  function htmlSurface() {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const pending: ((preview: WorkspaceFilePreviewView) => void)[] = [];
+    const controller = {
+      state: { activeProfile: { id: "profile", serverId: "server" }, connectionGeneration: 1, effectiveLocale: "en", preferences: {} },
+      readWorkspaceFile: () => new Promise<WorkspaceFilePreviewView>(resolve => pending.push(resolve)),
+      getArtifactUrl: vi.fn(), releaseArtifactUrl: vi.fn()
+    } as unknown as AppController;
+    const preview = page(1);
+    const show = async (visible = true, line?: number, disk = preview) => {
+      await act(async () => root.render(<WorkspaceFileBody controller={controller} sessionId="task" workspaceId="workspace"
+        path={disk.path} preview={disk} canWrite={false} visible={visible} line={line} />));
+    };
+    const refresh = async () => {
+      const button = [...container.querySelectorAll("button")].find(node => node.textContent === translate("en", "common.refresh"));
+      await act(async () => button!.click());
+    };
+    return { container, show, pending, refresh };
+  }
+
+  it("only lets the visible preview handle Find and reveals the HTML source", async () => {
+    const hidden = htmlSurface(), active = htmlSurface();
+    await hidden.show(false);
+    await active.show();
+    expect(active.container.querySelector("iframe")).not.toBeNull();
+    const mac = currentAppShortcutPlatform() === "darwin";
+    const event = new KeyboardEvent("keydown", { key: "f", code: "KeyF", metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true });
+    await act(async () => { document.body.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(hidden.container.querySelector("[data-doc-search-bar]")).toBeNull();
+    expect(active.container.querySelector("[data-doc-search-bar]")).not.toBeNull();
+    expect(active.container.querySelector("iframe")).toBeNull();
+    expect(active.container.querySelector(".workspace-file-body__text-stage")?.hasAttribute("hidden")).toBe(false);
+  });
+
+  it("reveals source for a new project line jump inside the already open HTML file", async () => {
+    const surface = htmlSurface();
+    await surface.show();
+    expect(surface.container.querySelector("iframe")).not.toBeNull();
+    await surface.show(true, 1);
+    expect(surface.container.querySelector("iframe")).toBeNull();
+    expect(surface.container.querySelector(".workspace-file-body__text-stage")?.hasAttribute("hidden")).toBe(false);
+  });
+
+  it("ignores an older HTML refresh after a second refresh or a newer disk preview", async () => {
+    const { container, show, refresh, pending } = htmlSurface();
+    await show();
+    await refresh();
+    await refresh();
+    await act(async () => pending[1]!(page(3)));
+    await act(async () => pending[0]!(page(2)));
+    expect(container.querySelector("iframe")?.srcdoc).toContain("report 3");
+    await refresh();
+    await show(true, undefined, page(5));
+    await act(async () => pending[2]!(page(4)));
+    expect(container.querySelector("iframe")?.srcdoc).toContain("report 5");
+  });
+
   it("renders HTML and XHTML in a sandboxed iframe, inlines local subresources, toggles source, refreshes and downloads", async () => {
     const pixelBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
     const fetchMock = vi.fn(async () => ({

@@ -356,9 +356,17 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     onDirtyChange?.(next);
   }, [onDirtyChange]);
 
-  const reloadDrawioPreview = useCallback(async (requestedPath: string): Promise<void> => {
+  const pendingReload = useRef<object | undefined>(undefined);
+  useLayoutEffect(() => () => { pendingReload.current = undefined; }, [
+    controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.connectionGeneration,
+    controller.readWorkspaceFile, sessionId, workspaceId, path, visible, preview?.revision, preview?.text, preview?.truncated
+  ]);
+  const reloadFilePreview = useCallback(async (requestedPath: string): Promise<void> => {
+    const request = {};
+    pendingReload.current = request;
     const requestedWorkspaceId = workspaceId;
     const refreshed = await controllerRef.current.readWorkspaceFile(requestedWorkspaceId, requestedPath);
+    if (pendingReload.current !== request) return;
     if (refreshed.path !== requestedPath) throw new Error("Joko service returned a different workspace file.");
     if (selectedWorkspaceIdRef.current !== requestedWorkspaceId) throw new Error("The selected workspace changed.");
     if (selectedPathRef.current !== requestedPath) throw new Error("The selected workspace file changed.");
@@ -490,6 +498,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
       const result = await controllerRef.current.writeWorkspaceTextFile(workspaceId, draft);
       if (result.path !== draft.path) throw new Error("Joko service returned a different saved workspace file.");
       if (selectedWorkspaceIdRef.current === workspaceId && selectedPathRef.current === draft.path) {
+        pendingReload.current = undefined;
         setLocalPreview(current => applyWorkspaceFileWriteReceipt(current, draft, result.revision));
       }
       return { revision: result.revision };
@@ -508,8 +517,14 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     }
   }, [workspaceId]);
 
-  const searchEditor = useCallback((query: string, targetLine?: number): boolean => {
+  const revealSource = useCallback(() => {
     if (svg) setSvgSource(true);
+    if (html) setHtmlSource(true);
+    if (delimitedSeparator !== null) setCsvViewMode("raw");
+  }, [delimitedSeparator, html, svg]);
+
+  const searchEditor = useCallback((query: string, targetLine?: number): boolean => {
+    revealSource();
     const found = editorMounted
       ? editorRef.current?.search(query, targetLine) ?? false
       : readOnlyEditorRef.current?.search(query, targetLine) ?? false;
@@ -518,7 +533,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
       else readOnlyEditorRef.current?.revealLine(targetLine);
     }
     return found;
-  }, [editorMounted, svg]);
+  }, [editorMounted, revealSource]);
 
   const readDocumentSearchState = useCallback((query: string, targetLine?: number): WorkspaceEditorSearchState => (
     editorMounted
@@ -540,10 +555,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   }, [editorMounted]);
 
   const openDocumentSearch = useCallback((): void => {
-    if (svg) setSvgSource(true);
-    if (delimitedSeparator !== null) {
-      setCsvViewMode("raw");
-    }
+    revealSource();
     // Typing and project jumps already select the editor match. Refocusing
     // Find must not run a new search and scroll back to the first occurrence.
     setDocumentSearchOpen(true);
@@ -551,7 +563,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
       searchInputRef.current?.focus({ preventScroll: true });
       searchInputRef.current?.select();
     });
-  }, [delimitedSeparator, svg]);
+  }, [revealSource]);
 
   useImperativeHandle(forwardedRef, () => ({
     isDirty: () => editorRef.current?.isDirty() ?? false,
@@ -563,14 +575,14 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     },
     search: searchEditor,
     revealLine: (line) => {
-      if (svg) setSvgSource(true);
+      revealSource();
       if (editorMounted) editorRef.current?.revealLine(line);
       else readOnlyEditorRef.current?.revealLine(line);
     }
-  }), [editorMounted, searchEditor, svg]);
+  }), [editorMounted, revealSource, searchEditor]);
 
   useEffect(() => {
-    if (textPreview === undefined || !documentSearchOpen) return;
+    if (!visible || textPreview === undefined || !documentSearchOpen) return;
     const ownerDocument = searchInputRef.current?.ownerDocument ?? document;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (
@@ -578,7 +590,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
         || event.defaultPrevented
         || event.repeat
         || event.isComposing
-        || workspaceDocumentShortcutBlocked(ownerDocument, event.target)
+        || workspaceDocumentShortcutBlocked(ownerDocument, markdownImageRootRef.current)
       ) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -586,23 +598,23 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     };
     ownerDocument.addEventListener("keydown", onKeyDown, true);
     return () => ownerDocument.removeEventListener("keydown", onKeyDown, true);
-  }, [clearDocumentSearch, documentSearchOpen, textPreview?.path]);
+  }, [clearDocumentSearch, documentSearchOpen, textPreview?.path, visible]);
 
-  useAppShortcut("find-in-page", controller.state.preferences.appShortcutOverrides, (event) => {
+  useAppShortcut("find-in-page", controller.state.preferences.appShortcutOverrides, () => {
     if (textPreview === undefined) return false;
     const ownerDocument = searchInputRef.current?.ownerDocument ?? document;
-    if (workspaceDocumentShortcutBlocked(ownerDocument, event.target)) return false;
+    if (workspaceDocumentShortcutBlocked(ownerDocument, markdownImageRootRef.current)) return false;
     openDocumentSearch();
     return true;
-  }, { enabled: textPreview !== undefined, stopImmediate: true });
+  }, { enabled: visible && textPreview !== undefined, stopImmediate: true });
 
-  useAppShortcut("save-file", controller.state.preferences.appShortcutOverrides, (event) => {
+  useAppShortcut("save-file", controller.state.preferences.appShortcutOverrides, () => {
     if (!editorMounted) return false;
     const ownerDocument = searchInputRef.current?.ownerDocument ?? document;
-    if (workspaceDocumentShortcutBlocked(ownerDocument, event.target)) return false;
+    if (workspaceDocumentShortcutBlocked(ownerDocument, markdownImageRootRef.current)) return false;
     void editorRef.current?.save();
     return true;
-  }, { enabled: textPreview !== undefined, stopImmediate: true });
+  }, { enabled: visible && editorMounted, stopImmediate: true });
 
   useEffect(() => {
     if (textPreview === undefined) return;
@@ -613,10 +625,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     }
     const jumpKey = JSON.stringify([textPreview.path, query, jumpLine ?? null]);
     if (lastJumpKeyRef.current === jumpKey) return;
-    if (svg) setSvgSource(true);
-    if (delimitedSeparator !== null) {
-      setCsvViewMode("raw");
-    }
+    revealSource();
     if (query !== "") {
       setDocumentSearchState(readDocumentSearchState(query, jumpLine ?? undefined));
     }
@@ -626,7 +635,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     }
     lastJumpKeyRef.current = jumpKey;
     onSearchJumpConsumed?.();
-  }, [editorMounted, jumpLine, jumpQuery, onSearchJumpConsumed, readDocumentSearchState, svg, textPreview?.path]);
+  }, [editorMounted, jumpLine, jumpQuery, onSearchJumpConsumed, readDocumentSearchState, revealSource, textPreview?.path]);
 
   // A reconnect draft can outlive its editor. A read-only cached preview
   // must use the same disk text for the table and Source until editing resumes.
@@ -716,7 +725,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
         loadingLabel={labels.drawioRendering}
         unavailableLabel={labels.drawioUnavailable}
         retryLabel={labels.retry}
-        onRetry={() => reloadDrawioPreview(textPreview.path)}
+        onRetry={() => reloadFilePreview(textPreview.path)}
       />
     </section>;
     const jumpToOutlineLine = (line: number): void => {
@@ -759,7 +768,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
           }}>{translate(controller.state.effectiveLocale, htmlSource ? "workspace.showPreview" : "workspace.showSource")}</Button>}
           {showHtmlPreview && <Button tone="secondary" onClick={() => {
             setHtmlReloadToken((value) => value + 1);
-            void reloadDrawioPreview(diskText.path).catch(() => undefined);
+            void reloadFilePreview(diskText.path).catch(() => undefined);
           }}>{translate(controller.state.effectiveLocale, "common.refresh")}</Button>}
           {showHtmlPreview && !dirty && controller.openWorkspaceHtml !== undefined && <Button tone="secondary" onClick={() => {
             void controller.openWorkspaceHtml?.(sessionId, workspaceId, diskText.path).catch(() => undefined);
@@ -1651,11 +1660,10 @@ export function workspaceDocumentShortcutAction(
   return undefined;
 }
 
-function workspaceDocumentShortcutBlocked(ownerDocument: Document, target: EventTarget | null): boolean {
+function workspaceDocumentShortcutBlocked(ownerDocument: Document, root: HTMLElement | null): boolean {
   if (ownerDocument.querySelector(".modal-layer, [role='dialog'][aria-modal='true'], .workspace-image-lightbox, .workspace-model-lightbox, .workspace-mermaid-lightbox") !== null) {
     return true;
   }
-  const targetElement = target instanceof Element ? target : null;
-  if (targetElement !== null && targetElement.closest("[data-doc-search-bar]") !== null) return false;
-  return false;
+  const focused = ownerDocument.activeElement?.closest(".workspace-file-body[data-file-path]");
+  return focused != null && focused !== root;
 }
