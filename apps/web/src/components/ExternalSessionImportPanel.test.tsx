@@ -13,6 +13,7 @@ import {
 import type { ExternalSessionImportClient } from "@joko/connection-transport";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ExternalSessionImportPanel } from "./ExternalSessionImportPanel.js";
+import { HomeEmptyImportCard } from "./HomeEmptyImportCard.js";
 
 const roots: Root[] = [];
 
@@ -26,6 +27,39 @@ afterEach(async () => {
 });
 
 describe("ExternalSessionImportPanel", () => {
+  it("does not mistake an older same-key batch for a lost Home response or dismiss the retry", async () => {
+    const ownerId = "home-receipt";
+    const dismissal = "joko.homeEmptyImport.dismissed." + ownerId;
+    localStorage.removeItem(dismissal);
+    const key = "pi:home";
+    const getJob = vi.fn(async () => create(ExternalSessionImportJobSchema, {
+      requestId: "other", status: "done", items: [{ key }]
+    }));
+    const start = vi.fn(async () => create(ExternalSessionImportJobSchema, { requestId: "original", status: "running" }))
+      .mockRejectedValueOnce(new Error("Missing receipt"));
+    const client: ExternalSessionImportClient = {
+      scan: async () => create(ScanExternalSessionsResponseSchema, { candidates: [
+        { key, title: "Original" }, { key: "pi:unknown", directoryUnconfirmed: true }, { key: "pi:missing", missingDir: true }
+      ] }), start, getJob, cancel: vi.fn(), relocate: vi.fn(), async *watch() {}
+    };
+    const container = document.createElement("div"), root = createRoot(container);
+    roots.push(root);
+    const open = vi.fn();
+    await act(async () => root.render(<HomeEmptyImportCard ownerId={ownerId} locale="en" hasTasks={false}
+      getClient={() => client} onOpenImport={open} />));
+    const button = Array.from(container.querySelectorAll("button")).find(item => item.textContent === "Import 1 recent task")!;
+    await act(async () => button.click());
+    expect(start).toHaveBeenCalledExactlyOnceWith([key]);
+    expect(getJob).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(localStorage.getItem(dismissal)).toBeNull();
+    await act(async () => button.click());
+    expect(open).toHaveBeenCalledExactlyOnceWith("original");
+    expect(localStorage.getItem(dismissal)).toBe("1");
+    localStorage.removeItem(dismissal);
+  });
+
   it("offers a verified folder selection without treating an unconfirmed folder as missing", async () => {
     const scan = async () => create(ScanExternalSessionsResponseSchema, {
       candidates: [

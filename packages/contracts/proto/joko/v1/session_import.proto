@@ -86,6 +86,9 @@ message ExternalSessionImportJob {
 
 message StartExternalSessionImportRequest {
   repeated string keys = 1;
+  // A paired editor can query this exact batch after losing the start reply.
+  // Omitted by legacy clients, in which case the host assigns the ID.
+  optional string request_id = 2;
 }
 
 message StartExternalSessionImportResponse {

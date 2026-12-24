@@ -3721,7 +3721,7 @@ export const mobileNetwork: MobileNetwork = {
     return watchPairedDraftPresence(credentialTransport(credential), { onChange, signal, mode: "poll" });
   },
   externalSessionImport(credential, signal) {
-    return createExternalSessionImportClient(credentialTransport(credential), signal);
+    return createExternalSessionImportClient(credentialTransport(credential), signal, async () => (await import("expo-crypto")).randomUUID());
   },
   streamTaskActivity(credential, viewedSessionIds, signal) {
     return streamTaskActivity(credentialTransport(credential), viewedSessionIds, signal);

@@ -101,11 +101,11 @@ interface StoredImportRecord {
 interface StoredImportJob {
   readonly keys: readonly string[];
   readonly view: ImportJobView;
+  readonly requestDeviceId?: string;
 }
 
-interface ActiveJob {
+interface ActiveJob extends StoredImportJob {
   view: ImportJobView;
-  readonly keys: readonly string[];
   readonly controller: AbortController;
   readonly done: Promise<void>;
 }
@@ -254,6 +254,7 @@ export class ExternalSessionImportManager {
   readonly #stageNativeHistory?: ExternalSessionImportManagerOptions["stageNativeHistory"];
   readonly #jobs = new Map<string, ActiveJob>();
   readonly #reservedKeys = new Set<string>();
+  readonly #pendingRequests = new Set<string>();
   readonly #listeners = new Map<string, Set<(view: ImportJobView) => void>>();
   #recovered = false;
   #disposed = false;
@@ -383,7 +384,8 @@ export class ExternalSessionImportManager {
       return;
     }
     try {
-      this.#store.setSetting("service", IMPORT_JOBS_OWNER, job.view.requestId, job, this.#now());
+      const { keys, view, requestDeviceId } = job;
+      this.#store.setSetting("service", IMPORT_JOBS_OWNER, view.requestId, { keys, view, requestDeviceId }, this.#now());
     } catch {
       // Progress can be reconstructed from the last receipt. Admission and cancellation cannot.
       if (required) throw new ConnectError("Could not save the import receipt.", Code.Internal);
@@ -477,8 +479,9 @@ export class ExternalSessionImportManager {
           return completed ?? { ...item, status: "queued", step: null };
         })
       };
-      this.#persistJob({ keys: saved.keys, view: resumedView });
-      this.#launchJob(resumedView, [...saved.keys]);
+      const resumed = { ...saved, view: resumedView };
+      this.#persistJob(resumed);
+      this.#launchJob(resumed);
     }
   }
 
@@ -537,7 +540,11 @@ export class ExternalSessionImportManager {
     return repaired;
   }
 
-  async start(rawKeys: readonly string[], admission: { readonly assertCurrent?: () => void; readonly signal?: AbortSignal } = {}): Promise<ImportJobView> {
+  async start(rawKeys: readonly string[], admission: {
+    readonly assertCurrent?: () => void;
+    readonly signal?: AbortSignal;
+    readonly request?: { readonly id: string; readonly deviceId: string };
+  } = {}): Promise<ImportJobView> {
     const assertAdmission = () => {
       admission.signal?.throwIfAborted();
       if (this.#disposed) throw new Error("Session import is unavailable.");
@@ -562,6 +569,25 @@ export class ExternalSessionImportManager {
       throw new Error("Select at least one session to import.");
     }
 
+    const request = admission.request;
+    if (request) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(request.id)) {
+        throw new ConnectError("An import request ID must be a version 4 UUID.", Code.InvalidArgument);
+      }
+      const original = this.#jobs.get(request.id)
+        ?? this.#store.findSetting<StoredImportJob>("service", IMPORT_JOBS_OWNER, request.id)?.value;
+      if (original) {
+        if (original.requestDeviceId !== request.deviceId || original.view.requestId !== request.id
+          || original.keys.length !== normalizedKeys.length || original.keys.some((key, index) => key !== normalizedKeys[index])) {
+          throw new ConnectError("This import request ID is already in use.", Code.AlreadyExists);
+        }
+        return cloneJobView(original.view);
+      }
+      if (this.#pendingRequests.has(request.id)) {
+        throw new ConnectError("This import request is being checked.", Code.Aborted);
+      }
+    }
+
     const inFlight = new Set<string>(this.#reservedKeys);
     for (const other of this.#jobs.values()) {
       if (other.view.status !== "running") continue;
@@ -570,13 +596,18 @@ export class ExternalSessionImportManager {
       }
     }
     const unique = normalizedKeys.filter(k => !inFlight.has(k));
+    if (request && unique.length !== normalizedKeys.length) {
+      throw new ConnectError("A selected history is already being imported.", Code.FailedPrecondition);
+    }
     if (unique.length === 0) {
       const running = [...this.#jobs.values()].find(
         j => j.view.status === "running" && normalizedKeys.some(k => j.keys.includes(k))
       );
       if (running) return cloneJobView(running.view);
+      throw new ConnectError("The selected histories are being checked.", Code.Aborted);
     }
 
+    if (request) this.#pendingRequests.add(request.id);
     for (const k of unique) this.#reservedKeys.add(k);
     try {
       const scan = await scanImportableSessions({
@@ -659,16 +690,18 @@ export class ExternalSessionImportManager {
       });
       const hasWork = items.some(item => item.status === "queued");
       const view: ImportJobView = {
-        requestId: randomUUID(),
+        requestId: request?.id ?? randomUUID(),
         status: hasWork ? "running" : "done",
         items,
         startedAt: now,
         finishedAt: hasWork ? null : now
       };
-      this.#persistJob({ keys: unique, view }, true);
-      if (hasWork) this.#launchJob(view, unique, scan.byKey);
+      const job = { keys: unique, view, requestDeviceId: request?.deviceId };
+      this.#persistJob(job, true);
+      if (hasWork) this.#launchJob(job, scan.byKey);
       return cloneJobView(view);
     } finally {
+      if (request) this.#pendingRequests.delete(request.id);
       for (const k of unique) this.#reservedKeys.delete(k);
     }
   }
@@ -690,7 +723,7 @@ export class ExternalSessionImportManager {
       }
     }
     // Workers may still hold their old item during cleanup. Publish only the durable snapshot.
-    this.#persistJob({ keys: job.keys, view: cancelled }, true);
+    this.#persistJob({ ...job, view: cancelled }, true);
     job.view = cancelled;
     job.controller.abort();
     this.#emit(job.view);
@@ -768,7 +801,7 @@ export class ExternalSessionImportManager {
       if (item) {
         item.status = "ready";
         item.issue = null;
-        this.#persistJob({ keys: job.keys, view: job.view });
+        this.#persistJob(job);
         this.#emit(job.view);
       }
     }
@@ -785,18 +818,16 @@ export class ExternalSessionImportManager {
   }
 
   #launchJob(
-    view: ImportJobView,
-    keys: readonly string[],
+    saved: StoredImportJob,
     preScanned?: ReadonlyMap<string, { readonly candidate: ImportCandidate; readonly session: SourceSession }>
   ): void {
     const controller = new AbortController();
     const job: ActiveJob = {
-      view,
-      keys,
+      ...saved,
       controller,
       done: Promise.resolve()
     };
-    this.#jobs.set(view.requestId, job);
+    this.#jobs.set(job.view.requestId, job);
     const run = this.#runJob(job, preScanned).catch(() => undefined);
     (job as { done: Promise<void> }).done = run;
   }
@@ -867,7 +898,7 @@ export class ExternalSessionImportManager {
     }
     job.view.status = job.controller.signal.aborted ? "cancelled" : "done";
     job.view.finishedAt = this.#now();
-    this.#persistJob({ keys: job.keys, view: job.view });
+    this.#persistJob(job);
     this.#emit(job.view);
   }
 
@@ -980,7 +1011,7 @@ export class ExternalSessionImportManager {
       item.status = "failed";
       item.issue = "read-failed";
       item.step = null;
-      this.#persistJob({ keys: job.keys, view: job.view });
+      this.#persistJob(job);
       this.#emit(job.view);
       return;
     }
@@ -988,7 +1019,7 @@ export class ExternalSessionImportManager {
       item.status = "failed";
       item.issue = "unsupported-version";
       item.step = null;
-      this.#persistJob({ keys: job.keys, view: job.view });
+      this.#persistJob(job);
       this.#emit(job.view);
       return;
     }
@@ -1002,7 +1033,7 @@ export class ExternalSessionImportManager {
       item.harnessLabel = existingLive.harnessLabel;
       item.sessionId = existingLive.sessionId;
       item.step = null;
-      this.#persistJob({ keys: job.keys, view: job.view });
+      this.#persistJob(job);
       this.#emit(job.view);
       return;
     }
@@ -1012,7 +1043,7 @@ export class ExternalSessionImportManager {
       item.status = "failed";
       item.issue = "read-failed";
       item.step = null;
-      this.#persistJob({ keys: job.keys, view: job.view });
+      this.#persistJob(job);
       this.#emit(job.view);
       return;
     }
@@ -1083,7 +1114,7 @@ export class ExternalSessionImportManager {
         item.status = "failed";
         item.issue = "empty";
         item.step = null;
-        this.#persistJob({ keys: job.keys, view: job.view });
+        this.#persistJob(job);
         this.#emit(job.view);
         return;
       }
@@ -1146,7 +1177,7 @@ export class ExternalSessionImportManager {
           const receipt = { ...item, title, sessionId: record.sessionId, mode: record.mode, messagesWritten: payloads.length,
             status: record.status, issue: record.issue, step: null };
           // The job's original result must survive even if the source disappears before cleanup finishes.
-          store.setSetting("service", IMPORT_JOBS_OWNER, job.view.requestId, { keys: job.keys,
+          store.setSetting("service", IMPORT_JOBS_OWNER, job.view.requestId, { keys: job.keys, requestDeviceId: job.requestDeviceId,
             view: { ...job.view, items: job.view.items.map(other => other === item ? receipt : other) } }, this.#now());
           return receipt;
         };
@@ -1255,7 +1286,7 @@ export class ExternalSessionImportManager {
     } finally {
       await stagedNative?.release(adopted);
       if (!adopted && stagedImages.length > 0) this.#store.releaseArtifactStaging(stagedImages.map(image => image.blob.id));
-      this.#persistJob({ keys: job.keys, view: job.view });
+      this.#persistJob(job);
       this.#emit(job.view);
     }
   }
@@ -1351,10 +1382,13 @@ export function createExternalSessionImportService(
       });
     },
     async startExternalSessionImport(request, context) {
-      authenticate(context);
+      const deviceId = authenticate(context);
       try {
         const job = await dependencies.manager.start(request.keys, {
-          signal: context.signal, assertCurrent: () => { authenticate(context); }
+          request: request.requestId === undefined ? undefined : { id: request.requestId, deviceId },
+          signal: context.signal, assertCurrent: () => {
+            if (authenticate(context) !== deviceId) throw new ConnectError("The requesting device changed.", Code.PermissionDenied);
+          }
         });
         authenticate(context);
         return create(StartExternalSessionImportResponseSchema, { job: toProtoJob(job) });

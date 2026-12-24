@@ -160,6 +160,62 @@ function syntheticAdapters(projectDir: string, missingDir: string, onParseDelay?
 }
 
 describe("ExternalSessionImportManager and ConnectRPC service", () => {
+  it("binds a supplied batch ID to the original editor and keys across discovery, restart and revocation", async () => {
+    const root = await makeTempDir(), database = join(root, "store.db");
+    let store = new OperationalStore(database);
+    registerLocalBackends(store);
+    let connections = new ConnectionManager(store);
+    const pair = () => {
+      const device = { kind: "web" as const, defaultName: "Web" };
+      const issue = connections.issuePairing("web", device);
+      const paired = connections.completePairing({ challengeId: issue.id, code: issue.code, device, connectionName: "web" });
+      return { deviceId: paired.connection.deviceId, auth: { headers: { authorization: `Bearer ${paired.authKey}` } } };
+    };
+    const first = pair(), other = pair();
+    const [claude] = syntheticAdapters(root, root);
+    let release!: () => void, entered!: () => void;
+    const discovered = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const scan = vi.fn(async () => { entered(); await gate; return claude!.scan({ homeDir: root }); });
+    const options = { dataDirectory: root, classifyEnv: { ...defaultClassifyEnv({ homeDir: root }), tempRoots: [] },
+      adapters: [{ ...claude!, scan }] };
+    let manager = new ExternalSessionImportManager({ store, ...options });
+    const connect = () => createClient(ExternalSessionImportService, createRouterTransport(router =>
+      router.service(ExternalSessionImportService, createExternalSessionImportService({ manager, connections, store }))));
+    let client = connect();
+    const requestId = randomUUID(), request = { requestId, keys: ["claude:cl-1"] };
+    try {
+      await expect(client.startExternalSessionImport({ ...request, requestId: "" }, first.auth))
+        .rejects.toMatchObject({ code: Code.InvalidArgument });
+      const admission = client.startExternalSessionImport(request, first.auth);
+      await discovered;
+      await expect(client.startExternalSessionImport({ requestId, keys: ["claude:other"] }, other.auth))
+        .rejects.toMatchObject({ code: Code.Aborted });
+      await expect(client.startExternalSessionImport({ keys: request.keys }, first.auth))
+        .rejects.toMatchObject({ code: Code.Aborted });
+      release();
+      expect((await admission).job?.requestId).toBe(requestId);
+      const completed = await manager.waitForJob(requestId);
+      expect(completed?.items).toMatchObject([{ status: "ready" }]);
+      manager.close();
+      store.close();
+      store = new OperationalStore(database);
+      connections = new ConnectionManager(store);
+      manager = new ExternalSessionImportManager({ store, ...options });
+      manager.recoverInterruptedImports();
+      client = connect();
+      const replay = await client.startExternalSessionImport(request, first.auth);
+      expect(replay.job).toMatchObject({ requestId, status: "done", items: [{ sessionId: completed!.items[0]!.sessionId }] });
+      await expect(client.startExternalSessionImport(request, other.auth)).rejects.toMatchObject({ code: Code.AlreadyExists });
+      await expect(client.startExternalSessionImport({ requestId, keys: ["claude:other"] }, first.auth))
+        .rejects.toMatchObject({ code: Code.AlreadyExists });
+      connections.revokeDevice(first.deviceId);
+      await expect(client.startExternalSessionImport(request, first.auth)).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect(scan).toHaveBeenCalledOnce();
+      expect(store.listSessions()).toHaveLength(1);
+    } finally { release(); manager.close(); store.close(); }
+  });
+
   it("does not accept an import without a durable first receipt or leave an invisible worker", async () => {
     const root = await makeTempDir();
     const store = new OperationalStore(":memory:");

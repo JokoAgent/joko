@@ -64,16 +64,13 @@ export function HomeEmptyImportCard({ ownerId, locale, hasTasks, getClient, onOp
     try {
       receipt = await client.start(keys);
     } catch {
-      if (!request.signal.aborted) {
-        const latest = await client.getJob().catch(() => undefined);
-        if (latest?.items.length === keys.length && keys.every(key => latest.items.some(item => item.key === key))) receipt = latest;
-      }
+      // The client has already queried the original ID. A different batch may use the same keys.
+      if (!request.signal.aborted) setError(true);
     } finally {
       startRequest.current = undefined;
       if (!request.signal.aborted) {
         setStarting(false);
         if (receipt) { rememberDismissed(); onOpenImport(receipt.requestId); }
-        else setError(true);
       }
     }
   };

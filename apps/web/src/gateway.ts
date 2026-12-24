@@ -1745,7 +1745,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   externalSessionImport(signal?: AbortSignal): ExternalSessionImportClient | undefined {
     if (this.#taskSharing) return undefined;
     const scope = this.captureActionScope(signal);
-    return createExternalSessionImportClient(scope.transport, scope.signal);
+    return createExternalSessionImportClient(scope.transport, scope.signal, randomUuid);
   }
 
   taskActivity(): import('@joko/connection-transport').TaskActivityPort {

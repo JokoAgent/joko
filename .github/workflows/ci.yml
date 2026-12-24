@@ -470,7 +470,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/local-state-preferences.test.ts -t 'prunes retired projects'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Composer.command-palette.test.tsx -t 'keeps following successive paired drafts|keeps selection ownership, command navigation'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/paired-composer-draft.test.ts src/mobile-workspace-mentions.test.ts src/MobileTaskSharingScreen.test.tsx
-          pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/paired-draft.test.ts
+          pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/paired-draft.test.ts src/external-session-import.test.ts
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'translates a complete turn with|rechecks the selected local directory|uses persistent effort'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/application.maker-memory.test.ts src/application.test.ts -t 'withholds the private index|startup and current same-task snapshots|omits ordinary Maker Memory'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-host.test.ts -t 'confirms only the original paired native run|previously denied open|inference receipts|carries native admission rejection|keeps an uncertain startup'
