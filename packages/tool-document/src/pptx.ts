@@ -1,7 +1,5 @@
 import path from "node:path";
-import JSZip from "jszip";
-import * as pptxgenModule from "pptxgenjs";
-import sharp from "sharp";
+import type JSZip from "jszip";
 import { z } from "zod";
 
 import {
@@ -225,6 +223,7 @@ export function detectPptxImageMime(bytes: Buffer): PptxImageMime | null {
  * let a compressed image expand to hundreds of MB in the Electron main process.
  */
 export async function validateDecodablePptxImage(bytes: Buffer): Promise<boolean> {
+  const { default: sharp } = await import("sharp");
   try {
     const decoded = await sharp(bytes, { limitInputPixels: PPTX_MAX_IMAGE_PIXELS })
       .ensureAlpha()
@@ -467,7 +466,8 @@ export async function createPptxBuffer(
     imageDataByIndex.set(index, loaded.data);
   }
 
-  const PptxGen = resolvePptxGenConstructor(pptxgenModule);
+  const PptxGen = resolvePptxGenConstructor(await import("pptxgenjs"));
+  signal?.throwIfAborted();
   const pptx = new PptxGen();
   // **不是 LAYOUT_16x9**:那个在 pptxgenjs 里是 10" × 5.625",而 pptxMasters 的
   // 几何常量按 13.333" × 7.5" 写(现代 PowerPoint 的宽屏默认)。两边对不上的
@@ -812,6 +812,7 @@ async function separateNotesTheme(zip: JSZip, contentTypes: string): Promise<str
  * 3. Give the notes master a separate copy of the slide theme.
  */
 export async function repairPptxPackage(buffer: Buffer): Promise<Buffer> {
+  const { default: JSZip } = await import("jszip");
   const zip = await JSZip.loadAsync(buffer);
   const contentTypesFile = zip.file('[Content_Types].xml');
   const presentationFile = zip.file('ppt/presentation.xml');

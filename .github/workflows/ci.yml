@@ -1177,7 +1177,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/xlsx.test.ts src/pptx.test.ts
+          pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/xlsx.test.ts src/pptx.test.ts src/pptx-loading.test.ts
           pnpm --filter @joko/tool-lsp exec vitest run --reporter=verbose src/detection.test.ts src/provider.test.ts src/safety.test.ts src/gitignore.test.ts
           pnpm --filter @joko/adapter-transcription-realtime exec vitest run --reporter=verbose src/provider.test.ts
           pnpm --filter @joko/adapter-transcription-sauc exec vitest run --reporter=verbose src/provider.test.ts -t 'allocates PCM|fences late provider results'
