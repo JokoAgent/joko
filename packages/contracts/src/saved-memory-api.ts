@@ -1,13 +1,16 @@
-import type { MessageInitShape } from "@bufbuild/protobuf";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import { MemorySearchProvidersSchema } from "./gen/joko/v1/settings_pb.js";
 import type {
   MemorySearchProvider, MemorySearchProviders, SetMemorySearchProviderRequestSchema,
   BrowseSavedMemoryRequestSchema, BrowseSavedMemoryResponse, ChangeSavedMemoryRequestSchema, ChangeSavedMemoryResponse,
   ListSavedMemoryScopesResponse, SavedMemoryScope, SavedMemoryEntry, SavedMemoryRead, ListSavedMemoryReadsResponse
 } from "./gen/joko/v1/settings_pb.js";
 
+type ProviderList = Pick<MemorySearchProviders, "sessionId" | "runtimeGeneration" | "revision" | "providers">;
+
 interface SavedMemoryRpc {
-  getMemorySearchProviders?(request: MemorySearchTask, options: { signal: AbortSignal }): Promise<MemorySearchProviders>;
-  setMemorySearchProvider?(request: MessageInitShape<typeof SetMemorySearchProviderRequestSchema>, options: { signal: AbortSignal }): Promise<MemorySearchProviders>;
+  getMemorySearchProviders?(request: MemorySearchTask, options: { signal: AbortSignal }): Promise<ProviderList>;
+  setMemorySearchProvider?(request: MessageInitShape<typeof SetMemorySearchProviderRequestSchema>, options: { signal: AbortSignal }): Promise<ProviderList>;
   listSavedMemoryReads(request: { sessionId: string; runIds: string[] }, options: { signal: AbortSignal }): Promise<ListSavedMemoryReadsResponse>;
   listSavedMemoryScopes(request: {}, options: { signal: AbortSignal }): Promise<ListSavedMemoryScopesResponse>;
   browseSavedMemory(request: MessageInitShape<typeof BrowseSavedMemoryRequestSchema>, options: { signal: AbortSignal }): Promise<BrowseSavedMemoryResponse>;
@@ -31,7 +34,7 @@ export function createSavedMemoryApi(client: SavedMemoryRpc, assertCurrent: (sig
         || change && (state.revision <= change.revision || !state.providers.some(item => item.extensionId === change.source.extensionId
           && item.installationId === change.source.installationId && item.enabled !== change.source.enabled)))
         throw new Error("The original task memory selection could not be verified.");
-      return state;
+      return create(MemorySearchProvidersSchema, state);
     },
     async reads(sessionId: string, runIds: readonly string[], signal: AbortSignal) {
       const byRun = new Map<string, SavedMemoryRead[]>();

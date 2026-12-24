@@ -1970,6 +1970,19 @@ message MemorySearchProviders {
   uint64 revision = 3;
   repeated MemorySearchProvider providers = 4;
 }
+// Keep the original field numbers and wire shape for existing task clients.
+message GetMemorySearchProvidersResponse {
+  string session_id = 1;
+  uint64 runtime_generation = 2;
+  uint64 revision = 3;
+  repeated MemorySearchProvider providers = 4;
+}
+message SetMemorySearchProviderResponse {
+  string session_id = 1;
+  uint64 runtime_generation = 2;
+  uint64 revision = 3;
+  repeated MemorySearchProvider providers = 4;
+}
 message SetMemorySearchProviderRequest {
   string session_id = 1;
   uint64 runtime_generation = 2;

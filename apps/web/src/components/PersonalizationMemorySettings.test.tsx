@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
-import { create } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema, createSavedMemoryApi, MemorySearchProvidersSchema,
+  GetMemorySearchProvidersResponseSchema, SetMemorySearchProviderResponseSchema,
   ListSavedMemoryReadsResponseSchema, ListSavedMemoryScopesResponseSchema, BrowseSavedMemoryResponseSchema } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -92,6 +93,20 @@ it.each(["collapse", "revision", "share selection"] as const)("retires a pending
   await act(async () => finish());
   await render(7n, false);
   expect(document.body.textContent).not.toContain(detail.body);
+});
+
+it("preserves the original task provider receipt for both read and write RPCs", () => {
+  const saved = create(MemorySearchProvidersSchema, { sessionId: "private", runtimeGeneration: 7n, revision: 3n,
+    providers: [{ name: "Library", installationId: "original", extensionId: "plugin", enabled: true }] });
+  const bytes = toBinary(MemorySearchProvidersSchema, saved);
+  const read = fromBinary(GetMemorySearchProvidersResponseSchema, bytes);
+  const written = fromBinary(SetMemorySearchProviderResponseSchema, bytes);
+  expect(toBinary(GetMemorySearchProvidersResponseSchema, read)).toEqual(bytes);
+  expect(toBinary(SetMemorySearchProviderResponseSchema, written)).toEqual(bytes);
+  expect(read.providers).toEqual(saved.providers);
+  expect(written.providers).toEqual(saved.providers);
+  expect(read).toMatchObject({ sessionId: saved.sessionId, runtimeGeneration: 7n, revision: 3n });
+  expect(written).toMatchObject({ sessionId: saved.sessionId, runtimeGeneration: 7n, revision: 3n });
 });
 
 it("rechecks the original task and provider installation after an ambiguous search toggle without resending", async () => {

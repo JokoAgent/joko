@@ -5533,13 +5533,15 @@ export function createConnectServices(application: OrchestratorApplication, proj
     getMemorySearchProviders: (request, context) => {
       authenticate(context);
       if (!application.memorySearchProviders) throw new ConnectError("Memory search providers are unavailable.", Code.Unimplemented);
-      return application.memorySearchProviders.get(request);
+      const { sessionId, runtimeGeneration, revision, providers } = application.memorySearchProviders.get(request);
+      return createProtoMessage(contract.GetMemorySearchProvidersResponseSchema, { sessionId, runtimeGeneration, revision, providers });
     },
     setMemorySearchProvider: (request, context) => {
       authenticate(context);
       context.signal.throwIfAborted();
       if (!application.memorySearchProviders) throw new ConnectError("Memory search providers are unavailable.", Code.Unimplemented);
-      return application.memorySearchProviders.set(request);
+      const { sessionId, runtimeGeneration, revision, providers } = application.memorySearchProviders.set(request);
+      return createProtoMessage(contract.SetMemorySearchProviderResponseSchema, { sessionId, runtimeGeneration, revision, providers });
     },
     listSavedMemoryScopes: async (_request, context) => ({ scopes: await savedMemory(context).scopes(() => { authenticate(context); }, context.signal) }),
     listSavedMemoryReads: (request, context) => {
