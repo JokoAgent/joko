@@ -61,6 +61,39 @@ function syntheticScan() {
 }
 
 describe('session-import 21-harness catalog, safety limits, and deduplication', () => {
+  it('keeps Pi host context out of the title, visible history and handoff without losing images or assistant output', async () => {
+    const homeDir = await makeTempDir();
+    const root = join(homeDir, '.pi', 'agent', 'sessions');
+    await mkdir(root, { recursive: true });
+    const image = { type: 'image', data: 'AA==', mimeType: 'image/png' };
+    const message = (id: string, parentId: string | null, content: unknown, role = 'user') =>
+      ({ type: 'message', id, parentId, message: { role, content } });
+    await writeFile(join(root, 'task.jsonl'), [
+      { type: 'session', id: 'pi-active', cwd: homeDir, version: 3 },
+      message('a', null, '<environment_context>private working directory</environment_context>'),
+      message('b', 'a', '# AGENTS.md instructions for the current project'),
+      message('c', 'b', [{ type: 'text', text: '<heartbeat>private time</heartbeat>' }, image]),
+      message('d', 'c', '<system-reminder>internal policy</system-reminder>\n<user_query>Review the image</user_query>'),
+      message('e', 'd', '<system>literal reply</system>', 'assistant'),
+      message('f', 'e', 'Explain <heartbeat> in this example.'),
+    ].map(row => JSON.stringify(row)).join('\n'));
+    const scan = await scanImportableSessions({
+      homeDir, env: {}, adapters: SOURCE_ADAPTERS.filter(adapter => adapter.id === 'pi'),
+      classifyEnv: { ...defaultClassifyEnv({ homeDir }), tempRoots: [] },
+    });
+    const { candidate, session } = scan.byKey.get('pi:pi-active')!;
+    const messages = await collectParsedSessionMessages(session);
+    expect(messages.map(m => [m.role, m.content])).toEqual([
+      ['user', ''], ['user', 'Review the image'], ['assistant', '<system>literal reply</system>'],
+      ['user', 'Explain <heartbeat> in this example.'],
+    ]);
+    expect(messages[0]).toMatchObject({ images: [{ base64Data: 'AA==', mimeType: 'image/png' }], agentMeta: { uuid: 'c' } });
+    expect(candidate.title).toBe('Review the image');
+    const handoff = buildSessionHandoffContext(messages, { sourceLabel: 'Pi', title: candidate.title });
+    expect(handoff).toContain('Review the image');
+    expect(handoff).not.toMatch(/private time|private working directory|AGENTS\.md|internal policy/);
+  });
+
   it.each([true, false])('imports only explicit local OpenCode image URLs and decodes once (windows=%s)', windows => {
     const file = windows ? 'E:\\app docs\\sample #42 %20.png' : '/app docs/sample #42 %20.png';
     const local = pathToFileURL(file, { windows }).href;

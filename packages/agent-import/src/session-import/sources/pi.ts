@@ -13,11 +13,13 @@ import type {
 } from '../types.js';
 import {
   blocksText,
+  cleanUserText,
   envDir,
   firstNonEmpty,
   hasJokoInjection,
   hasJokoToolCall,
   imageFromUrlOrPath,
+  isInjectedContextText,
   isJokoManagedRoot,
   isRecord,
   makeTitle,
@@ -108,13 +110,18 @@ function piText(content: unknown): string {
     .join('\n\n');
 }
 
+function visibleUserText(raw: string): string {
+  const text = cleanUserText(raw).trim();
+  return isInjectedContextText(text) ? '' : text;
+}
+
 export function parsePiEntry(entry: PiEntry, sdkSessionId: string): NormalizedMessage[] {
   if (entry.type !== 'message' || !isRecord(entry.raw.message)) return [];
   const m = entry.raw.message;
   const createdAt = toMs(entry.raw.timestamp) || toMs(m.timestamp) || Date.now();
   const base = { uuid: entry.id, sdkSessionId };
   if (m.role === 'user') {
-    const text = piText(m.content).trim();
+    const text = visibleUserText(piText(m.content));
     const images = piImages(m.content);
     if (!text && !images.length) return [];
     return [{ key: `${entry.id}-user`, role: 'user', content: text, ...(images.length ? { images } : {}), agentMeta: base, createdAt }];
@@ -187,7 +194,7 @@ async function scan(ctx: ScanContext): Promise<SourceListResult> {
           if (obj.message.role === 'user') {
             const raw = piText(obj.message.content);
             if (!ranByJoko && hasJokoInjection(raw)) ranByJoko = true;
-            if (!title && raw.trim()) title = makeTitle(raw.trim(), '');
+            if (!title && visibleUserText(raw)) title = makeTitle(raw.trim(), '');
           } else if (obj.message.role === 'assistant' && !ranByJoko && hasJokoToolCall(obj.message.content)) {
             ranByJoko = true;
           }
