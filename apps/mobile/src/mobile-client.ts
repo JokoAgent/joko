@@ -16352,7 +16352,8 @@ export class MobileClient {
       try {
         const sets = await this.network.listWorkspaceChangeSets(credential, controls.workspace.workspaceId, controls.sessionId, operationSignal);
         if (!current()) return undefined;
-        const changeSet = mobileMessageChangeSet(sets, controls.workspace.workspaceId, controls.sessionId, controls.source.runId);
+        const changeSet = mobileMessageChangeSet(sets, controls.workspace.workspaceId, controls.sessionId, controls.source.runId,
+          controls.source.rebuildFromHistory === true);
         if (changeSet) {
           const files = await this.network.previewWorkspaceRewind(credential, controls.workspace.workspaceId, changeSet.changeSetId, operationSignal);
           if (!current()) return undefined;

@@ -835,6 +835,12 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.event-projection.test.ts -t 'keeps both history-import markers'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.test.ts -t 'keeps both history-import markers'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-import-manager.test.ts -t 'serializes import deletion|keeps imported tools on the local home|checks the source monitor'
+      - name: Verify message rewind ownership across native replacement
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: |
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.event-projection.test.ts -t 'matches a durable accepted prompt|binds the retained file checkpoint|retains exact opaque'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SessionPane.edit-draft-fail-closed.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'native message rewinds'
       - name: Verify the mobile import receipt opens only a loaded original task
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

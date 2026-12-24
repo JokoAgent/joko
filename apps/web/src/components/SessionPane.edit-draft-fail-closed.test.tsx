@@ -330,6 +330,45 @@ describe("SessionPane dialogue rewind draft recovery", () => {
     expect(document.querySelector('[data-message-rewind-preview="true"]')).toBeNull();
   });
 
+  it.each(["original", "other backend", "other target", "ambiguous", "retired"] as const)(
+    "offers files for a retained message only from its original authorized run (%s)", async mode => {
+      const task = { ...session(), historyRewindAllowed: true, generation: 7n };
+      const manifest = { ...backend(), rewindCapabilityKnown: true, capabilities: new Map(backend().capabilities) };
+      manifest.capabilities.set("workspace.rewind", { name: "workspace.rewind", supported: true, options: [] });
+      const row = { ...completedMessage(), messageId: "stable-prompt", sourceSessionGeneration: 6n,
+        sourceRunOwner: { confirmed: true, sessionId: task.id, backendId: mode === "other backend" ? "former" : task.backendId,
+          targetId: mode === "other target" ? "foreign" : task.targetId, runId: "run" } };
+      const workspace: WorkspaceView = { id: "workspace-one", targetId: task.targetId, name: "Project", kind: "userProject",
+        serverPath: "/workspace", trusted: true, dirty: true, entries: [] };
+      const controller = controllerFor(task, manifest, row, { readDraft: vi.fn(), saveDraft: vi.fn(), navigateSessionBranch: vi.fn() });
+      bindRewindStore(controller);
+      const change = { id: "checkpoint", runId: "run", turnId: "turn", changeCount: 1, completeBaseline: true, gaps: [], capturedAt: 1 };
+      controller.listWorkspaceChangeSets = vi.fn(async () => [change, { ...change, id: "newer",
+        runId: mode === "ambiguous" ? "run" : "another", capturedAt: 2 }]);
+      controller.previewWorkspaceRewind = vi.fn<AppController["previewWorkspaceRewind"]>(async () => ({ id: "preview",
+        changeSetId: "checkpoint", safety: "requiresConfirmation", inversePaths: ["src/main.ts"], gaps: [], conflicts: [], dialogueOnlyAvailable: false }));
+      controller.executeWorkspaceRewind = vi.fn(async () => undefined);
+      const container = mountPane(controller, task, manifest, row, { workspace });
+      await act(async () => undefined);
+      await clickButton(container, "Preview rewind");
+      if (mode === "original" || mode === "retired") {
+        expect(controller.listWorkspaceChangeSets).toHaveBeenCalledWith(workspace.id, task.id);
+        expect(controller.previewWorkspaceRewind).toHaveBeenCalledWith(workspace.id, "checkpoint");
+        expect(document.body.textContent).toContain("src/main.ts");
+        expect(document.body.textContent).toContain("timeline.rewindAtomicBoundary");
+        if (mode === "retired") row.sourceRunOwner.runId = "replaced";
+        await clickButton(document, "timeline.rewindFilesOnly");
+      } else {
+        expect(document.body.textContent).not.toContain("timeline.rewindFilesOnly");
+        expect(controller.previewWorkspaceRewind).not.toHaveBeenCalled();
+        if (mode !== "ambiguous") expect(controller.listWorkspaceChangeSets).not.toHaveBeenCalled();
+      }
+      if (mode === "original") expect(controller.executeWorkspaceRewind).toHaveBeenCalledExactlyOnceWith(workspace.id, "preview", "checkpoint", false);
+      else expect(controller.executeWorkspaceRewind).not.toHaveBeenCalled();
+      expect(controller.navigateSessionBranch).not.toHaveBeenCalled();
+      expect(controller.saveDraft).not.toHaveBeenCalled();
+    });
+
   it.each(["ready", "blocked", "empty", "wrong change set"] as const)(
     "shows only the original file restore plan and keeps it independent of dialogue and the composer (%s)", async mode => {
     const sourceSession = session(), sourceMessage = completedMessage();

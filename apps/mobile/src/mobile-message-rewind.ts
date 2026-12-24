@@ -90,20 +90,24 @@ export function resolveMobileMessageRewindSource(events: readonly Event[], sessi
     || event.identity.targetId && event.identity.targetId !== runtime.session.targetId
     || sourceGeneration === activeGeneration && event.identity.backendId && event.identity.backendId !== runtime.session.backendId)) return undefined;
   const priorRuntime = !!activeGeneration && sourceGeneration > 0n && sourceGeneration < activeGeneration;
+  const completions = events.filter(item => item.identity?.sessionId === sessionId && item.payload?.kind.case === "messageCompleted"
+    && item.payload.kind.value.messageId === payload.value.messageId);
+  // The host publishes a persisted user input as one accepted messageStarted event.
+  const durablePrompt = payload.case === "messageStarted" && start === event && payload.value.userInputAccepted
+    && !!event.identity.runId && payload.value.turnId === event.identity.runId && completions.length === 0;
+  const completedPrompt = payload.case === "messageCompleted" && completions.length === 1
+    && !payload.value.partnerPackageOpening && (!start || !!start.cursor && start.cursor.sequence < event.cursor.sequence);
   const rebuildFromHistory = runtime?.session.historyRewindAllowed === true && runtime.owner?.historyRewindAllowed === true
     && runtime.owner.nativeBinding?.opaqueReference === runtime.session.nativeBinding?.opaqueReference
     && !!runtime.session.nativeBinding?.opaqueReference && runtime.session.nativeBinding.backendId === runtime.session.backendId
     && (priorRuntime || sourceGeneration === activeGeneration && sourceGeneration > 0n
       && lacksNativeRewind(runtime.backend) && lacksNativeRewind(runtime.ownerBackend))
-    && payload.case === "messageCompleted" && event.cursor.sequence > 0n
-    && !payload.value.sharedTaskAuthor && !payload.value.partnerPrivateOrigin && !payload.value.partnerPackageOpening
+    && (durablePrompt || completedPrompt) && event.cursor.sequence > 0n
+    && !payload.value.sharedTaskAuthor && !payload.value.partnerPrivateOrigin
     && !started?.automaticContinuation && !started?.objectiveContinuation && !started?.inputHandoffContinuation
     && !started?.backgroundCommandContinuation && !started?.automationOrigin && !started?.partnerPrivateOrigin
     && !started?.collaborationReportOrigin && !started?.taskMessageOrigin && !started?.sharedTaskAuthor
-    && (!started || [MessageInputDelivery.UNSPECIFIED, MessageInputDelivery.PROMPT].includes(started.inputDelivery))
-    && (!start || !!start.cursor && start.cursor.sequence < event.cursor.sequence)
-    && events.filter(item => item.identity?.sessionId === sessionId && item.payload?.kind.case === "messageCompleted"
-      && item.payload.kind.value.messageId === payload.value.messageId).length === 1;
+    && (!started || [MessageInputDelivery.UNSPECIFIED, MessageInputDelivery.PROMPT].includes(started.inputDelivery));
   if (priorRuntime && !rebuildFromHistory) return undefined;
   const current = payload.value.nativeIdentity; const before = started?.nativeIdentity;
   if (current && before && ["entryId", "parentEntryId"].some((key) => {
@@ -117,6 +121,11 @@ export function resolveMobileMessageRewindSource(events: readonly Event[], sessi
   const target = kind?.case === "nativeEntryId" && validId(kind.value) || kind?.case === "sessionStart" && allowStart ? candidate : undefined;
   const runId = event.identity?.runId || start?.identity?.runId;
   if (event.identity?.runId && start?.identity?.runId && event.identity.runId !== start.identity.runId) return undefined;
+  // A retained prompt may identify a file checkpoint, never a native navigation target.
+  const sameRunOwner = runtime && start?.identity && start.identity.generation === sourceGeneration
+    && start.identity.runId === event.identity.runId
+    && start.identity.backendId === runtime.session.backendId && event.identity.backendId === runtime.session.backendId
+    && start.identity.targetId === runtime.session.targetId && event.identity.targetId === runtime.session.targetId;
   try {
     const draft = started?.userInputAccepted && started.userInput
       ? restoreMobileComposerInput(started.userInput, { sessionId, messageId: payload.value.messageId, eventId: start!.eventId })
@@ -124,14 +133,15 @@ export function resolveMobileMessageRewindSource(events: readonly Event[], sessi
         ? payload.value.blocks.flatMap((block) => block.content.case === "text" ? [block.content.value] : []).join("\n") : "");
     return { eventId, messageId: payload.value.messageId, draft,
       ...(rebuildFromHistory ? { rebuildFromHistory: true as const } : target ? { target: clone(NativeNavigationTargetSchema, target) } : {}),
-      ...(!priorRuntime && runId && validId(runId) ? { runId } : {}), sourceKey: JSON.stringify([eventId, rebuildFromHistory,
+      ...((!priorRuntime || sameRunOwner) && runId && validId(runId) ? { runId } : {}), sourceKey: JSON.stringify([eventId, rebuildFromHistory,
         bytesToHex(sha256(toBinary(EventSchema, event))), start ? bytesToHex(sha256(toBinary(EventSchema, start))) : ""]) };
   } catch { return undefined; }
 }
 
 export function mobileMessageChangeSet(changeSets: readonly WorkspaceChangeSet[], workspaceId: string, sessionId: string,
-  runId: string): WorkspaceChangeSet | undefined {
+  runId: string, requireUnique = false): WorkspaceChangeSet | undefined {
   const matches = changeSets.filter((value) => value.workspaceId === workspaceId && value.sessionId === sessionId && value.runId === runId);
+  if (requireUnique && matches.length > 1) throw new Error("The retained message has multiple Workspace checkpoints.");
   matches.sort((left, right) => {
     const a = left.capturedAt; const b = right.capturedAt;
     return a?.seconds !== b?.seconds ? (a?.seconds ?? 0n) < (b?.seconds ?? 0n) ? 1 : -1 : (b?.nanos ?? 0) - (a?.nanos ?? 0);

@@ -15592,6 +15592,9 @@ function projectTimelineEvent(
         // The v1 user input event carries the durable completed user row.
         ...(kind.value.role === 1 && event.identity?.generation && event.identity.generation > 0n
           ? { sourceSessionGeneration: event.identity.generation } : {}),
+        ...(kind.value.role === 1 && event.identity?.backendId && event.identity.targetId && event.identity.runId
+          ? { sourceRunOwner: { sessionId, backendId: event.identity.backendId, targetId: event.identity.targetId,
+            runId: event.identity.runId, confirmed: userInputAccepted && kind.value.turnId === event.identity.runId } } : {}),
         ...(kind.value.role === 1 && (kind.value.taskMessageOrigin || kind.value.collaborationReportOrigin
           || kind.value.automaticContinuation || rawAutomationOrigin || kind.value.partnerPrivateOrigin
           || kind.value.inputDelivery !== ProtoMessageInputDelivery.UNSPECIFIED && inputDelivery === undefined)
@@ -15736,12 +15739,17 @@ function projectTimelineEvent(
         if (item !== undefined && item.id === kind.value.messageId) {
           const finalText = completedMessageText(kind.value.blocks);
           const attachments = completedMessageAttachments(kind.value.blocks);
+          const origin = item.sourceRunOwner;
+          const sameRun = origin && origin.sessionId === sessionId && event.identity?.generation === item.sourceSessionGeneration
+            && origin.backendId === event.identity?.backendId && origin.targetId === event.identity.targetId
+            && origin.runId === event.identity.runId;
           items[index] = {
             ...item,
             messageId: kind.value.messageId,
             streaming: false,
             sourceEventId: event.eventId,
             sourceSessionGeneration: event.identity?.generation && event.identity.generation > 0n ? event.identity.generation : undefined,
+            sourceRunOwner: sameRun ? { ...origin, confirmed: true } : undefined,
             ...timelineNativeMessageIdentity(event, item),
             ...(item.userInputAccepted === true || kind.value.blocks.length === 0 ? {} : { text: finalText, attachments })
           };

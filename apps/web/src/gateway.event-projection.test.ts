@@ -2946,6 +2946,35 @@ describe("incremental event projection", () => {
     }
   });
 
+  it.each([["run", true], ["another", false]] as const)(
+    "matches a durable accepted prompt to the original file run (%s)", (turnId, confirmed) => {
+      const raw = create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } });
+      const owner = { sessionId: "session-1", backendId: "backend", targetId: "target", runId: "run" };
+      const prompt = create(EventSchema, { eventId: "prompt", identity: { ...owner, generation: 7n },
+        cursor: { generation: 1n, sequence: 1n }, payload: { kind: { case: "messageStarted", value: {
+          messageId: "user", role: MessageRole.USER, userInputAccepted: true, turnId,
+          userInput: { parts: [{ content: { case: "text", value: "Hello" } }] }
+        } } } });
+      const row = projectSnapshotEvent(raw, mapSnapshot(raw), prompt).snapshot.timelineBySession.get("session-1")![0]!;
+      expect(row.sourceRunOwner).toEqual({ ...owner, confirmed });
+    });
+
+  it.each(["original", "generation", "backendId", "targetId", "runId"] as const)(
+    "binds the retained file checkpoint to matching prompt events (%s)", field => {
+      const raw = create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } });
+      const owner = { sessionId: "session-1", backendId: "backend", targetId: "target", runId: "run" };
+      const identity = { ...owner, generation: 7n };
+      const started = create(EventSchema, { eventId: "started", identity, cursor: { generation: 1n, sequence: 1n },
+        payload: { kind: { case: "messageStarted", value: { messageId: "prompt", role: MessageRole.USER } } } });
+      const first = projectSnapshotEvent(raw, mapSnapshot(raw), started);
+      const completed = create(EventSchema, { eventId: "completed", cursor: { generation: 1n, sequence: 2n },
+        identity: field === "original" ? identity : { ...identity, [field]: field === "generation" ? 8n : "different" },
+        payload: { kind: { case: "messageCompleted", value: { messageId: "prompt", role: MessageRole.USER } } } });
+      const row = projectSnapshotEvent(first.rawSnapshot, first.snapshot, completed).snapshot.timelineBySession.get("session-1")![0]!;
+      expect(row.sourceEventId).toBe("completed");
+      expect(row.sourceRunOwner).toEqual(field === "original" ? { ...owner, confirmed: true } : undefined);
+    });
+
   it("retains exact opaque message entry boundaries from the Backend-neutral event payload", () => {
     const raw = create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } });
     const started = create(EventSchema, {

@@ -16349,6 +16349,87 @@ describe("native message rewinds", () => {
     return f;
   }
 
+  it.each(["unaccepted", "unrelated turn", "automatic", "duplicate"] as const)(
+    "rejects a retained prompt without a unique accepted user turn (%s)", async mode => {
+      const f = historyRewindFixture();
+      const accepted = f.state.events[0]!;
+      accepted.identity!.backendId = "backend";
+      if (accepted.payload?.kind.case !== "messageStarted") throw new Error("Missing accepted input.");
+      accepted.payload.kind.value.turnId = mode === "unrelated turn" ? "another" : accepted.identity!.runId;
+      accepted.payload.kind.value.userInputAccepted = mode !== "unaccepted";
+      accepted.payload.kind.value.automaticContinuation = mode === "automatic";
+      f.state.events = mode === "duplicate" ? [accepted, create(EventSchema, { ...accepted, eventId: "another" })] : [accepted];
+      const app = client(f.network, memoryStorage(credential).storage);
+      await app.start();
+      expect(app.taskMessageRewindControls(accepted.eventId)).toBeUndefined();
+      expect(f.network.listWorkspaceChangeSets).not.toHaveBeenCalled();
+      expect(f.network.submit).not.toHaveBeenCalled();
+    });
+
+  it.each(["dialogue", "files"] as const)("uses the durable accepted prompt without a synthetic completion for retained %s", async mode => {
+    const f = historyRewindFixture();
+    const accepted = f.state.events[0]!;
+    accepted.identity!.backendId = "backend";
+    if (accepted.payload?.kind.case !== "messageStarted") throw new Error("Missing accepted input.");
+    accepted.payload.kind.value.turnId = accepted.identity!.runId;
+    f.state.events = [accepted];
+    const saved = memoryStorage(credential);
+    const drafts = memoryDraftStores();
+    const app = client(f.network, saved.storage, undefined, undefined, undefined, undefined, drafts);
+    await app.start();
+    const controls = app.taskMessageRewindControls(accepted.eventId)!;
+    expect(controls).toMatchObject({ canDialogue: true, canFiles: true,
+      source: { rebuildFromHistory: true, eventId: accepted.eventId, runId: "round-run" } });
+    expect(controls.source.target).toBeUndefined();
+    const preview = (await app.loadTaskMessageRewindPreview(controls.authorityKey, accepted.eventId, new AbortController().signal))!;
+    vi.mocked(f.network.submit).mockImplementationOnce(async (_credential, id, mutation) => {
+      if (mode === "files") expect(mutation.payload).toMatchObject({ case: "executeWorkspaceRewind",
+        value: { previewId: "preview", changeSetId: "checkpoint", confirmFileRestore: true, allowDialogueOnly: false } });
+      else {
+        expect(mutation.payload).toMatchObject({ case: "navigateSessionBranch", value: { sourceMessageId: "rewind-message",
+          sourceEventId: accepted.eventId, rebuildFromHistory: true } });
+        f.advance();
+        f.state.source.nativeBinding!.opaqueReference = "rebuilt";
+        return f.inPlaceReceipt(id, mutation);
+      }
+      return f.operation(id, mode);
+    });
+    await expect(app.commitTaskMessageRewind(preview, mode, new AbortController().signal)).resolves.toEqual({ kind: "rewound", mode });
+    expect(f.network.submit).toHaveBeenCalledOnce();
+    expect(saved.pending()).toEqual([]);
+  });
+
+  it.each(["original", "other start", "other target", "ambiguous"] as const)(
+    "restores a retained run only with a matching workspace and event pair (%s)", async mode => {
+      const f = historyRewindFixture();
+      for (const event of f.state.events) event.identity!.backendId = "backend";
+      if (mode === "other start") f.state.events[0]!.identity!.backendId = "former";
+      if (mode === "other target") f.state.events[0]!.identity!.targetId = "different";
+      if (mode === "ambiguous") f.network.listWorkspaceChangeSets = vi.fn(async () => ["checkpoint", "next"].map((id, index) =>
+        create(WorkspaceChangeSetSchema, { workspaceId: f.workspace.workspaceId, sessionId: "session",
+          changeSetId: id, runId: "round-run", capturedAt: { seconds: BigInt(index + 1) } })));
+      vi.mocked(f.network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => {
+        expect(mutation).toMatchObject({ preconditions: [{ expectedGeneration: 8n, expectedRevision: { value: 9n } }],
+          payload: { case: "executeWorkspaceRewind", value: { workspaceId: f.workspace.workspaceId, previewId: "preview",
+            changeSetId: "checkpoint", confirmFileRestore: true, allowDialogueOnly: false } } });
+        return f.operation(operationId, "files");
+      });
+      const app = client(f.network, memoryStorage(credential).storage);
+      await app.start();
+      const value = await preview(app);
+      expect(value.controls).toMatchObject({ canDialogue: true, source: { rebuildFromHistory: true } });
+      if (mode === "original") {
+        expect(value.files?.changeSetId).toBe("checkpoint");
+        await expect(app.commitTaskMessageRewind(value, "files", new AbortController().signal)).resolves.toEqual({ kind: "rewound", mode: "files" });
+        expect(f.network.submit).toHaveBeenCalledOnce();
+        expect(app.state.detail!.sessions[0]!.nativeBinding!.runtimeGeneration).toBe(8n);
+      } else {
+        expect(value.files).toBeUndefined();
+        expect(f.network.previewWorkspaceRewind).not.toHaveBeenCalled();
+        expect(f.network.submit).not.toHaveBeenCalled();
+      }
+    });
+
   it.each(["cross-generation", "no-native-rewind"] as const)(
     "submits an authorized %s history rewind without replaying the input or changing the existing draft", async path => {
       const f = historyRewindFixture(path === "cross-generation" ? 7n : 8n);

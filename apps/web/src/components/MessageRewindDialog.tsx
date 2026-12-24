@@ -7,7 +7,7 @@ import type { Translator } from "./types.js";
 import { Button, Modal, Pill, Spinner } from "./ui.js";
 
 export interface MessageRewindPreviewState {
-  readonly historyOnly?: boolean;
+  readonly history?: boolean;
   readonly checkOnly?: boolean;
   readonly loadingFiles: boolean;
   readonly preview?: WorkspaceRewindPreviewView;
@@ -37,16 +37,18 @@ export function MessageRewindDialog({ open, state, t, onClose, onDialogueOnly, o
       setBusy(undefined);
     }
   };
-  const historyOnly = state.historyOnly === true;
-  const filesExecutable = !historyOnly && state.preview !== undefined && canRestoreRewindFiles(state.preview);
+  const history = state.history === true;
+  const historyOnly = history && (state.checkOnly || state.preview === undefined);
+  const showFiles = !historyOnly || (!state.checkOnly && state.filePreviewError !== undefined);
+  const filesExecutable = !state.checkOnly && state.preview !== undefined && canRestoreRewindFiles(state.preview);
   return (
     <Modal open={open} title={t("timeline.rewindTitle")} description={t(historyOnly ? "timeline.historyRewindTitle" : "timeline.rewindDescription")} size="large" onClose={busy === undefined ? onClose : () => undefined}>
       <div className="message-rewind-preview" data-message-rewind-preview="true">
         <section className="message-rewind-preview__dialogue">
           <MessagesSquare aria-hidden="true" />
-          <div><strong>{t(historyOnly ? "timeline.rewindDialogueOnly" : "timeline.rewindDialogueTitle")}</strong><p>{t(historyOnly ? "timeline.historyRewindBody" : "timeline.rewindDialogueBody")}</p></div>
+          <div><strong>{t(history ? "timeline.rewindDialogueOnly" : "timeline.rewindDialogueTitle")}</strong><p>{t(history ? "timeline.historyRewindBody" : "timeline.rewindDialogueBody")}</p></div>
         </section>
-        {!historyOnly && <section className="message-rewind-preview__files">
+        {showFiles && <section className="message-rewind-preview__files">
           <FileDiff aria-hidden="true" />
           <div>
             <strong>{t("timeline.rewindFilesTitle")}</strong>
@@ -66,7 +68,7 @@ export function MessageRewindDialog({ open, state, t, onClose, onDialogueOnly, o
         <div className="modal__actions">
           <Button disabled={busy !== undefined} onClick={onClose}>{t("common.cancel")}</Button>
           {!historyOnly && state.preview !== undefined && <Button tone="danger" disabled={!filesExecutable || busy !== undefined} onClick={() => { void run("files", onFilesOnly); }}>{busy === "files" && <Spinner label={t("common.working")} />}{t("timeline.rewindFilesOnly")}</Button>}
-          <Button tone={historyOnly && !state.checkOnly ? "danger" : "secondary"} disabled={busy !== undefined} onClick={() => { void run("dialogue", onDialogueOnly); }}>{busy === "dialogue" ? <Spinner label={t("common.working")} /> : <RotateCcw aria-hidden="true" />}{t(state.checkOnly ? "timeline.checkRewind" : "timeline.rewindDialogueOnly")}</Button>
+          <Button tone={history && !state.checkOnly ? "danger" : "secondary"} disabled={busy !== undefined} onClick={() => { void run("dialogue", onDialogueOnly); }}>{busy === "dialogue" ? <Spinner label={t("common.working")} /> : <RotateCcw aria-hidden="true" />}{t(state.checkOnly ? "timeline.checkRewind" : "timeline.rewindDialogueOnly")}</Button>
         </div>
       </div>
     </Modal>

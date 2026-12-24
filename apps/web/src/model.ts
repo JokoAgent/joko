@@ -1808,6 +1808,9 @@ export interface TimelineItemView {
   readonly sourceEventId?: string;
   /** Owning runtime generation of that event, not the service cursor generation. */
   readonly sourceSessionGeneration?: bigint;
+  /** Confirmed by the persisted accepted prompt or matching start and completion identities. */
+  readonly sourceRunOwner?: { readonly sessionId: string; readonly backendId: string; readonly targetId: string;
+    readonly runId: string; readonly confirmed: boolean };
   readonly historyRewindExcluded?: true;
   /** Opaque native entry identity when the generated event contract supplied one. */
   readonly nativeEntryId?: string;
