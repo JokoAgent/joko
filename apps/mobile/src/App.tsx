@@ -9740,6 +9740,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       onSetPlanMode={(authorityKey, enabled) => client.setTaskPlanMode(authorityKey, enabled)}
       onError={setLocalError} />
     <MobileContextSheet visible={contextVisible && (contextControls !== undefined || objectiveApi !== undefined || collaborationApi !== undefined)} locale={locale}
+      memorySearch={memoryApi?.searchProviders && session?.nativeBinding && session.sessionId === state.selectedId && !workerReadOnly
+        ? { api: memoryApi, sessionId: session.sessionId, runtimeGeneration: session.nativeBinding.runtimeGeneration,
+          owner: JSON.stringify([memoryApi.ownerKey, session.sessionId, String(session.nativeBinding.runtimeGeneration)]) } : undefined}
       controls={contextControls} busy={state.busy || contextPending} colors={colors}
       objectiveApi={objectiveApi} onObjective={objectiveApi === undefined ? undefined : () => {
         if (draftIdentityRef.current) objectiveDraftLease.current = { identity: draftIdentityRef.current, draft: composerDraftRef.current, ownerKey: objectiveApi.ownerKey };

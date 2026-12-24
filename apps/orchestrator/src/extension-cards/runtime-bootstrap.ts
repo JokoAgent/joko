@@ -72,8 +72,23 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
       const controller = new AbortController();
       calls.set(callId, controller);
       try {
-        const verdict = await handler({ ...input, signal: controller.signal });
+        const search = type === "will-search-memory";
+        const verdict = await handler({ ...(search ? input.search : input), signal: controller.signal });
         if (!verdict || typeof verdict !== "object") return { action: "allow" };
+        if (search) {
+          if (verdict.action !== "memories" || !Array.isArray(verdict.entries) || verdict.entries.length > 50) return { action: "allow" };
+          const entries = [];
+          let size = 0;
+          for (const item of verdict.entries) {
+            if (!item || entries.length >= 50) return { action: "allow" };
+            const { id, title, content, type } = item;
+            if (typeof id !== "string" || id.length > 128 || typeof title !== "string" || title.length > 256
+              || typeof content !== "string" || (size += content.length) > 32768
+              || type !== undefined && !["user", "project", "reference", "feedback"].includes(type)) return { action: "allow" };
+            entries.push({ id, title, content, type });
+          }
+          return { action: "memories", entries };
+        }
         if (verdict.action === "block") return { action: "block", reason: typeof verdict.reason === "string" ? verdict.reason.slice(0, 512) : undefined };
         if (verdict.action === "rewrite" && typeof verdict.text === "string") return { action: "rewrite", text: verdict.text.slice(0, 16_000) };
         if (verdict.action === "render" && typeof verdict.html === "string" && verdict.html.length <= 128 * 1024) {

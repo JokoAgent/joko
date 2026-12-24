@@ -5530,6 +5530,17 @@ export function createConnectServices(application: OrchestratorApplication, proj
     return new SavedMemory(dependencies.store, dependencies.makerMemory);
   };
   const settings = {
+    getMemorySearchProviders: (request, context) => {
+      authenticate(context);
+      if (!application.memorySearchProviders) throw new ConnectError("Memory search providers are unavailable.", Code.Unimplemented);
+      return application.memorySearchProviders.get(request);
+    },
+    setMemorySearchProvider: (request, context) => {
+      authenticate(context);
+      context.signal.throwIfAborted();
+      if (!application.memorySearchProviders) throw new ConnectError("Memory search providers are unavailable.", Code.Unimplemented);
+      return application.memorySearchProviders.set(request);
+    },
     listSavedMemoryScopes: async (_request, context) => ({ scopes: await savedMemory(context).scopes(() => { authenticate(context); }, context.signal) }),
     listSavedMemoryReads: (request, context) => {
       authenticate(context);

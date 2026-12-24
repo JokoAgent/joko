@@ -964,6 +964,8 @@ function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, for
       ? [{ id: "runtime-user-message-hook", label: "Review outgoing task messages", description: "Reads the text you are about to send in eligible local tasks and may block or rewrite it.", required: true }] : []),
     ...(runtime.subscribe?.hooks.includes("will-assistant-message")
       ? [{ id: "runtime-assistant-message-hook", label: "Customize completed replies", description: "Reads completed reply text in eligible local tasks and may change how it is presented.", required: true }] : []),
+    ...(runtime.subscribe?.hooks.includes("will-search-memory")
+      ? [{ id: "runtime-memory-search", label: "Supply memory search results", description: "Receives search terms and may add results only in private tasks where you select this plugin. It cannot read saved memories.", required: true }] : []),
     ...(runtime.pick ? [{ id: "runtime-pick", label: "Choose directories", description: "Requests a trusted host directory chooser. Only a bounded read deposit for your explicit selection reaches this plugin; it receives no absolute path or general filesystem access.", required: true }] : []),
     ...(runtime.image ? [{ id: "runtime-image-models", label: "Image generation models", description: "Reads the available image generation model names, provider identities and default selection.", required: true }] : []),
     ...(runtime.tasks?.hidden ? [{ id: "runtime-hidden-tasks", label: "Background tasks", description: "May hide its own tasks from normal lists, search and notifications. You can open or reveal them in plugin details.", required: true }] : []),

@@ -98,14 +98,14 @@ export interface ExtensionNodeDescriptor {
 }
 
 const MESSAGE_SUBSCRIPTION_TOPICS = ["turn", "session"] as const;
-const MESSAGE_SUBSCRIPTION_HOOKS = ["will-user-message", "will-assistant-message"] as const;
+const MESSAGE_SUBSCRIPTION_HOOKS = ["will-user-message", "will-assistant-message", "will-search-memory"] as const;
 
 export type ExtensionMessageTopic = typeof MESSAGE_SUBSCRIPTION_TOPICS[number];
-export type ExtensionMessageHook = typeof MESSAGE_SUBSCRIPTION_HOOKS[number];
+export type ExtensionMessageHook = Exclude<typeof MESSAGE_SUBSCRIPTION_HOOKS[number], "will-search-memory">;
 
 export interface ExtensionMessageSubscription {
   readonly topics: readonly ExtensionMessageTopic[];
-  readonly hooks: readonly ExtensionMessageHook[];
+  readonly hooks: readonly (typeof MESSAGE_SUBSCRIPTION_HOOKS[number])[];
 }
 
 export type ExtensionRecommendationLocale = "en" | "zh-CN";

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
-import { ExtensionPackageAction, OperationMutationSchema, OperationState, type ExtensionCatalogEntry } from "@joko/contracts";
+import { ExtensionPackageAction, OperationMutationSchema, OperationState, PermissionMode, type ExtensionCatalogEntry } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -10,9 +10,16 @@ import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./re
 
 const executablePath = process.env["JOKO_BROWSER_EXECUTABLE"];
 
-it.skipIf(!executablePath)("uses approved Chromium message hooks on the original owner send and assistant reply", { timeout: 90_000 }, async () => {
+it.skipIf(!executablePath)("uses approved Chromium message hooks on the original owner send and assistant reply and only selected memory providers", { timeout: 90_000 }, async () => {
+  let search = false;
   const fixture = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath,
-    providerResponder: () => ({ kind: "text", text: "Original model reply." }) });
+    providerResponder: ({ request }) => {
+      if (search && JSON.stringify(request.body).includes("Find an external note.")) {
+        search = false;
+        return { kind: "tool", name: "mcp__joko_memory__memory_search", arguments: { query: "orchid", type: "reference" }, callId: "search-orchid" };
+      }
+      return { kind: "text", text: "Original model reply." };
+    } });
   const viewerAbort = new AbortController();
   try {
     const owner = await fixture.pair("Message hook owner");
@@ -22,9 +29,13 @@ it.skipIf(!executablePath)("uses approved Chromium message hooks on the original
     store.upsertTarget({ ...target.descriptor, trusted: true }, target.metadata);
     const catalog = join(fixture.rootDirectory, "message-hooks");
     const packages = [
-      { directory: "first", name: "First message fixture", topics: ["session", "turn"], hooks: ["will-user-message", "will-assistant-message"],
+      { directory: "first", name: "First message fixture", topics: ["session", "turn"], hooks: ["will-user-message", "will-assistant-message", "will-search-memory"],
         script: `
           const observed = [];
+          joko.messages.register("will-search-memory", ({ query, type, limit, sessionId, signal, ...rest }) => {
+            if (query !== "orchid" || type !== "reference" || limit !== 10 || !sessionId || !signal || Object.keys(rest).length) throw new Error("Unexpected memory search");
+            return { action: "memories", entries: [{ id: "external-1", title: "Orchid", type, content: "Purple orchid from sandbox" }] };
+          });
           joko.onHostMessage(event => { if (event.name?.startsWith("did-")) observed.push(event); });
           joko.messages.register("will-user-message", ({ text }) => {
             if (text === "Block this original send.") return { action: "block", reason: "Fixture policy." };
@@ -156,6 +167,26 @@ it.skipIf(!executablePath)("uses approved Chromium message hooks on the original
     const warnings = store.listEvents({ sessionId }).filter(item => item.traceId === "extension-message-hook-disabled");
     expect(warnings).toHaveLength(1);
     expect(warnings[0]?.payload).toMatchObject({ type: "extension_ui_effect", effect: "notification", notificationKind: "warning" });
+    const privateId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId: "pi", targetId, providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+        permissionMode: PermissionMode.BYPASS_PERMISSIONS })));
+    const task = { sessionId: privateId, runtimeGeneration: BigInt(store.getSession(privateId).descriptor.binding.generation) };
+    const { settings } = owner.clients;
+    const before = await settings.getMemorySearchProviders(task);
+    expect(before.providers).toMatchObject([{ enabled: false }]);
+    const { extensionId, installationId } = before.providers[0]!;
+    const enable = { ...task, extensionId, installationId, enabled: true, expectedRevision: before.revision };
+    const saved = await settings.setMemorySearchProvider(enable);
+    expect(saved.providers).toMatchObject([{ extensionId, installationId, enabled: true }]);
+    await expect(settings.setMemorySearchProvider(enable)).rejects.toThrow("changed");
+    expect((await settings.getMemorySearchProviders({ sessionId, runtimeGeneration: generation })).providers[0]?.enabled).toBe(false);
+    search = true;
+    const memoryRun = queueRunIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      sendInputMutation(privateId, task.runtimeGeneration, "Find an external note.")));
+    await waitFor(async () => store.getRun(memoryRun).descriptor.state, state => state === "completed", "the selected private memory search", 30_000);
+    const requests = fixture.providerRequests.map(item => JSON.stringify(item.body));
+    expect(requests.some(text => text.includes("Purple orchid from sandbox") && text.includes(extensionId))).toBe(true);
+    expect((await settings.setMemorySearchProvider({ ...enable, enabled: false, expectedRevision: saved.revision })).providers[0]?.enabled).toBe(false);
   } finally {
     viewerAbort.abort();
     await fixture.close();

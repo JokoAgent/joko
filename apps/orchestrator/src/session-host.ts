@@ -20847,7 +20847,9 @@ export class SessionHost {
     // A guest's one-off approval never establishes a reusable reading audience.
     // Even an owner turn in a previously shared task must get its own full read.
     const newMemory = toolName === "memory_write" && !projectMemoryRequest && (args["mode"] === undefined || args["mode"] === "create");
-    const privateMemoryOwner = ordinary && !guestMemory && !workerMemoryHome && memoryAccess && (toolName === "memory_read" || newMemory)
+    const privateSearch = toolName === "memory_search" && repositoryMemory && personalMemory && !projectMemoryRequest
+      && args["scope"] === undefined && args["type"] !== "digest";
+    const privateMemoryOwner = ordinary && !guestMemory && !workerMemoryHome && memoryAccess && (toolName === "memory_read" || newMemory || privateSearch)
       ? () => {
         try {
           const connectionId = this.#store.getOperation(memoryAccess.sourceOperationId).connectionId;
@@ -20858,7 +20860,7 @@ export class SessionHost {
       } : undefined;
     const admission = { assertCurrent: guard,
       ...(sharingAction ? { taskSharingAction: sharingAction } : {}),
-      ...(privateMemoryOwner && toolName === "memory_read" ? { privateMemoryReader: privateMemoryOwner } : {}),
+      ...(privateMemoryOwner && (toolName === "memory_read" || privateSearch) ? { privateMemoryReader: privateMemoryOwner } : {}),
       ...(privateMemoryOwner && newMemory ? { canListRecentMemory: () => {
         if (!privateMemoryOwner() || !ordinaryProject()) return false;
         const action = projectMemoryPolicy(this.#store, target, serverId, "memory_list");

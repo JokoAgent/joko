@@ -9,6 +9,7 @@ import { OperationalStore } from "@joko/store";
 import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { SavedMemory } from "./saved-memory.js";
+import { ExtensionMemorySearch } from "./extension-memory-search.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MAKER_MEMORY_SETTING_KEY, MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
@@ -707,6 +708,72 @@ describe("MakerMemoryController", () => {
     expect(prompt.match(new RegExp("描".repeat(66), "gu"))).toHaveLength(11);
     expect(Buffer.byteLength(indexText())).toBe(4_097);
     expect(prompt).not.toContain("FOREIGN-INDEX"); expect(prompt).not.toContain("PRIVATE-DIGEST");
+  });
+
+  it("interleaves only elected providers with private owner memory results and retires a late selection", async () => {
+    const { memory, store, directory } = createFixture();
+    store.upsertTarget({ ...store.getTarget("target-a").descriptor, workspaceRoot: directory });
+    const task = { sessionId: "session-a", runtimeGeneration: 1n };
+    const local = memory.write("target-a", { kind: "project", name: "local", title: "Checklist", description: "Local", body: "Private" });
+    const personal = memory.personal.write({ kind: "user", name: "personal", title: "Checklist", description: "Personal", body: "Private" });
+    const entry = { id: "external", title: "Remote", content: "Extra material", type: "project" };
+    const search = vi.fn(async () => [entry, { ...entry, id: "other", type: "feedback" }]);
+    const source = { name: "Notes", extensionId: "notes", installationId: "original", assertCurrent: vi.fn(), search };
+    const providers = new ExtensionMemorySearch(store, (id, generation) => id === task.sessionId && generation === 1n ? "target-a" : undefined,
+      () => [source], text => text.replace("confidential", "hidden"));
+    const bridge = new MakerMemoryBridgeProvider(memory, { auxiliary: vi.fn(), redact: value => value,
+      searchProviders: (...args) => providers.search(...args) });
+    const context: BridgeToolCallContext = { sessionId: task.sessionId, targetId: "target-a", generation: 1, localProductScope: true,
+      personalMemory: true, repositoryMemory: true, assertCurrent: vi.fn(), memorySearchOwner: () => "owner" };
+    const run = async (args = {}, owner = context) =>
+      (await bridge.callTool("memory_search", { query: "Checklist", ...args }, undefined, owner)).structuredContent;
+    expect(await run()).toMatchObject({ count: 2 });
+    const enable = create(contract.SetMemorySearchProviderRequestSchema, { ...task, extensionId: source.extensionId,
+      installationId: source.installationId, enabled: true });
+    expect(providers.get(task).providers[0]?.enabled).toBe(false);
+    expect(() => providers.set({ ...enable, runtimeGeneration: 2n })).toThrow("changed");
+    const saved = providers.set(enable);
+    expect(saved.providers[0]?.enabled).toBe(true);
+    expect(() => providers.set(enable)).toThrow("changed");
+    for (const args of [{ scope: "user" }, { scope: "project" }, { type: "digest" }, { query: "confidential" }]) await run(args);
+    await run({}, { ...context, memorySearchOwner: () => undefined });
+    expect(search).not.toHaveBeenCalled();
+    expect(await run({ limit: 3 })).toMatchObject({ count: 3, hits: [{ id: local.id },
+      { ...entry, sourcePlugin: { id: "notes", name: "Notes" } }, { id: personal.id }] });
+    expect(search).toHaveBeenCalledWith({ sessionId: task.sessionId, query: "Checklist", limit: 3 }, expect.any(AbortSignal), expect.any(Function));
+    expect(await run({ type: "project" })).toMatchObject({ count: 2, hits: [{ id: local.id }, { id: entry.id }] });
+    search.mockRejectedValueOnce(new Error("plugin unavailable"));
+    expect(await run()).toMatchObject({ count: 2 });
+    search.mockResolvedValueOnce([entry, entry]).mockResolvedValueOnce([{ ...entry, content: "confidential" }]);
+    expect(await run()).toMatchObject({ count: 2 });
+    expect(await run()).toMatchObject({ count: 2 });
+    search.mockImplementationOnce(async () => {
+      providers.set({ ...enable, enabled: false, expectedRevision: saved.revision });
+      return [entry];
+    });
+    expect(await run()).toMatchObject({ count: 2, hits: [{ id: local.id }, { id: personal.id }] });
+    expect(providers.get(task).providers[0]?.enabled).toBe(false);
+    providers.set({ ...enable, expectedRevision: providers.get(task).revision });
+    source.installationId = "replacement";
+    expect(providers.get(task).providers[0]?.enabled).toBe(false);
+    expect(await run()).toMatchObject({ count: 2 });
+  });
+
+  it("shares the provider search budget across installations without splitting a code point", async () => {
+    const { store } = createFixture();
+    const task = { sessionId: "session-a", runtimeGeneration: 1n };
+    const sources = ["x".repeat(32_766), "y🌍"].map((content, index) => ({
+      name: "Notes", extensionId: String(index), installationId: "plugin-" + index, assertCurrent: vi.fn(),
+      search: async () => [{ id: "same", title: "Title", content }]
+    }));
+    const providers = new ExtensionMemorySearch(store, () => "target-a", () => sources, text => text);
+    for (const source of sources) providers.set(create(contract.SetMemorySearchProviderRequestSchema, {
+      ...task, extensionId: source.extensionId, installationId: source.installationId, enabled: true,
+      expectedRevision: providers.get(task).revision
+    }));
+    const results = await providers.search({ sessionId: task.sessionId, query: "Title", limit: 10 }, 1, undefined, vi.fn());
+    expect(results).toMatchObject({ truncated: true, hits: [{ sourcePlugin: { id: "0" } },
+      { sourcePlugin: { id: "1" }, truncated: true, content: "y" }] });
   });
 
   it("ranks personal and project memory on one scale before applying the tool limit", async () => {

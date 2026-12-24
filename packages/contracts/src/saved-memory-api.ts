@@ -1,10 +1,13 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type {
+  MemorySearchProvider, MemorySearchProviders, SetMemorySearchProviderRequestSchema,
   BrowseSavedMemoryRequestSchema, BrowseSavedMemoryResponse, ChangeSavedMemoryRequestSchema, ChangeSavedMemoryResponse,
   ListSavedMemoryScopesResponse, SavedMemoryScope, SavedMemoryEntry, SavedMemoryRead, ListSavedMemoryReadsResponse
 } from "./gen/joko/v1/settings_pb.js";
 
 interface SavedMemoryRpc {
+  getMemorySearchProviders?(request: MemorySearchTask, options: { signal: AbortSignal }): Promise<MemorySearchProviders>;
+  setMemorySearchProvider?(request: MessageInitShape<typeof SetMemorySearchProviderRequestSchema>, options: { signal: AbortSignal }): Promise<MemorySearchProviders>;
   listSavedMemoryReads(request: { sessionId: string; runIds: string[] }, options: { signal: AbortSignal }): Promise<ListSavedMemoryReadsResponse>;
   listSavedMemoryScopes(request: {}, options: { signal: AbortSignal }): Promise<ListSavedMemoryScopesResponse>;
   browseSavedMemory(request: MessageInitShape<typeof BrowseSavedMemoryRequestSchema>, options: { signal: AbortSignal }): Promise<BrowseSavedMemoryResponse>;
@@ -17,6 +20,19 @@ export function createSavedMemoryApi(client: SavedMemoryRpc, assertCurrent: (sig
       throw new Error("The project changed. Reload its saved memories.");
   }
   return {
+    async searchProviders(task: MemorySearchTask, signal: AbortSignal, change?: { revision: bigint; source: MemorySearchProvider }) {
+      assertCurrent(signal);
+      if (!client.getMemorySearchProviders || !client.setMemorySearchProvider) throw new Error("Memory search providers are unavailable.");
+      const state = change ? await client.setMemorySearchProvider({ ...task, expectedRevision: change.revision,
+        extensionId: change.source.extensionId, installationId: change.source.installationId, enabled: !change.source.enabled }, { signal })
+        : await client.getMemorySearchProviders(task, { signal });
+      assertCurrent(signal);
+      if (state.sessionId !== task.sessionId || state.runtimeGeneration !== task.runtimeGeneration
+        || change && (state.revision <= change.revision || !state.providers.some(item => item.extensionId === change.source.extensionId
+          && item.installationId === change.source.installationId && item.enabled !== change.source.enabled)))
+        throw new Error("The original task memory selection could not be verified.");
+      return state;
+    },
     async reads(sessionId: string, runIds: readonly string[], signal: AbortSignal) {
       const byRun = new Map<string, SavedMemoryRead[]>();
       const unique = [...new Set(runIds)];
@@ -65,7 +81,43 @@ export function createSavedMemoryApi(client: SavedMemoryRpc, assertCurrent: (sig
   };
 }
 type Api = ReturnType<typeof createSavedMemoryApi>;
-export type SavedMemoryApi = Omit<Api, "reads"> & Partial<Pick<Api, "reads">>;
+export type SavedMemoryApi = Omit<Api, "reads" | "searchProviders"> & Partial<Pick<Api, "reads" | "searchProviders">>;
+
+export type MemorySearchTask = { sessionId: string; runtimeGeneration: bigint };
+export type MemorySearchSelection = {
+  state?: MemorySearchProviders;
+  pending: boolean;
+  failed: boolean;
+  request(source?: MemorySearchProvider): void;
+};
+
+/** Mount for one connection and task generation. A lost write reply requires a fresh read, never another toggle. */
+export function watchMemorySearchSelection(api: SavedMemoryApi, task: MemorySearchTask, update: (next: MemorySearchSelection) => void) {
+  const abort = new AbortController();
+  let state: MemorySearchProviders | undefined, pending = false;
+  const request = async (source?: MemorySearchProvider) => {
+    if (abort.signal.aborted || pending || source && !state?.providers.includes(source)) return;
+    pending = true;
+    update({ ...(state ? { state } : {}), pending, failed: false, request });
+    try {
+      state = await api.searchProviders?.(task, abort.signal, source && state ? { source, revision: state.revision } : undefined);
+    } catch { state = undefined; }
+    pending = false;
+    if (!abort.signal.aborted) update({ ...(state ? { state } : {}), pending, failed: !state, request });
+  };
+  void request();
+  return () => abort.abort();
+}
+
+export function memorySearchLabels(zh: boolean) {
+  return zh ? {
+    title: "记忆搜索插件", description: "所选插件会收到本任务中未限定范围的记忆搜索词，可向模型补充结果。不会发送本地记忆内容。",
+    failed: "无法确认插件设置，请重新读取。", reload: "重新读取", empty: "此任务没有可用的记忆搜索插件。", pending: "正在读取插件设置…"
+  } : {
+    title: "Memory search plugins", description: "Selected plugins receive search terms for unscoped memory searches in this task and can supply results to the model. Local memory contents stay private.",
+    failed: "Could not confirm the plugin settings. Reload to check.", reload: "Reload", empty: "No memory search plugins are available for this task.", pending: "Checking plugin settings…"
+  };
+}
 
 export function sameSavedMemoryRead(a: SavedMemoryRead, b: SavedMemoryRead): boolean {
   return !!a.scope && !!b.scope && a.runId === b.runId && a.entryId === b.entryId

@@ -892,7 +892,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.partner-learning.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/timeline.partner-learning.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/GlobalMemoryTidySettings.test.tsx src/components/PersonalizationMemorySettings.test.tsx src/local-state.drafts.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/global-memory-tidy-settings.log"
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileSettingsScreen.test.tsx src/mobile-client.test.ts -t 'only shows the last completed assistant|retires the reply memory detail|original project and entry revision|retires the saved memory page|original saved memory switch receipt|confirms the saved memory setting'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileSettingsScreen.test.tsx src/mobile-client.test.ts -t 'only shows the last completed assistant|retires the reply memory detail|original project and entry revision|retires the saved memory page|original saved memory switch receipt|confirms the saved memory setting|retires a memory search plugin'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/global-memory-tidy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/global-memory-tidy-native.log"
       - name: Check listener shutdown, busy SessionHost cleanup and Pi snapshot model identity
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

@@ -5,7 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  CapabilitySupport, ExternalSessionImportItemSchema, ExternalSessionImportJobSchema, MemorySettingsSchema, SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema,
+  CapabilitySupport, ExternalSessionImportItemSchema, ExternalSessionImportJobSchema, MemorySettingsSchema, MemorySearchProvidersSchema, SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema,
   ScanExternalSessionsResponseSchema,
   ConnectionSchema,
   ConnectionState,
@@ -49,6 +49,7 @@ import type { MobileUpdateControllerState } from "./mobile-update-controller";
 import type { MobilePushControllerState } from "./mobile-push-controller";
 import { MobileWallpaperStore } from "./mobile-wallpaper";
 import { MobileMemoryReadsFooter, useMobileMemoryReads } from "./MobileMemoryReadsFooter";
+import { MobileMemorySearch } from "./MobileContextSheet";
 import type { TimelineRow } from "./timeline";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -560,6 +561,30 @@ describe("MobileSettingsScreen", () => {
     expect(active?.aborted).toBe(true);
     await act(async () => { late.resolve([create(SavedMemoryEntrySchema, { entryId: "note", body: "Private" })]); });
     expect(container.textContent).toBe("");
+  });
+
+  it("retires a memory search plugin toggle with the original task generation", async () => {
+    const task = { sessionId: "task", runtimeGeneration: 7n };
+    const before = create(MemorySearchProvidersSchema, { ...task, revision: 3n,
+      providers: [{ name: "Library", extensionId: "plugin", installationId: "original", enabled: false }] });
+    const late = deferred<typeof before>();
+    const searchProviders = vi.fn().mockResolvedValueOnce(before).mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(create(MemorySearchProvidersSchema, { sessionId: "task", runtimeGeneration: 8n }));
+    const api = { searchProviders, change: vi.fn(), browse: vi.fn(), scopes: vi.fn() };
+    const container = document.createElement("div");
+    root = createRoot(container);
+    const render = (generation: bigint) => act(async () => root!.render(<MobileMemorySearch key={String(generation)}
+      sessionId="task" runtimeGeneration={generation} api={api} locale="en" colors={colors} disabled={false} />));
+    await render(7n);
+    await act(async () => { button(container, "Library").click(); });
+    const [, signal, change] = searchProviders.mock.calls[1]!;
+    expect(change).toEqual({ revision: 3n, source: before.providers[0] });
+    expect(signal.aborted).toBe(false);
+    await render(8n);
+    expect(signal.aborted).toBe(true);
+    await act(async () => late.resolve(create(MemorySearchProvidersSchema, { ...task, revision: 4n,
+      providers: [{ ...before.providers[0]!, enabled: true }] })));
+    expect(container.textContent).not.toContain("Library");
   });
 
   it("retires the reply memory detail when the same project ID changes revision", async () => {

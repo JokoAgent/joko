@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { JSX, KeyboardEvent } from "react";
 import {
   Archive,
+  BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -34,6 +35,7 @@ import { peerWorktreeArchiveBlocker } from "../worktree-removal-preflight.js";
 export interface SessionHeaderActionsMenuProps {
   readonly guestOnly?: boolean;
   readonly onSharing?: () => void;
+  readonly memorySearch?: { label: string; open(): void };
   readonly onLeaveSharing?: () => void;
   readonly session: SessionView;
   readonly projectTargets: readonly TargetView[];
@@ -70,6 +72,7 @@ export interface SessionHeaderActionsMenuProps {
 export function SessionHeaderActionsMenu({
   guestOnly = false,
   onSharing,
+  memorySearch,
   onLeaveSharing,
   session,
   projectTargets,
@@ -270,6 +273,7 @@ export function SessionHeaderActionsMenu({
         </>}
       </> : <>
         {onSharing !== undefined && <button data-task-sharing-manage type="button" role="menuitem" onClick={() => run(onSharing)}><ExternalLink aria-hidden="true" />{t("taskSharing.manage")}</button>}
+        {memorySearch && <button type="button" role="menuitem" onClick={() => run(memorySearch.open)}><BookOpen aria-hidden />{memorySearch.label}</button>}
         {!session.archived && <button type="button" role="menuitem" onClick={() => run(onPin)}>
           <Pin aria-hidden="true" />
           {session.pinned ? t("session.unpin") : t("session.pin")}

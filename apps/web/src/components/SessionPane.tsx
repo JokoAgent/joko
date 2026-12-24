@@ -4,7 +4,8 @@ import { taskSourceKey } from "../task-sharing.js";
 import { resolveModelSpeed } from "../model-speed.js";
 import { McpAppTimelineProvider } from "./McpAppCard.js";
 import { DesktopMessageReadAloudProvider } from "./DesktopMessageReadAloud.js";
-import { richMediaWorkspacePath, decodeModelSpeed } from "@joko/contracts";
+import { richMediaWorkspacePath, decodeModelSpeed, memorySearchLabels, type SavedMemoryApi } from "@joko/contracts";
+import { MemorySearchDialog } from "./MemorySearchDialog.js";
 import { ExtensionCardTimelineProvider } from "./ExtensionCard.js";
 import { ExtensionMailReaderProvider } from "./ExtensionMailReader.js";
 import { selectableTaskModelGroupConfig } from "@joko/contracts";
@@ -371,6 +372,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const [backgroundStopError, setBackgroundStopError] = useState<string>();
   const [collaborationOpen, setCollaborationOpen] = useState(false);
   const [sharingOpen, setSharingOpen] = useState(false);
+  const [memorySearch, setMemorySearch] = useState<{ owner: string; api: SavedMemoryApi }>();
   const [modelRuntimeControl, setModelRuntimeControl] = useState<{
     readonly sessionId: string; readonly ownerKey: string; readonly control: import("@joko/contracts").TaskShareRuntimeControl;
   }>();
@@ -1083,6 +1085,10 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const shareableMessages = useMemo(() => shareableTimelineMessages(visibleTimeline), [visibleTimeline]);
   const shareableMessageIds = useMemo(() => shareableMessages.map((item) => item.id), [shareableMessages]);
   const currentShareSelection = shareSelection?.sessionId === session.id ? shareSelection : undefined;
+  const memorySearchOwner = !guest && !reviewReadOnly && !session.archived && !session.remoteWorkspace && !currentShareSelection
+    && controller.savedMemoryApi && controller.state.connectionState === "connected"
+    ? JSON.stringify([timelineResourceOwnerKey, controller.state.connectionGeneration, session.generation.toString()]) : undefined;
+  useLayoutEffect(() => { if (memorySearch && memorySearch.owner !== memorySearchOwner) setMemorySearch(undefined); }, [memorySearch, memorySearchOwner]);
   const queuedMessageWork = queue.some((item) => item.sessionId === session.id && !["completed", "cancelled", "failed"].includes(item.state));
   const messageActionsIdle = session.state === "idle" && !queuedMessageWork;
   const messageRewindAvailable = !reviewReadOnly && !sideChatRuntimeReadOnly && backend?.capabilities.get("session.rewind")?.supported === true;
@@ -2965,6 +2971,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
             guestOnly={guest}
             onLeaveSharing={guest ? onArchive : undefined}
             onSharing={!guest && controller.taskSharing !== undefined ? () => setSharingOpen(true) : undefined}
+            memorySearch={memorySearchOwner ? { label: memorySearchLabels(controller.state.effectiveLocale === "zh-CN").title,
+              open: () => setMemorySearch({ owner: memorySearchOwner, api: controller.savedMemoryApi!() }) } : undefined}
             session={session}
             projectTargets={sessionProjectTargets}
             movingProject={movingSessionProject}
@@ -3367,6 +3375,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       <ExtensionWidgets widgets={extensionWidgets.filter((widget) => widget.placement === "belowEditor")} label={t("a11y.extensionWidgets")} />
       </div>
 
+      {memorySearch && memorySearch.owner === memorySearchOwner && <MemorySearchDialog key={memorySearch.owner}
+        sessionId={session.id} runtimeGeneration={session.generation} api={memorySearch.api}
+        zh={controller.state.effectiveLocale === "zh-CN"} onClose={() => setMemorySearch(undefined)} />}
       <Modal open={!guest && sharingOpen} title={t("taskSharing.manage")} onClose={() => setSharingOpen(false)}>
         <TaskSharingSettings key={`${controller.state.activeProfile?.id}:${session.id}:${controller.state.connectionGeneration}`} controller={controller} t={t} sessionId={session.id} />
       </Modal>

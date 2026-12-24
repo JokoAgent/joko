@@ -673,6 +673,7 @@ export interface OrchestratorApplication {
   readonly extensionDirectoryPicker?: ExtensionDirectoryPicker;
   readonly extensionCards?: ExtensionCardsManager;
   readonly extensionMessageHooks?: Pick<ExtensionCardRuntime, "hasMessageHook" | "screenMessage" | "publishSessionLifecycle">;
+  readonly memorySearchProviders?: ExtensionCardRuntime["memorySearch"];
   readonly extensionNetwork?: ExtensionNetworkSettings;
   readonly extensionOAuth?: ExtensionOAuthSettings;
   readonly extensionTasks?: ExtensionTasks;
@@ -1661,6 +1662,7 @@ export async function createOrchestratorApplication(
   };
   let auxiliaryTextForMemory: AuxiliaryTextRouting | undefined;
   const unregisterMakerMemoryBridge = mcpRouter.registerBridgeToolProvider(new MakerMemoryBridgeProvider(makerMemory, {
+    searchProviders: (...args) => extensionCardRuntime?.memorySearch.search(...args),
     auxiliary: () => {
       if (auxiliaryTextForMemory === undefined) throw new Error("The auxiliary model route is unavailable.");
       return auxiliaryTextForMemory;
@@ -4741,6 +4743,7 @@ export async function createOrchestratorApplication(
     extensionDirectoryPicker,
     extensionCards,
     extensionMessageHooks: extensionCardRuntime,
+    memorySearchProviders: extensionCardRuntime.memorySearch,
     extensionNetwork,
     extensionOAuth,
     extensionTasks,

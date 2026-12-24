@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memorySearchLabels, watchMemorySearchSelection, type MemorySearchSelection, type MemorySearchTask, type SavedMemoryApi } from "@joko/contracts";
 import {
   Modal,
   Pressable,
@@ -37,6 +38,7 @@ export function MobileContextSheet({
   onClose,
   onCompact,
   onError,
+  memorySearch,
   objectiveApi,
   onObjective,
   onCollaboration
@@ -49,6 +51,7 @@ export function MobileContextSheet({
   readonly onClose: () => void;
   readonly onCompact: (authorityKey: string) => Promise<MobileCompactOutcome | undefined>;
   readonly onError: (message: string) => void;
+  readonly memorySearch?: MemorySearchTask & { api: SavedMemoryApi; owner: string };
   readonly objectiveApi?: MobileObjectiveApi;
   readonly onObjective?: () => void;
   readonly onCollaboration?: () => void;
@@ -139,6 +142,8 @@ export function MobileContextSheet({
             <Text style={[styles.rowLabel, styles.flex, { color: colors.ink }]}>{mobileMessage(locale, "objective.title")}</Text>
             <Text style={[styles.caption, { color: colors.muted }]}>{objective.objective ? mobileMessage(locale, `objective.${objective.objective.status}`) : "›"}</Text>
           </Pressable>}
+          {visible && !confirmation && memorySearch && <MobileMemorySearch key={memorySearch.owner}
+            {...memorySearch} colors={colors} locale={locale} disabled={disabled} />}
           {confirmation
             ? <CompactConfirmationView confirmation={confirmation} disabled={disabled} colors={colors} locale={locale}
                 onCancel={() => setConfirmation(undefined)} onConfirm={() => void confirmCompact()} />
@@ -148,6 +153,33 @@ export function MobileContextSheet({
       </SafeAreaView>
     </View>
   </Modal>;
+}
+
+export function MobileMemorySearch({ api, sessionId, runtimeGeneration, colors, locale, disabled }: MemorySearchTask & {
+  api: SavedMemoryApi; colors: MobileInteractionSheetColors; locale: MobileSupportedLocale; disabled: boolean;
+}) {
+  const [selection, setSelection] = useState<MemorySearchSelection>();
+  useLayoutEffect(() => watchMemorySearchSelection(api, { sessionId, runtimeGeneration }, setSelection), [api, sessionId, runtimeGeneration]);
+  const zh = locale === "zh-CN", labels = memorySearchLabels(zh);
+  if (!selection || !selection.failed && !selection.state?.providers.length) return null;
+  return <View style={[styles.noticeCard, { borderColor: colors.border }]}>
+    <Text style={[styles.rowLabel, { color: colors.ink }]}>{labels.title}</Text>
+    <Text style={[styles.caption, { color: colors.muted }]}>{selection.failed ? labels.failed : labels.description}</Text>
+    {selection.failed && <Pressable accessibilityRole="button" disabled={disabled} onPress={() => selection.request()}>
+      <Text style={[styles.value, { color: colors.accent }]}>{labels.reload}</Text>
+    </Pressable>}
+    {selection.state?.providers.map(source => <Pressable key={source.installationId} accessibilityRole="switch"
+      accessibilityLabel={source.name} accessibilityState={{ checked: source.enabled, disabled: disabled || selection.pending }}
+      disabled={disabled || selection.pending} style={[styles.settingRow, { borderColor: colors.border }]} onPress={() => selection.request(source)}>
+      <View style={styles.flex}>
+        <Text style={[styles.rowLabel, { color: colors.ink }]}>{source.name}</Text>
+        <Text style={[styles.caption, { color: colors.muted }]}>{source.extensionId}</Text>
+      </View>
+      <Text style={[styles.caption, { color: source.enabled ? colors.accent : colors.muted }]}>
+        {source.enabled ? zh ? "已开启" : "On" : zh ? "已关闭" : "Off"}
+      </Text>
+    </Pressable>)}
+  </View>;
 }
 
 function ContextDetails({ controls, disabled, feedback, colors, locale, onCompact }: {

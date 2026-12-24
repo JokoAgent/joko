@@ -301,6 +301,7 @@ export interface NativeBridgeToolAdmission {
 
 /** Product scope authenticated from the durable Session binding, never from tool arguments. */
 export interface BridgeToolCallContext {
+  readonly memorySearchOwner?: NativeBridgeToolAdmission["privateMemoryReader"];
   readonly taskSharingAction?: NativeBridgeToolAdmission["taskSharingAction"];
   readonly canListRecentMemory?: NativeBridgeToolAdmission["canListRecentMemory"];
   /** Only a fully projected inline result can seed the private read cache. */
@@ -1644,6 +1645,9 @@ export class McpRouter {
                 && input.serverId === MAKER_MEMORY_PROVIDER_ID && input.toolName === "memory_read" ? {
                   onPartnerMemoryRead: (accept: (output: unknown) => void) => { confirmMemoryRead = output => { guard(); accept(output); }; }
                 } : {}),
+              ...(!input.hostedExecutor && grant.productScope && admission?.privateMemoryReader
+                && input.serverId === MAKER_MEMORY_PROVIDER_ID && input.toolName === "memory_search"
+                ? { memorySearchOwner: admission.privateMemoryReader } : {}),
               ...(!input.hostedExecutor && grant.productScope && admission?.privateMemoryReader
                 && input.serverId === MAKER_MEMORY_PROVIDER_ID && input.toolName === "memory_read" ? {
                   memoryReadReceipt: {

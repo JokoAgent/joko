@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { create } from "@bufbuild/protobuf";
-import { SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema, createSavedMemoryApi,
+import { SavedMemoryScopeSchema, SavedMemoryEntrySchema, SavedMemoryReadSchema, createSavedMemoryApi, MemorySearchProvidersSchema,
   ListSavedMemoryReadsResponseSchema, ListSavedMemoryScopesResponseSchema, BrowseSavedMemoryResponseSchema } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ import type { SavedMemoryApi } from "../saved-memory.js";
 import { PersonalizationMemorySettings } from "./PersonalizationMemorySettings.js";
 import { SavedMemoryDialog } from "./SavedMemoryDialog.js";
 import { MemoryReadsFooter, useMemoryReads } from "./MemoryReadsFooter.js";
+import { MemorySearchDialog } from "./MemorySearchDialog.js";
 
 const roots: Root[] = [];
 
@@ -91,6 +92,30 @@ it.each(["collapse", "revision", "share selection"] as const)("retires a pending
   await act(async () => finish());
   await render(7n, false);
   expect(document.body.textContent).not.toContain(detail.body);
+});
+
+it("rechecks the original task and provider installation after an ambiguous search toggle without resending", async () => {
+  const task = { sessionId: "private", runtimeGeneration: 7n };
+  const source = { name: "Library", installationId: "original", extensionId: "plugin" };
+  const state = (enabled: boolean, installationId: string) => create(MemorySearchProvidersSchema, { ...task,
+    revision: enabled ? 4n : 3n, providers: [{ ...source, enabled, installationId }] });
+  const setMemorySearchProvider = vi.fn(async () => state(true, "different"));
+  const getMemorySearchProviders = vi.fn().mockResolvedValueOnce(state(false, "original")).mockResolvedValueOnce(state(true, "original"));
+  const api = createSavedMemoryApi({ getMemorySearchProviders, setMemorySearchProvider, listSavedMemoryScopes: vi.fn(),
+    listSavedMemoryReads: vi.fn(), browseSavedMemory: vi.fn(), changeSavedMemory: vi.fn() }, signal => signal.throwIfAborted());
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container); roots.push(root);
+  await act(async () => root.render(<MemorySearchDialog {...task} zh={false} api={api} onClose={vi.fn()} />));
+  const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Library"]');
+  expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+  await act(async () => toggle()!.click());
+  expect(setMemorySearchProvider).toHaveBeenCalledWith({ ...task, expectedRevision: 3n, extensionId: "plugin", installationId: "original", enabled: true },
+    { signal: expect.any(AbortSignal) });
+  expect(toggle()).toBeNull();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Could not confirm");
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
+  expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+  expect(setMemorySearchProvider).toHaveBeenCalledTimes(1);
 });
 
 async function openSavedEditor() {

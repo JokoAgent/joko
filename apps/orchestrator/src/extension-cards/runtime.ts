@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { ExtensionUsageSubject, OperationalStore, PersistedEvent } from "@joko/store";
+import { ExtensionMemorySearch } from "../extension-memory-search.js";
 import type { ExtensionCatalogManager } from "../extension-catalog.js";
 import { parseExtensionRoutingData } from "../extension-settings.js";
 import type { PiResourceManager } from "../resource-manager.js";
@@ -142,7 +143,30 @@ export class ExtensionCardRuntime {
   readonly #assistantHooks = new Set<string>();
   readonly #network: ExtensionNetwork | undefined;
   readonly #files = new ExtensionFileDeposits();
+  readonly memorySearch: ExtensionMemorySearch;
   constructor(private readonly options: Options) {
+    this.memorySearch = new ExtensionMemorySearch(options.store, (id, generation) => options.subscriptionTarget?.(id, generation),
+      targetId => this.#messageHookAuthorities("will-search-memory", targetId).map(authority => {
+        const { extensionId, resourceId, discoveredRevision, extensionEntry, packageName, packageVersion } = authority.surface;
+        const installationId = createHash("sha256").update(JSON.stringify([targetId, extensionId, resourceId, discoveredRevision,
+          extensionEntry, packageName, packageVersion, authority.approvedAt, authority.runtime])).digest("hex");
+        return { extensionId, name: authority.name, installationId,
+          assertCurrent: () => {
+            if (this.#capture(extensionId).key !== authority.key || options.projects?.enabledForTarget(extensionId, targetId) === false)
+              throw new Error("The selected memory search plugin changed.");
+          },
+          search: async (search, deadline, assertCurrent) => {
+            const instance = await this.#prepareMessageHook(authority, deadline);
+            if (!instance || deadline.aborted || instance.messageHooksPending >= 8) return;
+            const guard = () => { this.#assert(instance); assertCurrent(); };
+            guard();
+            const result = await this.#invokeHook(instance, deadline, guard, { type: "will-search-memory", search });
+            guard();
+            if (result && typeof result === "object" && "action" in result && result.action === "memories" && "entries" in result)
+              return result.entries;
+          }
+        };
+      }), options.redact);
     if (options.fetch && options.resolveCredential) this.#network = new ExtensionNetwork({ fetch: options.fetch, resolveCredential: options.resolveCredential, redact: options.redact,
       files: this.#files, ...(options.connections ? { connections: options.connections } : {}), ...(options.oauth ? { oauth: options.oauth } : {}), ...(options.media ? { media: options.media } : {}) });
   }
@@ -898,7 +922,7 @@ export class ExtensionCardRuntime {
     return this.#messageHookAuthorities(type, targetId).length > 0;
   }
 
-  #messageHookAuthorities(type: ExtensionMessageHook, targetId: string): Authority[] {
+  #messageHookAuthorities(type: ExtensionMessageHook | "will-search-memory", targetId: string): Authority[] {
     if (this.#stopped) return [];
     const authorities: Authority[] = [];
     for (const extension of this.options.catalog.snapshot().entries) {
@@ -932,6 +956,32 @@ export class ExtensionCardRuntime {
     }
   }
 
+  async #invokeHook(instance: Instance, deadline: AbortSignal, guard: () => void, input: Readonly<Record<string, unknown>>) {
+    instance.messageHooksPending++;
+    let page: Page | undefined;
+    const callId = randomUUID();
+    const signal = AbortSignal.any([deadline, instance.abort.signal]);
+    let rejectWait: () => void = () => {};
+    const interrupted = new Promise<never>((_, reject) => {
+      rejectWait = () => reject(new Error("The original extension message hook expired."));
+      signal.addEventListener("abort", rejectWait, { once: true });
+    });
+    try {
+      return await Promise.race([interrupted, (async () => {
+        page = await this.#ensure(instance);
+        guard();
+        signal.throwIfAborted();
+        return page.evaluate(payload => (window as unknown as { __jokoRuntime: { message: (input: unknown) => Promise<unknown> } })
+          .__jokoRuntime.message(payload), { callId, ...input });
+      })()]);
+    } finally {
+      signal.removeEventListener("abort", rejectWait);
+      instance.messageHooksPending--;
+      if (signal.aborted) void page?.evaluate(id => (window as unknown as { __jokoRuntime: { cancel(id: string): void } })
+        .__jokoRuntime.cancel(id), callId).catch(() => undefined);
+    }
+  }
+
   async screenMessage(input: { readonly type: ExtensionMessageHook; readonly sessionId: string; readonly text: string;
     readonly assertCurrent: () => void }): Promise<ExtensionMessageVerdict> {
     input.assertCurrent();
@@ -954,24 +1004,9 @@ export class ExtensionCardRuntime {
         this.options.projects?.assertEnabledForSession(instance.authority.surface.extensionId, input.sessionId);
       };
       try { guard(); } catch { continue; }
-      instance.messageHooksPending++;
-      let page: Page | undefined;
-      const callId = randomUUID();
-      const signal = AbortSignal.any([deadline, instance.abort.signal]);
-      let rejectWait: () => void = () => {};
-      const interrupted = new Promise<never>((_, reject) => {
-        rejectWait = () => reject(new Error("The original extension message hook expired."));
-        signal.addEventListener("abort", rejectWait, { once: true });
-      });
       try {
-        const value = await Promise.race([interrupted, (async () => {
-          page = await this.#ensure(instance);
-          guard();
-          input.assertCurrent();
-          signal.throwIfAborted();
-          return page.evaluate(payload => (window as unknown as { __jokoRuntime: { message: (input: unknown) => Promise<unknown> } })
-            .__jokoRuntime.message(payload), { callId, type: input.type, sessionId: input.sessionId, text: currentText });
-        })()]);
+        const value = await this.#invokeHook(instance, deadline, () => { guard(); input.assertCurrent(); },
+          { type: input.type, sessionId: input.sessionId, text: currentText });
         guard();
         input.assertCurrent();
         const verdict = value !== null && typeof value === "object" && !Array.isArray(value)
@@ -1001,11 +1036,6 @@ export class ExtensionCardRuntime {
         try { guard(); } catch { continue; }
         instance.messageHookFailures++;
         if (instance.messageHookFailures === 3) this.#notifyMessageHookDisabled(instance, input.sessionId);
-      } finally {
-        signal.removeEventListener("abort", rejectWait);
-        instance.messageHooksPending--;
-        if (signal.aborted) void page?.evaluate(id => (window as unknown as { __jokoRuntime: { cancel(id: string): void } })
-          .__jokoRuntime.cancel(id), callId).catch(() => undefined);
       }
     }
     input.assertCurrent();
