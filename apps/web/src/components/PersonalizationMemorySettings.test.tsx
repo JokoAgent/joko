@@ -64,6 +64,35 @@ it("deduplicates confirmed turn reads, rechecks the owner and opens only the ori
   expect(container.textContent).not.toContain("Read 1 memory");
 });
 
+it.each(["collapse", "revision", "share selection"] as const)("retires a pending reply memory when the visible receipt changes (%s)", async reason => {
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container); roots.push(root);
+  const scope = create(SavedMemoryScopeSchema, { targetId: "project", targetRevision: 7n });
+  const row = create(SavedMemoryReadSchema, { runId: "run", scope, entryId: "entry", title: "Original" });
+  const detail = create(SavedMemoryEntrySchema, { entryId: "entry", title: row.title, kind: "project", revision: 1n, body: "Retired contents" });
+  let finish!: () => void, signal!: AbortSignal;
+  const api: SavedMemoryApi = {
+    scopes: async () => [scope], reads: async () => new Map([["run", [row]]]), change: vi.fn(),
+    browse: async (_, __, current) => {
+      signal = current;
+      return new Promise(resolve => { finish = () => resolve([detail]); });
+    }
+  };
+  const render = (revision: bigint, readOnly: boolean) => act(async () => root.render(<MemoryReadsFooter
+    loaded={{ owner: "owner", api, reads: new Map([["run", [{ ...row, scope: { ...scope, targetRevision: revision } }]]]) }}
+    sessionId="task" runId="run" zh={false} readOnly={readOnly} />));
+  await render(7n, false);
+  await act(async () => { container.querySelector("button")!.click(); });
+  await act(async () => { container.querySelector<HTMLButtonElement>("li button")!.click(); });
+  expect(signal.aborted).toBe(false);
+  if (reason === "collapse") await act(async () => { container.querySelector("button")!.click(); });
+  else await render(reason === "revision" ? 8n : 7n, reason === "share selection");
+  expect(signal.aborted).toBe(true);
+  await act(async () => finish());
+  await render(7n, false);
+  expect(document.body.textContent).not.toContain(detail.body);
+});
+
 async function openSavedEditor() {
   const container = document.createElement("div"); document.body.append(container);
   const root = createRoot(container); roots.push(root);

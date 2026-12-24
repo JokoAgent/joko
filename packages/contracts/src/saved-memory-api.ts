@@ -67,11 +67,15 @@ export function createSavedMemoryApi(client: SavedMemoryRpc, assertCurrent: (sig
 type Api = ReturnType<typeof createSavedMemoryApi>;
 export type SavedMemoryApi = Omit<Api, "reads"> & Partial<Pick<Api, "reads">>;
 
+export function sameSavedMemoryRead(a: SavedMemoryRead, b: SavedMemoryRead): boolean {
+  return !!a.scope && !!b.scope && a.runId === b.runId && a.entryId === b.entryId
+    && a.scope.targetId === b.scope.targetId && a.scope.targetRevision === b.scope.targetRevision;
+}
+
 /** Recheck the turn before opening its original entry. An identical title is not an identity. */
 export async function openSavedMemoryRead(api: SavedMemoryApi, sessionId: string, read: SavedMemoryRead, signal: AbortSignal) {
   const rows = await api.reads?.(sessionId, [read.runId], signal);
-  const current = rows?.get(read.runId)?.find(row => row.entryId === read.entryId && row.scope
-    && row.scope.targetId === read.scope?.targetId && row.scope.targetRevision === read.scope?.targetRevision);
+  const current = rows?.get(read.runId)?.find(row => sameSavedMemoryRead(row, read));
   if (!current?.scope) throw new Error("The memory is no longer available for this turn.");
   const [detail] = await api.browse(current.scope, { case: "entryId", value: current.entryId }, signal);
   if (!detail || detail.entryId !== current.entryId || detail.body === undefined) throw new Error("The selected saved memory is unavailable.");

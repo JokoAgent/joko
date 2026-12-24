@@ -562,6 +562,27 @@ describe("MobileSettingsScreen", () => {
     expect(container.textContent).toBe("");
   });
 
+  it("retires the reply memory detail when the same project ID changes revision", async () => {
+    const scope = create(SavedMemoryScopeSchema, { targetId: "project", targetRevision: 7n });
+    const read = create(SavedMemoryReadSchema, { runId: "run", scope, entryId: "note", title: "Preference" });
+    const api: MobileSavedMemoryApi = { ownerKey: "node", settings: vi.fn(), setEnabled: vi.fn(), change: vi.fn(), scopes: vi.fn(),
+      reads: async () => new Map([["run", [read]]]),
+      browse: async () => [create(SavedMemoryEntrySchema, { entryId: "note", title: "Preference", body: "Old project details" })] };
+    const container = document.createElement("div");
+    root = createRoot(container);
+    const render = (targetRevision: bigint) => act(async () => root!.render(<MobileMemoryReadsFooter
+      loaded={{ owner: "node", sessionId: "task", api, reads: new Map([["run", [{ ...read, scope: { ...scope, targetRevision } }]]]) }}
+      runId="run" locale="en" colors={colors} />));
+    await render(7n);
+    await act(async () => { button(container, "Read 1 memory").click(); });
+    await act(async () => { button(container, "Preference · Project").click(); });
+    expect(container.textContent).toContain("Old project details");
+    await render(8n);
+    expect(container.textContent).not.toContain("Old project details");
+    await render(7n);
+    expect(container.textContent).not.toContain("Old project details");
+  });
+
   it("keeps the original project and entry revision when editing and deleting saved memories", async () => {
     const personal = create(SavedMemoryScopeSchema, { count: 1 });
     const project = create(SavedMemoryScopeSchema, { targetId: "repo", targetRevision: 7n, count: 1,

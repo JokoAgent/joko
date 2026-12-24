@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BookOpen, ChevronDown, ChevronRight } from "lucide-react";
-import { memoryReadLabel, openSavedMemoryRead, partnerMemoryMessages, type SavedMemoryApi, type SavedMemoryRead } from "@joko/contracts";
+import { memoryReadLabel, openSavedMemoryRead, partnerMemoryMessages, sameSavedMemoryRead, type SavedMemoryApi, type SavedMemoryRead } from "@joko/contracts";
 import { SavedMemoryDialog } from "./SavedMemoryDialog.js";
 import "./memory-reads.css";
 
@@ -33,14 +33,20 @@ export function MemoryReadsFooter({ loaded, sessionId, runId, zh, readOnly }: {
 }) {
   const rows = loaded.reads.get(runId);
   const [expanded, setExpanded] = useState(false);
+  const [selected, setSelected] = useState<SavedMemoryRead>();
   const [opened, setOpened] = useState<{ api: SavedMemoryApi; initial: Awaited<ReturnType<typeof openSavedMemoryRead>> }>();
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
   useLayoutEffect(() => () => request.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (!selected || (expanded && !readOnly && rows?.some(row => sameSavedMemoryRead(row, selected)))) return;
+    request.current?.abort(); request.current = undefined;
+    setSelected(undefined); setOpened(undefined); setFailed(false); setBusy(false);
+  }, [expanded, readOnly, rows, selected]);
   const open = async (row: SavedMemoryRead) => {
     if (request.current || readOnly) return;
     const abort = new AbortController();
-    request.current = abort; setBusy(true); setFailed(false);
+    request.current = abort; setSelected(row); setBusy(true); setFailed(false);
     try {
       const detail = await openSavedMemoryRead(loaded.api, sessionId, row, abort.signal);
       if (!abort.signal.aborted) setOpened({ api: loaded.api, initial: detail });
@@ -61,6 +67,7 @@ export function MemoryReadsFooter({ loaded, sessionId, runId, zh, readOnly }: {
       </li>;
     })}</ul>}
     {failed && <span role="alert">{partnerMemoryMessages(zh ? "zh-CN" : "en").missing}</span>}
-    {!readOnly && opened && <SavedMemoryDialog api={opened.api} zh={zh} initial={opened.initial} onClose={() => setOpened(undefined)} />}
+    {!readOnly && opened && <SavedMemoryDialog api={opened.api} zh={zh} initial={opened.initial}
+      onClose={() => { setSelected(undefined); setOpened(undefined); }} />}
   </div>;
 }

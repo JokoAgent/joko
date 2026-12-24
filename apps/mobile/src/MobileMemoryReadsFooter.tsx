@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
-import { memoryReadLabel, openSavedMemoryRead, partnerMemoryMessages, type SavedMemoryRead } from "@joko/contracts";
+import { memoryReadLabel, openSavedMemoryRead, partnerMemoryMessages, sameSavedMemoryRead, type SavedMemoryRead } from "@joko/contracts";
 import type { MobileSavedMemoryApi } from "./mobile-client";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileMarkdownColors } from "./mobile-markdown-rich-html";
@@ -42,17 +42,23 @@ export function MobileMemoryReadsFooter({ loaded, runId, locale, colors }: {
   loaded: Loaded; runId: string; locale: MobileSupportedLocale; colors: MobileMarkdownColors;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [selected, setSelected] = useState<SavedMemoryRead>();
   const [opened, setOpened] = useState<Awaited<ReturnType<typeof openSavedMemoryRead>>>();
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
   useLayoutEffect(() => () => request.current?.abort(), []);
   const reads = loaded.reads.get(runId), zh = locale === "zh-CN";
+  useLayoutEffect(() => {
+    if (!selected || (expanded && reads?.some(read => sameSavedMemoryRead(read, selected)))) return;
+    request.current?.abort(); request.current = undefined;
+    setSelected(undefined); setOpened(undefined); setBusy(false); setFailed(false);
+  }, [expanded, reads, selected]);
   if (!reads?.length) return null;
   const toggle = async (read: SavedMemoryRead) => {
     if (request.current) return;
-    if (opened?.detail.entryId === read.entryId && opened.scope.targetId === read.scope?.targetId) { setOpened(undefined); return; }
+    if (opened && selected && sameSavedMemoryRead(read, selected)) { setSelected(undefined); setOpened(undefined); return; }
     const abort = new AbortController();
-    request.current = abort; setOpened(undefined); setFailed(false); setBusy(true);
+    request.current = abort; setSelected(read); setOpened(undefined); setFailed(false); setBusy(true);
     try {
       const current = await openSavedMemoryRead(loaded.api, loaded.sessionId, read, abort.signal);
       if (!abort.signal.aborted) setOpened(current);
@@ -62,15 +68,12 @@ export function MobileMemoryReadsFooter({ loaded, runId, locale, colors }: {
   const label = memoryReadLabel(reads.length, zh);
   return <View style={styles.group}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ expanded }} style={styles.line}
-      onPress={() => {
-        request.current?.abort(); request.current = undefined;
-        setBusy(false); setFailed(false); setOpened(undefined); setExpanded(value => !value);
-      }}>
+      onPress={() => setExpanded(value => !value)}>
       <Text style={{ color: colors.muted }}>{label} {expanded ? "⌃" : "⌄"}</Text>
     </Pressable>
     {expanded && reads.map(read => {
       const scope = read.scope?.targetId ? zh ? "项目" : "Project" : zh ? "个人" : "Personal";
-      const active = opened?.detail.entryId === read.entryId && opened.scope.targetId === read.scope?.targetId;
+      const active = !!opened && !!selected && sameSavedMemoryRead(read, selected);
       return <View key={JSON.stringify([read.scope?.targetId, read.entryId])}>
         <Pressable accessibilityRole="button" accessibilityLabel={read.title + " · " + scope}
           accessibilityState={{ expanded: active, disabled: busy }} style={styles.line} disabled={busy} onPress={() => void toggle(read)}>
