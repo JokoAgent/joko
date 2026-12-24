@@ -39,7 +39,8 @@ export interface MobileExternalSessionImportApi {
   readonly scanScope?: AbortSignal;
   readonly deviceName: string;
   readonly client: ExternalSessionImportClient;
-  openResult(requestId: string, key: string, sessionId: string, signal: AbortSignal): Promise<void>;
+  /** Opening may replace the paired stream. Its new lifetime proves that the selection is still current. */
+  openResult(requestId: string, key: string, sessionId: string, signal: AbortSignal): Promise<AbortSignal | void>;
 }
 
 interface CachedImportScan {
@@ -218,6 +219,8 @@ export function MobileSessionImportSheet({
   const scanning = useRef<AbortController | null>(null);
   const opening = useRef<AbortController | null>(null);
   const starting = useRef(false);
+  // Only an opaque ID may cross a refresh. Read the actual receipt through the replacement connection.
+  const activeJob = useRef<{ ownerKey: string; requestId: string } | undefined>(undefined);
   // Settings keys this sheet by connection and generation, but creates new
   // client wrappers on refresh. Keep the current scan and watch for that owner.
   const handles = useRef({ api, onRefresh, locale });
@@ -235,16 +238,25 @@ export function MobileSessionImportSheet({
     scanning.current = abort;
     const { api: owner, locale: language } = handles.current;
     const client = owner.client;
+    if (force || activeJob.current?.ownerKey !== owner.ownerKey) activeJob.current = undefined;
+    const requestId = activeJob.current?.requestId;
     if (force) forgetImportScans(owner);
     setConfirming(false);
     setError(false);
     setOpeningFailed(false);
     setLoading(true);
     try {
-      const latest = await client.getJob(undefined, abort.signal).catch(() => undefined);
-      if (abort.signal.aborted) return;
-      if (latest?.status === "running") {
+      const latest = await client.getJob(requestId, abort.signal).catch(() => undefined);
+      if (abort.signal.aborted || owner.scanScope?.aborted || owner.ownerKey !== handles.current.api.ownerKey
+        || owner.scanScope !== handles.current.api.scanScope) return;
+      if (requestId && latest?.requestId !== requestId) {
+        setError(true);
+        setJob(undefined);
+        return;
+      }
+      if (latest && (requestId || latest.status === "running")) {
         forgetImportScans(owner);
+        activeJob.current = { ownerKey: owner.ownerKey, requestId: latest.requestId };
         setScan(undefined);
         setJob(latest);
         return;
@@ -364,6 +376,7 @@ export function MobileSessionImportSheet({
       forgetImportScans(api);
       const nextJob = await api.client.start(picked.map(c => c.key));
       if (!current()) return;
+      activeJob.current = { ownerKey: api.ownerKey, requestId: nextJob.requestId };
       setJob(nextJob);
       setSelected(new Set());
       setConfirming(false);
@@ -385,8 +398,9 @@ export function MobileSessionImportSheet({
     setOpeningKey(key);
     setOpeningFailed(false);
     try {
-      await api.openResult(requestId, key, sessionId, request.signal);
-      if (!alive.current || request.signal.aborted) return;
+      const selection = await api.openResult(requestId, key, sessionId, request.signal);
+      if (!alive.current || opening.current !== request || handles.current.api.ownerKey !== api.ownerKey
+        || (selection ?? request.signal).aborted) return;
       onOpenSession(sessionId);
       onBack();
     } catch {

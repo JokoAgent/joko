@@ -17138,7 +17138,7 @@ export class MobileClient {
     readonly scanScope?: AbortSignal;
     readonly deviceName: string;
     readonly client: import("@joko/connection-transport").ExternalSessionImportClient;
-    openResult(requestId: string, key: string, sessionId: string, signal: AbortSignal): Promise<void>;
+    openResult(requestId: string, key: string, sessionId: string, signal: AbortSignal): Promise<AbortSignal | void>;
   } | undefined {
     const credential = this.#credential, owner = this.#abort, node = this.#state.node;
     if (!credential || !owner || owner.signal.aborted || !this.#current(this.#epoch)
@@ -17191,6 +17191,7 @@ export class MobileClient {
         await this.storage.saveSelection(credential.profileId, sessionId);
         requireOpening();
         const selectedEpoch = this.#retire();
+        const selectedScope = this.#abort!.signal;
         this.#partnerRosterNavigation = undefined;
         this.#lastAuthenticatedAt = this.now();
         this.#set({ owner: snapshot, detail, selectedId: sessionId, taskSource: { kind: "own" },
@@ -17202,6 +17203,7 @@ export class MobileClient {
         void this.#persistOfflineProjection(selectedEpoch, credential, node, snapshot, detail);
         void this.reconcile(selectedEpoch).catch(() => undefined);
         this.#schedule();
+        return selectedScope;
       },
       client: {
         scan: async (req, signal) => { assertCurrent(); const res = await raw.scan(req, signal); assertCurrent(); return res; },

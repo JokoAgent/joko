@@ -2783,9 +2783,10 @@ describe("mobile external history navigation", () => {
     expect(app.state.selectedId).toBe("session");
 
     vi.mocked(network.readSession).mockResolvedValue(detail);
-    await api.openResult(requestId, key, sessionId, new AbortController().signal);
+    const adopted = await api.openResult(requestId, key, sessionId, new AbortController().signal);
     expect(api.scanScope?.aborted).toBe(true);
     expect(app.externalSessionImportApi()?.scanScope).not.toBe(api.scanScope);
+    expect(adopted).toBe(app.externalSessionImportApi()?.scanScope);
     expect(getJob).toHaveBeenLastCalledWith(requestId, expect.any(AbortSignal));
     expect(network.readSession).toHaveBeenLastCalledWith(expect.objectContaining(credential), sessionId, expect.any(AbortSignal));
     expect(storage.saveSelection).toHaveBeenCalledExactlyOnceWith(credential.profileId, sessionId);

@@ -274,6 +274,34 @@ describe("MobileSessionImportSheet", () => {
     expect(host.querySelector('[data-testid="mobile-session-import-job"]')).toBeNull();
   });
 
+  it("rejects a different same-owner batch after retirement and a superseded selection after adoption", async () => {
+    let scope = new AbortController();
+    const running = create(ExternalSessionImportJobSchema, { requestId: "original", status: "running" });
+    const ready = create(ExternalSessionImportJobSchema, { requestId: "original", status: "done",
+      items: [{ key: "pi:1", status: "ready", title: "Original", sessionId: "task" }] });
+    const openResult = vi.fn(async () => {
+      scope.abort();
+      const selected = new AbortController();
+      selected.abort();
+      return selected.signal;
+    });
+    const owner = { ownerKey: "node:current", deviceName: "Mac", openResult };
+    const client = makeClient({ getJob: async () => running, async *watch() { yield ready; } });
+    const { host, onBack, onOpenSession } = await renderSheet({ api: { ...owner, scanScope: scope.signal, client } });
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-result-pi:1"]')!.click());
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+    scope = new AbortController();
+    const getJob = vi.fn(async () => create(ExternalSessionImportJobSchema, { ...ready, requestId: "different" }));
+    await act(async () => { root?.render(createElement(MobileSessionImportSheet, {
+      api: { ...owner, scanScope: scope.signal, client: { ...client, getJob } },
+      colors, locale: "en", online: true, onOpenSession, onBack
+    })); });
+    expect(getJob).toHaveBeenCalledWith("original", expect.any(AbortSignal));
+    expect(host.querySelector('[data-testid="mobile-session-import-job"]')).toBeNull();
+    expect(client.scan).not.toHaveBeenCalled();
+  });
+
   it("shows an unconfirmed folder and keeps its handoff closed until relocation", async () => {
     const key = "claude:unknown";
     const client = makeClient({

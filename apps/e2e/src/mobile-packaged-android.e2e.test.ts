@@ -91,7 +91,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-link" | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
-  | "cross-project-import-progress" | "cross-project-import-result" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
+  | "cross-project-import-progress" | "cross-project-import-result" | "cross-project-import-error" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
   | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
@@ -941,26 +941,29 @@ async function runNativeScenario(): Promise<void> {
   await screenshot("cross-project-import-progress");
   await completeStep();
 
-  await beginStep("open-imported-history");
-  externalImport.release();
-  await waitNode(node => node.text === "Imported 2 tasks", "two completed items in the original import batch");
-  const { job: completed } = await manager.clients.externalSessionImport.getExternalSessionImportJob({ requestId: importing!.requestId });
-  expect(completed?.status).toBe("done");
-  expect(completed?.items.map(item => item.status)).toEqual(["ready", "ready"]);
-  await externalImport.verify(current, manager, sessionId);
-  const imported = await waitNode(node => node.enabled && node.clickable && node.resourceId?.endsWith(`mobile-session-import-result-${mobileImportCodexKey}`) === true,
-    "the imported Codex task action");
-  await screenshot("cross-project-import-result");
-  await interaction("tap", () => tapNode(imported));
-  await waitFor(nodes, items => items.some(node => node.contentDescription === "Back to Tasks")
-    && items.some(node => node.text === mobileImportCodexTitle)
-    && items.some(node => node.text === mobileImportCodexAnswer || node.contentDescription === mobileImportCodexAnswer),
-    "the original Codex title and reply after opening the import receipt", 25_000);
-  expect(current.adapter(profile.id).sendCalls.map(input => input.text)).toEqual([prompt]);
-  await completeStep();
+  const verifyImportedHistory = async () => {
+    await beginStep("open-imported-history");
+    externalImport.release();
+    await waitNode(node => node.text === "Imported 2 tasks", "two completed items in the original import batch");
+    const { job: completed } = await manager.clients.externalSessionImport.getExternalSessionImportJob({ requestId: importing!.requestId });
+    expect(completed?.status).toBe("done");
+    expect(completed?.items.map(item => item.status)).toEqual(["ready", "ready"]);
+    await externalImport.verify(current, manager, sessionId);
+    const imported = await waitNode(node => node.enabled && node.clickable && node.resourceId?.endsWith(`mobile-session-import-result-${mobileImportCodexKey}`) === true,
+      "the imported Codex task action");
+    await screenshot("cross-project-import-result");
+    await interaction("tap", () => tapNode(imported));
+    await waitFor(nodes, items => items.some(node => node.contentDescription === "Back to Tasks")
+      && items.some(node => node.text === mobileImportCodexTitle)
+      && items.some(node => node.text === mobileImportCodexAnswer || node.contentDescription === mobileImportCodexAnswer),
+      "the original Codex title and reply after opening the import receipt", 25_000);
+    expect(current.adapter(profile.id).sendCalls.map(input => input.text)).toEqual([prompt]);
+    await completeStep();
+  };
 
   const deviceId = mobileDevices[0]!.id, connectionId = mobileConnections[0]!.id;
   const proofs = [
+    ["imported history", verifyImportedHistory],
     ["protected Workspace PDF", () => verifyAndroidProtectedPdf(current, sessionId)],
     ["accepted input and delivery", () => verifyAndroidAcceptedInput(current, manager, profile.id, connectionId)],
     ["wallpaper appearance", () => verifyAndroidReadingAppearance(current, manager, profile.id)],
@@ -990,6 +993,7 @@ async function runNativeScenario(): Promise<void> {
       const failedStep = activeStep?.name;
       console.info(JSON.stringify({ phase: "android-proof-failure", label, step: failedStep,
         actions: activeStep?.actions.map(action => action.type), error: error instanceof Error ? error.name : "unknown" }));
+      if (failedStep === "open-imported-history") await screenshot("cross-project-import-error").catch(() => undefined);
       if (failedStep === "settle-restored-input") await screenshot("settled-input-error").catch(() => undefined);
       if (failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo")
         await screenshot("group-settings-error").catch(() => undefined);

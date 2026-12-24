@@ -2017,14 +2017,22 @@ describe("MobileSettingsScreen", () => {
     let resolveWatch!: (job: typeof doneJob) => void;
     const watchDone = new Promise<typeof doneJob>((resolve) => { resolveWatch = resolve; });
     const scanResponse = create(ScanExternalSessionsResponseSchema, { candidates: [] });
+    let importScope = new AbortController();
+    const restoredJob = vi.fn(async (id?: string) => id === doneJob.requestId ? doneJob : undefined);
+    const openResult = vi.fn(async () => {
+      importScope.abort();
+      importScope = new AbortController();
+      return importScope.signal;
+    });
     const makeApi = (ownerKey: string) => ({
       ownerKey,
+      scanScope: importScope.signal,
       deviceName: "Field Mac",
-      openResult: vi.fn(async () => undefined),
+      openResult,
       client: {
         scan: vi.fn(async () => scanResponse),
         start: vi.fn(async () => runningJob),
-        getJob: vi.fn(async () => runningJob),
+        getJob: (id?: string) => refreshed ? restoredJob(id) : Promise.resolve(runningJob),
         cancel: vi.fn(async () => ({ cancelled: false, job: runningJob })),
         relocate: vi.fn(async () => ({ sessionId: "sess-pi", targetId: "t", workingDir: "/tmp" })),
         async *watch() {
@@ -2034,6 +2042,7 @@ describe("MobileSettingsScreen", () => {
       }
     });
     let currentOwnerKey = "stable-owner-key-1";
+    let refreshed = false;
     const refresh = vi.fn(async () => undefined);
     const onOpenSession = vi.fn();
     const client = mobileClient({
@@ -2062,13 +2071,20 @@ describe("MobileSettingsScreen", () => {
     mounted.rerender({ state: mobileState({ status: "connecting" }) });
     expect(mounted.container.textContent).toContain("Imported 2 tasks");
     expect(mounted.container.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-result-codex:b"]')?.disabled).toBe(true);
-    mounted.rerender({ state: mobileState({ status: "connected" }) });
+    await act(async () => { importScope.abort(); });
+    expect(mounted.container.textContent).not.toContain("Imported 2 tasks");
+    refreshed = true;
+    importScope = new AbortController();
+    await act(async () => { mounted.rerender({ state: mobileState({ status: "connected" }) }); });
+    expect(restoredJob).toHaveBeenCalledExactlyOnceWith(doneJob.requestId);
+    expect(refresh).toHaveBeenCalledOnce();
     expect(mounted.container.textContent).toContain("Imported 2 tasks");
 
     // Result row remains clickable after refresh and opens the imported session
     const resultButton = mounted.container.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-result-codex:b"]');
     expect(resultButton).not.toBeNull();
     await act(async () => { resultButton!.click(); });
+    expect(openResult).toHaveBeenCalledWith(doneJob.requestId, "codex:b", "sess-codex", expect.any(AbortSignal));
     expect(onOpenSession).toHaveBeenCalledWith("sess-codex");
 
     // Reopen sheet, then verify switching paired computer / ownerKey closes it immediately
