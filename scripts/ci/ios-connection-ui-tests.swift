@@ -115,12 +115,13 @@ final class JokoConnectionUITests: XCTestCase {
     // WKWebView can publish a text node before it has a usable activation
     // point. Asking XCTest for hittability during that interval fails the test
     // immediately, even when the next layout exposes the real glyph bounds.
-    private func waitForTextLayout(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+    private func waitForStableLayout(_ element: XCUIElement, requireButton: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         let deadline = Date().addingTimeInterval(10)
         var previous: CGRect?
         repeat {
             let frame = element.exists ? element.frame : .null
-            if !frame.isEmpty && !frame.isInfinite && app.windows.firstMatch.frame.contains(frame) {
+            if !frame.isEmpty && !frame.isInfinite && app.windows.firstMatch.frame.contains(frame)
+                && (!requireButton || (element.isEnabled && element.isHittable)) {
                 if previous == frame { return }
                 previous = frame
             } else {
@@ -128,7 +129,15 @@ final class JokoConnectionUITests: XCTestCase {
             }
             Thread.sleep(forTimeInterval: 0.2)
         } while Date() < deadline
-        XCTFail("The original text element never acquired stable on-screen bounds.", file: file, line: line)
+        XCTFail("The original element never acquired stable on-screen bounds.", file: file, line: line)
+    }
+
+    // The first Home button may already exist beneath the departing pairing
+    // sheet. Only send one tap, on a stable, fully exposed native control.
+    private func tapPresentedButton(_ button: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        wait(button, "exists == true AND enabled == true AND hittable == true", timeout: 15, file: file, line: line)
+        waitForStableLayout(button, requireButton: true, file: file, line: line)
+        button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     private var connectionPage: XCUIElement { app.webViews.firstMatch }
@@ -496,8 +505,15 @@ final class JokoConnectionUITests: XCTestCase {
         let computer = try XCTUnwrap(inputs["terminalComputer"])
         let command = try XCTUnwrap(inputs["terminalCommand"])
         let output = try XCTUnwrap(inputs["terminalOutput"])
-        tapModelControl(app.buttons["Open menu"].firstMatch, "the owner Home menu")
-        tapModelControl(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Devices")).firstMatch, "paired devices")
+        let menu = app.buttons.matching(NSPredicate(format: "label == %@", "Open menu"))
+        wait(app.keyboards.firstMatch, "exists == false", timeout: 15)
+        XCTAssertEqual(menu.count, 1, "The paired Home must expose one menu button.")
+        tapPresentedButton(menu.element)
+        reportCheckpoint("11-device-menu-tapped")
+        let devices = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Devices")).firstMatch
+        wait(devices, "exists == true AND enabled == true AND hittable == true", timeout: 15)
+        reportCheckpoint("11-device-menu-visible")
+        tapModelControl(devices, "paired devices")
         tapModelControl(app.buttons["Open device \(computer)"].firstMatch, "the original Desktop device")
         tapModelControl(app.buttons["Open terminal"].firstMatch, "the original Desktop terminal")
         let input = app.textFields["deviceTerminal.input"].firstMatch
@@ -669,7 +685,7 @@ final class JokoConnectionUITests: XCTestCase {
         reportCheckpoint("11-pdf-task-link-tapped")
         let word = app.webViews.staticTexts["Quartz"].firstMatch
         XCTAssertTrue(word.waitForExistence(timeout: 60), "The actual PDF page must expose the Quartz text span.")
-        waitForTextLayout(word)
+        waitForStableLayout(word)
         XCTAssertTrue(word.isHittable)
         XCTAssertLessThan(word.frame.width, app.windows.firstMatch.frame.width / 2)
         XCTAssertTrue(app.staticTexts["manual.pdf"].firstMatch.exists, "The preview must show the original Workspace file name.")
@@ -679,10 +695,11 @@ final class JokoConnectionUITests: XCTestCase {
         let openFind = app.buttons.matching(NSPredicate(format: "label == %@", "Find in PDF"))
         XCTAssertEqual(openFind.count, 1, "The PDF toolbar must expose one Find action before opening search.")
         let closeFind = app.webViews.buttons["Close"].firstMatch
-        wait(openFind.element, "enabled == true AND hittable == true")
+        dismissDevelopmentNotice(overlapping: openFind.element.frame, beforeConnectionInput: false)
         // Find is a toggle. A late WebView accessibility update does not mean
         // that the first tap was lost. A second tap would close the same form.
-        tap(openFind.element, atCenter: true)
+        tapPresentedButton(openFind.element)
+        reportCheckpoint("11-pdf-find-tapped")
         XCTAssertTrue(closeFind.waitForExistence(timeout: 14), "The native Find action must open the PDF reader search form.")
         reportCheckpoint("11-pdf-find-opened")
         let findField = app.webViews.descendants(matching: .any).matching(NSPredicate(
@@ -705,7 +722,7 @@ final class JokoConnectionUITests: XCTestCase {
         // The header already has 16 points of padding, and the portrait status bar adds at least 20.
         XCTAssertGreaterThanOrEqual(backToFiles.frame.minY - app.windows.firstMatch.frame.minY, 36,
                                     "The PDF preview header must clear the iPhone status bar.")
-        waitForTextLayout(word)
+        waitForStableLayout(word)
         XCTAssertTrue(word.isHittable)
         let wordCenter = word.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         wordCenter.press(forDuration: 0.8)
@@ -736,7 +753,7 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 10))
         let composer = app.webViews.textViews["Task message"].firstMatch
         wait(composer, "exists == true AND enabled == true", timeout: 25)
-        waitForTextLayout(composer)
+        waitForStableLayout(composer)
         tap(composer, atCenter: true)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The task composer must enter text editing before the paste gesture.")
         composer.press(forDuration: 0.8)
