@@ -655,15 +655,20 @@ $values = @(foreach ($key in $keys) {
       } else if (takeover) {
         return { ok: false as const, error: "NATIVE_BINDING_UNAVAILABLE" as const, reason: "REGISTRATION_CHANGED" };
       }
-      const source = path.join(options.binaryDir, `${platform}-${arch}`, binaryFileName);
-      let content: Buffer;
-      try {
-        content = await fs.readFile(source);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-          return { ok: false as const, error: "NATIVE_BINDING_UNAVAILABLE" as const, reason: "NATIVE_BINARY_MISSING" };
+      // Windows on ARM can run a packaged x64 host when the package has no native ARM build.
+      const architectures = platform === "win32" && arch === "arm64" ? [arch, "x64"] : [arch];
+      let content: Buffer | undefined;
+      for (const candidate of architectures) {
+        admit();
+        try {
+          content = await fs.readFile(path.join(options.binaryDir, `${platform}-${candidate}`, binaryFileName));
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }
-        throw error;
+      }
+      if (!content) {
+        return { ok: false as const, error: "NATIVE_BINDING_UNAVAILABLE" as const, reason: "NATIVE_BINARY_MISSING" };
       }
       admit();
       await privateDirectory(path.join(root, "connections"), admit);

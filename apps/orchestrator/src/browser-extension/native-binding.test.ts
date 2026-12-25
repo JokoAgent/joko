@@ -107,12 +107,20 @@ describe("createBrowserNativeBinding", () => {
     }
   });
 
-  it("writes Windows HKCU native messaging registry keys and rolls back atomically on partial failure", async () => {
+  it.each([
+    { arch: "x64", armHost: false, expected: "MZ-fake-binary" },
+    { arch: "arm64", armHost: false, expected: "MZ-fake-binary" },
+    { arch: "arm64", armHost: true, expected: "MZ-arm64" }
+  ])("writes Windows HKCU native messaging registry keys and rolls back atomically on partial failure ($arch, native arm host $armHost)", async ({ arch, armHost, expected }) => {
     const tmp = await makeTempDir("joko-native-win-");
     const binaryDir = path.join(tmp, "bin");
     const root = path.join(tmp, "root");
     await fs.mkdir(path.join(binaryDir, "win32-x64"), { recursive: true });
     await fs.writeFile(path.join(binaryDir, "win32-x64", "joko-browser-native.exe"), "MZ-fake-binary");
+    if (armHost) {
+      await fs.mkdir(path.join(binaryDir, "win32-arm64"));
+      await fs.writeFile(path.join(binaryDir, "win32-arm64", "joko-browser-native.exe"), "MZ-arm64");
+    }
 
     const registry = new Map<string, string>();
     const chromeKey = "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\ai.joko.browser.native";
@@ -153,7 +161,7 @@ describe("createBrowserNativeBinding", () => {
       hostName: "ai.joko.browser.native",
       binaryDir,
       platform: "win32",
-      arch: "x64",
+      arch,
       home: path.join(tmp, "home"),
       env: { LOCALAPPDATA: path.join(tmp, "local") },
       root,
@@ -174,6 +182,8 @@ describe("createBrowserNativeBinding", () => {
     expect(succeeded).toEqual({ ok: true });
     expect(binding.status()).toBe("ready");
     expect(registry.get(chromeKey)).toContain("ai.joko.browser.native.json");
+    const manifest = JSON.parse(await fs.readFile(registry.get(chromeKey)!, "utf8"));
+    expect(await fs.readFile(manifest.path, "utf8")).toBe(expected);
     expect(registry.get(edgeKey)).toBe(registry.get(chromeKey));
     expect(registry.get(braveKey)).toBe(registry.get(chromeKey));
 
@@ -184,6 +194,23 @@ describe("createBrowserNativeBinding", () => {
     expect(registry.has(chromeKey)).toBe(false);
     expect(registry.has(braveKey)).toBe(false);
     expect(run).toHaveBeenCalledWith(expect.any(String), ["DELETE", chromeKey, "/ve", "/f"], expect.anything());
+  });
+
+  it("does not fall back when a Windows ARM native host is present but unreadable", async () => {
+    const tmp = await makeTempDir("joko-native-invalid-");
+    const binaryDir = path.join(tmp, "bin");
+    await fs.mkdir(path.join(binaryDir, "win32-arm64", "joko-browser-native.exe"), { recursive: true });
+    await fs.mkdir(path.join(binaryDir, "win32-x64"));
+    await fs.writeFile(path.join(binaryDir, "win32-x64", "joko-browser-native.exe"), "MZ-x64");
+    const run = vi.fn(async () => ({ stdout: "", stderr: "" }));
+    const binding = createBrowserNativeBinding({
+      hostName: "ai.joko.browser.native", binaryDir, root: path.join(tmp, "root"), platform: "win32", arch: "arm64",
+      loadWindowsManifestReader: async () => () => null, run
+    });
+    try {
+      expect((await binding.install(18_811, ["b".repeat(32)])).ok).toBe(false);
+      expect(run).not.toHaveBeenCalled();
+    } finally { await binding.close(); }
   });
 
   it("restores the original profile if approval retires just after the manifest replacement", async () => {
