@@ -387,6 +387,8 @@ export interface BrowserPageGuard {
   readonly text?: string;
 }
 
+export class BrowserScreenshotSizeError extends RangeError {}
+
 export class BrowserPageGuardError extends Error {
   constructor() { super("The page identity or locator changed. Observe the page again before continuing."); }
 }
@@ -2171,7 +2173,7 @@ export class BrowserProvider {
         const bytes = selector === undefined
           ? await page.screenshot({ type, animations: "disabled", caret: "hide", fullPage })
           : await page.locator(selector).screenshot({ type, animations: "disabled", caret: "hide" });
-        return copyBoundedBytes(bytes, this.#maximumScreenshotBytes, "Browser screenshot");
+        return copyBoundedBytes(bytes, this.#maximumScreenshotBytes, "Browser screenshot", BrowserScreenshotSizeError);
       } finally {
         if (labels) await removeScreenshotLabels(page);
       }
@@ -2571,7 +2573,7 @@ export class BrowserProvider {
       if (options.labels === true) await removeScreenshotLabels(page);
     }
     const aria = this.withSnapshotRefs(page, rawAria, maxChars, options);
-    const screenshot = copyBoundedBytes(rawScreenshot, this.#maximumScreenshotBytes, "Browser snapshot screenshot");
+    const screenshot = copyBoundedBytes(rawScreenshot, this.#maximumScreenshotBytes, "Browser snapshot screenshot", BrowserScreenshotSizeError);
     return { page: state, aria, screenshot };
   }
 
@@ -4390,8 +4392,10 @@ function browserActionChord(key: string, modifiers: readonly BrowserKeyModifier[
   return [...modifiers, key].join("+");
 }
 
-function copyBoundedBytes(bytes: Uint8Array, maximumBytes: number, label: string): Uint8Array {
-  if (bytes.byteLength > maximumBytes) throw new RangeError(`${label} exceeds the configured byte limit.`);
+function copyBoundedBytes(bytes: Uint8Array, maximumBytes: number, label: string, Failure: new (message: string) => RangeError = RangeError): Uint8Array {
+  if (bytes.byteLength > maximumBytes) {
+    throw new Failure(`${label} exceeds the configured byte limit.`);
+  }
   return Uint8Array.from(bytes);
 }
 

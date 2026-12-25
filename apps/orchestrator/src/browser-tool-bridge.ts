@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { BrowserTransferState, type BrowserTransfer } from "@joko/contracts";
 import {
   BrowserPageGuardError,
+  BrowserScreenshotSizeError,
   MAX_BROWSER_SCROLL_PIXELS,
   resolveBrowserScroll,
   cdpCommandIssue,
@@ -39,7 +40,7 @@ import { BrowserResultCache, lintBrowserOutput, type BrowserResultSource } from 
 import { EXTRA_PUBLIC_BROWSER_ADAPTER_BY_ID, EXTRA_PUBLIC_BROWSER_ADAPTERS } from "./browser-public-adapters.js";
 import { BrowserExperienceRecorder, BROWSER_EXPERIENCE_ACTIONS, browserExperienceSite, deferredBrowserRecipeIssue, suggestBrowserRecipes,
   type BrowserExperience, type BrowserExperienceAction } from "./browser-experience.js";
-import { sniffMediaMime } from "./extension-cards/media-sniff.js";
+import { browserInlineImage, BrowserScreenshotError, extensionScreenshotBytes, MAX_EXTENSION_SCREENSHOT_BYTES, screenshotMetadata } from "./browser-inline-image.js";
 import { BUILTIN_BROWSER_RECIPES, BUILTIN_BROWSER_SITE_GUIDES } from "./browser-builtin-catalog.js";
 import { BROWSER_RECIPE_AUTHOR_RULES, BROWSER_WORKFLOW_RULES } from "./browser-rules.js";
 import type { BrowserAutomationMode } from "./browser-settings.js";
@@ -430,10 +431,10 @@ const BROWSER_RUNTIME_TOOLS: readonly McpToolDescriptor[] = [
   tool("open_page", "Open a browser page, optionally navigating to an HTTP(S) URL.", objectSchema({
     url: { type: "string", minLength: 1, maxLength: 8_192, description: "Optional HTTP(S) URL without embedded credentials." }
   }), true),
-  tool("snapshot", "Read a page's current accessibility snapshot and PNG screenshot before choosing an action.", objectSchema({
+  tool("snapshot", "Read a page's current accessibility snapshot and bounded screenshot before choosing an action.", objectSchema({
     page_id: pageIdProperty
   }, ["page_id"]), false),
-  tool("screenshot", "Capture a bounded PNG screenshot from a browser page.", objectSchema({
+  tool("screenshot", "Capture a bounded PNG or JPEG screenshot from a browser page.", objectSchema({
     page_id: pageIdProperty,
     full_page: { type: "boolean", description: "Capture the full scrollable page instead of the viewport." }
   }, ["page_id"]), false),
@@ -796,12 +797,12 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         this.#assertPageContext(pageId);
         return this.#withLease(async (lease) => {
           const snapshot = await this.#browser.snapshot(pageId, lease);
-          const screenshot = boundedInlineBytes(snapshot.screenshot, "Browser snapshot screenshot");
-          await this.#recordScreenshot(pageId, screenshot);
+          const inline = await browserInlineImage(boundedInlineBytes(snapshot.screenshot, "Browser snapshot screenshot"), "image/png");
+          await this.#recordScreenshot(pageId, inline.original);
           return {
             content: [
               { type: "text", text: JSON.stringify({ page: publicPage(snapshot.page), accessibility: snapshot.aria }) },
-              { type: "image", data: Buffer.from(screenshot).toString("base64"), mimeType: "image/png" }
+              inline.image
             ],
             structuredContent: { page: publicPage(snapshot.page), accessibility: snapshot.aria },
             isError: false
@@ -817,12 +818,14 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
             await this.#browser.captureScreenshot(pageId, lease, fullPage === undefined ? {} : { fullPage }),
             "Browser screenshot"
           );
-          await this.#recordScreenshot(pageId, screenshot);
+          const inline = await browserInlineImage(screenshot, "image/png");
+          await this.#recordScreenshot(pageId, inline.original);
           return {
-            content: [{ type: "image", data: Buffer.from(screenshot).toString("base64"), mimeType: "image/png" }],
+            content: [inline.image],
             structuredContent: {
-              media_type: "image/png",
-              byte_size: screenshot.byteLength,
+              media_type: inline.metadata.mediaType,
+              byte_size: inline.metadata.bytes,
+              ...(inline.metadata.originalBytes !== undefined ? { original_bytes: inline.metadata.originalBytes } : {}),
               full_page: fullPage ?? false
             },
             isError: false
@@ -1000,13 +1003,21 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (hasProxy) parseBrowserProxyServer(input["proxyServer"], input["proxyAllowedHostnames"]);
     if (input["target"] === "node" && (action === "setBackend" || hasProxy)) throw new Error("This remote Browser route does not advertise mode switching or proxy startup.");
     const assertCurrent = () => { signal?.throwIfAborted(); this.#assertSessionContext(); };
-    if (input["target"] === "node") return this.#executeRemote(action, input, signal);
-    const activeMode = this.#currentMode();
-    assertUnifiedRoute(input, activeMode);
-    if (action === "read" && activeMode === "user-browser") return this.#executeRead(input, signal);
-    const primary = activeMode === "user-browser" && !USER_BROWSER_BRIDGE_BYPASS_ACTIONS.has(action)
-      ? await this.#executeUserBrowser(action, input)
-      : await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureClickDownloads);
+    let primary: BridgeToolCallResult;
+    try {
+      if (input["target"] === "node") return await this.#executeRemote(action, input, signal);
+      const activeMode = this.#currentMode();
+      assertUnifiedRoute(input, activeMode);
+      if (action === "read" && activeMode === "user-browser") return this.#executeRead(input, signal);
+      primary = activeMode === "user-browser" && !USER_BROWSER_BRIDGE_BYPASS_ACTIONS.has(action)
+        ? await this.#executeUserBrowser(action, input)
+        : await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureClickDownloads);
+    } catch (error) {
+      const failure = error instanceof BrowserScreenshotSizeError ? new BrowserScreenshotError("BROWSER_SCREENSHOT_TOO_LARGE") : error;
+      if (!(failure instanceof BrowserScreenshotError)) throw error;
+      assertCurrent();
+      return browserError(action, { errorCode: failure.code, message: failure.message });
+    }
     if (afterSnapshot === undefined || primary.isError || primary.structuredContent?.["ok"] !== true) {
       return primary;
     }
@@ -1156,14 +1167,15 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
             ...(input["timeoutMs"] === undefined ? {} : { timeoutMs: requiredInteger(input, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS) }),
             ...(input["frame"] === undefined ? {} : { frame: requiredString(input, "frame", 4_096) })
           });
-          const screenshot = boundedInlineBytes(snapshot.screenshot, "Browser snapshot screenshot");
-          await this.#recordScreenshot(pageId, screenshot);
+          const inline = await browserInlineImage(snapshot.screenshot, "image/png", MAXIMUM_INLINE_BINARY_BYTES);
+          assertCurrent();
+          await this.#recordScreenshot(pageId, inline.original);
           const loginWall = await this.#detectLoginWallWithLease(pageId, snapshot.page.url, lease);
           return this.#mixedResult(action, {
             ...(loginWall === null ? {} : { loginWall }),
             page: publicPage(snapshot.page),
             snapshot: snapshot.aria
-          }, [{ type: "image", data: Buffer.from(screenshot).toString("base64"), mimeType: "image/png" }]);
+          }, [inline.image]);
         });
       }
       case "screenshot": {
@@ -1172,17 +1184,18 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         const target = unifiedElementTarget(input);
         const selector = hasElementTarget(target) ? this.#browser.resolveElementSelector(pageId, target) : undefined;
         return this.#withLease(async (lease) => {
-          const bytes = boundedInlineBytes(await this.#browser.captureScreenshot(pageId, lease, {
+          const bytes = await this.#browser.captureScreenshot(pageId, lease, {
             ...(input["fullPage"] === undefined ? {} : { fullPage: requiredBoolean(input, "fullPage") }),
             ...(selector === undefined ? {} : { selector }),
             ...(input["labels"] === undefined ? {} : { labels: requiredBoolean(input, "labels") }),
             type
-          }), "Browser screenshot");
+          });
           const mimeType = type === "jpeg" ? "image/jpeg" : "image/png";
-          await this.#recordScreenshot(pageId, bytes, mimeType);
-          return this.#mixedResult(action, { targetId: pageId, mediaType: mimeType, byteSize: bytes.byteLength }, [{
-            type: "image", data: Buffer.from(bytes).toString("base64"), mimeType
-          }]);
+          const inline = await browserInlineImage(bytes, mimeType, MAXIMUM_INLINE_BINARY_BYTES);
+          assertCurrent();
+          await this.#recordScreenshot(pageId, inline.original, mimeType);
+          return this.#mixedResult(action, { targetId: pageId, ...inline.metadata,
+            ...(input["labels"] !== undefined ? { labels: input["labels"] } : {}) }, [inline.image]);
         });
       }
       case "navigate":
@@ -2102,22 +2115,21 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       });
     }
     if (result.binary === undefined) {
+      if (action === "screenshot") throw new BrowserScreenshotError("BROWSER_SCREENSHOT_INVALID");
       return this.#result(action, { node: nodeId, generation, result: data });
     }
     if (!route.capabilities.has("binary-result")) {
       throw new Error("Remote Browser node returned binary data without advertising binary-result.");
     }
-    const bytes = boundedInlineBytes(result.binary.bytes, "Remote Browser binary result");
-    if (result.binary.mediaType === "image/png" || result.binary.mediaType === "image/jpeg") {
-      if (sniffMediaMime(bytes) !== result.binary.mediaType) throw new Error("Remote Browser image MIME does not match its bytes.");
-      return this.#mixedResult(action, {
-        node: nodeId,
-        generation,
-        result: data,
-        mediaType: result.binary.mediaType,
-        byteSize: bytes.byteLength
-      }, [{ type: "image", data: Buffer.from(bytes).toString("base64"), mimeType: result.binary.mediaType }]);
+    if (action === "screenshot" || result.binary.mediaType === "image/png" || result.binary.mediaType === "image/jpeg") {
+      const inline = await browserInlineImage(result.binary.bytes, result.binary.mediaType, MAXIMUM_INLINE_BINARY_BYTES);
+      const metadata = action === "screenshot" ? screenshotMetadata(isRecord(data) ? data : {}) : data;
+      const original = action === "screenshot" && isRecord(data) ? data["originalBytes"] : undefined;
+      const reported = typeof original === "number" && Number.isSafeInteger(original) && original > inline.original.byteLength
+        && original <= MAX_EXTENSION_SCREENSHOT_BYTES ? { originalBytes: original } : {};
+      return this.#mixedResult(action, { node: nodeId, generation, result: metadata, ...inline.metadata, ...reported }, [inline.image]);
     }
+    const bytes = boundedInlineBytes(result.binary.bytes, "Remote Browser binary result");
     const artifact = await this.#artifacts.ingestBytes(bytes, {
       fileName: sanitizeRemoteFileName(result.binary.fileName, result.binary.mediaType),
       mimeType: result.binary.mediaType,
@@ -2870,9 +2882,9 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       });
     }
     let data: Record<string, unknown> = { ...(outcome.data ?? {}) };
-    if (action === "screenshot" && typeof data["data"] === "string" && (data["mimeType"] === "image/png" || data["mimeType"] === "image/jpeg")) {
-      const { data: imageBase64, ...rest } = data;
-      return this.#mixedResult(action, rest, [{ type: "image", data: imageBase64, mimeType: data["mimeType"] }]);
+    if (action === "screenshot") {
+      const inline = await browserInlineImage(extensionScreenshotBytes(data), data["mimeType"]);
+      return this.#mixedResult(action, { backend: "user-browser", ...screenshotMetadata(data), ...inline.metadata }, [inline.image]);
     }
     if (action === "open") {
       const sameSiteTabs = await this.#listUserBrowserSameSiteTabs(input, data);

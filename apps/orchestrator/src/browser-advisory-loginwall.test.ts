@@ -58,9 +58,9 @@ function createMockBridge(options: {
     snapshot: vi.fn(async (pageId: string) => ({
       page: pages.find(p => p.id === pageId) ?? pages[0]!,
       aria: "- document\n  - heading \"Sign in\"",
-      screenshot: new Uint8Array([137, 80, 78, 71])
+      screenshot: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4P4Ph/wwGAA0mAy+pQWBxAAAAAElFTkSuQmCC", "base64")
     })),
-    captureScreenshot: vi.fn(async () => new Uint8Array([137, 80, 78, 71])),
+    captureScreenshot: vi.fn(async () => Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4P4Ph/wwGAA0mAy+pQWBxAAAAAElFTkSuQmCC", "base64")),
     capturePdf: vi.fn(async () => new Uint8Array([37, 80, 68, 70])),
     readConsoleMessages: vi.fn(async () => []),
     readHttpRequestSummaries: vi.fn(async () => []),

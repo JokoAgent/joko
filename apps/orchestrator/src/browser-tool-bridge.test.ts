@@ -1,5 +1,7 @@
 import { BrowserPageGuardError, type BrowserLease, type BrowserPageState, type BrowserProvider, type BrowserRemoteNodeRoute, type BrowserRemoteNodeRouter } from "@joko/tool-browser";
 import { runInNewContext } from "node:vm";
+import { randomBytes } from "node:crypto";
+import sharp from "sharp";
 import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserUserKnowledgeStore } from "./browser-user-knowledge-store.js";
@@ -15,6 +17,7 @@ import { AuthenticatedBrowserRemoteNodeRouter, BrowserAutomationNodeExecutor, BR
 import type { CredentialManager } from "./credential-manager.js";
 import type { LanDiscoveryService } from "./lan-discovery.js";
 
+const smallPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4P4Ph/wwGAA0mAy+pQWBxAAAAAElFTkSuQmCC", "base64");
 const knowledgeStores = new Set<OperationalStore>();
 afterEach(() => { for (const store of knowledgeStores) store.close(); knowledgeStores.clear(); });
 
@@ -135,7 +138,8 @@ function fixture(
   const start = vi.fn(async () => undefined);
   const acquireAgentLease = vi.fn(() => lease);
   const releaseAgentLease = vi.fn(async () => undefined);
-  const captureScreenshot = vi.fn(async () => Uint8Array.from(Buffer.from("standalone-png")));
+  const captureScreenshot = vi.fn(async (_id: string, _lease: BrowserLease, options?: { type?: string }) =>
+    Uint8Array.from(options?.type === "jpeg" ? await sharp(smallPng).jpeg().toBuffer() : smallPng));
   const capturePdf = vi.fn(async () => Uint8Array.from(Buffer.from("pdf-bytes")));
   const readConsoleMessages = vi.fn(async () => [{
     sequence: 4,
@@ -168,7 +172,7 @@ function fixture(
     snapshot: vi.fn(async () => ({
       page: { id: "page-1", url: "https://example.test/", title: "Example", state: "ready" as const },
       aria: "- button \"Continue\"",
-      screenshot: Buffer.from("png")
+      screenshot: smallPng
     })),
     captureScreenshot,
     capturePdf,
@@ -431,7 +435,7 @@ describe("BrowserToolBridgeProvider", () => {
   it("retains a large nested Browser result and reads every segment without repeating its original action", async () => {
     const { bridge, browser } = fixture();
     const original = "- button Continue 🙂\n".repeat(2_000);
-    vi.mocked(browser.snapshot).mockResolvedValue({ page: { id: "page-1", url: "https://example.test/", title: "Example", state: "ready" }, aria: original, screenshot: Buffer.from("png") });
+    vi.mocked(browser.snapshot).mockResolvedValue({ page: { id: "page-1", url: "https://example.test/", title: "Example", state: "ready" }, aria: original, screenshot: smallPng });
     const nested = (args: Readonly<Record<string, unknown>>) => bridge.callTool("call_tool", { name: "browser", args });
     const result = await nested({ action: "snapshot", targetId: "page-1" }), summary = JSON.parse((result.content[0] as { text: string }).text);
     expect(result.structuredContent).toBeUndefined(); expect(summary.data.truncated).toBe(true);
@@ -740,6 +744,60 @@ describe("BrowserToolBridgeProvider", () => {
     });
   });
 
+  it("bounds inline screenshots while retaining original bytes under the current page owner", async () => {
+    const store = browserBridgeAuthorityStore(), state = new OperationalBrowserState(store);
+    knowledgeStores.add(store);
+    state.recordHumanPage({ browserProviderId: "browser", pageId: "page-1", generation: 6, sessionId: "session-a",
+      targetId: "target-a", bindingGeneration: 1, url: "https://example.test/", title: "Test", updatedAt: 1 }, { active: true });
+    const recorded = vi.spyOn(state, "recordScreenshot").mockImplementation(() => undefined);
+    const { bridge, captureScreenshot, ingestBytes } = fixture(undefined, undefined, { generation: 6, state });
+    const context = browserBridgeContext("a", "session-a", "target-a", 1, 6);
+    const capture = () => bridge.callTool("browser", { action: "screenshot", targetId: "page-1" }, undefined, context);
+    const original = await sharp(randomBytes(850 * 520 * 3), { raw: { width: 850, height: 520, channels: 3 } }).png().toBuffer();
+    captureScreenshot.mockResolvedValueOnce(Uint8Array.from(original));
+    const result = await capture();
+    const image = result.content[1] as { data: string; mimeType: string };
+    const inline = Buffer.from(image.data, "base64");
+    expect(inline.length).toBeLessThanOrEqual(140_000);
+    expect(image.mimeType).toBe("image/jpeg");
+    const size = await sharp(inline).metadata();
+    expect(size.width! / size.height!).toBeCloseTo(850 / 520, 2);
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { targetId: "page-1", mimeType: image.mimeType,
+      mediaType: image.mimeType, bytes: inline.length, byteSize: inline.length, originalBytes: original.length } });
+    expect(Buffer.from(ingestBytes.mock.calls[0]![0]).equals(original)).toBe(true);
+    expect(recorded).toHaveBeenCalledWith(expect.objectContaining({ pageId: "page-1", generation: 6, blob: expect.objectContaining({ mimeType: "image/png" }) }));
+    captureScreenshot.mockResolvedValueOnce(new Uint8Array(10 * 1024 * 1024 + 1));
+    expect((await capture()).structuredContent).toMatchObject({ ok: false, errorCode: "BROWSER_SCREENSHOT_TOO_LARGE" });
+    captureScreenshot.mockResolvedValueOnce(Uint8Array.from(Buffer.concat([smallPng.subarray(0, 8), Buffer.alloc(140_001)])));
+    expect((await capture()).structuredContent).toMatchObject({ ok: false, errorCode: "BROWSER_SCREENSHOT_COMPRESSION_UNAVAILABLE" });
+    captureScreenshot.mockResolvedValueOnce(new Uint8Array([0xff, 0xd8, 0xff]));
+    expect((await capture()).structuredContent).toMatchObject({ ok: false, errorCode: "BROWSER_SCREENSHOT_INVALID" });
+    expect(ingestBytes).toHaveBeenCalledOnce();
+    expect(recorded).toHaveBeenCalledOnce();
+    captureScreenshot.mockRejectedValueOnce(new RangeError("The page closed."));
+    await expect(capture()).rejects.toThrow("The page closed.");
+  });
+
+  it("validates extension screenshots before returning an image and drops untrusted binary metadata", async () => {
+    const valid = { data: smallPng.toString("base64"), mimeType: "image/png", bytes: smallPng.length };
+    let reply: Record<string, unknown> = valid;
+    const { bridge } = fixture(undefined, undefined, { activeMode: () => "user-browser",
+      userBrowser: { call: async () => ({ action: "screenshot", ok: true, data: { ...reply, targetId: "user-1",
+        annotations: [{ text: "private annotation" }], path: "untrusted file", debug: valid.data } }) } });
+    const capture = () => bridge.callTool("browser", { action: "screenshot", targetId: "user-1" });
+    const result = await capture();
+    expect(result.content).toContainEqual({ type: "image", data: valid.data, mimeType: valid.mimeType });
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { targetId: "user-1", annotationCount: 1, bytes: smallPng.length } });
+    expect(JSON.stringify(result.structuredContent)).not.toMatch(/untrusted file|private annotation|iVBOR/u);
+    for (reply of [{ ...valid, mimeType: "image/jpeg" }, { ...valid, data: valid.data + "\n" }, { ...valid, bytes: 42 },
+      { ...valid, mimeType: "text/html" }, { ...valid, data: smallPng.subarray(0, 8).toString("base64"), bytes: 8 }, {}]) {
+      const bad = await capture();
+      expect(bad).toMatchObject({ isError: true, structuredContent: { ok: false, errorCode: "BROWSER_SCREENSHOT_INVALID" } });
+      expect(bad.content).toHaveLength(1);
+      expect(JSON.stringify(bad)).not.toMatch(/iVBOR/u);
+    }
+  });
+
   it("dispatches the unified lifecycle, tab, read, interaction, network, and resource action surface", async () => {
     const { bridge, browser, actions, get, uploadBatch, ingestBytes } = fixture();
 
@@ -752,7 +810,8 @@ describe("BrowserToolBridgeProvider", () => {
     await bridge.callTool("browser", { action: "open", url: "https://open.test/", label: "work" });
     await bridge.callTool("browser", { action: "focus", targetId: "page-1" });
     await bridge.callTool("browser", { action: "snapshot", targetId: "page-1", maxChars: 10_000 });
-    await bridge.callTool("browser", { action: "screenshot", targetId: "page-1", type: "jpeg" });
+    expect((await bridge.callTool("browser", { action: "screenshot", targetId: "page-1", type: "jpeg" })).structuredContent)
+      .toMatchObject({ ok: true, data: { mimeType: "image/jpeg" } });
     await bridge.callTool("browser", { action: "navigate", targetId: "page-1", url: "https://example.test/next" });
     await bridge.callTool("browser", { action: "console", targetId: "page-1", limit: 10 });
     await bridge.callTool("browser", { action: "pdf", targetId: "page-1" });
@@ -1236,8 +1295,8 @@ describe("BrowserToolBridgeProvider", () => {
       request.action === "screenshot"
         ? {
             ok: true,
-            data: { targetId: "remote-page" },
-            binary: { bytes: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]), mediaType: "image/png" as const }
+            data: { targetId: "remote-page", originalBytes: 220_000, debug: "hidden remote payload" },
+            binary: { bytes: Uint8Array.from(smallPng), mediaType: "image/png" as const }
           }
         : { ok: true, data: { accepted: true, arguments: request.arguments } });
     const route = {
@@ -1277,8 +1336,11 @@ describe("BrowserToolBridgeProvider", () => {
       action: "screenshot", target: "node", node: "node-a", targetId: "remote-page"
     });
     expect(screenshot.content).toContainEqual({
-      type: "image", data: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString("base64"), mimeType: "image/png"
+      type: "image", data: Buffer.from(smallPng).toString("base64"), mimeType: "image/png"
     });
+    expect(screenshot.structuredContent).toMatchObject({ data: { result: { targetId: "remote-page" }, originalBytes: 220_000,
+      mimeType: "image/png", bytes: smallPng.length } });
+    expect(JSON.stringify(screenshot)).not.toContain("hidden remote payload");
 
     await expect(bridge.callTool("browser", {
       action: "act",
@@ -1400,7 +1462,7 @@ describe("BrowserToolBridgeProvider", () => {
     expect(JSON.stringify(pages.content)).toContain("page-1");
     const snapshot = await bridge.callTool("snapshot", { page_id: "page-1" });
     expect(snapshot.content).toEqual(expect.arrayContaining([
-      expect.objectContaining({ type: "image", data: Buffer.from("png").toString("base64"), mimeType: "image/png" })
+      expect.objectContaining({ type: "image", data: smallPng.toString("base64"), mimeType: "image/png" })
     ]));
     expect(JSON.stringify(snapshot.content)).toContain("Continue");
     expect(acquireAgentLease).toHaveBeenCalledTimes(2);
@@ -1479,7 +1541,7 @@ describe("BrowserToolBridgeProvider", () => {
     });
     expect(screenshot.content).toContainEqual({
       type: "image",
-      data: Buffer.from("standalone-png").toString("base64"),
+      data: smallPng.toString("base64"),
       mimeType: "image/png"
     });
 
