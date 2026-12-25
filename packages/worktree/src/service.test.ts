@@ -1286,15 +1286,23 @@ describe("EphemeralWorktreeService", () => {
 
   test("refuses Git LFS content that a clean filter misreports as the original pointer", { timeout: 45_000 }, async () => {
     const { storageRoot, repositoryRoot } = await createLfsFixture();
-    const service = new EphemeralWorktreeService({ storageRoot });
-    unwrap(await service.initialize());
-    const sessionId = "lfs-changed";
-    const { lease } = unwrap(await service.acquire({ sessionId, cwd: repositoryRoot }));
+    // Isolate Git before checkout. Changing global configuration afterwards
+    // also changes how Git compares CRLF files unrelated to the LFS filter.
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", join(storageRoot, "no-global-config"));
     try {
+      await git(repositoryRoot, ["config", "core.autocrlf", "true"]);
+      const service = new EphemeralWorktreeService({ storageRoot });
+      unwrap(await service.initialize());
+      const sessionId = "lfs-changed";
+      const { lease } = unwrap(await service.acquire({ sessionId, cwd: repositoryRoot }));
       await git(repositoryRoot, ["config", "--unset", "filter.lfs.process"]);
       await git(repositoryRoot, ["config", "filter.lfs.clean", "cat >/dev/null && git show HEAD:tracked.bin"]);
+      // Force Git to check the text files even outside its racy-index window.
+      const old = new Date("2000-01-01T00:00:00Z");
+      for (const name of [".gitattributes", ".gitignore", "src/index.ts", "tracked.txt"]) {
+        await utimes(join(lease.path, name), old, old);
+      }
       const file = join(lease.path, "tracked.bin");
       await writeFile(file, "different");
       expect(await git(lease.path, ["status", "--porcelain"])).toBe("");
