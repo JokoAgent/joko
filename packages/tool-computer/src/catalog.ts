@@ -216,10 +216,14 @@ const windowReadScope = {
     description: "Maximum depth of the accessibility tree to traverse."
   })
 };
+const windowCapture = {
+  include_screenshot: booleanValue(),
+  include_accessibility_tree: booleanValue("Set false for a screenshot only. This requires an image and retires earlier element references for this window.")
+};
 const observe = {
-  ...objectSchema({ ...windowReadScope, include_screenshot: booleanValue() }),
+  ...objectSchema({ ...windowReadScope, ...windowCapture }),
   description:
-    "Read the same window once after input, with a fresh usable snapshot. Omitted query, max_elements and max_depth inherit the last successful explicit observation. Use include_screenshot:true for visual evidence. Mutually exclusive with postcondition. The observation does not confirm the action's effect."
+    "Read the same window once after input. With include_accessibility_tree:false, use the attached image for the next visual decision. Otherwise this provides a fresh snapshot. Omitted query, max_elements and max_depth inherit the last successful explicit observation. Use include_screenshot:true for visual evidence. Mutually exclusive with postcondition. The observation does not confirm the action's effect."
 };
 const postcondition = {
   type: "array",
@@ -345,12 +349,12 @@ export const COMPUTER_PUBLIC_TOOLS: readonly ComputerToolDescriptor[] = Object.f
   ),
   tool(
     "get_window_state",
-    "Observe an exact window before acting. include_screenshot defaults to true; set false (or capture_mode:\"ax\") for an accessibility-only observation. Leave screenshot_out_file unset for a managed temporary image. Use an exact element_token, or snapshot_id together with element_index. Re-observe after verification, stale references or observation failure.",
+    "Observe an exact window before acting. include_screenshot defaults to true; set false (or capture_mode:\"ax\") for an accessibility-only observation. Leave screenshot_out_file unset for a managed temporary image. Set include_accessibility_tree:false for an image without element references. With a tree, use an exact element_token, or snapshot_id together with element_index. Re-observe after verification, stale references or observation failure.",
     objectSchema({
       pid,
       window_id: windowId,
       capture_mode: choice("som", "vision", "ax"),
-      include_screenshot: booleanValue(),
+      ...windowCapture,
       screenshot: booleanValue("Deprecated compatibility alias for capture_mode (true -> \"vision\", false -> \"ax\")."),
       screenshot_out_file: stringValue(),
       session,
@@ -716,6 +720,14 @@ export function normalizeComputerToolArguments(
     } else {
       throw new ComputerToolArgumentError("screenshot");
     }
+  }
+  const capture = name === "get_window_state" ? normalized : normalized["observe"];
+  if (isRecord(capture) && capture["include_accessibility_tree"] === false) {
+    if (capture["include_screenshot"] === false || capture["capture_mode"] === "ax") {
+      throw new ComputerToolArgumentError("include_accessibility_tree");
+    }
+    if (name === "get_window_state") normalized["include_screenshot"] = true;
+    else normalized["observe"] = { ...capture, include_screenshot: true };
   }
   if (name === "press_key") {
     if (typeof normalized["key"] === "string") {

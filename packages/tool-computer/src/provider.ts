@@ -1110,8 +1110,10 @@ export class ComputerToolProvider {
       ? entry.snapshots.latestSnapshotId(arguments_["pid"], arguments_["window_id"])
       : undefined;
 
+    const onlyImage = name === "get_window_state" && arguments_["include_accessibility_tree"] === false;
     if (name === "get_window_state" && followup === undefined) {
       entry.observations.requiresObservation = true;
+      if (onlyImage) invalidateWindowObservation(entry, name, arguments_);
     }
 
     const chunks = name === "type_text" && typeof arguments_["text"] === "string"
@@ -1365,6 +1367,16 @@ export class ComputerToolProvider {
 
     if (isDesktop && dispatched) {
       entry.desktopCaptures.invalidate("primary");
+    }
+    if (onlyImage) {
+      result = windowImageOnly(result);
+      const path = arguments_["screenshot_out_file"];
+      if (followup === undefined && typeof path === "string" && !driverResultFailed(result)) {
+        const reported = result.structuredContent?.["screenshot_file_path"];
+        if (typeof reported !== "string" || resolve(reported) !== resolve(path)) {
+          result = errorToolResult("OBSERVATION_UNAVAILABLE", { tool: name, reason: "missing_screenshot" });
+        }
+      }
     }
 
     if (driverResultFailed(result)) {
@@ -1631,7 +1643,8 @@ export class ComputerToolProvider {
         screenshot,
         signal,
         context,
-        typeof reportedScreenshot !== "string"
+        typeof reportedScreenshot !== "string",
+        arguments_["include_accessibility_tree"] === false
       );
     } finally {
       await this.#releaseSessionScreenshot(entry, screenshot);
@@ -1749,7 +1762,8 @@ export class ComputerToolProvider {
     screenshot: ManagedWindowScreenshot | undefined,
     signal: AbortSignal | undefined,
     context: ComputerToolCallContext,
-    allowMissing = false
+    allowMissing = false,
+    requireImage = false
   ): Promise<ComputerToolCallResult> {
     const assertCurrent = () => {
       signal?.throwIfAborted();
@@ -1758,9 +1772,14 @@ export class ComputerToolProvider {
     };
     assertCurrent();
     if (screenshot === undefined) return result;
-    const png = await readManagedWindowScreenshot(screenshot, allowMissing);
+    const png = await readManagedWindowScreenshot(screenshot, allowMissing).catch(error => {
+      if (!requireImage) throw error;
+      return undefined;
+    });
     assertCurrent();
-    if (png === undefined) return result;
+    if (png === undefined) {
+      return requireImage ? errorToolResult("OBSERVATION_UNAVAILABLE", { reason: "missing_screenshot" }) : result;
+    }
     if (context.prepareObservationImage === undefined) return { ...result, observationImage: png };
     await context.prepareObservationImage(png, assertCurrent);
     assertCurrent();
@@ -1772,6 +1791,10 @@ export class ComputerToolProvider {
     result: ComputerToolCallResult,
     args: WindowObservationArguments
   ): ComputerToolCallResult {
+    if (args["include_accessibility_tree"] === false) {
+      entry.snapshots.invalidate(args.pid, args.window_id);
+      return result;
+    }
     const driverSnapshotId = readDriverSnapshotId(result);
     const snapshotId = entry.snapshots.record(args.pid, args.window_id, driverSnapshotId, windowObservationScope(args));
     if (driverSnapshotId !== undefined) entry.snapshots.registerAlias(snapshotId, driverSnapshotId);
@@ -1833,10 +1856,11 @@ export class ComputerToolProvider {
     const snapshotId = state?.["snapshot_id"];
     const data = state === undefined ? undefined : { ...state };
     if (data !== undefined && screenshot !== undefined) delete data["screenshot_file_path"];
-    if (typeof snapshotId === "string" && data !== undefined) {
+    const visual = arguments_["include_accessibility_tree"] === false && screenshot !== undefined;
+    if (data !== undefined && (visual || typeof snapshotId === "string")) {
       markWindowObservationSucceeded(entry, arguments_.pid, arguments_.window_id);
       return {
-        observation: { ok: true, tool: "get_window_state", snapshot_id: snapshotId, data },
+        observation: { ok: true, tool: "get_window_state", ...(visual ? {} : { snapshot_id: snapshotId }), data },
         ...(observed?.observationImage === undefined ? {} : { observationImage: observed.observationImage })
       };
     }
@@ -1866,7 +1890,15 @@ export class ComputerToolProvider {
       context,
       reconnect
     );
-    const payload: Record<string, unknown> = driverResultPayload(result) ?? { result: result.toolResult ?? result.content ?? null };
+    const payload = { ...(driverResultPayload(result) ?? { result: result.toolResult ?? result.content ?? null }) };
+    if (observation["ok"] === true) {
+      const next = payload["next_call"];
+      if (isRecord(next) && next["tool"] === "get_window_state") delete payload["next_call"];
+      if (arguments_["include_accessibility_tree"] === false) {
+        const hint = typeof payload["hint"] === "string" ? payload["hint"].trim() : "";
+        payload["hint"] = (hint + " Use the attached screenshot for the next visual decision. Read the window again if the image is unclear or stale.").trim();
+      }
+    }
     return {
       ...jsonToolResult({ ...payload, outcome: payload["outcome"] ?? computerOutcome("action", payload), observation }),
       isError: result.isError === true,
@@ -2612,6 +2644,18 @@ function scrollCoordinateError(name: string, arguments_: Readonly<Record<string,
     return "Scroll coordinates require both x and y and an exact window_id, without element_index or element_token.";
   }
   return undefined;
+}
+
+function windowImageOnly(result: ComputerToolCallResult): ComputerToolCallResult {
+  const payload = driverResultPayload(result);
+  if (!payload) return errorToolResult("OBSERVATION_UNAVAILABLE", { reason: "missing_screenshot" });
+  // Older drivers may still return an entire tree despite the requested mode.
+  // Rebuild both representations so a stale native token cannot escape as text.
+  const frame = { ...payload };
+  for (const key of ["elements", "snapshot_id", "tree_markdown", "tree_diff", "accessibility_tree",
+    "ui_tree_revision", "links", "since", "since_status", "diff_counts"]) delete frame[key];
+  return { ...jsonToolResult(frame), isError: result.isError === true,
+    ...(result.observationImage === undefined ? {} : { observationImage: result.observationImage }) };
 }
 
 function wantsWindowScreenshot(arguments_: Readonly<Record<string, unknown>>): boolean {
@@ -3616,6 +3660,7 @@ function prepareDriverArguments(
 
   if (name === "get_window_state") {
     const screenshot = wantsWindowScreenshot(input);
+    if (!Object.hasOwn(properties, "include_accessibility_tree")) delete prepared["include_accessibility_tree"];
     if (Object.hasOwn(properties, "include_screenshot")) {
       prepared["include_screenshot"] = screenshot;
       const captureProp = properties["capture_mode"];
@@ -3635,7 +3680,7 @@ function prepareDriverArguments(
     }
     if (Object.hasOwn(properties, "max_elements")) prepared["max_elements"] ??= 200;
     if (Object.hasOwn(properties, "max_depth")) prepared["max_depth"] ??= 15;
-    if (Object.hasOwn(properties, "tree_format")) prepared["tree_format"] = "both";
+    if (Object.hasOwn(properties, "tree_format") && prepared["include_accessibility_tree"] !== false) prepared["tree_format"] = "both";
     else delete prepared["tree_format"];
     if (!Object.hasOwn(properties, "since")) delete prepared["since"];
   }

@@ -453,7 +453,33 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
     const captured = await approvedScreenshot;
     expect(captured, JSON.stringify(captured)).toMatchObject({ isError: false });
     if (!probe) expect(await readFile(screenshotPath, "utf8")).toBe("window fixture bytes");
-    else await probe.verify(screenshotPath);
+    else {
+      await probe.verify(screenshotPath);
+      const visual = await computerCall("get_window_state", {
+        pid: probe.pid, window_id: probe.windowId, include_accessibility_tree: false
+      });
+      expect(visual.isError).toBe(false);
+      const [image, state] = visual.content;
+      if (!image || typeof image !== "object" || !("data" in image) || typeof image.data !== "string"
+        || !state || typeof state !== "object" || !("text" in state) || typeof state.text !== "string") {
+        throw new Error("Missing the owned image or window result.");
+      }
+      const pixels = Buffer.from(image.data, "base64");
+      expect(image).toMatchObject({ type: "image", mimeType: "image/png" });
+      const receipt = JSON.parse(state.text);
+      expect(receipt).toMatchObject({ ok: true, data: { screenshot: { artifact_id: expect.any(String), mime_type: "image/png" } } });
+      for (const key of ["snapshot_id", "elements", "tree_markdown", "screenshot_file_path"]) {
+        expect(receipt).not.toHaveProperty(key);
+        expect(receipt.data).not.toHaveProperty(key);
+      }
+      expect(visual.details?.["jokoMcpBridge"]).toMatchObject({ artifactOutputs: [{ blob: {
+        id: receipt.data.screenshot.artifact_id, sha256: createHash("sha256").update(pixels).digest("hex"), byteLength: pixels.byteLength
+      } }] });
+      const owned = join(directory, "owned-window-image.png");
+      await writeFile(owned, pixels);
+      await probe.verify(owned);
+      expect(open()).toHaveLength(0);
+    }
     {
       const recording = join(directory, "external-recording");
       const turn = join(recording, "turn-001");

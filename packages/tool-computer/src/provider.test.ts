@@ -510,6 +510,129 @@ describe("public computer automation surface", () => {
     await provider.closeAll();
   });
 
+  it.each(["current", "legacy"])("keeps screenshot-only reads free of element handles through visual drags and batches (%s)", async mode => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==", "base64");
+    const catalog = structuredClone(driverContract);
+    const props = catalog.tools.find(t => t.name === "get_window_state")!.inputSchema["properties"] as Record<string, unknown>;
+    if (mode === "current") props["include_accessibility_tree"] = { type: "boolean" };
+    const target = { pid: 7, window_id: 2 };
+    const observe = { include_accessibility_tree: false };
+    const files: string[] = [];
+    const connection = new FakeConnection({ listTools: async () => catalog, callTool: async (name, args) => {
+      if (name !== "get_window_state") return { structuredContent: { effect: "unverifiable", next_call: { tool: "get_window_state" } } };
+      if (args["include_screenshot"] === false) return { structuredContent: {
+        ...target, snapshot_id: "driver-first", elements: [{ element_index: 0, element_token: "driver-first:0" }]
+      } };
+      const path = String(args["screenshot_out_file"]);
+      writeFileSync(path, png);
+      files.push(path);
+      const state = { ...target, capture_id: "frame-" + files.length, screenshot_file_path: path,
+        snapshot_id: "retired-driver", elements: [{ element_index: 0, element_token: "retired-driver:0" }],
+        tree_markdown: "legacy private field", tree_diff: {}, accessibility_tree: {}, links: [], ui_tree_revision: 23,
+        since: "old", since_status: "ok", diff_counts: {} };
+      return { structuredContent: state, content: [{ type: "text", text: JSON.stringify(state) }] };
+    } });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    const fence = await provider.openSession("visual");
+    try {
+      const first = await provider.callTool(fence, "get_window_state", { ...target, include_screenshot: false });
+      const token = (first.structuredContent?.["elements"] as { element_token: string }[])[0]!.element_token;
+      const frame = await provider.callTool(fence, "get_window_state", { ...target, ...observe });
+      expect(frame.structuredContent).toEqual({ ...target, capture_id: "frame-1" });
+      expect(frame.observationImage).toEqual(png);
+      expect(JSON.stringify(frame.content)).not.toContain("legacy private field");
+      for (const reference of [
+        { element_token: token }, { element_index: 0, snapshot_id: first.structuredContent?.["snapshot_id"] },
+        { element_index: 0, snapshot_id: "driver-first" }, { element_index: 0, snapshot_id: "retired-driver" }
+      ]) {
+        await expect(provider.callTool(fence, "click", { ...target, ...reference })).resolves.toMatchObject({
+          isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" }
+        });
+      }
+      for (let i = 1; i <= 8; i++) {
+        const drag = { from_x: 0, from_y: 1, to_x: i, to_y: 2 };
+        const result = i < 8 ? await provider.callTool(fence, "drag", { ...target, ...drag, observe })
+          : await provider.callTool(fence, "run_steps", { ...target, steps: [{ tool: "drag", args: drag }], observe });
+        expect(result.structuredContent?.["observation"]).toEqual({
+          ok: true, tool: "get_window_state", data: { ...target, capture_id: "frame-" + (i + 1) }
+        });
+        expect(result.observationImage).toEqual(png);
+        expect(result.structuredContent?.["outcome"]).toMatchObject({ status: "unknown" });
+        expect(result.structuredContent).not.toHaveProperty("next_call");
+        expect(JSON.stringify(result.content)).not.toContain("legacy private field");
+      }
+      expect(files).toHaveLength(9);
+      expect(files.every(path => !existsSync(path))).toBe(true);
+      expect(connection.callRequests).toHaveLength(18);
+      for (const read of connection.callRequests.filter(c => c.name === "get_window_state").slice(1)) {
+        expect(read.arguments).toMatchObject({ ...target, include_screenshot: true });
+        expect(read.arguments["include_accessibility_tree"]).toBe(mode === "legacy" ? undefined : false);
+      }
+    } finally { await provider.closeAll(); }
+  });
+
+  it("rejects contradictory screenshot-only reads before any input and never substitutes an old tree for missing pixels", async () => {
+    const target = { pid: 7, window_id: 2 };
+    const visual = { include_accessibility_tree: false };
+    const empty = { ...visual, include_screenshot: false };
+    const connection = new FakeConnection({ callTool: async () => ({ structuredContent: {
+      ...target, tree_markdown: "private legacy element", snapshot_id: "old"
+    } }) });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    const scope = await provider.openSession("missing");
+    try {
+      for (const extra of [empty, { ...visual, capture_mode: "ax" }, { ...visual, screenshot: false }]) {
+        expect(() => provider.callTool(scope, "get_window_state", { ...target, ...extra })).toThrow(ComputerToolProviderError);
+      }
+      expect(() => provider.callTool(scope, "click", { ...target, x: 1, y: 1, observe: empty })).toThrow(ComputerToolProviderError);
+      expect(() => provider.callTool(scope, "run_steps", { ...target, steps: [
+        { tool: "click", args: { x: 1, y: 1 } }
+      ], observe: empty })).toThrow(ComputerToolProviderError);
+      expect(connection.callRequests).toHaveLength(0);
+      const result = await provider.callTool(scope, "get_window_state", { ...target, ...visual });
+      expect(result).toMatchObject({ isError: true, structuredContent: { errorCode: "OBSERVATION_UNAVAILABLE" } });
+      expect(JSON.stringify(result)).not.toContain("private legacy element");
+      expect(connection.callRequests).toHaveLength(1);
+    } finally { await provider.closeAll(); }
+  });
+
+  it("drops legacy trees on a failed screenshot-only read and validates an entire visual replay before dispatch", async () => {
+    const target = { pid: 7, window_id: 2 };
+    const visual = { include_accessibility_tree: false };
+    const connection = new FakeConnection({ callTool: async (name, args) => name === "get_window_state"
+      ? args["include_screenshot"] === false ? { structuredContent: { ...target, snapshot_id: "before" } }
+        : { structuredContent: { ...target, snapshot_id: "native-secret", elements: [{ value: "private" }],
+        screenshot_error: "unavailable", tree_markdown: "legacy" } }
+      : { structuredContent: { effect: "confirmed" } }
+    });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    const scope = await provider.openSession("failure");
+    const dir = mkdtempSync(join(tmpdir(), "joko-replay-visual-"));
+    try {
+      const direct = await provider.callTool(scope, "get_window_state", { ...target, ...visual });
+      expect(direct.isError).toBe(true);
+      expect(JSON.stringify(direct)).not.toMatch(/native-secret|private|legacy/u);
+      const again = await provider.callTool(scope, "get_window_state", { ...target, include_screenshot: false });
+      expect(again.structuredContent?.["snapshot_id"]).toBeDefined();
+      const attached = await provider.callTool(scope, "click", { ...target, x: 1, y: 1, observe: visual });
+      expect(attached).toMatchObject({ isError: false, structuredContent: {
+        observation: { ok: false, errorCode: "OBSERVATION_UNAVAILABLE" }
+      } });
+      expect(JSON.stringify(attached)).not.toMatch(/native-secret|private|legacy/u);
+      const before = connection.callRequests.length;
+      await expect(provider.callTool(scope, "click", {
+        ...target, element_index: 0, snapshot_id: again.structuredContent?.["snapshot_id"]
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+      writeTrajectoryAction(dir, "turn-001", { tool: "list_windows", arguments: { pid: 7 } });
+      writeTrajectoryAction(dir, "turn-002", {
+        tool: "get_window_state", arguments: { ...target, ...visual, include_screenshot: false }
+      });
+      const replay = await provider.callTool(scope, "replay_trajectory", { dir });
+      expect(replay).toMatchObject({ isError: true, structuredContent: { errorCode: "TRAJECTORY_VALIDATION_FAILED" } });
+      expect(connection.callRequests).toHaveLength(before);
+    } finally { await provider.closeAll(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it("observes an uncertain action once on a replacement transport and keeps the original outcome", async () => {
     const first = new FakeConnection({ callTool: async name => {
       if (name === "click") throw new Error("ECONNRESET");

@@ -622,6 +622,31 @@ describe("ComputerToolBridgeProvider", () => {
     }
   });
 
+  it("publishes an owned screenshot-only window image without inventing a reusable snapshot", async () => {
+    const provider = new FakeComputerProvider(COMPUTER_PUBLIC_TOOLS);
+    const png = await sharp({ create: { width: 3, height: 2, channels: 3, background: "blue" } }).png().toBuffer();
+    provider.observationImage = png;
+    provider.result = { structuredContent: { pid: 7, window_id: 2, capture_id: "frame" } };
+    const blob = { id: "visual", sha256: createHash("sha256").update(png).digest("hex"), byteLength: png.length, mimeType: "image/png" };
+    const bridge = createBridge(provider, () => true, WORKSPACE_ROOT, { ingestBytes: async () => blob });
+    try {
+      await bridge.prepare();
+      const visual = { pid: 7, window_id: 2, include_accessibility_tree: false };
+      const result = await bridge.callTool("call_tool", { name: "get_window_state", args: visual }, undefined, bridgeContext("session-7"));
+      expect(provider.callRequests.at(-1)?.arguments).toMatchObject({ ...visual, include_screenshot: true });
+      expect(textPayload(result)).toEqual({ ok: true, tool: "get_window_state", data: {
+        ...provider.result.structuredContent, screenshot: { artifact_id: blob.id, mime_type: "image/png", width: 3, height: 2 }
+      } });
+      expect(result).toMatchObject({ isError: false, content: [{ type: "image", mimeType: "image/png", data: png.toString("base64") }, expect.anything()],
+        hostArtifacts: [{ blob }] });
+      const invalid = await bridge.callTool("call_tool", {
+        name: "get_window_state", args: { ...visual, include_screenshot: false }
+      }, undefined, bridgeContext("session-7"));
+      expect(textPayload(invalid)).toMatchObject({ ok: false, errorCode: "INVALID_ARGS" });
+      expect(provider.callRequests).toHaveLength(1);
+    } finally { await bridge.close(); }
+  });
+
   it("delivers a direct window capture with its reusable snapshot and owned image artifact", async () => {
     const provider = new FakeComputerProvider(COMPUTER_PUBLIC_TOOLS);
     const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: "black" } }).png().toBuffer();
