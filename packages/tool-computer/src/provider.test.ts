@@ -3288,6 +3288,83 @@ describe("public computer automation surface", () => {
     } finally { await provider.closeAll(); }
   });
 
+  it.each(["background_unavailable", "type_text_incomplete"] as const)(
+    "replaces unsafe text recovery advice and retains progress for %s", async code => {
+      for (const thrown of [false, true]) {
+        const progress = { completed_chars: 2, attempted_chars: 1, remaining_chars: 2 };
+        const hint = "Retry the suffix via shell, type_text(x,y) or foreground delivery.";
+        const connection = new FakeConnection({ callTool: async name => {
+          if (name === "verify_state") return { structuredContent: { status: "satisfied", stable: true } };
+          if (thrown) throw Object.assign(new Error(hint), { code, inputProgress: progress, outcomeUnknown: true });
+          const failure = { ok: false, code, message: hint, hint, summary: hint, escalation: hint,
+            next_call: { tool: "type_text" }, input_progress: { ...progress, text: "private input" }, outcome_unknown: true };
+          return { isError: true, structuredContent: { ...failure, lastResult: failure } };
+        } });
+        const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+        try {
+          const fence = await provider.openSession("text-refusal");
+          const result = await provider.callTool(fence, "type_text", { pid: 7, window_id: 3, text: "ab😀cd",
+            postcondition: [{ window: { exists: true } }] });
+          expect(result).toMatchObject({ isError: true, structuredContent: {
+            ok: false, errorCode: code, outcome: { status: "unknown" }, data: { outcome_unknown: true, input_progress: progress,
+              message: expect.stringContaining(code === "background_unavailable" ? "set_value" : "Do not resend") }
+          } });
+          expect(JSON.stringify(result)).toContain("get_window_state");
+          expect(JSON.stringify(result)).not.toMatch(/Retry the suffix|private input|next_call|ab😀cd/);
+          expect(connection.callRequests.map(call => call.name)).toEqual(["type_text", "verify_state"]);
+        } finally { await provider.closeAll(); }
+      }
+    }
+  );
+
+  it.each(["uncertain", "interrupted", "before send", "partial", "remaining"] as const)(
+    "stops text chunks and later steps when delivery is %s", async mode => {
+      let sent = 0;
+      const connection = new FakeConnection({ callTool: async name => {
+        if (name !== "type_text") return { structuredContent: { ok: true, elements: [] } };
+        if (++sent === 1) return { structuredContent: { effect: "confirmed", inserted: 400 } };
+        if (mode === "before send") throw new Error("Not connected");
+        if (mode === "interrupted") throw new Error("Connection closed");
+        if (mode === "partial") return { structuredContent: { ok: true, inserted: 2 } };
+        if (mode === "remaining") return { structuredContent: { ok: true, remaining_chars: 396 } };
+        return { structuredContent: { ok: true, effect: "unverifiable" } };
+      } });
+      const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+      try {
+        const fence = await provider.openSession("chunk-stop");
+        const result = await provider.callTool(fence, "run_steps", { pid: 7, window_id: 3, steps: [
+          { tool: "type_text", args: { text: "😀".repeat(900) } },
+          { tool: "press_key", args: { key: "return" } }
+        ] });
+        expect(connection.callRequests.map(call => call.name)).toEqual(["type_text", "type_text", "get_window_state"]);
+        expect(result).toMatchObject({ isError: true, structuredContent: { failed_step: 0, completed_steps: 0, outcome: { status: "unknown" } } });
+        expect(JSON.stringify(result)).toContain("Do not resend");
+        const stepData = (result.structuredContent?.["steps"] as { data: unknown }[])[0]?.data;
+        expect(stepData).toMatchObject({ data: { input_progress: {
+          completed_chars: mode === "partial" ? 402 : 400,
+          attempted_chars: mode === "partial" ? 398 : mode === "before send" ? 0 : 400,
+          remaining_chars: mode === "before send" ? 500 : 100
+        } } });
+        expect(JSON.stringify(result)).not.toContain("😀");
+      } finally { await provider.closeAll(); }
+    }
+  );
+
+  it("reports a refused background input without relaying instructions to send it again", async () => {
+    const connection = new FakeConnection({ callTool: async () => ({ isError: true, structuredContent: {
+      code: "background_unavailable", effect: "refused", message: "retry in foreground", next_call: { tool: "type_text" }
+    } }) });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    try {
+      const fence = await provider.openSession("background-refusal");
+      const result = await provider.callTool(fence, "type_text", { pid: 8, window_id: 3, text: "private input" });
+      expect(result).toMatchObject({ isError: true, structuredContent: { errorCode: "background_unavailable",
+        outcome: { status: "failed" }, data: { message: expect.stringContaining("get_window_state") } } });
+      expect(JSON.stringify(result)).not.toMatch(/retry in foreground|next_call|private input/);
+      expect(connection.callRequests.map(call => call.name)).toEqual(["type_text"]);
+    } finally { await provider.closeAll(); }
+  });
+
   it.each([
     { effect: "partial", code: "type_text_incomplete", delivered_chars: 2 },
     { effect: "unverifiable", message: "element_token is stale" },

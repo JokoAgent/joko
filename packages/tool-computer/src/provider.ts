@@ -20,6 +20,7 @@ import {
   type RunStepsAllowedToolName
 } from "./catalog.js";
 import { safeComputerEnvironment } from "./process-runner.js";
+import { hasInputProgress, textInputError, textInputFailure } from "./text-input.js";
 import { LINUX_X11_EWMH_FALLBACK_SOURCE } from "./linux-x11-fallback.js";
 import { ComputerOutputSchemaError, validateComputerDriverOutput } from "./output-validation.js";
 import {
@@ -1153,7 +1154,8 @@ export class ComputerToolProvider {
     const chunks = name === "type_text" && typeof arguments_["text"] === "string"
       ? splitTextChunks(arguments_["text"])
       : undefined;
-    let nextChunk = 0;
+    const requested = chunks === undefined ? 0 : Array.from(arguments_["text"] as string).length;
+    let attempted = 0;
     let inserted = 0;
     let refusedSecureInput = false;
     let dispatched = false;
@@ -1242,35 +1244,36 @@ export class ComputerToolProvider {
           return callDriverTool(connection, name, prepared, operationSignal, outputSchema, readOnly);
         };
         const platform = this.#runtime.platformSummary().platform;
-        if (chunks === undefined || chunks.length === 1) {
+        if (chunks === undefined) {
           const prepared = prepareDriverArguments(entry, name, arguments_, validatedDesktopRecord, platform);
           const response = await dispatch(prepared);
           const stale = staleToolResult(response);
           if (stale !== undefined) throw new StaleTransportError(stale);
-          if (chunks !== undefined && !driverResultFailed(response)) {
-            const characterCount = readInsertedCharacters(response) ?? Array.from(chunks[0] ?? "").length;
-            const confirmed = driverResultPayload(response)?.["effect"] === "confirmed";
-            return aggregateTypeTextResult(characterCount, 1, Array.from(arguments_["text"] as string).length, confirmed);
-          }
           return response;
         }
-        while (nextChunk < chunks.length) {
-          const chunk = chunks[nextChunk]!;
-          const prepared = prepareDriverArguments(entry, name, {
-            ...arguments_,
-            text: chunk
-          }, validatedDesktopRecord, platform);
+        // Per-chunk acknowledgements do not prove the combined field value.
+        let confirmed = chunks.length === 1;
+        for (const chunk of chunks) {
+          const prepared = prepareDriverArguments(entry, name, { ...arguments_, text: chunk }, validatedDesktopRecord, platform);
+          attempted = Array.from(chunk).length;
           const response = await dispatch(prepared);
           const stale = staleToolResult(response);
           if (stale !== undefined) throw new StaleTransportError(stale);
-          if (driverResultFailed(response)) return response;
-          inserted += readInsertedCharacters(response) ?? Array.from(chunk).length;
-          nextChunk += 1;
-          if ((readInsertedCharacters(response) ?? Array.from(chunk).length) < Array.from(chunk).length) {
-            return aggregateTypeTextResult(inserted, nextChunk, Array.from(arguments_["text"] as string).length);
+          const payload = driverResultPayload(response);
+          if (driverResultFailed(response, payload)) return response;
+          const effect = payload?.["effect"];
+          const count = readInsertedCharacters(response);
+          // Never send the suffix when the preceding chunk may already have
+          // changed the target in a way that the driver cannot account for.
+          if (outcomeUnknown(payload) || (typeof effect === "string" && effect !== "confirmed" && chunks.length > 1)
+            || (count !== undefined && count !== attempted)
+            || (typeof payload?.["remaining_chars"] === "number" && payload["remaining_chars"] > 0)) {
+            return jsonToolResult({ ok: false, code: "type_text_incomplete", inserted: count });
           }
+          inserted += attempted;
+          confirmed &&= effect === "confirmed";
         }
-        return aggregateTypeTextResult(inserted, chunks.length, Array.from(arguments_["text"] as string).length);
+        return aggregateTypeTextResult(inserted, chunks.length, confirmed);
       }, {
         mutation: !readOnly,
         retryTimeout: LIGHTWEIGHT_TIMEOUT_RETRY_TOOLS.has(name),
@@ -1379,17 +1382,15 @@ export class ComputerToolProvider {
             message: "The driver disconnected before this action. It was not sent. Read fresh state before acting again."
           });
         }
+        if (error.underlying instanceof DisconnectedBeforeSend) attempted = 0;
         const axAmbiguous = isAmbiguousAxError(error.underlying);
         const nextStep = axAmbiguous ? "verify_state" : "fresh_state";
         const unknown = {
-          ...jsonToolResult({
+          ...jsonToolResult(chunks === undefined ? {
             ok: false,
             errorCode: "ACTION_OUTCOME_UNKNOWN",
-            outcome: { status: "unknown", next_step: nextStep },
-            ...(chunks !== undefined && inserted > 0
-              ? { inserted_chars: inserted, remaining_chars: Array.from(arguments_["text"] as string).length - inserted }
-              : {})
-          }),
+            outcome: { status: "unknown", next_step: nextStep }
+          } : textInputFailure(error.underlying, inserted, attempted, requested, true, nextStep)),
           isError: true
         };
         if (executionOptions?.suppressAutoPostcheck === true) return unknown;
@@ -1425,7 +1426,9 @@ export class ComputerToolProvider {
     if (driverResultFailed(result)) {
       const failedPayload = driverResultPayload(result) ?? driverTextFailure(result);
       const refusal = nativeRefusal(name, failedPayload);
-      const uncertain = !readOnly && !refusedSecureInput && (isAmbiguousActionFailure(result) || inserted > 0);
+      const inputCode = chunks === undefined ? undefined : textInputError(failedPayload);
+      const uncertain = !readOnly && !refusedSecureInput && (isAmbiguousActionFailure(result) || inserted > 0
+        || outcomeUnknown(failedPayload) || (inputCode !== undefined && hasInputProgress(failedPayload)));
       if (name === "get_window_state" || name === "verify_state" || uncertain || inserted > 0
         || refusal?.structuredContent?.["errorCode"] === "STALE_SNAPSHOT" || isWindowIdentityFailure(failedPayload)) {
         invalidateWindowObservation(entry, arguments_);
@@ -1436,14 +1439,11 @@ export class ComputerToolProvider {
       // A reported partial effect takes precedence over any accompanying refusal.
       if (uncertain) {
         const unknown = {
-          ...jsonToolResult({
+          ...jsonToolResult(chunks === undefined ? {
             ok: false,
             errorCode: "ACTION_OUTCOME_UNKNOWN",
-            outcome: { status: "unknown", next_step: "verify_state" },
-            ...(chunks !== undefined && inserted > 0
-              ? { inserted_chars: inserted, remaining_chars: Array.from(arguments_["text"] as string).length - inserted }
-              : {})
-          }),
+            outcome: { status: "unknown", next_step: "verify_state" }
+          } : textInputFailure(failedPayload, inserted, attempted, requested, true, "verify_state")),
           isError: true
         };
         if (executionOptions?.suppressAutoPostcheck === true) return unknown;
@@ -1451,6 +1451,9 @@ export class ComputerToolProvider {
           return this.#observeAfterAction(entry, observationArgs, unknown, signal, context);
         }
         return this.#postcheck(entry, name, arguments_, expected, unknown, signal);
+      }
+      if (inputCode !== undefined) {
+        return { ...jsonToolResult(textInputFailure(failedPayload, inserted, attempted, requested, false, "fresh_state")), isError: true };
       }
       if (refusal !== undefined) return refusal;
       if (isAppControlDenied(failedPayload)) {
@@ -2054,7 +2057,7 @@ export class ComputerToolProvider {
 
     const checkOutcome = computerOutcome("verify_state", data);
     const outcome = expected !== undefined
-      && payload["errorCode"] !== "ACTION_OUTCOME_UNKNOWN"
+      && !(result.isError === true && outcomeUnknown(payload))
       && !(typeof payload["remaining_chars"] === "number" && payload["remaining_chars"] > 0)
       ? checkOutcome
       : (isRecord(payload["outcome"])
@@ -2319,7 +2322,7 @@ export class ComputerToolProvider {
         failedStepIndex = index;
         failureErrorCode = resolvedCode;
         failureData = isRecord(payload["data"]) ? payload["data"] : payload;
-        outcomeUnknownError = resolvedCode === "ACTION_OUTCOME_UNKNOWN" || remainingChars || unverifiedSteps.length > 0;
+        outcomeUnknownError = outcomeUnknown(payload) || remainingChars || unverifiedSteps.length > 0;
         break;
       }
 
@@ -2641,7 +2644,7 @@ export class ComputerToolProvider {
       }
       signal?.throwIfAborted();
       const payload = driverResultPayload(result);
-      const unknown = outcomeUnknown(payload) || (isRecord(payload?.["data"]) && outcomeUnknown(payload["data"]));
+      const unknown = outcomeUnknown(payload);
       const ok = !unknown && !driverResultFailed(result, payload);
       const summaryBudget = Math.max(0, Math.min(2_048, 64 * 1024 - summaryCharacters));
       const summary = summarizeToolResult(result, payload, summaryBudget);
@@ -3206,6 +3209,14 @@ async function callDriverTool(
     // identity. Never interpret a timeout or ambiguous delivery as a refusal.
     if (!(error instanceof Error) || isAbortError(error) || isStaleComputerTransportError(error)
       || isComputerTimeoutError(error) || isAmbiguousAxError(error)) throw error;
+    const inputCode = name === "type_text" ? textInputError(error) : undefined;
+    if (inputCode !== undefined) {
+      return { isError: true, structuredContent: {
+        code: inputCode,
+        outcome_unknown: "outcomeUnknown" in error && error.outcomeUnknown === true,
+        input_progress: "inputProgress" in error ? error.inputProgress : undefined
+      } };
+    }
     const failure = { message: error.message };
     if (isWindowIdentityFailure(error) || isAppControlDenied(error) || nativeRefusal(name, failure)) {
       return { ...jsonToolResult(failure), isError: true };
@@ -3609,6 +3620,10 @@ function pathWithin(candidate: string, root: string): boolean {
 }
 
 function outcomeUnknown(value?: Readonly<Record<string, unknown>>): boolean {
+  return declaresUnknownOutcome(value) || (isRecord(value?.["data"]) && declaresUnknownOutcome(value["data"]));
+}
+
+function declaresUnknownOutcome(value?: Readonly<Record<string, unknown>>): boolean {
   return value?.["outcome_unknown"] === true
     || (isRecord(value?.["outcome"]) && value["outcome"]["status"] === "unknown")
     || value?.["errorCode"] === "ACTION_OUTCOME_UNKNOWN"
@@ -4258,17 +4273,14 @@ function readInsertedCharacters(result: ComputerToolCallResult): number | undefi
 function aggregateTypeTextResult(
   inserted: number,
   chunks: number,
-  requestedCharacters: number,
-  confirmed = false
+  confirmed: boolean
 ): ComputerToolCallResult {
-  const complete = inserted >= requestedCharacters;
   return jsonToolResult({
     ok: true,
     inserted,
     chars: inserted,
     chunks,
-    ...(complete ? {} : { remaining_chars: requestedCharacters - inserted }),
-    outcome: confirmed && complete
+    outcome: confirmed
       ? { status: "confirmed", next_step: "done" }
       : { status: "unknown", next_step: "verify_state" }
   });
@@ -4277,8 +4289,7 @@ function aggregateTypeTextResult(
 function driverResultFailed(result: ComputerToolCallResult, payload = driverResultPayload(result)): boolean {
   if (result.isError === true) return true;
   return payload?.["ok"] === false || payload?.["isError"] === true || payload?.["effect"] === "refused"
-    || payload?.["effect"] === "partial" || payload?.["code"] === "type_text_incomplete"
-    || payload?.["errorCode"] === "type_text_incomplete";
+    || payload?.["effect"] === "partial" || textInputError(payload) !== undefined;
 }
 
 function isSelectionOnlyClick(name: string, payload?: Readonly<Record<string, unknown>>): boolean {
