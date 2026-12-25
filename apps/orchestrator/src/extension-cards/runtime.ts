@@ -349,7 +349,11 @@ export class ExtensionCardRuntime {
         const provider: BridgeToolProvider = { id: providerId, generation,
           get available() { return instance.current; },
           includeForTarget: targetId => this.options.projects?.enabledForTarget(id, targetId) ?? true,
-          includeForSession: sessionId => this.options.projects?.enabledForTarget(id, this.options.store.getSession(sessionId).descriptor.targetId) ?? true,
+          includeForSession: (sessionId, targetId) => {
+            // Native creation snapshots its tool catalog before the Task row is committed.
+            const current = this.options.store.findSession(sessionId)?.descriptor;
+            return this.options.projects?.enabledForTarget(id, current?.targetId ?? targetId) ?? true;
+          },
           ...(ui && { appConfig: (sessionId: string) => this.#appConfig(instance, providerId, sessionId, tools, ui.resources) }),
           tools: tools.flatMap((tool, i) => {
             if (!toolVisibleTo(tool, "model")) return [];

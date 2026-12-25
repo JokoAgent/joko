@@ -6,7 +6,7 @@ import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
-  ModelInputModality, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind, RunState
+  InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState
 } from "@joko/contracts";
 import { createE2eClients } from "./connect-clients.js";
 
@@ -375,8 +375,12 @@ describe("mounted Extension Library main-view bridge", () => {
         const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
           backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName
         }));
-        return sessionIdFrom(await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: receipt.operationId })).operation,
-          operation => operation?.state === OperationState.SUCCEEDED, displayName) ?? receipt);
+        const completed = await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: receipt.operationId })).operation,
+          operation => operation?.state === OperationState.SUCCEEDED || operation?.state === OperationState.FAILED, displayName);
+        if (completed?.state !== OperationState.SUCCEEDED) {
+          throw new Error(completed?.error?.message ?? `Failed to create ${displayName}.`);
+        }
+        return sessionIdFrom(completed);
       };
       const sessionId = await createTask("Original card task"), alternateId = await createTask("Task without a card");
       const initialRunCount = () => pi.application.store.listRuns({ sessionId }).length;
@@ -396,11 +400,32 @@ describe("mounted Extension Library main-view bridge", () => {
       const header = page.locator(".session-header");
       await header.getByRole("button", { name: "Original card task" }).waitFor();
       const mediaRead = page.waitForRequest(readMediaRpc);
+      void mediaRead.catch(() => undefined);
       const turn = await submit(owner.clients.operation, owner.connectionId,
         sendInputMutation(sessionId, generation, "Publish the original task card."));
       expect(turn.state).toBe(OperationState.SUCCEEDED);
       const runId = queueRunIdFrom(turn);
-      await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "real Pi work card turn");
+      const approval = await waitFor(async () => (await owner.clients.interaction.listInteractions({ sessionId })).interactions
+        .find(item => item.runId === runId && item.state === InteractionState.PENDING && item.request.case === "permission"),
+      item => item !== undefined, "original card tool approval", 20_000);
+      if (approval?.request.case !== "permission") throw new Error("Missing the original card tool approval.");
+      expect(approval.request.value.allowedDecisions).toContain(PermissionDecisionKind.ALLOW_ONCE);
+      await page.locator(".decision-options .decision-option").filter({ hasText: "Allow once" }).click({ timeout: 15_000 });
+      const resolved = await waitFor(() => owner.clients.interaction.getInteraction({ interactionId: approval.interactionId }),
+        result => result.interaction?.state === InteractionState.RESOLVED, "original card tool approval receipt");
+      expect(resolved.interaction?.resolution?.decision).toMatchObject({
+        case: "permission", value: { decision: PermissionDecisionKind.ALLOW_ONCE }
+      });
+      const completed = await waitFor(() => owner.clients.run.getRun({ runId }),
+        result => result.run !== undefined && [RunState.SUCCEEDED, RunState.FAILED, RunState.ABORTED, RunState.CANCELLED].includes(result.run.state),
+        "real Pi work card turn", 25_000).catch(error => {
+        const eventTypes = pi.application.store.listEvents({ sessionId, limit: 30 }).map(event => event.payload.type);
+        const runtimeWarnings = pi.application.store.listDiagnostics({ limit: 12 })
+          .filter(item => item.severity === "warning" || item.severity === "error")
+          .map(item => item.code);
+        throw new Error(`The card turn issued ${pi.providerRequests.length} provider requests. Events: ${eventTypes.join(", ")}. Diagnostics: ${runtimeWarnings.join(", ")}.`, { cause: error });
+      });
+      expect(completed.run?.state).toBe(RunState.SUCCEEDED);
       const media = fromBinary(ExtensionCardServiceReadMediaRequestSchema, (await mediaRead).postDataBuffer()!);
       const poster = page.locator("iframe.extension-card__poster").first();
       const lateImage = page.frameLocator("iframe.extension-card__poster").first().getByRole("img", { name: "Late workspace image" });
@@ -419,6 +444,7 @@ describe("mounted Extension Library main-view bridge", () => {
 
       held = new Promise<void>(resolveImage => { releaseImage = resolveImage; });
       const reloadMedia = page.waitForRequest(readMediaRpc);
+      void reloadMedia.catch(() => undefined);
       await page.reload({ waitUntil: "domcontentloaded" });
       await reloadMedia;
       await lateImage.waitFor();

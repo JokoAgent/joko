@@ -479,6 +479,10 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     expect(provider.includeForTarget?.("target")).toBe(false);
     expect(provider.includeForSession?.("task", "target")).toBe(false);
     expect(provider.includeForTarget?.("other-target")).toBe(true);
+    expect(store.findSession("creating-task")).toBeUndefined();
+    expect(provider.includeForSession?.("creating-task", "target")).toBe(false);
+    expect(provider.includeForSession?.("creating-task", "other-target")).toBe(true);
+    expect(provider.includeForSession?.("task", "other-target")).toBe(false);
     expect(manager.get("task", cardId).interactive).toBe(false);
     expect(() => delayedText.get(pendingKey)!.owner.assertCurrent()).toThrow("disabled");
     delayedText.get(pendingKey)!.release(); expect(await pendingResult).toBe(true);
