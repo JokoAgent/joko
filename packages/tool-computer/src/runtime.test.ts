@@ -320,6 +320,48 @@ describe("ComputerRuntime explicit actions", () => {
     });
   });
 
+  it.each(["ready", "missing", "cancelled"])("checks delayed post-install availability without reinstalling (%s)", async mode => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const installed = result("installed", "original warning");
+      const runner = queuedRunner([installed, new Error("not visible"), result("", "", 1), new Error("busy"),
+        mode === "missing" ? new Error("still missing") : result("driver 0.15.0"), result("pid: 12")]);
+      const runtime = new ComputerRuntime({
+        platform: "linux", homeDirectory: "/fixtures/driver-check", runner,
+        installPlan: () => ({ command: "/trusted/installer", arguments: [] })
+      });
+      const controller = new AbortController();
+      let started!: () => void;
+      const installing = new Promise<void>(resolve => { started = resolve; });
+      const task = runtime.install({ signal: controller.signal, onProgress: () => started() });
+      const settled = task.catch((error: unknown) => error);
+      await installing;
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(runner.run).toHaveBeenCalledTimes(2);
+      if (mode === "cancelled") {
+        controller.abort();
+        await expect(settled).resolves.toMatchObject({ name: "AbortError" });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(runner.run).toHaveBeenCalledTimes(2);
+      } else {
+        for (const count of [3, 4]) {
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(runner.run).toHaveBeenCalledTimes(count);
+        }
+        await vi.advanceTimersByTimeAsync(1);
+        if (mode === "missing") {
+          await expect(settled).resolves.toMatchObject({ code: "install_failed", result: installed });
+        } else {
+          await expect(settled).resolves.toMatchObject({ stderr: "original warning",
+            status: { installed: true, version: "0.15.0" } });
+        }
+        expect(runner.run.mock.calls.filter(([req]) => req.arguments[0] === "--version")).toHaveLength(4);
+      }
+      expect(runner.run.mock.calls.filter(([req]) => req.command === "/trusted/installer")).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("injects the host outbound proxy decision into the installer without publishing it", async () => {
     const runner = queuedRunner([
       result("installed"),
@@ -417,6 +459,7 @@ describe("ComputerRuntime explicit actions", () => {
       expect(error).toBeInstanceOf(ComputerRuntimeActionError);
       expect(error).toMatchObject({ code: "install_failed", result: failure });
     }
+    expect(runner.run).toHaveBeenCalledOnce();
     expect(runner.run).toHaveBeenNthCalledWith(1, expect.objectContaining({
       timeoutMs: 30 * 60_000,
       idleTimeoutMs: 30 * 60_000,

@@ -37,6 +37,8 @@ const UPDATE_REFRESH_INTERVAL_MS = 10 * 60_000;
 const CLI_FALLBACK_TIMEOUT_MS = 8_000;
 const INSTALL_IDLE_TIMEOUT_MS = 3 * 60_000;
 const INSTALL_HARD_TIMEOUT_MS = 30 * 60_000;
+const POST_INSTALL_STATUS_ATTEMPTS = 4;
+const POST_INSTALL_STATUS_INTERVAL_MS = 2_000;
 const WINDOWS_INSTALL_IDLE_TIMEOUT_MS = INSTALL_HARD_TIMEOUT_MS;
 const PERMISSION_GRANT_SETTLE_MS = 750;
 const PERMISSION_GRANT_REUSE_MS = 15_000;
@@ -440,9 +442,16 @@ export class ComputerRuntime {
     }
     if (result.exitCode !== 0) throw new ComputerRuntimeActionError("install_failed", result);
     options.onProgress?.({ phase: "installing", downloadedBytes: null, totalBytes: null });
-    const status = await this.status({ signal: options.signal, bypassPermissionCache: true });
-    if (!status.installed) throw new ComputerRuntimeActionError("install_failed", result);
-    return actionResult(result, status);
+    // The launcher can become visible shortly after the installer exits.
+    // Retry only discovery, keeping the original command and its receipt.
+    for (let attempt = 0; attempt < POST_INSTALL_STATUS_ATTEMPTS; attempt += 1) {
+      if (attempt > 0) await abortableDelay(POST_INSTALL_STATUS_INTERVAL_MS, options.signal);
+      options.signal?.throwIfAborted();
+      const status = await this.status({ signal: options.signal, bypassPermissionCache: true });
+      options.signal?.throwIfAborted();
+      if (status.installed) return actionResult(result, status);
+    }
+    throw new ComputerRuntimeActionError("install_failed", result);
   }
 
   async grantPermissions(options: ComputerExplicitActionOptions = {}): Promise<ComputerExplicitActionResult> {
