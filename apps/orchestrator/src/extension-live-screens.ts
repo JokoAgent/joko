@@ -60,7 +60,7 @@ export class ExtensionLiveScreens {
   readonly #busy = new Set<string>();
   readonly #shutdown = new AbortController();
   readonly #opening = new Set<Promise<void>>();
-  readonly #closing = new Map<string, { connectionId: string; done: Promise<void> }>();
+  readonly #closing = new Map<string, { connectionId: string; screenKey: string; done: Promise<void> }>();
 
   constructor(private readonly store: OperationalStore, private readonly providers: (sessionId: string) => readonly ExtensionLiveScreenProvider[]) {}
 
@@ -84,6 +84,15 @@ export class ExtensionLiveScreens {
     const provider = this.providers(request.sessionId).find(item => item.extensionId === request.extensionId && item.revision === request.revision);
     if (!provider || !SCREEN_ID.test(request.screenId)) throw unavailable();
     const key = this.#screenKey(provider, request.screenId);
+    // A disconnected watcher may finish transport shutdown before its plugin
+    // close handler settles. Let the next authorized viewer wait for that close.
+    const closing = [...this.#closing.values()].find(item => item.screenKey === key);
+    if (closing) {
+      await closing.done;
+      signal.throwIfAborted();
+      fence();
+      provider.assertCurrent();
+    }
     if (this.#busy.has(key) || [...this.#leases.values()].some(lease => lease.screenKey === key)
       || this.#leases.size + this.#busy.size >= 16) {
       throw new ConnectError("The plugin screen is already in use.", Code.ResourceExhausted);
@@ -278,12 +287,12 @@ export class ExtensionLiveScreens {
     const done = (async () => {
       await lease.input?.catch(() => undefined);
       await this.#closeProvider(lease.provider, selector, leaseId);
-    })();
-    this.#closing.set(leaseId, { connectionId: lease.connectionId, done });
-    try { await done; } finally {
+    })().finally(() => {
       this.#busy.delete(lease.screenKey);
       this.#closing.delete(leaseId);
-    }
+    });
+    this.#closing.set(leaseId, { connectionId: lease.connectionId, screenKey: lease.screenKey, done });
+    await done;
   }
 
   async #closeProvider(provider: ExtensionLiveScreenProvider, selector: { readonly sessionId: string; readonly screenId: string }, leaseId: string): Promise<void> {

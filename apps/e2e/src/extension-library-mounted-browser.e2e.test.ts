@@ -290,6 +290,7 @@ describe("mounted Extension Library main-view bridge", () => {
       expect(first).toMatchObject({ mediaType: "image/png", width: 32, height: 24 });
       firstFrame = first!.frame;
       expect(firstFrame.length).toBeGreaterThan(30);
+      await expect(other.clients.extension.openExtensionLiveScreen(request)).rejects.toMatchObject({ code: Code.ResourceExhausted });
       await expect(input(view.leaseId, 1n)).rejects.toMatchObject({ code: Code.PermissionDenied });
       expect((await api.closeExtensionLiveScreen({ leaseId: view.leaseId })).closed).toBe(true);
     } finally { viewStop.abort(); }
@@ -301,8 +302,14 @@ describe("mounted Extension Library main-view bridge", () => {
         { signal: revokedStop.signal, timeoutMs: 6_000 })[Symbol.asyncIterator]();
       expect((await stream.next()).value?.frame).toEqual(firstFrame);
       fixture.application.connections.revoke(other.connectionId);
-      let outcome: IteratorResult<unknown>;
-      do { outcome = await stream.next(); } while (!outcome.done);
+      let outcome: IteratorResult<unknown> | undefined;
+      try {
+        outcome = await stream.next();
+      } catch (error) {
+        // Revocation can also close the paired transport while the stream is open.
+        expect(error).toMatchObject({ code: Code.Aborted });
+      }
+      expect(outcome?.done ?? true).toBe(true);
       await expect(other.clients.extension.openExtensionLiveScreen(request)).rejects.toMatchObject({ code: Code.Unauthenticated });
     } finally { revokedStop.abort(); }
 
@@ -314,8 +321,16 @@ describe("mounted Extension Library main-view bridge", () => {
       await expect(input(controlled.leaseId, 2n)).rejects.toMatchObject({ code: Code.FailedPrecondition });
       await expect(api.sendExtensionLiveScreenInput({ leaseId: controlled.leaseId, sequence: 1n,
         events: [{ event: { case: "buttonId", value: "home" } }] })).resolves.toMatchObject({ sequence: 1n });
-      await waitFor(async () => (await watch.next()).value?.frame,
-        bytes => bytes !== undefined && !Buffer.from(bytes).equals(firstFrame), "frame with applied original plugin input");
+      let changedFrame: Uint8Array | undefined;
+      for (let frameNumber = 0; frameNumber < 12; frameNumber += 1) {
+        const next = await watch.next();
+        if (next.done) throw new Error("The control stream closed before displaying the applied input.");
+        if (!Buffer.from(next.value.frame).equals(firstFrame)) {
+          changedFrame = next.value.frame;
+          break;
+        }
+      }
+      expect(changedFrame).toBeDefined();
       await expect(input(controlled.leaseId, 1n)).rejects.toMatchObject({ code: Code.FailedPrecondition });
       await expect(input(controlled.leaseId, 2n)).resolves.toMatchObject({ sequence: 2n });
       await expect(input(controlled.leaseId, 3n)).rejects.toMatchObject({ code: Code.FailedPrecondition });
