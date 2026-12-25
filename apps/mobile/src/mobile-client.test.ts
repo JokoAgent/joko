@@ -3168,6 +3168,73 @@ describe("paired Partner group sources", () => {
     });
     return { network, saved, groups, calls, app: client(network, saved.storage, undefined, undefined, newId, undefined, undefined, files) };
   }
+  async function groupReadFixture() {
+    const { network, app: unused } = fixture();
+    unused.dispose();
+    const factory = network.partnerGroupApi!;
+    const send = vi.fn(async (_source: string, _group: string, _through: bigint, _signal: AbortSignal) => {});
+    network.partnerGroupApi = (owner, key, newId, guard) => ({
+      ...factory(owner, key, newId, guard),
+      markRead: (groupId, through, signal) => { guard(signal); return send(owner.connectionId, groupId, through, signal); }
+    });
+    const plain = memoryOfflineCache().driver;
+    const secure = { ...memoryOfflineCache().driver, isAvailable: async () => true };
+    const storage = createMobileStorage(plain, secure);
+    await storage.saveConnection(credential);
+    await storage.saveAutomaticProfile(credential.profileId);
+    const app = client(network, storage);
+    await app.start();
+    const journal = storage.viewedPartnerConversations!(profileFromCredential(credential), () => true);
+    return { app, journal, send, group: app.partnerGroupApi()! };
+  }
+
+  it.each([Code.InvalidArgument, Code.NotFound, Code.FailedPrecondition, Code.PermissionDenied])("retires a rejected visible group read before reconnect (%s)", async code => {
+    const { app, journal, send, group } = await groupReadFixture();
+    try {
+      send.mockRejectedValueOnce(new ConnectError("Group read rejected", code));
+      await expect(group.markRead("same-group", 5n, new AbortController().signal)).rejects.toMatchObject({ code });
+      expect(await journal.list()).toEqual([]);
+      await app.reconcile();
+      expect(send).toHaveBeenCalledOnce();
+    } finally { app.dispose(); }
+  });
+
+  it("recovers a transient visible group read on the original foreground pairing without waiting for reconnect", async () => {
+    const { app, journal, send, group } = await groupReadFixture();
+    try {
+      send.mockRejectedValueOnce(new ConnectError("Lost group receipt", Code.Unavailable));
+      await group.markRead("same-group", 5n, new AbortController().signal);
+      expect(send.mock.calls.map(args => args.slice(0, 3))).toEqual(Array(2).fill([credential.connectionId, "same-group", 5n]));
+      expect(await journal.list()).toEqual([]);
+    } finally { app.dispose(); }
+  });
+
+  it("keeps a newer visible group read when the first reply is lost and avoids overlapping recovery", async () => {
+    const { app, journal, send, group } = await groupReadFixture();
+    try {
+      const first = Promise.withResolvers<void>(), next = Promise.withResolvers<void>();
+      send.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => next.promise);
+      const old = group.markRead("same-group", 5n, new AbortController().signal);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      const current = group.markRead("same-group", 8n, new AbortController().signal);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      await app.reconcile();
+      first.reject(new ConnectError("Lost earlier reply", Code.Unavailable));
+      await expect(old).rejects.toMatchObject({ code: Code.Unavailable });
+      expect(await journal.list()).toEqual([{ kind: "local", groupId: "same-group", throughSequence: "8" }]);
+      app.setForeground(false);
+      expect(send.mock.calls[1]?.[3].aborted).toBe(true);
+      next.reject(new ConnectError("Connection retired", Code.Unavailable));
+      await expect(current).rejects.toThrow();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(await journal.list()).toEqual([{ kind: "local", groupId: "same-group", throughSequence: "8" }]);
+      app.setForeground(true);
+      await vi.waitFor(async () => expect(await journal.list()).toEqual([]));
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(send.mock.calls[2]?.slice(0, 3)).toEqual([credential.connectionId, "same-group", 8n]);
+    } finally { app.dispose(); }
+  });
+
   it("binds a network group draft picker across foreground renewal and releases a stale paired selection", async () => {
     const { files, driver } = attachmentFileFixture();
     let id = 0;

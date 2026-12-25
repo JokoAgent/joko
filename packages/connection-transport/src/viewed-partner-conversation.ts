@@ -1,4 +1,5 @@
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
+import { sameViewedPartnerConversation } from "@joko/contracts";
 import type { PartnerNetworkRoom, PartnerNetworkService, PartnerPrivateThreadReadState, PartnerService, ViewedPartnerConversation,
   ViewedPartnerConversationJournal, ViewedPartnerNetworkRoom, ViewedPartnerPrivateThread } from "@joko/contracts";
 
@@ -64,16 +65,77 @@ export async function acknowledgeViewedPartnerPrivateThread(api: PrivateReads, r
   return response.readState;
 }
 
+function partnerConversationReadRejected(error: unknown): boolean {
+  return [Code.NotFound, Code.InvalidArgument, Code.FailedPrecondition, Code.PermissionDenied].includes(ConnectError.from(error).code);
+}
+
+/** A read belongs to the connection that exposed the message, even if the same group id exists on another node. */
+export class PartnerConversationReadSender {
+  readonly #sending = new Set<{ owner: AbortSignal; row: ViewedPartnerConversation }>();
+
+  sending(owner: AbortSignal, row: ViewedPartnerConversation): boolean {
+    for (const flight of this.#sending) {
+      if (flight.owner === owner && sameViewedPartnerConversation(flight.row, row)) return true;
+    }
+    return false;
+  }
+
+  async send<Result>(input: {
+    owner: AbortSignal;
+    signal: AbortSignal;
+    current(): boolean;
+    viewing: ViewedPartnerConversationJournal;
+    saved: ViewedPartnerConversationJournal;
+    row: ViewedPartnerConversation;
+    acknowledge(row: ViewedPartnerConversation, signal: AbortSignal): Promise<Result>;
+  }): Promise<Result> {
+    const { owner, signal, current, viewing, saved, row, acknowledge } = input;
+    const flight = { owner, row };
+    this.#sending.add(flight);
+    try {
+      const pending = await viewing.queue(row);
+      const live = () => !owner.aborted && !signal.aborted && current();
+      if (!live()) throw new ConnectError("The original Partner connection changed.", Code.Canceled);
+      let result: Result;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          result = await acknowledge(pending, attempt === 0 ? signal : AbortSignal.any([signal, AbortSignal.timeout(8_000)]));
+          break;
+        } catch (error) {
+          if (partnerConversationReadRejected(error)) {
+            if (!owner.aborted && current()) await saved.remove(pending);
+            throw error;
+          }
+          // Reconcile one lost group receipt on the original foreground
+          // connection. Room acknowledgements read the cursor before sending.
+          const code = ConnectError.from(error).code;
+          if (attempt > 0 || pending.kind === "private" || !live()
+            || ![Code.Unavailable, Code.DeadlineExceeded, Code.Aborted].includes(code)) throw error;
+          if (!await saved.has(pending) || !live()) throw error;
+        }
+      }
+      if (!owner.aborted && current()) await saved.remove(pending);
+      return result;
+    } finally { this.#sending.delete(flight); }
+  }
+}
+
 export async function replayViewedPartnerConversations(input: {
   journal: ViewedPartnerConversationJournal;
   current(): boolean;
+  sending?(row: ViewedPartnerConversation): boolean;
   acknowledge(row: ViewedPartnerConversation): Promise<void>;
 }): Promise<void> {
   for (const row of await input.journal.list()) {
     if (!input.current()) return;
+    // A previous acknowledgement may have waited on a different host.
+    // Recheck the exact retained receipt before sending a later entry.
+    if (input.sending?.(row) || !await input.journal.has(row)) continue;
+    if (!input.current()) return;
+    if (input.sending?.(row)) continue;
     try { await input.acknowledge(row); }
     catch (error) {
-      if (![Code.NotFound, Code.InvalidArgument, Code.FailedPrecondition, Code.PermissionDenied].includes(ConnectError.from(error).code)) continue;
+      if (!partnerConversationReadRejected(error)) continue;
     }
     if (input.current()) await input.journal.remove(row);
   }

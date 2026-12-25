@@ -301,11 +301,35 @@ mountedIt("opens a local group from the ordinary Partners page and submits its d
   const { group } = await manager.clients.partnerGroup.createPartnerGroup({
     requestId: "local-group-formal-entry", name: "Local meeting board", memberIds, expectedDirectoryRevision: revision
   });
+  const quiet = await manager.clients.partnerGroup.updatePartnerGroup({ groupId: group!.id,
+    expectedRevision: group!.revision, replyMode: wire.PartnerGroupReplyMode.MENTIONED });
+  const seen = await manager.clients.partnerGroup.sendPartnerGroupMessage({ groupId: group!.id,
+    clientId: "local-group-visible-note", expectedRevision: quiet.group!.revision, text: "Minutes for today's meeting" });
+  expect(seen.message?.sequence).toBeGreaterThan(0n);
   browser = await chromium.launch({ executablePath: browserPath!, headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: "en-US" });
   await pairPage(page, fixture);
+  const reads: bigint[] = [];
+  const acknowledged: bigint[] = [];
+  await page.route("**/joko.v1.PartnerGroupService/MarkPartnerGroupRead", async route => {
+    const read = fromBinary(wire.MarkPartnerGroupReadRequestSchema, route.request().postDataBuffer()!);
+    expect(read.groupId).toBe(group!.id);
+    reads.push(read.throughSequence);
+    if (reads.length === 1) {
+      await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ code: "unavailable", message: "Group node busy" }) });
+      return;
+    }
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    acknowledged.push(read.throughSequence);
+    await route.fulfill({ response });
+  });
   await page.locator(".partner-groups-section").getByRole("button", { name: /Local meeting board/u }).click();
   await page.getByRole("heading", { name: "Local meeting board", exact: true }).waitFor();
+  await page.getByText("Minutes for today's meeting", { exact: true }).last().waitFor();
+  await expect.poll(() => acknowledged.length, { timeout: 15_000 }).toBeGreaterThan(0);
+  expect(reads).toEqual([seen.message!.sequence, seen.message!.sequence]);
+  expect(acknowledged).toEqual([seen.message!.sequence]);
   await page.getByRole("button", { name: "Group settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Group settings", exact: true });
   await verifyGroupPhoto(page, settings, async () => (await manager.clients.partnerGroup.getPartnerGroup({ groupId: group!.id })).detail?.group);

@@ -7,7 +7,7 @@ import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { acknowledgeViewedPartnerRoom, replayViewedPartnerConversations } from "@joko/connection-transport";
+import { acknowledgeViewedPartnerRoom, PartnerConversationReadSender, replayViewedPartnerConversations } from "@joko/connection-transport";
 import * as contract from "@joko/contracts";
 import type { AdapterContext, NativeTextInferenceInput, PromptInput } from "@joko/core";
 import { OperationalStore, PartnerGroupStore, PartnerNetworkStore, PartnerStore, networkHumanId } from "@joko/store";
@@ -1434,6 +1434,49 @@ describe("Built-in conversation authority and execution", () => {
     expect(after.threads[0]?.unreadCount).toBe(0n); expect(after.room?.readSequence).toBe(before.room?.readSequence);
     await f.manage("remove-member", f.joined.selfId);
     await expect(pairedAgain.snapshot(create(contract.GetPartnerNetworkRequestSchema, { ...target, threadRootId: root.id }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+  });
+
+  it.each([false, true])("recovers a foreground room read on its original topic after a lost receipt (admitted=%s)", async admitted => {
+    const f = await fixture();
+    const root = (await f.owner.sendPartnerNetwork({ operationId: "active-read-root", roomId: f.room.id, text: "Original topic" })).message!;
+    const seen = (await f.owner.sendPartnerNetwork({ operationId: "active-read-message", roomId: f.room.id,
+      text: "Visible message", threadRootId: root.id, mentions: [f.joined.selfId] })).message!;
+    const route = create(contract.GetPartnerNetworkRequestSchema, { roomId: f.room.id, joinId: f.joined.joinId, threadRootId: root.id });
+    const first = await f.foreign.snapshot(route, authority());
+    const row = contract.viewedPartnerRoom(first.room!, root.id, seen.sequence, crypto.randomUUID());
+    let saved: string | null = null;
+    const journal = new contract.ViewedPartnerConversationJournal({ getItem: () => saved, setItem: (_, value) => { saved = value; } },
+      ["paired-view"], async (_, update) => { await update(); });
+    const sent: string[] = [];
+    const api: Parameters<typeof acknowledgeViewedPartnerRoom>[0] = {
+      getPartnerNetwork: async request => create(contract.GetPartnerNetworkResponseSchema, {
+        snapshot: await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, request), authority())
+      }),
+      managePartnerNetwork: async request => {
+        const input = create(contract.ManagePartnerNetworkRequestSchema, request);
+        expect(input).toMatchObject({ action: "mark-read", roomId: f.room.id, joinId: f.joined.joinId,
+          threadRootId: root.id, throughSequence: seen.sequence });
+        sent.push(input.operationId);
+        if (sent.length === 1) {
+          if (admitted) await f.foreign.manage(input, authority());
+          await f.owner.sendPartnerNetwork({ operationId: "active-read-newer", roomId: f.room.id, text: "Still unread",
+            threadRootId: root.id, mentions: [f.joined.selfId] });
+          throw new ConnectError("The reply was lost.", Code.Unavailable);
+        }
+        return create(contract.ManagePartnerNetworkResponseSchema, { room: await f.foreign.manage(input, authority()) });
+      }
+    };
+    const owner = new AbortController().signal;
+    await new PartnerConversationReadSender().send({ owner, signal: owner, row, saved: journal, viewing: journal, current: () => true,
+      acknowledge: async (pending, signal) => {
+        if (pending.kind !== "room") throw new Error("Missing room receipt");
+        await acknowledgeViewedPartnerRoom(api, pending, signal);
+      } });
+    expect(sent).toEqual(admitted ? [row.operationId] : [row.operationId, row.operationId]);
+    expect(await journal.list()).toEqual([]);
+    const current = await f.foreign.snapshot(route, authority());
+    expect(current.threadReadSequence).toBe(seen.sequence);
+    expect(current.threads.find(item => item.rootId === root.id)?.unreadCount).toBe(1n);
   });
 
   it.each([false, true])("cold-recovers the exact original room thread read across machines (admitted=%s)", async admitted => {

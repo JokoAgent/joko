@@ -8,7 +8,7 @@ import type { ProviderAccountResetApi } from "@joko/contracts";
 import { PiReleaseService, PiReleaseStateSchema, type CheckPiReleasesResponse, type PiReleaseState } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected,
-  acknowledgeViewedPartnerPrivateThread, acknowledgeViewedPartnerRoom, replayScheduleRunViews, replayViewedPartnerConversations,
+  acknowledgeViewedPartnerPrivateThread, acknowledgeViewedPartnerRoom, PartnerConversationReadSender, replayScheduleRunViews, replayViewedPartnerConversations,
   replayViewedPartnerReplies, streamLiveEvents } from "@joko/connection-transport";
 import { ScheduleRunViewJournal, ViewedPartnerConversationJournal, ViewedPartnerReplyJournal, type ViewedPartnerConversation, type ViewedPartnerReply } from "@joko/contracts";
 import { withLocalReceiptLock } from "./local-state.js";
@@ -1467,6 +1467,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   #scheduleRunViewTimer?: ReturnType<typeof setTimeout>;
   #viewedPartnerReplyFlight?: AbortSignal;
   #viewedPartnerConversationFlight?: AbortSignal;
+  readonly #partnerReadSender = new PartnerConversationReadSender();
   #stopEndpointTrustWatch = () => {};
 
   inputHandoffApi(openLive?: (peer: DevicePeerRouteIdentity, requestId: string, signal: AbortSignal) => Promise<void>): InputHandoffApi {
@@ -7577,13 +7578,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   private async recordViewedPartnerConversation<Result>(row: ViewedPartnerConversation, signal: AbortSignal,
     acknowledge: (row: ViewedPartnerConversation, signal: AbortSignal) => Promise<Result>): Promise<Result> {
-    const saved = this.pairedViewStorage(), viewing = this.pairedViewStorage(signal);
-    if (!saved || !viewing) throw new GatewayError("The original Partner connection changed.");
-    const pending = await new ViewedPartnerConversationJournal(viewing.storage, viewing.identity, viewing.lock).queue(row);
-    signal.throwIfAborted();
-    const result = await acknowledge(pending, signal);
-    await new ViewedPartnerConversationJournal(saved.storage, saved.identity, saved.lock).remove(pending);
-    return result;
+    const saved = this.pairedViewStorage(), viewing = this.pairedViewStorage(signal), owner = this.#abort?.signal;
+    if (!saved || !viewing || !owner) throw new GatewayError("The original Partner connection changed.");
+    return this.#partnerReadSender.send({ owner, signal, row, acknowledge, current: () => this.#abort?.signal === owner,
+      saved: new ViewedPartnerConversationJournal(saved.storage, saved.identity, saved.lock),
+      viewing: new ViewedPartnerConversationJournal(viewing.storage, viewing.identity, viewing.lock) });
   }
 
   private async replayViewedPartnerConversations(): Promise<void> {
@@ -7595,6 +7594,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const local = createClient(PartnerGroupService, transport), rooms = createClient(PartnerNetworkService, transport), partners = createClient(PartnerService, transport);
     try {
       await replayViewedPartnerConversations({ journal: new ViewedPartnerConversationJournal(owner.storage, owner.identity, owner.lock), current,
+        sending: row => this.#partnerReadSender.sending(signal, row),
         acknowledge: async row => {
           if (row.kind === "room") await acknowledgeViewedPartnerRoom(rooms, row, request);
           else if (row.kind === "private") await acknowledgeViewedPartnerPrivateThread(partners, row, request);

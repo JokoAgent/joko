@@ -16,7 +16,7 @@ import { CollaborationDraftLeadSchema, type DevicePeerRouteIdentity } from "@jok
 import { projectProviderGroupRebalance, type ProviderGroupRebalanceSuggestion } from "@joko/contracts";
 import { assertMobileExtensionPackagePreview, type MobileExtensionPackagePreview } from "./mobile-extension-packages";
 import { currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected, publishPairedDraftEdit, pairedDraftReplayFailure,
-  acknowledgeViewedPartnerRoom, replayScheduleRunViews, replayViewedPartnerConversations, replayViewedPartnerReplies, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
+  acknowledgeViewedPartnerRoom, PartnerConversationReadSender, replayScheduleRunViews, replayViewedPartnerConversations, replayViewedPartnerReplies, type ExtensionLibraryFileMatch } from "@joko/connection-transport";
 import { encodeMobileDraft } from "./paired-composer-draft";
 import type { ProviderDescriptor, SessionArchivePreview } from "@joko/contracts";
 import { InteractionSchema, splitQuestionReferences } from "@joko/contracts";
@@ -1163,6 +1163,7 @@ export class MobileClient {
   readonly #scheduleRunViewFlights = new Map<number, { requested: boolean }>();
   readonly #viewedPartnerReplyFlights = new Set<number>();
   readonly #viewedPartnerConversationFlights = new Set<number>();
+  readonly #partnerReadSender = new PartnerConversationReadSender();
   #abort?: AbortController;
   #timer?: ReturnType<typeof setTimeout>;
   #proofTimer?: ReturnType<typeof setTimeout>;
@@ -2923,11 +2924,9 @@ export class MobileClient {
     if (!context) throw new Error("The original Partner connection changed.");
     const { profile, current } = context;
     const active = AbortSignal.any([signal, context.signal]);
-    const pending = await this.storage.viewedPartnerConversations(profile, () => current() && !active.aborted).queue(row);
-    active.throwIfAborted();
-    const result = await acknowledge(pending, active);
-    if (current()) await this.storage.viewedPartnerConversations(profile, current).remove(pending);
-    return result;
+    return this.#partnerReadSender.send({ owner: context.signal, signal: active, current, row, acknowledge,
+      saved: this.storage.viewedPartnerConversations(profile, current),
+      viewing: this.storage.viewedPartnerConversations(profile, () => current() && !active.aborted) });
   }
   partnerIdentityApi(): import("./mobile-partner-identity").MobilePartnerIdentityApi | undefined {
     const context = this.#partnerPrivateContext(), ownerSignal = this.#abort?.signal, epoch = this.#epoch;
@@ -8514,6 +8513,7 @@ export class MobileClient {
       const rooms = this.ownerNetwork.partnerNetworkApi?.(credential, profile.profileId, assertCurrent);
       await replayViewedPartnerConversations({ journal: this.storage.viewedPartnerConversations(profile, current),
         current: () => current() && !request.aborted,
+        sending: row => this.#partnerReadSender.sending(signal, row),
         acknowledge: async row => {
           if (row.kind === "local" && local) await local.markRead(row.groupId, BigInt(row.throughSequence), request);
           else if (row.kind === "room" && rooms) await acknowledgeViewedPartnerRoom(rooms, row, request);

@@ -52,6 +52,15 @@ function target(row: ViewedPartnerConversation): string {
   }
 }
 
+export function sameViewedPartnerConversation(left: ViewedPartnerConversation, right: ViewedPartnerConversation): boolean {
+  return target(left) === target(right);
+}
+
+function sameRead(left: ViewedPartnerConversation, right: ViewedPartnerConversation): boolean {
+  return sameViewedPartnerConversation(left, right) && left.throughSequence === right.throughSequence
+    && (left.kind !== "room" || right.kind === "room" && right.operationId === left.operationId);
+}
+
 function valid(value: unknown): value is ViewedPartnerConversation {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const row = value as Partial<ViewedPartnerConversation>;
@@ -99,12 +108,15 @@ export class ViewedPartnerConversationJournal {
     return pending;
   }
 
+  async has(row: ViewedPartnerConversation): Promise<boolean> {
+    return (await this.list()).some(candidate => sameRead(candidate, row));
+  }
+
   async remove(row: ViewedPartnerConversation): Promise<void> {
     await this.lock(this.key, async () => {
-      const rows = await this.list(), key = target(row);
-      const current = rows.find(candidate => target(candidate) === key);
-      if (current?.throughSequence !== row.throughSequence
-        || row.kind === "room" && (current.kind !== "room" || current.operationId !== row.operationId)) return;
+      const rows = await this.list();
+      const current = rows.find(candidate => sameRead(candidate, row));
+      if (!current) return;
       await this.driver.setItem(this.key, JSON.stringify(rows.filter(candidate => candidate !== current)));
     });
   }
