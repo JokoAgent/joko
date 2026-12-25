@@ -995,7 +995,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     input: Readonly<Record<string, unknown>>,
     signal: AbortSignal | undefined,
     directoryPages?: ReadonlySet<string>,
-    captureClickDownloads = false
+    captureClickDownloads = false,
+    imageCount = 1
   ): Promise<BridgeToolCallResult> {
     signal?.throwIfAborted();
     const action = requiredEnum(input, "action", unifiedActions);
@@ -1029,8 +1030,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       assertUnifiedRoute(input, activeMode);
       if (action === "read" && activeMode === "user-browser") return this.#executeRead(input, signal);
       primary = activeMode === "user-browser" && !USER_BROWSER_BRIDGE_BYPASS_ACTIONS.has(action)
-        ? await this.#executeUserBrowser(action, input)
-        : await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureClickDownloads);
+        ? await this.#executeUserBrowser(action, input, imageCount)
+        : await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureClickDownloads, imageCount);
     } catch (error) {
       const failure = error instanceof BrowserScreenshotSizeError ? new BrowserScreenshotError("BROWSER_SCREENSHOT_TOO_LARGE") : error;
       if (!(failure instanceof BrowserScreenshotError)) throw error;
@@ -1050,7 +1051,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     assertCurrent: () => void,
     signal: AbortSignal | undefined,
     directoryPages?: ReadonlySet<string>,
-    captureClickDownloads = false
+    captureClickDownloads = false,
+    imageCount = 1
   ): Promise<BridgeToolCallResult> {
     switch (action) {
       case "readResult": {
@@ -1191,7 +1193,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
             ...(input["timeoutMs"] === undefined ? {} : { timeoutMs: requiredInteger(input, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS) }),
             ...(input["frame"] === undefined ? {} : { frame: requiredString(input, "frame", 4_096) })
           });
-          const inline = await browserInlineImage(snapshot.screenshot, "image/png", MAXIMUM_INLINE_BINARY_BYTES);
+          const inline = await browserInlineImage(snapshot.screenshot, "image/png", MAXIMUM_INLINE_BINARY_BYTES, imageCount);
           assertCurrent();
           await this.#recordScreenshot(pageId, inline.original);
           const loginWall = await this.#detectLoginWallWithLease(pageId, snapshot.page.url, lease);
@@ -1215,7 +1217,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
             type
           });
           const mimeType = type === "jpeg" ? "image/jpeg" : "image/png";
-          const inline = await browserInlineImage(bytes, mimeType, MAXIMUM_INLINE_BINARY_BYTES);
+          const inline = await browserInlineImage(bytes, mimeType, MAXIMUM_INLINE_BINARY_BYTES, imageCount);
           assertCurrent();
           await this.#recordScreenshot(pageId, inline.original, mimeType);
           return this.#mixedResult(action, { targetId: pageId, ...inline.metadata,
@@ -1647,7 +1649,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       const resolvedStep = inherits ? { ...step, targetId: currentTargetId } : step;
       let ran: BridgeToolCallResult;
       try {
-        ran = await this.#executeUnified(resolvedStep, signal, directoryPages, captureClickDownloads);
+        ran = await this.#executeUnified(resolvedStep, signal, directoryPages, captureClickDownloads, imageSteps);
       } catch (error) {
         done.push({
           ok: false,
@@ -2878,7 +2880,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
 
   async #executeUserBrowser(
     action: BrowserAutomationAction,
-    input: Readonly<Record<string, unknown>>
+    input: Readonly<Record<string, unknown>>,
+    imageCount: number
   ): Promise<BridgeToolCallResult> {
     if (this.#userBrowser === undefined) {
       return browserError(action, {
@@ -2927,7 +2930,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     const sourceId = typeof data["targetId"] === "string" ? data["targetId"] : callRequest.targetId;
     if (sourceId && action !== "close") this.#recordExtensionPage(sourceId, callRequest.profile);
     if (action === "screenshot") {
-      const inline = await browserInlineImage(extensionScreenshotBytes(data), data["mimeType"]);
+      const inline = await browserInlineImage(extensionScreenshotBytes(data), data["mimeType"], MAX_EXTENSION_SCREENSHOT_BYTES, imageCount);
       return this.#mixedResult(action, { backend: "user-browser", ...screenshotMetadata(data), ...inline.metadata }, [inline.image]);
     }
     if (action === "open") {

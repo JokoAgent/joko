@@ -857,6 +857,30 @@ describe("BrowserToolBridgeProvider", () => {
     expect(await hint("b")).not.toContain("search_plugins");
   });
 
+  it("keeps all three batch screenshots inside one inline bridge response", async () => {
+    const { bridge, captureScreenshot } = fixture();
+    const source = await sharp(randomBytes(210 * 210 * 3), { raw: { width: 210, height: 210, channels: 3 } }).png().toBuffer();
+    expect(source.length).toBeLessThan(140_000);
+    expect(source.length).toBeGreaterThan(131_072);
+    captureScreenshot.mockResolvedValue(Uint8Array.from(source));
+    const reply = await bridge.callTool("call_tool", { name: "browser", args: {
+      action: "batch", steps: [0, 1, 2].map(() => ({ action: "screenshot", targetId: "page-1" }))
+    } });
+    expect(reply.isError).toBe(false);
+    expect(reply.content).toHaveLength(4);
+    expect(Buffer.byteLength(JSON.stringify(reply))).toBeLessThanOrEqual(512 * 1024);
+    const receipt = JSON.parse((reply.content[0] as { text: string }).text);
+    for (const [index, block] of reply.content.slice(1).entries()) {
+      const image = block as { type: string; mimeType: string; data: string };
+      expect(image.type).toBe("image");
+      const bytes = Buffer.from(image.data, "base64");
+      expect((await sharp(bytes).metadata()).width).toBe(210);
+      expect(receipt.data.steps[index].data).toMatchObject({
+        mimeType: image.mimeType, bytes: bytes.length, originalBytes: source.length
+      });
+    }
+  });
+
   it("bounds inline screenshots while retaining original bytes under the current page owner", async () => {
     const store = browserBridgeAuthorityStore(), state = new OperationalBrowserState(store);
     knowledgeStores.add(store);

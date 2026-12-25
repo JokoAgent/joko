@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -164,6 +165,26 @@ describe("isolated render snapshots", () => {
     });
     expect(seen).toEqual([outPath, htmlPath, resource, outPath, htmlPath, resource]);
     expect(await readFile(outPath)).toEqual(png);
+  });
+
+  it("fits three screenshots in the inline envelope without shrinking the published original", async () => {
+    const source = await sharp(randomBytes(210 * 210 * 3), { raw: { width: 210, height: 210, channels: 3 } }).png().toBuffer();
+    expect(source.length).toBeLessThan(140_000);
+    expect(source.length).toBeGreaterThan(131_072);
+    const host = sample();
+    host.capture.mockResolvedValueOnce({
+      fontsReady: true, blockedRequests: 0,
+      images: [0, 1, 2].map(() => ({ buffer: source, width: 210, height: 210 }))
+    });
+    const result = await run({ html: "a", shots: [{ outPath: "a.png" }, {}, {}] }, host);
+    if (!result.ok) throw new Error(result.data.message);
+    const content = [{ type: "text", text: JSON.stringify(result.data) }, ...result.images];
+    expect(content).toHaveLength(4);
+    expect(Buffer.byteLength(JSON.stringify({ content, isError: false }))).toBeLessThanOrEqual(512 * 1024);
+    expect((await readFile(join(root, "a.png"))).equals(source)).toBe(true);
+    for (const [index, image] of result.images.entries()) expect(result.data.shots[index]).toMatchObject({
+      mimeType: image.mimeType, bytes: Buffer.byteLength(image.data, "base64"), originalBytes: source.length
+    });
   });
 
   it("budgets fractional scales on both axes including the first viewport and tall pages", () => {

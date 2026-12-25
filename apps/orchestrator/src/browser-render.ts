@@ -175,7 +175,7 @@ export async function renderBrowserPreview(
     // Validate and compress the complete set before publishing any original.
     for (const [index, image] of result.images.entries()) {
       const item = shots[index]!;
-      const inline = await browserInlineImage(image.buffer, item.type === "jpeg" ? "image/jpeg" : "image/png", 64 * 1024 * 1024);
+      const inline = await browserInlineImage(image.buffer, item.type === "jpeg" ? "image/jpeg" : "image/png", 64 * 1024 * 1024, shots.length);
       check();
       images.push(inline.image);
       summaries.push({

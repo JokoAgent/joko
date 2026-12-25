@@ -44,14 +44,18 @@ export function screenshotMetadata(source: Readonly<Record<string, unknown>>) {
   return result;
 }
 
-export async function browserInlineImage(value: Uint8Array, mime: unknown, maximum: number = MAX_EXTENSION_SCREENSHOT_BYTES) {
+export async function browserInlineImage(
+  value: Uint8Array, mime: unknown, maximum: number = MAX_EXTENSION_SCREENSHOT_BYTES, imageCount = 1
+) {
+  // Reserve 64 KiB of the 512 KiB MCP inline limit for metadata, JSON escaping and the browser text digest.
+  const budget = Math.min(BROWSER_INLINE_IMAGE_BYTES, Math.floor(448 * 1024 / (4 * Math.max(1, imageCount))) * 3);
   if (!(value instanceof Uint8Array) || (mime !== "image/png" && mime !== "image/jpeg")) {
     throw new BrowserScreenshotError("BROWSER_SCREENSHOT_INVALID");
   }
   if (value.byteLength > maximum) throw new BrowserScreenshotError("BROWSER_SCREENSHOT_TOO_LARGE");
   const original = Buffer.from(value);
   if (!original.length || sniffMediaMime(original) !== mime) throw new BrowserScreenshotError("BROWSER_SCREENSHOT_INVALID");
-  const compress = original.length > BROWSER_INLINE_IMAGE_BYTES;
+  const compress = original.length > budget;
   const deadline = performance.now() + MAXIMUM_MILLISECONDS;
   const seconds = () => {
     const left = deadline - performance.now();
@@ -73,12 +77,12 @@ export async function browserInlineImage(value: Uint8Array, mime: unknown, maxim
       for (const quality of [86, 80, 77, 73, 68, 62]) {
         const candidate = await sharp(data, { raw: { width, height, channels } }).timeout({ seconds: seconds() })
           .resize({ width: edge, height: edge, fit: "inside", withoutEnlargement: true }).jpeg({ quality }).toBuffer();
-        if (candidate.length <= BROWSER_INLINE_IMAGE_BYTES) {
+        if (candidate.length <= budget) {
           output = candidate;
           mediaType = "image/jpeg";
           break;
         }
-        edge = Math.max(1, Math.floor(edge * Math.min(0.9, Math.sqrt(BROWSER_INLINE_IMAGE_BYTES / candidate.length))));
+        edge = Math.max(1, Math.floor(edge * Math.min(0.9, Math.sqrt(budget / candidate.length))));
       }
     } else {
       // Signature checks alone also accept truncated headers.
@@ -89,7 +93,7 @@ export async function browserInlineImage(value: Uint8Array, mime: unknown, maxim
     throw new BrowserScreenshotError(compress ? "BROWSER_SCREENSHOT_COMPRESSION_UNAVAILABLE" : "BROWSER_SCREENSHOT_INVALID");
   }
   if (!output.length || sniffMediaMime(output) !== mediaType) throw new BrowserScreenshotError("BROWSER_SCREENSHOT_INVALID");
-  if (output.length > BROWSER_INLINE_IMAGE_BYTES) throw new BrowserScreenshotError("BROWSER_SCREENSHOT_TOO_LARGE");
+  if (output.length > budget) throw new BrowserScreenshotError("BROWSER_SCREENSHOT_TOO_LARGE");
   const bytes = output.length;
   return {
     original,
