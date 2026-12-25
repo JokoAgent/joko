@@ -15,7 +15,7 @@ import {
 import { isWithin } from "@joko/core/policy";
 import { installHtmlSnapshot, isWorkspaceHtmlPreviewUrl, validateHtmlSnapshot, type BrowserHtmlSnapshot } from "./html-preview.js";
 import { BrowserProxyRequestGate, type BrowserProxyRequestGateHandle } from "./proxy-request-gate.js";
-import { extractBrowserDocument, readBrowserDocumentText } from "./dom-read.js";
+import { extractBrowserDocument, readBrowserDocumentText, readBrowserLoginFields } from "./dom-read.js";
 import { resolveBrowserScroll, browserScrollReceipt } from "./scroll.js";
 import { compileBrowserRead, readVisiblePage } from "./read-expression.js";
 import { cdpCommandIssue, executeBrowserCdpCommands, type BrowserCdpCommand, type BrowserCdpStepResult } from "./cdp.js";
@@ -2259,6 +2259,20 @@ export class BrowserProvider {
         .map((request) => ({ ...request }));
       if (options.clear === true) retained.splice(0, retained.length);
       return selected;
+    });
+  }
+
+  /** Only report field presence. The caller cannot supply a selector, expression or field value. */
+  inspectLoginFields(pageId: string, lease: BrowserLeaseFence): Promise<{ password: boolean; code: boolean }> {
+    const fence = copyAgentFence(lease);
+    const safePageId = validatePublicPageId(pageId);
+    return this.withAgentControl(fence, async () => {
+      const page = this.requirePageNow(safePageId);
+      assertBrowserPageContentReadable(page);
+      const url = page.url();
+      const fields = await withTimeout(page.evaluate(readBrowserLoginFields), 2_000, "Browser login field check timed out.");
+      if (this.requirePageNow(safePageId) !== page || page.url() !== url) throw new Error("The login page changed.");
+      return { password: fields.password === true, code: fields.code === true };
     });
   }
 

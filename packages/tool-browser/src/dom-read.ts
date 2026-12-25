@@ -1,6 +1,20 @@
 import type { BrowserPageGuard, BrowserPageText, validateExtractSpec } from "./provider.js";
 
 // These functions run in the current document. They must be self-contained.
+export function readBrowserLoginFields(): { password: boolean; code: boolean } {
+  const documents = [document];
+  for (const frame of document.querySelectorAll("iframe")) {
+    try {
+      const child = frame.contentDocument;
+      if (child) documents.push(child);
+    } catch { /* Cross-origin frames do not expose a document. */ }
+  }
+  return {
+    password: documents.some(doc => Boolean(doc.querySelector("input[type=password]"))),
+    code: documents.some(doc => Boolean(doc.querySelector('input[autocomplete="one-time-code"]')))
+  };
+}
+
 export function readBrowserDocumentText(input: { selector: string | null; offset: number; maxChars: number }): BrowserPageText {
   const state = { url: location.href, title: document.title, readyState: document.readyState };
   let root: Element | null = document.body;

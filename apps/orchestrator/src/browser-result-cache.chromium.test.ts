@@ -12,6 +12,37 @@ import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { BrowserTransferCoordinator } from "./browser-transfers.js";
 import { OperationalBrowserState } from "./operational-browser-state.js";
 
+it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("checks only the presence of login fields in the current document and readable frames", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-browser-login-fields-"));
+  const native = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  const context = await native.newContext();
+  const url = "https://login.example.test/start";
+  await context.route("https://login.example.test/**", route => route.fulfill({ contentType: "text/html",
+    body: '<input type="password" value="hidden-sample"><iframe srcdoc=\'<input autocomplete="one-time-code" value="frame-sample">\'></iframe>' +
+      '<iframe src="https://other.example.test/"></iframe>' }));
+  await context.route("https://other.example.test/**", route => route.fulfill({ contentType: "text/html",
+    body: '<input type="password"><input autocomplete="one-time-code">' }));
+  const provider = new BrowserProvider({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!,
+    profileDirectories: { sidebar: join(root, "sidebar"), external: join(root, "external") }, targetMode: "sidebar",
+    downloadDirectory: join(root, "downloads"), uploadRoots: [root], launchPersistentContext: async () => context });
+  try {
+    await provider.start();
+    const lease = provider.acquireAgentLease("verify-login-fields");
+    const page = await provider.createPage(lease, url);
+    const original = context.pages().find(candidate => candidate.url() === url)!;
+    await original.waitForLoadState("load");
+    expect(await provider.inspectLoginFields(page.id, lease)).toEqual({ password: true, code: true });
+    await original.locator("input, iframe[srcdoc]").evaluateAll(elements => elements.forEach(element => element.remove()));
+    expect(await provider.inspectLoginFields(page.id, lease)).toEqual({ password: false, code: false });
+    await provider.releaseAgentLease(lease);
+    await expect(provider.inspectLoginFields(page.id, lease)).rejects.toThrow();
+  } finally {
+    await provider.stop();
+    await native.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
 it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("reads a real page's complete large extract in segments without re-extracting or dispatching an action", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-browser-results-"));
   const native = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true }), context = await native.newContext();

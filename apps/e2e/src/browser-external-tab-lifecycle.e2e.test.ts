@@ -399,6 +399,34 @@ it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
   }
 );
 
+function publishedBrowserReplies(
+  fixture: RealPiSystemFixture, sessionId: string, runId: string, tool: string, ids: readonly string[]
+) {
+  // Pi projects each execution both live and into the native transcript. Count
+  // both independently so a replay or a missing transcript cannot go unnoticed.
+  const events = fixture.application.store.listEvents({ sessionId, runId });
+  const starts = events.flatMap(({ metadata, payload }) => payload.type === "tool_start"
+    ? [{ source: metadata?.namespace, id: payload.callId, name: payload.name }] : []);
+  const results = events.flatMap(({ metadata, payload }) => payload.type === "tool_result"
+    ? [{ source: metadata?.namespace, id: payload.callId, name: payload.name, reply: payload }] : []);
+  const expected = ids.map(id => ({ id, name: tool }));
+  expect(starts).toHaveLength(2 * ids.length);
+  expect(results).toHaveLength(2 * ids.length);
+  for (const source of ["pi", "pi.native_history"]) {
+    expect(starts.filter(item => item.source === source).map(({ id, name }) => ({ id, name }))).toEqual(expected);
+    expect(results.filter(item => item.source === source).map(({ id, name }) => ({ id, name }))).toEqual(expected);
+  }
+  const live = results.filter(item => item.source === "pi").map(item => item.reply);
+  const history = results.filter(item => item.source === "pi.native_history").map(item => item.reply);
+  for (const [index, reply] of live.entries()) {
+    expect(reply.isError, reply.output).toBe(false);
+    expect(history[index]!.nativeHistory?.identity?.entryId).toBeTruthy();
+    expect(history[index]!.isError).toBe(false);
+    expect(history[index]!.output).toBe(reply.output);
+  }
+  return live;
+}
+
 it.skipIf(!existsSync(sidebarExecutable))(
   "returns the isolated preview to the original published Pi image turn without starting the external profile",
   { timeout: 100_000 }, async () => {
@@ -433,10 +461,7 @@ it.skipIf(!existsSync(sidebarExecutable))(
       const result = await waitFor(() => clients.run.getRun({ runId }),
         value => value.run?.state === RunState.SUCCEEDED || value.run?.state === RunState.FAILED, "the rendered draft", 55_000);
       expect(result.run?.state).toBe(RunState.SUCCEEDED);
-      const replies = store.listEvents({ sessionId }).flatMap(event =>
-        event.runId === runId && event.payload.type === "tool_result" ? [event.payload] : []);
-      expect(replies.map(item => item.name)).toEqual([tool]);
-      expect(replies[0]!.isError, replies[0]!.output).toBe(false);
+      const replies = publishedBrowserReplies(fixture, sessionId, runId, tool, ["preview-draft"]);
       expect(replies[0]!.output).toContain("proof.png");
       const original = await readFile(join(fixture.workspaceDirectory, "proof.png"));
       expect([original.readUInt32BE(16), original.readUInt32BE(20)]).toEqual([240, 144]);
@@ -489,9 +514,8 @@ it.skipIf(!existsSync(sidebarExecutable))(
       const result = await waitFor(() => clients.run.getRun({ runId }),
         value => value.run?.state === RunState.SUCCEEDED || value.run?.state === RunState.FAILED, "the login observations", 45_000);
       expect(result.run?.state).toBe(RunState.SUCCEEDED);
-      const replies = store.listEvents({ sessionId }).flatMap(event =>
-        event.runId === runId && event.payload.type === "tool_result" ? [event.payload] : []);
-      expect(replies.map(item => item.name)).toEqual([tool, tool, tool]);
+      const replies = publishedBrowserReplies(fixture, sessionId, runId, tool, ["login-probe-1", "login-probe-2", "login-probe-3"]);
+      expect(fixture.providerRequests).toHaveLength(4);
       for (const index of [1, 2]) {
         const reply = replies[index]!;
         expect(reply.isError).toBe(false);

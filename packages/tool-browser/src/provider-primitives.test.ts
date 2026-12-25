@@ -730,6 +730,7 @@ describe("BrowserProvider safe read primitives", () => {
       expect(await value.provider.listPages()).toMatchObject([{ url: "about:blank", title: "" }]);
       await expect(value.provider.captureScreenshot(value.pageId, value.lease)).rejects.toThrow(/HTTP\(S\)/u);
       await expect(value.provider.capturePdf(value.pageId, value.lease)).rejects.toThrow(/HTTP\(S\)/u);
+      await expect(value.provider.inspectLoginFields(value.pageId, value.lease)).rejects.toThrow(/HTTP\(S\)/u);
       await expect(value.provider.readConsoleMessages(value.pageId, value.lease)).rejects.toThrow(/HTTP\(S\)/u);
       await expect(value.provider.readHttpRequestSummaries(value.pageId, value.lease)).rejects.toThrow(/HTTP\(S\)/u);
       await expect(value.provider.act(value.pageId, value.lease, { type: "click", selector: "body" })).rejects.toThrow(/HTTP\(S\)/u);

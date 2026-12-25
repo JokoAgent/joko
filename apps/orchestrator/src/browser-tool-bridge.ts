@@ -6,6 +6,7 @@ import {
   BrowserScreenshotSizeError,
   MAX_BROWSER_SCROLL_PIXELS,
   resolveBrowserScroll,
+  readBrowserLoginFields,
   cdpCommandIssue,
   sanitizeBrowserFileName,
   sanitizeBrowserUrlForDisplay,
@@ -126,17 +127,7 @@ const WAIT_CONDITION_KEYS = ["text", "textGone", "selector", "url", "loadState",
 const SAME_SITE_TABS_LIMIT = 5;
 const SAME_SITE_TABS_TIMEOUT_MS = 3_000;
 
-export const LOGIN_WALL_FN = `() => {
-  const docs = [document];
-  for (const frame of document.querySelectorAll('iframe')) {
-    try { if (frame.contentDocument) docs.push(frame.contentDocument); } catch {}
-  }
-  const has = (selector) => docs.some((doc) => doc.querySelector(selector));
-  return {
-    password: !!has('input[type=password]'),
-    code: !!has('input[autocomplete="one-time-code"]')
-  };
-}`;
+const LOGIN_WALL_FN = `() => (${readBrowserLoginFields.toString()})()`;
 
 export const LOGIN_WALL_HINT =
   "This page has a password or one-time-code field. If the value is something only the owner has (their password, a code sent to their phone or email, an authenticator code), do not type it yourself: call request_input_handoff with this browser window as target (the browser's name as app and this page's title as window_title; a minimized window is brought back) so the owner completes the sign-in. On the same computer, guide the owner to sign in directly in that window, including their password manager or code autofill. Only remote devices need the remote handoff. Do not ask the owner to copy credentials into chat. Continue when the handoff ends. " +
@@ -3023,7 +3014,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (pageUrl !== undefined && isSecretPage(pageUrl)) return null;
     try {
       await this.#assertPageReadable(pageId);
-      const checked = await this.#browser.evaluatePage(pageId, lease, LOGIN_WALL_FN, 2_000);
+      const checked = await this.#browser.inspectLoginFields(pageId, lease);
       await this.#assertPageReadable(pageId);
       return this.#loginWall(checked);
     } catch {

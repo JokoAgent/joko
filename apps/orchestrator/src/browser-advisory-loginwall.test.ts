@@ -4,7 +4,7 @@ import type { BrowserLease, BrowserPageState, BrowserProvider } from "@joko/tool
 import type { ArtifactStore } from "./artifact-store.js";
 import { BUILTIN_BROWSER_RECIPES, BUILTIN_BROWSER_SITE_GUIDES } from "./browser-builtin-catalog.js";
 import { lintBrowserOutput } from "./browser-result-cache.js";
-import { BrowserToolBridgeProvider, LOGIN_WALL_FN, normalizeUnifiedBrowserArgs } from "./browser-tool-bridge.js";
+import { BrowserToolBridgeProvider, normalizeUnifiedBrowserArgs } from "./browser-tool-bridge.js";
 import type { BrowserTransferCoordinator } from "./browser-transfers.js";
 import type { UserBrowserBackend, UserBrowserCallRequest, UserBrowserCallResult } from "./browser-extension/user-browser-backend.js";
 import { clearSecretPages, markSecretEntered } from "./input-handoff/secretTaint.js";
@@ -77,6 +77,7 @@ function createMockBridge(options: {
       actions.push(action);
       return pages.find(p => p.id === pageId) ?? pages[0]!;
     }),
+    inspectLoginFields: vi.fn(async () => ({ password: false, code: false })),
     evaluatePage: vi.fn(async () => ({ password: false, code: false })),
     evaluateBundledRecipe: vi.fn(async () => ({ ok: true })),
     checkPageGuard: vi.fn(async () => true),
@@ -272,10 +273,7 @@ describe("Browser D4-4B-B3: lintBrowserOutput, normalizeUnifiedBrowserArgs, logi
     const { bridge, browser } = createMockBridge({
       pages: [{ id: "page-1", url: "https://auth.example.test/login", title: "Sign in", state: "ready" }]
     });
-    vi.mocked(browser.evaluatePage).mockImplementation(async (_pageId, _lease, fn) => {
-      if (fn === LOGIN_WALL_FN) return { password: true, code: true };
-      return null;
-    });
+    vi.mocked(browser.inspectLoginFields).mockResolvedValue({ password: true, code: true });
 
     const snap = await bridge.callTool("browser", { action: "snapshot", targetId: "page-1" });
     expect(snap.isError).toBe(false);
@@ -294,11 +292,13 @@ describe("Browser D4-4B-B3: lintBrowserOutput, normalizeUnifiedBrowserArgs, logi
     const afterData = (navWithSnap.structuredContent as { data?: { afterSnapshot?: { loginWall?: { fields: string[] } } } }).data;
     expect(afterData?.afterSnapshot?.loginWall?.fields).toEqual(["password", "one-time-code"]);
 
-    vi.mocked(browser.evaluatePage).mockClear();
+    expect(browser.inspectLoginFields).toHaveBeenCalledTimes(2);
+    vi.mocked(browser.inspectLoginFields).mockClear();
     markSecretEntered("https://auth.example.test/login");
     const secretSnap = await bridge.callTool("browser", { action: "snapshot", targetId: "page-1" });
     expect(secretSnap.isError).toBe(false);
     expect(browser.evaluatePage).not.toHaveBeenCalled();
+    expect(browser.inspectLoginFields).not.toHaveBeenCalled();
     expect((secretSnap.structuredContent as { data?: Record<string, unknown> }).data?.["loginWall"]).toBeUndefined();
   });
 

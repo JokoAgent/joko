@@ -8,7 +8,7 @@ import { BrowserUserKnowledgeStore } from "./browser-user-knowledge-store.js";
 
 import type { ArtifactStore } from "./artifact-store.js";
 import { BUILTIN_BROWSER_RECIPES, BUILTIN_BROWSER_SITE_GUIDES } from "./browser-builtin-catalog.js";
-import { BrowserToolBridgeProvider, LOGIN_WALL_FN, type BrowserUserKnowledgeLayer } from "./browser-tool-bridge.js";
+import { BrowserToolBridgeProvider, type BrowserUserKnowledgeLayer } from "./browser-tool-bridge.js";
 import type { BrowserTransferCoordinator } from "./browser-transfers.js";
 import { OperationalBrowserState } from "./operational-browser-state.js";
 import { MULTILINGUAL_FIXTURES } from "./i18n/multilingual-fixtures.js";
@@ -185,6 +185,7 @@ function fixture(
     focusPage: vi.fn(async () => ({ id: "page-1", url: "https://example.test/", title: "Example", state: "ready" as const })),
     listDialogs: vi.fn(async () => [{ id: "dialog-1", pageId: "page-1", type: "confirm", message: "Continue?", defaultValue: "" }]),
     handleDialog: vi.fn(async () => undefined),
+    inspectLoginFields: vi.fn(async () => ({ password: false, code: false })),
     evaluatePage: vi.fn(async () => ({ value: "safe" })),
     scrollPage: vi.fn(async () => ({ target: "element", scrolled: true, scroll: { movedX: -16, movedY: 3 } })),
     evaluateBundledRecipe: vi.fn(async () => ({ value: "bundled" })),
@@ -835,7 +836,7 @@ describe("BrowserToolBridgeProvider", () => {
     const hint = async (id: "a" | "b", local = true) => JSON.stringify((await snap(id, local)).structuredContent);
     expect(await hint("a")).not.toContain("request_input_handoff");
     expect(provider).not.toHaveBeenCalled();
-    vi.mocked(browser.evaluatePage).mockResolvedValue({ password: true });
+    vi.mocked(browser.inspectLoginFields).mockResolvedValue({ password: true, code: false });
     expect(await hint("a", false)).not.toContain("search_plugins");
     expect(provider).not.toHaveBeenCalled();
     expect(await hint("a")).not.toContain("search_plugins");
@@ -1938,7 +1939,8 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
     }
     await expect(bridge.callTool("browser", { action: "act", frame: "iframe", request })).rejects.toThrow(/frame/i);
     expect(browser.scrollPage).toHaveBeenCalledOnce();
-    expect(vi.mocked(browser.evaluatePage).mock.calls.map(call => call[2])).toEqual([LOGIN_WALL_FN]);
+    expect(browser.evaluatePage).not.toHaveBeenCalled();
+    expect(browser.inspectLoginFields).toHaveBeenCalledOnce();
   });
 
   it("executes batch steps with targetId propagation, fail-fast stopping, and rejects invalid batch shapes", async () => {
