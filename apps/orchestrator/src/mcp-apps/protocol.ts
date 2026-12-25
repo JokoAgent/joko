@@ -69,7 +69,7 @@ export function validateCspDomains(domains: string[] | undefined): string[] {
   });
 }
 
-export function appCsp(meta: McpUiResourceMeta = {}, packageAssets?: 'inline' | 'native'): {
+export function appCsp(meta: McpUiResourceMeta = {}, packageAssets?: 'inline' | 'native', features: readonly ('worker' | 'wasm')[] = []): {
   header: string;
   csp: NonNullable<McpUiResourceMeta['csp']>;
 } {
@@ -84,7 +84,7 @@ export function appCsp(meta: McpUiResourceMeta = {}, packageAssets?: 'inline' | 
   const connections = packageAssets === 'native' ? ["'self'", ...csp.connectDomains] : csp.connectDomains;
   const header = [
     "default-src 'none'",
-    `script-src 'self' 'unsafe-inline' ${local}${resources}`,
+    `script-src 'self' 'unsafe-inline'${features.includes('wasm') ? " 'wasm-unsafe-eval'" : ''} ${local}${resources}`,
     `style-src 'self' 'unsafe-inline' ${local}${resources}`,
     `img-src 'self' data: ${resources}`,
     `media-src 'self' data: ${resources}`,
@@ -94,7 +94,7 @@ export function appCsp(meta: McpUiResourceMeta = {}, packageAssets?: 'inline' | 
     `base-uri ${csp.baseUriDomains.join(' ') || "'self'"}`,
     "object-src 'none'",
     "form-action 'none'",
-    "worker-src 'none'",
+    features.includes('worker') ? 'worker-src blob:' : "worker-src 'none'",
   ].join('; ');
   return { header, csp };
 }

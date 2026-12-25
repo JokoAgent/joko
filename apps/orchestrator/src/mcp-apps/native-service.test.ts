@@ -14,7 +14,8 @@ function fixture() {
     readAsset: vi.fn(async () => ({ body: Buffer.from("body{}"), mimeType: "text/css" })),
     dispatch: vi.fn(async () => {}), poll: vi.fn(async () => []), cancelOpen: vi.fn(async () => {}) };
   const manager = { host, nativeDevice: vi.fn(() => true), callerForDevice: vi.fn(() => "device:connection"), retainNativeView: vi.fn() };
-  const connections = { authenticate: vi.fn(() => connection), fence: vi.fn(() => { if (!current) throw new Error("revoked"); }), onRevoked: vi.fn(() => () => {}) };
+  const connections = { authenticate: vi.fn(() => connection),
+    isLocalDesktopHostConnection: vi.fn((candidate: typeof connection) => candidate === connection && current), fence: vi.fn(() => { if (!current) throw new Error("revoked"); }), onRevoked: vi.fn(() => () => {}) };
   const operate = createMcpAppNativeService(manager as unknown as McpAppsManager, connections as unknown as ConnectionManager).operate!;
   const request = create(McpAppNativeServiceOperateRequestSchema, { operation: McpAppNativeOperation.OPEN, view: { sessionId: "task", cardId: "card", uiOwnerId: "native-owner", openId: "open" } });
   const context = (headers: Record<string, string> = {}) => ({ requestHeader: new Headers(headers), signal: new AbortController().signal }) as HandlerContext;
@@ -33,13 +34,24 @@ it("binds private native documents and transport to the original authenticated d
   const f = fixture(), response = await f.operate(f.request, f.context());
   expect(response.document).toMatchObject({ html: "Private View", viewId: "view", frameDomains: ["https://frames.example.test"] });
   expect(f.manager.callerForDevice).toHaveBeenCalledWith("connection", "native-device", "native-owner");
-  expect(f.host.open).toHaveBeenCalledWith("device:connection", "task", "card", {}, "open", false);
+  expect(f.host.open).toHaveBeenCalledWith("device:connection", "task", "card", {}, "open", false, expect.any(Function));
   expect(f.manager.retainNativeView).toHaveBeenCalledWith("view", expect.any(Function));
   f.request.operation = McpAppNativeOperation.MESSAGE; f.request.view!.viewId = "view";
   f.request.messageJson = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   await f.operate(f.request, f.context());
   expect(f.host.dispatch).toHaveBeenCalledWith("device:connection", "task", "view", { jsonrpc: "2.0", id: 1, method: "tools/list" });
 });
+it("binds local page access to the original live desktop connection, independently of client flags", async () => {
+  const f = fixture();
+  f.manager.callerForDevice.mockReturnValue("window:connection:native-owner");
+  await f.operate(f.request, f.context());
+  const proof = (f.host.open.mock.calls[0] as unknown[])[6] as () => boolean;
+  expect(proof()).toBe(true);
+  expect(f.connections.isLocalDesktopHostConnection).toHaveBeenCalledWith(f.connections.authenticate.mock.results[0]?.value);
+  f.revoke();
+  expect(proof()).toBe(false);
+});
+
 it("fences package assets to the native desktop window and drops a read after revocation", async () => {
   const f = fixture();
   f.request.supportsPackageAssets = true;

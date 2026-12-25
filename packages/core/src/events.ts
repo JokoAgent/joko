@@ -514,6 +514,7 @@ export interface McpAppCardProjection {
   readonly cancelled: boolean;
   readonly isError: boolean;
   readonly updatedAt: number;
+  readonly localOnly?: boolean;
 }
 
 /** Inert, sanitized history. Executable authority and running state stay in the host. */

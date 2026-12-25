@@ -25,6 +25,25 @@ function controller(operate: ReturnType<typeof vi.fn>, serverId = "one", guest =
     mcpAppApi: () => ({ operate, openSurface }), openHttpLink: vi.fn(async () => {}) } as unknown as AppController;
 }
 
+it("shows public content and a local-only explanation without opening a remote application", async () => {
+  const f = mount(), operate = vi.fn();
+  const local = create(McpAppCardSchema, { ...card, localOnly: true });
+  const remote = controller(operate);
+  await act(async () => f.root.render(<McpAppTimelineProvider controller={remote}>
+    <McpAppCard card={local} locale="en" t={t} />
+  </McpAppTimelineProvider>));
+  expect(operate).not.toHaveBeenCalled();
+  expect(f.element.textContent).toContain("Public answer");
+  expect(f.element.textContent).toContain("computer where the plugin is installed");
+  expect(f.element.querySelector("iframe,button")).toBeNull();
+  const home = { ...remote, state: { ...remote.state, activeProfile: { ...remote.state.activeProfile!, managedLocal: true } } };
+  operate.mockResolvedValue(create(McpAppServiceOperateResponseSchema, { viewId: "home", proxyUrl: "https://node.example.test/mcp-apps/proxy/opaque" }));
+  await act(async () => f.root.render(<McpAppTimelineProvider controller={home as AppController}>
+    <McpAppCard card={local} locale="en" t={t} />
+  </McpAppTimelineProvider>));
+  expect(operate.mock.calls.filter(([request]) => request.operation === McpAppOperation.OPEN)).toHaveLength(1);
+});
+
 it("keeps shared-task cards read-only without opening an interactive View", async () => {
   const f = mount(), operate = vi.fn();
   await act(async () => f.root.render(<McpAppTimelineProvider controller={controller(operate, "one", true)}><McpAppCard card={card} locale="en" t={t} /></McpAppTimelineProvider>));

@@ -3169,7 +3169,8 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
         card: message<contract.McpAppCard>("joko.v1.McpAppCard", {
           cardId: payload.card.id, sessionId: payload.card.sessionId, title: payload.card.title,
           text: payload.card.text, pending: payload.card.pending, cancelled: payload.card.cancelled,
-          isError: payload.card.isError, updatedAt: toProtoTimestamp(payload.card.updatedAt)
+          isError: payload.card.isError, updatedAt: toProtoTimestamp(payload.card.updatedAt),
+          ...(payload.card.localOnly === true ? { localOnly: true } : {})
         })
       }));
     case "partner_learning_changed":

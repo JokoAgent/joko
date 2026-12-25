@@ -33,7 +33,8 @@ export function createMcpAppNativeService(manager: McpAppsManager | undefined, c
             context.signal.throwIfAborted();
             document = await host.open(caller, view.sessionId, view.cardId,
               view.contextJson ? McpUiHostContextSchema.parse(JSON.parse(view.contextJson)) : {}, view.openId,
-              request.supportsPackageAssets && caller.startsWith("window:"));
+              request.supportsPackageAssets && caller.startsWith("window:"),
+              () => connections.isLocalDesktopHostConnection(connection));
             context.signal.throwIfAborted(); check();
             manager.retainNativeView(document.viewId, stop);
             return create(contract.McpAppNativeServiceOperateResponseSchema, { document: {

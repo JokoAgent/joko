@@ -43,7 +43,8 @@ export function McpAppTimelineProvider({ controller, children }: { readonly cont
 /** Only the isolated proxy owns App transport. Public UI receives a URL and display state. */
 export function McpAppCard({ card, locale, t }: { readonly card: Card; readonly locale: string; readonly t: Translator }) {
   const actions = useContext(Context);
-  const bound = useMemo(() => ({ ...actions, api: actions.bind?.() }), [actions]);
+  const remotePage = card.localOnly === true && !actions.local;
+  const bound = useMemo(() => ({ ...actions, api: remotePage ? undefined : actions.bind?.() }), [actions, remotePage]);
   return <ApplicationCard key={`${actions.ownerKey}:${card.sessionId}:${card.cardId}`} card={card} locale={locale} t={t} actions={bound} />;
 }
 
@@ -331,7 +332,7 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
       {failed && <Button tone="ghost" onClick={() => setAttempt(value => value + 1)}>{t("common.retry")}</Button>}</header>
     {failed && <p role="alert">{t("mcpApps.failed")}</p>}
     {(failed || actions.api === undefined) && card.text && <p className="mcp-app-card__fallback">{card.text}</p>}
-    {actions.api === undefined && <p>{t(actions.readOnly ? "mcpApps.readOnly" : "mcpApps.unavailable")}</p>}
+    {actions.api === undefined && <p>{t(actions.readOnly ? "mcpApps.readOnly" : card.localOnly && !actions.local ? "mcpApps.localOnly" : "mcpApps.unavailable")}</p>}
     <div ref={container} className="mcp-app-card__surface" style={{ height: failed || actions.api === undefined ? 0 : fullscreen ? undefined : height }} />
   </dialog>;
 }

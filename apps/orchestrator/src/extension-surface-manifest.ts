@@ -692,6 +692,8 @@ export interface ExtensionAppPage {
   readonly prefersBorder?: boolean;
   readonly initialHeight?: number;
   readonly hostFullscreenButton?: boolean;
+  readonly localOnly?: boolean;
+  readonly browserFeatures?: readonly ("worker" | "wasm")[];
   readonly csp?: Partial<Record<typeof APP_CSP_KEYS[number], string[]>>;
 }
 interface ExtensionAppTool {
@@ -711,7 +713,7 @@ function parseExtensionApps(value: unknown, tools: readonly { name: string }[], 
   const uris = new Set<string>();
   const resources = ui.resources.map(item => {
     const raw = requirePlainObject(item, "Extension App resource");
-    requireExactKeys(raw, ["uri", "file", "assetRoot", "prefersBorder", "initialHeight", "hostFullscreenButton", "csp"], ["uri", "file"], "Extension App resource");
+    requireExactKeys(raw, ["uri", "file", "assetRoot", "prefersBorder", "initialHeight", "hostFullscreenButton", "localOnly", "browserFeatures", "csp"], ["uri", "file"], "Extension App resource");
     const uri = uiToolUri({ _meta: { ui: { resourceUri: raw.uri } } });
     const file = requirePortablePath(raw.file, "Extension App HTML");
     const assetRoot = parseOptionalAssetRoot(raw.assetRoot, [file], "Extension App");
@@ -720,6 +722,12 @@ function parseExtensionApps(value: unknown, tools: readonly { name: string }[], 
       || raw.hostFullscreenButton !== undefined && typeof raw.hostFullscreenButton !== "boolean"
       || raw.prefersBorder !== undefined && typeof raw.prefersBorder !== "boolean") throw new Error("Invalid Extension App resource.");
     uris.add(uri);
+    const features = raw.browserFeatures;
+    if (raw.localOnly !== undefined && typeof raw.localOnly !== "boolean") throw new Error("Invalid Extension App localOnly.");
+    if (features !== undefined && (!Array.isArray(features) || features.length > 2
+      || features.some(value => value !== "worker" && value !== "wasm") || features.length !== new Set(features).size)) {
+      throw new Error("Extension App browserFeatures must contain distinct worker or wasm entries.");
+    }
     const csp: ExtensionAppPage["csp"] = {};
     if (raw.csp !== undefined) {
       const domains = requirePlainObject(raw.csp, "Extension App CSP");
@@ -739,6 +747,8 @@ function parseExtensionApps(value: unknown, tools: readonly { name: string }[], 
     return { uri, file, ...(assetRoot === undefined ? {} : { assetRoot }),
       ...(raw.initialHeight === undefined ? {} : { initialHeight: raw.initialHeight }),
       ...(raw.hostFullscreenButton === undefined ? {} : { hostFullscreenButton: raw.hostFullscreenButton }),
+      ...(raw.localOnly === undefined ? {} : { localOnly: raw.localOnly }),
+      ...(features === undefined ? {} : { browserFeatures: [...features] }),
       ...(raw.prefersBorder === undefined ? {} : { prefersBorder: raw.prefersBorder }), ...(raw.csp === undefined ? {} : { csp }) };
   });
   const links: Record<string, ExtensionAppTool> = {};

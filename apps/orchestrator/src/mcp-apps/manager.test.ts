@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { OperationalStore } from "@joko/store";
 import { CredentialVault, type EncryptedCredential } from "../credential-vault.js";
 import { McpAppsManager, type McpAppCaptureInput } from "./manager.js";
+import { toProtoEvent } from "../proto-mapper.js";
 import type { AppServerConfig } from "./connection.js";
 import { stateLimits, stateSnapshot, privateViewState } from "./view-state.js";
 import type { McpAppRecord } from "./types.js";
@@ -31,6 +32,23 @@ async function fixture() {
   const cards = () => store.listEvents({ sessionId: "task" }).filter(event => event.payload.type === "mcp_app_changed");
   return { store, vault, manager, input, cards, options, setConfig: (value: AppServerConfig | undefined) => { config = value; } };
 }
+
+it("sends the same machine-only display hint without private page data on pending, complete and restored cards", async () => {
+  const f = await fixture();
+  f.setConfig({ id: "server", transport: "plugin", revision: "approved", tools: [f.input.tool],
+    pages: [{ uri: f.input.resourceUri, file: "private-page.html", localOnly: true, browserFeatures: ["wasm"] }],
+    assertCredentialsCurrent() {}, read: vi.fn(), call: vi.fn() });
+  const capture = await f.manager.capture(f.input);
+  await capture!.complete({ content: [{ type: "text", text: "Public answer" }] });
+  await f.manager.dispose();
+  const reopened = new McpAppsManager(f.options);
+  cleanups.push(() => reopened.dispose());
+  expect(f.cards()).toHaveLength(2);
+  for (const event of f.cards()) {
+    expect(toProtoEvent(event).payload?.kind).toMatchObject({ case: "mcpAppChanged", value: { card: { localOnly: true } } });
+    expect(JSON.stringify(event.payload)).not.toMatch(/ui:|private-page|wasm|private-header/u);
+  }
+});
 
 it("commits public pending and completed cards while sealing View-only data", async () => {
   const f = await fixture();

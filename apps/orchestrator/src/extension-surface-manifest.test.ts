@@ -16,7 +16,11 @@ describe("Extension surface manifest", () => {
         mcpApps: { ui: { resources, tools: bindings } } } }]
     } } }, entries, files);
     expect(inspect([resource], tools)[0]?.runtime?.mcpApps?.ui).toEqual({ resources: [resource], tools });
-    for (const bad of [{ uri: "file:///review" }, { file: "ui/review/missing.html" }, { assetRoot: "ui/review-old" },
+    const local = { ...resource, localOnly: true, browserFeatures: ["worker", "wasm"] };
+    expect(inspect([local], tools)[0]?.runtime?.mcpApps?.ui.resources).toEqual([local]);
+    for (const bad of [{ localOnly: null }, { localOnly: "yes" }, { browserFeatures: ["worker", "worker"] },
+      { browserFeatures: "worker" }, { browserFeatures: ["wasm", "worker", "wasm"] }, { browserFeatures: ["scripts"] },
+      { uri: "file:///review" }, { file: "ui/review/missing.html" }, { assetRoot: "ui/review-old" },
       { assetRoot: "ui/../ui" }, { file: "ui/review/app.js" }, { csp: { connectDomains: ["https://other.example.com"] } }]) {
       expect(() => inspect([{ ...resource, ...bad }], tools)).toThrow();
     }

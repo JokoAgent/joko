@@ -129,6 +129,7 @@ class ViewTransport implements Transport {
 }
 
 interface View {
+  assertLocal?: () => void;
   stateEnabled?: boolean;
   suspended?: {
     active: Promise<void>; release(): void; count: number; bytes: number;
@@ -240,6 +241,7 @@ export class McpAppsHost {
     hostContext: McpUiHostContext,
     openId?: string,
     nativeAssets = false,
+    isLocalDesktop?: () => boolean,
   ): Promise<McpAppDocument> {
     const owner = this.captureOwner();
     const key = JSON.stringify([caller, sessionId, openId ?? randomUUID()]);
@@ -256,7 +258,7 @@ export class McpAppsHost {
     });
     try {
       return await Promise.race([
-        this.openView(caller, sessionId, clientId, hostContext, pending.abort.signal, openId, nativeAssets),
+        this.openView(caller, sessionId, clientId, hostContext, pending.abort.signal, openId, nativeAssets, isLocalDesktop),
         cancelled,
       ]);
     } finally {
@@ -314,6 +316,7 @@ export class McpAppsHost {
     signal: AbortSignal,
     openId?: string,
     nativeAssets = false,
+    isLocalDesktop?: () => boolean,
   ): Promise<McpAppDocument> {
     await this.sweep();
     signal.throwIfAborted();
@@ -329,6 +332,16 @@ export class McpAppsHost {
     const config = this.currentConfig(record.serverId, sessionId);
     if (!config || this.serverRevision(config) !== record.serverRevision)
       throw new Error('MCP_APP_SERVER_CHANGED');
+    // A native client flag, a window name and a renderer-supplied platform
+    // are never proof that this view belongs to the installing computer.
+    const pages = config.transport === 'plugin' ? config.pages : [];
+    const page = pages.find(item => item.uri === record.resourceUri);
+    const local = caller.startsWith('window:') && isLocalDesktop?.() === true;
+    const canReadLocal = () => local && isLocalDesktop?.() === true;
+    const assertLocal = () => { if (!canReadLocal()) throw new Error('MCP_APP_LOCAL_ONLY'); };
+    const features = local ? page?.browserFeatures : undefined;
+    const requiresLocal = page?.localOnly === true || !!features?.length;
+    if (requiresLocal) assertLocal();
     const connectionId = (record as McpAppRecord & { connectionId?: string }).connectionId;
     const registered = connectionId ? this.connections.get(connectionId) : undefined;
     const detached = !registered || registered.owner !== owner || registered.connection.isClosed;
@@ -353,7 +366,7 @@ export class McpAppsHost {
       const tool = (await connection.tools(signal)).find((item) => item.name === record.tool.name);
       if (!tool || uiToolUri(tool) !== record.resourceUri)
         throw new Error('MCP_APP_TOOL_UNAVAILABLE');
-      const page = config.transport === 'plugin' ? config.pages.find(item => item.uri === record.resourceUri) : undefined;
+      if (requiresLocal) assertLocal();
       const packageEntry = nativeAssets && page?.assetRoot && config.transport === 'plugin' && config.readAsset
         ? page.file.slice(page.assetRoot.length + 1) : undefined;
       const loaded = packageEntry && config.transport === 'plugin'
@@ -361,7 +374,8 @@ export class McpAppsHost {
         : await connection.resource(record.resourceUri, signal);
       signal.throwIfAborted();
       const resource = readAppResource(loaded.result, record.resourceUri, loaded.meta);
-      const policy = appCsp(resource.meta, packageEntry ? 'native' : page?.assetRoot ? 'inline' : undefined);
+      if (requiresLocal) assertLocal();
+      const policy = appCsp(resource.meta, packageEntry ? 'native' : page?.assetRoot ? 'inline' : undefined, features);
       if (owner !== this.deps.owner()) throw new Error('MCP_APP_OWNER_CHANGED');
       const current = this.currentConfig(record.serverId, sessionId);
       if (!current || this.serverRevision(current) !== record.serverRevision || connection.isClosed)
@@ -413,10 +427,14 @@ export class McpAppsHost {
           message: { text: {}, resourceLink: {} },
           updateModelContext: { text: {}, structuredContent: {} },
           sandbox: { permissions: {}, csp: policy.csp },
+          ...(features?.length ? { experimental: {
+            'joko/browser-features': { version: 1, ...Object.fromEntries(features.map(feature => [feature, true])) }
+          } } : {}),
         },
         { hostContext: context },
       );
       const view: View = {
+        ...(requiresLocal ? { assertLocal } : {}),
         ...(packageEntry ? { assets: { used: Buffer.byteLength(document.html), pending: 0, generation: 0 } } : {}),
         lifetime: new AbortController(),
         openId,
@@ -506,11 +524,18 @@ export class McpAppsHost {
       });
       bridge.onreadresource = async (params, extra) => {
         const client = await currentClient(extra.signal);
-        return currentResult(client.readResource(params, { signal: extra.signal }), extra.signal);
+        const restricted = pages.some(item => item.uri === params.uri && item.localOnly);
+        if (restricted) assertLocal();
+        const result = await currentResult(client.readResource(params, { signal: extra.signal }), extra.signal);
+        if (restricted) assertLocal();
+        return result;
       };
       bridge.onlistresources = async (params, extra) => {
         const client = await currentClient(extra.signal);
-        return currentResult(client.listResources(params, { signal: extra.signal }), extra.signal);
+        const result = await currentResult(client.listResources(params, { signal: extra.signal }), extra.signal);
+        if (!pages.length || canReadLocal()) return result;
+        const resources = result.resources.filter(resource => !pages.some(item => item.uri === resource.uri && item.localOnly));
+        return { ...result, resources };
       };
       bridge.onlistresourcetemplates = async (params, extra) => {
         const client = await currentClient(extra.signal);
@@ -756,6 +781,7 @@ export class McpAppsHost {
 
   private view(caller: string, sessionId: string, id: string): View {
     const view = this.ownedView(caller, sessionId, id);
+    view.assertLocal?.();
     const config = this.currentConfig(view.record.serverId, view.sessionId);
     if (!config || this.serverRevision(config) !== view.record.serverRevision)
       throw new Error('MCP_APP_SERVER_CHANGED');

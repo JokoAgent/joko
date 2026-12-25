@@ -187,6 +187,8 @@ export class McpAppsManager {
     const saved: SavedCard = { ...original, record: safeRecord };
     const card: McpAppCardProjection = {
       id: cardId, sessionId, title: this.#options.redact(safeRecord.tool.title ?? safeRecord.tool.name),
+      ...(config.transport === "plugin" && config.pages.some(page => page.uri === record.resourceUri && page.localOnly)
+        ? { localOnly: true } : {}),
       text: (safeRecord.result?.content ?? []).flatMap(block => {
         if (!block || typeof block !== "object") return [];
         const value = block as { type?: unknown; text?: unknown };

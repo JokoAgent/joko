@@ -14,6 +14,8 @@ message McpAppCard {
   bool cancelled = 6;
   bool is_error = 7;
   google.protobuf.Timestamp updated_at = 8;
+  // Display hint only. The host checks the original page and local connection on every use.
+  optional bool local_only = 9;
 }
 
 enum McpAppOperation {

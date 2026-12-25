@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AppConnection } from "./connection.js";
 import type { PluginAppConfig } from "./plugin.js";
 import { PluginViewRetention } from "../plugin-view-retention.js";
+import { launchExtensionBrowser } from "../extension-browser.js";
 import { McpAppsHost } from "./host.js";
 import { SdkMcpClientFactory } from "../mcp-router.js";
 import type { McpAppMessageGuard } from "./message.js";
@@ -217,6 +218,129 @@ function pluginFixture(retention?: PluginViewRetention) {
     tool: config.tools[0]!, arguments: { id: 8 }, result: { content: [{ type: "text", text: "current" }] } };
   return { host, read, call, authorizeTool, asset, uri, config, replace: (replacement: PluginAppConfig) => { current = replacement; } };
 }
+
+it("keeps local pages and their browser features on the authorized desktop even when another caller claims a native window", async () => {
+  const { host, config, read, replace, asset } = pluginFixture();
+  const local = { ...config.pages[0]!, localOnly: true, browserFeatures: ["worker", "wasm"] as const };
+  replace({ ...config, pages: [local] });
+  for (const caller of ["device:phone", "window:desktop:remote", "viewer"]) {
+    await expect(host.open(caller, "task", "card", { platform: "desktop" }, "open", true))
+      .rejects.toThrow("MCP_APP_LOCAL_ONLY");
+  }
+  expect(read).not.toHaveBeenCalled();
+  let active = true;
+  const caller = "window:desktop:original";
+  const doc = await host.open(caller, "task", "card", {}, "open", true, () => active);
+  expect(doc.csp).toContain("worker-src blob:");
+  expect(doc.csp).toContain("'wasm-unsafe-eval'");
+  expect(doc.csp).not.toContain("'unsafe-eval'");
+  expect(read).toHaveBeenCalledTimes(1);
+  const app = new App({ name: "chart", version: "1" }, {}, { autoResize: false });
+  const transport = new ViewTransport(host, doc.viewId, caller);
+  cleanup.push(async () => { await transport.close(); await app.close(); });
+  await app.connect(transport);
+  expect(app.getHostCapabilities()?.experimental).toMatchObject({ "joko/browser-features": { version: 1, worker: true, wasm: true } });
+  await transport.close();
+  active = false;
+  await expect(host.readAsset(caller, "task", doc.viewId, "theme.css", new AbortController().signal))
+    .rejects.toThrow("MCP_APP_LOCAL_ONLY");
+  expect(asset).not.toHaveBeenCalled();
+  await expect(host.assertViewAuthorized(caller, "task", doc.viewId)).rejects.toThrow("MCP_APP_LOCAL_ONLY");
+});
+
+it("checks private resource reads independently of the visible plugin page and denies a late response", async () => {
+  const { host, config, uri, read, replace } = pluginFixture();
+  const secret = "ui://plugin/local";
+  replace({ ...config, pages: [{ ...config.pages[0]!, browserFeatures: ["worker"] },
+    { uri: secret, file: "ui/private.html", localOnly: true }] });
+  for (const local of [false, true]) {
+    const caller = local ? "window:home:" : "window:other:";
+    const active = local;
+    const doc = await host.open(caller, "task", "card", {}, "open", true, () => active);
+    expect(doc.csp).toContain(local ? "worker-src blob:" : "worker-src 'none'");
+    expect(doc.csp).not.toContain("wasm-unsafe-eval");
+    const app = new App({ name: "chart", version: "1" }, {}, { autoResize: false });
+    const transport = new ViewTransport(host, doc.viewId, caller);
+    cleanup.push(async () => { await transport.close(); await app.close(); });
+    await app.connect(transport);
+    if (!local) expect(app.getHostCapabilities()?.experimental?.["joko/browser-features"]).toBeUndefined();
+    const resources = await app.listServerResources({});
+    expect(resources.resources.map(resource => resource.uri)).toEqual(local ? [uri, secret] : [uri]);
+    read.mockClear();
+    if (!local) {
+      await expect(app.readServerResource({ uri: secret })).rejects.toThrow("MCP_APP_LOCAL_ONLY");
+      expect(read).not.toHaveBeenCalled();
+    } else {
+      await expect(app.readServerResource({ uri: secret })).resolves.toMatchObject({ contents: [{ uri: secret }] });
+    }
+    await transport.close();
+  }
+  let active = true;
+  read.mockImplementationOnce(async () => { active = false; return "<h1>Retired</h1>"; });
+  await expect(host.open("window:home:pending", "task", "card", {}, "pending", true, () => active))
+    .rejects.toThrow("MCP_APP_LOCAL_ONLY");
+});
+
+it("withholds a local resource completed after revocation while leaving ordinary pages readable", async () => {
+  const { host, config, uri, read, replace } = pluginFixture();
+  const secret = "ui://plugin/local";
+  replace({ ...config, pages: [...config.pages, { uri: secret, file: "ui/private.html", localOnly: true }] });
+  let active = true;
+  const caller = "window:desktop:original";
+  const doc = await host.open(caller, "task", "card", {}, "open", true, () => active);
+  const app = new App({ name: "chart", version: "1" }, {}, { autoResize: false });
+  const transport = new ViewTransport(host, doc.viewId, caller);
+  cleanup.push(async () => { await transport.close(); await app.close(); });
+  await app.connect(transport);
+  read.mockImplementationOnce(async () => { active = false; return "<h1>Private data</h1>"; });
+  await expect(app.readServerResource({ uri: secret })).rejects.toThrow("MCP_APP_LOCAL_ONLY");
+  await expect(app.readServerResource({ uri })).resolves.toMatchObject({ contents: [{ uri, text: "<h1>Original chart</h1>" }] });
+  expect((await app.listServerResources({})).resources.map(item => item.uri)).toEqual([uri]);
+});
+
+it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("enforces per-page worker and WebAssembly grants inside an isolated browser frame", async () => {
+  const { host, config, read, replace } = pluginFixture();
+  const script = `<body><script>
+    (async () => {
+      let wasm = false;
+      try {
+        await WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0]));
+        wasm = true;
+      } catch {}
+      const source = URL.createObjectURL(new Blob(['postMessage("ready")'], { type: "text/javascript" }));
+      const worker = await new Promise(resolve => {
+        try {
+          const instance = new Worker(source);
+          instance.onmessage = event => { instance.terminate(); resolve(event.data === "ready"); };
+          instance.onerror = () => { instance.terminate(); resolve(false); };
+        } catch { resolve(false); }
+      });
+      URL.revokeObjectURL(source);
+      document.body.dataset.result = JSON.stringify({ worker, wasm, origin: self.origin });
+    })();
+  </script></body>`;
+  read.mockResolvedValue(script);
+  const browser = await launchExtensionBrowser(process.env.JOKO_BROWSER_EXECUTABLE!);
+  try {
+    for (const [features, local] of [
+      [["worker", "wasm"], false], [["worker"], true], [["wasm"], true], [["worker", "wasm"], true]
+    ] as const) {
+      replace({ ...config, pages: [{ ...config.pages[0]!, browserFeatures: features }] });
+      const caller = "window:desktop:policy";
+      const document = await host.open(caller, "task", "card", {}, "open", true, () => local);
+      const page = await browser.newPage();
+      const url = "https://app.example.test/view";
+      await page.route(url, route => route.fulfill({ contentType: "text/html", body: document.html,
+        headers: { "content-security-policy": document.csp } }));
+      await page.setContent('<iframe sandbox="allow-scripts" src="' + url + '"></iframe>');
+      const result = await page.frameLocator("iframe").locator("body[data-result]").getAttribute("data-result", { timeout: 5000 });
+      expect(JSON.parse(result!)).toEqual({ worker: local && features.some(f => f === "worker"),
+        wasm: local && features.some(f => f === "wasm"), origin: "null" });
+      await page.close();
+      await host.teardown(caller, "task", document.viewId);
+    }
+  } finally { await browser.close(); }
+}, 30_000);
 
 it("suspends a live plugin card in the background without replaying hidden work on return", async () => {
   const { host, call, asset, replace, config } = pluginFixture();

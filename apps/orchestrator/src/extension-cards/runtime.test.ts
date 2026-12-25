@@ -54,7 +54,8 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
   const taskView = { html: "ui/task/index.html", title: "Task evidence" };
   let enabled = true, alternateEnabled = false, residentTaskViewOnly = false, changed: ((ids: readonly string[]) => void) | undefined, connectionIdentity = "original";
   const declaration: ExtensionRuntimeDescriptor = parseExtensionRuntime({ form: true, html: "ui/logic/index.html", tools: ["card", "mail", "inspect", "network", "read_mail", "transfer", "tasks", "targets", "text", "sync", "missing_handler", "usage", "edit_form"].map(name => ({ name, description: `Fixture ${name}`, inputSchema: { type: "object" }, readOnly: ["inspect", "network", "read_mail"].includes(name) })),
-    mcpApps: { ui: { resources: [{ uri: "ui://sample/review", file: "ui/review/index.html", assetRoot: "ui/review" }],
+    mcpApps: { ui: { resources: [{ uri: "ui://sample/review", file: "ui/review/index.html", assetRoot: "ui/review",
+      localOnly: true, browserFeatures: ["worker", "wasm"] }],
       tools: { inspect: { resourceUri: "ui://sample/review", visibility: ["model"] }, usage: { visibility: ["app"] } } } },
     card: { externalLinks: true }, mail: true, agent: true, tasks: { hidden: true }, targets: true, deviceSync: true, text: { oneshot: true }, image: ["generate"], showTaskPreferences: false,
     network: { hosts: ["api.example.test"], connections: [{ key: "service", label: "Service", inject: { header: "Authorization", format: "Bearer {value}" } }], secrets: [{ key: "key", label: "Key", inject: { header: "Authorization", format: "Bearer {value}" } }] }, mailReader: { tool: "read_mail", hosts: ["mail.example.test"], markRead: true } });
@@ -263,7 +264,9 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     const provider = providers.get(`${id}-runtime`)!; expect(provider, startupErrors.join("; ")).toBeDefined();
     expect(provider.tools.find(tool => tool.name === "inspect")?.appResourceUri).toBe("ui://sample/review");
     expect(provider.tools.some(tool => tool.name === "usage")).toBe(false);
-    const app = new AppConnection(provider.appConfig!("task"));
+    const configuration = provider.appConfig!("task");
+    expect(configuration.pages).toMatchObject([{ uri: "ui://sample/review", localOnly: true, browserFeatures: ["worker", "wasm"] }]);
+    const app = new AppConnection(configuration);
     const resourcePage = await app.resource("ui://sample/review");
     expect(resourcePage.result.contents[0]).toMatchObject({ text: expect.stringContaining("data:text/javascript;base64,") });
     expect(JSON.stringify(resourcePage.result)).not.toContain("runtime.js");
