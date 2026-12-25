@@ -1490,7 +1490,7 @@ jobs:
           if [[ "${{ matrix.workload }}" == product ]]; then
             desktop_packages=(dbus-daemon dbus-bin gnome-keyring libsecret-tools dunst libnotify4)
           elif [[ "${{ matrix.workload }}" == browser-regressions ]]; then
-            desktop_packages=(dbus-daemon xdotool at-spi2-core orca speech-dispatcher speech-dispatcher-espeak-ng espeak-ng pulseaudio pulseaudio-utils gsettings-desktop-schemas)
+            desktop_packages=(dbus-daemon libglib2.0-bin python3-dbus python3-gi xdotool at-spi2-core orca speech-dispatcher speech-dispatcher-espeak-ng espeak-ng pulseaudio pulseaudio-utils gsettings-desktop-schemas)
           fi
           sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes build-essential pkg-config libxcb1-dev libxcb-res0-dev libxcb-xkb-dev libwayland-dev libwayland-bin libxkbcommon-dev libjson-c-dev libturbojpeg0-dev libpng-dev libx11-dev libxtst-dev ripgrep xauth xvfb openbox x11-utils apparmor "${desktop_packages[@]}"
 
@@ -1759,8 +1759,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
+      - name: Verify the Plasma idle reader on an isolated session bus and compositor socket
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 3
+        shell: bash
+        run: dbus-run-session -- env JOKO_TEST_PLASMA_IDLE=1 pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/input-handoff-native-host.test.ts test/input-handoff-native-host.test.ts src/plasma-idle.test.ts src/wayland-idle.test.ts
+
       - name: Verify Computer enumeration after driver timeout on a private X11 desktop
-        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && runner.os == 'Linux' && inputs.scope != 'desktop-product' }}
+        if: ${{ (matrix.workload == 'product' || matrix.workload == 'browser-regressions') && !cancelled() && steps.source_check.outcome == 'success' && runner.os == 'Linux' && inputs.scope != 'desktop-product' }}
         shell: bash
         run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" bash scripts/ci/run-linux-gui.sh pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/linux-x11-fallback.test.ts
         env:

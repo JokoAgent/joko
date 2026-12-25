@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { createClient, type Client, type Interceptor } from "@connectrpc/connect";
 import { createConnectTransport, EndpointTrustError, isEndpointTrustError, normalizeEndpointPublicKey, requireEndpointTrust } from "@joko/connection-transport/node";
 import { powerMonitor, screen } from "electron";
+import { PlasmaIdleReader, usesPlasmaWayland } from "./plasma-idle.js";
 import type { RemoteDesktopHandoffWindow } from "@joko/device-peer";
 import type { RemoteDesktopInput } from "@joko/device-peer";
 import type { DesktopRemoteDesktopInputOwnership } from "./remote-desktop-host.js";
@@ -34,11 +35,42 @@ export class DesktopInputHandoffHost {
   #systemContactsTask: Promise<void> | undefined;
   #sleepSequence = 0n;
   #sleepRetry = false;
-  constructor(readonly options: DesktopInputHandoffHostOptions) {}
+  readonly #plasma: PlasmaIdleReader;
+  #screenLocked = false;
+  #watchingLocks = false;
+  readonly #onLock = () => { this.#screenLocked = true; this.#plasma.close(); };
+  readonly #onUnlock = () => { this.#screenLocked = false; if (this.#registered) this.#plasma.start(); };
+
+  constructor(readonly options: DesktopInputHandoffHostOptions) {
+    this.#plasma = new PlasmaIdleReader({
+      platform: options.platform, locked: () => this.#screenLocked || powerMonitor.getSystemIdleState(1) === "locked"
+    });
+  }
+
+  #startIdle(): void {
+    if (!this.#plasma.enabled) return;
+    if (!this.#watchingLocks) {
+      powerMonitor.on("lock-screen", this.#onLock);
+      powerMonitor.on("unlock-screen", this.#onUnlock);
+      this.#watchingLocks = true;
+    }
+    this.#plasma.start();
+  }
+
+  #stopIdle(): void {
+    this.#plasma.close();
+    if (this.#watchingLocks) {
+      powerMonitor.removeListener("lock-screen", this.#onLock);
+      powerMonitor.removeListener("unlock-screen", this.#onUnlock);
+      this.#watchingLocks = false;
+      this.#screenLocked = false;
+    }
+  }
   setConnection(connection: DesktopManagedOrchestratorConnection | undefined): void {
     if (!["darwin", "win32", "linux"].includes(this.options.platform ?? process.platform)) connection = undefined;
     if (JSON.stringify(connection) === JSON.stringify(this.#connection)) return;
     this.#lifetime?.abort(); this.#registered = undefined; this.#connection = connection;
+    this.#stopIdle();
     if (!connection) { this.#lifetime = undefined; return; }
     const lifetime = new AbortController(); this.#lifetime = lifetime; void this.#run(connection, lifetime.signal).catch(() => undefined);
   }
@@ -121,12 +153,17 @@ export class DesktopInputHandoffHost {
         const client = await this.#client(connection, signal), registered = await client.registerNativeInputHandoffHost({
           hostInstanceId: this.#instance, platform, processId: process.pid, supportsSystemContacts: platform === "darwin" && process.platform === "darwin"
         }, { signal });
+        signal.throwIfAborted();
         const scope = { hostInstanceId: this.#instance, hostGeneration: registered.hostGeneration };
         this.#registered = { client, scope, connection, signal };
+        this.#startIdle();
         this.reportSleepState(getSleepAwareState());
         while (!signal.aborted) {
           const response = await client.pollNativeInputHandoffCommand(scope, { signal }); signal.throwIfAborted();
-          if (!await this.options.isAuthorityCurrent(connection)) return;
+          if (!await this.options.isAuthorityCurrent(connection)) {
+            if (this.#registered?.signal === signal) { this.#registered = undefined; this.#stopIdle(); }
+            return;
+          }
           if (this.#sleepRetry) this.reportSleepState(getSleepAwareState());
           const command = response.command; if (!command) continue;
           if (command.method === Method.READ_SYSTEM_CONTACTS || command.method === Method.WRITE_SYSTEM_CONTACTS) {
@@ -139,7 +176,12 @@ export class DesktopInputHandoffHost {
           } else await this.#execute(client, scope, command, signal, false);
           retry = 500;
         }
-      } catch (error) { if (this.#registered?.signal === signal) this.#registered = undefined; if (isEndpointTrustError(error)) return; if (!signal.aborted) await delay(retry, signal); retry = Math.min(30_000, retry * 2); }
+      } catch (error) {
+        if (this.#registered?.signal === signal) { this.#registered = undefined; this.#stopIdle(); }
+        if (isEndpointTrustError(error)) return;
+        if (!signal.aborted) await delay(retry, signal);
+        retry = Math.min(30_000, retry * 2);
+      }
     }
   }
 
@@ -163,7 +205,7 @@ export class DesktopInputHandoffHost {
       await valid();
       active.signal.throwIfAborted();
       if (command.method === Method.GET_SYSTEM_IDLE_TIME) {
-        payload = encodeNativeResult(await readIdleCommand(command));
+        payload = encodeNativeResult(await readIdleCommand(command, this.#plasma, active.signal));
       } else if ((this.options.platform ?? process.platform) !== "darwin") throw invalid();
       else if (contacts) payload = await executeMacSystemContactsCommand(command, active.signal);
       else {
@@ -294,9 +336,19 @@ function delay(ms: number, signal: AbortSignal): Promise<void> { return new Prom
 
 const execFileAsync = promisify(execFile);
 
-async function readIdleCommand(command: Pick<NativeInputHandoffCommand, "payload">): Promise<number> {
+async function readIdleCommand(
+  command: Pick<NativeInputHandoffCommand, "payload">,
+  plasma?: PlasmaIdleReader,
+  signal?: AbortSignal
+): Promise<number> {
   if (command.payload.byteLength > 65_536) throw invalid();
   exact(record(JSON.parse(Buffer.from(command.payload).toString("utf8"))), []);
+  if (plasma?.enabled || usesPlasmaWayland(process.platform, process.env)) {
+    const elapsed = await plasma?.read(signal);
+    if (elapsed === undefined) throw new Error("Cannot verify current Plasma idle time and lock state.");
+    return elapsed;
+  }
+  plasma?.close();
   return readDesktopIdleTimeMs();
 }
 
