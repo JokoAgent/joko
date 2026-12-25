@@ -1,5 +1,7 @@
 import { EventEmitter } from "node:events";
+import { win32 } from "node:path";
 import { PassThrough } from "node:stream";
+import { runInNewContext } from "node:vm";
 import { DEVICE_PEER_RUNTIME_EXECUTABLES } from "@joko/device-peer";
 import { RemoteSshError, type RemoteProcessHandle, type RemoteSshTransportLease, type RemoteTerminalHandle } from "@joko/remote-ssh";
 import { describe, expect, it, vi } from "vitest";
@@ -50,6 +52,60 @@ describe("remote terminal connection and workspace authority", () => {
     expect(f.openTerminal).not.toHaveBeenCalled();
     await runtime.spawn(shells[0]!, { cwd: workspaceRoot, cols: 80, rows: 24 });
     expect(f.openTerminal).toHaveBeenCalledExactlyOnceWith({ executable: cmd, args: ["/d"], cwd: workspaceRoot, cols: 80, rows: 24 });
+  });
+
+  it.each([
+    ["cmd\\git.exe", "usr\\bin\\bash.exe"], ["git-bash.exe", "bin\\bash.exe"],
+    ["mingw64\\bin\\git.exe", "usr\\bin\\bash.exe"], ["clang64\\bin\\git.exe", "bin\\bash.exe"]
+  ])("runs the paired Windows shell probe against the peer's portable %s installation", async (marker, shell) => {
+    const f = fixture("win32");
+    const workspaceRoot = "C:\\work\\project", portable = "D:\\Git Portable";
+    const remoteWorkspace = { kind: "device_peer" as const, controllerDeviceId: "controller", targetDeviceId: "peer", workspaceRoot };
+    const git = win32.join(portable, marker), bash = win32.join(portable, shell);
+    const cmd = "C:\\Windows\\System32\\cmd.exe";
+    const local = "C:\\Users\\peer\\AppData\\Local", pwsh = "C:\\Program Files\\WindowsApps\\Microsoft.PowerShell\\pwsh.exe";
+    const files = new Set([cmd, git, bash, pwsh, "C:\\Incomplete\\git.exe", win32.join(workspaceRoot, "git-bash.exe"),
+      "C:\\work\\bin\\bash.exe", win32.join(workspaceRoot, "bin", "bash.exe"), "C:\\Program Files\\Git\\bin\\bash.exe"]);
+    const visited: string[] = [];
+    const native = (path: string) => {
+      visited.push(path);
+      if (path !== workspaceRoot && !files.has(path)) throw new Error("Missing file");
+      return path;
+    };
+    const runtime = await f.resolver.resolve({ ...scope, workspaceRoot, remoteWorkspace });
+    f.setOutput(undefined);
+    const catalog = runtime.discoverShells();
+    await vi.waitFor(() => expect(f.openProcess).toHaveBeenCalledOnce());
+    const request = f.openProcess.mock.calls[0]![0];
+    expect(request.executable).toBe(DEVICE_PEER_RUNTIME_EXECUTABLES.node);
+    expect(request.env).toEqual({ NODE_OPTIONS: "" });
+    expect(request.args[0]).toBe("-e");
+    let stdout = "";
+    runInNewContext(request.args[1]!, {
+      require: (id: string) => {
+        if (id === "node:path") return { win32 };
+        if (id === "node:fs") return { realpathSync: { native }, statSync: (path: string) => ({ isFile: () => files.has(path) }),
+          readlinkSync: (path: string) => {
+            if (path !== win32.join(local, "Microsoft", "WindowsApps", "pwsh.exe")) throw new Error("Missing");
+            return pwsh;
+          } };
+        throw new Error("Unexpected module");
+      },
+      process: { cwd: () => workspaceRoot, stdout: { write: (data: string) => { stdout += data; } },
+        env: { SystemRoot: "C:\\Windows", ProgramFiles: "C:\\Program Files", LocalAppData: local,
+          Path: ["\\\\server\\share", workspaceRoot, "C:\\Incomplete", "c:\\incomplete", ' "' + win32.dirname(git) + '" '].join(";") } }
+    }, { timeout: 1_000 });
+    expect(visited.every(candidate => !candidate.startsWith("\\\\"))).toBe(true);
+    expect(visited.filter(candidate => candidate.toLowerCase() === "c:\\incomplete\\git.exe")).toHaveLength(1);
+    f.probes[0]!.complete(stdout);
+    const shells = await catalog;
+    expect(shells).toEqual([
+      { id: "cmd", label: "Command Prompt", executable: cmd, args: ["/d"], isDefault: true },
+      { id: "pwsh", label: "PowerShell", executable: pwsh, args: ["-NoLogo"], isDefault: false },
+      { id: "gitbash", label: "Git Bash", executable: bash, args: ["--login", "-i"], isDefault: false }
+    ]);
+    await runtime.spawn(shells[2]!, { cwd: workspaceRoot, cols: 80, rows: 24 });
+    expect(f.openTerminal).toHaveBeenCalledExactlyOnceWith({ executable: bash, args: ["--login", "-i"], cwd: workspaceRoot, cols: 80, rows: 24 });
   });
 
   it("rejects missing capability, escaped directories and symlinked workspace roots before a PTY can start", async () => {

@@ -329,91 +329,100 @@ it("runs a durable two-Device project through public Connect and the shared Node
         expect(terminalCapabilities.shells.map(shell => shell.id)).toContain("wsl");
       }
     }
-    const createdTerminal = await controller.clients.terminal.createTerminal({
-      sessionId: piSessionId,
-      requestId: randomUUID(),
-      ...(windows ? { shellId: "cmd" } : {}),
-      columns: 90,
-      rows: 30,
-      initialPalette: PALETTE
-    });
-    expect(createdTerminal.terminal).toMatchObject({ status: TerminalStatus.RUNNING, cwd: await realpath(createdProject) });
-    const terminal = createdTerminal.terminal!;
-    if (windows) {
-      expect(terminal.shellId).toBe("cmd");
-      expect(agent.observation().terminal.lastCommand).toEqual({ executable: "cmd.exe", args: ["/d"] });
-    }
-    const appearance = { viewId: randomUUID(), viewRevision: 1n, palette: PALETTE };
-    const watchAbort = new AbortController();
-    const watch = controller.clients.terminal.watchTerminal({
-      sessionId: piSessionId,
-      terminalId: terminal.id,
-      generation: terminal.generation,
-      appearance
-    }, { signal: watchAbort.signal })[Symbol.asyncIterator]();
-    const shellName = terminal.shellId.split(/[\\/]/u).at(-1)?.toLowerCase() ?? "";
-    const terminalObservation = {
-      phase: "checkpoint", status: terminal.status,
-      shell: ["pwsh", "powershell", "cmd", "gitbash", "wsl", "bash", "zsh", "sh", "fish"].includes(shellName) ? shellName : "other",
-      serializedBytes: 0, focusModeOnly: false, inputAcknowledged: false, reads: 0
+    const terminalAgent = agent;
+    const checkTerminal = async (requestedShell?: "cmd" | "gitbash") => {
+      const createdTerminal = await controller.clients.terminal.createTerminal({
+        sessionId: piSessionId,
+        requestId: randomUUID(),
+        ...(requestedShell ? { shellId: requestedShell } : {}),
+        columns: 90,
+        rows: 30,
+        initialPalette: PALETTE
+      });
+      expect(createdTerminal.terminal).toMatchObject({ status: TerminalStatus.RUNNING, cwd: await realpath(createdProject) });
+      const terminal = createdTerminal.terminal!;
+      if (requestedShell === "gitbash") {
+        expect(terminal.shellId).toBe("gitbash");
+        expect(terminalAgent.observation().terminal.lastCommand).toEqual({ executable: "bash.exe", args: ["--login", "-i"] });
+      } else if (windows) {
+        expect(terminal.shellId).toBe("cmd");
+        expect(terminalAgent.observation().terminal.lastCommand).toEqual({ executable: "cmd.exe", args: ["/d"] });
+      }
+      const appearance = { viewId: randomUUID(), viewRevision: 1n, palette: PALETTE };
+      const watchAbort = new AbortController();
+      const watch = controller.clients.terminal.watchTerminal({
+        sessionId: piSessionId,
+        terminalId: terminal.id,
+        generation: terminal.generation,
+        appearance
+      }, { signal: watchAbort.signal })[Symbol.asyncIterator]();
+      const shellName = terminal.shellId.split(/[\\/]/u).at(-1)?.toLowerCase() ?? "";
+      const terminalObservation = {
+        phase: "checkpoint", status: terminal.status,
+        shell: ["pwsh", "powershell", "cmd", "gitbash", "wsl", "bash", "zsh", "sh", "fish"].includes(shellName) ? shellName : "other",
+        serializedBytes: 0, focusModeOnly: false, inputAcknowledged: false, reads: 0
+      };
+      let terminalFailed = false;
+      try {
+        const checkpoint = await watch.next();
+        expect(checkpoint.done).toBe(false);
+        terminalObservation.phase = "focus";
+        const focused = await controller.clients.terminal.updateTerminalAppearance({
+          sessionId: piSessionId,
+          terminalId: terminal.id,
+          generation: terminal.generation,
+          appearance: { ...appearance, viewRevision: 2n },
+          claimFocus: true,
+          expectedAppearanceRevision: checkpoint.value!.appearanceRevision
+        });
+        expect(focused.accepted).toBe(true);
+        terminalObservation.phase = "input";
+        const written = await controller.clients.terminal.writeTerminal({
+          sessionId: piSessionId,
+          terminalId: terminal.id,
+          generation: terminal.generation,
+          writerId: appearance.viewId,
+          inputSequence: 1n,
+          data: requestedShell === "gitbash" ? "printf '%s%s\\n' PEER_ GITBASH\r" : windows ? "echo PEER_^TERMINAL\r\n" : "printf '%s%s\\n' PEER_ TERMINAL\n"
+        });
+        terminalObservation.inputAcknowledged = written.nextInputSequence === 2n;
+        expect(terminalObservation.inputAcknowledged).toBe(true);
+        terminalObservation.phase = "output";
+        await waitFor(
+          async () => {
+            const current = await controller.clients.terminal.getTerminal({
+              sessionId: piSessionId, terminalId: terminal.id, generation: terminal.generation
+            });
+            terminalObservation.status = current.terminal?.status ?? TerminalStatus.UNSPECIFIED;
+            terminalObservation.serializedBytes = Buffer.byteLength(current.serialized);
+            terminalObservation.focusModeOnly = current.serialized === "\u001b[?1004h";
+            terminalObservation.reads += 1;
+            return current.serialized;
+          },
+          screen => screen.includes(requestedShell === "gitbash" ? "PEER_GITBASH" : "PEER_TERMINAL"),
+          "Device peer terminal output"
+        );
+      } catch (error) {
+        terminalFailed = true;
+        const route = terminalAgent.observation();
+        throw new Error(`Device peer terminal phase failed: ${JSON.stringify({
+          ...terminalObservation, routeClosed: route.closed,
+          outboundMessages: route.outbound.length, inboundMessages: route.inbound.length,
+          nativeTerminal: route.terminal
+        })}.`, { cause: error });
+      } finally {
+        watchAbort.abort();
+        try { await watch.return?.(); }
+        catch (error) { if (!terminalFailed) throw error; }
+      }
+      await controller.clients.terminal.closeTerminal({
+        sessionId: piSessionId,
+        terminalId: terminal.id,
+        generation: terminal.generation
+      });
     };
-    let terminalFailed = false;
-    try {
-      const checkpoint = await watch.next();
-      expect(checkpoint.done).toBe(false);
-      terminalObservation.phase = "focus";
-      const focused = await controller.clients.terminal.updateTerminalAppearance({
-        sessionId: piSessionId,
-        terminalId: terminal.id,
-        generation: terminal.generation,
-        appearance: { ...appearance, viewRevision: 2n },
-        claimFocus: true,
-        expectedAppearanceRevision: checkpoint.value!.appearanceRevision
-      });
-      expect(focused.accepted).toBe(true);
-      terminalObservation.phase = "input";
-      const written = await controller.clients.terminal.writeTerminal({
-        sessionId: piSessionId,
-        terminalId: terminal.id,
-        generation: terminal.generation,
-        writerId: appearance.viewId,
-        inputSequence: 1n,
-        data: windows ? "echo PEER_^TERMINAL\r\n" : "printf '%s%s\\n' PEER_ TERMINAL\n"
-      });
-      terminalObservation.inputAcknowledged = written.nextInputSequence === 2n;
-      terminalObservation.phase = "output";
-      await waitFor(
-        async () => {
-          const current = await controller.clients.terminal.getTerminal({
-            sessionId: piSessionId, terminalId: terminal.id, generation: terminal.generation
-          });
-          terminalObservation.status = current.terminal?.status ?? TerminalStatus.UNSPECIFIED;
-          terminalObservation.serializedBytes = Buffer.byteLength(current.serialized);
-          terminalObservation.focusModeOnly = current.serialized === "\u001b[?1004h";
-          terminalObservation.reads += 1;
-          return current.serialized;
-        },
-        screen => screen.includes("PEER_TERMINAL"),
-        "Device peer terminal output"
-      );
-    } catch (error) {
-      terminalFailed = true;
-      const route = agent.observation();
-      throw new Error(`Device peer terminal phase failed: ${JSON.stringify({
-        ...terminalObservation, routeClosed: route.closed,
-        outboundMessages: route.outbound.length, inboundMessages: route.inbound.length,
-        nativeTerminal: route.terminal
-      })}.`, { cause: error });
-    } finally {
-      watchAbort.abort();
-      try { await watch.return?.(); }
-      catch (error) { if (!terminalFailed) throw error; }
-    }
-    await controller.clients.terminal.closeTerminal({
-      sessionId: piSessionId,
-      terminalId: terminal.id,
-      generation: terminal.generation
-    });
+    await checkTerminal(windows ? "cmd" : undefined);
+    if (windows && terminalCapabilities.shells.some(shell => shell.id === "gitbash")) await checkTerminal("gitbash");
 
     await submit(target.clients.operation, target.connectionId, create(OperationMutationSchema, {
       payload: { case: "setDeviceRemoteControlEnabled", value: { enabled: false } }

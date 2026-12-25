@@ -17,6 +17,55 @@ export interface TerminalShellDiscoveryHooks {
   readonly checkExecutable?: (path: string) => Promise<void>;
 }
 
+/** Relative to a verified installation marker. The paired Node probe
+ * receives this same table without inheriting the controller's PATH. */
+export const WINDOWS_GIT_BASH_LAYOUT = {
+  git: ["bash.exe", "../bin/bash.exe", "../usr/bin/bash.exe"],
+  launcher: ["bin/bash.exe", "usr/bin/bash.exe"],
+  subsystem: ["../../bin/bash.exe", "../../usr/bin/bash.exe"],
+  subsystemNames: ["usr", "ucrt64", "clangarm64", "clang32", "clang64"]
+} as const;
+
+const localWindowsPath = (path: string) => /^[a-z]:[\\/]/iu.test(path) && !/[\u0000-\u001f]/u.test(path);
+
+function windowsSearchPath(path: string): string[] {
+  const directories = new Map<string, string>();
+  for (const raw of path.split(";")) {
+    const dir = win32.normalize(raw.trim().replace(/^"|"$/gu, ""));
+    if (!localWindowsPath(dir)) continue;
+    const key = dir.toLowerCase().replace(/\\$/u, "");
+    if (!directories.has(key)) directories.set(key, dir);
+  }
+  return [...directories.values()];
+}
+
+async function findInteractiveGitBash(directories: readonly string[], hooks: TerminalShellDiscoveryHooks): Promise<string | undefined> {
+  const layout = WINDOWS_GIT_BASH_LAYOUT;
+  const visited = new Set<string>();
+  for (const directory of directories) {
+    for (const marker of ["git.exe", "git-bash.exe"]) {
+      const installed = await firstExecutable([win32.join(directory, marker)], "win32", hooks);
+      if (!installed || win32.basename(installed.executable).toLowerCase() !== marker) continue;
+      const root = win32.dirname(installed.executable);
+      const subsystem = win32.basename(win32.dirname(root)).toLowerCase();
+      const locations: string[] = [...(marker === "git.exe" ? layout.git : layout.launcher)];
+      if (marker === "git.exe" && win32.basename(root).toLowerCase() === "bin"
+        && (subsystem.startsWith("mingw") || layout.subsystemNames.some(name => name === subsystem))) {
+        locations.push(...layout.subsystem);
+      }
+      for (const component of locations) {
+        const path = win32.join(root, component);
+        const key = path.toLowerCase();
+        if (visited.has(key)) continue;
+        visited.add(key);
+        const bash = await firstExecutable([path], "win32", hooks);
+        if (bash && win32.basename(bash.executable).toLowerCase() === "bash.exe") return bash.executable;
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Only operating-system, locale and shell profile paths cross the service/PTY boundary. */
 export function terminalEnvironment(
   source: Readonly<NodeJS.ProcessEnv> = process.env,
@@ -46,9 +95,8 @@ export async function discoverTerminalShells(
   const platform = hooks.platform ?? process.platform;
   const pathApi = platform === "win32" ? win32 : { delimiter, dirname, isAbsolute, join, basename };
   const environment = terminalEnvironment(source, platform);
-  const pathDirectories = (environment.PATH ?? "")
-    .split(platform === "win32" ? ";" : delimiter)
-    .filter((value) => pathApi.isAbsolute(value));
+  const pathDirectories = platform === "win32" ? windowsSearchPath(environment.PATH ?? "")
+    : (environment.PATH ?? "").split(delimiter).filter(value => isAbsolute(value));
   const definitions: {
     id: string;
     label: string;
@@ -67,7 +115,7 @@ export async function discoverTerminalShells(
     const programFiles = envCaseInsensitive("ProgramFiles");
     const programFilesX86 = envCaseInsensitive("ProgramFiles(x86)");
     const localAppData = environment.LOCALAPPDATA;
-    const gitExecutable = await firstExecutable(search("git.exe"), platform, hooks);
+    const gitBash = await findInteractiveGitBash(pathDirectories, hooks);
     const pwshPathCandidates = search("pwsh.exe");
     definitions.push(
       {
@@ -89,10 +137,7 @@ export async function discoverTerminalShells(
         id: "gitbash",
         label: "Git Bash",
         candidates: [
-          ...(gitExecutable === undefined ? [] : [
-            win32.join(win32.dirname(gitExecutable.executable), "bash.exe"),
-            win32.join(win32.dirname(win32.dirname(gitExecutable.executable)), "bin", "bash.exe")
-          ]),
+          ...(gitBash === undefined ? [] : [gitBash]),
           ...(programFiles === undefined ? [] : [win32.join(programFiles, "Git", "bin", "bash.exe")]),
           ...(programFilesX86 === undefined ? [] : [win32.join(programFilesX86, "Git", "bin", "bash.exe")]),
           ...(localAppData === undefined ? [] : [
@@ -152,7 +197,7 @@ async function firstExecutable(
   hooks: TerminalShellDiscoveryHooks,
   windowsAppAliasCandidates: readonly string[] = []
 ): Promise<{ readonly executable: string; readonly autoDetect: boolean } | undefined> {
-  const isPathAbsolute = platform === "win32" ? win32.isAbsolute : isAbsolute;
+  const isPathAbsolute = platform === "win32" ? localWindowsPath : isAbsolute;
   const resolveReal = hooks.resolveRealpath ?? realpath;
   const isFile = hooks.isRegularFile ?? (async (target: string) => (await stat(target)).isFile());
   const ensureExecutable = hooks.checkExecutable ?? (async (target: string) => {
@@ -162,6 +207,7 @@ async function firstExecutable(
     if (!isPathAbsolute(candidate)) continue;
     try {
       const path = await resolveReal(candidate);
+      if (platform === "win32" && !localWindowsPath(path)) continue;
       if (!(await isFile(path))) continue;
       if (platform !== "win32") await ensureExecutable(path);
       return { executable: path, autoDetect: true };
@@ -172,10 +218,10 @@ async function firstExecutable(
   if (platform === "win32") {
     const readLink = hooks.readSymbolicLink ?? readlink;
     for (const candidate of windowsAppAliasCandidates) {
-      if (!win32.isAbsolute(candidate) || !/[\\/]WindowsApps[\\/][^\\/]+$/iu.test(candidate)) continue;
+      if (!localWindowsPath(candidate) || !/[\\/]WindowsApps[\\/][^\\/]+$/iu.test(candidate)) continue;
       try {
         const target = win32.resolve(win32.dirname(candidate), await readLink(candidate));
-        if (await isFile(target)) {
+        if (localWindowsPath(target) && await isFile(target)) {
           return { executable: candidate, autoDetect: false };
         }
       } catch {

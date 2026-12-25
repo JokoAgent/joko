@@ -1,6 +1,6 @@
 import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, posix } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { Terminal } from "@xterm/headless";
 import { describe, expect, test, vi } from "vitest";
 import { TERMINAL_UNICODE_CORPUS } from "./i18n/unicode.test-fixture.js";
@@ -161,6 +161,39 @@ describe("TerminalProvider", () => {
     expect(shells).toEqual([
       { id: "gitbash", label: "Git Bash", executable: bashPath, args: ["--login", "-i"], isDefault: true }
     ]);
+  });
+
+  test.each([
+    ["cmd\\git.exe", "usr\\bin\\bash.exe"],
+    ["git-bash.exe", "bin\\bash.exe"],
+    ["git-bash.exe", "usr\\bin\\bash.exe"],
+    ["MINGW64\\bin\\git.exe", "bin\\bash.exe"],
+    ["clangarm64\\bin\\git.exe", "usr\\bin\\bash.exe"],
+    ["ucrt64\\bin\\git.exe", "usr\\bin\\bash.exe"],
+    ["usr\\bin\\git.exe", "bin\\bash.exe"]
+  ])("finds the interactive Git Bash after a partial PATH install via %s and %s", async (marker, shell) => {
+    const root = "D:\\Portable Git", git = win32.join(root, marker), bash = win32.join(root, shell);
+    const files = new Set(["C:\\Partial\\cmd\\git.exe", git, bash, "C:\\Program Files\\Git\\bin\\bash.exe"]);
+    const resolveRealpath = vi.fn(async (path: string) => {
+      if (!files.has(path)) throw new Error("Missing");
+      return path;
+    });
+    const shells = await discoverTerminalShells({
+      Path: ['"\\\\host\\share"', "//host/share", "relative", "\\drive-relative", "C:\\Partial\\cmd",
+        "c:\\PARTIAL\\cmd", '  "' + win32.dirname(git) + '"  '].join(";"), ProgramFiles: "C:\\Program Files"
+    }, { platform: "win32", resolveRealpath, isRegularFile: async path => files.has(path) });
+    expect(shells).toEqual([{ id: "gitbash", label: "Git Bash", executable: bash, args: ["--login", "-i"], isDefault: true }]);
+    const paths = resolveRealpath.mock.calls.map(([path]) => path.toLowerCase());
+    expect(paths.filter(path => path === "c:\\partial\\cmd\\git.exe")).toHaveLength(1);
+    expect(paths.every(path => /^[a-z]:\\/u.test(path))).toBe(true);
+  });
+
+  test("prefers the first usable Git Bash directory and never starts the graphical launcher or a standalone bash.exe", async () => {
+    const files = new Set(["D:\\old\\bash.exe", "D:\\old\\git-bash.exe", "D:\\primary\\git-bash.exe", "D:\\primary\\usr\\bin\\bash.exe",
+      "D:\\later\\bin\\git.exe", "D:\\later\\bin\\bash.exe"]);
+    const shells = await discoverTerminalShells({ PATH: "D:\\old;D:\\primary;D:\\later\\bin" },
+      { platform: "win32", resolveRealpath: async file => file, isRegularFile: async path => files.has(path) });
+    expect(shells.map(shell => shell.executable)).toEqual(["D:\\primary\\usr\\bin\\bash.exe"]);
   });
 
   test("uses one remote runtime for POSIX shell discovery, canonical cwd and spawn without touching local facilities", async () => {

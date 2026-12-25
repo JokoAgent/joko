@@ -1,7 +1,7 @@
 import { posix, win32, type PlatformPath } from "node:path";
 import { DEVICE_PEER_RUNTIME_EXECUTABLES } from "@joko/device-peer";
 import { RemoteSshError, type RemoteFileTransportPort, type RemoteProcessHandle, type RemoteProcessTransportPort } from "@joko/remote-ssh";
-import { TerminalError, type TerminalRuntime, type TerminalScope, type TerminalShell } from "@joko/tool-terminal";
+import { TerminalError, WINDOWS_GIT_BASH_LAYOUT, type TerminalRuntime, type TerminalScope, type TerminalShell } from "@joko/tool-terminal";
 import { DevicePeerExecutionError } from "./device-peer-capability-ports.js";
 import type { RemoteExecutionRouter } from "./remote-execution-router.js";
 
@@ -13,7 +13,7 @@ const SHELL_DISCOVERY = `for candidate in "$SHELL" /bin/bash /usr/bin/bash /bin/
   esac
 done`;
 const WINDOWS_SHELL_DISCOVERY = String.raw`
-const { realpathSync, statSync } = require('node:fs');
+const { realpathSync, readlinkSync, statSync } = require('node:fs');
 const path = require('node:path').win32;
 const absolute = value => typeof value === 'string' && /^[A-Za-z]:[\\/]/u.test(value);
 const workspace = realpathSync.native(process.cwd());
@@ -21,25 +21,35 @@ const env = key => {
   const found = Object.keys(process.env).find(k => k.toLowerCase() === key.toLowerCase());
   return found ? process.env[found] : '';
 };
-const directories = env('PATH').split(path.delimiter).filter(absolute);
+const search = new Map();
+for (const raw of env('PATH').split(path.delimiter)) {
+  const dir = path.normalize(raw.trim().replace(/^"|"$/gu, ''));
+  const key = dir.toLowerCase().replace(/\\$/u, '');
+  if (absolute(dir) && !/[\u0000-\u001f]/u.test(dir) && !search.has(key)) search.set(key, dir);
+}
+const directories = [...search.values()];
 const programFiles = env('ProgramFiles');
 const programFilesX86 = env('ProgramFiles(x86)');
 const localAppData = env('LocalAppData');
 const systemRoot = env('SystemRoot') || env('WINDIR');
 const comspec = env('COMSPEC');
 const selected = new Set();
-const accept = (candidate, expectedName) => {
-  if (!absolute(candidate)) return false;
+const installed = (candidate, expectedName) => {
+  if (!absolute(candidate)) return;
   try {
     const executable = realpathSync.native(candidate);
     const relative = path.relative(workspace, executable);
     const outside = path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep);
     if (absolute(executable) && outside && path.basename(executable).toLowerCase() === expectedName && statSync(executable).isFile()) {
-      selected.add(executable);
-      return true;
+      return executable;
     }
   } catch { /* Missing or inaccessible installation. */ }
-  return false;
+};
+const accept = (candidate, expectedName) => {
+  const executable = installed(candidate, expectedName);
+  if (!executable) return false;
+  selected.add(executable);
+  return true;
 };
 for (const [name, installedDirs] of [
   ['pwsh.exe', [absolute(programFiles) ? path.join(programFiles, 'PowerShell', '7') : '']],
@@ -47,28 +57,44 @@ for (const [name, installedDirs] of [
   ['cmd.exe', [absolute(comspec) ? path.dirname(comspec) : '', absolute(systemRoot) ? path.join(systemRoot, 'System32') : '']]
 ]) {
   for (const directory of [...installedDirs, ...directories].filter(absolute)) {
-    accept(path.join(directory, name), name);
+    if (accept(path.join(directory, name), name)) break;
   }
 }
-const gitCandidates = [];
-for (const directory of directories) {
+// The Store execution alias may only support readlink. Resolve the real
+// package on the peer, without displacing its automatic shell selection.
+if (absolute(localAppData) && ![...selected].some(file => path.basename(file).toLowerCase() === 'pwsh.exe')) {
+  const aliases = path.join(localAppData, 'Microsoft', 'WindowsApps');
   try {
-    const gitExe = realpathSync.native(path.join(directory, 'git.exe'));
-    if (absolute(gitExe) && statSync(gitExe).isFile()) {
-      gitCandidates.push(path.join(path.dirname(gitExe), 'bash.exe'));
-      gitCandidates.push(path.join(path.dirname(path.dirname(gitExe)), 'bin', 'bash.exe'));
-      break;
+    const target = readlinkSync(path.join(aliases, 'pwsh.exe'));
+    accept(path.resolve(aliases, target), 'pwsh.exe');
+  } catch { /* No installed Store alias. */ }
+}
+const layout = ${JSON.stringify(WINDOWS_GIT_BASH_LAYOUT)};
+const seen = new Set();
+function* gitBashCandidates() {
+  for (const directory of directories) {
+    for (const marker of ['git.exe', 'git-bash.exe']) {
+      const file = installed(path.join(directory, marker), marker);
+      if (!file) continue;
+      const root = path.dirname(file);
+      for (const entry of marker === 'git.exe' ? layout.git : layout.launcher) yield path.join(root, entry);
+      const subsystem = path.basename(path.dirname(root)).toLowerCase();
+      if (marker === 'git.exe' && path.basename(root).toLowerCase() === 'bin' &&
+        (subsystem.startsWith('mingw') || layout.subsystemNames.includes(subsystem))) {
+        for (const entry of layout.subsystem) yield path.join(root, entry);
+      }
     }
-  } catch { /* Missing git.exe in this PATH entry. */ }
+  }
+  for (const root of [programFiles, programFilesX86].filter(absolute)) yield path.join(root, 'Git', 'bin', 'bash.exe');
+  if (absolute(localAppData)) {
+    yield path.join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe');
+    yield path.join(localAppData, 'Git', 'bin', 'bash.exe');
+  }
 }
-for (const root of [programFiles, programFilesX86].filter(absolute)) {
-  gitCandidates.push(path.join(root, 'Git', 'bin', 'bash.exe'));
-}
-if (absolute(localAppData)) {
-  gitCandidates.push(path.join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe'));
-  gitCandidates.push(path.join(localAppData, 'Git', 'bin', 'bash.exe'));
-}
-for (const candidate of gitCandidates) {
+for (const candidate of gitBashCandidates()) {
+  const key = candidate.toLowerCase();
+  if (seen.has(key)) continue;
+  seen.add(key);
   if (accept(candidate, 'bash.exe')) break;
 }
 for (const directory of [absolute(systemRoot) ? path.join(systemRoot, 'System32') : '', ...directories].filter(absolute)) {

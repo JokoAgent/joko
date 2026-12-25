@@ -1944,7 +1944,8 @@ jobs:
         timeout-minutes: 3
         shell: bash
         run: |
-          pnpm --filter @joko/tool-terminal exec vitest run src/provider.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/terminal-provider.log"
+          pnpm --filter @joko/tool-terminal exec vitest run --reporter=verbose src/provider.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/terminal-provider.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-terminal-runtime.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/terminal-peer.log"
           pnpm --filter @joko/web exec vitest run src/components/InteractiveTerminalPanel.test.tsx 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/terminal-web.log"
 
       - name: Check the durable transfer ledger and native Browser FileList (Linux)
