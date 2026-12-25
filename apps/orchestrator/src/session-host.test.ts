@@ -13419,7 +13419,17 @@ describe("SessionHost", () => {
     await f.host.registerTarget({ id: "target-two", backendId: f.adapter.id, displayName: "Other", workspaceRoot: otherRoot, trusted: true, managed: true });
     const initial = seedScriptSchedule(f, "script-frozen", { name: "Original", kind: "interval", expression: "10000", anchorAt: 1000, nextRunAt: Date.now() + 60_000 });
     const executeScript = async (input: ScheduleScriptInput) => {
-      if (++fire === 1) { gate.enter(); await gate.wait; }
+      if (++fire === 1) {
+        gate.enter();
+        await gate.wait;
+        const scope = scriptScope(input);
+        const granted = new Set(input.capabilities);
+        await expect(input.broker.call({ id: "status", method: "sessions.delivery_status",
+          params: { target_session_id: "unrelated", idempotency_key: "old-key" } }, granted, scope))
+          .rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+        await expect(input.broker.call({ id: "detached", method: "sessions.dispatch", params: { message: "detached" } },
+          granted, { ...scope, runId: "unrelated" })).rejects.toMatchObject({ code: "CAPABILITY_DENIED" });
+      }
       return dispatchScriptTask(input);
     };
     const coordinator = new ScheduleCoordinator(f.store, f.host, { executeScript }); cleanups.push(() => coordinator.stop());
@@ -13538,7 +13548,7 @@ describe("SessionHost", () => {
     expect(f.store.listSessions()).toHaveLength(0); expect(f.store.listQueueItems()).toHaveLength(0);
   });
 
-  it.each(["disabled", "pause-resume", "deleted", "untrusted", "retired", "source-revoked"] as const)(
+  it.each(["disabled", "pause-resume", "deleted", "untrusted", "retired", "source-revoked", "dispatch-revoked"] as const)(
     "does not adopt a late script task after its occurrence is %s", async retirement => {
       const adapter = new GatedFakeAdapter(), f = await createFixture(adapter), gate = adapter.holdCreate();
       const closed = vi.spyOn(adapter, "closeSession"), id = `script-retired-${retirement}`;
@@ -13564,6 +13574,12 @@ describe("SessionHost", () => {
           f.store.deleteSchedule(id, schedule.revision);
         } else if (retirement === "untrusted") {
           f.store.upsertTarget({ ...f.store.getTarget("target-one").descriptor, trusted: false });
+        } else if (retirement === "dispatch-revoked") {
+          f.store.upsertSchedule({ ...schedule, expectedRevision: schedule.revision, executionSnapshot: {
+            ...CURRENT_AGENT_SCHEDULE_EXECUTION_SNAPSHOT,
+            scheduler: { format: 1, silentWhenIdle: false, notify: { desktop: true }, executionMode: "script",
+              scriptConfig: { command: "node ignored.mjs", capabilities: [] } }
+          } });
         } else if (retirement === "retired") {
           const occurrence = f.store.findScheduleRunByRunId(occurrenceId)!;
           f.store.recordScheduleOccurrence({ scheduleId: id, runId: occurrenceId, firedAt: occurrence.firedAt,
