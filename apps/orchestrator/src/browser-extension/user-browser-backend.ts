@@ -199,6 +199,30 @@ export class UserBrowserBackend {
     this.#options = options;
   }
 
+  /** Revalidate a cached read without launching a browser or evaluating the page again. */
+  capturePageReader(id: string, profile?: string): (() => Promise<void>) | undefined {
+    const control = this.#options.getPageControl();
+    const record = this.#resolveTarget(id);
+    if (!control || !record || record.temporary || this.#disposed) return;
+    const url = record.url;
+    const current = () => {
+      if (this.#disposed || this.#activeBridge !== control.bridge || this.#options.getPageControl()?.bridge !== control.bridge) return false;
+      const clients = this.#connectedClients(control).filter(client => client.connected);
+      const candidates = profile ? matchProfile(clients, profile) : clients.filter(client => client.id === record.clientId);
+      return candidates.length === 1 && candidates[0]!.id === record.clientId && this.#resolveTarget(id) === record
+        && record.url === url && !isSecretPage(url);
+    };
+    if (!current()) return;
+    return async () => {
+      const unavailable = () => new Error("The original extension tab changed or is no longer readable.");
+      if (!current()) throw unavailable();
+      const listed = await control.bridge.act("tabs", { browser: record.clientId, limit: 100 });
+      if (!listed.ok || !current() || !Array.isArray(listed.tabs)) throw unavailable();
+      const matches = (listed.tabs as Array<Record<string, unknown>>).filter(tab => tab?.["id"] === record.tabId);
+      if (matches.length !== 1 || matches[0]!["redacted"] || matches[0]!["url"] !== url) throw unavailable();
+    };
+  }
+
   async call(request: UserBrowserCallRequest): Promise<UserBrowserCallResult> {
     if (this.#disposed) {
       return actionFailed(request.action, "User browser backend is disposed.", "BROWSER_RUNTIME_UNAVAILABLE");

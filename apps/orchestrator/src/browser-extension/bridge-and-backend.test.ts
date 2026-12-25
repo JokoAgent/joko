@@ -499,6 +499,19 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
       await fallbackWorker;
       expect(pageText).toMatchObject({ ok: true, data: { targetId, result: { length: 11, text: "Beta", capped: true, found: true } } });
 
+      const verifyOriginal = backend.capturePageReader(targetId)!;
+      const verifyWorker = serveOnce(job => {
+        expect(job.action).toBe("tabs");
+        return { ok: true, tabs: [{ id: 42, url: "https://example.com/form" }] };
+      });
+      await expect(verifyOriginal()).resolves.toBeUndefined();
+      await verifyWorker;
+      for (const tab of [{ id: 42, redacted: true }, { id: 42, url: "https://example.com/changed" }, { id: 43, url: "https://example.com/form" }]) {
+        const changed = serveOnce(() => ({ ok: true, tabs: [tab] }));
+        await expect(verifyOriginal()).rejects.toThrow(/extension tab changed/);
+        await changed;
+      }
+
       const failedWorker = serveOnce(job => {
         expect(job.action).toBe("evaluate");
         return { ok: false, error: "POLICY_DENIED", message: "Reading is blocked", reason: "This profile cannot read here." };

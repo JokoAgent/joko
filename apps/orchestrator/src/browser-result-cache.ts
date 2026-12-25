@@ -4,6 +4,8 @@ export interface BrowserResultSource {
   readonly owner: string;
   readonly epoch: string;
   readonly pages: readonly string[];
+  readonly previewRead?: boolean;
+  readonly extensionChecks?: readonly (() => Promise<void>)[];
 }
 
 export interface BrowserStringExcerpt {
@@ -64,6 +66,17 @@ export class BrowserResultCache {
     const dataRecord = payload.data !== null && typeof payload.data === "object" && !Array.isArray(payload.data)
       ? payload.data as Readonly<Record<string, unknown>>
       : undefined;
+    if (source.previewRead && payload.ok && payload.action === "read" && dataRecord && source.pages.length === 1) {
+      const pages = dataRecord["pages"];
+      const page = Array.isArray(pages) && pages.length === 1 ? pages[0] as Record<string, unknown> : undefined;
+      const body = page?.["text"];
+      if (page?.["ok"] === true && page["targetId"] === source.pages[0] && typeof body === "string" && body.length > 4_096) {
+        const { head, tail } = headTail(body);
+        return { ...payload, data: { ...dataRecord, pages: [{ ...page, text: head, truncated: true,
+          nextOffset: head.length, windowTail: { offset: body.length - tail.length, text: tail },
+          fullResult: this.#retain(JSON.stringify(page), source) }] } };
+      }
+    }
     const snapshotText = dataRecord?.["snapshot"];
     const snapshotPreview = payload.ok === true
       && payload.action === "snapshot"

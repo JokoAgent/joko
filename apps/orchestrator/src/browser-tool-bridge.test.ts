@@ -341,6 +341,58 @@ describe("BrowserToolBridgeProvider", () => {
     } finally { store.close(); }
   });
 
+  it("previews only default long reads and paginates the original sanitized page without replaying it", async () => {
+    const { bridge, browser } = fixture();
+    const text = "a ".repeat(599) + "a🙂" + "middle text ".repeat(240) + "🙂b" + " z".repeat(599);
+    const page = { ok: true, found: true, text, length: text.length, readyState: "complete", title: "Test", url: "https://example.test/" };
+    vi.mocked(browser.readPageText).mockResolvedValue(page);
+    const read = (extra = {}) => bridge.callTool("browser", { action: "read", targetId: "page-1", ...extra });
+    const first = (await read()).structuredContent as any;
+    const preview = first.data.pages[0];
+    expect(preview).toMatchObject({ ok: true, truncated: true, nextOffset: 1199, text: text.slice(0, 1199),
+      windowTail: { offset: text.length - 1199, text: text.slice(-1199) },
+      fullResult: { read: { action: "readResult", targetId: "page-1", offset: 0 } } });
+    const original = preview.fullResult.read;
+    expect((await bridge.callTool("browser", { ...original, targetId: "another" })).isError).toBe(true);
+    const retained = (await bridge.callTool("browser", original)).structuredContent as any;
+    expect(JSON.parse(retained.data.text)).toMatchObject({ targetId: "page-1", ok: true, text, chars: text.length });
+    expect(browser.readPageText).toHaveBeenCalledOnce();
+    for (const extra of [{ offset: 0 }, { selector: "body" }, { maxChars: 8000 }]) {
+      const explicit = (await read(extra)).structuredContent as any;
+      expect(explicit.data.pages[0].text).toBe(text);
+      expect(explicit.data.pages[0].fullResult).toBeUndefined();
+    }
+    const batch = await bridge.callTool("browser", { action: "batch", steps: [{ action: "read", targetId: "page-1" }] });
+    expect(JSON.stringify(batch.structuredContent)).toContain("middle text");
+    expect(JSON.stringify(batch.structuredContent)).not.toContain("windowTail");
+    markSecretEntered(page.url);
+    try { await expect(bridge.callTool("browser", original)).rejects.toThrow(/secret/); } finally { clearSecretPages(); }
+    expect((await bridge.callTool("browser", original)).isError).toBe(true);
+    vi.mocked(browser.readPageText).mockResolvedValue({ ...page, length: 4096, text: "ok".repeat(2048) });
+    expect(JSON.stringify((await read()).structuredContent)).not.toContain("windowTail");
+  });
+
+  it("keeps extension originals on the same live tab without launching a managed browser", async () => {
+    const text = "original article ".repeat(320);
+    const current = vi.fn(async () => {});
+    const userBrowser = { capturePageReader: () => current, call: vi.fn(async (req: Record<string, unknown>) => ({
+      action: String(req["action"]), ok: true, data: { targetId: "ext", result: req["action"] === "read" ? {
+        ok: true, text, length: text.length, found: true, readyState: "complete", url: "https://example.test/"
+      } : {} }
+    })) };
+    const { bridge, start, acquireAgentLease } = fixture(undefined, undefined, { userBrowser, activeMode: () => "user-browser" });
+    const page = (await bridge.callTool("browser", { action: "read", targetId: "ext" })).structuredContent as any;
+    const read = page.data.pages[0].fullResult.read;
+    expect(read).toMatchObject({ action: "readResult", targetId: "ext" });
+    expect(JSON.stringify(await bridge.callTool("browser", read))).toContain("original article");
+    current.mockRejectedValueOnce(new Error("The extension tab changed."));
+    await expect(bridge.callTool("browser", read)).rejects.toThrow(/tab changed/);
+    expect((await bridge.callTool("browser", read)).isError).toBe(true);
+    expect(userBrowser.call.mock.calls.filter(([req]) => req["action"] === "read")).toHaveLength(1);
+    expect(start).not.toHaveBeenCalled();
+    expect(acquireAgentLease).not.toHaveBeenCalled();
+  });
+
   it("binds cached originals to the task identity and original page ownership", async () => {
     const store = browserBridgeAuthorityStore(), state = new OperationalBrowserState(store);
     state.recordHumanPage({ browserProviderId: "browser", pageId: "page-1", generation: 6, sessionId: "session-a", targetId: "target-a", bindingGeneration: 1,
@@ -370,6 +422,15 @@ describe("BrowserToolBridgeProvider", () => {
     expect((await parent.bridge.callTool("browser", { action: "readResult", resultId: full.id })).isError).toBe(true);
     const page = await parent.bridge.callTool("browser", full.read);
     expect((page.structuredContent as any).data.result.text).toContain("remote result"); expect(child.browser.evaluatePage).toHaveBeenCalledOnce();
+    const text = "remote article ".repeat(350);
+    vi.mocked(child.browser.readPageText).mockResolvedValue({ ok: true, found: true, length: text.length, text,
+      url: "https://example.test/", title: "Article", readyState: "complete" });
+    const article = await parent.bridge.callTool("browser", { target: "node", node: "node-one", action: "read", targetId: "page-1" });
+    const retained = (article.structuredContent as any).data.result.pages[0].fullResult;
+    expect(retained.read).toMatchObject({ action: "readResult", target: "node", node: "node-one", targetId: "page-1" });
+    const body = (await parent.bridge.callTool("browser", retained.read)).structuredContent as any;
+    expect(JSON.parse(body.data.result.text).text).toBe(text);
+    expect(child.browser.readPageText).toHaveBeenCalledOnce();
   });
 
   it("filters the remote page directory before making a summary or retaining a readable result", async () => {

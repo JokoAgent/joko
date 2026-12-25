@@ -579,6 +579,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   readonly #results = new BrowserResultCache();
   #resultEpoch = "";
   #remoteResultActive = false;
+  #previewRead = false;
+  #extensionChecks: Map<string, () => Promise<void>> | undefined;
 
   constructor(input: {
     readonly browser: BrowserProvider;
@@ -684,6 +686,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     directoryPages?: ReadonlySet<string>
   ): Promise<BridgeToolCallResult> {
     this.#activeContext = context;
+    this.#extensionChecks = new Map();
+    this.#previewRead = false;
     this.#activePageIds = new Set<string>();
     this.#remoteResultActive = false;
     try {
@@ -705,9 +709,12 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       for (const pageId of this.#activePageIds) this.#assertPageContext(pageId);
       const payload = result.structuredContent;
       if (isRecord(payload) && payload["ok"] === true && typeof payload["action"] === "string" && "data" in payload) {
-        const source: BrowserResultSource = { owner: this.#resultOwner(), epoch: this.#syncResultEpoch(), pages: [...this.#activePageIds] };
+        const extension = this.#currentMode() === "user-browser";
+        const source: BrowserResultSource = { owner: this.#resultOwner(), epoch: this.#syncResultEpoch(),
+          previewRead: this.#previewRead, pages: extension ? [...(this.#extensionChecks?.keys() ?? [])] : [...this.#activePageIds],
+          ...(extension ? { extensionChecks: [...(this.#extensionChecks?.values() ?? [])] } : {}) };
         const bounded = boundedBrowserResult({ ok: true, action: payload["action"], data: payload["data"] }, result.content.filter(item => !(isRecord(item) && item["type"] === "text")),
-          this.#remoteResultActive ? undefined : { cache: this.#results, source });
+          this.#remoteResultActive || (extension && !this.#extensionChecks) ? undefined : { cache: this.#results, source });
         const projected = name === "call_tool" ? { content: bounded.content, isError: bounded.isError } : bounded;
         return result.hostArtifacts === undefined ? projected : { ...projected, hostArtifacts: result.hostArtifacts };
       }
@@ -718,6 +725,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       throw error;
     } finally {
       this.#activeContext = undefined;
+      this.#extensionChecks = undefined;
       this.#activePageIds = new Set<string>();
       this.#remoteResultActive = false;
     }
@@ -1049,6 +1057,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         };
         try {
           if (!source.pages.length && hasSecretPages()) throw new Error("Browser page reading is paused for private input.");
+          if (source.extensionChecks) {
+            for (const check of source.extensionChecks) { assertCurrent(); await check(); }
+            if (source.epoch !== this.#syncResultEpoch()) throw new Error("The Browser result generation retired.");
+            return await read();
+          }
           return await this.#withLease(async () => {
             for (const page of source.pages) await this.#assertPageReadable(page, true);
             if (source.epoch !== this.#syncResultEpoch()) throw new Error("The Browser result generation retired.");
@@ -1474,7 +1487,12 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     const results: BrowserReadPage[] = [];
     if (!addresses.length) {
       const pageId = backend ? requiredString(input, "targetId", 512) : this.#unifiedPageId(input);
-      results.push({ targetId: pageId, ...await readTab(pageId, false) });
+      const page = await readTab(pageId, false);
+      if (page.ok) {
+        this.#previewRead = selector === undefined && input["offset"] === undefined && input["maxChars"] === undefined;
+        if (backend) this.#recordExtensionPage(pageId, profile);
+      }
+      results.push({ targetId: pageId, ...page });
     } else {
       const opened: Array<{ url: string; pageId?: string; failure?: BrowserReadPage }> = [];
       const temporary = keep ? undefined : Symbol("transient browser read");
@@ -1505,6 +1523,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         results.push(...await Promise.all(opened.map(async tab => {
           if (!tab.pageId) return { requested: tab.url, ...(tab.failure ?? browserReadFailure(undefined)) };
           const page = await readTab(tab.pageId, true);
+          if (backend && keep && page.ok) this.#recordExtensionPage(tab.pageId, profile);
           return { ...(page["url"] === tab.url ? {} : { requested: tab.url }),
             ...(keep ? { targetId: tab.pageId, ...(label ? { label } : {}) } : {}), ...page };
         })));
@@ -1521,6 +1540,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
               }
             } catch (error) {
               const page = results[index];
+              if (backend) this.#extensionChecks = undefined;
               if (page) results[index] = { ...page, targetId: pageId, cleanupError: browserReadFailure(error)["message"] };
             }
           }
@@ -2101,11 +2121,14 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     data: unknown
   ): Promise<McpCallResult> {
     if (data && typeof data === "object" && !Array.isArray(data)) {
-      const record = data as Record<string, unknown>, full = record["fullResult"];
-      if (full && typeof full === "object" && !Array.isArray(full)) {
-        const descriptor = full as Record<string, unknown>, read = descriptor["read"];
-        if (read && typeof read === "object" && !Array.isArray(read)) data = { ...record, fullResult: { ...descriptor, read: { ...read, target: "node", node: nodeId } } };
-      }
+      const routeRead = (record: Record<string, unknown>) => {
+        const full = record["fullResult"];
+        if (!isRecord(full) || !isRecord(full["read"])) return record;
+        return { ...record, fullResult: { ...full, read: { ...full["read"], target: "node", node: nodeId } } };
+      };
+      const record = routeRead(data as Record<string, unknown>);
+      data = action === "read" && Array.isArray(record["pages"])
+        ? { ...record, pages: record["pages"].map(page => isRecord(page) ? routeRead(page) : page) } : record;
     }
     if (!result.ok) {
       return browserError(action, {
@@ -2835,6 +2858,13 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     return this.#activeMode?.() ?? this.#browser.targetMode;
   }
 
+  #recordExtensionPage(id: string, profile?: string): void {
+    if (!this.#extensionChecks) return;
+    const check = this.#userBrowser?.capturePageReader?.(id, profile);
+    if (!check) this.#extensionChecks = undefined;
+    else this.#extensionChecks.set(id, check);
+  }
+
   async #executeUserBrowser(
     action: BrowserAutomationAction,
     input: Readonly<Record<string, unknown>>
@@ -2883,6 +2913,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       });
     }
     let data: Record<string, unknown> = { ...(outcome.data ?? {}) };
+    const sourceId = typeof data["targetId"] === "string" ? data["targetId"] : callRequest.targetId;
+    if (sourceId && action !== "close") this.#recordExtensionPage(sourceId, callRequest.profile);
     if (action === "screenshot") {
       const inline = await browserInlineImage(extensionScreenshotBytes(data), data["mimeType"]);
       return this.#mixedResult(action, { backend: "user-browser", ...screenshotMetadata(data), ...inline.metadata }, [inline.image]);
