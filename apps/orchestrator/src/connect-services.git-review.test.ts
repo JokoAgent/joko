@@ -552,6 +552,29 @@ describe("Connect Git Review contracts", () => {
     expect(loaded?.hunks?.[0]?.lines).toHaveLength(10_000);
   });
 
+  it("reports omitted file and line counts before materializing oversized single-file text or headings", async () => {
+    const path = "diff --git staged-many.txt";
+    const prefix = "diff --git a/" + path + " b/" + path + "\nnew file mode 100644\n--- /dev/null\n+++ b/" + path + "\n";
+    const wide = "界".repeat(370_000);
+    for (const [body, count] of [
+      ["@@ -0,0 +1,16000 @@\n" + "+short\n".repeat(16_000), 16_000],
+      ["@@ -0,0 +1,2 @@\n+short\n+" + wide + "\n", 2],
+      ["@@ -0,0 +1 @@ " + wide + "\n+short\n", 1],
+      ["@@ -0,0 +1,4 @@\n" + ("+" + "a".repeat(800_000) + "\n").repeat(4), 4]
+    ] as const) {
+      const gitReviewDiff = vi.fn(async () => ({
+        index: prefix + body, workingTree: "", comparison: "", source: "staged" as const, repositoryRevision: "same"
+      }));
+      const services = createConnectServices(application({ workspaces: { gitReviewDiff } }));
+      const { diff } = await services.workspace.getWorkspaceDiff(create(contract.GetWorkspaceDiffRequestSchema, {
+        workspaceId: "workspace-review", source: contract.GitDiffSource.STAGED, relativePaths: [path], expectedRepositoryRevision: "same"
+      }), context() as never);
+      expect(diff?.truncated).toBe(true);
+      expect(diff).toMatchObject({ totalFileCount: 1, omittedFileCount: 1, omittedLineCount: count,
+        files: [{ relativePath: path, patchOmitted: true, hunks: [], omittedLineCount: count }] });
+    }
+  });
+
   it("materializes raster bytes as a registered expiring INLINE BlobRef", async () => {
     const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
     const ingestBytes = vi.fn(async (value: Uint8Array, options?: object) => ({

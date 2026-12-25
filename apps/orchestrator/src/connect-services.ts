@@ -10872,6 +10872,21 @@ export interface ParseWorkspaceDiffOptions {
   readonly maxSingleLineBytes?: number;
 }
 
+// Keep only the extended Git header for path decoding and type changes. A
+// large patch can contain millions of short lines, even inside the byte cap.
+function reviewPatchHeader(raw: string, start: number): string[] {
+  const header: string[] = [];
+  for (let offset = start; offset < raw.length;) {
+    const end = raw.indexOf("\n", offset);
+    const line = raw.slice(offset, end < 0 ? raw.length : end).replace(/\r$/u, "");
+    if (header.length && !/^(?:(?:deleted file|new file|old|new) mode |(?:dis)?similarity index |(?:copy|rename) (?:from|to) )/u.test(line)) break;
+    header.push(line);
+    if (end < 0) break;
+    offset = end + 1;
+  }
+  return header;
+}
+
 export function parseWorkspaceDiff(
   workspaceId: string,
   raw: string,
@@ -10896,13 +10911,14 @@ export function parseWorkspaceDiff(
   let droppedBeyondHardCap = false;
   let droppedInHunk = false;
   let current: contract.FileDiff | undefined;
-  let currentHunk: contract.DiffHunk | undefined;
+  type PendingHunk = { header: RegExpExecArray; lines: string[] };
+  let pending: PendingHunk[] = [];
+  let currentHunk: PendingHunk | undefined;
   let currentFileLines = 0;
   let currentFileBytes = 0;
   let currentFileOmittedLines = 0;
   let currentFileCapped = false;
   let currentFileInHunk = false;
-  const position = { old: 0, next: 0 };
 
   const isDiffContentLine = (line: string): boolean =>
     line.startsWith("+") || line.startsWith("-") || line.startsWith(" ") || line === "\\ No newline at end of file";
@@ -10922,9 +10938,22 @@ export function parseWorkspaceDiff(
       current.omittedLineCount = undefined;
       totalLines += currentFileLines;
       totalBytes += currentFileBytes;
+      // Build protocol messages only if the entire file fits. This includes
+      // both halves of a type change and all headings, even on a direct load.
+      for (const { header, lines } of pending) {
+        const position = { old: Number(header[1]), next: Number(header[3]) };
+        const hunk = create(contract.DiffHunkSchema, {
+          oldStart: position.old, oldCount: Number(header[2] ?? "1"),
+          newStart: position.next, newCount: Number(header[4] ?? "1"),
+          heading: header[5] ?? "", lines: []
+        });
+        for (const line of lines) appendWorkspaceDiffLine(hunk, line, position);
+        current.hunks.push(hunk);
+      }
     }
     files.push(current);
     current = undefined;
+    pending = [];
     currentHunk = undefined;
     currentFileLines = 0;
     currentFileBytes = 0;
@@ -10933,12 +10962,9 @@ export function parseWorkspaceDiff(
     currentFileInHunk = false;
   };
 
-  const capCurrentFile = () => {
-    if (current !== undefined) {
-      current.hunks = [];
-      current.patchOmitted = true;
-    }
-    currentFileOmittedLines += currentFileLines + 1;
+  const capCurrentFile = (contentLine: boolean) => {
+    pending = [];
+    currentFileOmittedLines += currentFileLines + (contentLine ? 1 : 0);
     currentFileLines = 0;
     currentFileBytes = 0;
     currentHunk = undefined;
@@ -10947,13 +10973,17 @@ export function parseWorkspaceDiff(
     truncated = true;
   };
 
-  const lines = raw.split(/\r?\n/u);
-  let priorHeader = -1;
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]!;
+  let priorHeader: string[] = [];
+  for (let offset = 0; offset < raw.length;) {
+    const start = offset;
+    const end = raw.indexOf("\n", start);
+    const line = raw.slice(start, end < 0 ? raw.length : end).replace(/\r$/u, "");
+    offset = end < 0 ? raw.length : end + 1;
     if (line.startsWith("diff --git ")) {
-      const continuation = priorHeader >= 0 && gitTypeChangePath(lines, priorHeader, index) !== undefined;
-      priorHeader = index;
+      const header = reviewPatchHeader(raw, start);
+      const continuation = priorHeader[1]?.startsWith("deleted file mode ") === true
+        && gitTypeChangePath([...priorHeader, ...header], 0, priorHeader.length) !== undefined;
+      priorHeader = header;
       if (continuation) {
         if (current) current.status = contract.GitFileStatus.MODIFIED;
         currentHunk = undefined;
@@ -10971,7 +11001,7 @@ export function parseWorkspaceDiff(
         continue;
       }
       droppedBeyondHardCap = false;
-      const paths = readGitPatchPaths(lines, index);
+      const paths = readGitPatchPaths(header, 0);
       current = create(contract.FileDiffSchema, {
         relativePath: paths?.path ?? "",
         oldRelativePath: paths?.oldPath ?? "",
@@ -10992,7 +11022,7 @@ export function parseWorkspaceDiff(
     if (line.startsWith("diff --")) {
       const path = readGitConflictPatchPath(line);
       if (path !== undefined) {
-        priorHeader = -1;
+        priorHeader = [];
         finalizeCurrent();
         totalFileCount += 1;
         if (files.length >= hardMaxFiles) {
@@ -11033,19 +11063,17 @@ export function parseWorkspaceDiff(
     else if (line.startsWith("@@")) {
       currentFileInHunk = true;
       if (currentFileCapped) continue;
+      const headingBytes = Buffer.byteLength(line, "utf8");
+      if (headingBytes > maxSingleLineBytes || pending.length >= maxSingleFileLines
+        || currentFileBytes + headingBytes > maxSingleFileBytes || totalBytes + currentFileBytes + headingBytes > maxTotalBytes) {
+        capCurrentFile(false);
+        continue;
+      }
       const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\s?(.*)$/u.exec(line);
       if (match === null) continue;
-      position.old = Number(match[1]);
-      position.next = Number(match[3]);
-      currentHunk = create(contract.DiffHunkSchema, {
-        oldStart: position.old,
-        oldCount: Number(match[2] ?? "1"),
-        newStart: position.next,
-        newCount: Number(match[4] ?? "1"),
-        heading: match[5] ?? "",
-        lines: []
-      });
-      current.hunks.push(currentHunk);
+      currentFileBytes += headingBytes;
+      currentHunk = { header: match, lines: [] };
+      pending.push(currentHunk);
     } else if (currentFileCapped) {
       if (currentFileInHunk && isDiffContentLine(line)) {
         currentFileOmittedLines += 1;
@@ -11059,12 +11087,12 @@ export function parseWorkspaceDiff(
         || totalLines + currentFileLines + 1 > maxTotalLines
         || totalBytes + currentFileBytes + lineBytes > maxTotalBytes
       ) {
-        capCurrentFile();
+        capCurrentFile(true);
         continue;
       }
       currentFileLines += 1;
       currentFileBytes += lineBytes;
-      appendWorkspaceDiffLine(currentHunk, line, position);
+      currentHunk.lines.push(line);
     }
   }
   finalizeCurrent();
