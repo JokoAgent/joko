@@ -90,6 +90,7 @@ import {
 } from "@joko/adapter-pi";
 import * as contract from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
+import { isRemoteSshError } from "@joko/remote-ssh";
 import {
   DEFAULT_AGENT_RESOURCE_SETTINGS,
   DEFAULT_COLLABORATION_SETTINGS,
@@ -542,6 +543,7 @@ import type { RuntimeActivityTracker } from "./runtime-activity-tracker.js";
 import { createDevicePeerCapabilityPorts, DevicePeerExecutionError } from "./device-peer-capability-ports.js";
 import { authenticateAgentRoute, createDevicePeerConnectService, fromProtoRouteIdentity } from "./device-peer-connect-service.js";
 import { DevicePeerAuthorityError, DevicePeerOwner } from "./device-peer-owner.js";
+import { RemoteExecutionUnavailableError } from "./remote-execution-router.js";
 import { createRemoteDesktopConnectService } from "./remote-desktop-connect-service.js";
 import { RemoteDesktopCoordinator } from "./remote-desktop-coordinator.js";
 import { createRemoteHostConnectService } from "./remote-host-connect-service.js";
@@ -10789,6 +10791,23 @@ function nativeWorkspaceDiffAction(action: contract.WorkspaceDiffAction): "stage
 
 function workspaceGitConnectError(error: unknown): ConnectError {
   if (error instanceof ConnectError) return error;
+  if (isRemoteSshError(error) || error instanceof RemoteExecutionUnavailableError || error instanceof DevicePeerAuthorityError
+    || error instanceof DevicePeerExecutionError || error instanceof WorkspaceEntryMutationError) {
+    // Keep the transport's failure class, without passing raw host, account or path details to clients.
+    const code = isRemoteSshError(error)
+      ? error.code === "ABORTED" ? Code.Canceled
+        : error.code === "OWNER_SCOPE_MISMATCH" || error.code === "CONFIG_CONFLICT" ? Code.Aborted
+        : error.code === "AUTHENTICATION_FAILED" ? Code.PermissionDenied
+        : error.code === "CONNECTION_FAILED" || error.code === "CONNECTION_TIMEOUT" ? Code.Unavailable
+        : Code.FailedPrecondition
+      : error instanceof RemoteExecutionUnavailableError ? Code.FailedPrecondition : toConnectError(error).code;
+    const message = code === Code.Aborted ? "Remote workspace changed. Refresh Review before continuing."
+      : code === Code.PermissionDenied ? "Review access to the remote workspace was denied."
+      : code === Code.FailedPrecondition ? "Check the remote host trust and workspace capabilities before opening Review."
+      : code === Code.Unavailable ? "Reconnect the remote workspace to open Review."
+      : "Remote workspace Git operation could not complete.";
+    return new ConnectError(message, code);
+  }
   if (error instanceof WorkspaceGitReviewError) {
     const code = error.kind === "invalid"
       ? Code.InvalidArgument

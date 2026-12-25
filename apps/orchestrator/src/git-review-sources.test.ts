@@ -9,14 +9,15 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { DEVICE_PEER_RUNTIME_EXECUTABLES, LocalDevicePeerFileTransport } from "@joko/device-peer";
-import type { RemoteProcessHandle, RemoteProcessStartRequest, RemoteProcessTransportPort } from "@joko/remote-ssh";
+import { RemoteSshError, type RemoteProcessHandle, type RemoteProcessStartRequest, type RemoteProcessTransportPort } from "@joko/remote-ssh";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { OrchestratorApplication } from "./application.js";
 import { createConnectServices } from "./connect-services.js";
-import type { RemoteExecutionRouter } from "./remote-execution-router.js";
+import { DevicePeerAuthorityError } from "./device-peer-owner.js";
+import { RemoteExecutionUnavailableError, type RemoteExecutionRouter } from "./remote-execution-router.js";
 import { RemoteWorkspaceService } from "./remote-workspace-service.js";
-import { WorkspaceService } from "./workspace-service.js";
+import { WorkspaceEntryMutationError, WorkspaceService } from "./workspace-service.js";
 
 const execFileAsync = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
@@ -155,6 +156,29 @@ function makeConnectApp(workspaces: WorkspaceService): OrchestratorApplication {
 }
 
 describe("Git Review sources (D4-4A12)", () => {
+  it.each([
+    [new RemoteSshError("HOST_KEY_CHANGED", "private endpoint", false), Code.FailedPrecondition],
+    [new RemoteSshError("OWNER_SCOPE_MISMATCH", "private endpoint", false), Code.Aborted],
+    [new RemoteSshError("CONNECTION_FAILED", "private endpoint", true), Code.Unavailable],
+    [new RemoteSshError("AUTHENTICATION_FAILED", "private endpoint", false), Code.PermissionDenied],
+    [new RemoteExecutionUnavailableError("files"), Code.FailedPrecondition],
+    [new DevicePeerAuthorityError("stale_authority", "private endpoint"), Code.Aborted],
+    [new DevicePeerAuthorityError("access_revoked", "private endpoint"), Code.PermissionDenied],
+    [new DevicePeerAuthorityError("route_unavailable", "private endpoint"), Code.Unavailable],
+    [new WorkspaceEntryMutationError("private endpoint", "stale"), Code.Aborted],
+    [new Error("[OWNER_SCOPE_MISMATCH] private endpoint"), Code.Internal]
+  ] as const)("preserves typed remote Review failures without transport details (%s, %i)", async (failure, code) => {
+    const workspaces = new WorkspaceService();
+    cleanups.push(() => workspaces.close());
+    workspaces.gitReviewSources = async () => { throw failure; };
+    const services = createConnectServices(makeConnectApp(workspaces));
+    const ctx = { requestHeader: new Headers({ authorization: "Bearer test" }), signal: new AbortController().signal };
+    const response = services.workspace.getWorkspaceGitReviewSources(
+      create(contract.GetWorkspaceGitReviewSourcesRequestSchema, { workspaceId: "ws-remote" }), ctx as never
+    );
+    await expect(response).rejects.toMatchObject({ code, message: expect.not.stringContaining("private endpoint") });
+  });
+
   it("lists branch candidates with isStaleRisk, mergeBase..HEAD branch commits, recent commits, warnings, and Connect RPC round-trip", async () => {
     const repo = await createRepoWithStaleMainAndFeatureCommits();
     const workspaces = new WorkspaceService();
