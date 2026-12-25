@@ -1265,7 +1265,10 @@ final class JokoConnectionUITests: XCTestCase {
         let reply = try XCTUnwrap(pdfFixtureInput("ci-wallpaper-sample", method: "POST", timeout: 60))
         XCTAssertEqual(reply["verified"], "true", "The original phone must send the sample exactly once and receive a completed turn.")
         reportCheckpoint("wallpaper-reply")
-        let code = app.staticTexts["CEDAR"].firstMatch
+        // Selectable code can be exposed by UIKit as a text view whose exact
+        // contents live in its accessibility value.
+        let code = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label MATCHES %@ OR value MATCHES %@", "\\s*CEDAR\\s*", "\\s*CEDAR\\s*")).firstMatch
         positionWallpaperSample(code, centerForReading: false)
         reportCheckpoint("wallpaper-code-visible")
         returnToPairedHome(from: "Original workspace PDF task")
