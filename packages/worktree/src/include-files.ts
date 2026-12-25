@@ -7,6 +7,9 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { WorktreeServiceError } from "./errors.js";
 import { runGit } from "./git.js";
 import { MAXIMUM_WORKTREE_OPERATION_TIMEOUT_MS, type WorktreeOperationControl } from "./operation.js";
+import { absentOutsideSparseCheckout } from "./repository.js";
+import { assertSparseCheckout } from "./sparse-profiles.js";
+import type { WorktreeSparseProfileSelection } from "./types.js";
 
 type Matcher = (path: string) => boolean;
 const RULE_FILES = [".jokoworktreeinclude", ".worktreeinclude"] as const;
@@ -288,14 +291,22 @@ async function assertIndexCheckoutBytes(root: string, indexFile: string, paths: 
   }
 }
 
-export async function assertTrackedCheckoutBytes(root: string, tree: string, control: WorktreeOperationControl): Promise<void> {
+export async function assertTrackedCheckoutBytes(
+  root: string, tree: string, control: WorktreeOperationControl, sparseProfile?: WorktreeSparseProfileSelection
+): Promise<void> {
+  const cones = sparseProfile && await assertSparseCheckout(root, sparseProfile, control);
   const temp = await mkdtemp(join(tmpdir(), "joko-worktree-tracked-"));
   try {
     const indexFile = join(temp, "index");
     await runGit(["read-tree", tree], root, control, { indexFile });
     const listing = await runGit(["ls-files", "--stage", "-z"], root, control, { indexFile });
-    const paths = listing.stdout.split("\0").filter(entry => entry.startsWith("100") || entry.startsWith("120000 "))
-      .map(entry => entry.slice(entry.indexOf("\t") + 1));
+    const paths: string[] = [];
+    for (const entry of listing.stdout.split("\0")) {
+      if (!entry.startsWith("100") && !entry.startsWith("120000 ")) continue;
+      const key = entry.slice(entry.indexOf("\t") + 1);
+      if (cones && await absentOutsideSparseCheckout(root, key, cones, control)) continue;
+      paths.push(key);
+    }
     await assertIndexCheckoutBytes(root, indexFile, paths, control);
   } finally { await rm(temp, { recursive: true, force: true, maxRetries: 3 }); }
 }

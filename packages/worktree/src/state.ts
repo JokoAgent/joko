@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { WorktreeServiceError, type WorktreeErrorCode } from "./errors.js";
 import { WorktreeOperationControl } from "./operation.js";
+import { validSparseSelection } from "./sparse-profiles.js";
 import { validateWorktreeRemovalEvidence, type WorktreeRemovalEvidence } from "./removal-evidence.js";
 import type { WorktreeRecyclePolicy, WorktreeSourceResolution } from "./types.js";
 
@@ -430,6 +431,10 @@ function validateSource(value: unknown): WorktreeSourceResolution {
   const refreshed = value["refreshed"];
   const remote = optionalStringField(value, "remote");
   const reason = optionalStringField(value, "reason");
+  const sparseProfile = value["sparseProfile"];
+  if (sparseProfile !== undefined && !validSparseSelection(sparseProfile, true)) {
+    throw new WorktreeServiceError("STATE_CORRUPT", "A worktree sparse profile identity is invalid.");
+  }
   if (!/^[a-f0-9]{40,64}$/u.test(commit) || typeof refreshed !== "boolean" || !isStrategy(strategy)) {
     throw new WorktreeServiceError("STATE_CORRUPT", "A worktree source record contains invalid fields.");
   }
@@ -439,6 +444,7 @@ function validateSource(value: unknown): WorktreeSourceResolution {
     refreshed,
     strategy,
     ...(remote === undefined ? {} : { remote }),
+    ...(sparseProfile === undefined ? {} : { sparseProfile: Object.freeze({ ...sparseProfile }) }),
     ...(reason === undefined ? {} : { reason })
   };
 }

@@ -105,7 +105,11 @@ export async function runGit(
   return new Promise<GitResult>((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = spawn("git", [...args], {
+      // A Windows checkout created with long paths also needs them for status,
+      // snapshotting and removal. Otherwise Git reports existing files as deleted.
+      const invocation = process.platform === "win32" && args[0] !== "--version"
+        ? ["-c", "core.longpaths=true", ...args] : [...args];
+      child = spawn("git", invocation, {
         ...(cwd === undefined ? {} : { cwd }),
         env: environment,
         windowsHide: true,

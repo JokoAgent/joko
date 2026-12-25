@@ -49,7 +49,25 @@ export interface WorktreeCwdDetection {
   readonly isLinkedWorktree: boolean;
 }
 
+/** Only this server-issued identity travels with an operation or a lease. */
+export interface WorktreeSparseProfileSelection {
+  readonly id: string;
+  readonly revision: string;
+}
+
+export interface WorktreeSparseProfileOption extends WorktreeSparseProfileSelection {
+  readonly label?: string;
+  readonly summary?: string;
+  readonly pathCount: number;
+}
+
+export interface WorktreeSparseProfiles {
+  readonly profiles: readonly WorktreeSparseProfileOption[];
+  readonly defaultProfile?: string;
+}
+
 export interface WorktreeSourceResolution {
+  readonly sparseProfile?: WorktreeSparseProfileSelection;
   readonly ref: string;
   readonly commit: string;
   readonly refreshed: boolean;
@@ -76,6 +94,7 @@ export interface WorktreeLease {
 
 export interface WorktreeAcquireRequest {
   readonly sessionId: string;
+  readonly sparseProfile?: WorktreeSparseProfileSelection;
   /** Repository root or an ordinary directory inside its primary checkout. */
   readonly cwd: string;
   /** Optional commit-ish. Omit to resolve the repository's preferred task base. */

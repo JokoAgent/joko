@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -19,6 +20,7 @@ import { tmpdir } from "node:os";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { ProvisionalWorktreePool } from "./worktree-pool.js";
 import { EphemeralWorktreeService } from "./service.js";
 import { acquireWorktreeSourceUse, withWorktreeSourceLock } from "./source-use.js";
 import { WorktreeServiceError } from "./errors.js";
@@ -36,6 +38,254 @@ afterEach(async () => {
 });
 
 describe("EphemeralWorktreeService", () => {
+  test("lists sparse profiles from a bounded repository configuration and falls back to tracked files only for sparse roots", { timeout: 40_000 }, async () => {
+    const { repositoryRoot: root, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    expect(unwrap(await service.listSparseProfiles(root))).toEqual({ profiles: [] });
+    await mkdir(join(root, ".joko"));
+    await mkdir(join(root, "configs"));
+    const file = join(root, ".joko", "worktree-profiles.json");
+    const delegated = join(root, "configs", "scopes.json");
+    await writeFile(delegated, JSON.stringify({ profiles: {
+      src: { sparse_paths: ["old"] }, shared: { sparse_paths: ["modules\\shared"] }, hidden: { sparse_paths: ["tools"] }
+    } }));
+    const config = {
+      schema_version: 1, profiles_file: "configs/scopes.json", default_profile: "src", exclude_profiles: ["hidden"],
+      profiles: {
+        src: { sparse_paths: ["src", "src/"], label: " Source ", summary: " Code only ", lfs_exclude: ["*"] },
+        "bad id": { sparse_paths: ["src"] }, parent: { sparse_paths: ["../src"] }, args: { sparse_paths: ["--stdin"] },
+        git: { sparse_paths: [".git/config"] }, unsafe: { sparse_paths: ["src"], lfs_include: ["a,b"] },
+        glob: { sparse_mode: "non-cone", sparse_paths: ["*"] }
+      }
+    };
+    await writeFile(file, JSON.stringify(config));
+    const catalog = unwrap(await service.listSparseProfiles(root));
+    expect(catalog).toEqual({ defaultProfile: "src", profiles: [
+      { id: "src", label: "Source", summary: "Code only", pathCount: 1, revision: expect.any(String) },
+      { id: "shared", pathCount: 1, revision: expect.any(String) }
+    ] });
+    await git(root, ["add", "."]); await git(root, ["commit", "-m", "worktree scopes"]);
+    await unlink(delegated);
+    expect(unwrap(await service.listSparseProfiles(root)).profiles.map(item => item.id)).toEqual(["src"]);
+    await git(root, ["restore", "--", "configs"]);
+    await git(root, ["sparse-checkout", "set", "--cone", "src"]);
+    expect(existsSync(file)).toBe(false);
+    expect(unwrap(await service.listSparseProfiles(root))).toEqual(catalog);
+    await git(root, ["sparse-checkout", "disable"]);
+    for (const invalid of [{ ...config, profiles_file: "../outside.json" }, { ...config, schema_version: 2 }]) {
+      await writeFile(file, JSON.stringify(invalid));
+      expectFailure(await service.listSparseProfiles(root), "REPOSITORY_UNSAFE");
+    }
+    await writeFile(file, JSON.stringify(config));
+    await unlink(delegated);
+    await writeFile(join(root, "link-source.json"), JSON.stringify({ profiles: {} }));
+    await link(join(root, "link-source.json"), delegated);
+    expectFailure(await service.listSparseProfiles(root), "REPOSITORY_UNSAFE");
+    await unlink(delegated);
+    await unlink(file);
+    await rename(join(root, ".joko"), join(root, "moved"));
+    await symlink(join(root, "moved"), join(root, ".joko"), process.platform === "win32" ? "junction" : "dir");
+    expectFailure(await service.listSparseProfiles(root), "REPOSITORY_UNSAFE");
+    await unlink(join(root, ".joko"));
+    await rename(join(root, "moved"), join(root, ".joko"));
+    await writeFile(file, " ".repeat(512 * 1024 + 1));
+    expectFailure(await service.listSparseProfiles(root), "REPOSITORY_UNSAFE");
+    service.dispose();
+  });
+
+  test.each(["empty", "configured", "hook", "edited"] as const)(
+    "cancels a sparse profile checkout without removing new work at the %s boundary", { timeout: 40_000 }, async stage => {
+      const { repositoryRoot: root, storageRoot } = await createRepositoryFixture();
+      const service = new EphemeralWorktreeService({ storageRoot });
+      unwrap(await service.initialize());
+      const sparseProfile = await addSparseProfile(root, service);
+      const original = gitCommands.runGit;
+      let slot = "", branch = "";
+      const wrapped = vi.spyOn(gitCommands, "runGit").mockImplementation(async (args, cwd, control, options) => {
+        const result = await original(args, cwd, control, options);
+        if (args.includes("--no-checkout")) {
+          slot = args[args.indexOf("-b") + 2]!;
+          branch = args[args.indexOf("-b") + 1]!;
+        }
+        if (stage === "empty" ? args.includes("--no-checkout") : stage === "configured"
+          ? args.includes("sparse-checkout") && args.includes("--cone") : args.includes("post-checkout")) {
+          if (stage === "edited") await writeFile(join(slot, "tracked.txt"), "keep this edit\n");
+          throw new WorktreeServiceError("ABORTED", "Test checkout was interrupted.");
+        }
+        return result;
+      });
+      try {
+        expectFailure(await service.acquire({ sessionId: "cancel-sparse", cwd: root, sparseProfile }), "ABORTED");
+        expect(slot).not.toBe("");
+        expect(existsSync(slot)).toBe(stage === "edited");
+        expect(await gitBranchExists(root, branch)).toBe(stage === "edited");
+        expect(service.snapshot().residualCount).toBe(stage === "edited" ? 1 : 0);
+        if (stage === "edited") expect(await readFile(join(slot, "tracked.txt"), "utf8")).toBe("keep this edit\n");
+      } finally { wrapped.mockRestore(); service.dispose(); }
+    }
+  );
+
+  test("checks out long paths in a sparse profile without changing siblings or the primary worktree", { timeout: 55_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const sparseProfile = await addSparseProfile(cwd, service);
+    const padding = "a".repeat(Math.max(1, 245 - join(cwd, "src", "long.txt").length));
+    const marker = join("src", padding, "long.txt");
+    await mkdir(join(cwd, "src", padding));
+    await writeFile(join(cwd, marker), "long path");
+    await git(cwd, ["-c", "core.longpaths=true", "add", "src"]);
+    await git(cwd, ["-c", "core.longpaths=true", "commit", "-m", "long"]);
+    const sibling = join(dirname(cwd), "sibling");
+    await git(cwd, ["worktree", "add", "-b", "sibling", sibling]);
+    await git(cwd, ["config", "--local", "core.worktree", cwd]);
+    const { lease } = unwrap(await service.acquire({ sessionId: "long-path", cwd, sparseProfile }));
+    expect(join(lease.path, marker).length).toBeGreaterThan(260);
+    expect(await readFile(join(lease.path, marker), "utf8")).toBe("long path");
+    expect(existsSync(join(lease.path, "other"))).toBe(false);
+    for (const root of [cwd, sibling, lease.path]) {
+      expect(await realpath((await git(root, ["rev-parse", "--show-toplevel"])).trim())).toBe(await realpath(root));
+      expect((await git(root, ["config", "--show-scope", "--list"])).split(/\r?\n/u)
+        .filter(line => /^(?:worktree|local)\s+core\.longpaths=/iu.test(line))).toEqual([]);
+    }
+    expect(existsSync(join(sibling, "other", "private.txt"))).toBe(true);
+    expect(unwrap(await service.release(lease.sessionId, { retainForRestore: true })).pathRemoved).toBe(true);
+    service.dispose();
+  });
+
+  test("pools an unchanged sparse profile only for its exact scope and discards a cancelled lease", { timeout: 70_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const sparseProfile = await addSparseProfile(cwd, service);
+    const pool = new ProvisionalWorktreePool({ service });
+    const first = unwrap(await pool.acquire({ sessionId: "scoped-pool", cwd, sparseProfile })).lease;
+    expect((await pool.releaseProvisional(first, { parkForReuse: true })).status).toBe("pooled");
+    const full = unwrap(await pool.acquire({ sessionId: "complete", cwd })).lease;
+    expect(full.path).not.toBe(first.path);
+    expect(existsSync(join(full.path, "other"))).toBe(true);
+    const result = await pool.acquire({ sessionId: "next-scope", cwd, sparseProfile });
+    const next = unwrap(result).lease;
+    expect(result.reusedFromPool).toBe(true);
+    expect(next.path).toBe(first.path);
+    expect(next.id).not.toBe(first.id);
+    expect(existsSync(join(next.path, "other"))).toBe(false);
+    expect(await pool.releaseProvisional(next)).toEqual({ status: "discarded", branchDeleted: true });
+    expect(existsSync(next.path)).toBe(false);
+    expect(await gitBranchExists(cwd, next.branch)).toBe(false);
+    service.dispose();
+  });
+
+  test("keeps an inherited cone without a named sparse profile and refuses a changed base scope on restore", { timeout: 60_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    await addSparseProfile(cwd, service);
+    await git(cwd, ["sparse-checkout", "set", "--cone", "src"]);
+    const request = { sessionId: "inherited", cwd };
+    const { lease } = unwrap(await service.acquire(request));
+    expect(existsSync(join(lease.path, "src", "index.ts"))).toBe(true);
+    expect(existsSync(join(lease.path, "other"))).toBe(false);
+    expect(unwrap(await service.release(request.sessionId, { retainForRestore: true })).pathRemoved).toBe(true);
+    await git(cwd, ["sparse-checkout", "disable"]);
+    expectFailure(await service.acquire(request), "SESSION_CONFLICT");
+    expect(existsSync(lease.path)).toBe(false);
+    await git(cwd, ["sparse-checkout", "set", "--cone", "src"]);
+    expect(unwrap(await service.acquire(request)).lease.id).toBe(lease.id);
+    expect(existsSync(join(lease.path, "other"))).toBe(false);
+    service.dispose();
+  });
+
+  test("retries an interrupted sparse profile restore and preserves hidden edits and a changed cone", { timeout: 60_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const sparseProfile = await addSparseProfile(cwd, service);
+    const request = { sessionId: "scoped-restore", cwd, sparseProfile };
+    const { lease } = unwrap(await service.acquire(request));
+    expect(unwrap(await service.release(request.sessionId, { retainForRestore: true })).pathRemoved).toBe(true);
+    const original = gitCommands.runGit;
+    const wrapped = vi.spyOn(gitCommands, "runGit").mockImplementation(async (args, path, control, options) => {
+      const result = await original(args, path, control, options);
+      if (args.includes("--no-checkout")) throw new WorktreeServiceError("ABORTED", "Test restore was interrupted.");
+      return result;
+    });
+    try { expectFailure(await service.acquire(request), "ABORTED"); } finally { wrapped.mockRestore(); }
+    expect(await readdir(lease.path)).toEqual([".git"]);
+    expect(unwrap(await service.acquire(request)).lease.id).toBe(lease.id);
+    expect(existsSync(join(lease.path, "other"))).toBe(false);
+    await git(lease.path, ["update-index", "--skip-worktree", "src/index.ts"]);
+    await writeFile(join(lease.path, "src", "index.ts"), "hidden edit\n");
+    expectFailure(await service.parkLease(lease, "owner"), "SESSION_CONFLICT");
+    expect(await readFile(join(lease.path, "src", "index.ts"), "utf8")).toBe("hidden edit\n");
+    await git(lease.path, ["update-index", "--no-skip-worktree", "src/index.ts"]);
+    await git(lease.path, ["sparse-checkout", "add", "other"]);
+    expectFailure(await service.acquire(request), "SESSION_CONFLICT");
+    expectFailure(await service.release(request.sessionId, { retainForRestore: true }), "SESSION_CONFLICT");
+    expect(await readFile(join(lease.path, "src", "index.ts"), "utf8")).toBe("hidden edit\n");
+    service.dispose();
+  });
+
+  test("keeps a sparse profile across dirty archive, restart and derivation without broadening the checkout", { timeout: 70_000 }, async () => {
+    const { repositoryRoot: root, storageRoot } = await createRepositoryFixture();
+    await mkdir(join(root, ".joko"));
+    await mkdir(join(root, "other"));
+    await writeFile(join(root, "other", "private.txt"), "not requested\n");
+    const file = join(root, ".joko", "worktree-profiles.json");
+    const configure = (path: string) => writeFile(file, JSON.stringify({ default_profile: "code",
+      profiles: { code: { sparse_paths: [path], lfs_exclude: ["*"] } } }));
+    await configure("src");
+    await git(root, ["add", "."]); await git(root, ["commit", "-m", "two scopes"]);
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const { id, revision } = unwrap(await service.listSparseProfiles(root)).profiles[0]!;
+    const sparseProfile = { id, revision };
+    const request = { sessionId: "sparse", cwd: root, sparseProfile };
+    await configure("other");
+    expectFailure(await service.acquire(request), "SESSION_CONFLICT");
+    expect(unwrap(await service.listSources(root)).filter(source => source.name.includes("sparse"))).toEqual([]);
+    await configure("src");
+    const { lease } = unwrap(await service.acquire(request));
+    expect(lease.source.sparseProfile).toEqual(sparseProfile);
+    expect(existsSync(join(lease.path, "tracked.txt"))).toBe(true);
+    expect(existsSync(join(lease.path, "src", "index.ts"))).toBe(true);
+    expect(existsSync(join(lease.path, "other"))).toBe(false);
+    expect((await git(lease.path, ["config", "--worktree", "--get", "lfs.fetchexclude"])).trim()).toBe("*");
+    expect((await git(lease.path, ["config", "--worktree", "--get", "joko.worktreeSparseProfile"])).trim()).toBe("code");
+    expect(await git(root, ["config", "--local", "--list"])).not.toContain("lfs.fetchexclude");
+    expect(existsSync(join(root, "other", "private.txt"))).toBe(true);
+    const { id: leaseId, source: { sparseProfile: _selection, ...fullSource }, ...owner } = lease;
+    expectFailure(await service.releaseExact({ ...owner, leaseId, source: fullSource }), "SESSION_CONFLICT");
+    const sourceFile = join(lease.path, "src", "index.ts");
+    await writeFile(sourceFile, "staged\n"); await git(lease.path, ["add", "src/index.ts"]);
+    await writeFile(sourceFile, "unstaged\n");
+    expect(unwrap(await service.release(request.sessionId, { retainForRestore: true }))).toMatchObject({ status: "preserved", pathRemoved: true });
+    service.dispose();
+    const recovered = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await recovered.initialize({ preserveSessionIds: [request.sessionId] }));
+    await unlink(file);
+    expectFailure(await recovered.acquire({ sessionId: request.sessionId, cwd: root }), "SESSION_CONFLICT");
+    expect(existsSync(lease.path)).toBe(false);
+    await configure("other");
+    expectFailure(await recovered.acquire(request), "SESSION_CONFLICT");
+    expect(existsSync(lease.path)).toBe(false);
+    await configure("src");
+    const restored = unwrap(await recovered.acquire({ sessionId: request.sessionId, cwd: root }));
+    expect(restored).toMatchObject({ existing: true, lease: { id: lease.id, source: { sparseProfile } } });
+    const derived = unwrap(await recovered.derive({ sessionId: "sparse-copy", sourceSessionId: request.sessionId, sourceLeaseId: lease.id }));
+    for (const selected of [restored.lease, derived.lease]) {
+      expect(selected.source.sparseProfile).toEqual(sparseProfile);
+      expect((await git(selected.path, ["show", ":src/index.ts"])).trim()).toBe("staged");
+      expect((await readFile(join(selected.path, "src", "index.ts"), "utf8")).trim()).toBe("unstaged");
+      expect(existsSync(join(selected.path, "other"))).toBe(false);
+    }
+    const full = unwrap(await recovered.acquire({ sessionId: "full", cwd: root }));
+    expect(existsSync(join(full.lease.path, "other", "private.txt"))).toBe(true);
+    expect(full.lease.source.sparseProfile).toBeUndefined();
+    recovered.dispose();
+  });
+
   test("copies both local include conventions and restores captured edits before refreshing files", { timeout: 40_000 }, async () => {
     const fixture = await createRepositoryFixture();
     await writeFile(join(fixture.repositoryRoot, ".worktreeinclude"), "# local files\n*.ignored\n!excluded.ignored\n*.ignored\n!excluded.ignored\n!extra.ignored\ntracked.txt\n");
@@ -2391,6 +2641,18 @@ interface RepositoryFixture {
   readonly root: string;
   readonly repositoryRoot: string;
   readonly storageRoot: string;
+}
+
+async function addSparseProfile(root: string, service: EphemeralWorktreeService) {
+  await mkdir(join(root, ".joko"));
+  await mkdir(join(root, "other"));
+  await writeFile(join(root, "other", "private.txt"), "not requested\n");
+  await writeFile(join(root, ".joko", "worktree-profiles.json"), JSON.stringify({
+    profiles: { code: { sparse_paths: ["src"], lfs_exclude: ["*"] } }
+  }));
+  await git(root, ["add", "."]); await git(root, ["commit", "-m", "two scopes"]);
+  const { id, revision } = unwrap(await service.listSparseProfiles(root)).profiles[0]!;
+  return { id, revision };
 }
 
 async function createRepositoryFixture(): Promise<RepositoryFixture> {

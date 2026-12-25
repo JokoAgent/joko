@@ -1121,7 +1121,7 @@ jobs:
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'rejects reuse of an operation ID|keeps delegated-run detail and transcript paging'
           pnpm --filter @joko/runtime-governance exec vitest run --reporter=verbose src/worker-capacity.test.ts src/command-gate.test.ts
           pnpm --filter @joko/git-safety exec vitest run --reporter=verbose src/project-bootstrap.test.ts src/coordinator.test.ts
-          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'finishes an exact restored checkout|rolls back a worktree creation|reconciles an interrupted worktree creation'
+          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'finishes an exact restored checkout|rolls back a worktree creation|reconciles an interrupted worktree creation|sparse profile'
       - name: Check captured Remote Desktop lease retirement on device revocation
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -2157,6 +2157,12 @@ jobs:
         timeout-minutes: 5
         shell: bash
         run: pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/managed-orchestrator-real.test.ts test/runtime-staging.test.ts test/remote-desktop-native-build.test.ts test/remote-desktop-native-input-build.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-native-regressions.log"
+
+      - name: Check Windows sparse profiles, long paths and checkout cancellation
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
+        timeout-minutes: 5
+        shell: bash
+        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'sparse profile'
 
       - name: Run the affected Windows queue checks
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}

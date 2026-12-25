@@ -1,13 +1,16 @@
+import { lstat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 
 import { WorktreeServiceError, isWorktreeServiceError } from "./errors.js";
 import { GitCommandError, runGit } from "./git.js";
 import { WorktreeOperationControl } from "./operation.js";
 import { hasGitOperation } from "./operation-checkout.js";
+import { assertSparseCheckout } from "./sparse-profiles.js";
 import { pathInside, samePath, validateOrdinaryDirectory } from "./state.js";
 import {
   MAXIMUM_WORKTREE_SOURCE_REF_CHARACTERS,
   type WorktreeCwdDetection,
+  type WorktreeSparseProfileSelection,
   type WorktreeSourceOption,
   type WorktreeSourceResolution
 } from "./types.js";
@@ -294,18 +297,20 @@ export async function listWorktreeSources(
 
 export async function isWorktreeCompletelyClean(
   path: string,
-  control: WorktreeOperationControl
+  control: WorktreeOperationControl,
+  sparseProfile?: WorktreeSparseProfileSelection
 ): Promise<boolean> {
-  if (!(await isWorktreeCleanIgnoringIgnored(path, control))) return false;
+  if (!(await isWorktreeCleanIgnoringIgnored(path, control, sparseProfile))) return false;
   const ignoredAndUntracked = await runGit(["clean", "-ndx"], path, control);
   return ignoredAndUntracked.stdout.trim() === "";
 }
 
 export async function isWorktreeCleanIgnoringIgnored(
   path: string,
-  control: WorktreeOperationControl
+  control: WorktreeOperationControl,
+  sparseProfile?: WorktreeSparseProfileSelection
 ): Promise<boolean> {
-  if (await hasUnsafeTrackedIndexFlags(path, control)) return false;
+  if (await hasUnsafeTrackedIndexFlags(path, control, sparseProfile)) return false;
   const status = await runGit(
     ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     path,
@@ -353,20 +358,38 @@ export async function wouldOverwriteIgnoredFiles(
   return false;
 }
 
-/** Git intentionally hides worktree changes behind skip-worktree and
- * assume-unchanged bits. Until those entries can be snapshotted without
- * disturbing a sparse index, removal must conservatively fail closed. */
+/** Ignore only absent entries outside the verified cone of a managed sparse
+ * checkout. Manually hidden files and assume-unchanged bits remain unsafe. */
 export async function hasUnsafeTrackedIndexFlags(
   path: string,
-  control: WorktreeOperationControl
+  control: WorktreeOperationControl,
+  sparseProfile?: WorktreeSparseProfileSelection
 ): Promise<boolean> {
-  const listing = await runGit(["ls-files", "-v", "-z"], path, control);
+  const cones = sparseProfile && await assertSparseCheckout(path, sparseProfile, control);
+  const listing = await runGit(["ls-files", "-v", "-z", ...(cones ? ["--sparse"] : [])], path, control, {
+    selectOutputPath: record => record[0] !== "H"
+  });
   for (const record of listing.stdout.split("\0")) {
     if (record.length < 3 || record[1] !== " ") continue;
     const tag = record[0]!;
-    if (tag === "S" || tag !== tag.toUpperCase()) return true;
+    if (tag !== tag.toUpperCase()) return true;
+    if (tag !== "S") continue;
+    if (!cones || !await absentOutsideSparseCheckout(path, record.slice(2), cones, control)) return true;
   }
   return false;
+}
+
+export async function absentOutsideSparseCheckout(
+  path: string, relative: string, cones: readonly string[], control: WorktreeOperationControl
+): Promise<boolean> {
+  const parent = relative.slice(0, relative.lastIndexOf("/"));
+  if (!relative.includes("/") || relative.includes("\ufffd") ||
+    cones.some(cone => relative.startsWith(cone + "/") || parent === cone || cone.startsWith(parent + "/"))) return false;
+  const file = resolve(path, relative.endsWith("/") ? parent : relative);
+  if (!pathInside(path, file)) return false;
+  control.check();
+  try { await lstat(file); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
 }
 
 export async function attachedWorktreeBranch(
