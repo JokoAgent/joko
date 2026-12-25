@@ -52,6 +52,7 @@ export type ComputerToolErrorCode =
   | "UNKNOWN_TOOL"
   | "INVALID_ARGS"
   | "STALE_SNAPSHOT"
+  | "APP_NOT_INSTALLED"
   | "STALE_DESKTOP_CAPTURE"
   | "COORDINATE_OUT_OF_CAPTURE"
   | "SECURE_FIELD"
@@ -631,8 +632,8 @@ export class ComputerToolProvider {
       const stale = isStaleComputerTransportError(error);
       const timedOut = isComputerTimeoutError(error);
       if (options.mutation === true) {
-        if (isKnownSynchronousRefusalError(error)) throw error;
         const axAmbiguous = isAmbiguousAxError(error) && !stale;
+        if (!stale && !timedOut && !axAmbiguous && isKnownSynchronousRefusalError(error)) throw error;
         if (!axAmbiguous && options.retainOnUnknownAction !== true) this.#retireSessionEntry(entry);
         throw new ComputerToolProviderError("action_outcome_unknown", undefined, error);
       }
@@ -1070,7 +1071,7 @@ export class ComputerToolProvider {
     );
     if (userInputActive !== undefined) return userInputActive;
 
-    if (name === "verify_state") invalidateWindowObservation(entry, name, arguments_);
+    if (name === "verify_state") invalidateWindowObservation(entry, arguments_);
 
     if (isTextInput) {
       const index = typeof arguments_["element_index"] === "number" ? arguments_["element_index"] : element?.index;
@@ -1113,7 +1114,7 @@ export class ComputerToolProvider {
     const onlyImage = name === "get_window_state" && arguments_["include_accessibility_tree"] === false;
     if (name === "get_window_state" && followup === undefined) {
       entry.observations.requiresObservation = true;
-      if (onlyImage) invalidateWindowObservation(entry, name, arguments_);
+      if (onlyImage) invalidateWindowObservation(entry, arguments_);
     }
 
     const chunks = name === "type_text" && typeof arguments_["text"] === "string"
@@ -1259,8 +1260,8 @@ export class ComputerToolProvider {
       if (name === "get_window_state" && followup === undefined) {
         markWindowObservationFailed(entry, arguments_);
       }
-      invalidateWindowObservation(entry, name, arguments_);
-      if (observationArgs !== undefined && dispatched) invalidateWindowObservation(entry, "get_window_state", observationArgs);
+      if (dispatched || name === "get_window_state" || name === "verify_state") invalidateWindowObservation(entry, arguments_);
+      if (observationArgs !== undefined && dispatched) invalidateWindowObservation(entry, observationArgs);
       if (error instanceof ComputerToolProviderError && error.code === "stale_snapshot") {
         return errorToolResult("STALE_SNAPSHOT", {
           tool: name,
@@ -1302,6 +1303,8 @@ export class ComputerToolProvider {
         });
       }
       if (!isAbortError(error) && isWindowIdentityFailure(error) && followup === undefined) {
+        entry.observations.requiresObservation = true;
+        markWindowObservationFailed(entry, arguments_);
         const screenLocked = await this.#readScreenLocked();
         const recovery = screenLocked
           ? undefined
@@ -1332,7 +1335,7 @@ export class ComputerToolProvider {
             : {})
         });
       }
-      if (!isAbortError(error) && isKnownSynchronousRefusalError(error)) {
+      if (!(error instanceof ComputerToolProviderError) && !isAbortError(error) && isKnownSynchronousRefusalError(error)) {
         return buildThrownRefusalResult(name, arguments_, error);
       }
       if (error instanceof ComputerToolProviderError && error.code === "action_outcome_unknown") {
@@ -1380,11 +1383,36 @@ export class ComputerToolProvider {
     }
 
     if (driverResultFailed(result)) {
-      if (!refusedSecureInput || inserted > 0) invalidateWindowObservation(entry, name, arguments_);
+      const failedPayload = driverResultPayload(result) ?? driverTextFailure(result);
+      const refusal = nativeRefusal(name, failedPayload);
+      const uncertain = !readOnly && !refusedSecureInput && (isAmbiguousActionFailure(result) || inserted > 0);
+      if (name === "get_window_state" || name === "verify_state" || uncertain || inserted > 0
+        || refusal?.structuredContent?.["errorCode"] === "STALE_SNAPSHOT" || isWindowIdentityFailure(failedPayload)) {
+        invalidateWindowObservation(entry, arguments_);
+      }
       if (name === "get_window_state" && followup === undefined) {
         markWindowObservationFailed(entry, arguments_);
       }
-      const failedPayload = driverResultPayload(result) ?? driverTextFailure(result);
+      // A reported partial effect takes precedence over any accompanying refusal.
+      if (uncertain) {
+        const unknown = {
+          ...jsonToolResult({
+            ok: false,
+            errorCode: "ACTION_OUTCOME_UNKNOWN",
+            outcome: { status: "unknown", next_step: "verify_state" },
+            ...(chunks !== undefined && inserted > 0
+              ? { inserted_chars: inserted, remaining_chars: Array.from(arguments_["text"] as string).length - inserted }
+              : {})
+          }),
+          isError: true
+        };
+        if (executionOptions?.suppressAutoPostcheck === true) return unknown;
+        if (observationArgs !== undefined) {
+          return this.#observeAfterAction(entry, observationArgs, unknown, signal, context);
+        }
+        return this.#postcheck(entry, name, arguments_, expected, unknown, signal);
+      }
+      if (refusal !== undefined) return refusal;
       if (isAppControlDenied(failedPayload)) {
         return errorToolResult("OBSERVATION_UNAVAILABLE", {
           tool: name,
@@ -1405,6 +1433,8 @@ export class ComputerToolProvider {
           });
         }
         if (isWindowIdentityFailure(failedPayload)) {
+          entry.observations.requiresObservation = true;
+          markWindowObservationFailed(entry, arguments_);
           const recovery = await this.#rediscoverWindow(entry, arguments_, signal);
           const classified = classifyUnavailableObservation({
             data: failedPayload,
@@ -1432,19 +1462,6 @@ export class ComputerToolProvider {
               : {})
           });
         }
-      }
-      if (!readOnly && isAmbiguousAxResult(result)) {
-        const unknown = {
-          ...jsonToolResult({
-            ok: false,
-            errorCode: "ACTION_OUTCOME_UNKNOWN",
-            outcome: { status: "unknown", next_step: "verify_state" }
-          }),
-          isError: true
-        };
-        return executionOptions?.suppressAutoPostcheck === true
-          ? unknown
-          : this.#postcheck(entry, name, arguments_, expected, unknown, signal);
       }
       return withReturnedFailureHints(entry, name, arguments_, { ...result, isError: true });
     }
@@ -1811,7 +1828,7 @@ export class ComputerToolProvider {
     readonly observation: Record<string, unknown>;
     readonly observationImage?: Uint8Array;
   }> {
-    invalidateWindowObservation(entry, "get_window_state", arguments_);
+    invalidateWindowObservation(entry, arguments_);
     const readSignal = AbortSignal.any([anySignal(entry.abort.signal, signal), AbortSignal.timeout(this.#requestTimeoutMs)]);
     let screenshot: ManagedWindowScreenshot | undefined;
     let observed: ComputerToolCallResult | undefined;
@@ -1949,7 +1966,7 @@ export class ComputerToolProvider {
     try {
       signal?.throwIfAborted();
       reader = entry.closed ? this.#requireSession(await this.openSession(entry.fence.sessionId, signal)) : entry;
-      invalidateWindowObservation(reader, "get_window_state", readArgs);
+      invalidateWindowObservation(reader, readArgs);
       checked = await controlledPromise(
         this.#callPublicTool(
           reader,
@@ -1962,7 +1979,7 @@ export class ComputerToolProvider {
         2_000,
         signal
       );
-      invalidateWindowObservation(reader, "get_window_state", readArgs);
+      invalidateWindowObservation(reader, readArgs);
     } catch (error) {
       if (isAbortError(error) && signal !== undefined && Boolean(signal.aborted)) throw error;
       checked = errorToolResult("POSTCHECK_UNAVAILABLE", {});
@@ -2648,7 +2665,11 @@ function scrollCoordinateError(name: string, arguments_: Readonly<Record<string,
 
 function windowImageOnly(result: ComputerToolCallResult): ComputerToolCallResult {
   const payload = driverResultPayload(result);
-  if (!payload) return errorToolResult("OBSERVATION_UNAVAILABLE", { reason: "missing_screenshot" });
+  if (!payload) {
+    const failure = driverTextFailure(result);
+    return failure ? { ...jsonToolResult(failure), isError: true }
+      : errorToolResult("OBSERVATION_UNAVAILABLE", { reason: "missing_screenshot" });
+  }
   // Older drivers may still return an entire tree despite the requested mode.
   // Rebuild both representations so a stale native token cannot escape as text.
   const frame = { ...payload };
@@ -2886,15 +2907,45 @@ function isComputerTimeoutError(value: unknown): boolean {
   return /(?:timed out|timeout)/iu.test(computerFailureText(value));
 }
 
+function nativeRefusal(
+  name: ComputerPublicToolName,
+  failure: Readonly<Record<string, unknown>> | undefined
+): ComputerToolCallResult | undefined {
+  if (!failure) return;
+  const message = typeof failure["message"] === "string" ? failure["message"] : "";
+  const code = [failure["errorCode"], failure["code"], failure["error"]].find(
+    (value): value is string => typeof value === "string" && /^[a-z][a-z0-9_]{0,80}$/iu.test(value)
+  ) ?? "COMPUTER_DRIVER_ERROR";
+  if (code === "STALE_SNAPSHOT" || (code === "COMPUTER_DRIVER_ERROR" && /\belement_token is stale\b/iu.test(message))) {
+    return errorToolResult("STALE_SNAPSHOT", {
+      tool: name, reason: "stale_element_token",
+      hint: "Read this window again with get_window_state and use only its fresh element_token or snapshot_id."
+    });
+  }
+  if (name === "invoke_menu" && /did not become stably key and frontmost/iu.test(message)) {
+    return errorToolResult(code, {
+      tool: name, message: message.split(/\n\s*Next:/iu)[0]!.trimEnd(),
+      hint: "The menu path may be correct. Inspect the window with get_window_state and resolve any open sheet or dialog before trying the same path once."
+    });
+  }
+  if (name === "launch_app" && (code === "APP_NOT_INSTALLED"
+    || /^(?:No installed macOS app found (?:for |with )?name\b|App "[^\n]*" was not found in shell:AppsFolder\b)/iu.test(message))) {
+    return errorToolResult("APP_NOT_INSTALLED", { tool: name, message: boundedText(message, 1024) });
+  }
+  return;
+}
+
 const AMBIGUOUS_AX_ERROR_RE =
-  /\bAXError\s*-(?:25200|25205|25206)\b|\bkAXError(?:Failure|CannotComplete|NotImplemented)\b|\b(?:cannot complete|messaging timeout)\b/iu;
+  /\b(?:AXError\s*|AXUIElementPerformAction\([^)]{0,64}\) returned )-252(?:00|05|06)\b|\bkAXError(?:Failure|CannotComplete|NotImplemented)\b|\b(?:cannot complete|messaging timeout)\b/iu;
 
 function isAmbiguousAxError(value: unknown): boolean {
   return AMBIGUOUS_AX_ERROR_RE.test(computerFailureText(value));
 }
 
-function isAmbiguousAxResult(result: ComputerToolCallResult): boolean {
+function isAmbiguousActionFailure(result: ComputerToolCallResult): boolean {
   const payload = driverResultPayload(result);
+  if (payload?.["effect"] === "partial" || payload?.["effect"] === "unverifiable"
+    || payload?.["code"] === "type_text_incomplete" || payload?.["errorCode"] === "type_text_incomplete") return true;
   const candidates: unknown[] = [
     payload?.["message"],
     payload?.["error"],
@@ -3090,10 +3141,23 @@ async function callDriverTool(
   outputSchema?: Readonly<Record<string, unknown>>,
   readOnly = true
 ): Promise<ComputerToolCallResult> {
-  const call = connection.callTool(name, arguments_, signal);
-  const response = await (LIGHTWEIGHT_TIMEOUT_RETRY_TOOLS.has(name)
-    ? controlledPromise(call, LIGHTWEIGHT_REQUEST_TIMEOUT_MS, signal)
-    : call);
+  let response: ComputerToolCallResult;
+  try {
+    const call = connection.callTool(name, arguments_, signal);
+    response = await (LIGHTWEIGHT_TIMEOUT_RETRY_TOOLS.has(name)
+      ? controlledPromise(call, LIGHTWEIGHT_REQUEST_TIMEOUT_MS, signal)
+      : call);
+  } catch (error) {
+    // Normalize explicit native refusals before transport exceptions lose their
+    // identity. Never interpret a timeout or ambiguous delivery as a refusal.
+    if (!(error instanceof Error) || isAbortError(error) || isStaleComputerTransportError(error)
+      || isComputerTimeoutError(error) || isAmbiguousAxError(error)) throw error;
+    const failure = { message: error.message };
+    if (isWindowIdentityFailure(error) || isAppControlDenied(error) || nativeRefusal(name, failure)) {
+      return { ...jsonToolResult(failure), isError: true };
+    }
+    throw error;
+  }
   validateComputerDriverOutput(name, outputSchema, response, readOnly);
   return response;
 }
@@ -3996,10 +4060,8 @@ function failedScreenshotObservation(payload: Record<string, unknown>, requested
 
 function invalidateWindowObservation(
   entry: SessionEntry,
-  name: ComputerPublicToolName,
   arguments_: Readonly<Record<string, unknown>>
 ): void {
-  if (name !== "get_window_state" && name !== "verify_state") return;
   const processId = arguments_["pid"];
   const windowId = arguments_["window_id"];
   if (typeof processId === "number" && typeof windowId === "number") {
@@ -4132,7 +4194,9 @@ function aggregateTypeTextResult(
 function driverResultFailed(result: ComputerToolCallResult): boolean {
   if (result.isError === true) return true;
   const payload = driverResultPayload(result);
-  return payload?.["ok"] === false || payload?.["isError"] === true || payload?.["effect"] === "refused";
+  return payload?.["ok"] === false || payload?.["isError"] === true || payload?.["effect"] === "refused"
+    || payload?.["effect"] === "partial" || payload?.["code"] === "type_text_incomplete"
+    || payload?.["errorCode"] === "type_text_incomplete";
 }
 
 function isSelectionOnlyClick(name: string, payload?: Readonly<Record<string, unknown>>): boolean {

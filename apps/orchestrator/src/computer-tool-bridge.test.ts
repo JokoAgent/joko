@@ -509,6 +509,28 @@ describe("ComputerToolBridgeProvider", () => {
     expect(provider.callRequests).toHaveLength(1);
   });
 
+  it("keeps actionable refusal codes and hints without publishing raw driver diagnostics", async () => {
+    const click = computerPublicTool("click")!;
+    const provider = new FakeComputerProvider([click]);
+    const bridge = createBridge(provider);
+    await bridge.prepare();
+    const call = () => bridge.callTool("call_tool", { name: "click", args: { pid: 7, window_id: 8, x: 1, y: 2 } },
+      undefined, bridgeContext("session-refusal"));
+    provider.result = { isError: true, structuredContent: {
+      code: "select_menu_would_raise_window", message: "Click refused", hint: "Try set_value",
+      stderr: "private diagnostic", next_call: { tool: "launch_app", args: { name: "Something" } }
+    } };
+    expect(textPayload(await call())).toEqual({ ok: false, errorCode: "select_menu_would_raise_window",
+      data: { message: "Click refused", hint: "Try set_value" } });
+    provider.result = { isError: true, structuredContent: { reason: "window_not_on_screen",
+      message: "Minimized", hint: "Raise the window", next_call: {
+        tool: "bring_to_front", args: { pid: 77, window_id: 88, extra: "private diagnostic" } }
+    } };
+    expect(textPayload(await call())).toEqual({ ok: false, errorCode: "window_not_on_screen",
+      data: { message: "Minimized", hint: "Raise the window",
+        next_call: { tool: "bring_to_front", args: { pid: 7, window_id: 8 } } } });
+  });
+
   it("projects the current window snapshot id at the call envelope boundary", async () => {
     const state = computerPublicTool("get_window_state");
     if (state === undefined) throw new Error("Missing window state fixture.");

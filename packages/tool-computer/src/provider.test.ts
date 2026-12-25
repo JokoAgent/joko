@@ -3062,6 +3062,88 @@ describe("public computer automation surface", () => {
     }
   });
 
+  it("retires stale native tokens, distinguishes a blocked menu and missing apps without replaying input", async () => {
+    const target = { pid: 8, window_id: 3 };
+    let stale = false;
+    const connection = new FakeConnection({
+      listTools: async () => ({ tools: modernDriverCatalog() }),
+      callTool: async name => {
+        if (name === "get_window_state") return { structuredContent: { ...target, snapshot_id: "native-id",
+          elements: [{ element_index: 0, element_token: "native-id:0" }] } };
+        if (name === "click" && stale) throw new Error("element_token is stale");
+        if (name === "click") return { isError: true, content: [{ type: "text", text: "element_token is stale; refresh" }] };
+        if (name === "invoke_menu") return { isError: true, structuredContent: { code: "tool_invocation_failed",
+          message: "Window 3 did not become stably key and frontmost\nNext: That menu path does not exist." } };
+        return { isError: true, content: [{ type: "text", text: 'App "Missing" was not found in shell:AppsFolder' }] };
+      }
+    });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    const fence = await provider.openSession("native-refusals");
+    try {
+      for (stale of [false, true]) {
+        const obs = await provider.callTool(fence, "get_window_state", { ...target, include_screenshot: false });
+        const token = (obs.structuredContent?.["elements"] as { element_token: string }[])[0]!.element_token;
+        const click = () => provider.callTool(fence, "click", { ...target, element_token: token });
+        expect(await click()).toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT",
+          data: { hint: expect.stringContaining("get_window_state") } } });
+        expect(await click()).toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+      }
+      const menu = await provider.callTool(fence, "invoke_menu", { ...target, path: ["File", "Export"] });
+      expect(menu).toMatchObject({ isError: true, structuredContent: { errorCode: "tool_invocation_failed",
+        data: { message: expect.stringContaining("frontmost"), hint: expect.stringContaining("dialog") } } });
+      expect(JSON.stringify(menu)).not.toContain("does not exist");
+      expect(await provider.callTool(fence, "launch_app", { name: "Missing" }))
+        .toMatchObject({ isError: true, structuredContent: { errorCode: "APP_NOT_INSTALLED" } });
+      expect(connection.callRequests.map(call => call.name)).toEqual([
+        "get_window_state", "click", "get_window_state", "click", "invoke_menu", "launch_app"
+      ]);
+    } finally { await provider.closeAll(); }
+  });
+
+  it.each([
+    { effect: "partial", code: "type_text_incomplete", delivered_chars: 2 },
+    { effect: "unverifiable", message: "element_token is stale" },
+    { message: "AXUIElementPerformAction(AXPress) returned -25205" }
+  ])("keeps ambiguous native errors unknown even after a matching postcheck ($message $code)", async failure => {
+    const connection = new FakeConnection({ callTool: async name => name === "verify_state"
+      ? { structuredContent: { status: "satisfied", stable: true } }
+      : { isError: true, structuredContent: { ...failure } } });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    const fence = await provider.openSession("native-unknown");
+    try {
+      const result = await provider.callTool(fence, "type_text", { pid: 8, window_id: 3, text: "a".repeat(900),
+        postcondition: [{ window: { exists: true } }] });
+      expect(result).toMatchObject({ isError: true, structuredContent: {
+        errorCode: "ACTION_OUTCOME_UNKNOWN", outcome: { status: "unknown" }, postcheck: { tool: "verify_state" }
+      } });
+      expect(connection.callRequests.map(call => call.name)).toEqual(["type_text", "verify_state"]);
+    } finally { await provider.closeAll(); }
+  });
+
+  it("rediscovers the original process for a failed visual read and a rejected window action", async () => {
+    const connection = new FakeConnection({ callTool: async name => {
+      if (name === "list_windows") return { structuredContent: { windows: [{ pid: 8, window_id: 45, title: "Current" }] } };
+      if (name === "get_window_state") return { isError: true,
+        content: [{ type: "text", text: "No window with window_id 3 exists." }] };
+      throw new Error("window_id 3 belongs to pid 9, not pid 8.");
+    } });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    const fence = await provider.openSession("visual-missing");
+    try {
+      for (const [tool, args] of [["click", { x: 1, y: 1 }],
+        ["get_window_state", { include_accessibility_tree: false }]] as const) {
+        expect(await provider.callTool(fence, tool, { pid: 8, window_id: 3, ...args })).toMatchObject({
+          isError: true, structuredContent: { errorCode: "OBSERVATION_UNAVAILABLE", data: {
+            reason: "window_gone", recovery: { target_selected: false, candidates: [{ pid: 8, window_id: 45 }] }
+          } }
+        });
+        expect(await provider.callTool(fence, "click", { pid: 8, window_id: 3, x: 1, y: 1 }))
+          .toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+      }
+      expect(connection.callRequests.map(call => call.name)).toEqual(["click", "list_windows", "get_window_state", "list_windows"]);
+    } finally { await provider.closeAll(); }
+  });
+
   it("classifies AXError -25200/-25205/-25206 as ACTION_OUTCOME_UNKNOWN and attaches actionable refusal hints", async () => {
     let mode:
       | "ax_25200_thrown"

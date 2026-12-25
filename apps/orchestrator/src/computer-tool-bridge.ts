@@ -237,12 +237,12 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
           width, height, ...(preview === undefined ? {} : { preview }) };
         const withScreenshot = { ...result, structuredContent: { ...state,
           ...(directScreenshot ? { screenshot } : { observation: { ...actionObservation, screenshot } }) } };
-        const mapped = mapSelectedToolResult(call.name, withScreenshot, workspaceRoot);
+        const mapped = mapSelectedToolResult(call.name, withScreenshot, workspaceRoot, prepared.arguments);
         image = undefined;
         return { ...mapped, content: [content, ...mapped.content],
           hostArtifacts: [{ blob: original, label: directDesktopScreenshot ? "Desktop screenshot" : "Window screenshot" }] };
       }
-      return mapSelectedToolResult(call.name, result, workspaceRoot);
+      return mapSelectedToolResult(call.name, result, workspaceRoot, prepared.arguments);
     } catch (error) {
       if (isAbortError(error)) return requestCancelledResult();
       if (error instanceof ComputerWorkspacePathError) {
@@ -518,18 +518,33 @@ function invalidSelectedToolArguments(
 function mapSelectedToolResult(
   name: string,
   result: ComputerToolCallResult,
-  workspaceRoot: string
+  workspaceRoot: string,
+  request: Readonly<Record<string, unknown>>
 ): McpCallResult {
   const data = sanitizeResultValue(computerResultData(result), workspaceRoot);
   if (result.isError === true) {
     if (isRecord(data) && data["ok"] === false && typeof data["errorCode"] === "string") {
       return textResult(data, true);
     }
+    const raw = isRecord(data) ? data : {};
+    const errorCode = [raw["code"], raw["reason"], raw["error"]].find(
+      (value): value is string => typeof value === "string" && /^[a-z][a-z0-9_]{0,80}$/iu.test(value)
+    ) ?? "COMPUTER_DRIVER_ERROR";
+    const hint = typeof raw["hint"] === "string" ? raw["hint"].trim() : "";
+    // Only suggest raising the caller's own window. Never relay an arbitrary
+    // action or a replacement target from a failed driver response.
+    const pid = request["pid"];
+    const windowId = request["window_id"];
     return textResult({
-      ok: false,
-      errorCode: "COMPUTER_DRIVER_ERROR",
-      data: { message: computerResultErrorMessage(data, name) }
-    }, true, workspaceRoot);
+      ok: false, errorCode,
+      data: {
+        message: computerResultErrorMessage(data, name),
+        ...(hint ? { hint: boundedMessage(hint) } : {}),
+        ...(raw["reason"] === "window_not_on_screen" && typeof pid === "number"
+          ? { next_call: { tool: "bring_to_front", args: { pid, ...(typeof windowId === "number" ? { window_id: windowId } : {}) } } }
+          : {})
+      }
+    }, true);
   }
   const snapshotId = name === "get_window_state" && isRecord(data) && typeof data["snapshot_id"] === "string"
     ? data["snapshot_id"]
