@@ -65,6 +65,7 @@ it.each(["win32", "linux"])("limits a %s Desktop registration to idle observatio
   await expect(f.client.reportNativeDesktopSleepState({ ...scope, sequence: 1n, state: contract.NativeDesktopSleepState.ASLEEP },
     { headers: f.headers })).rejects.toThrow();
   expect(f.host.currentDeviceId()).toBeNull();
+  expect(f.host.currentDesktopProcessId()).toBeUndefined();
   expect(f.host.createDriver(() => {})).toBeNull();
   expect(f.host.systemContacts()).toBeUndefined();
   const pending = f.host.getSystemIdleTimeMs();
@@ -127,6 +128,7 @@ it("requires both current Main proofs and dispatches each private native effect 
   await expect(f.client.registerNativeInputHandoffHost(f.registration, { headers: { ...f.headers, [DESKTOP_HOST_AUTHORIZATION_HEADER]: "Bearer wrong" } })).rejects.toBeDefined();
   const { hostGeneration } = await f.client.registerNativeInputHandoffHost(f.registration, { headers: f.headers }), scope = { hostInstanceId: f.registration.hostInstanceId, hostGeneration };
   expect(f.host.currentDeviceId()).toBe(f.desktop.connection.deviceId);
+  expect(f.host.currentDesktopProcessId()).toBe(f.registration.processId);
   const native = f.host.createDriver(() => {})!, pending = native.driver.permission();
   const command = (await f.client.pollNativeInputHandoffCommand(scope, { headers: f.headers })).command!;
   expect(command.method).toBe(contract.NativeInputHandoffMethod.PERMISSION);
@@ -137,6 +139,7 @@ it("requires both current Main proofs and dispatches each private native effect 
   expect((await f.client.completeNativeInputHandoffCommand(completed, { headers: f.headers })).accepted).toBe(true);
   expect((await f.client.admitNativeInputHandoffCommand({ ...scope, commandId: command.commandId }, { headers: f.headers })).current).toBe(false);
   f.connections.revoke(f.desktop.connection.id); expect(f.host.currentDeviceId()).toBeNull(); expect(f.host.createDriver(() => {})).toBeNull();
+  expect(f.host.currentDesktopProcessId()).toBeUndefined();
 });
 
 it("retires an old Main mailbox without allowing its late completion to touch the new generation", async () => {
@@ -149,6 +152,7 @@ it("retires an old Main mailbox without allowing its late completion to touch th
   expect(next.hostGeneration).toBeGreaterThan(first.hostGeneration);
   await expect(f.client.completeNativeInputHandoffCommand({ ...scope, commandId: command.commandId, success: true, payload: Buffer.from('"granted"') }, { headers: f.headers })).rejects.toBeDefined();
   expect(() => oldDriver.driver.permission()).toThrow();
+  expect(f.host.currentDesktopProcessId()).toBe(replacement.processId);
   const newDriver = f.host.createDriver(() => {})!, value = newDriver.driver.permission(), newScope = { hostInstanceId: replacement.hostInstanceId, hostGeneration: next.hostGeneration };
   const fresh = (await f.client.pollNativeInputHandoffCommand(newScope, { headers: f.headers })).command!;
   expect(fresh.commandId).not.toBe(command.commandId);

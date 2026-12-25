@@ -1166,6 +1166,72 @@ describe("public computer automation surface", () => {
     } finally { await provider.closeAll(); }
   });
 
+  it("prevents a background drag on the live macOS Desktop host and keeps foreground subject to idle and driver support", async () => {
+    let host: number | undefined = 77;
+    let idle = 10;
+    const target = { pid: 77, window_id: 8 };
+    const gesture = { from_x: 12, from_y: 24, to_x: 22, to_y: 58 };
+    const connection = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true, effect: "confirmed" } }) });
+    const provider = new UndecoratedComputerToolProvider({
+      platform: "darwin", desktopHostPid: () => host, getSystemIdleTimeMs: async () => idle,
+      connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("self-drag");
+    try {
+      await expect(provider.callTool(fence, "drag", { ...target, ...gesture })).resolves.toMatchObject({
+        isError: true, structuredContent: { errorCode: "background_unavailable", data: { sent: false } }
+      });
+      await expect(provider.callTool(fence, "run_steps", { ...target, steps: [
+        { tool: "drag", args: { ...gesture, delivery_mode: "background" } },
+        { tool: "click", args: { x: 45, y: 29 } }
+      ] })).resolves.toMatchObject({ isError: true, structuredContent: {
+        errorCode: "background_unavailable", failed_step: 0, completed_steps: 0, outcome: { status: "failed" }
+      } });
+      await expect(provider.callTool(fence, "drag", { ...target, ...gesture, delivery_mode: "foreground" }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "USER_INPUT_ACTIVE" } });
+      expect(connection.callRequests).toHaveLength(0);
+      idle = 5_000;
+      await provider.callTool(fence, "drag", { ...target, ...gesture, delivery_mode: "foreground" });
+      host = 78;
+      await provider.callTool(fence, "drag", { ...target, ...gesture });
+      expect(connection.callRequests.map(c => c.arguments["delivery_mode"])).toEqual(["foreground", "background"]);
+      await expect(provider.callTool(fence, "drag", { ...target, ...gesture, pid: host })).resolves.toMatchObject({
+        isError: true, structuredContent: { errorCode: "background_unavailable" }
+      });
+      expect(connection.callRequests).toHaveLength(2);
+    } finally { await provider.closeAll(); }
+
+    const catalog = structuredClone(driverContract);
+    const schema = catalog.tools.find(t => t.name === "drag")!.inputSchema;
+    delete (schema["properties"] as Record<string, unknown>)["delivery_mode"];
+    const legacy = new FakeConnection({ listTools: async () => catalog });
+    const other = new UndecoratedComputerToolProvider({
+      platform: "darwin", desktopHostPid: () => 77, getSystemIdleTimeMs: async () => idle,
+      connectionFactory: connectionHarness([legacy]).factory
+    });
+    const again = await other.openSession("legacy-drag");
+    try {
+      await expect(other.callTool(again, "drag", { ...target, ...gesture, delivery_mode: "foreground" }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "COMPUTER_DRIVER_INCOMPATIBLE" } });
+      expect(legacy.callRequests).toHaveLength(0);
+    } finally { await other.closeAll(); }
+  });
+
+  it("rechecks the Desktop process after the driver catalog arrives", async () => {
+    let host: number | undefined;
+    const connection = new FakeConnection({ listTools: async () => { host = 22; return driverContract; } });
+    const provider = new UndecoratedComputerToolProvider({
+      platform: "darwin", desktopHostPid: () => host, connectionFactory: connectionHarness([connection]).factory
+    });
+    try {
+      const session = await provider.openSession("late-registration");
+      await expect(provider.callTool(session, "drag", {
+        pid: 22, window_id: 3, from_x: 9, from_y: 1, to_x: 12, to_y: 8
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "background_unavailable", data: { sent: false } } });
+      expect(connection.callRequests).toHaveLength(0);
+    } finally { await provider.closeAll(); }
+  });
+
   it("checks paste shortcuts as text entry before direct and batched input, and keeps copy available", async () => {
     const connection = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true, effect: "confirmed" } }) });
     const check = vi.fn(async () => true);

@@ -3745,6 +3745,7 @@ export async function createOrchestratorApplication(
   });
   const computerTools = new ComputerToolProvider({
     runtime: computerRuntime,
+    desktopHostPid: () => nativeInputHandoff?.currentDesktopProcessId(),
     checkSecureInputTarget: (target, signal, assertCurrent) => nativeInputHandoff!.checkSecureInputTarget(target, signal, assertCurrent),
     getSystemIdleTimeMs: (signal) => nativeInputHandoff!.getSystemIdleTimeMs(signal),
     ...(dependencies.isDesktopScreenLocked === undefined ? {} : { isScreenLocked: dependencies.isDesktopScreenLocked })

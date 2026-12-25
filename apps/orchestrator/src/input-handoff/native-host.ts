@@ -83,6 +83,11 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
     }
   }
   currentDeviceId(): string | null { const host = this.#host; if (!host || host.idleOnly) return null; try { this.#current(host); return host.authority.connection.deviceId; } catch { return null; } }
+  currentDesktopProcessId(): number | undefined {
+    const host = this.#host;
+    if (!host || host.idleOnly) return undefined;
+    try { this.#current(host); return host.pid; } catch { return undefined; }
+  }
   systemContacts(): NativeSystemContactsPort | undefined {
     const host = this.#host;
     if (!host?.supportsSystemContacts) return undefined;

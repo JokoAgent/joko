@@ -161,6 +161,7 @@ export interface ComputerToolProviderOptions {
     assertCurrent: () => void
   ) => Promise<boolean>;
   readonly getSystemIdleTimeMs?: (signal: AbortSignal, assertCurrent: () => void) => Promise<number | undefined>;
+  readonly desktopHostPid?: () => number | undefined;
   readonly isPhysicalInputShielded?: () => boolean;
   readonly isScreenLocked?: () => boolean | Promise<boolean>;
   readonly allowedPids?: Iterable<number>;
@@ -330,6 +331,7 @@ export class ComputerToolProvider {
   readonly #catalogMode: "public" | "dynamic";
   readonly #decorateCursor: boolean;
   readonly #checkSecureInputTarget: ComputerToolProviderOptions["checkSecureInputTarget"];
+  readonly #desktopHostPid: ComputerToolProviderOptions["desktopHostPid"];
   readonly #getSystemIdleTimeMs: ComputerToolProviderOptions["getSystemIdleTimeMs"];
   readonly #isPhysicalInputShielded: ComputerToolProviderOptions["isPhysicalInputShielded"];
   readonly #isScreenLocked: ComputerToolProviderOptions["isScreenLocked"];
@@ -362,6 +364,7 @@ export class ComputerToolProvider {
     this.#checkSecureInputTarget = (options.platform ?? process.platform) === "darwin"
       ? options.checkSecureInputTarget
       : undefined;
+    this.#desktopHostPid = options.desktopHostPid;
     this.#getSystemIdleTimeMs = options.getSystemIdleTimeMs;
     this.#isPhysicalInputShielded = options.isPhysicalInputShielded;
     this.#isScreenLocked = options.isScreenLocked;
@@ -957,6 +960,17 @@ export class ComputerToolProvider {
       }
     }
 
+    // The authenticated Electron Main owns the window, not this service.
+    // Recheck after asynchronous admission in case Main registered meanwhile.
+    const hostDrag = () => name === "drag" && this.#runtime.platformSummary().platform === "darwin"
+      && typeof arguments_["pid"] === "number" && arguments_["pid"] === this.#desktopHostPid?.();
+    const refuseDrag = () => errorToolResult("background_unavailable", {
+      tool: name, sent: false, message: "A background drag can close the desktop host. No input was sent.",
+      hint: "Ask the user to perform this gesture manually."
+    });
+    const wasHostDrag = hostDrag();
+    if (wasHostDrag && arguments_["delivery_mode"] !== "foreground") return refuseDrag();
+
     const stale = staleSnapshotResult(entry, name, arguments_);
     if (stale !== undefined) return stale;
     const expected = arguments_["postcondition"];
@@ -1172,6 +1186,13 @@ export class ComputerToolProvider {
                   ? { inserted_chars: inserted, remaining_chars: Array.from(arguments_["text"] as string).length - inserted }
                   : {})
               });
+            }
+          }
+          if (wasHostDrag || hostDrag()) {
+            if (arguments_["delivery_mode"] !== "foreground") return refuseDrag();
+            const properties = entry.driverTools?.find(tool => tool.name === name)?.inputSchema["properties"];
+            if (!isRecord(properties) || !Object.hasOwn(properties, "delivery_mode") || prepared["delivery_mode"] !== "foreground") {
+              throw new ComputerToolProviderError("driver_incompatible", name);
             }
           }
           dispatched = true;
