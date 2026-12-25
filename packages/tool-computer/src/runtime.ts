@@ -22,6 +22,7 @@ import {
 } from "./install-activity.js";
 import { ComputerProcessSnapshotReader } from "./process-snapshot.js";
 import { callWindowsComputerFallback, type ComputerWindowsFallbackTool } from "./windows-fallback.js";
+import { inspectWindowsFocus, type WindowsFocusKind } from "./windows-focus.js";
 import { callLinuxX11ComputerFallback, isLinuxX11EwmhSession } from "./linux-x11-fallback.js";
 
 const UPSTREAM_COMMAND = "cua-driver";
@@ -565,6 +566,11 @@ export class ComputerRuntime {
     });
     this.#updateInFlight = task;
     return task;
+  }
+
+  async windowsFocus(pid: number, windowId: number, signal: AbortSignal): Promise<WindowsFocusKind> {
+    if (this.#platform !== "win32") return "unavailable";
+    return inspectWindowsFocus(this.#runner, pid, windowId, signal);
   }
 
   async callWindowsFallback(

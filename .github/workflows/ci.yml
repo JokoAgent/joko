@@ -2168,7 +2168,7 @@ jobs:
           $driver = @(Get-ChildItem -LiteralPath $root -File -Recurse -Filter 'cua-driver.exe')
           if ($driver.Count -ne 1) { throw 'Expected a single Computer driver' }
           $env:JOKO_CI_WINDOW_DRIVER = $driver[0].FullName
-          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/document-tools.e2e.test.ts -t 'captures the original Windows fixture'
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/document-tools.e2e.test.ts -t 'captures the original Windows fixture|checks the focused Windows editor'
           exit $LASTEXITCODE
 
       - name: Run the affected Windows Desktop checks

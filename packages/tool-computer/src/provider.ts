@@ -805,6 +805,27 @@ export class ComputerToolProvider {
     return undefined;
   }
 
+  async #uniqueWindowsTarget(entry: SessionEntry, pid: number, signal?: AbortSignal): Promise<number | "ambiguous" | undefined> {
+    try {
+      return await this.#withReconnect(entry, signal, async (connection, operationSignal) => {
+        entry.driverTools ??= await this.#readToolCatalog(connection, operationSignal);
+        const result = await callDriverTool(
+          connection, "list_windows", prepareDriverArguments(entry, "list_windows", { pid }), operationSignal,
+          entry.driverTools.find(tool => tool.name === "list_windows")?.outputSchema
+        );
+        const windows = driverResultPayload(result)?.["windows"];
+        if (driverResultFailed(result) || !Array.isArray(windows)) return undefined;
+        const matching = windows.filter((value): value is Record<string, unknown> => isRecord(value) && value["pid"] === pid);
+        if (matching.length > 1) return "ambiguous" as const;
+        const window = matching[0]?.["window_id"];
+        return typeof window === "number" ? window : undefined;
+      }, { singleRead: true });
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      return undefined;
+    }
+  }
+
   async #callPublicTool(
     entry: SessionEntry,
     name: ComputerPublicToolName,
@@ -948,7 +969,29 @@ export class ComputerToolProvider {
     const snapshot = arguments_["snapshot_id"] ?? element?.snapshotId;
     if (typeof snapshot === "string") arguments_["window_id"] ??= entry.snapshots.reference(snapshot)?.windowId;
 
-    const isTextInput = isTextEntryStep(name, arguments_);
+    const windows = this.#runtime.platformSummary().platform === "win32";
+    const isTextInput = isTextEntryStep(name, arguments_, windows);
+    let focus: { pid: number; windowId: number } | undefined;
+    if (windows && isTextInput && name !== "set_value" && element === undefined && arguments_["element_index"] === undefined) {
+      const pid = arguments_["pid"];
+      const unavailable = () => errorToolResult("SECURE_FIELD_CHECK_UNAVAILABLE", {
+        tool: name, message: "Cannot verify the focused field. Identify the exact window or ask the user to enter the text manually."
+      });
+      if (typeof pid !== "number" || isDesktop || arguments_["x"] !== undefined || arguments_["y"] !== undefined) return unavailable();
+      assertInputCurrent?.();
+      const windowId = arguments_["window_id"] ?? await this.#uniqueWindowsTarget(entry, pid, signal);
+      signal?.throwIfAborted();
+      this.#assertCurrent(entry);
+      assertInputCurrent?.();
+      if (windowId === "ambiguous") {
+        return errorToolResult("ambiguous_window_target", {
+          tool: name, pid, message: "Multiple windows match this process. Specify window_id before typing."
+        });
+      }
+      if (typeof windowId !== "number") return unavailable();
+      arguments_["window_id"] = windowId;
+      focus = { pid, windowId };
+    }
     if (
       isTextInput
       && (arguments_["element_index"] !== undefined || arguments_["element_token"] !== undefined)
@@ -1084,15 +1127,24 @@ export class ComputerToolProvider {
             this.#assertCurrent(entry);
           }
           assertInputCurrent?.();
-          if (secureTarget !== undefined && checkSecureInputTarget !== undefined) {
-            const assertCurrent = () => {
-              if (operationSignal.aborted) throw abortError();
-              assertInputCurrent?.();
-            };
-            if (operationSignal.aborted) throw abortError();
+          if (this.#decorateCursor) await initializeCursorDecoration(entry, connection, name, operationSignal);
+          const assertCurrent = () => {
+            operationSignal.throwIfAborted();
+            this.#assertCurrent(entry);
+            assertInputCurrent?.();
+          };
+          assertCurrent();
+          if (focus !== undefined || (secureTarget !== undefined && checkSecureInputTarget !== undefined)) {
             let secure: boolean;
             try {
-              secure = await checkSecureInputTarget(secureTarget, operationSignal, assertCurrent);
+              if (focus) {
+                const verdict = await this.#runtime.windowsFocus(focus.pid, focus.windowId, operationSignal);
+                if (verdict === "unavailable") throw new Error("Windows could not confirm the focused editor.");
+                secure = verdict === "password";
+              } else {
+                secure = await checkSecureInputTarget!(secureTarget!, operationSignal, assertCurrent);
+                if (typeof secure !== "boolean") throw new Error("The focused field check returned no verdict.");
+              }
             } catch (error) {
               assertCurrent();
               if (isAbortError(error)) throw error;
@@ -1114,14 +1166,14 @@ export class ComputerToolProvider {
               return errorToolResult("SECURE_FIELD", {
                 tool: name,
                 message: "The target is a password field.",
-                hint: "Use request_input_handoff with this process and window so the owner can fill it. Leave the window alone until the handoff ends.",
+                hint: windows ? "Ask the user to enter the text manually. Leave this window alone."
+                  : "Use request_input_handoff with this process and window so the owner can fill it. Leave the window alone until the handoff ends.",
                 ...(chunks !== undefined && inserted > 0
                   ? { inserted_chars: inserted, remaining_chars: Array.from(arguments_["text"] as string).length - inserted }
                   : {})
               });
             }
           }
-          if (this.#decorateCursor) await initializeCursorDecoration(entry, connection, name, operationSignal);
           dispatched = true;
           const outputSchema = entry.driverTools?.find((tool) => tool.name === name)?.outputSchema;
           return callDriverTool(connection, name, prepared, operationSignal, outputSchema, readOnly);
@@ -2079,7 +2131,7 @@ export class ComputerToolProvider {
       context.assertInputCurrent?.();
 
       const step = preparedSteps[index]!;
-      const textEntry = isTextEntryStep(step.tool, step.args);
+      const textEntry = isTextEntryStep(step.tool, step.args, this.#runtime.platformSummary().platform === "win32");
       const targetsElement = step.args["element_index"] !== undefined || step.args["element_token"] !== undefined;
 
       if (windowStepDelivered && textEntry && targetsElement) {
@@ -4078,11 +4130,12 @@ const KEY_MODIFIER_ALIASES: Readonly<Record<string, string>> = {
   opt: "alt"
 };
 
-function isTextEntryStep(name: ComputerPublicToolName, arguments_: Readonly<Record<string, unknown>>): boolean {
+function isTextEntryStep(name: ComputerPublicToolName, arguments_: Readonly<Record<string, unknown>>, windows: boolean): boolean {
   if (name === "type_text" || name === "set_value" || (name === "press_key" && isPrintableKeyPress(arguments_))) return true;
   const keys = shortcutKeys(name, arguments_);
-  return (keys.includes("v") && (keys.includes("cmd") || keys.includes("ctrl")))
-    || (keys.includes("insert") && keys.includes("shift"));
+  if ((keys.includes("v") && (keys.includes("cmd") || keys.includes("ctrl")))
+    || (keys.includes("insert") && keys.includes("shift"))) return true;
+  return windows && name === "hotkey" && keys.some(key => isPrintableKeyPress({ key, modifiers: keys }));
 }
 
 function isPrintableKeyPress(arguments_: Readonly<Record<string, unknown>>): boolean {

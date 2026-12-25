@@ -12,7 +12,7 @@ import {
   BrowserToolBridgeProvider, BROWSER_BRIDGE_PROVIDER_ID, CredentialManager, CredentialVault, DocumentToolBridgeProvider,
   McpRouter, OperationalBrowserState, createInternalServer, createOrchestratorApplication, localDocumentTaskRoot, type OrchestratorConfig
 } from "@joko/orchestrator";
-import { ComputerToolBridgeProvider, ComputerToolProvider } from "@joko/orchestrator/testing";
+import { ComputerRuntime, ComputerToolBridgeProvider, ComputerToolProvider } from "@joko/orchestrator/testing";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { expect, it } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
@@ -201,6 +201,45 @@ interface WindowProbe {
 }
 
 const executablePath = process.env.JOKO_CI_WINDOW_DRIVER;
+if (executablePath) it.each(["plain", "password", "mask"] as const)("checks the focused Windows editor (%s) before input", async mode => {
+  expect([process.platform, process.env.GITHUB_ACTIONS, process.env.JOKO_CI_RUNNER_ENVIRONMENT]).toEqual(["win32", "true", "github-hosted"]);
+  const script = fileURLToPath(new URL("./computer-path-window.ps1", import.meta.url));
+  const child = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File", script, "-Editor", mode],
+    { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+  const runtime = new ComputerRuntime({ executablePath });
+  const provider = new ComputerToolProvider({ runtime, allowedPids: [child.pid!], decorateCursor: false });
+  try {
+    const [handle] = await once(child.stdout, "data", { signal: AbortSignal.timeout(20_000) });
+    const [window_id = 0, retired = 0] = String(handle).trim().split(/\s+/u).map(Number);
+    const pid = child.pid!;
+    expect(pid > 0 && window_id > 0 && retired > 0 && window_id !== retired).toBe(true);
+    const signal = AbortSignal.timeout(30_000);
+    expect(await runtime.windowsFocus(pid, window_id, signal)).toBe(mode === "plain" ? "ordinary" : "password");
+    expect(await runtime.windowsFocus(process.pid, window_id, signal)).toBe("unavailable");
+    expect(await runtime.windowsFocus(pid, retired, signal)).toBe("unavailable");
+    if (mode !== "plain") {
+      const session = await provider.openSession("secure-editor-" + mode);
+      await expect(provider.callTool(session, "type_text", { pid, window_id, text: "blocked" }, signal))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
+      await expect(provider.callTool(session, "run_steps", { pid, window_id, steps: [
+        { tool: "hotkey", args: { keys: ["ctrl", "v"] } },
+        { tool: "press_key", args: { key: "return" } }
+      ] }, signal)).resolves.toMatchObject({
+        isError: true, structuredContent: { errorCode: "SECURE_FIELD", failed_step: 0, completed_steps: 0 }
+      });
+      expect(child.exitCode).toBeNull();
+    }
+  } finally {
+    try { await provider.closeAll(); } finally {
+      if (child.exitCode === null && child.pid) {
+        const exited = once(child, "exit");
+        child.kill();
+        await exited;
+      }
+    }
+  }
+}, 60_000);
+
 if (executablePath) it("captures the original Windows fixture through the released Computer driver and reauthorizes replay output", async () => {
   expect([process.platform, process.env.GITHUB_ACTIONS, process.env.JOKO_CI_RUNNER_ENVIRONMENT]).toEqual(["win32", "true", "github-hosted"]);
   const script = fileURLToPath(new URL("./computer-path-window.ps1", import.meta.url));

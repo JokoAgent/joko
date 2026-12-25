@@ -1,4 +1,4 @@
-param([string]$VerifyImage)
+param([string]$VerifyImage, [ValidateSet('none','plain','password','mask')][string]$Editor = 'none')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:JOKO_CI_RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:JOKO_CI_WINDOW_DRIVER) {
     throw 'This window is available only in the hosted Windows Computer test.'
@@ -47,6 +47,15 @@ $panel.BackColor = $right
 $panel.Dock = 'Right'
 $panel.Width = 240
 $form.Controls.Add($panel)
+if ($Editor -ne 'none') {
+    $field = [System.Windows.Forms.TextBox]::new()
+    $field.Location = [System.Drawing.Point]::new(12, 12)
+    $field.Width = 180
+    if ($Editor -eq 'password') { $field.UseSystemPasswordChar = $true }
+    if ($Editor -eq 'mask') { $field.PasswordChar = '*' }
+    $form.Controls.Add($field)
+    $form.ActiveControl = $field
+}
 $form.Add_Shown({
     # The hidden console's startup flags can suppress the first ShowWindow.
     # Explicitly show only the fixture on the isolated hosted runner.
@@ -68,6 +77,10 @@ $form.Add_Shown({
         if ($owner -ne $PID -or $previous -eq $form.Handle) { throw 'Expected a separate owned handle.' }
     } finally { $retired.Dispose() }
     if ([JokoFixtureWindow]::IsWindow($previous)) { throw 'The retired handle is still valid.' }
+    if ($Editor -ne 'none') {
+        if (!$field.Focus() -or !$field.Focused) { throw 'Cannot focus the owned editor.' }
+        $field.Add_TextChanged({ if ($field.TextLength -gt 0) { [Environment]::Exit(2) } })
+    }
     [Console]::WriteLine(('{0} {1}' -f $form.Handle.ToInt64(), $previous.ToInt64()))
     [Console]::Out.Flush()
 })

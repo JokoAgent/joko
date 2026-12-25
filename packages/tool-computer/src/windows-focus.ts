@@ -1,0 +1,118 @@
+import { win32 } from "node:path";
+import type { ComputerCommandRunner } from "./process-runner.js";
+
+export type WindowsFocusKind = "ordinary" | "password" | "unavailable";
+
+// Inspect only focus metadata. A background window may have a different GUI
+// thread from its editor, and the foreground desktop may belong to another app.
+const inspectFocus = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class JokoEditor {
+    [StructLayout(LayoutKind.Sequential)]
+    struct GuiState {
+        public int size, flags;
+        public IntPtr active, focus, capture, menu, move, caret;
+        public int x1, y1, x2, y2;
+    }
+    delegate bool Callback(IntPtr hwnd, IntPtr context);
+    [DllImport("user32")] static extern bool EnumChildWindows(IntPtr hwnd, Callback visit, IntPtr context);
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flag);
+    [DllImport("user32")] static extern bool GetGUIThreadInfo(uint threadId, ref GuiState state);
+    [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder buffer, int capacity);
+    [DllImport("user32")] static extern int GetWindowLongW(IntPtr hwnd, int index);
+    [DllImport("user32")] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message, IntPtr w, IntPtr l,
+        uint flags, uint milliseconds, out IntPtr answer);
+
+    public static IntPtr Focus(uint processId, IntPtr root) {
+        uint owner;
+        uint main = GetWindowThreadProcessId(root, out owner);
+        const uint GA_ROOT = 2;
+        if (owner != processId || main == 0 || GetAncestor(root, GA_ROOT) != root) return IntPtr.Zero;
+        var threads = new HashSet<uint>();
+        threads.Add(main);
+        EnumChildWindows(root, delegate(IntPtr child, IntPtr context) {
+            uint process;
+            threads.Add(GetWindowThreadProcessId(child, out process));
+            return true;
+        }, IntPtr.Zero);
+        var matches = new HashSet<IntPtr>();
+        foreach (uint thread in threads) {
+            GuiState state = new GuiState();
+            state.size = Marshal.SizeOf(state);
+            if (thread == 0 || !GetGUIThreadInfo(thread, ref state)) return IntPtr.Zero;
+            if (state.focus == IntPtr.Zero || GetAncestor(state.focus, GA_ROOT) != root) continue;
+            if (GetWindowThreadProcessId(state.focus, out owner) == 0 || owner != processId) return IntPtr.Zero;
+            matches.Add(state.focus);
+        }
+        if (matches.Count == 1) foreach (IntPtr match in matches) return match;
+        return IntPtr.Zero;
+    }
+
+    // Classic Edit controls can acquire a password character without the
+    // password style. A timed-out control is never proof of a plain editor.
+    public static string Mask(IntPtr focus) {
+        var name = new StringBuilder(256);
+        if (GetClassName(focus, name, name.Capacity) <= 0) return "unknown";
+        string cls = name.ToString().ToUpperInvariant();
+        if (cls != "EDIT" && !cls.StartsWith("WINDOWSFORMS10.EDIT.", StringComparison.Ordinal)) return "uia";
+        int styles = GetWindowLongW(focus, -16);
+        if (styles == 0) return "unknown";
+        if ((styles & 32) != 0) return "masked";
+        IntPtr character;
+        if (SendMessageTimeoutW(focus, 0xD2, IntPtr.Zero, IntPtr.Zero, 2, 200, out character) == IntPtr.Zero) return "unknown";
+        return character == IntPtr.Zero ? "plain" : "masked";
+    }
+}
+'@
+$editor = [JokoEditor]::Focus($owner, $root)
+if ($editor -eq [IntPtr]::Zero) { exit 1 }
+$mask = [JokoEditor]::Mask($editor)
+if ($mask -eq 'masked') { 'password'; exit 0 }
+if ($mask -eq 'unknown') { exit 1 }
+$node = [System.Windows.Automation.AutomationElement]::FromHandle($editor)
+$current = $node.Current
+if ($current.ProcessId -ne $owner -or $current.NativeWindowHandle -ne $editor.ToInt64()) { exit 1 }
+$secure = $node.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsPasswordProperty, $true)
+if ($secure -is [bool] -and $secure) { 'password'; exit 0 }
+if ($mask -eq 'uia') {
+    if ($secure -isnot [bool] -or !$current.HasKeyboardFocus) { exit 1 }
+    $editors = @([System.Windows.Automation.ControlType]::Document, [System.Windows.Automation.ControlType]::Edit)
+    if ($current.ControlType -notin $editors) { exit 1 }
+}
+if ([JokoEditor]::Focus($owner, $root) -ne $editor -or [JokoEditor]::Mask($editor) -ne $mask) { exit 1 }
+'ordinary'
+`;
+
+export async function inspectWindowsFocus(
+  runner: ComputerCommandRunner,
+  pid: number,
+  windowId: number,
+  signal: AbortSignal
+): Promise<WindowsFocusKind> {
+  signal.throwIfAborted();
+  if (![pid, windowId].every(value => Number.isSafeInteger(value) && value > 0 && value <= 0xffff_ffff)) return "unavailable";
+  const script = `$owner = [uint32]${pid}\n$root = [IntPtr]::new([long]${windowId})\n${inspectFocus}`;
+  try {
+    const result = await runner.run({
+      command: win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      arguments: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      signal,
+      timeoutMs: 3_000,
+      maximumStdoutBytes: 128,
+      maximumStderrBytes: 4096
+    });
+    signal.throwIfAborted();
+    const kind = result.stdout.trim();
+    if (result.exitCode === 0 && !result.stdoutTruncated && (kind === "password" || kind === "ordinary")) return kind;
+  } catch {
+    signal.throwIfAborted();
+  }
+  return "unavailable";
+}

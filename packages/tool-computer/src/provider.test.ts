@@ -33,7 +33,13 @@ class ComputerToolProvider extends PublicComputerToolProvider {
 
 class UndecoratedComputerToolProvider extends PublicComputerToolProvider {
   constructor(options: ConstructorParameters<typeof PublicComputerToolProvider>[0] = {}) {
-    super({ ...options, decorateCursor: false });
+    const runtime = options.runtime ?? new ComputerRuntime({
+      platform: options.platform, executablePath: options.executablePath, environment: options.environment
+    });
+    // The fake driver's HWNDs do not refer to real windows. Focus-specific
+    // cases supply their own runtime and exercise its command runner.
+    if (!options.runtime) vi.spyOn(runtime, "windowsFocus").mockResolvedValue("ordinary");
+    super({ ...options, runtime, decorateCursor: false });
   }
 }
 
@@ -1100,7 +1106,7 @@ describe("public computer automation surface", () => {
     const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory, idFactory: () => "fence" });
     try {
       const fence = await provider.openSession("session");
-      const result = await provider.callTool(fence, "type_text", { pid: 7, text: "x".repeat(450) }, undefined,
+      const result = await provider.callTool(fence, "type_text", { pid: 7, window_id: 2, text: "x".repeat(450) }, undefined,
         { assertInputCurrent: () => { if (!allowed) throw new Error("Desktop input yielded to owner."); } });
       expect(result).toMatchObject({ isError: true, structuredContent: { inserted_chars: 400, remaining_chars: 50, outcome: { next_step: "fresh_state" } } });
       expect(connection.callRequests.filter(value => value.name === "type_text")).toHaveLength(1);
@@ -1193,6 +1199,53 @@ describe("public computer automation surface", () => {
     } finally { await provider.closeAll(); }
   });
 
+  it("pins Windows typing to the unique original HWND and rechecks every chunk, paste and printable chord", async () => {
+    const target = { pid: 7, window_id: 2 };
+    let windows = [target, { pid: 8, window_id: 9 }];
+    const connection = new FakeConnection({ callTool: async name => ({ structuredContent:
+      name === "list_windows" ? { windows } : { ok: true, effect: "confirmed" }
+    }) });
+    const masked = { exitCode: 0, stdout: "password", stderr: "", stdoutTruncated: false, stderrTruncated: false, signal: null };
+    const runner = { run: vi.fn(async () => masked).mockResolvedValueOnce({ ...masked, stdout: "ordinary" }) };
+    const runtime = new ComputerRuntime({ platform: "win32", runner });
+    const provider = new UndecoratedComputerToolProvider({ platform: "win32", runtime,
+      connectionFactory: connectionHarness([connection]).factory });
+    const fence = await provider.openSession("window");
+    try {
+      await expect(provider.callTool(fence, "type_text", { pid: 7, text: "x".repeat(421) })).resolves.toMatchObject({
+        isError: true, structuredContent: { errorCode: "SECURE_FIELD", data: { inserted_chars: 400, remaining_chars: 21 } }
+      });
+      expect(connection.callRequests.map(c => c.name)).toEqual(["list_windows", "type_text"]);
+      expect(connection.callRequests[1]?.arguments).toMatchObject({ ...target, text: "x".repeat(400) });
+      for (const keys of [["Ctrl", "V"], ["Shift", "A"], ["Ctrl", "Alt", "q"], ["shift", "Insert"]]) {
+        await expect(provider.callTool(fence, "hotkey", { ...target, keys })).resolves.toMatchObject({
+          isError: true, structuredContent: { errorCode: "SECURE_FIELD" }
+        });
+      }
+      await expect(provider.callTool(fence, "press_key", { ...target, key: " " })).resolves.toMatchObject({
+        isError: true, structuredContent: { errorCode: "SECURE_FIELD" }
+      });
+      expect(runner.run).toHaveBeenCalledTimes(7);
+      await provider.callTool(fence, "hotkey", { ...target, keys: ["Control", "c"] });
+      await provider.callTool(fence, "press_key", { ...target, key: "Tab" });
+      expect(connection.callRequests.slice(2).map(c => c.name)).toEqual(["hotkey", "press_key"]);
+
+      windows = [target, { pid: 7, window_id: 3 }];
+      await expect(provider.callTool(fence, "type_text", { pid: 7, text: "ambiguous" }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "ambiguous_window_target" } });
+      windows = [];
+      await expect(provider.callTool(fence, "type_text", { pid: 7, text: "missing" }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD_CHECK_UNAVAILABLE" } });
+      expect(runner.run).toHaveBeenCalledTimes(7);
+      runner.run.mockRejectedValueOnce(new Error("helper unavailable"));
+      await expect(provider.callTool(fence, "run_steps", { ...target, steps: [
+        { tool: "type_text", args: { text: "blocked" } },
+        { tool: "press_key", args: { key: "Tab" } }
+      ] })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD_CHECK_UNAVAILABLE" } });
+      expect(connection.callRequests.slice(4).map(c => c.name)).toEqual(["list_windows", "list_windows"]);
+    } finally { await provider.closeAll(); }
+  });
+
   it("stops later typing chunks when the macOS focus becomes a password field", async () => {
     const check = vi.fn(async () => true).mockResolvedValueOnce(false);
     const connection = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true, inserted: 400 } }) });
@@ -1234,7 +1287,9 @@ describe("public computer automation surface", () => {
       const failingCheck = vi.fn(async () => {
         throw new Error("Native helper unavailable.");
       });
-      const connection = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true } }) });
+      const connection = new FakeConnection({ callTool: async name => ({
+        structuredContent: name === "list_windows" ? { windows: [{ pid: 7, window_id: 2 }] } : { ok: true }
+      }) });
       const provider = new UndecoratedComputerToolProvider({
         platform,
         checkSecureInputTarget: failingCheck,
@@ -1286,7 +1341,7 @@ describe("public computer automation surface", () => {
     const fence = await provider.openSession("session");
 
     const result = await provider.callTool(fence, "type_text", {
-      pid: 7,
+      pid: 7, window_id: 2,
       text: COMPUTER_TEXT_CORPUS.multibyteCharacter.repeat(450)
     });
 
@@ -1675,8 +1730,10 @@ describe("public computer automation surface", () => {
           ? { structuredContent: { status: "satisfied", stable: true } }
           : { structuredContent: { ok: true, effect: "confirmed" } }
     });
+    const runtime = new ComputerRuntime();
+    vi.spyOn(runtime, "windowsFocus").mockResolvedValue("ordinary");
     const provider = new PublicComputerToolProvider({
-      connectionFactory: connectionHarness([connection]).factory,
+      runtime, connectionFactory: connectionHarness([connection]).factory,
       idFactory: () => "fence"
     });
     const fence = await provider.openSession("schema-validation");

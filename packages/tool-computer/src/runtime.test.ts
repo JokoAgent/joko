@@ -14,6 +14,30 @@ import {
 } from "./runtime.js";
 
 describe("ComputerRuntime status", () => {
+  it("accepts only a complete Windows editor verdict for a valid, live target", async () => {
+    const runner = queuedRunner([
+      result("ordinary\r\n"), result("password"), result("unknown"), result("ordinary", "", 1),
+      { ...result("ordinary"), stdoutTruncated: true }, new Error("unavailable")
+    ]);
+    const runtime = new ComputerRuntime({ platform: "win32", runner });
+    const abort = new AbortController();
+    for (const id of [-1, 0, 0.1, 2 ** 32, Number.NaN]) {
+      expect(await runtime.windowsFocus(1, id, abort.signal)).toBe("unavailable");
+      expect(await runtime.windowsFocus(id, 1, abort.signal)).toBe("unavailable");
+    }
+    expect(runner.run).not.toHaveBeenCalled();
+    for (const expected of ["ordinary", "password", "unavailable", "unavailable", "unavailable", "unavailable"]) {
+      expect(await runtime.windowsFocus(1, 123, abort.signal)).toBe(expected);
+    }
+    expect(runner.run).toHaveBeenLastCalledWith(expect.objectContaining({
+      command: expect.stringMatching(/\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/iu),
+      timeoutMs: 3000, signal: abort.signal
+    }));
+    abort.abort();
+    await expect(runtime.windowsFocus(1, 2, abort.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(runner.run).toHaveBeenCalledTimes(6);
+  });
+
   it("reports a missing executable without attempting any mutating command", async () => {
     const runner = queuedRunner([
       new ComputerProcessError("spawn", result("", "not found", null))
