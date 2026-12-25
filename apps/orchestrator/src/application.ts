@@ -4222,7 +4222,7 @@ export async function createOrchestratorApplication(
       let healthRevision = 0;
       const pageControl = new BrowserPageControlHost({
         hostId: serverId, directory: join(config.dataDirectory, "browser-page-control"),
-        catalog: extensionCatalog, resources: piResources,
+        store, catalog: extensionCatalog, resources: piResources,
         onChange: () => {
           if (browserSettings?.automationTarget() === "user-browser") {
             const revision = ++healthRevision;

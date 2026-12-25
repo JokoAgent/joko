@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import type { OperationalStore } from "@joko/store";
 import type { ExtensionCatalogManager } from "../extension-catalog.js";
 import { BROWSER_PAGE_CONTROL_PERMISSION_ID, EXTENSION_NODE_PERMISSION_ID, type BrowserPageControlDeclaration } from "../extension-surface-manifest.js";
 import { inspectPiPackageCatalog } from "../pi-package-compatibility.js";
 import type { PiInstalledPackageLeaseInput, PiResourceManager } from "../resource-manager.js";
-import { BrowserExtensionBridge } from "./bridge.js";
+import { BrowserExtensionBridge, type BrowserLaunchHint } from "./bridge.js";
 import { createBrowserNativeBinding, type BrowserNativeBinding } from "./native-binding.js";
 import type { UserBrowserPageControl } from "./user-browser-backend.js";
 
@@ -37,12 +38,13 @@ function sameApproval(candidate: Candidate, latest: Candidate | undefined): bool
     && latest.lease.expectedResourceVersion === candidate.lease.expectedResourceVersion;
 }
 interface Connection extends UserBrowserPageControl {
-  readonly key: string;
+  readonly candidate: Candidate;
   readonly binding: BrowserNativeBinding;
 }
 interface Options {
   readonly hostId: string;
   readonly directory: string;
+  readonly store?: Pick<OperationalStore, "findSetting" | "setSetting" | "deleteSetting">;
   readonly catalog: Pick<ExtensionCatalogManager, "snapshot" | "onAuthorityChanged">;
   readonly resources: Pick<PiResourceManager, "get" | "acquireInstalledPackage">;
   readonly createBinding?: typeof createBrowserNativeBinding;
@@ -115,7 +117,7 @@ export class BrowserPageControlHost {
 
   current(): UserBrowserPageControl | null {
     const entry = this.#active;
-    return entry && entry.key === this.#selected()?.key && entry.binding.status() === "ready" ? entry : null;
+    return entry && sameApproval(entry.candidate, this.#selected()) && entry.binding.status() === "ready" ? entry : null;
   }
 
   get nativeUnavailable(): boolean {
@@ -215,14 +217,28 @@ export class BrowserPageControlHost {
             return review !== undefined && review.registration === registration;
           }
         });
+        const store = this.options.store;
+        const key = "browser_launch_hint.v1." + candidate.key;
+        const source = createHash("sha256").update(JSON.stringify([
+          hostId, candidate.key, String(candidate.approvalRevision), String(candidate.lease.expectedResourceVersion)
+        ])).digest("hex");
         const bridgeOptions = {
           hostId, installedVersion: candidate.version, extensionIds, nativeToken: binding.token,
+          onLaunchHintChanged: (hint: BrowserLaunchHint | null) => {
+            if (!store || this.current()?.bridge !== bridge) return;
+            try {
+              if (hint) store.setSetting("service", "orchestrator", key, { source, hint });
+              else store.deleteSetting("service", "orchestrator", key);
+            } catch { /* A missing preference must not invalidate a live connection. */ }
+          },
           onConnectionChanged: () => {
             if (this.#active?.bridge === bridge && !this.#closed) this.options.onChange?.();
           }
         };
         const bridge = this.options.createBridge?.(bridgeOptions) ?? new BrowserExtensionBridge(bridgeOptions);
-        connection = { key: candidate.key, pluginId: candidate.extensionId, pluginName: candidate.name, bridge, binding };
+        connection = { candidate, pluginId: candidate.extensionId, pluginName: candidate.name, bridge, binding };
+        const saved = store?.findSetting<{ source: string; hint: unknown }>("service", "orchestrator", key)?.value;
+        if (saved?.source === source) bridge.restoreLaunchHint(saved.hint);
         await bridge.start();
         guard();
         const result = await binding.install(bridge.listeningPort, extensionIds, { takeover: review !== undefined });

@@ -18,7 +18,8 @@ import { BrowserPageControlHost } from "./page-control.js";
 
 import {
   BROWSER_EXTENSION_WIRE_VERSION,
-  BrowserExtensionBridge
+  BrowserExtensionBridge,
+  type BrowserLaunchHint
 } from "./bridge.js";
 import { UserBrowserBackend } from "./user-browser-backend.js";
 
@@ -232,6 +233,56 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     expect(startBrowser).not.toHaveBeenCalled();
   });
 
+  it("retains a proven browser family without granting trust or following an unsigned heartbeat", async () => {
+    let now = 0;
+    const nativeToken = crypto.randomBytes(32).toString("hex");
+    const extensionId = "a".repeat(32);
+    const changed = vi.fn<(hint: BrowserLaunchHint | null) => void>();
+    const createBridge = (native = true) => {
+      const result = new BrowserExtensionBridge({
+        hostId: "test", installedVersion: "0.4.76", extensionIds: [extensionId],
+        ...(native ? { nativeToken } : {}), ports: [0], now: () => now, onLaunchHintChanged: changed
+      });
+      bridges.push(result);
+      return result;
+    };
+    const bridge = createBridge();
+    const edge = await connectExtension(bridge, { extensionId, nativeToken, family: "edge", beforeBinding: async () => {
+      expect(bridge.preferredLaunchBrowser()).toBeUndefined();
+      expect(changed).not.toHaveBeenCalled();
+    } });
+    expect(bridge.preferredLaunchBrowser()).toBe("edge");
+    const port = await bridgePort(bridge);
+    await fetch(`http://127.0.0.1:${port}/health`, { headers: edge.headers({ "x-joko-browser-family": "chrome" }) });
+    await connectExtension(bridge, { extensionId, nativeToken, family: "chrome" });
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(bridge.preferredLaunchBrowser()).toBe("edge");
+    const hint = changed.mock.calls[0]![0]!;
+    expect(hint).toMatchObject({ id: edge.clientId, origin: edge.origin, nativeBound: true, browser: "edge" });
+    const restarted = createBridge();
+    for (const invalid of [{ origin: "chrome-extension://unknown" }, { publicKey: "bad" }, { id: "" }, { browser: "safari" }]) {
+      restarted.restoreLaunchHint({ ...hint, ...invalid });
+      expect(restarted.preferredLaunchBrowser()).toBeUndefined();
+    }
+    restarted.restoreLaunchHint(hint);
+    expect(restarted.preferredLaunchBrowser()).toBe("edge");
+    expect(await restarted.status()).toMatchObject({ clients: [], extension_connected: false });
+    expect((await fetch(`http://127.0.0.1:${restarted.listeningPort}/poll?nowait=1`, { headers: edge.headers() })).status).toBe(409);
+    const manual = createBridge(false);
+    manual.restoreLaunchHint(hint);
+    expect(manual.preferredLaunchBrowser()).toBeUndefined();
+    manual.setTrustedClients([{ ...hint, publicKey: "other" }]);
+    expect(manual.preferredLaunchBrowser()).toBeUndefined();
+    manual.setTrustedClients([hint]);
+    expect(manual.preferredLaunchBrowser()).toBe("edge");
+    manual.setTrustedClients([]);
+    expect(manual.preferredLaunchBrowser()).toBeUndefined();
+    now += 35_000;
+    await connectExtension(bridge, { extensionId, nativeToken, family: "" });
+    expect(bridge.preferredLaunchBrowser()).toBeUndefined();
+    expect(changed).toHaveBeenLastCalledWith(null);
+  });
+
   it("enforces EC P-256 proof + native token binding, upgrades WebSocket tickets, and delivers jobs", async () => {
     const extensionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const nativeToken = crypto.randomBytes(32).toString("hex");
@@ -383,7 +434,7 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     const profile = path.join(root, "private-profile");
     const onChange = vi.fn();
     const host = new BrowserPageControlHost({
-      onChange, catalog, resources, directory: path.join(root, "staging"), hostId: "isolated-node",
+      store, onChange, catalog, resources, directory: path.join(root, "staging"), hostId: "isolated-node",
       createBridge: options => new BrowserExtensionBridge({ ...options, ports: [0] }),
       createBinding: options => createBrowserNativeBinding({ ...options, platform: "linux", arch: "x64", root: registration, profiles: [profile] })
     });
@@ -461,11 +512,30 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
       const { token } = JSON.parse(await fs.readFile(connection, "utf8")) as { token: string };
       expect(await backend.call({ action: "status" })).toMatchObject({ data: { configured: true, connected: false } });
       onChange.mockClear();
-      const live = await connectExtension(bridge, { extensionId, nativeToken: token });
+      const live = await connectExtension(bridge, { extensionId, nativeToken: token, family: "edge" });
       expect(onChange).toHaveBeenCalledTimes(2);
       expect(await backend.call({ action: "status" })).toMatchObject({ data: { plugin: plugin.id, connected: true } });
       await fetch(`http://127.0.0.1:${bridge.listeningPort}/health`, { headers: live.headers() });
       expect(onChange).toHaveBeenCalledTimes(2);
+      const hints = store.listSettingsByKeyPrefix("service", "orchestrator", "browser_launch_hint.v1.");
+      expect(hints).toHaveLength(1);
+      expect(JSON.stringify(hints[0]!.value)).not.toContain(token);
+      expect(JSON.stringify(hints[0]!.value)).not.toContain(live.session);
+      await host.configure(selected.key);
+      expect(host.current()?.bridge).toBe(bridge);
+      await host.configure(null);
+      expect(host.current()).toBeNull();
+      expect(bridge.listeningPort).toBe(0);
+      await host.configure(selected.key);
+      const next = host.current()!.bridge;
+      expect(next).not.toBe(bridge);
+      expect(next.preferredLaunchBrowser()).toBe("edge");
+      expect(await backend.call({ action: "status" })).toMatchObject({ data: { configured: true, connected: false } });
+      const stored = hints[0]!;
+      store.setSetting("service", "orchestrator", stored.key, { ...stored.value as object, source: "another-approval" });
+      await host.configure(null);
+      await host.configure(selected.key);
+      expect(host.current()!.bridge.preferredLaunchBrowser()).toBeUndefined();
       await catalog.revokeSetup(plugin.id, plugin.revision, () => {});
       expect(host.current()).toBeNull();
       await host.configure(selected.key);

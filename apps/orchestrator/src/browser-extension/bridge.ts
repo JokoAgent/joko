@@ -51,6 +51,13 @@ export interface BrowserExtensionTrustedClient {
   readonly publicKey?: string;
 }
 
+/** A routing preference only. Restoring it cannot pair a client or create a session. */
+export interface BrowserLaunchHint extends BrowserExtensionTrustedClient {
+  readonly browser: "chrome" | "edge";
+  readonly publicKey: string;
+  readonly nativeBound: boolean;
+}
+
 export interface BrowserExtensionClientInfo {
   readonly id: string;
   readonly browser: "chrome" | "edge" | "safari";
@@ -86,6 +93,7 @@ export interface BrowserExtensionBridgeOptions {
   readonly extensionIds: readonly string[];
   readonly nativeToken?: string;
   readonly onConnectionChanged?: () => void;
+  readonly onLaunchHintChanged?: (hint: BrowserLaunchHint | null) => void;
   readonly onOpenTask?: (taskId: string) => boolean | Promise<boolean>;
   readonly ports?: readonly number[];
   readonly pollTimeout?: number;
@@ -114,6 +122,7 @@ interface Client {
   installedVersion: string | null;
   seen: number;
   handshakeStartedAt: number;
+  provenFamily?: Client["browser"];
   observation?: ReturnType<typeof setTimeout>;
   publicKey: string | null;
   authenticated: boolean;
@@ -206,6 +215,7 @@ export class BrowserExtensionBridge {
   readonly #activeActions = new Set<Promise<BrowserExtensionJobResult>>();
 
   #pins: BrowserExtensionTrustedClient[] = [];
+  #launchHint: BrowserLaunchHint | null = null;
   #server: http.Server | null = null;
   #wss: WebSocketServer | null = null;
   #starting: Promise<void> | null = null;
@@ -223,6 +233,44 @@ export class BrowserExtensionBridge {
 
   get listeningPort(): number {
     return this.#port;
+  }
+
+  restoreLaunchHint(value: unknown): void {
+    if (!value || typeof value !== "object" || this.#launchHint || this.#closed) return;
+    const { browser, id, extensionId, origin, publicKey, nativeBound } = value as Partial<BrowserLaunchHint>;
+    if ((browser !== "chrome" && browser !== "edge") || typeof id !== "string" || !/^[a-f0-9-]{36}$/u.test(id)
+      || typeof extensionId !== "string" || !this.#knownIds.has(extensionId) || origin !== `chrome-extension://${extensionId}`
+      || typeof nativeBound !== "boolean" || typeof publicKey !== "string" || publicKey.length > 1_536
+      || this.#normalizePublicKey(Buffer.from(publicKey).toString("base64url")) !== publicKey) return;
+    try {
+      crypto.createPublicKey({ format: "jwk", key: JSON.parse(publicKey) });
+    } catch { return; }
+    this.#launchHint = { browser, id, extensionId, origin, publicKey, nativeBound };
+  }
+
+  preferredLaunchBrowser(): BrowserLaunchHint["browser"] | undefined {
+    const hint = this.#launchHint;
+    if (!hint || this.#closed) return;
+    if (hint.nativeBound && this.#options.nativeToken) return hint.browser;
+    return this.#pins.some(pin => pin.id === hint.id && pin.origin === hint.origin
+      && pin.extensionId === hint.extensionId && pin.publicKey === hint.publicKey) ? hint.browser : undefined;
+  }
+
+  #rememberLaunchHint(client: Client): void {
+    if (this.#closed || client.version !== BROWSER_EXTENSION_WIRE_VERSION || !this.#official(client)
+      || !client.publicKey || !this.#authenticatedCredential(client)) return;
+    const previous = this.#launchHint;
+    if (previous && client.id !== previous.id && this.#connected().some(active =>
+      active.id === previous.id && active.publicKey === previous.publicKey && active.origin === previous.origin)) return;
+    const browser = client.provenFamily;
+    const hint: BrowserLaunchHint | null = browser === "chrome" || browser === "edge" ? {
+      browser, id: client.id, origin: client.origin, extensionId: client.extensionId,
+      publicKey: client.publicKey, nativeBound: this.#nativeBindings.get(client.id) === client.publicKey
+    } : null;
+    if (previous?.id === hint?.id && previous?.browser === hint?.browser && previous?.origin === hint?.origin
+      && previous?.publicKey === hint?.publicKey && previous?.nativeBound === hint?.nativeBound) return;
+    this.#launchHint = hint;
+    this.#options.onLaunchHintChanged?.(hint);
   }
 
   #gate(action: unknown, url: unknown): ReturnType<typeof checkBrowserExtensionTarget> {
@@ -608,6 +656,7 @@ export class BrowserExtensionBridge {
         return this.#send(res, failure("FORBIDDEN", "Binding does not match the authenticated profile."), 403);
       }
       this.#nativeBindings.set(client.id, client.publicKey as string);
+      this.#rememberLaunchHint(client);
       return this.#send(res, { ok: true });
     }
 
@@ -688,6 +737,7 @@ export class BrowserExtensionBridge {
         this.#closeClientSocket(client.id, 4409, "SESSION_CHANGED");
         this.#clientTaskIds.delete(client.id);
         client.handshakeStartedAt = client.seen;
+        client.provenFamily = undefined;
         client.publicKey = publicKey;
         client.authenticated = false;
         client.challenge = null;
@@ -701,6 +751,8 @@ export class BrowserExtensionBridge {
         && this.#verifyProof(publicKey, client.challenge.value, proof)
       ) {
         client.authenticated = true;
+        client.provenFamily = family;
+        this.#rememberLaunchHint(client);
       }
       client.challenge = publicKey
         ? {
