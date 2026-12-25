@@ -292,6 +292,11 @@ export class ComputerWindowSnapshotTracker {
     else if (points.size < MAXIMUM_ELEMENTS) points.set(index, point);
   }
 
+  hasElementIndex(snapshotId: string, index: number): boolean {
+    const id = this.#aliases.get(snapshotId) ?? snapshotId;
+    return this.#metadataById.get(id)?.elementPoints?.has(index) === true;
+  }
+
   elementPoint(snapshotId: string, index: number): ComputerScreenPoint | undefined {
     const id = this.#aliases.get(snapshotId) ?? snapshotId;
     return this.#metadataById.get(id)?.elementPoints?.get(index);

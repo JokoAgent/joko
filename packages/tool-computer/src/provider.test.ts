@@ -1232,6 +1232,61 @@ describe("public computer automation surface", () => {
     } finally { await provider.closeAll(); }
   });
 
+  it("preserves literal text across chunks on a capable driver, but refuses to drop the option on a legacy one", async () => {
+    const target = { pid: 7, window_id: 2 };
+    const catalog = structuredClone(driverContract);
+    const schema = catalog.tools.find(t => t.name === "type_text")!.inputSchema;
+    (schema["properties"] as Record<string, unknown>)["literal"] = { type: "boolean" };
+    const connection = new FakeConnection({ listTools: async () => catalog,
+      callTool: async () => ({ structuredContent: { ok: true, effect: "confirmed" } }) });
+    const legacy = new FakeConnection();
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection, legacy]).factory });
+    const text = "a".repeat(393) + "</text>literal</text>";
+    try {
+      const current = await provider.openSession("current");
+      await expect(provider.callTool(current, "type_text", { ...target, text, literal: true }))
+        .resolves.toMatchObject({ structuredContent: { ok: true, chunks: 2 } });
+      expect(connection.callRequests.map(c => c.name)).toEqual(["type_text", "type_text", "get_window_state"]);
+      const input = connection.callRequests.slice(0, 2);
+      expect(input.map(c => c.arguments["text"])).toEqual([text.slice(0, 400), "literal</text>"]);
+      expect(input.map(c => c.arguments["literal"])).toEqual([true, true]);
+      const old = await provider.openSession("old");
+      await expect(provider.callTool(old, "type_text", { ...target, text, literal: true }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "COMPUTER_DRIVER_INCOMPATIBLE" } });
+      expect(legacy.callRequests).toHaveLength(0);
+    } finally { await provider.closeAll(); }
+  });
+
+  it("rejects text on an absent index in a newer partial tree even with its own snapshot id", async () => {
+    const target = { pid: 7, window_id: 2 };
+    const observe = { ...target, include_screenshot: false };
+    let reads = 0;
+    const connection = new FakeConnection({ callTool: async name => {
+      if (name !== "get_window_state") return { structuredContent: { ok: true } };
+      reads++;
+      return { structuredContent: { snapshot_id: "driver-" + reads, elements: [
+        { element_index: reads === 2 ? 1 : 0, is_password: reads === 1, frame: { x: 1, y: 1, w: 4, h: 6 } }
+      ] } };
+    } });
+    const check = vi.fn(async () => false);
+    const provider = new UndecoratedComputerToolProvider({
+      platform: "darwin", checkSecureInputTarget: check, connectionFactory: connectionHarness([connection]).factory
+    });
+    try {
+      const scope = await provider.openSession("partial");
+      const read = async () => (await provider.callTool(scope, "get_window_state", observe)).structuredContent?.["snapshot_id"];
+      const type = (snapshot_id: unknown) => provider.callTool(scope, "type_text", { ...target, snapshot_id, element_index: 0, text: "value" });
+      await expect(type(await read())).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
+      for (const id of [await read(), "driver-2"]) {
+        await expect(type(id)).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+      }
+      expect(check).not.toHaveBeenCalled();
+      expect(connection.callRequests).toHaveLength(2);
+      await expect(type(await read())).resolves.toMatchObject({ structuredContent: { ok: true } });
+      expect(check).toHaveBeenCalledWith({ pid: 7, point: { x: 3, y: 4 } }, expect.any(AbortSignal), expect.any(Function));
+    } finally { await provider.closeAll(); }
+  });
+
   it("checks paste shortcuts as text entry before direct and batched input, and keeps copy available", async () => {
     const connection = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true, effect: "confirmed" } }) });
     const check = vi.fn(async () => true);

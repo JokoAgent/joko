@@ -499,6 +499,7 @@ export const COMPUTER_PUBLIC_TOOLS: readonly ComputerToolDescriptor[] = Object.f
     objectSchema({
       pid,
       text: stringValue(),
+      literal: booleanValue("Preserve trailing protocol closing tags as typed text. Requires a driver with literal input support."),
       element_index: elementIndex,
       element_token: elementToken,
       delivery_mode: deliveryMode,

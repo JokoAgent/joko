@@ -1074,6 +1074,12 @@ export class ComputerToolProvider {
 
     if (isTextInput) {
       const index = typeof arguments_["element_index"] === "number" ? arguments_["element_index"] : element?.index;
+      if (typeof snapshot === "string" && index !== undefined && !entry.snapshots.hasElementIndex(snapshot, index)) {
+        return errorToolResult("STALE_SNAPSHOT", {
+          tool: name, reason: "missing_element_index",
+          hint: "This element was absent from the latest tree. Read the exact window again before sending text."
+        });
+      }
       const observedSecure = element?.secure === true
         || (typeof snapshot === "string" && typeof index === "number" && entry.snapshots.isSecureElement(snapshot, index));
       if (observedSecure) {
@@ -4210,7 +4216,8 @@ function stampSnapshotId(
       const index = typeof element["element_index"] === "number" ? element["element_index"] : undefined;
       const point = trackElementPoints ? elementCenter(element["frame"]) : undefined;
       const secure = isSecureElementMetadata(element);
-      if (trackElementPoints && index !== undefined) snapshots.recordElementPoint(snapshotId, index, point);
+      // Record index membership even when this platform does not need coordinates.
+      if (index !== undefined) snapshots.recordElementPoint(snapshotId, index, point);
       if (secure && index !== undefined) snapshots.recordSecureElement(snapshotId, index);
       if (typeof element["element_token"] !== "string") return element;
       const token = element["element_token"];
