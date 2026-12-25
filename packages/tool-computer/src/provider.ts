@@ -1339,6 +1339,13 @@ export class ComputerToolProvider {
         return buildThrownRefusalResult(name, arguments_, error);
       }
       if (error instanceof ComputerToolProviderError && error.code === "action_outcome_unknown") {
+        if (error.underlying instanceof DisconnectedBeforeSend && inserted === 0) {
+          if (!entry.closed) this.#retireSessionEntry(entry);
+          return errorToolResult("STALE_SNAPSHOT", {
+            tool: name, sent: false, reason: "driver_disconnected",
+            message: "The driver disconnected before this action. It was not sent. Read fresh state before acting again."
+          });
+        }
         const axAmbiguous = isAmbiguousAxError(error.underlying);
         const nextStep = axAmbiguous ? "verify_state" : "fresh_state";
         const unknown = {
@@ -3148,6 +3155,12 @@ async function callDriverTool(
       ? controlledPromise(call, LIGHTWEIGHT_REQUEST_TIMEOUT_MS, signal)
       : call);
   } catch (error) {
+    // The SDK rejects a request without a transport before calling send().
+    // An error *result* with the same words comes from the driver after dispatch.
+    if (!readOnly && error instanceof Error && error.constructor === Error && error.message === "Not connected"
+      && error.name === "Error" && !("inputProgress" in error) && !("cause" in error)) {
+      throw new DisconnectedBeforeSend(error.message);
+    }
     // Normalize explicit native refusals before transport exceptions lose their
     // identity. Never interpret a timeout or ambiguous delivery as a refusal.
     if (!(error instanceof Error) || isAbortError(error) || isStaleComputerTransportError(error)
@@ -3228,6 +3241,8 @@ class SdkComputerMcpConnection implements ComputerMcpConnection {
     }
   }
 }
+
+class DisconnectedBeforeSend extends Error {}
 
 class StaleTransportError extends Error {
   constructor(message = "Computer automation transport is stale.") {
@@ -3324,6 +3339,9 @@ function spendBudget(budget: { remaining: number }, amount: number): void {
 
 function staleToolResult(result: ComputerToolCallResult): string | undefined {
   if (!Array.isArray(result.content)) return undefined;
+  // Window labels and captured text can themselves describe a disconnection.
+  const payload = driverResultPayload(result);
+  if (payload && !driverResultFailed(result, payload)) return undefined;
   for (const item of result.content) {
     if (
       isRecord(item)
@@ -4191,9 +4209,8 @@ function aggregateTypeTextResult(
   });
 }
 
-function driverResultFailed(result: ComputerToolCallResult): boolean {
+function driverResultFailed(result: ComputerToolCallResult, payload = driverResultPayload(result)): boolean {
   if (result.isError === true) return true;
-  const payload = driverResultPayload(result);
   return payload?.["ok"] === false || payload?.["isError"] === true || payload?.["effect"] === "refused"
     || payload?.["effect"] === "partial" || payload?.["code"] === "type_text_incomplete"
     || payload?.["errorCode"] === "type_text_incomplete";

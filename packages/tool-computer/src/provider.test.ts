@@ -3144,6 +3144,61 @@ describe("public computer automation surface", () => {
     } finally { await provider.closeAll(); }
   });
 
+  it.each(["click", "type_text", "run_steps"] as const)("reports a disconnected %s before the first send and never retries it", async tool => {
+    const first = new FakeConnection({ callTool: async () => { throw new Error("Not connected"); } });
+    const harness = connectionHarness([first]);
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: harness.factory });
+    const fence = await provider.openSession("before-send");
+    try {
+      const args = tool === "type_text" ? { text: "private input" } : tool === "click" ? { x: 1, y: 1, observe: {} }
+        : { steps: [{ tool: "click", args: { x: 1, y: 1 } }, { tool: "click", args: { x: 2, y: 2 } }] };
+      const result = await provider.callTool(fence, tool, { pid: 7, window_id: 3, ...args });
+      expect(result).toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+      expect(JSON.stringify(result)).toContain("not sent");
+      expect(JSON.stringify(result)).not.toContain("private input");
+      expect(first.callRequests.filter(c => c.name !== "end_session").map(c => c.name))
+        .toEqual([tool === "type_text" ? "type_text" : "click"]);
+      expect(harness.inputs).toHaveLength(1);
+      expect(provider.activeSessionCount).toBe(0);
+    } finally { await provider.closeAll(); }
+  });
+
+  it.each(["second chunk", "driver response", "reported progress"])("keeps a disconnected %s unconfirmed and uses the next transport only to read", async mode => {
+    let count = 0;
+    const first = new FakeConnection({ callTool: async () => {
+      if (mode === "driver response") return { isError: true, content: [{ type: "text", text: "Not connected" }] };
+      if (mode === "reported progress") throw Object.assign(new Error("Not connected"), { inputProgress: { completed_chars: 2 } });
+      if (++count === 1) return { structuredContent: { ok: true, inserted: 400 } };
+      throw new Error("Not connected");
+    } });
+    const second = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true, elements: [] } }) });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([first, second]).factory });
+    const fence = await provider.openSession("uncertain-send");
+    try {
+      const result = await provider.callTool(fence, "type_text", { pid: 7, window_id: 3, text: "a".repeat(900) });
+      expect(result).toMatchObject({ isError: true, structuredContent: {
+        errorCode: "ACTION_OUTCOME_UNKNOWN", outcome: { status: "unknown" },
+        ...(mode === "second chunk" ? { inserted_chars: 400, remaining_chars: 500 } : {})
+      } });
+      expect(first.callRequests.filter(call => call.name === "type_text")).toHaveLength(mode === "second chunk" ? 2 : 1);
+      expect(second.callRequests.map(call => call.name)).toEqual(["get_window_state"]);
+    } finally { await provider.closeAll(); }
+  });
+
+  it("does not mistake a disconnected label in a successful window read for a transport error", async () => {
+    const data = { ok: true, pid: 7, window_id: 3, tree_markdown: "Network: Not connected", elements: [] };
+    const first = new FakeConnection({ callTool: async () => ({ structuredContent: data,
+      content: [{ type: "text", text: JSON.stringify(data) }] }) });
+    const harness = connectionHarness([first]);
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: harness.factory });
+    const fence = await provider.openSession("observed-content");
+    try {
+      expect(await provider.callTool(fence, "get_window_state", { pid: 7, window_id: 3, include_screenshot: false }))
+        .toMatchObject({ structuredContent: { ok: true, tree_markdown: data.tree_markdown } });
+      expect(harness.inputs).toHaveLength(1);
+    } finally { await provider.closeAll(); }
+  });
+
   it("classifies AXError -25200/-25205/-25206 as ACTION_OUTCOME_UNKNOWN and attaches actionable refusal hints", async () => {
     let mode:
       | "ax_25200_thrown"
