@@ -4,6 +4,7 @@ import {
 } from "./projection.js";
 import {
   CODE_HOST_PULL_REQUEST_CAPABILITY,
+  CodeHostCredentialRejectedError,
   CodeHostProviderRetryableError,
   CodeHostProviderUnavailableError,
   CodeHostPullRequestNotFoundError,
@@ -186,6 +187,7 @@ export class CodeHostProjectionCoordinator {
     const providers = cached && fallback !== undefined ? supporting.filter((provider) => fallback.preferred.includes(provider)) : supporting;
     if (providers.length === 0) return entry;
     const unavailable: CodeHostProvider[] = [];
+    let rejected = false;
     let provider: CodeHostProvider | undefined;
     let refreshed: CodeHostSessionReferenceProjection;
     try {
@@ -203,6 +205,7 @@ export class CodeHostProjectionCoordinator {
           break;
         } catch (error) {
           if (error instanceof CodeHostProviderUnavailableError) {
+            if (error instanceof CodeHostCredentialRejectedError) rejected = true;
             unavailable.push(candidate);
             continue;
           }
@@ -210,7 +213,9 @@ export class CodeHostProjectionCoordinator {
           throw error;
         }
       }
-      if (result === undefined || provider === undefined) return entry;
+      if (result === undefined || provider === undefined) {
+        return rejected && entry.projection !== undefined ? { reference: entry.reference } : entry;
+      }
       const projection = validatedProviderResult(result, observedAt);
       const baseTimeToLiveMs = projection?.state === "merged"
         ? this.mergedTimeToLiveMs

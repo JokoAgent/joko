@@ -283,9 +283,26 @@ export class GlabCliTokenSource {
     }
   }
 
-  rejectToken(rawHost: string, token?: string): void {
+  /** Bind the request to the original config even if another probe has already populated the new account. */
+  bindAccount(rawHost: string, token: string): () => boolean {
+    const host = rawHost.toLowerCase();
+    const generation = this.#generation;
+    const original = this.#cache.get(host);
+    return () => {
+      const current = this.#cache.get(host);
+      return this.#generation === generation && original?.result.ok === true && original.result.token === token
+        && current?.fingerprint === original.fingerprint && current.result.ok && current.result.token === token;
+    };
+  }
+
+  rejectToken(rawHost: string, token?: string): boolean {
     const host = rawHost.toLowerCase();
     const snapshot = this.#safeSnapshot();
+    if (token !== undefined) {
+      const current = this.#cache.get(host);
+      if (!current?.result.ok || current.result.token !== token || current.fingerprint !== snapshot.fingerprint
+        || !snapshot.hosts.includes(host)) return false;
+    }
     this.#setCache(host, {
       result: { ok: false, reason: "glab-not-logged-in", authExpired: true },
       fingerprint: snapshot.fingerprint,
@@ -293,6 +310,7 @@ export class GlabCliTokenSource {
       rejected: true,
       ...(token === undefined ? {} : { rejectedToken: token })
     });
+    return true;
   }
 
   isRejected(rawHost: string): boolean {

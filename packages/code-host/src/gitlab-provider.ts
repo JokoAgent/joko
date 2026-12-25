@@ -1,7 +1,7 @@
 import { assertJsonResponse, readBoundedJson, type CodeHostSessionAuthorizationPort } from "./authenticated-provider.js";
 import { createGlabCliTokenSource, type GlabCliTokenSource } from "./glab-cli-token-source.js";
 import { parseCodeHostPullRequestReference } from "./reference.js";
-import { CODE_HOST_PULL_REQUEST_CAPABILITY, CodeHostProviderRetryableError, CodeHostProviderUnavailableError,
+import { CODE_HOST_PULL_REQUEST_CAPABILITY, CodeHostCredentialRejectedError, CodeHostProviderRetryableError, CodeHostProviderUnavailableError,
   CodeHostPullRequestNotFoundError, type CodeHostProvider, type CodeHostProviderResult, type CodeHostPullRequestChecks, type CodeHostPullRequestReference } from "./types.js";
 import { boundedCodeHostChecks, boundedCodeHostHeadBranch, boundedCodeHostPullRequestTitle } from "./validation.js";
 
@@ -56,12 +56,13 @@ export function createGitLabCodeHostProvider(options: {
       };
       const token = plugin ? plugin.token : await readToken(reference.host, signal);
       if (!token || !/^[\x21-\x7e]{1,4096}$/u.test(token)) throw new CodeHostProviderUnavailableError();
+      const sameAccount = plugin ? undefined : tokenSource?.bindAccount(reference.host, token);
       const confirmToken = async () => {
         if (plugin) return assertCurrent();
         if (tokenSource !== undefined) {
           const valid = await tokenSource.confirmToken(reference.host, token, signal);
           assertCurrent();
-          if (!valid) throw new CodeHostProviderUnavailableError();
+          if (!valid || !sameAccount?.()) throw new CodeHostProviderUnavailableError();
           return;
         }
         const confirmed = await readToken(reference.host, signal);
@@ -77,8 +78,10 @@ export function createGitLabCodeHostProvider(options: {
         assertCurrent();
         if (response?.status === 401 || response?.status === 403) {
           if (plugin) plugin.reject();
-          else tokenSource?.rejectToken(reference.host, token);
-          throw new CodeHostProviderUnavailableError();
+          else if (tokenSource) {
+            if (!sameAccount?.() || !tokenSource.rejectToken(reference.host, token)) throw new CodeHostProviderUnavailableError();
+          } else await confirmToken();
+          throw new CodeHostCredentialRejectedError();
         }
         if (response?.status === 429) throw new CodeHostProviderRetryableError();
         return response;

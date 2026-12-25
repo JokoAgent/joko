@@ -204,6 +204,27 @@ it("reads the blocking discussion flag only on the same authorized open MR head"
   await expect(follow()).rejects.toMatchObject({ name: "CodeHostProviderUnavailableError" });
 });
 
+it.each([true, false])("discards a late GitLab rejection after a glab account switch (rotated token %s)", async rotated => {
+  const reference = parseCodeHostPullRequestReference("https://git.room.example/group/project/-/merge_requests/7")!;
+  const auth = { sessionOwnerId: "original-task", referenceKey: reference.key, ownerRevision: "1" };
+  let fingerprint = "first";
+  const tokenSource = createGlabCliTokenSource({
+    readConfigSnapshot: () => ({ hosts: [reference.host], fingerprint }),
+    exec: async () => ({ ok: true, stdout: "fixture-" + (rotated ? fingerprint : "same") })
+  });
+  const provider = createGitLabCodeHostProvider({ authorization: { authorize: () => auth, isCurrent: () => true },
+    tokenSource, fetch: async () => {
+      fingerprint = "second";
+      if (!rotated) await tokenSource.readToken(reference.host, new AbortController().signal);
+      return new Response(null, { status: 401 });
+    } });
+  const signal = new AbortController().signal;
+  await expect(provider.getPullRequest(reference, { sessionOwnerId: auth.sessionOwnerId, signal }))
+    .rejects.toMatchObject({ name: "CodeHostProviderUnavailableError" });
+  expect(tokenSource.isRejected(reference.host)).toBe(false);
+  expect(await tokenSource.readToken(reference.host, signal)).toBe(rotated ? "fixture-second" : "fixture-same");
+});
+
 it.each([401, 403, 429])("retains GitLab auth or rate-limit status %s without another outbound request", async status => {
   const reference = parseCodeHostPullRequestReference("https://git.room.example/group/project/-/merge_requests/7")!;
   const fetcher = vi.fn<typeof fetch>(async () => new Response(null, { status }));

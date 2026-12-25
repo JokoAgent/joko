@@ -50,6 +50,43 @@ describe("Session code-host context", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it.each([401, 403])("invalidates only the rejected GitLab MR on %s and publishes an unchanged recovery once", async status => {
+    const { store } = createFixture("Two manual associations");
+    const id = "session-1";
+    const orderedUrls = [7, 8].map(iid => `https://git.room.example/group/project/-/merge_requests/${iid}`);
+    writeSessionPullRequestAssociations(store, store.getSession(id), { format: 1, orderedUrls, removedUrls: [] });
+    let now = 1_000, rejected = false;
+    const fetcher = vi.fn<typeof fetch>(async (_, init) => {
+      const { variables: { iid } } = JSON.parse(String(init?.body)) as { variables: { iid: string } };
+      if (iid === "7" && rejected) return new Response(null, { status });
+      return Response.json({ data: { project: { mergeRequest: {
+        state: iid === "7" ? "opened" : "merged", draft: false, title: "Review " + iid, sourceBranch: "topic"
+      } } } });
+    });
+    const provider = createGitLabCodeHostProvider({
+      authorization: new OperationalCodeHostSessionAuthorization(store), fetch: fetcher, readToken: async () => "fixture"
+    });
+    const runtime = new SessionCodeHostContextRuntime({ store, providers: [provider], now: () => now });
+    const initial = (await runtime.refreshSession(id))!.references;
+    expect(initial.map(item => item.projection?.state)).toEqual(["open", "merged"]);
+    const [target, other] = initial;
+    const publish = vi.spyOn(store, "appendEvent");
+    const refresh = () => runtime.refreshAfterSignIn(id, target!.reference.key, () => {});
+    const current = () => readSessionCodeHostProjection(store, id)!.references;
+    rejected = true;
+    now += 60_001;
+    await refresh();
+    expect(current()).toEqual([{ reference: target!.reference }, other]);
+    expect(publish).toHaveBeenCalledOnce();
+    publish.mockClear();
+    rejected = false;
+    await refresh();
+    await refresh();
+    expect(current()).toEqual([{ ...target, projection: { ...target!.projection, observedAt: now }, freshUntil: now + 60_000 }, other]);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: id, traceId: "session-code-host-projection" }));
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
   it("follows only declared review slots on the visible card and withdraws replaced declarations", async () => {
     const { store } = createFixture("Ordinary task");
     const sessionId = "session-1";

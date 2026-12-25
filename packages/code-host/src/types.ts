@@ -155,3 +155,6 @@ export class CodeHostProviderUnavailableError extends Error {
     this.name = "CodeHostProviderUnavailableError";
   }
 }
+
+/** The current credential was refused for this reference. A missing credential alone is not a rejection. */
+export class CodeHostCredentialRejectedError extends CodeHostProviderUnavailableError {}
