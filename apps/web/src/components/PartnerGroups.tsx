@@ -87,7 +87,7 @@ export function PartnerGroupsNavigation({ controller, t, onClose }: { controller
       {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
       onClick={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}><AvatarPile group={group} partners={partners} api={view.api} /><span><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{group.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
       <GroupPinButton profile={profile} id={"group:" + group.id} name={group.name} pinned={pins.has("group:" + group.id)} locale={controller.state.effectiveLocale} /></div>)}
-    {state.error && <p role="alert">{state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
+    {state.error && <p role="alert">{state.unsupported ? m.unsupported : state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
     {creating && <GroupCreate key={key} view={view} controller={controller} partners={partners} m={m} onClose={() => setCreating(false)} onCreated={group => { setCreating(false); controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }} ownerDocument={root.current?.ownerDocument} />}
   </section></PartnerAvatarProvider>;
 }
@@ -97,7 +97,7 @@ export function PartnerGroupsSection({ controller, partners, t }: { controller: 
   const dragProfile = state.status === "ready" && controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
   return <section className="partner-groups-section" ref={root} aria-label={m.groups}>
     <header><h2><Users aria-hidden="true" />{m.groups}</h2><Button disabled={state.status !== "ready"} onClick={() => setCreating(true)}><Plus aria-hidden="true" />{m.create}</Button></header>
-    {state.error && <p role="alert">{state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
+    {state.error && <p role="alert">{state.unsupported ? m.unsupported : state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
     {state.status === "loading" && <Spinner />}
     <div className="partner-group-directory">{state.catalog?.groups.map(group => <button type="button" key={group.id} className="partner-group-directory-row"
       {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
@@ -128,7 +128,7 @@ function GroupCreate({ view, controller, partners, m, onClose, onCreated, ownerD
         <input type="checkbox" checked={ids.includes(partner.id)} disabled={state.busy || !!receipt || ids.length >= 6 && !ids.includes(partner.id)} onChange={() => setIds(current => current.includes(partner.id) ? current.filter(id => id !== partner.id) : [...current, partner.id])} />
         <PartnerAvatar preset={partner.avatar} partner={partner} /><span>{partner.displayName}</span>
       </label>)}</fieldset>
-      {state.error && <p role="alert">{state.error}</p>}{storageError && <p role="alert">{storageError}</p>}
+      {state.error && <p role="alert">{state.unsupported ? m.unsupported : state.error}</p>}{storageError && <p role="alert">{storageError}</p>}
       {receipt ? <div role="status"><p>{m.pendingCreate}</p><Button disabled={state.busy} onClick={() => void view.action(async signal => { const result = await view.api.lookup(receipt, signal); if (result.group) { clear(); onCreated(result.group); } else if (result.retired) clear(); })}>{m.checkCreate}</Button>
         <Button disabled={state.busy} onClick={() => void view.action(async signal => { const result = await view.api.retire(receipt, signal); if (result.retired) clear(); else if (result.group) { clear(); onCreated(result.group); } })}>{m.retireCreate}</Button></div>
         : <Button tone="primary" disabled={state.busy || !!storageError || !name.trim() || ids.length < 2 || ids.length > 6} onClick={createGroup}>{state.busy ? <Spinner /> : <Plus aria-hidden="true" />}{m.create}</Button>}
@@ -184,7 +184,7 @@ export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation }: {
     <header className="partner-group-header">{!separateWindow && <IconButton label={m.back} onClick={() => controller.navigate({ kind: "partners" })}><ArrowLeft /></IconButton>}
       {group && <AvatarPile group={group} partners={partners} api={view.api} />}<div><h1>{group?.name ?? m.groups}</h1><small>{group?.members.map(member => member.name).join(" · ")}</small></div>
       <IconButton label={m.settings} disabled={!group || state.busy} onClick={() => setSettings(true)}><Settings /></IconButton></header>
-    {state.error && <div className="partner-group-error" role="alert">{state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></div>}
+    {state.error && <div className="partner-group-error" role="alert">{state.unsupported ? m.unsupported : state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></div>}
     {!detail ? <div className="partner-group-empty">{state.status === "loading" ? <Spinner /> : <Users />}<p>{state.status === "loading" ? m.loading : m.unavailable}</p></div>
       : <><div className="partner-group-timeline" ref={timeline} role="log" aria-label={group!.name} onScroll={event => { const host = event.currentTarget; following.current = host.scrollHeight - host.scrollTop - host.clientHeight < 48; }}><div className="partner-group-timeline-content" ref={content}>
         {detail.hasMoreBefore && <Button disabled={state.busy} onClick={() => { const host = timeline.current; if (host) olderScroll.current = { height: host.scrollHeight, top: host.scrollTop }; following.current = false; void view.older().finally(() => { if (view.state.detail?.detail?.messages === detail.messages) olderScroll.current = undefined; }); }}>{m.older}</Button>}
@@ -404,7 +404,7 @@ function GroupSettings({ group, partners, view, controller, m, onClose, ownerDoc
       const result = await picker(owner); signal.throwIfAborted(); if (!result.cancelled && sameProjectPickerOwner(localProjectPickerOwner(controller), owner)) setPath(result.path); }, false)}><FolderOpen />{m.project}</Button>}
     <Button disabled={state.busy} onClick={() => update({ projectSelection: path.trim() ? { case: "projectDir", value: path.trim() } : { case: "clearProjectDir", value: true } })}>{m.save}</Button>
     <Button disabled={state.busy} onClick={() => { setPath(""); update({ projectSelection: { case: "clearProjectDir", value: true } }); }}>{m.clearProject}</Button>
-    {state.error && <p role="alert">{state.error}</p>}
+    {state.error && <p role="alert">{state.unsupported ? m.unsupported : state.error}</p>}
     <div className="partner-group-delete"><p>{m.deleteHint}</p>{remove ? <><p>{m.confirmDelete}</p><Button disabled={state.busy} onClick={() => void view.action(async signal => {
       const owner = controller.state.activeProfile;
       await view.api.remove(current(), signal);

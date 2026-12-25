@@ -137,6 +137,22 @@ it("retains an authenticated text attachment preview through snapshots and retir
   expect(f.controller.releaseArtifactUrl).toHaveBeenCalledExactlyOnceWith("attachment-blob");
 });
 
+it("identifies a node without group support and rechecks on explicit refresh", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  vi.mocked(f.api.list).mockRejectedValueOnce(Object.assign(new Error("[unimplemented] ListPartnerGroups"), { code: 12 }));
+  await act(async () => { root.render(<PartnerGroupsNavigation controller={f.controller} t={t} onClose={() => undefined} />); await settle(); });
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(m.unsupported);
+  expect(host.textContent).not.toContain("[unimplemented]");
+  expect(button(m.create).disabled).toBe(true);
+  await act(async () => { vi.advanceTimersByTime(4_000); await settle(); });
+  expect(f.api.list).toHaveBeenCalledOnce();
+  await act(async () => { button(m.refresh).click(); await settle(); });
+  expect(f.api.list).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain(f.group.name);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
 it("keeps the ordinary task navigation current from an empty directory and retires finite reads when hidden", async () => {
   vi.useFakeTimers(); const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   const f = fixture(true);

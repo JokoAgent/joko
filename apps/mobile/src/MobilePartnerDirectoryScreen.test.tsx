@@ -773,6 +773,19 @@ it.each(["picker", "transport"])("rebinds visible group receipts to the same pai
   expect(restored.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 5n, expect.any(AbortSignal));
 });
 
+it("reports an unavailable group service without showing the transport prefix and refreshes the paired directory", async () => {
+  const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
+  vi.mocked(f.api.list).mockRejectedValueOnce(new Error("[unimplemented] ListPartnerGroups"));
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
+  expect(container.textContent).toContain(m.unsupported);
+  expect(container.textContent).not.toContain("[unimplemented]");
+  expect(container.textContent).not.toContain(f.group.name);
+  await press(m.refresh);
+  expect(f.api.list).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain(f.group.name);
+  expect(container.textContent).not.toContain(m.unsupported);
+});
+
 it("keeps a denied group read stopped until the user refreshes the same connection", async () => {
   const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
   vi.mocked(f.api.get).mockRejectedValueOnce(new Error("Permission denied for this group"));

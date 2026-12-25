@@ -1,5 +1,6 @@
 .partner-groups-section { padding: 0 24px 20px; }
 .partner-groups-navigation { display: grid; gap: 4px; padding: 10px; }
+.partner-groups-navigation > [role="alert"] { display: grid; justify-items: start; gap: 6px; margin: 4px 0; overflow-wrap: anywhere; color: var(--text-soft); }
 .partner-groups-navigation > header { display: flex; align-items: center; justify-content: space-between; color: var(--text-soft); font-size: var(--text-12); }
 .partner-groups-navigation .partner-group-directory-row { padding: 8px; border-color: transparent; min-height: 50px; }
 .partner-groups-navigation .partner-group-directory-row.is-active { background: var(--surface-hover); }

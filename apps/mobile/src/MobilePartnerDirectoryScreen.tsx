@@ -543,7 +543,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       items={groupCreateTargets.map(shard => ({ id: shard.source.key, label: mobileMessage(locale, "partnerGroups.sourceChoice", {
         name: shard.source.profile.displayName, origin: shard.source.profile.origin }), disabled: sourceOpening !== undefined || !rosterActive }))}
       onAction={key => { const shard = groupCreateTargets.find(item => item.source.key === key); if (shard) openGroupSource(shard.source); }} />
-    {groups.state.error && <View style={[styles.notice, readingSurface]}><Text accessibilityRole="alert" style={{ color: colors.negative }}>{groups.state.error}</Text><MobileGroupAction label={groupCopy.refresh} colors={colors} onPress={() => groups.view?.setActive(true)} /></View>}
+    {groups.state.error && <View style={[styles.notice, readingSurface]}><Text accessibilityRole="alert" style={{ color: colors.negative }}>{groups.state.unsupported ? groupCopy.unsupported : groups.state.error}</Text><MobileGroupAction label={groupCopy.refresh} colors={colors} onPress={() => groups.view?.setActive(true)} /></View>}
     {groupCreation && groups.view && <MobilePartnerGroupCreateSheet key={groups.view.api.ownerKey} view={groups.view} partners={catalog?.partners ?? []} colors={colors} locale={locale} storage={groupCreationStorage} receiptScope={groupReceiptScope}
       onClose={() => setGroupEntry(undefined)} onCreated={id => { if (groupEntry && groupMatches(groupEntry.selection)) {
         setGroupEntry({ selection: groupEntry.selection, groupId: id }); groupRoster?.refresh(groupEntry.selection.sourceKey);

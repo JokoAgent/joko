@@ -18,6 +18,7 @@ export interface PartnerGroupViewState {
   readonly refreshing: boolean;
   readonly busy: boolean;
   readonly error?: string;
+  readonly unsupported?: boolean;
 }
 /** Both clients observe the same authoritative pages; drafts stay in their owning surface. */
 export class PartnerGroupViewController {
@@ -50,7 +51,8 @@ export class PartnerGroupViewController {
     const reconnected = connection !== this.#api;
     this.#api = connection;
     const abort = this.#abort = new AbortController(), epoch = this.#epoch;
-    this.#update({ status: !reconnected && this.#state.catalog ? "ready" : "loading", refreshing: true, busy: false });
+    this.#update({ status: !reconnected && this.#state.catalog ? "ready" : "loading", refreshing: true, busy: false,
+      ...(this.#state.unsupported ? { unsupported: false, error: undefined } : {}) });
     void this.#observe(epoch, abort.signal, reconnected);
   }
   #current(epoch: number, signal: AbortSignal): boolean { return !this.#disposed && epoch === this.#epoch && !signal.aborted; }
@@ -114,8 +116,7 @@ export class PartnerGroupViewController {
         } while (refresh.again && this.#current(epoch, signal));
       } catch (error) {
         if (!this.#current(epoch, signal)) return;
-        if (groupReadDenied(error)) this.#stopDenied(error);
-        else this.#update({ status: "error", error: errorText(error) });
+        if (!this.#stopPermanentRead(error)) this.#update({ status: "error", error: errorText(error) });
       } finally {
         if (this.#refresh === refresh) this.#refresh = undefined;
         if (this.#current(epoch, signal)) this.#update({ refreshing: false });
@@ -123,17 +124,24 @@ export class PartnerGroupViewController {
     })();
     return refresh.promise;
   }
-  #stopDenied(error: unknown): void {
+  #stopPermanentRead(error: unknown): boolean {
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    const message = errorText(error);
+    // Some mobile transports retain only the Connect status prefix.
+    const unsupported = code === 12 || (code === undefined && /^\[unimplemented\]/iu.test(message));
+    if (!unsupported && !groupReadDenied(error)) return false;
     this.#abort?.abort();
     this.#abort = undefined;
-    this.#update({ status: "error", error: errorText(error), catalog: undefined, detail: undefined, refreshing: false, busy: false });
+    this.#update({ status: "error", unsupported, error: unsupported ? "Groups are unavailable on this node." : message,
+      catalog: undefined, detail: undefined, refreshing: false, busy: false });
+    return true;
   }
   select(id: string | undefined): void {
     // A group can be reopened on the same connection while its old page is
     // still pending. Retire only that visit's reads, leaving the list live.
     this.#selection.abort();
     this.#selection = new AbortController();
-    // A denied read stopped the directory too. Keep its retry action on Back.
+    // A terminal read failure stopped the directory too. Keep its retry action on Back.
     this.#readEpoch++; this.#update({ selectedId: id, detail: undefined, error: this.#abort ? undefined : this.#state.error });
     const signal = this.#abort?.signal;
     if (id && signal && !signal.aborted) void this.#refreshCurrent(this.#epoch, signal, true, false);
@@ -142,8 +150,7 @@ export class PartnerGroupViewController {
     try { return await boundedGroupRead(signal, current => this.api.get(groupId, before, current)); }
     catch (error) {
       if (signal.aborted || this.#state.selectedId !== groupId) return;
-      if (!groupReadDenied(error)) throw error;
-      this.#stopDenied(error);
+      if (!this.#stopPermanentRead(error)) throw error;
     }
   }
   async #detail(groupId: string, connection: AbortSignal): Promise<void> {

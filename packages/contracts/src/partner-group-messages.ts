@@ -1,5 +1,6 @@
 const en = {
   ambiguousMention: "Several members use @{name}. Pick the intended member from the mention list.",
+  unsupported: "Groups are unavailable on this node.",
   groups: "Groups", create: "Create group", name: "Group name", members: "Members", membersHint: "Choose 2–6 partners", chat: "Open group", settings: "Group settings", back: "Back",
   avatar: "Group avatar", changeAvatar: "Choose photo", resetAvatar: "Reset avatar", avatarFailed: "Could not update the group avatar.",
   send: "Send", stop: "Stop", continue: "Continue discussion", placeholder: "Message the group · @mention a partner", attach: "Add attachments", divide: "Arrange work", remove: "Remove",
@@ -21,6 +22,7 @@ const en = {
 };
 const zh: typeof en = {
   ambiguousMention: "多名成员使用「@{name}」，请从点名列表中选择要联系的成员。",
+  unsupported: "此节点暂不支持群聊。",
   groups: "群聊", create: "创建群聊", name: "群聊名称", members: "成员", membersHint: "选择 2–6 位伙伴", chat: "打开群聊", settings: "群聊设置", back: "返回",
   avatar: "群头像", changeAvatar: "选择照片", resetAvatar: "恢复默认头像", avatarFailed: "未能更新群头像。",
   send: "发送", stop: "停止", continue: "继续讨论", placeholder: "给群聊发消息 · @提及伙伴", attach: "添加附件", divide: "安排分工", remove: "移除",

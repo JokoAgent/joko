@@ -95,7 +95,7 @@ test("retries a visible cursor on the new connection even when its old acknowled
     assert.deepEqual(next.reads, [[group.id, 5n]]);
   } finally { view.dispose(); }
 });
-for (const code of [7, 16]) test(`stops polling and retires group content on Connect code ${code} until reactivated`, async context => {
+for (const code of [7, 12, 16]) test(`stops polling and retires group content on Connect code ${code} until reactivated`, async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const first = api(), view = new PartnerGroupViewController(first);
   try {
@@ -105,6 +105,7 @@ for (const code of [7, 16]) test(`stops polling and retires group content on Con
     first.list = async () => { attempts++; throw Object.assign(new Error("Group access changed."), { code }); };
     await view.refresh();
     assert.equal(view.state.status, "error");
+    assert.equal(view.state.unsupported, code === 12);
     assert.equal(view.state.catalog, undefined);
     assert.equal(view.state.detail, undefined);
     assert.equal(view.state.refreshing, false);
@@ -114,6 +115,7 @@ for (const code of [7, 16]) test(`stops polling and retires group content on Con
     assert.deepEqual(first.reads, []);
     const restored = api();
     view.setActive(true, restored); await settle();
+    assert.notEqual(view.state.unsupported, true);
     assert.equal(view.group().id, group.id);
     assert.equal(view.state.error, undefined);
   } finally { view.dispose(); }
