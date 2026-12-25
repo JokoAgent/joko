@@ -471,7 +471,7 @@ function UserBrowserStatus({ health, pending, onCheck, onReview, t }: {
       {ready ? <CircleCheck aria-hidden="true" /> : <AlertTriangle aria-hidden="true" />}
       <span>{ready
         ? t("settings.automationUserBrowserReady")
-        : t(userBrowserHealthReasonKey(health.reason))}</span>
+        : recovering ? t("settings.automationUserBrowserChecking") : t(userBrowserHealthReasonKey(health.reason))}</span>
       {onReview && <Button disabled={pending || !health.canRecover} onClick={onReview}>{t("settings.reviewBrowserHost")}</Button>}
       <Button className="automation-browser__check-user" disabled={pending || !health.canRecover} onClick={onCheck}>
         <RefreshCw className={cx((pending || recovering) && "automation-icon--spinning")} aria-hidden="true" />
@@ -1350,6 +1350,7 @@ function browserHealthReasonKey(
     case "statusFailed": return "settings.automationBrowserStatusFailed";
     case "recoveryFailed": return "settings.automationBrowserRecoveryFailed";
     case "extensionDisconnected": return "settings.automationUserBrowserDisconnected";
+    case "extensionPairingRequired": return "settings.automationUserBrowserPairing";
     case "pluginMissing": return "settings.automationUserBrowserPluginMissing";
     case "browserMissing": return "settings.automationUserBrowserMissing";
     case "pluginUpdating": return "settings.automationUserBrowserPluginUpdating";

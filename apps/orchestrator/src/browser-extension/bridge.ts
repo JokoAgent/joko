@@ -59,6 +59,7 @@ export interface BrowserExtensionClientInfo {
   readonly connected: boolean;
   readonly trusted: boolean;
   readonly identitySupported: boolean;
+  readonly authenticationPending?: boolean;
   readonly nativeBindingRequired: boolean;
   readonly origin: string;
   readonly extensionId: string;
@@ -84,6 +85,7 @@ export interface BrowserExtensionBridgeOptions {
   readonly installedVersion: string;
   readonly extensionIds: readonly string[];
   readonly nativeToken?: string;
+  readonly onConnectionChanged?: () => void;
   readonly onOpenTask?: (taskId: string) => boolean | Promise<boolean>;
   readonly ports?: readonly number[];
   readonly pollTimeout?: number;
@@ -100,6 +102,9 @@ export interface BrowserExtensionBridgeOptions {
   };
 }
 
+const HANDSHAKE_GRACE_MS = 5_000;
+const HEARTBEAT_TTL_MS = 35_000;
+
 interface Client {
   readonly id: string;
   readonly origin: string;
@@ -108,6 +113,8 @@ interface Client {
   version: string;
   installedVersion: string | null;
   seen: number;
+  handshakeStartedAt: number;
+  observation?: ReturnType<typeof setTimeout>;
   publicKey: string | null;
   authenticated: boolean;
   challenge: { readonly value: string; readonly expires: number; readonly publicKey: string } | null;
@@ -231,7 +238,15 @@ export class BrowserExtensionBridge {
   }
 
   #live(client: Client): boolean {
-    return this.#now() - client.seen < 35_000;
+    return this.#now() - client.seen < HEARTBEAT_TTL_MS;
+  }
+
+  #authenticating(client: Client): boolean {
+    if (client.version !== BROWSER_EXTENSION_WIRE_VERSION) return false;
+    const native = this.#official(client) && Boolean(this.#options.nativeToken);
+    const initial = this.#now() - client.handshakeStartedAt < HANDSHAKE_GRACE_MS;
+    if (!client.publicKey) return initial && (native || this.#pins.some(pin => this.#sameIdentity(pin, client)));
+    return this.#boundCredential(client) ? !client.authenticated : initial && native;
   }
 
   #observeConnection(client: Client): void {
@@ -240,12 +255,26 @@ export class BrowserExtensionBridge {
       : !this.#compatible(client.version)
         ? "protocol-incompatible"
         : !this.#sessionReady(client)
-          ? "authentication-pending"
+          ? this.#authenticating(client) ? "authentication-pending" : "pairing-required"
           : "connected";
+    if (this.#options.onConnectionChanged && !this.#closed) {
+      // Reconsider quiet clients at the next actual transition, even without a poll.
+      clearTimeout(client.observation);
+      const expiry = client.seen + HEARTBEAT_TTL_MS;
+      const grace = client.handshakeStartedAt + HANDSHAKE_GRACE_MS;
+      const next = state === "authentication-pending" && grace > this.#now() ? Math.min(grace, expiry) : expiry;
+      if (state !== "heartbeat-expired") {
+        client.observation = setTimeout(() => {
+          if (!this.#closed && this.#clients.get(client.id) === client) this.#observeConnection(client);
+        }, Math.max(1, next - this.#now()));
+        client.observation.unref();
+      }
+    }
     if (state === "connected") this.#hadConnectedClient = true;
     if (this.#connectionStates.get(client.id) === state) return;
     const previous = this.#connectionStates.get(client.id) ?? "unseen";
     this.#connectionStates.set(client.id, state);
+    if (!this.#closed) this.#options.onConnectionChanged?.();
     this.#options.log?.info("browser extension connection changed", {
       clientId: client.id.slice(0, 8),
       browser: client.browser,
@@ -308,6 +337,7 @@ export class BrowserExtensionBridge {
       connected: this.#sessionReady(client) && this.#live(client) && this.#compatible(client.version),
       trusted: this.#sessionReady(client),
       identitySupported: this.#approved(client),
+      authenticationPending: this.#authenticating(client),
       nativeBindingRequired: this.#official(client) && !this.#boundCredential(client),
       origin: client.origin,
       extensionId: client.extensionId,
@@ -631,6 +661,7 @@ export class BrowserExtensionBridge {
           version: "",
           installedVersion,
           seen: this.#now(),
+          handshakeStartedAt: this.#now(),
           publicKey: null,
           authenticated: false,
           challenge: null,
@@ -639,6 +670,7 @@ export class BrowserExtensionBridge {
         };
       }
       if (this.#clients.has(clientId)) this.#observeConnection(client);
+      if (!this.#live(client)) client.handshakeStartedAt = this.#now();
       client.browser = family ?? client.browser;
       client.version = String(this.#header(req, "x-joko-browser-version", "x-my-browser-version") || "").slice(0, 30);
       const boot = this.#header(req, "x-joko-browser-boot", "x-my-browser-boot");
@@ -655,6 +687,7 @@ export class BrowserExtensionBridge {
       if (keyHeader !== undefined && publicKey !== client.publicKey) {
         this.#closeClientSocket(client.id, 4409, "SESSION_CHANGED");
         this.#clientTaskIds.delete(client.id);
+        client.handshakeStartedAt = client.seen;
         client.publicKey = publicKey;
         client.authenticated = false;
         client.challenge = null;
@@ -1144,6 +1177,7 @@ export class BrowserExtensionBridge {
     );
     for (const client of this.#clients.values()) {
       client.trusted = this.#approved(client);
+      this.#observeConnection(client);
       if (!this.#sessionReady(client)) {
         this.#closeClientSocket(client.id, 4403, "UNTRUSTED");
         this.#clientTaskIds.delete(client.id);
@@ -1288,6 +1322,7 @@ export class BrowserExtensionBridge {
       });
     }
     this.#closed = true;
+    for (const client of this.#clients.values()) clearTimeout(client.observation);
     this.#stopWsPingTimer();
     this.#wsTickets.clear();
     for (const clientId of [...this.#sockets.keys()]) {

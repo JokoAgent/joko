@@ -215,7 +215,12 @@ export class BrowserPageControlHost {
             return review !== undefined && review.registration === registration;
           }
         });
-        const bridgeOptions = { hostId, installedVersion: candidate.version, extensionIds, nativeToken: binding.token };
+        const bridgeOptions = {
+          hostId, installedVersion: candidate.version, extensionIds, nativeToken: binding.token,
+          onConnectionChanged: () => {
+            if (this.#active?.bridge === bridge && !this.#closed) this.options.onChange?.();
+          }
+        };
         const bridge = this.options.createBridge?.(bridgeOptions) ?? new BrowserExtensionBridge(bridgeOptions);
         connection = { key: candidate.key, pluginId: candidate.extensionId, pluginName: candidate.name, bridge, binding };
         await bridge.start();

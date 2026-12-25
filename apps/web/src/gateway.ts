@@ -28110,6 +28110,7 @@ function browserBackendFailureReason(
     case BrowserBackendFailureReason.STATUS_FAILED: return { reason: "statusFailed" };
     case BrowserBackendFailureReason.RECOVERY_FAILED: return { reason: "recoveryFailed" };
     case BrowserBackendFailureReason.EXTENSION_DISCONNECTED: return { reason: "extensionDisconnected" };
+    case BrowserBackendFailureReason.EXTENSION_PAIRING_REQUIRED: return { reason: "extensionPairingRequired" };
     case BrowserBackendFailureReason.PLUGIN_MISSING: return { reason: "pluginMissing" };
     case BrowserBackendFailureReason.BROWSER_MISSING: return { reason: "browserMissing" };
     case BrowserBackendFailureReason.PLUGIN_UPDATING: return { reason: "pluginUpdating" };

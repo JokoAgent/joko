@@ -38,6 +38,10 @@ describe("BrowserSettingsController Target policy", () => {
     controller.setBackendHealth({ active: false, status: "error", reason: "nativeHostInUse", canRecover: true, nativeHostConflict });
     expect(controller.snapshot().backendHealth).toMatchObject({ reason: BrowserBackendFailureReason.NATIVE_HOST_IN_USE, nativeHostConflict });
     expect(controller.portable()).not.toHaveProperty("backendHealth");
+    controller.setBackendHealth({ active: false, status: "error", reason: "extensionPairingRequired", canRecover: true });
+    expect(controller.snapshot().backendHealth?.reason).toBe(BrowserBackendFailureReason.EXTENSION_PAIRING_REQUIRED);
+    expect(controller.snapshot().backendHealth?.nativeHostConflict).toBeUndefined();
+    expect(controller.portable()).not.toHaveProperty("backendHealth");
     controller.setBackendHealth({ active: true, status: "ready", canRecover: true });
     expect(controller.snapshot().backendHealth?.nativeHostConflict).toBeUndefined();
   });

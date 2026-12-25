@@ -4219,13 +4219,17 @@ export async function createOrchestratorApplication(
         onActivityTransition: runtimeActivity.markBlockingActivity
       });
       browserTransfers = configuredTransfers;
+      let healthRevision = 0;
       const pageControl = new BrowserPageControlHost({
         hostId: serverId, directory: join(config.dataDirectory, "browser-page-control"),
         catalog: extensionCatalog, resources: piResources,
         onChange: () => {
           if (browserSettings?.automationTarget() === "user-browser") {
+            const revision = ++healthRevision;
+            const source = pageControl.current()?.bridge;
             void probeUserBrowserHealth().then(health => {
-              if (browserSettings?.automationTarget() === "user-browser") browserSettings.setBackendHealth(health);
+              if (revision === healthRevision && browserSettings?.automationTarget() === "user-browser"
+                && source === pageControl.current()?.bridge) browserSettings.setBackendHealth(health);
             });
           }
         }
@@ -4233,6 +4237,7 @@ export async function createOrchestratorApplication(
       browserPageControl = pageControl;
       const configuredUserBrowser = new UserBrowserBackend({
         getPageControl: () => pageControl.current(),
+        getDeviceName: hostname,
         getUnavailableReason: () => pageControl.unavailableReason(),
         uploadRoots: [config.workspace.root, config.artifactDirectory],
         resolveUploadFile: async (artifactId) => {
@@ -4267,6 +4272,8 @@ export async function createOrchestratorApplication(
                 : "pluginMissing";
             return { active: false, status: "error", canRecover: true, reason };
           }
+          if (data?.reason === "authenticating") return { active: false, status: "recovering", canRecover: false };
+          if (data?.reason === "pairing-required") return { active: false, status: "error", canRecover: true, reason: "extensionPairingRequired" };
           return { active: false, status: "error", canRecover: true, reason: "extensionDisconnected" };
         } catch {
           return { active: false, status: "error", canRecover: true, reason: "statusFailed" };

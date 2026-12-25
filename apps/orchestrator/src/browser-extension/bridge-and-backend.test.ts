@@ -62,6 +62,9 @@ async function connectExtension(
     readonly nativeToken: string;
     readonly installedVersion?: string;
     readonly bootId?: string;
+    readonly clientId?: string;
+    readonly family?: "edge" | "chrome" | "safari" | "";
+    readonly beforeBinding?: () => Promise<void>;
   }
 ): Promise<SimulatedExtension> {
   const port = await bridgePort(bridge);
@@ -70,7 +73,7 @@ async function connectExtension(
   const publicKeyHeader = Buffer.from(
     JSON.stringify({ kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y, ext: true })
   ).toString("base64url");
-  const clientId = crypto.randomUUID();
+  const clientId = options.clientId ?? crypto.randomUUID();
   const bootId = options.bootId ?? crypto.randomUUID();
   const origin = `chrome-extension://${options.extensionId}`;
   const sign = (challenge: string) =>
@@ -83,7 +86,7 @@ async function connectExtension(
     "x-joko-browser-key": publicKeyHeader,
     "x-joko-browser-version": BROWSER_EXTENSION_WIRE_VERSION,
     "x-joko-browser-installed-version": options.installedVersion ?? "0.4.65",
-    "x-joko-browser-family": "chrome",
+    "x-joko-browser-family": options.family ?? "chrome",
     "x-joko-browser-boot": bootId,
     ...extra
   });
@@ -109,6 +112,8 @@ async function connectExtension(
   const proved = (await proofRes.json()) as { ok: boolean; pairing_required: boolean; native_binding_required: boolean };
   expect(proved.ok).toBe(true);
   expect(proved.native_binding_required).toBe(true);
+
+  await options.beforeBinding?.();
 
   // 3. Native host calls /native/bind with constant-time Bearer token.
   const bindRes = await fetch(`http://127.0.0.1:${port}/native/bind`, {
@@ -148,7 +153,85 @@ async function connectExtension(
   };
 }
 
+function testControl(now?: () => number) {
+  const extensionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const nativeToken = crypto.randomBytes(32).toString("hex");
+  const bridge = new BrowserExtensionBridge({
+    hostId: "test-host", installedVersion: "0.4.76", extensionIds: [extensionId],
+    nativeToken, ports: [0], ...(now ? { now } : {})
+  });
+  bridges.push(bridge);
+  const control = { bridge, pluginId: "test-browser", pluginName: "Browser" };
+  return { bridge, extensionId, nativeToken, control, getPageControl: () => control };
+}
+
 describe("BrowserExtensionBridge and UserBrowserBackend", () => {
+  it("limits automatic authentication to eligible profiles and does not extend it on heartbeat", async () => {
+    let now = 1;
+    const { bridge, extensionId, getPageControl } = testControl(() => now);
+    const startBrowser = vi.fn(async () => {});
+    const backend = new UserBrowserBackend({
+      getPageControl, startBrowser, reconnectWaitMs: 0, startupWaitMs: 0, getDeviceName: () => "  local\r\nhost  "
+    });
+    const port = await bridgePort(bridge);
+    const id = crypto.randomUUID();
+    const hello = async (client = id, extension = extensionId, protocol = BROWSER_EXTENSION_WIRE_VERSION) => {
+      const result = await fetch(`http://127.0.0.1:${port}/health`, { headers: {
+        "x-joko-browser-extension": extension, "x-joko-browser-client": client, "x-joko-browser-version": protocol
+      } });
+      expect(await result.json()).toMatchObject({ ok: true, pairing_required: true });
+    };
+    await hello(crypto.randomUUID(), "other");
+    await hello(crypto.randomUUID(), extensionId, "0.3.8");
+    expect((await backend.call({ action: "doctor" })).data?.reason).toBe("pairing-required");
+    await hello();
+    expect((await backend.call({ action: "status" })).data).toMatchObject({
+      ready: false, deviceName: "local host", reason: "authenticating", clients: []
+    });
+    expect(await backend.call({ action: "start" })).toMatchObject({
+      ok: false, message: expect.stringMatching(/local host.*authentication/iu)
+    });
+    now += 4_999;
+    await hello();
+    expect((await backend.call({ action: "status" })).data?.reason).toBe("authenticating");
+    now += 1;
+    await hello();
+    expect((await backend.call({ action: "status" })).data?.reason).toBe("pairing-required");
+    expect(await backend.call({ action: "start" })).toMatchObject({ ok: false, message: expect.stringContaining("pairing") });
+    now += 35_000;
+    await hello();
+    expect((await backend.call({ action: "status" })).data?.reason).toBe("authenticating");
+    expect(startBrowser).not.toHaveBeenCalled();
+    expect(bridge.connectedClients()).toHaveLength(0);
+  });
+
+  it("waits for the initial native binding in actions and diagnosis without starting a second browser", async () => {
+    const { bridge, extensionId, nativeToken, getPageControl } = testControl();
+    const startBrowser = vi.fn(async () => {});
+    const backend = new UserBrowserBackend({
+      getPageControl, startBrowser, startupWaitMs: 2_000, getDeviceName: () => "workstation"
+    });
+    const results: ReturnType<typeof backend.call>[] = [];
+    const ext = await connectExtension(bridge, { extensionId, nativeToken, installedVersion: "0.4.39",
+      beforeBinding: async () => {
+        expect(bridge.connectedClients()).toHaveLength(0);
+        for (const action of ["start", "status", "doctor"]) results.push(backend.call({ action }));
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    });
+    const [started, status, doctor] = await Promise.all(results);
+    expect(started).toMatchObject({ ok: true, data: { ready: true } });
+    for (const result of [status, doctor]) {
+      expect(result?.data).toMatchObject({
+        ready: true, deviceName: "workstation", connected: true, updateNote: expect.stringContaining("0.4.43"),
+        clients: [{ id: ext.clientId, fullFeatures: false }]
+      });
+      const json = JSON.stringify(result);
+      for (const secret of [nativeToken, ext.publicKeyHeader, ext.session]) expect(json).not.toContain(secret);
+    }
+    expect(startBrowser).not.toHaveBeenCalled();
+  });
+
   it("enforces EC P-256 proof + native token binding, upgrades WebSocket tickets, and delivers jobs", async () => {
     const extensionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const nativeToken = crypto.randomBytes(32).toString("hex");
@@ -298,8 +381,9 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     const credentials = new CredentialManager({ vault: await CredentialVault.open(path.join(root, "vault.key")), storagePath: path.join(root, "credentials.json") });
     const catalog = new ExtensionCatalogManager({ store, credentials });
     const profile = path.join(root, "private-profile");
+    const onChange = vi.fn();
     const host = new BrowserPageControlHost({
-      catalog, resources, directory: path.join(root, "staging"), hostId: "isolated-node",
+      onChange, catalog, resources, directory: path.join(root, "staging"), hostId: "isolated-node",
       createBridge: options => new BrowserExtensionBridge({ ...options, ports: [0] }),
       createBinding: options => createBrowserNativeBinding({ ...options, platform: "linux", arch: "x64", root: registration, profiles: [profile] })
     });
@@ -376,8 +460,12 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
       const connection = path.join(path.dirname(installed.path), "connections", bridge.listeningPort + ".json");
       const { token } = JSON.parse(await fs.readFile(connection, "utf8")) as { token: string };
       expect(await backend.call({ action: "status" })).toMatchObject({ data: { configured: true, connected: false } });
-      await connectExtension(bridge, { extensionId, nativeToken: token });
+      onChange.mockClear();
+      const live = await connectExtension(bridge, { extensionId, nativeToken: token });
+      expect(onChange).toHaveBeenCalledTimes(2);
       expect(await backend.call({ action: "status" })).toMatchObject({ data: { plugin: plugin.id, connected: true } });
+      await fetch(`http://127.0.0.1:${bridge.listeningPort}/health`, { headers: live.headers() });
+      expect(onChange).toHaveBeenCalledTimes(2);
       await catalog.revokeSetup(plugin.id, plugin.revision, () => {});
       expect(host.current()).toBeNull();
       await host.configure(selected.key);

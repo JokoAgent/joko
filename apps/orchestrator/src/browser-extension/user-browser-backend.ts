@@ -30,6 +30,7 @@ export interface UserBrowserBackendOptions {
   readonly uploadRoots?: readonly string[];
   readonly now?: () => number;
   readonly reconnectWaitMs?: number;
+  readonly getDeviceName?: () => string;
   readonly startBrowser?: () => Promise<void>;
   readonly inspectBrowserState?: () => Promise<{ readonly running: boolean; readonly hasWindow?: boolean }>;
   readonly startupWaitMs?: number;
@@ -137,6 +138,15 @@ const LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE =
   "A browser launch was attempted recently while the extension remained disconnected. Check the browser extension status before retrying.";
 const UNPAIRED_MESSAGE =
   "The browser extension reached Joko, but pairing or native binding is not complete yet.";
+
+const AUTHENTICATING_MESSAGE = "The extension is completing authentication. Check the browser extension status if this persists.";
+
+function connectionState(clients: readonly BrowserExtensionClientInfo[]) {
+  if (clients.some(client => client.connected)) return "connected";
+  if (clients.some(client => client.authenticationPending)) return "authenticating";
+  if (clients.some(client => !client.trusted)) return "pairing-required";
+  return "disconnected";
+}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -279,6 +289,33 @@ export class UserBrowserBackend {
     this.#preparing = null;
   }
 
+  #deviceName(): string | undefined {
+    try {
+      return this.#options.getDeviceName?.().replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim().slice(0, 128) || undefined;
+    } catch { return undefined; }
+  }
+
+  #hostMessage(message: string, device = this.#deviceName()): string {
+    return device ? `On ${device}, ${message[0]!.toLowerCase()}${message.slice(1)}` : message;
+  }
+
+  async #connection(control: UserBrowserPageControl, current: () => boolean, waitMs: number, forStatus = false) {
+    const now = this.#options.now ?? Date.now;
+    const deadline = now() + waitMs;
+    for (;;) {
+      if (!current()) return;
+      const status = await control.bridge.status();
+      if (!current()) return;
+      if (!status.ok) return { status, state: "unavailable" } as const;
+      const state = connectionState(status.clients);
+      if (state === "connected") this.#observeClients(status.clients.filter(client => client.connected));
+      const remaining = deadline - now();
+      const waiting = state === "authenticating" || (forStatus && state === "disconnected" && this.#preparing);
+      if (!waiting || remaining <= 0) return { status, state };
+      await sleep(Math.min(250, remaining));
+    }
+  }
+
   async #checkBrowserState(): Promise<{ readonly running: boolean; readonly hasWindow?: boolean }> {
     if (!this.#options.inspectBrowserState) return { running: false };
     try {
@@ -303,54 +340,52 @@ export class UserBrowserBackend {
       const isRunningWithWindow = (s: { running: boolean; hasWindow?: boolean }) => s.running && s.hasWindow !== false;
       const isRunningWithoutWindow = (s: { running: boolean; hasWindow?: boolean }) => s.running && s.hasWindow === false;
       const prepare = async (): Promise<string | undefined> => {
-        let status = await control.bridge.status();
-        if (status.ok) {
-          for (const client of status.clients) {
-            if (client.connected) {
-              this.#everReady.add(client.id);
-              this.#lastFailedLaunchAt = null;
-            }
-          }
-        }
-        if (!stillCurrent() || !status.ok || status.clients.some((client) => client.connected || client.trusted === false)) {
+        const wait = this.#options.startupWaitMs ?? 35_000;
+        const read = () => this.#connection(control, stillCurrent, wait);
+        const reason = (connection: Awaited<ReturnType<typeof read>>) => {
+          if (connection?.state === "pairing-required") return this.#hostMessage(UNPAIRED_MESSAGE);
+          if (connection?.state === "authenticating") return this.#hostMessage(AUTHENTICATING_MESSAGE);
           return undefined;
-        }
-        const hadConnected = status.hadConnectedClient === true || this.#everReady.size > 0;
+        };
+        let connection = await read();
+        if (connection?.state !== "disconnected" || !connection.status.ok) return reason(connection);
+        const hadConnected = connection.status.hadConnectedClient === true || this.#everReady.size > 0;
         let browserState = await this.#checkBrowserState();
         if (!isRunningWithoutWindow(browserState) && (hadConnected || browserState.running)) {
           const reconnectDeadline = now() + (this.#options.reconnectWaitMs ?? DEFAULT_RECONNECT_WAIT_MS);
           while (stillCurrent() && this.#connectedClients(control).length === 0 && now() < reconnectDeadline) {
-            await sleep(200);
-            status = await control.bridge.status();
-            if (!status.ok || status.clients.some((client) => client.connected || client.trusted === false)) {
-              return undefined;
-            }
+            await sleep(Math.min(200, reconnectDeadline - now()));
+            connection = await read();
+            if (connection?.state !== "disconnected") return reason(connection);
           }
           if (!stillCurrent() || this.#connectedClients(control).length > 0) return undefined;
           browserState = await this.#checkBrowserState();
         }
-        if (isRunningWithWindow(browserState)) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
+        connection = await read();
+        if (connection?.state !== "disconnected" || !stillCurrent()) return reason(connection);
+        if (isRunningWithWindow(browserState)) return this.#hostMessage(BROWSER_RUNNING_DISCONNECTED_MESSAGE);
         if (!this.#options.startBrowser) return undefined;
         const cooldownMs = this.#options.launchCooldownMs ?? DEFAULT_LAUNCH_COOLDOWN_MS;
         if (state.wantsLaunch && this.#lastFailedLaunchAt !== null && cooldownMs > 0 && now() - this.#lastFailedLaunchAt < cooldownMs) {
-          return LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE;
+          return this.#hostMessage(LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE);
         }
         if (state.wantsLaunch) {
           await this.#options.startBrowser();
-          const deadline = now() + (this.#options.startupWaitMs ?? 35_000);
-          while (stillCurrent() && this.#connectedClients(control).length === 0 && now() < deadline) {
-            await sleep(200);
-            status = await control.bridge.status();
-            if (status.ok && status.clients.some((client) => client.trusted === false)) return undefined;
-          }
-          if (stillCurrent() && this.#connectedClients(control).length === 0) {
-            this.#lastFailedLaunchAt = now();
+          const deadline = now() + wait;
+          while (stillCurrent()) {
+            connection = await this.#connection(control, stillCurrent, Math.max(0, deadline - now()));
+            if (connection?.state !== "disconnected") return reason(connection);
+            if (now() >= deadline) {
+              this.#lastFailedLaunchAt = now();
+              break;
+            }
+            await sleep(Math.min(200, deadline - now()));
           }
         }
         return undefined;
       };
       state.promise = prepare().finally(() => {
-        this.#preparing = null;
+        if (this.#preparing === state) this.#preparing = null;
       });
       this.#preparing = state;
     }
@@ -395,6 +430,11 @@ export class UserBrowserBackend {
 
   #connectedClients(control: UserBrowserPageControl): BrowserExtensionClientInfo[] {
     const clients = control.bridge.connectedClients();
+    this.#observeClients(clients);
+    return clients;
+  }
+
+  #observeClients(clients: readonly BrowserExtensionClientInfo[]): void {
     this.#forgetRestartedBrowsers(clients);
     for (const client of clients) {
       if (client.connected) {
@@ -402,7 +442,6 @@ export class UserBrowserBackend {
         this.#lastFailedLaunchAt = null;
       }
     }
-    return clients;
   }
 
   #forgetRestartedBrowsers(clients: readonly BrowserExtensionClientInfo[]): void {
@@ -647,7 +686,10 @@ export class UserBrowserBackend {
         capabilities: userBrowserCapabilities(null)
       });
     }
-    const status = await control.bridge.status();
+    const current = () => !this.#disposed && this.#options.getPageControl()?.bridge === control.bridge;
+    const connection = await this.#connection(control, current, Math.min(this.#options.reconnectWaitMs ?? 2_000, 2_000), true);
+    if (!connection) return actionFailed(req.action, "Browser plugin changed.", "BROWSER_RUNTIME_UNAVAILABLE");
+    const { status, state } = connection;
     if (!status.ok) {
       return actionOk(req.action, {
         ready: false,
@@ -669,7 +711,10 @@ export class UserBrowserBackend {
         protocolVersion: client.protocolVersion,
         fullFeatures: extensionSupportsParity(client.version)
       }));
-    const unpaired = clients.length === 0 && status.clients.some((client) => !client.trusted);
+    const outdated = clients.filter(client => !client.fullFeatures).length;
+    const deviceName = this.#deviceName();
+    const message = state === "pairing-required" ? UNPAIRED_MESSAGE
+      : state === "authenticating" ? AUTHENTICATING_MESSAGE : DISCONNECTED_MESSAGE;
     return actionOk(req.action, {
       ready: clients.length > 0,
       running: clients.length > 0,
@@ -679,8 +724,10 @@ export class UserBrowserBackend {
       pluginName: control.pluginName,
       connected: clients.length > 0,
       clients,
-      ...(clients.length === 0 ? { message: unpaired ? UNPAIRED_MESSAGE : DISCONNECTED_MESSAGE } : {}),
-      ...(unpaired ? { reason: "pairing-required" } : {}),
+      ...(deviceName ? { deviceName } : {}),
+      ...(clients.length === 0 ? { message: this.#hostMessage(message, deviceName) } : {}),
+      ...(state === "pairing-required" || state === "authenticating" ? { reason: state } : {}),
+      ...(outdated ? { updateNote: `Update ${outdated} older browser extension(s) to ${USER_BROWSER_PARITY_VERSION} or newer for screenshots, uploads and page scripts.` } : {}),
       capabilities: userBrowserCapabilities(control),
       ...(doctor ? { port: status.port, extensionIds: status.extension_ids, pending: status.pending, targets: this.#targets.size } : {})
     });

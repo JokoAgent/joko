@@ -87,6 +87,21 @@ describe("AutomationSettings", () => {
       .toContain("Your browser extension is connected.");
   });
 
+  it("separates authentication in progress from pairing and allows a new check after pairing", async () => {
+    const controller = controllerFixture();
+    const waiting = await render(controller, snapshot({ target: "user-browser",
+      backendHealth: { active: false, status: "recovering", canRecover: false } }));
+    const current = required(waiting.querySelector<HTMLElement>('[data-automation-user-browser-status="recovering"]'));
+    expect(current.textContent).toContain("Checking the browser extension connection");
+    expect(current.textContent).not.toContain("not connected");
+    expect(required(current.querySelector("button")).disabled).toBe(true);
+    const pairing = await render(controller, snapshot({ target: "user-browser",
+      backendHealth: { active: false, status: "error", canRecover: true, reason: "extensionPairingRequired" } }));
+    const problem = required(pairing.querySelector<HTMLElement>('[data-automation-user-browser-status="error"]'));
+    expect(problem.textContent).toContain("needs pairing");
+    expect(required(problem.querySelector("button")).disabled).toBe(false);
+  });
+
   it("selects an approved installation by key even with identical browser plugin names", async () => {
     const controller = controllerFixture();
     const plugins = ["a", "b"].map(id => ({ key: id.repeat(64), extensionId: "extension-" + id, name: "Browser", version: "1.0" }));

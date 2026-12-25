@@ -5116,6 +5116,7 @@ export interface BrowserBackendHealthView {
     | "statusFailed"
     | "recoveryFailed"
     | "extensionDisconnected"
+    | "extensionPairingRequired"
     | "pluginMissing"
     | "browserMissing"
     | "pluginUpdating"

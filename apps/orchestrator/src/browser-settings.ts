@@ -76,6 +76,7 @@ export type BrowserBackendHealthFailureReason =
   | "statusFailed"
   | "recoveryFailed"
   | "extensionDisconnected"
+  | "extensionPairingRequired"
   | "pluginMissing"
   | "browserMissing"
   | "pluginUpdating"
@@ -556,7 +557,7 @@ function validateBackendHealth(value: BrowserBackendHealthState): BrowserBackend
     || !["ready", "recovering", "disconnected", "unavailable", "error"].includes(value.status)
     || (value.reason !== undefined && ![
       "disposing", "hostUnavailable", "startFailed", "statusFailed", "recoveryFailed",
-      "extensionDisconnected", "pluginMissing", "browserMissing", "pluginUpdating", "pluginSelectionRequired", "nativeBindingUnavailable", "nativeHostInUse"
+      "extensionDisconnected", "extensionPairingRequired", "pluginMissing", "browserMissing", "pluginUpdating", "pluginSelectionRequired", "nativeBindingUnavailable", "nativeHostInUse"
     ].includes(value.reason))) {
     throw new BrowserSettingsValidationError("backend_health", "Browser Backend health is invalid.");
   }
@@ -581,6 +582,7 @@ function toProtoBackendFailureReason(value: BrowserBackendHealthState["reason"])
     case "statusFailed": return BrowserBackendFailureReason.STATUS_FAILED;
     case "recoveryFailed": return BrowserBackendFailureReason.RECOVERY_FAILED;
     case "extensionDisconnected": return BrowserBackendFailureReason.EXTENSION_DISCONNECTED;
+    case "extensionPairingRequired": return BrowserBackendFailureReason.EXTENSION_PAIRING_REQUIRED;
     case "pluginMissing": return BrowserBackendFailureReason.PLUGIN_MISSING;
     case "browserMissing": return BrowserBackendFailureReason.BROWSER_MISSING;
     case "pluginUpdating": return BrowserBackendFailureReason.PLUGIN_UPDATING;
