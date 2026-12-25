@@ -233,6 +233,100 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     expect(startBrowser).not.toHaveBeenCalled();
   });
 
+  it("shares one background wake through authentication and keeps concurrent diagnosis passive", async () => {
+    const { getPageControl, bridge, extensionId, nativeToken } = testControl();
+    let wake!: () => void;
+    const started = new Promise<void>(resolve => { wake = resolve; });
+    const inspectBrowserState = vi.fn(async () => ({ running: true, hasWindow: true, hasVisibleWindow: false }));
+    const startBrowser = vi.fn(async () => { wake(); });
+    const getLauncher = vi.fn(() => ({ inspectBrowserState, startBrowser }));
+    const backend = new UserBrowserBackend({ getPageControl, getLauncher, reconnectWaitMs: 200, startupWaitMs: 1_000 });
+    const results = [backend.call({ action: "start" }), backend.call({ action: "start" })];
+    await Promise.race([started, Promise.all(results)]);
+    expect(startBrowser).toHaveBeenCalledTimes(1);
+    expect(inspectBrowserState.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(getLauncher).toHaveBeenCalledTimes(1);
+    results.push(backend.call({ action: "doctor" }));
+    await connectExtension(bridge, { extensionId, nativeToken });
+    for (const result of await Promise.all(results)) expect(result).toMatchObject({ ok: true, data: { ready: true } });
+    expect(startBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows a later unnamed request to wake a profile waiter and rechecks binding during discovery", async () => {
+    const { getPageControl, bridge, extensionId, nativeToken } = testControl();
+    const id = crypto.randomUUID();
+    let inspected!: () => void;
+    const listed = new Promise<void>(resolve => { inspected = resolve; });
+    const startBrowser = vi.fn(async () => { await connectExtension(bridge, { extensionId, nativeToken, clientId: id }); });
+    const backend = new UserBrowserBackend({
+      getPageControl, startBrowser, reconnectWaitMs: 0, startupWaitMs: 2_000,
+      inspectBrowserState: async () => { inspected(); return { running: false }; }
+    });
+    const named = backend.call({ action: "start", profile: id });
+    await listed;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(startBrowser).not.toHaveBeenCalled();
+    const unnamed = backend.call({ action: "start" });
+    for (const result of await Promise.all([named, unnamed])) expect(result.data?.ready).toBe(true);
+    expect(startBrowser).toHaveBeenCalledTimes(1);
+
+    const other = testControl();
+    const already = new UserBrowserBackend({
+      getPageControl: other.getPageControl, startBrowser, startupWaitMs: 0,
+      inspectBrowserState: async () => {
+        await connectExtension(other.bridge, { extensionId: other.extensionId, nativeToken: other.nativeToken });
+        return { running: false };
+      }
+    });
+    expect((await already.call({ action: "start" })).data?.ready).toBe(true);
+    expect(startBrowser).toHaveBeenCalledTimes(1);
+  });
+
+  it("rechecks the visible window, connection and original grant before launching", async () => {
+    const { getPageControl } = testControl();
+    const startBrowser = vi.fn(async () => {});
+    const inspectBrowserState = vi.fn(async () => ({ running: true, hasWindow: true }))
+      .mockResolvedValueOnce({ running: false, hasWindow: false });
+    const backend = new UserBrowserBackend({
+      getPageControl, startBrowser, inspectBrowserState, reconnectWaitMs: 0, startupWaitMs: 0
+    });
+    expect(await backend.call({ action: "start" })).toMatchObject({ ok: false, message: expect.stringContaining("already running") });
+    expect(startBrowser).not.toHaveBeenCalled();
+    let current = true;
+    const revoked = new UserBrowserBackend({
+      getPageControl, startBrowser, reconnectWaitMs: 0, startupWaitMs: 0,
+      inspectBrowserState: async () => { current = false; return { running: false }; }
+    });
+    expect((await revoked.call({ action: "start" }, () => { if (!current) throw new Error("cancelled"); })).ok).toBe(false);
+    expect(startBrowser).not.toHaveBeenCalled();
+  });
+
+  it("skips rejected or passive requests and enforces a cooldown only after a real failed launch", async () => {
+    const { getPageControl, bridge, extensionId, nativeToken } = testControl();
+    let now = 0;
+    const startBrowser = vi.fn(async () => {});
+    const backend = new UserBrowserBackend({
+      getPageControl, startBrowser, reconnectWaitMs: 0, startupWaitMs: 0, launchCooldownMs: 60_000, now: () => now
+    });
+    for (const action of ["status", "profiles", "stop", "doctor", "unknown"]) await backend.call({ action });
+    await backend.call({ action: "start", profile: "named" });
+    await backend.call({ action: "start", proxyServer: "localhost" });
+    await backend.call({ action: "open", url: "file:///local" });
+    await backend.call({ action: "navigate", url: "https://example.test", targetId: "gone" });
+    await backend.call({ action: "act", targetId: "gone", loginProbe: true });
+    expect(startBrowser).not.toHaveBeenCalled();
+    expect((await backend.call({ action: "start" })).ok).toBe(false);
+    now = 59_999;
+    expect((await backend.call({ action: "start" })).message).toContain("recently");
+    expect(startBrowser).toHaveBeenCalledTimes(1);
+    now = 60_000;
+    await backend.call({ action: "start" });
+    expect(startBrowser).toHaveBeenCalledTimes(2);
+    await connectExtension(bridge, { extensionId, nativeToken });
+    expect((await backend.call({ action: "status" })).data?.ready).toBe(true);
+    expect(startBrowser).toHaveBeenCalledTimes(2);
+  });
+
   it("retains a proven browser family without granting trust or following an unsigned heartbeat", async () => {
     let now = 0;
     const nativeToken = crypto.randomBytes(32).toString("hex");

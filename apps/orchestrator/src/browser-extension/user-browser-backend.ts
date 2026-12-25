@@ -13,13 +13,17 @@ import type {
   BrowserExtensionJobResult
 } from "./bridge.js";
 
+import { checkBrowserExtensionTarget } from "./policy.js";
+import type { UserBrowserLauncher, UserBrowserState } from "./user-browser-launcher.js";
+
 export interface UserBrowserPageControl {
   readonly bridge: BrowserExtensionBridge;
   readonly pluginId: string;
   readonly pluginName: string;
 }
 
-export interface UserBrowserBackendOptions {
+export interface UserBrowserBackendOptions extends UserBrowserLauncher {
+  readonly getLauncher?: (control: UserBrowserPageControl) => UserBrowserLauncher;
   readonly getPageControl: () => UserBrowserPageControl | null;
   readonly getUnavailableReason?: () => "plugin-missing" | "plugin-updating" | "plugin-selection-required";
   readonly resolveUploadFile?: (artifactOrPath: string) => Promise<{
@@ -31,8 +35,6 @@ export interface UserBrowserBackendOptions {
   readonly now?: () => number;
   readonly reconnectWaitMs?: number;
   readonly getDeviceName?: () => string;
-  readonly startBrowser?: () => Promise<void>;
-  readonly inspectBrowserState?: () => Promise<{ readonly running: boolean; readonly hasWindow?: boolean }>;
   readonly startupWaitMs?: number;
   readonly launchCooldownMs?: number;
 }
@@ -65,6 +67,7 @@ export interface UserBrowserCallRequest {
   readonly pageText?: BrowserPageTextSpec;
   readonly extract?: BrowserExtractSpec;
   readonly loginProbe?: boolean;
+  readonly passive?: boolean;
   readonly temporary?: symbol;
 }
 
@@ -203,7 +206,10 @@ export class UserBrowserBackend {
   #activeBridge?: BrowserExtensionBridge;
   #disposed = false;
   #lastFailedLaunchAt: number | null = null;
-  #preparing: { wantsLaunch: boolean; promise: Promise<string | undefined> } | null = null;
+  #preparing: {
+    waiters: Set<{ current: () => boolean; launch: boolean }>;
+    promise: Promise<string | undefined>;
+  } | null = null;
 
   constructor(options: UserBrowserBackendOptions) {
     this.#options = options;
@@ -233,7 +239,7 @@ export class UserBrowserBackend {
     };
   }
 
-  async call(request: UserBrowserCallRequest): Promise<UserBrowserCallResult> {
+  async call(request: UserBrowserCallRequest, assertCurrent?: () => void): Promise<UserBrowserCallResult> {
     if (this.#disposed) {
       return actionFailed(request.action, "User browser backend is disposed.", "BROWSER_RUNTIME_UNAVAILABLE");
     }
@@ -243,17 +249,13 @@ export class UserBrowserBackend {
         this.#resetTargets();
         this.#activeBridge = bridge;
       }
-      const current = () => !this.#disposed && this.#options.getPageControl()?.bridge === bridge;
-      let disconnectedMessage: string | undefined;
-      if (
-        !(request.temporary && request.action === "close")
-        && !["status", "doctor", "profiles", "stop"].includes(request.action)
-        && request.proxyServer === undefined
-        && request.proxyAllowedHostnames === undefined
-      ) {
-        disconnectedMessage = await this.#ensureConnected(request);
-      }
-      if (!current()) return actionFailed(request.action, "Browser plugin changed.", "BROWSER_RUNTIME_UNAVAILABLE");
+      const current = () => {
+        if (this.#disposed || this.#options.getPageControl()?.bridge !== bridge) return false;
+        try { assertCurrent?.(); return true; } catch { return false; }
+      };
+      if (!current()) return actionFailed(request.action, "Browser authority changed.", "BROWSER_RUNTIME_UNAVAILABLE");
+      const disconnectedMessage = this.#needsConnection(request) ? await this.#ensureConnected(request, current) : undefined;
+      if (!current()) return actionFailed(request.action, "Browser plugin changed or the request was cancelled.", "BROWSER_RUNTIME_UNAVAILABLE");
       const result = await this.#dispatch(request, disconnectedMessage);
       if (!current()) return actionFailed(request.action, "Browser plugin changed. Check the page before retrying.", "BROWSER_RUNTIME_UNAVAILABLE");
       this.#noteSessionTab(request, result);
@@ -316,80 +318,104 @@ export class UserBrowserBackend {
     }
   }
 
-  async #checkBrowserState(): Promise<{ readonly running: boolean; readonly hasWindow?: boolean }> {
-    if (!this.#options.inspectBrowserState) return { running: false };
-    try {
-      const state = await this.#options.inspectBrowserState();
-      return { running: Boolean(state?.running), ...(state?.hasWindow === undefined ? {} : { hasWindow: state.hasWindow }) };
-    } catch {
-      return { running: false };
+  #needsConnection(req: UserBrowserCallRequest): boolean {
+    if (req.proxyServer !== undefined || req.proxyAllowedHostnames !== undefined || req.loginProbe
+      || req.passive || (req.temporary && req.action === "close")) return false;
+    switch (req.action) {
+      case "tabs": case "start": return true;
+      case "open": case "navigate":
+        return Boolean(req.url && req.url.length <= 8_192 && checkBrowserExtensionTarget(req.action, req.url).ok)
+          && (req.action === "open" || !req.targetId || Boolean(this.#resolveTarget(req.targetId)));
+      case "snapshot": case "read": case "extract": case "act": case "focus": case "close":
+      case "screenshot": case "console": case "requests": case "responseBody": case "dialog": case "upload":
+        return Boolean(this.#resolveTarget(req.targetId));
+      default: return false;
     }
   }
 
-  async #ensureConnected(req: UserBrowserCallRequest): Promise<string | undefined> {
+  async #ensureConnected(req: UserBrowserCallRequest, current: () => boolean): Promise<string | undefined> {
     const control = this.#options.getPageControl();
-    if (!control || this.#connectedClients(control).length > 0) return undefined;
-    if (!req.profile && this.#preparing) this.#preparing.wantsLaunch = true;
-    if (!this.#preparing) {
-      const state: { wantsLaunch: boolean; promise: Promise<string | undefined> } = {
-        wantsLaunch: !req.profile,
-        promise: Promise.resolve(undefined)
-      };
-      const now = this.#options.now ?? Date.now;
-      const stillCurrent = () => !this.#disposed && this.#options.getPageControl()?.bridge === control.bridge;
-      const isRunningWithWindow = (s: { running: boolean; hasWindow?: boolean }) => s.running && s.hasWindow !== false;
-      const isRunningWithoutWindow = (s: { running: boolean; hasWindow?: boolean }) => s.running && s.hasWindow === false;
-      const prepare = async (): Promise<string | undefined> => {
-        const wait = this.#options.startupWaitMs ?? 35_000;
-        const read = () => this.#connection(control, stillCurrent, wait);
-        const reason = (connection: Awaited<ReturnType<typeof read>>) => {
-          if (connection?.state === "pairing-required") return this.#hostMessage(UNPAIRED_MESSAGE);
-          if (connection?.state === "authenticating") return this.#hostMessage(AUTHENTICATING_MESSAGE);
-          return undefined;
-        };
-        let connection = await read();
-        if (connection?.state !== "disconnected" || !connection.status.ok) return reason(connection);
-        const hadConnected = connection.status.hadConnectedClient === true || this.#everReady.size > 0;
-        let browserState = await this.#checkBrowserState();
-        if (!isRunningWithoutWindow(browserState) && (hadConnected || browserState.running)) {
-          const reconnectDeadline = now() + (this.#options.reconnectWaitMs ?? DEFAULT_RECONNECT_WAIT_MS);
-          while (stillCurrent() && this.#connectedClients(control).length === 0 && now() < reconnectDeadline) {
-            await sleep(Math.min(200, reconnectDeadline - now()));
-            connection = await read();
-            if (connection?.state !== "disconnected") return reason(connection);
-          }
-          if (!stillCurrent() || this.#connectedClients(control).length > 0) return undefined;
-          browserState = await this.#checkBrowserState();
-        }
-        connection = await read();
-        if (connection?.state !== "disconnected" || !stillCurrent()) return reason(connection);
-        if (isRunningWithWindow(browserState)) return this.#hostMessage(BROWSER_RUNNING_DISCONNECTED_MESSAGE);
-        if (!this.#options.startBrowser) return undefined;
-        const cooldownMs = this.#options.launchCooldownMs ?? DEFAULT_LAUNCH_COOLDOWN_MS;
-        if (state.wantsLaunch && this.#lastFailedLaunchAt !== null && cooldownMs > 0 && now() - this.#lastFailedLaunchAt < cooldownMs) {
-          return this.#hostMessage(LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE);
-        }
-        if (state.wantsLaunch) {
-          await this.#options.startBrowser();
-          const deadline = now() + wait;
-          while (stillCurrent()) {
-            connection = await this.#connection(control, stillCurrent, Math.max(0, deadline - now()));
-            if (connection?.state !== "disconnected") return reason(connection);
-            if (now() >= deadline) {
-              this.#lastFailedLaunchAt = now();
-              break;
-            }
-            await sleep(Math.min(200, deadline - now()));
-          }
-        }
-        return undefined;
-      };
-      state.promise = prepare().finally(() => {
-        if (this.#preparing === state) this.#preparing = null;
-      });
-      this.#preparing = state;
+    if (!control || this.#connectedClients(control).length) return;
+    const waiter = { current, launch: !req.profile };
+    if (this.#preparing) {
+      this.#preparing.waiters.add(waiter);
+      return this.#preparing.promise;
     }
-    return this.#preparing.promise;
+    const waiters = new Set([waiter]);
+    const anyCurrent = (launch: boolean) => {
+      for (const candidate of waiters) {
+        if ((!launch || candidate.launch) && candidate.current()) return true;
+      }
+      return false;
+    };
+    const promise = this.#prepareBrowser(control, () => anyCurrent(false), () => anyCurrent(true))
+      .finally(() => { if (this.#preparing?.waiters === waiters) this.#preparing = null; });
+    this.#preparing = { waiters, promise };
+    return promise;
+  }
+
+  async #prepareBrowser(control: UserBrowserPageControl, current: () => boolean, mayLaunch: () => boolean) {
+    const now = this.#options.now ?? Date.now;
+    const wait = this.#options.startupWaitMs ?? 35_000;
+    const read = (ms = wait) => this.#connection(control, current, ms);
+    const reason = (connection: Awaited<ReturnType<typeof read>>) => {
+      if (connection?.state === "pairing-required") return this.#hostMessage(UNPAIRED_MESSAGE);
+      if (connection?.state === "authenticating") return this.#hostMessage(AUTHENTICATING_MESSAGE);
+      return undefined;
+    };
+    let connection = await read();
+    if (connection?.state !== "disconnected" || !connection.status.ok || !current()) return reason(connection);
+    const hadConnected = connection.status.hadConnectedClient === true || this.#everReady.size > 0;
+    const launcher = this.#options.getLauncher?.(control) ?? this.#options;
+    const inspect = async () => await launcher.inspectBrowserState?.() ?? { running: false };
+    const shouldLeaveRunning = (state: UserBrowserState) =>
+      state.running && state.hasWindow !== false && state.hasVisibleWindow !== false;
+    let state = await inspect();
+    if (!(state.running && state.hasWindow === false) && (hadConnected || state.running)) {
+      const reconnectDeadline = now() + (this.#options.reconnectWaitMs ?? DEFAULT_RECONNECT_WAIT_MS);
+      while (current() && now() < reconnectDeadline) {
+        await sleep(Math.min(200, reconnectDeadline - now()));
+        connection = await read();
+        if (connection?.state !== "disconnected") return reason(connection);
+      }
+      if (!current()) return;
+      state = await inspect();
+    }
+    connection = await read();
+    if (connection?.state !== "disconnected") return reason(connection);
+    if (shouldLeaveRunning(state)) return this.#hostMessage(BROWSER_RUNNING_DISCONNECTED_MESSAGE);
+    if (!launcher.startBrowser) return;
+
+    // A named profile can wait alongside a later unqualified call but cannot authorize a launch.
+    const deadline = now() + wait;
+    while (current() && !mayLaunch() && now() < deadline) {
+      await sleep(Math.min(200, deadline - now()));
+      connection = await read();
+      if (connection?.state !== "disconnected") return reason(connection);
+    }
+    if (!mayLaunch()) return;
+    const cooldown = this.#options.launchCooldownMs ?? DEFAULT_LAUNCH_COOLDOWN_MS;
+    if (this.#lastFailedLaunchAt !== null && now() - this.#lastFailedLaunchAt < cooldown) {
+      return this.#hostMessage(LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE);
+    }
+
+    // The lookup can race a user opening their own window or the extension completing its handshake.
+    state = await inspect();
+    connection = await read();
+    if (connection?.state !== "disconnected" || !mayLaunch()) return reason(connection);
+    if (shouldLeaveRunning(state)) return this.#hostMessage(BROWSER_RUNNING_DISCONNECTED_MESSAGE);
+    await launcher.startBrowser();
+    const startupDeadline = now() + wait;
+    while (current()) {
+      connection = await read(Math.max(0, startupDeadline - now()));
+      if (connection?.state !== "disconnected") return reason(connection);
+      if (now() >= startupDeadline) {
+        if (current()) this.#lastFailedLaunchAt = now();
+        break;
+      }
+      await sleep(Math.min(200, startupDeadline - now()));
+    }
+    return this.#hostMessage(DISCONNECTED_MESSAGE);
   }
 
   #noteSessionTab(request: UserBrowserCallRequest, result: UserBrowserCallResult): void {

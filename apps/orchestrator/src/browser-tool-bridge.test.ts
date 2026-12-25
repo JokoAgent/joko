@@ -115,7 +115,7 @@ function fixture(
     readonly localNodeId?: string;
     readonly setBackend?: (mode: "external" | "sidebar" | "user-browser", assertCurrent: () => void) => Promise<"external" | "sidebar" | "user-browser">;
     readonly activeMode?: () => "external" | "sidebar" | "user-browser";
-    readonly userBrowser?: { readonly call: (request: Record<string, unknown>, signal?: AbortSignal) => Promise<{ readonly ok: boolean; readonly action: string; readonly errorCode?: string; readonly message?: string; readonly data?: Record<string, unknown> }> };
+    readonly userBrowser?: { readonly call: (request: Record<string, unknown>, assertCurrent?: () => void) => Promise<{ readonly ok: boolean; readonly action: string; readonly errorCode?: string; readonly message?: string; readonly data?: Record<string, unknown> }> };
     readonly recipes?: readonly Readonly<Record<string, unknown>>[];
     readonly adapterFetch?: typeof fetch;
   } = {}
@@ -2008,6 +2008,26 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
       failedStep: 0
     });
     expect((browser.readPageText as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+  });
+
+  it.each(["cancel", "switch"])("invalidates the original extension startup during a deferred probe (%s)", async reason => {
+    const controller = new AbortController();
+    let mode: "external" | "user-browser" = "user-browser";
+    const launch = vi.fn();
+    const { bridge } = fixture(undefined, undefined, {
+      activeMode: () => mode,
+      userBrowser: {
+        call: async (_request, assertCurrent) => {
+          if (reason === "switch") mode = "external";
+          else controller.abort();
+          assertCurrent?.();
+          launch();
+          return { ok: true, action: "start" };
+        }
+      }
+    });
+    await expect(bridge.callTool("browser", { action: "start" }, controller.signal)).rejects.toThrow();
+    expect(launch).not.toHaveBeenCalled();
   });
 
   it("supports switching to user-browser via set_backend and delegating browser actions to UserBrowserBackend", async () => {

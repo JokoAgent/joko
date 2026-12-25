@@ -132,7 +132,8 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-extension/native-binding.test.ts src/browser-extension/bridge-and-backend.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-extension/native-binding.test.ts src/browser-extension/bridge-and-backend.test.ts src/browser-extension/user-browser-launcher.test.ts
+          JOKO_VERIFY_BROWSER_PROCESS_QUERY=1 JOKO_INSTALLED_CHROME="${{ steps.portable_browser.outputs.browser }}" pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-extension/user-browser-launcher.chromium.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.test.ts -t 'seals one browser host switch'
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/browser-host-review.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/AutomationSettings.test.tsx

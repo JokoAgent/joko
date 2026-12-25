@@ -1030,7 +1030,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       assertUnifiedRoute(input, activeMode);
       if (action === "read" && activeMode === "user-browser") return this.#executeRead(input, signal);
       primary = activeMode === "user-browser" && !USER_BROWSER_BRIDGE_BYPASS_ACTIONS.has(action)
-        ? await this.#executeUserBrowser(action, input, imageCount)
+        ? await this.#executeUserBrowser(action, input, imageCount, signal)
         : await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureClickDownloads, imageCount);
     } catch (error) {
       const failure = error instanceof BrowserScreenshotSizeError ? new BrowserScreenshotError("BROWSER_SCREENSHOT_TOO_LARGE") : error;
@@ -1470,7 +1470,9 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (mode === "user-browser" && !backend) return browserError("read", {
       errorCode: "BROWSER_RUNTIME_NOT_CONFIGURED", message: "The user browser extension is unavailable."
     });
+    const extensionGuard = backend ? this.#extensionGuard(signal) : undefined;
     const assertCurrent = () => {
+      if (extensionGuard) return extensionGuard();
       signal?.throwIfAborted();
       this.#assertSessionContext();
       if (mode !== this.#currentMode()) throw new Error("The Browser backend changed during a page read.");
@@ -1482,7 +1484,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       read: async (pageText, budget) => {
         assertCurrent();
         if (backend) {
-          const outcome = await backend.call({ action: "read", ...scope, targetId: pageId, pageText, timeoutMs: budget });
+          const outcome = await backend.call({ action: "read", ...scope, targetId: pageId, pageText, timeoutMs: budget }, assertCurrent);
           const text = extensionPageText(outcome, pageText.maxChars ?? READ_DEFAULT_CHARS);
           if (isSecretPage(text.url)) throw new Error("Page reads are paused during private input.");
           return text;
@@ -1514,7 +1516,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           try {
             let pageId: string | undefined;
             if (backend) {
-              const tab = await backend.call({ action: "open", ...scope, url: address, label, temporary });
+              const tab = await backend.call({ action: "open", ...scope, url: address, label, temporary }, assertCurrent);
               if (!tab.ok) {
                 opened.push({ url: address, failure: browserReadFailure(tab) });
                 continue;
@@ -2878,10 +2880,24 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     else this.#extensionChecks.set(id, check);
   }
 
+  #extensionGuard(signal?: AbortSignal): () => void {
+    const context = this.#activeContext;
+    const generation = this.#browser.generation;
+    return () => {
+      signal?.throwIfAborted();
+      if (this.#activeContext !== context || this.#browser.generation !== generation || this.#currentMode() !== "user-browser") {
+        throw new Error("The original browser connection changed.");
+      }
+      context?.assertCurrent?.();
+      this.#assertSessionContext();
+    };
+  }
+
   async #executeUserBrowser(
     action: BrowserAutomationAction,
     input: Readonly<Record<string, unknown>>,
-    imageCount: number
+    imageCount: number,
+    signal?: AbortSignal
   ): Promise<BridgeToolCallResult> {
     if (this.#userBrowser === undefined) {
       return browserError(action, {
@@ -2918,7 +2934,10 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       ...(this.#activeContext?.sessionId ? { taskId: this.#activeContext.sessionId } : {}),
       ...(isRecord(input["request"]) ? { request: input["request"] } : {})
     };
-    const outcome = await this.#userBrowser.call(callRequest);
+    const assertCurrent = this.#extensionGuard(signal);
+    assertCurrent();
+    const outcome = await this.#userBrowser.call(callRequest, assertCurrent);
+    assertCurrent();
     if (!outcome.ok) {
       return browserError(action, {
         errorCode: outcome.errorCode ?? "BROWSER_RUNTIME_ACTION_FAILED",
@@ -3094,7 +3113,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     try {
       const listed = await Promise.race([
         this.#userBrowser.call({
-          action: "tabs",
+          action: "tabs", passive: true,
           ...(typeof input["profile"] === "string" ? { profile: input["profile"] } : {})
         }),
         new Promise<null>((resolve) => setTimeout(() => resolve(null), SAME_SITE_TABS_TIMEOUT_MS))

@@ -135,6 +135,7 @@ import {
 } from "./browser-automation-node.js";
 import { BrowserPageControlHost } from "./browser-extension/page-control.js";
 import { UserBrowserBackend } from "./browser-extension/user-browser-backend.js";
+import { createUserBrowserLauncher } from "./browser-extension/user-browser-launcher.js";
 import { BrowserSettingsController, type BrowserBackendHealthState } from "./browser-settings.js";
 import {
   ComputerAutomationSettingsController,
@@ -4237,6 +4238,7 @@ export async function createOrchestratorApplication(
       browserPageControl = pageControl;
       const configuredUserBrowser = new UserBrowserBackend({
         getPageControl: () => pageControl.current(),
+        getLauncher: control => createUserBrowserLauncher(control.bridge),
         getDeviceName: hostname,
         getUnavailableReason: () => pageControl.unavailableReason(),
         uploadRoots: [config.workspace.root, config.artifactDirectory],
