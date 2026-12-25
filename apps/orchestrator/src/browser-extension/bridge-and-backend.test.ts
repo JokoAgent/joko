@@ -6,6 +6,7 @@ import path from "node:path";
 import { WebSocket } from "ws";
 import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearSecretPages, markSecretEntered } from "../input-handoff/secretTaint.js";
 import { CredentialManager } from "../credential-manager.js";
 import { CredentialVault } from "../credential-vault.js";
 import { ExtensionCatalogManager } from "../extension-catalog.js";
@@ -475,6 +476,71 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
       await areaWorker;
       expect(area).toMatchObject({ ok: true, data: { direction: "left", scrolled: true, target: "element" } });
       expect(area.data?.scroll).toEqual({ x: -40, movedX: -40, movedY: 0, atLeft: true });
+    }
+
+    if (installedVersion === "0.4.76") {
+      expect(await backend.call({ action: "close", targetId, temporary: Symbol("different read") }))
+        .toMatchObject({ ok: false, message: expect.stringContaining("temporary tab changed") });
+      expect(await backend.call({ action: "read", targetId, timeoutMs: 40 }))
+        .toMatchObject({ ok: false, data: { error: "BROWSER_TIMEOUT" } });
+      const fallbackWorker = (async () => {
+        await serveOnce(job => {
+          expect(job.action).toBe("evaluate");
+          expect(job.payload.tabId).toBe(42);
+          return { ok: false, error: "EVAL_BLOCKED_BY_PAGE" };
+        });
+        await serveOnce(job => {
+          expect(job.action).toBe("extract");
+          expect(job.payload).toMatchObject({ selector: "#content", fields: { text: { selector: ":self" } } });
+          return { ok: true, record: { text: "  Alpha    \n\n\nBeta  " }, truncated: true };
+        });
+      })();
+      const pageText = await backend.call({ action: "read", targetId, pageText: { selector: "#content", offset: 7, maxChars: 4 } });
+      await fallbackWorker;
+      expect(pageText).toMatchObject({ ok: true, data: { targetId, result: { length: 11, text: "Beta", capped: true, found: true } } });
+
+      const failedWorker = serveOnce(job => {
+        expect(job.action).toBe("evaluate");
+        return { ok: false, error: "POLICY_DENIED", message: "Reading is blocked", reason: "This profile cannot read here." };
+      });
+      const failure = await backend.call({ action: "read", targetId });
+      await failedWorker;
+      expect(failure).toMatchObject({ ok: false, data: { error: "POLICY_DENIED", reason: "This profile cannot read here." } });
+
+      const extractWorker = serveOnce(job => {
+        expect(job.action).toBe("extract");
+        expect(job.payload).toMatchObject({ multiple: true, from: ".item", limit: 5,
+          fields: { name: { selector: ":self" }, link: { selector: "a", attr: "href" } } });
+        return { ok: true, records: [{ name: "One", link: "https://example.com/one" }] };
+      });
+      const extract = await backend.call({ action: "extract", targetId,
+        extract: { from: ".item", multiple: true, limit: 5, fields: { name: ":scope", link: { type: "href", selector: "a" } } } });
+      await extractWorker;
+      expect(extract).toMatchObject({ ok: true, data: { count: 1, records: [{ name: "One", link: "https://example.com/one" }] } });
+
+      const loginWorker = (async () => {
+        await serveOnce(() => ({ ok: false, error: "EVAL_BLOCKED_BY_PAGE" }));
+        await serveOnce(job => {
+          expect(job.payload.fields).toEqual({ password: { selector: "input[type=password]", attr: "type" },
+            code: { selector: 'input[autocomplete="one-time-code"]', attr: "autocomplete" } });
+          return { ok: true, record: { password: "password", code: null } };
+        });
+      })();
+      const probe = await backend.call({ action: "act", targetId, loginProbe: true, request: { kind: "evaluate", fn: "() => true" } });
+      await loginWorker;
+      expect(probe).toMatchObject({ ok: true, data: { result: { password: true, code: false } } });
+      try {
+        const lateWorker = serveOnce(() => {
+          markSecretEntered("https://example.com/form");
+          return { ok: true, result: { text: "private handoff data" } };
+        });
+        const late = await backend.call({ action: "read", targetId });
+        await lateWorker;
+        expect(late).toMatchObject({ ok: false, data: { error: "PRIVATE_INPUT" } });
+        expect(JSON.stringify(late)).not.toContain("private handoff data");
+        expect(await backend.call({ action: "extract", targetId, extract: { fields: { content: "#content" } } }))
+          .toMatchObject({ ok: false, data: { error: "PRIVATE_INPUT" } });
+      } finally { clearSecretPages(); }
     }
 
     // 3. Inline upload resolves the local file from uploadRoots and delivers base64 payload to the extension.

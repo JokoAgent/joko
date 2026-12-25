@@ -46,6 +46,10 @@ it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("scrolls the page, referenced pa
     await provider.start();
     const lease = provider.acquireAgentLease("scroll");
     const page = await provider.createPage(lease, url + "/");
+    expect(await provider.readPageText(page.id, lease, { selector: "button", offset: 1, maxChars: 2 }))
+      .toMatchObject({ ok: true, found: true, text: "ow", length: 4 });
+    expect(await provider.extract(page.id, lease, { from: "section", fields: { title: "button" }, multiple: true, limit: 2 }))
+      .toMatchObject({ count: 2, records: [{ title: "Rows" }, { title: null }] });
     const snapshot = await provider.snapshot(page.id, lease, { interactive: true });
     expect(snapshot.aria).toContain('button "Rows" [ref=r1]');
     const scroll = (input: Record<string, unknown>) => provider.scrollPage(page.id, lease, input);

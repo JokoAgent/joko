@@ -3,7 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { isWithin } from "@joko/core/policy";
-import { browserScrollReceipt, DEFAULT_BROWSER_SCROLL_PIXELS, resolveBrowserScroll } from "@joko/tool-browser";
+import { browserScrollReceipt, DEFAULT_BROWSER_SCROLL_PIXELS, resolveBrowserScroll, readBrowserDocumentText, extractBrowserDocument,
+  validateExtractSpec, type BrowserPageTextSpec, type BrowserExtractResult, type BrowserExtractSpec } from "@joko/tool-browser";
+import { isSecretPage } from "../input-handoff/secretTaint.js";
 
 import type {
   BrowserExtensionBridge,
@@ -58,6 +60,11 @@ export interface UserBrowserCallRequest {
   readonly proxyAllowedHostnames?: readonly string[];
   readonly taskId?: string;
   readonly request?: Readonly<Record<string, unknown>>;
+  readonly timeoutMs?: number;
+  readonly pageText?: BrowserPageTextSpec;
+  readonly extract?: BrowserExtractSpec;
+  readonly loginProbe?: boolean;
+  readonly temporary?: symbol;
 }
 
 export interface UserBrowserCallResult {
@@ -71,6 +78,7 @@ export interface UserBrowserCallResult {
 interface TargetRecord {
   readonly targetId: string;
   readonly alias: string;
+  temporary?: symbol;
   label?: string;
   readonly clientId: string;
   readonly tabId: number;
@@ -204,7 +212,8 @@ export class UserBrowserBackend {
       const current = () => !this.#disposed && this.#options.getPageControl()?.bridge === bridge;
       let disconnectedMessage: string | undefined;
       if (
-        !["status", "doctor", "profiles", "stop"].includes(request.action)
+        !(request.temporary && request.action === "close")
+        && !["status", "doctor", "profiles", "stop"].includes(request.action)
         && request.proxyServer === undefined
         && request.proxyAllowedHostnames === undefined
       ) {
@@ -516,8 +525,14 @@ export class UserBrowserBackend {
     record: TargetRecord,
     kind: string,
     extra: Record<string, unknown> = {},
-    taskId?: string
+    taskId?: string,
+    readTimeoutMs?: number
   ): Promise<BrowserExtensionJobResult> {
+    const readsPage = ["extract", "evaluate", "text", "content", "requests", "responseBody", "console", "scroll"].includes(kind);
+    const restricted = (url: string) => readsPage && (isSecretPage(url) || isSecretPage(record.url));
+    const blocked = { ok: false, error: "PRIVATE_INPUT", message: "Page reads are paused during private input." };
+    if (restricted(record.url)) return blocked;
+    if (readsPage && this.#resolveTarget(record.targetId) !== record) return { ok: false, error: "TAB_CLOSED" };
     const job = await control.bridge.act(
       kind,
       {
@@ -526,8 +541,10 @@ export class UserBrowserBackend {
         ...(this.#parity(control, record.clientId) ? { tabId: record.tabId } : {}),
         ...extra
       },
-      taskId ? { taskId } : undefined
+      taskId || readTimeoutMs !== undefined ? { taskId, readTimeoutMs } : undefined
     );
+    if (readsPage && this.#resolveTarget(record.targetId) !== record) return { ok: false, error: "TAB_CLOSED" };
+    if (restricted(typeof job.url === "string" ? job.url : record.url)) return blocked;
     if (job.ok) {
       if (typeof job.url === "string") record.url = job.url;
       if (typeof job.title === "string") record.title = job.title;
@@ -577,6 +594,8 @@ export class UserBrowserBackend {
       case "open":
       case "navigate": return this.#handleOpen(req, disconnectedMessage);
       case "snapshot": return this.#handleSnapshot(req);
+      case "read":
+      case "extract": return this.#handleDocumentRead(req);
       case "act": return this.#handleAct(req);
       case "focus":
       case "close":
@@ -735,6 +754,9 @@ export class UserBrowserBackend {
     }
     const picked = this.#pickClient(req.action, gate.control, req.profile ?? existing?.clientId, disconnectedMessage);
     if (!picked.ok) return picked.result;
+    if (req.temporary && !this.#parity(gate.control, picked.clientId)) {
+      return actionFailed(req.action, "Temporary reads require an extension that can close the tab. Update the extension or use keep=true.", "BROWSER_RUNTIME_INVALID_REQUEST");
+    }
     if (existing && existing.clientId !== picked.clientId) {
       return actionFailed(req.action, `Tab ${req.targetId} belongs to another browser profile.`, "BROWSER_RUNTIME_INVALID_REQUEST");
     }
@@ -746,6 +768,9 @@ export class UserBrowserBackend {
     if (typeof job.tabId !== "number") {
       return actionFailed(req.action, "Browser extension did not return a tab id.");
     }
+    if (req.temporary && this.#targets.has(this.#targetKey(picked.clientId, job.tabId))) {
+      return actionFailed(req.action, "The extension did not create a new temporary tab.");
+    }
     const record = this.#register(
       picked.clientId,
       {
@@ -755,6 +780,7 @@ export class UserBrowserBackend {
       },
       req.label
     );
+    if (req.temporary) record.temporary = req.temporary;
     return actionOk(req.action, { backend: this.kind, ...this.#describe(record) });
   }
 
@@ -816,6 +842,64 @@ export class UserBrowserBackend {
       truncated: cut,
       untrusted_content: true
     });
+  }
+
+  async #handleDocumentRead(req: UserBrowserCallRequest): Promise<UserBrowserCallResult> {
+    const gate = this.#control(req.action);
+    if (!gate.ok) return gate.result;
+    if (req.frame !== undefined) return actionFailed(req.action, "The browser extension only reads the main document.", "BROWSER_RUNTIME_INVALID_REQUEST");
+    const located = await this.#locate(req.action, gate.control, req.targetId, req.profile);
+    if (!located.ok) return located.result;
+    const record = located.record;
+    const parity = this.#parity(gate.control, record.clientId);
+    const deadline = req.timeoutMs === undefined ? undefined : Date.now() + req.timeoutMs;
+    const run = (kind: "extract" | "evaluate", payload: Record<string, unknown>) => {
+      const remaining = deadline === undefined ? undefined : Math.max(1, deadline - Date.now());
+      return this.#pageJob(gate.control, record, kind, payload, req.taskId, remaining);
+    };
+    const done = (result: Record<string, unknown>) => actionOk(req.action, {
+      backend: this.kind, targetId: record.targetId, url: record.url, ...result, untrusted_content: true
+    });
+    if (req.action === "read") {
+      const { selector, offset = 0, maxChars = 8000 } = req.pageText ?? {};
+      if (parity) {
+        const input = JSON.stringify({ selector: selector ?? null, offset, maxChars });
+        const job = await run("evaluate", { fn: `() => (${readBrowserDocumentText.toString()})(${input})` });
+        if (job.ok) return done({ result: job.result });
+        if (job.error !== "EVAL_BLOCKED_BY_PAGE") return this.#failureResult(req.action, job);
+      }
+      const job = await run("extract", { fields: { text: { selector: ":self" } }, ...(selector ? { selector } : {}), maxChars: 30_000 });
+      if (!job.ok) return this.#failureResult(req.action, job);
+      const raw = (job.record as { text?: unknown } | undefined)?.text;
+      const text = typeof raw === "string" ? raw.replace(/[ \t\u00a0]+\n/gu, "\n").replace(/\n{3,}/gu, "\n\n").trim() : "";
+      return done({ result: { ok: true, url: record.url, title: record.title ?? "", readyState: "complete", found: typeof raw === "string",
+        length: text.length, ...(job.truncated === true ? { capped: true } : {}), text: text.slice(offset, offset + maxChars) } });
+    }
+    if (!req.extract) return actionFailed(req.action, "Provide extract fields.", "BROWSER_RUNTIME_INVALID_REQUEST");
+    const spec = validateExtractSpec(req.extract);
+    if (Object.values(spec.fields).some(field => field.type === "html")) {
+      if (!parity) return actionFailed(req.action, "HTML extraction requires a newer extension.", "BROWSER_RUNTIME_INVALID_REQUEST");
+      const source = JSON.stringify(JSON.stringify(spec));
+      const job = await run("evaluate", { fn: `() => (${extractBrowserDocument.toString()})(document.documentElement, JSON.parse(${source}))` });
+      if (!job.ok) return this.#failureResult(req.action, job);
+      const result = job.result as Partial<BrowserExtractResult> | undefined;
+      if (!result?.ok || !Array.isArray(result.records)) return actionFailed(req.action, "Invalid HTML extraction response.");
+      return done({ count: result.records.length, records: result.records });
+    }
+    const fields = Object.fromEntries(Object.entries(spec.fields).map(([name, field]) => {
+      const query = field.selector?.trim();
+      const selector = !query || query === ":scope" || (!spec.from && /^(html|body)$/iu.test(query)) ? ":self" : query;
+      const attr = field.type === "href" ? "href" : field.type === "attr" ? field.attr : undefined;
+      return [name, { selector, ...(attr ? { attr } : {}) }];
+    }));
+    const scope = spec.multiple ? { multiple: true, ...(spec.from ? { from: spec.from } : {}) }
+      : spec.from ? { selector: spec.from } : {};
+    const job = await run("extract", { fields, ...scope, limit: Math.min(100, spec.limit), maxChars: Math.min(30_000, Math.max(256, req.maxChars ?? 6000)) });
+    if (!job.ok) return this.#failureResult(req.action, job);
+    const records = spec.multiple ? job.records : [job.record ?? {}];
+    if (!Array.isArray(records)) return actionFailed(req.action, "Invalid browser extraction response.");
+    return done({ count: records.length, records, ...(job.truncated === true ? { truncated: true } : {}),
+      ...(typeof job.cursorFound === "boolean" ? { cursorFound: job.cursorFound } : {}) });
   }
 
   async #handleAct(req: UserBrowserCallRequest): Promise<UserBrowserCallResult> {
@@ -924,8 +1008,16 @@ export class UserBrowserBackend {
       }
       case "evaluate": {
         if (!parity) return actionFailed(req.action, `evaluate requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
-        const job = await this.#pageJob(gate.control, record, "evaluate", { fn: request.fn }, req.taskId);
-        return done(job, { result: job.result, untrusted_content: true });
+        const job = await this.#pageJob(gate.control, record, "evaluate", { fn: request.fn }, req.taskId, req.timeoutMs);
+        if (!req.loginProbe || job.ok || job.error !== "EVAL_BLOCKED_BY_PAGE") return done(job, { result: job.result, untrusted_content: true });
+        const version = this.#connectedClients(gate.control).find(client => client.id === record.clientId)?.version;
+        if (!extensionAtLeast(version, "0.4.57")) return done(job);
+        const probe = await this.#pageJob(gate.control, record, "extract", { fields: {
+          password: { selector: "input[type=password]", attr: "type" },
+          code: { selector: 'input[autocomplete="one-time-code"]', attr: "autocomplete" }
+        } }, req.taskId, req.timeoutMs);
+        const fields = probe.record as { password?: unknown; code?: unknown } | undefined;
+        return done(probe, { result: { password: fields?.password != null, code: fields?.code != null } });
       }
       case "wait": {
         if (!parity) return actionFailed(req.action, `wait requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
@@ -957,6 +1049,9 @@ export class UserBrowserBackend {
     const located = await this.#locate(req.action, gate.control, req.targetId, req.profile);
     if (!located.ok) return located.result;
     const record = located.record;
+    if (req.temporary && (record.targetId !== req.targetId || record.temporary !== req.temporary)) {
+      return actionFailed(req.action, "The temporary tab changed before cleanup.");
+    }
     if (!this.#parity(gate.control, record.clientId)) {
       return actionFailed(req.action, `${req.action} requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
     }

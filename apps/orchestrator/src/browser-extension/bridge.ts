@@ -41,6 +41,7 @@ export type BrowserExtensionJobResult = { readonly ok: boolean; readonly [key: s
 
 export interface BrowserExtensionActOptions {
   readonly taskId?: string;
+  readonly readTimeoutMs?: number;
 }
 
 export interface BrowserExtensionTrustedClient {
@@ -1264,12 +1265,14 @@ export class BrowserExtensionBridge {
           job,
           this.#jobFailure(job, "BROWSER_TIMEOUT", "Verify an unknown operation; it will not be replayed.")
         ),
-        Math.max(
-          this.#options.jobTimeout ?? 45_000,
-          kind === "wait"
-            ? (Number(payload.timeMs) || 0) + (typeof payload.timeoutMs === "number" ? payload.timeoutMs : 30_000) + 15_000
-            : 0
-        )
+        options?.readTimeoutMs !== undefined && (kind === "evaluate" || kind === "extract")
+          ? Math.max(1, Math.min(this.#options.jobTimeout ?? 45_000, options.readTimeoutMs))
+          : Math.max(
+            this.#options.jobTimeout ?? 45_000,
+            kind === "wait"
+              ? (Number(payload.timeMs) || 0) + (typeof payload.timeoutMs === "number" ? payload.timeoutMs : 30_000) + 15_000
+              : 0
+          )
       );
       this.#jobs.set(job.id, job);
       this.#waiting.get(client.id)?.();

@@ -18,8 +18,6 @@ import {
   type BrowserCdpCommand,
   type BrowserElementQuery,
   type BrowserExtractSpec,
-  type BrowserPageText,
-  type BrowserPageTextSpec,
   type BrowserConsoleMessageSnapshot,
   type BrowserHttpRequestSummary,
   type BrowserKeyModifier,
@@ -36,6 +34,7 @@ import {
 import type { ArtifactStore } from "./artifact-store.js";
 import { ARXIV_ADAPTER_RECIPE, executeArxivSearch, prepareArxivSearch } from "./browser-arxiv-recipe.js";
 import { STACK_OVERFLOW_ADAPTER_RECIPE, StackOverflowPublicSearch, prepareStackOverflowSearch } from "./browser-stackoverflow-recipe.js";
+import { browserReadFailure, extensionPageText, readBrowserTab, type BrowserReadPage } from "./browser-page-read.js";
 import { BrowserResultCache, lintBrowserOutput, type BrowserResultSource } from "./browser-result-cache.js";
 import { EXTRA_PUBLIC_BROWSER_ADAPTER_BY_ID, EXTRA_PUBLIC_BROWSER_ADAPTERS } from "./browser-public-adapters.js";
 import { BrowserExperienceRecorder, BROWSER_EXPERIENCE_ACTIONS, browserExperienceSite, deferredBrowserRecipeIssue, suggestBrowserRecipes,
@@ -1004,6 +1003,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (input["target"] === "node") return this.#executeRemote(action, input, signal);
     const activeMode = this.#currentMode();
     assertUnifiedRoute(input, activeMode);
+    if (action === "read" && activeMode === "user-browser") return this.#executeRead(input, signal);
     const primary = activeMode === "user-browser" && !USER_BROWSER_BRIDGE_BYPASS_ACTIONS.has(action)
       ? await this.#executeUserBrowser(action, input)
       : await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureClickDownloads);
@@ -1425,100 +1425,103 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       ? READ_DEFAULT_CHARS
       : Math.max(1, Math.min(requiredInteger(input, "maxChars", 0, 200_000) || READ_DEFAULT_CHARS, READ_MAX_CHARS));
     const timeoutMs = input["timeoutMs"] === undefined ? undefined : requiredInteger(input, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS);
-    const spec: BrowserPageTextSpec = {
-      ...(selector === undefined ? {} : { selector }),
-      offset,
-      maxChars
+    const spec = { ...(selector === undefined ? {} : { selector }), offset, maxChars };
+    const mode = this.#currentMode();
+    const backend = mode === "user-browser" ? this.#userBrowser : undefined;
+    if (mode === "user-browser" && !backend) return browserError("read", {
+      errorCode: "BROWSER_RUNTIME_NOT_CONFIGURED", message: "The user browser extension is unavailable."
+    });
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      this.#assertSessionContext();
+      if (mode !== this.#currentMode()) throw new Error("The Browser backend changed during a page read.");
     };
-
-    const readTab = async (pageId: string): Promise<Record<string, unknown> & { readonly ok: boolean }> => {
-      let page: BrowserPageText = await this.#withPageReadLease(pageId, lease =>
-        this.#browser.readPageText(pageId, lease, spec, timeoutMs));
-      let unmatched = false;
-      if (page.ok && !page.found && selector !== undefined) {
-        unmatched = true;
-        page = await this.#withPageReadLease(pageId, lease =>
-          this.#browser.readPageText(pageId, lease, { offset, maxChars }, timeoutMs));
-      }
-      if (!page.ok) {
-        return { ok: false, url: page.url, message: page.error ?? "The page could not be read." };
-      }
-      const end = offset + page.text.length;
-      const hints: string[] = [];
-      if (unmatched) hints.push(`Selector "${selector}" matched no element; returned whole-page text.`);
-      if (!unmatched && page.length === 0) hints.push("No visible text on this page; use screenshot or snapshot.");
-      return {
-        ok: true,
-        url: page.url,
-        ...(page.title ? { title: page.title } : {}),
-        text: page.text,
-        chars: page.length,
-        ...(end < page.length ? { truncated: true, nextOffset: end } : {}),
-        ...(hints.length > 0 ? { hint: hints.join(" ") } : {})
-      };
-    };
-
-    const results: Array<Record<string, unknown> & { readonly ok: boolean }> = [];
-    if (addresses.length === 0) {
-      const pageId = this.#unifiedPageId(input);
-      results.push({ targetId: pageId, ...(await readTab(pageId)) });
-    } else {
-      const opened: Array<{ readonly url: string; readonly pageId?: string; readonly message?: string }> = [];
-      for (const address of addresses) {
-        signal?.throwIfAborted();
-        try {
-          let openedPageId: string | undefined;
-          await this.#openOwnedPage(address, label, page => {
-            openedPageId = page.id;
-            return this.#result("open", { tab: publicPage(page) });
-          });
-          opened.push(openedPageId !== undefined
-            ? { url: address, pageId: openedPageId }
-            : { url: address, message: "The page could not be opened." });
-        } catch (error) {
-          opened.push({ url: address, message: error instanceof Error ? error.message : String(error) });
+    const profile = optionalString(input, "profile", 256);
+    const scope = { ...(profile ? { profile } : {}), ...(this.#activeContext?.sessionId ? { taskId: this.#activeContext.sessionId } : {}) };
+    const readTab = (pageId: string, opened: boolean) => readBrowserTab({
+      spec, opened, signal, timeoutMs,
+      read: async (pageText, budget) => {
+        assertCurrent();
+        if (backend) {
+          const outcome = await backend.call({ action: "read", ...scope, targetId: pageId, pageText, timeoutMs: budget });
+          const text = extensionPageText(outcome, pageText.maxChars ?? READ_DEFAULT_CHARS);
+          if (isSecretPage(text.url)) throw new Error("Page reads are paused during private input.");
+          return text;
         }
-      }
+        return this.#withPageReadLease(pageId, lease => this.#browser.readPageText(pageId, lease, pageText, budget));
+      },
+      ...(!opened || keep ? { login: async (url: string) => {
+        assertCurrent();
+        return backend ? this.#detectUserBrowserLoginWall(pageId, url)
+          : this.#withLease(lease => this.#detectLoginWallWithLease(pageId, url, lease));
+      } } : {})
+    });
+
+    const results: BrowserReadPage[] = [];
+    if (!addresses.length) {
+      const pageId = backend ? requiredString(input, "targetId", 512) : this.#unifiedPageId(input);
+      results.push({ targetId: pageId, ...await readTab(pageId, false) });
+    } else {
+      const opened: Array<{ url: string; pageId?: string; failure?: BrowserReadPage }> = [];
+      const temporary = keep ? undefined : Symbol("transient browser read");
       try {
-        const readPages = await Promise.all(opened.map(async tab => {
-          if (tab.pageId === undefined) return { ok: false, requested: tab.url, message: tab.message ?? "The page could not be opened." };
+        for (const address of addresses) {
+          assertCurrent();
           try {
-            const page = await readTab(tab.pageId);
-            const record: Record<string, unknown> & { readonly ok: boolean } = {
-              ...(page["url"] === tab.url ? {} : { requested: tab.url }),
-              ...(keep ? { targetId: tab.pageId, ...(label === undefined ? {} : { label }) } : {}),
-              ...page
-            };
-            return record;
+            let pageId: string | undefined;
+            if (backend) {
+              const tab = await backend.call({ action: "open", ...scope, url: address, label, temporary });
+              if (!tab.ok) {
+                opened.push({ url: address, failure: browserReadFailure(tab) });
+                continue;
+              }
+              if (typeof tab.data?.["targetId"] === "string") pageId = tab.data["targetId"];
+            } else {
+              await this.#openOwnedPage(address, label, page => {
+                pageId = page.id;
+                return this.#result("open", { tab: publicPage(page) });
+              });
+            }
+            if (!pageId) throw new Error("The page could not be opened.");
+            opened.push({ url: address, pageId });
           } catch (error) {
-            return { ok: false, requested: tab.url, message: error instanceof Error ? error.message : String(error) };
+            opened.push({ url: address, failure: browserReadFailure(error) });
           }
-        }));
-        results.push(...readPages);
+        }
+        results.push(...await Promise.all(opened.map(async tab => {
+          if (!tab.pageId) return { requested: tab.url, ...(tab.failure ?? browserReadFailure(undefined)) };
+          const page = await readTab(tab.pageId, true);
+          return { ...(page["url"] === tab.url ? {} : { requested: tab.url }),
+            ...(keep ? { targetId: tab.pageId, ...(label ? { label } : {}) } : {}), ...page };
+        })));
       } finally {
         if (!keep) {
-          for (const tab of opened) {
-            if (tab.pageId !== undefined) {
-              await this.#closeOwnedPage(tab.pageId, () => this.#result("close", { closedTargetId: tab.pageId })).catch(() => undefined);
+          for (const [index, { pageId }] of opened.entries()) {
+            if (!pageId) continue;
+            try {
+              if (backend) {
+                const closed = await backend.call({ action: "close", ...scope, targetId: pageId, temporary });
+                if (!closed.ok) throw new Error(closed.message ?? "The temporary browser tab could not be closed.");
+              } else {
+                await this.#closeOwnedPage(pageId, () => this.#result("close", { closedTargetId: pageId }));
+              }
+            } catch (error) {
+              const page = results[index];
+              if (page) results[index] = { ...page, targetId: pageId, cleanupError: browserReadFailure(error)["message"] };
             }
           }
         }
       }
     }
-    const failed = results.filter(page => !page.ok).length;
-    const ok = failed < results.length;
-    if (!ok) {
-      return browserError("read", {
-        pages: results,
-        message: results.length === 1 && typeof results[0]?.["message"] === "string"
-          ? results[0]["message"]
-          : "All requested pages could not be read."
-      });
+    assertCurrent();
+    const failed = results.filter(page => !page.ok);
+    if (failed.length === results.length) {
+      const first = failed[0]!;
+      return browserError("read", { pages: results, errorCode: first["errorCode"],
+        ...(first["error"] ? { data: { error: first["error"], ...(first["reason"] !== undefined ? { reason: first["reason"] } : {}) } } : {}),
+        message: results.length === 1 ? first["message"] : "All requested pages could not be read." });
     }
-    return this.#result("read", {
-      ...(failed > 0 ? { failed } : {}),
-      pages: results
-    });
+    return this.#result("read", { ...(failed.length ? { failed: failed.length } : {}), pages: results });
   }
 
   async #executeBatch(
@@ -2833,6 +2836,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       action,
       ...(typeof input["profile"] === "string" ? { profile: input["profile"] } : {}),
       ...(typeof input["url"] === "string" ? { url: input["url"] } : {}),
+      ...(typeof input["timeoutMs"] === "number" ? { timeoutMs: input["timeoutMs"] } : {}),
+      ...(action === "extract" ? { extract: requiredRecord(input, "extract") as unknown as BrowserExtractSpec } : {}),
       ...(typeof input["targetId"] === "string" ? { targetId: input["targetId"] } : {}),
       ...(typeof input["label"] === "string" ? { label: input["label"] } : {}),
       ...(typeof input["limit"] === "number" ? { limit: input["limit"] } : {}),
@@ -2938,6 +2943,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       const checked = await this.#userBrowser.call({
         action: "act",
         targetId,
+        loginProbe: true, timeoutMs: 2_000,
         request: { kind: "evaluate", fn: LOGIN_WALL_FN, timeoutMs: 2_000 }
       });
       if (!checked.ok) return null;

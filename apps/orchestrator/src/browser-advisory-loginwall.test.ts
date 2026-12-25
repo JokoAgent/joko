@@ -274,6 +274,68 @@ describe("Browser D4-4B-B3: lintBrowserOutput, normalizeUnifiedBrowserArgs, logi
     expect((secretSnap.structuredContent as { data?: Record<string, unknown> }).data?.["loginWall"]).toBeUndefined();
   });
 
+  it("keeps typed extension failures, skips private handoffs, and closes only its transient read tabs", async () => {
+    const calls: UserBrowserCallRequest[] = [];
+    const call = vi.fn(async (req: UserBrowserCallRequest): Promise<UserBrowserCallResult> => {
+      calls.push(req);
+      const action = req.action;
+      if (action === "open") return { ok: true, action, data: { targetId: req.url?.includes("/one") ? "first" : "denied" } };
+      if (action === "close") return req.targetId === "first"
+        ? { ok: false, action, errorCode: "BROWSER_RUNTIME_ACTION_FAILED", message: "Tab owner changed." }
+        : { ok: true, action };
+      if (action === "act") return { ok: true, action, data: { result: { code: true } } };
+      if (action === "read" && req.targetId === "denied") return { ok: false, action, errorCode: "BROWSER_RUNTIME_ACTION_FAILED",
+        message: "Reading is blocked", data: { error: "POLICY_DENIED", reason: "This profile is blocked. ".repeat(36) } };
+      if (action === "read") return { ok: true, action, data: { result: {
+        ok: true, url: "https://example.test/one", title: "Short", readyState: "complete", length: 5, text: "Hello", found: true, capped: true
+      } } };
+      if (action === "extract") return { ok: true, action, data: { count: 1, records: [{ heading: "Example" }] } };
+      throw new Error("Unexpected action");
+    });
+    const { bridge } = createMockBridge({ activeMode: () => "user-browser", userBrowser: { call } as unknown as UserBrowserBackend });
+    const mixed = await bridge.callTool("browser", { action: "read", pages: ["https://example.test/one", "https://example.test/two"] });
+    expect(mixed.structuredContent).toMatchObject({ ok: true, data: { failed: 1, pages: [
+      { ok: true, text: "Hello", truncated: true, hint: expect.stringContaining("selector"), targetId: "first", cleanupError: "Tab owner changed." },
+      { ok: false, message: "Reading is blocked", error: "POLICY_DENIED", reason: "This profile is blocked. ".repeat(20) }
+    ] } });
+    expect(calls.filter(item => item.action === "close").map(item => item.targetId)).toEqual(["first", "denied"]);
+    expect(calls.filter(item => item.action === "act")).toHaveLength(0);
+    const denied = await bridge.callTool("browser", { action: "read", targetId: "denied" });
+    expect(denied).toMatchObject({ isError: true, structuredContent: { errorCode: "BROWSER_RUNTIME_ACTION_FAILED",
+      data: { error: "POLICY_DENIED", reason: "This profile is blocked. ".repeat(20) } } });
+    const kept = await bridge.callTool("browser", { action: "read", targetId: "first" });
+    expect(kept.structuredContent).toMatchObject({ data: { pages: [{ targetId: "first", loginWall: { fields: ["one-time-code"] } }] } });
+    markSecretEntered("https://example.test/one");
+    try {
+      expect((await bridge.callTool("browser", { action: "read", targetId: "first" })).isError).toBe(true);
+      expect(calls.filter(item => item.action === "act")).toHaveLength(1);
+    } finally { clearSecretPages(); }
+    const extracted = await bridge.callTool("browser", { action: "extract", targetId: "first", fields: { heading: "h1" } });
+    expect(extracted.structuredContent).toMatchObject({ ok: true, data: { records: [{ heading: "Example" }] } });
+    expect(calls.at(-1)).toMatchObject({ action: "extract", targetId: "first", extract: { fields: { heading: "h1" } } });
+    expect(calls.filter(item => item.action === "close")).toHaveLength(2);
+  });
+
+  it("closes earlier temporary tabs when opening another page is interrupted", async () => {
+    const abort = new AbortController();
+    const closed: string[] = [];
+    let opened = 0;
+    const call = vi.fn(async (req: UserBrowserCallRequest): Promise<UserBrowserCallResult> => {
+      if (req.action === "open") {
+        opened++;
+        abort.abort(new Error("Reading canceled"));
+        return { ok: true, action: req.action, data: { targetId: "temporary" } };
+      }
+      if (req.action === "close") closed.push(req.targetId!);
+      return { ok: true, action: req.action };
+    });
+    const { bridge } = createMockBridge({ activeMode: () => "user-browser", userBrowser: { call } as unknown as UserBrowserBackend });
+    await expect(bridge.callTool("browser", { action: "read", pages: ["https://one.test/", "https://two.test/"] },
+      abort.signal)).rejects.toThrow("Reading canceled");
+    expect(opened).toBe(1);
+    expect(closed).toEqual(["temporary"]);
+  });
+
   it("reports sameSiteTabs on open in local and user-browser modes while distinguishing user vs joko ownership", async () => {
     const { bridge } = createMockBridge({
       pages: [
