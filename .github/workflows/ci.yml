@@ -141,7 +141,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && inputs.scope == 'portable-settings' }}
         shell: bash
         run: |
-          pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts src/snapshot-tracker.test.ts src/driver-validation.test.ts src/runtime.test.ts
+          pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts src/snapshot-tracker.test.ts src/driver-validation.test.ts src/runtime.test.ts src/process-runner.test.ts src/recovery.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts src/computer-tool-bridge.test.ts
       - name: Check portable settings owners and previews
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
@@ -1120,7 +1120,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-executable.test.ts src/browser-settings.test.ts src/computer-tool-bridge.test.ts src/document-tool-provider.test.ts src/lsp-tool-bridge.test.ts src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/input-handoff/__tests__/session
-          pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts src/snapshot-tracker.test.ts src/driver-validation.test.ts src/runtime.test.ts
+          pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts src/snapshot-tracker.test.ts src/driver-validation.test.ts src/runtime.test.ts src/process-runner.test.ts src/recovery.test.ts
           pnpm --filter @joko/tool-android exec vitest run --reporter=verbose src/runtime.test.ts src/resolver.test.ts src/adb-adapter.test.ts src/provider.test.ts
       - name: Check operation replay, worker retirement and workspace initialization
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

@@ -31,7 +31,7 @@ describe("ComputerRuntime status", () => {
     }
     expect(runner.run).toHaveBeenLastCalledWith(expect.objectContaining({
       command: expect.stringMatching(/\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/iu),
-      timeoutMs: 3000, signal: abort.signal
+      timeoutMs: 3000, signal: abort.signal, systemPowerShellOnly: true
     }));
     abort.abort();
     await expect(runtime.windowsFocus(1, 2, abort.signal)).rejects.toMatchObject({ name: "AbortError" });

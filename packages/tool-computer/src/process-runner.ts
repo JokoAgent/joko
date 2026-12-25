@@ -1,3 +1,4 @@
+import { win32 } from "node:path";
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 
 export type ComputerHostPlatform = "darwin" | "win32" | "linux" | "unsupported";
@@ -20,6 +21,8 @@ export interface ComputerCommandRequest {
   ) => Promise<ComputerProcessActivitySample | undefined>;
   readonly onProcessActivity?: (sample: ComputerProcessActivitySample) => void;
   readonly killProcessTree?: boolean;
+  /** A system Win32 probe has no dependency on installed tools or user modules. */
+  readonly systemPowerShellOnly?: true;
 }
 
 export interface ComputerProcessActivitySample {
@@ -118,7 +121,8 @@ export class BoundedCommandRunner implements ComputerCommandRunner {
           detached: request.killProcessTree === true && this.#platform !== "win32",
           env: {
             ...safeComputerEnvironment(this.#environment, this.#platform),
-            ...safeComputerExtraEnvironment(request.extraEnvironment)
+            ...safeComputerExtraEnvironment(request.extraEnvironment),
+            ...(request.systemPowerShellOnly && this.#platform === "win32" ? powerShellPaths(request.command) : {})
           }
         });
       } catch {
@@ -239,6 +243,22 @@ export class BoundedCommandRunner implements ComputerCommandRunner {
       }));
     });
   }
+}
+
+function powerShellPaths(executable: string): Record<string, string> {
+  const home = win32.dirname(executable);
+  const system = win32.dirname(win32.dirname(home));
+  const root = win32.dirname(system);
+  if (!win32.isAbsolute(executable) || executable.includes(";")
+    || win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe").toLowerCase() !== executable.toLowerCase()) {
+    throw new TypeError("Expected the system Windows PowerShell executable.");
+  }
+  return {
+    PATH: [system, root, home].join(";"),
+    SYSTEMROOT: root,
+    WINDIR: root,
+    PSModulePath: win32.join(home, "Modules")
+  };
 }
 
 export function safeComputerEnvironment(

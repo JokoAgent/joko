@@ -7,6 +7,10 @@ export type WindowsFocusKind = "ordinary" | "password" | "unavailable";
 // thread from its editor, and the foreground desktop may belong to another app.
 const inspectFocus = String.raw`
 $ErrorActionPreference = 'Stop'
+# Resolve the system cmdlet directly. Command discovery can otherwise scan
+# unrelated packages before the bounded editor probe ever reaches Win32.
+$PSModuleAutoLoadingPreference = 'None'
+Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Utility.psd1'))
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -105,6 +109,7 @@ export async function inspectWindowsFocus(
     const result = await runner.run({
       command: win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
       arguments: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      systemPowerShellOnly: true,
       signal,
       timeoutMs: 3_000,
       maximumStdoutBytes: 128,

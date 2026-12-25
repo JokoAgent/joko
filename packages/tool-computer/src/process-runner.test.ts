@@ -64,6 +64,26 @@ describe("BoundedCommandRunner", () => {
     });
   });
 
+  it("starts a system probe with only the built-in PowerShell module and system search paths", async () => {
+    const child = new FakeChild();
+    const spawn = vi.fn<ComputerSpawn>(() => {
+      queueMicrotask(() => child.emit("close", 0, null));
+      return child as unknown as ChildProcess;
+    });
+    const runner = new BoundedCommandRunner({ platform: "win32", spawn, environment: {
+      PATH: "C:\\tools", PSModulePath: "C:\\users\\example\\extra", TEMP: "D:\\temp", TOKEN: "secret"
+    } });
+    const home = "D:\\Windows\\System32\\WindowsPowerShell\\v1.0";
+    await runner.run({ command: home + "\\powershell.exe", systemPowerShellOnly: true, timeoutMs: 3000 });
+    expect(spawn.mock.calls[0]![2].env).toEqual({
+      SYSTEMROOT: "D:\\Windows", WINDIR: "D:\\Windows", TEMP: "D:\\temp",
+      PATH: "D:\\Windows\\System32;D:\\Windows;" + home, PSModulePath: home + "\\Modules"
+    });
+    await expect(runner.run({ command: "powershell.exe", systemPowerShellOnly: true, timeoutMs: 3000 }))
+      .rejects.toMatchObject({ kind: "spawn" });
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
   it("kills a timed-out child and returns only bounded partial output", async () => {
     const child = new FakeChild();
     const runner = new BoundedCommandRunner({
