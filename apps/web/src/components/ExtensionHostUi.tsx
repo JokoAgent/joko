@@ -34,7 +34,7 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
   const active = enabled && sessionAccess?.role !== "guest" && !!activeProfile && connectionState === "connected"
     && !session?.archived && !session?.remoteWorkspace && snapshot.extensions.some(approvedHostUi);
   const owner = JSON.stringify([activeProfile?.id, activeProfile?.serverId, activeProfile?.deviceId, activeProfile?.origin,
-    activeProfile?.endpointPublicKey, connectionGeneration, session?.id, session?.generation, snapshot.extensionCatalogRevision.toString(10)]);
+    activeProfile?.endpointPublicKey, connectionGeneration, session?.id, session?.generation.toString(10), snapshot.extensionCatalogRevision.toString(10)]);
   const [verified, setVerified] = useState<{ owner: string; entries: readonly CatalogItem[] }>();
   const [selected, select] = useState<Selection>();
   const sessionId = session?.id;
