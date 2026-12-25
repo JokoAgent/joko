@@ -1013,6 +1013,23 @@ describe("BrowserToolBridgeProvider", () => {
     expect(browser.stop).toHaveBeenCalled();
   });
 
+  it("waits for all page conditions before a managed predicate without accepting a bare timeout", async () => {
+    const { bridge, browser, actions } = fixture();
+    const wait = (conditions: Record<string, unknown>) => bridge.callTool("browser", {
+      action: "act", targetId: "page-1", request: { kind: "wait", ...conditions }
+    });
+    vi.mocked(browser.evaluatePage).mockResolvedValueOnce(true);
+    const conditions = { selector: "#loaded", text: "Next item", textGone: "Loading", loadState: "domcontentloaded", timeMs: 850 };
+    const fn = "() => document.readyState === 'complete'";
+    await expect(wait({ ...conditions, fn })).resolves.toMatchObject({ structuredContent: { data: { ready: true } } });
+    expect(actions).toEqual([{ type: "wait", selector: "#loaded", text: "Next item", textGone: "Loading", loadState: "domcontentloaded", timeoutMs: 850 }]);
+    expect(vi.mocked(browser.act).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(browser.evaluatePage).mock.invocationCallOrder[0]!);
+    await expect(wait({ timeoutMs: 100 })).rejects.toThrow(/condition/u);
+    await expect(wait({ ...conditions, fn: "() => document.cookie" })).rejects.toThrow(/credential/iu);
+    expect(actions).toHaveLength(1);
+    expect(browser.evaluatePage).toHaveBeenCalledOnce();
+  });
+
   it("saves, discovers, and executes validated reusable browser recipes", async () => {
     const { bridge, actions, knowledge } = fixture();
     const recipeDraft = {

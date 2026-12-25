@@ -535,7 +535,7 @@ export type BrowserAction =
   | { readonly type: "hotkey"; readonly key: string; readonly modifiers?: readonly BrowserKeyModifier[]; readonly selector?: string }
   | { readonly type: "scroll"; readonly deltaX: number; readonly deltaY: number }
   | { readonly type: "resize"; readonly width: number; readonly height: number }
-  | { readonly type: "wait"; readonly milliseconds?: number; readonly selector?: string; readonly url?: string; readonly textGone?: string; readonly loadState?: "load" | "domcontentloaded" | "networkidle"; readonly timeoutMs?: number }
+  | { readonly type: "wait"; readonly milliseconds?: number; readonly selector?: string; readonly url?: string; readonly text?: string; readonly textGone?: string; readonly loadState?: "load" | "domcontentloaded" | "networkidle"; readonly timeoutMs?: number }
   | { readonly type: "select"; readonly selector: string; readonly value?: string; readonly values?: readonly string[] }
   | { readonly type: "upload"; readonly selector: string; readonly paths: readonly string[] }
   | { readonly type: "back" }
@@ -1961,13 +1961,16 @@ export class BrowserProvider {
         break;
       case "wait":
         if (safeAction.milliseconds !== undefined) await page.waitForTimeout(safeAction.milliseconds);
+        if (safeAction.text !== undefined) {
+          await page.getByText(safeAction.text).first().waitFor({ state: "visible", timeout: safeAction.timeoutMs });
+        }
+        if (safeAction.textGone !== undefined) {
+          await page.getByText(safeAction.textGone).first().waitFor({ state: "hidden", timeout: safeAction.timeoutMs });
+        }
         if (safeAction.selector !== undefined) {
-          await page.locator(safeAction.selector).waitFor({ state: "visible", timeout: safeAction.timeoutMs });
+          await page.locator(safeAction.selector).first().waitFor({ state: "visible", timeout: safeAction.timeoutMs });
         }
         if (safeAction.url !== undefined) await page.waitForURL(safeAction.url, { timeout: safeAction.timeoutMs });
-        if (safeAction.textGone !== undefined) {
-          await page.getByText(safeAction.textGone, { exact: true }).waitFor({ state: "hidden", timeout: safeAction.timeoutMs });
-        }
         if (safeAction.loadState !== undefined) {
           await page.waitForLoadState(safeAction.loadState, { timeout: safeAction.timeoutMs });
         }
@@ -3231,6 +3234,9 @@ function validateAndCopyBrowserAction(action: BrowserAction): BrowserAction {
       }),
       ...(action.selector === undefined ? {} : { selector: validateSelector(action.selector) }),
       ...(action.url === undefined ? {} : { url: validateBoundedString(action.url, "Browser wait URL pattern", 8_192) }),
+      ...(action.text === undefined ? {} : {
+        text: validateBoundedString(action.text, "Browser wait text", MAXIMUM_ACTION_TEXT_LENGTH)
+      }),
       ...(action.textGone === undefined ? {} : {
         textGone: validateBoundedString(action.textGone, "Browser wait text", MAXIMUM_ACTION_TEXT_LENGTH)
       }),
@@ -3239,7 +3245,9 @@ function validateAndCopyBrowserAction(action: BrowserAction): BrowserAction {
         timeoutMs: validateIntegerInRange(action.timeoutMs, "Browser wait timeout", 1, MAXIMUM_WAIT_MILLISECONDS)
       })
       } as const;
-      if (Object.keys(safe).length === 1) throw new TypeError("Browser wait requires at least one condition.");
+      if (Object.keys(safe).every(key => key === "type" || key === "timeoutMs")) {
+        throw new TypeError("Browser wait requires at least one condition.");
+      }
       return safe;
     }
   case "select":
@@ -4247,6 +4255,12 @@ function validateBundledRecipeEvaluateSource(value: string): string {
     throw new Error("Browser bundled recipe cannot access storage or dynamic-code surfaces.");
   }
   return source;
+}
+
+/** Serialize the validated read plan, never the caller's source, for an extension page. */
+export function browserReadFunction(source: string): string {
+  const expression = compileBrowserRead(validateBoundedString(source, "Browser evaluate source", MAXIMUM_EVALUATE_SOURCE_LENGTH));
+  return `() => (${readVisiblePage.toString()})(JSON.parse(${JSON.stringify(JSON.stringify(expression))}))`;
 }
 
 export function validateBrowserEvaluateSource(value: string): string {

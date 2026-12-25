@@ -1848,34 +1848,48 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           height: requiredInteger(request, "height", 1, MAXIMUM_VIEWPORT_EDGE)
         });
       case "wait": {
-        if (request["fn"] !== undefined) {
-          const timeout = request["timeoutMs"] === undefined
-            ? 10_000
-            : requiredInteger(request, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS);
-          const started = Date.now();
-          while (true) {
-            signal?.throwIfAborted();
-            const ready = await this.#withPageReadLease(pageId, (lease) => this.#browser.evaluatePage(
-              pageId, lease, requiredString(request, "fn", 64 * 1024), Math.min(2_000, timeout)
-            ));
-            if (ready === true) return this.#result("act", { kind, ready: true });
-            if (Date.now() - started >= timeout) throw new Error("Browser wait predicate timed out.");
-            await delay(100, signal);
-          }
-        }
-        return this.#unifiedActResult("act", { targetId: pageId }, {
-          type: "wait",
+        const epoch = this.#syncResultEpoch();
+        const current = () => {
+          signal?.throwIfAborted();
+          this.#assertPageContext(pageId);
+          if (this.#syncResultEpoch() !== epoch) throw new Error("The Browser source changed during the wait.");
+        };
+        const fn = request["fn"] === undefined ? undefined
+          : validateBrowserEvaluateSource(requiredString(request, "fn", 64 * 1024));
+        const timeoutMs = request["timeoutMs"] === undefined ? undefined
+          : requiredInteger(request, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS);
+        const conditions = {
           ...(request["timeMs"] === undefined ? {} : { milliseconds: requiredInteger(request, "timeMs", 0, MAXIMUM_WAIT_MILLISECONDS) }),
           ...(request["selector"] === undefined ? {} : { selector: requiredString(request, "selector", 4_096) }),
           ...(request["url"] === undefined ? {} : { url: requiredString(request, "url", 8_192) }),
+          ...(request["text"] === undefined ? {} : { text: requiredString(request, "text", MAXIMUM_ACTION_TEXT_LENGTH) }),
           ...(request["textGone"] === undefined ? {} : { textGone: requiredString(request, "textGone", MAXIMUM_ACTION_TEXT_LENGTH) }),
           ...(request["loadState"] === undefined ? {} : {
             loadState: requiredEnum(request, "loadState", ["load", "domcontentloaded", "networkidle"] as const)
-          }),
-          ...(request["timeoutMs"] === undefined ? {} : {
-            timeoutMs: requiredInteger(request, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS)
           })
-        });
+        };
+        if (Object.keys(conditions).length > 0) {
+          const result = await this.#withPageReadLease(pageId, async lease => this.#result("act", {
+            page: publicPage(await this.#browser.act(pageId, lease, {
+              type: "wait", ...conditions, ...(timeoutMs === undefined ? {} : { timeoutMs })
+            }))
+          }));
+          current();
+          if (fn === undefined) return result;
+        } else if (fn === undefined) throw new Error("Browser wait requires at least one condition.");
+        const deadline = Date.now() + (timeoutMs ?? 10_000);
+        do {
+          current();
+          const ready = await this.#withPageReadLease(pageId, lease => this.#browser.evaluatePage(
+            pageId, lease, fn, Math.max(1, Math.min(2_000, deadline - Date.now()))
+          ));
+          current();
+          if (ready) return this.#result("act", { kind, ready: true });
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          await delay(Math.min(100, remaining), signal);
+        } while (Date.now() < deadline);
+        throw new Error("Browser wait predicate timed out.");
       }
       case "scroll": {
         const timeout = optionalInteger(request, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS) ?? optionalInteger(input, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS);

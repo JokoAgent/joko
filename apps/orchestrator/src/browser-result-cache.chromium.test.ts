@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { BrowserProvider } from "@joko/tool-browser";
+import { BrowserProvider, browserReadFunction } from "@joko/tool-browser";
 import { BrowserTransferState, TransferDirection } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { expect, it } from "vitest";
@@ -36,6 +36,37 @@ it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("checks only the presence of log
     expect(await provider.inspectLoginFields(page.id, lease)).toEqual({ password: false, code: false });
     await provider.releaseAgentLease(lease);
     await expect(provider.inspectLoginFields(page.id, lease)).rejects.toThrow();
+  } finally {
+    await provider.stop();
+    await native.close();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("requires visible text and the original read predicate in the same tab", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-browser-wait-"));
+  const native = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  const context = await native.newContext();
+  const url = "https://wait.example.test/start";
+  await context.route(url, route => route.fulfill({ contentType: "text/html",
+    body: '<title>Ready</title><p class="step">Step one</p><p class="step">Step two</p>' }));
+  const provider = new BrowserProvider({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!,
+    profileDirectories: { sidebar: join(root, "sidebar"), external: join(root, "external") }, targetMode: "sidebar",
+    downloadDirectory: join(root, "downloads"), uploadRoots: [root], launchPersistentContext: async () => context });
+  const bridge = new BrowserToolBridgeProvider({ browser: provider, transfers: {} as BrowserTransferCoordinator, artifacts: {} as ArtifactStore });
+  try {
+    await provider.start();
+    const lease = provider.acquireAgentLease("verify-wait");
+    const page = await provider.createPage(lease, url);
+    await provider.releaseAgentLease(lease);
+    const original = context.pages().find(candidate => candidate.url() === url)!;
+    const fn = "() => document.title === 'Ready'";
+    expect(await original.evaluate(`(${browserReadFunction(fn)})()`)).toBe(true);
+    const wait = (text: string, timeoutMs: number) => bridge.callTool("browser", {
+      action: "act", targetId: page.id, request: { kind: "wait", text, selector: ".step", fn, timeoutMs }
+    });
+    await expect(wait("Step one", 2000)).resolves.toMatchObject({ structuredContent: { data: { ready: true } } });
+    await expect(wait("not visible", 200)).rejects.toThrow(/timeout/iu);
   } finally {
     await provider.stop();
     await native.close();

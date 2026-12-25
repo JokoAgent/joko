@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { isWithin } from "@joko/core/policy";
-import { browserScrollReceipt, DEFAULT_BROWSER_SCROLL_PIXELS, resolveBrowserScroll, readBrowserDocumentText, extractBrowserDocument,
+import { browserReadFunction, browserScrollReceipt, DEFAULT_BROWSER_SCROLL_PIXELS, resolveBrowserScroll, readBrowserDocumentText, extractBrowserDocument,
   validateExtractSpec, type BrowserPageTextSpec, type BrowserExtractResult, type BrowserExtractSpec } from "@joko/tool-browser";
 import { isSecretPage } from "../input-handoff/secretTaint.js";
 
@@ -261,7 +261,7 @@ export class UserBrowserBackend {
       if (!current()) return actionFailed(request.action, "Browser authority changed.", "BROWSER_RUNTIME_UNAVAILABLE");
       const disconnectedMessage = this.#needsConnection(request) ? await this.#ensureConnected(request, current) : undefined;
       if (!current()) return actionFailed(request.action, "Browser plugin changed or the request was cancelled.", "BROWSER_RUNTIME_UNAVAILABLE");
-      const result = await this.#dispatch(request, disconnectedMessage);
+      const result = await this.#dispatch(request, current, disconnectedMessage);
       if (!current()) return actionFailed(request.action, "Browser plugin changed. Check the page before retrying.", "BROWSER_RUNTIME_UNAVAILABLE");
       this.#noteSessionTab(request, result);
       return result;
@@ -634,7 +634,7 @@ export class UserBrowserBackend {
     taskId?: string,
     readTimeoutMs?: number
   ): Promise<BrowserExtensionJobResult> {
-    const readsPage = ["extract", "evaluate", "text", "content", "requests", "responseBody", "console", "scroll"].includes(kind);
+    const readsPage = ["extract", "evaluate", "text", "content", "requests", "responseBody", "console", "scroll", "wait"].includes(kind);
     const restricted = (url: string) => readsPage && (isSecretPage(url) || isSecretPage(record.url));
     const blocked = { ok: false, error: "PRIVATE_INPUT", message: "Page reads are paused during private input." };
     if (restricted(record.url)) return blocked;
@@ -691,7 +691,7 @@ export class UserBrowserBackend {
     return { ok: true, record };
   }
 
-  async #dispatch(req: UserBrowserCallRequest, disconnectedMessage?: string): Promise<UserBrowserCallResult> {
+  async #dispatch(req: UserBrowserCallRequest, current: () => boolean, disconnectedMessage?: string): Promise<UserBrowserCallResult> {
     switch (req.action) {
       case "status": return this.#handleStatus(req, false);
       case "doctor": return this.#handleStatus(req, true);
@@ -704,7 +704,7 @@ export class UserBrowserBackend {
       case "snapshot": return this.#handleSnapshot(req);
       case "read":
       case "extract": return this.#handleDocumentRead(req);
-      case "act": return this.#handleAct(req);
+      case "act": return this.#handleAct(req, current);
       case "focus":
       case "close":
       case "screenshot":
@@ -1021,7 +1021,7 @@ export class UserBrowserBackend {
       ...(typeof job.cursorFound === "boolean" ? { cursorFound: job.cursorFound } : {}) });
   }
 
-  async #handleAct(req: UserBrowserCallRequest): Promise<UserBrowserCallResult> {
+  async #handleAct(req: UserBrowserCallRequest, current: () => boolean): Promise<UserBrowserCallResult> {
     const request = req.request;
     if (!request || typeof request.kind !== "string") {
       return actionFailed(req.action, "act requires request.kind.", "BROWSER_RUNTIME_INVALID_REQUEST");
@@ -1140,16 +1140,37 @@ export class UserBrowserBackend {
       }
       case "wait": {
         if (!parity) return actionFailed(req.action, `wait requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
-        const job = await this.#pageJob(gate.control, record, "wait", {
+        const timeout = request.timeoutMs ?? req.timeoutMs ?? 30_000;
+        if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 30_000) {
+          return actionFailed(req.action, "Provide a wait timeout from 1 to 30000 ms.", "BROWSER_RUNTIME_INVALID_REQUEST");
+        }
+        const predicate = request.fn === undefined ? undefined : browserReadFunction(typeof request.fn === "string" ? request.fn : "");
+        const conditions = {
           ...(request.selector ? { selector: request.selector } : {}),
-          ...(typeof request.text === "string" ? { text: request.text } : {}),
+          ...(request.text ? { text: request.text } : {}),
           ...(request.textGone ? { textGone: request.textGone } : {}),
           ...(request.url ? { urlIncludes: request.url } : {}),
           ...(request.loadState ? { loadState: request.loadState } : {}),
-          ...(typeof request.timeMs === "number" ? { timeMs: request.timeMs } : {}),
-          ...(typeof request.timeoutMs === "number" ? { timeoutMs: request.timeoutMs } : {})
-        }, req.taskId);
-        return done(job);
+          ...(typeof request.timeMs === "number" ? { timeMs: request.timeMs } : {})
+        };
+        const now = this.#options.now ?? Date.now;
+        const started = now();
+        if (Object.keys(conditions).length > 0) {
+          const job = await this.#pageJob(gate.control, record, "wait", { ...conditions, timeoutMs: timeout }, req.taskId);
+          if (!job.ok || !predicate) return done(job, { waitedMs: now() - started });
+        } else if (!predicate) {
+          return actionFailed(req.action, "Browser wait requires at least one condition.", "BROWSER_RUNTIME_INVALID_REQUEST");
+        }
+        const deadline = now() + timeout;
+        while (now() < deadline) {
+          if (!current()) return actionFailed(req.action, "Browser authority changed.", "BROWSER_RUNTIME_UNAVAILABLE");
+          const job = await this.#pageJob(gate.control, record, "evaluate", { fn: predicate }, req.taskId, Math.max(1, deadline - now()));
+          if (!job.ok) return this.#failureResult(req.action, job);
+          if (job.result) return done(job, { waitedMs: now() - started, result: job.result, untrusted_content: true });
+          if (now() >= deadline || !current()) break;
+          await sleep(Math.min(250, deadline - now()));
+        }
+        return actionFailed(req.action, "Browser wait predicate timed out.");
       }
       case "close": {
         if (!parity) return actionFailed(req.action, `close requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");

@@ -32,6 +32,7 @@ interface RecordedOperation {
 
 class PrimitiveLocator {
   constructor(readonly page: PrimitivePage, readonly selector: string) {}
+  first(): PrimitiveLocator { return this; }
 
   async click(options?: { readonly button?: string }): Promise<void> {
     this.page.operations.push({ kind: "click", selector: this.selector, button: options?.button ?? "left" });
@@ -505,7 +506,7 @@ describe("BrowserProvider action primitives", () => {
         type: "type", selector: "#query", text: "gradual", slowly: true, delayMs: 25
       });
       await value.provider.act(value.pageId, value.lease, {
-        type: "wait", selector: ".ready", url: "**/done", textGone: "Loading", loadState: "networkidle", timeoutMs: 2_000
+        type: "wait", selector: ".ready", url: "**/done", text: "Next item", textGone: "Loading", loadState: "networkidle", timeoutMs: 2_000
       });
       await value.provider.act(value.pageId, value.lease, {
         type: "select", selector: "#choices", values: ["one", "two"]
@@ -516,9 +517,10 @@ describe("BrowserProvider action primitives", () => {
         { kind: "clickCoords", width: 42, height: 84, button: "middle", clickCount: 2 },
         { kind: "fill", selector: "#query", text: "" },
         { kind: "pressSequentially", selector: "#query", text: "gradual", milliseconds: 25 },
+        { kind: "waitFor", selector: "text=Next item" },
+        { kind: "waitFor", selector: "text=Loading" },
         { kind: "waitFor", selector: ".ready" },
         { kind: "waitForURL", url: "**/done" },
-        { kind: "waitFor", selector: "text=Loading" },
         { kind: "waitForLoadState", key: "networkidle" },
         { kind: "select", selector: "#choices", text: ["one", "two"] },
         { kind: "forward" }

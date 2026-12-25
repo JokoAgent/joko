@@ -382,6 +382,45 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     expect(await polled.json()).toMatchObject({ job: null });
   });
 
+  it("waits for all page conditions before evaluating a bounded predicate in the original tab", async () => {
+    const { getPageControl, bridge, extensionId, nativeToken } = testControl();
+    const ext = await connectExtension(bridge, { extensionId, nativeToken });
+    let count = 0, revoked = false, now = 0;
+    const url = "https://example.test/loaded";
+    const backend = new UserBrowserBackend({ getPageControl, now: () => now });
+    const dispatch = vi.spyOn(bridge, "act").mockImplementation(async action => {
+      if (action === "open") return { ok: true, url, tabId: 7 };
+      if (action === "wait") return { ok: true, url };
+      return { ok: true, url, result: ++count === 2 ? "ready" : false };
+    });
+    const targetId = (await backend.call({ action: "open", url })).data!.targetId as string;
+    const check = () => { if (revoked) throw new Error("Permission changed."); };
+    const wait = (conditions: Record<string, unknown>) => backend.call({
+      action: "act", taskId: "original-task", targetId, request: { kind: "wait", ...conditions }
+    }, check);
+    const fn = "() => document.title";
+    const conditions = { selector: "#next", text: "Next item", textGone: "Loading", loadState: "load", timeoutMs: 1800 };
+    dispatch.mockClear();
+    expect(await wait({ fn, ...conditions })).toMatchObject({ ok: true, data: { kind: "wait", targetId, result: "ready" } });
+    expect(dispatch.mock.calls.map(([kind]) => kind)).toEqual(["wait", "evaluate", "evaluate"]);
+    expect(dispatch.mock.calls[0]![1]).toMatchObject(conditions);
+    for (const [, payload, options] of dispatch.mock.calls) {
+      expect(payload).toMatchObject({ browser: ext.clientId, tabId: 7 });
+      expect(options).toMatchObject({ taskId: "original-task", originalClient: { boot: ext.bootId } });
+    }
+    dispatch.mockClear();
+    expect((await wait({ timeoutMs: 250 })).ok).toBe(false);
+    expect((await wait({ ...conditions, fn: "() => document.cookie" })).ok).toBe(false);
+    expect(dispatch).not.toHaveBeenCalled();
+    dispatch.mockImplementationOnce(async () => { now += 501; return { ok: true, result: false }; });
+    expect(await wait({ fn, timeoutMs: 500 })).toMatchObject({ ok: false, message: expect.stringMatching(/timed out/iu) });
+    expect(dispatch.mock.calls.map(([kind]) => kind)).toEqual(["evaluate"]);
+    dispatch.mockClear();
+    dispatch.mockImplementationOnce(async () => { revoked = true; return { ok: true }; });
+    expect((await wait({ fn, ...conditions })).ok).toBe(false);
+    expect(dispatch.mock.calls.map(([kind]) => kind)).toEqual(["wait"]);
+  });
+
   it("limits extension error details and gives a non-retryable debugger capability explanation", async () => {
     const { getPageControl, bridge, extensionId, nativeToken } = testControl();
     const ext = await connectExtension(bridge, { extensionId, nativeToken });
