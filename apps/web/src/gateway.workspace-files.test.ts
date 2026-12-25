@@ -626,7 +626,7 @@ describe("formal Workspace Files gateway", () => {
               turnId: "turn-old",
               completeBaseline: true,
               changes: [{ relativePath: "report.txt", kind: FileChangeKind.UPDATED, diff: {
-                relativePath: "report.txt", source: GitDiffSource.TURN_SET, status: GitFileStatus.MODIFIED,
+                relativePath: "report.txt", source: GitDiffSource.TURN_SET, status: GitFileStatus.MODIFIED, oldMode: "100644", newMode: "100755",
                 hunks: [{ oldStart: 1, oldCount: 1, newStart: 1, newCount: 1, lines: [
                   { kind: DiffLineKind.REMOVED, oldLine: 1, text: "one" },
                   { kind: DiffLineKind.ADDED, newLine: 1, text: "two" }
@@ -641,7 +641,7 @@ describe("formal Workspace Files gateway", () => {
     await expect(gateway.listWorkspaceChangeSets("workspace-1", "session-1")).resolves.toMatchObject([
       { id: "change-new", runId: "run-new" },
       { id: "change-old", runId: "run-old", changes: [{ path: "report.txt", kind: "updated", diff: {
-        source: "turnSet", evidenceId: "change-old:0", text: "@@ -1,1 +1,1 @@\n-one\n+two"
+        source: "turnSet", evidenceId: "change-old:0", oldMode: "100644", newMode: "100755", text: "@@ -1,1 +1,1 @@\n-one\n+two"
       } }] }
     ]);
     expect(tokens).toEqual(["", "change-page-2"]);

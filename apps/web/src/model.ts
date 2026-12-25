@@ -2840,6 +2840,8 @@ export type WorkspaceReviewSourceView = WorkspaceReviewGitSourceView | "lastTurn
 
 export interface WorkspaceFileDiffView {
   readonly path: string;
+  readonly oldMode?: string;
+  readonly newMode?: string;
   readonly oldPath?: string;
   readonly source: WorkspaceReviewGitSourceView | "turnSet" | "unspecified";
   readonly evidenceId?: string;

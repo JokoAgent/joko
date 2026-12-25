@@ -6,6 +6,7 @@ import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "
 import { WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES, reviewImageRasterMimeByExtension, workspaceEntryAbsentRevision, workspaceFileMetadataRevision as metadataFileRevision } from "@joko/contracts";
 import { JokoError, type RemoteWorkspaceBinding } from "@joko/core";
 import { workspaceGitArguments, workspaceGitEnvironment } from "./workspace-git-process.js";
+import { gitTypeChangePath } from "./git-patch-paths.js";
 import { isWithin } from "@joko/core/policy";
 import createIgnore from "ignore";
 import { isSensitiveCredentialPath } from "./hosted-agent-credential-paths.js";
@@ -2168,7 +2169,7 @@ export class WorkspaceService {
       if (raw === "" && input.source === "unstaged") {
         raw = await this.#readUntrackedDiff(workspace, [path], ignoreWhitespace);
       }
-      const filePatch = selectDiffFilePatch(raw);
+      const filePatch = selectDiffFilePatch(raw, path);
       const reverse = input.action !== "stage";
       const patch = input.target === "hunk" ? selectDiffHunkPatch(filePatch, input.hunkIndex ?? -1, reverse) : filePatch;
       const applyArgs = ["apply", "--whitespace=nowarn"];
@@ -4760,9 +4761,11 @@ function uniquePaths(oldPath: string | undefined, path: string): readonly string
   return [...new Set([oldPath, path].filter((value): value is string => value !== undefined && value !== ""))];
 }
 
-export function selectDiffFilePatch(raw: string): string {
-  const fileCount = raw.split("\n").filter((line) => line.startsWith("diff --git ")).length;
-  if (fileCount !== 1) {
+export function selectDiffFilePatch(raw: string, path?: string): string {
+  const lines = raw.split("\n");
+  const starts = lines.flatMap((line, index) => line.startsWith("diff --git ") ? [index] : []);
+  const typeChange = starts.length === 2 && path !== undefined && gitTypeChangePath(lines, starts[0]!, starts[1]!) === path;
+  if (starts.length !== 1 && !typeChange) {
     throw new WorkspaceGitReviewError("The selected file diff is stale or ambiguous.", "stale");
   }
   return raw.endsWith("\n") ? raw : `${raw}\n`;
@@ -4773,6 +4776,9 @@ export function selectDiffHunkPatch(raw: string, hunkIndex: number, reverse = fa
   const lines = raw.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
     if (lines[index]?.startsWith("diff --git ") === true) fileStarts.push(index);
+  }
+  if (lines.some(line => /^(?:deleted file mode |old mode |new mode |(?:rename|copy) from |new file mode 160000$|index [a-f0-9]+\.\.[a-f0-9]+ 160000$)/u.test(line))) {
+    throw new WorkspaceGitReviewError("This Git change requires a whole-file action.", "unsupported");
   }
   if (fileStarts.length !== 1) {
     throw new WorkspaceGitReviewError("The selected file diff is stale or ambiguous.", "stale");

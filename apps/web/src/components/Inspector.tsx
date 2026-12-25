@@ -3153,6 +3153,9 @@ function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, 
   const stageable = file.source === "unstaged" && canStage;
   const unstageable = file.source === "staged" && canUnstage;
   const revertable = file.source === "unstaged" && canRevert;
+  const modeChanged = file.oldMode !== undefined && file.newMode !== undefined && file.oldMode !== file.newMode;
+  const wholeFileOnly = modeChanged || file.oldMode === "160000" || file.newMode === "160000"
+    || file.status === "deleted" || file.status === "renamed" || file.status === "conflicted";
   const showMarkdownPreview = isReviewMarkdownPath(file.path) && file.status !== "deleted" && !file.binary && onLoadMarkdown !== undefined;
   const historicalMarkdown = file.source === "turnSet";
   const markdownUnavailable = historicalMarkdown ? t("workspace.reviewHistoricalMarkdownUnavailable") : undefined;
@@ -3162,7 +3165,8 @@ function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, 
     && file.source !== "turnSet"
     && file.source !== "unspecified";
   return <details className="workspace-review-file" open={expanded}>
-    <summary aria-expanded={expanded} onClick={(event) => { event.preventDefault(); onExpandedChange(!expanded); }}><FileDiff aria-hidden="true" /><strong>{file.oldPath === undefined || file.oldPath === file.path ? file.path : `${file.oldPath} → ${file.path}`}</strong><span className="review-diff-stats"><i>+{additions}</i><b>−{deletions}</b></span>{file.patchOmitted === true && <Pill tone="warning">{file.omittedLineCount !== undefined && file.omittedLineCount > 0 ? t("workspace.diffOmittedLinesShort", { count: file.omittedLineCount }) : t("workspace.diffFileOmitted")}</Pill>}{file.source !== "unspecified" && <Pill tone={file.source === "staged" ? "success" : file.source === "branch" || file.source === "commit" ? "accent" : "warning"}>{sourceLabel}</Pill>}<Pill tone={file.status === "conflicted" ? "danger" : "warning"}>{file.status ?? "changed"}</Pill></summary>
+    <summary aria-expanded={expanded} onClick={(event) => { event.preventDefault(); onExpandedChange(!expanded); }}><FileDiff aria-hidden="true" /><strong>{file.oldPath === undefined || file.oldPath === file.path ? file.path : `${file.oldPath} → ${file.path}`}</strong><span className="review-diff-stats"><i>+{additions}</i><b>−{deletions}</b></span>{modeChanged && <code>{file.oldMode} → {file.newMode}</code>}{file.patchOmitted === true && <Pill tone="warning">{file.omittedLineCount !== undefined && file.omittedLineCount > 0 ? t("workspace.diffOmittedLinesShort", { count: file.omittedLineCount }) : t("workspace.diffFileOmitted")}</Pill>}{file.source !== "unspecified" && <Pill tone={file.source === "staged" ? "success" : file.source === "branch" || file.source === "commit" ? "accent" : "warning"}>{sourceLabel}</Pill>}<Pill tone={file.status === "conflicted" ? "danger" : "warning"}>{file.status ?? "changed"}</Pill></summary>
+    {expanded && wholeFileOnly && (stageable || unstageable || revertable) && <p className="muted review-binary-notice">{t("workspace.reviewWholeFileOnly")}</p>}
     {(stageable || unstageable || revertable || showMarkdownPreview || (canImagePreview && isPreviewableReviewImageDiff(file) && onLoadImage !== undefined)) && <div className="review-file-preview-actions">
       {stageable && <Button tone="ghost" disabled={pendingHunkKey !== undefined} onClick={() => onDiffAction?.(file, "file", undefined, "stage")}><Plus aria-hidden="true" />{t("workspace.reviewStageFile")}</Button>}
       {unstageable && <Button tone="ghost" disabled={pendingHunkKey !== undefined} onClick={() => onDiffAction?.(file, "file", undefined, "unstage")}><Minus aria-hidden="true" />{t("workspace.reviewUnstageFile")}</Button>}
@@ -3193,7 +3197,7 @@ function WorkspaceReviewFile({ file, t, viewMode, wordWrap, wordDiff, expanded, 
         </div>
         : file.hunks.length === 0
           ? <p className="muted review-binary-notice">{t("timeline.noTextDiff")}</p>
-          : <ReviewFileHunks file={file} t={t} viewMode={viewMode} wordWrap={wordWrap} wordDiff={wordDiff} stageable={stageable} unstageable={unstageable} revertable={revertable} pending={pendingHunkKey !== undefined} onDiffAction={onDiffAction} />)}
+          : <ReviewFileHunks file={file} t={t} viewMode={viewMode} wordWrap={wordWrap} wordDiff={wordDiff} stageable={stageable && !wholeFileOnly} unstageable={unstageable && !wholeFileOnly} revertable={revertable && !wholeFileOnly} pending={pendingHunkKey !== undefined} onDiffAction={onDiffAction} />)}
   </details>;
 }
 

@@ -1,5 +1,16 @@
 const DIFF_HEADER = "diff --git ";
 
+/** Git prints a blob-to-link (or gitlink) conversion as a deletion followed by an addition. */
+export function gitTypeChangePath(lines: readonly string[], deleted: number, added: number): string | undefined {
+  const before = /^deleted file mode ([0-7]{6})$/u.exec(lines[deleted + 1] ?? "")?.[1];
+  const after = /^new file mode ([0-7]{6})$/u.exec(lines[added + 1] ?? "")?.[1];
+  if (!before || !after || before.slice(0, 3) === after.slice(0, 3)) return undefined;
+  const left = readGitPatchPaths(lines, deleted);
+  const right = readGitPatchPaths(lines, added);
+  return left && right && left.path === left.oldPath && left.path === right.path && left.path === right.oldPath
+    ? left.path : undefined;
+}
+
 export function readGitConflictPatchPath(line: string): string | undefined {
   const path = /^diff --(?:cc|combined) (.+)$/su.exec(line)?.[1];
   return path === undefined ? undefined : decodeGitPath(path);

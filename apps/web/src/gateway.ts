@@ -23348,6 +23348,8 @@ function mapWorkspaceFileDiff(file: FileDiff, evidenceId?: string): WorkspaceFil
     path: file.relativePath,
     ...(file.oldRelativePath.length > 0 ? { oldPath: file.oldRelativePath } : {}),
     source: workspaceFileSource(file.source),
+    ...(file.oldMode && /^[0-7]{6}$/u.test(file.oldMode) ? { oldMode: file.oldMode } : {}),
+    ...(file.newMode && /^[0-7]{6}$/u.test(file.newMode) ? { newMode: file.newMode } : {}),
     ...(evidenceId === undefined ? {} : { evidenceId }),
     status: gitFileStatus(file.status),
     binary: file.binary,

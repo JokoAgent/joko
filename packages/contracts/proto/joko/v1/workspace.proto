@@ -240,6 +240,9 @@ message FileDiff {
   optional bool patch_omitted = 8;
   // Count of diff lines omitted for this file when patch_omitted is true.
   optional uint32 omitted_line_count = 9;
+  // Octal Git tree modes. Each side is absent when missing or unknown.
+  optional string old_mode = 10;
+  optional string new_mode = 11;
 }
 
 message WorkspaceDiff {

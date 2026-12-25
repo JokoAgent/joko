@@ -9,9 +9,9 @@ import * as contract from "@joko/contracts";
 import { operationBodyHash, type OperationRecord } from "@joko/store";
 import { describe, expect, it, vi } from "vitest";
 import type { OrchestratorApplication } from "./application.js";
-import { createConnectServices, outcomeFromRecord } from "./connect-services.js";
+import { createConnectServices, outcomeFromRecord, parseWorkspaceDiff } from "./connect-services.js";
 import { mkdtemp } from "./test-paths.js";
-import { WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, WorkspaceService } from "./workspace-service.js";
+import { selectDiffFilePatch, selectDiffHunkPatch, WORKSPACE_TEXT_FILE_MAXIMUM_BYTES, WorkspaceService } from "./workspace-service.js";
 
 const connection = {
   id: "connection-git-review",
@@ -107,6 +107,70 @@ function application(input: {
 }
 
 describe("Connect Git Review contracts", () => {
+  it("counts a Git type change once across both patches and keeps an adjacent conflict independent", () => {
+    const raw = [
+      "diff --cc conflict.ts", "index 1111111,2222222..0000000", "@@@ -1 -1 +1 @@@", "++unresolved",
+      "diff --git a/name b/name", "deleted file mode 100644", "index 1111111..0000000",
+      "--- a/name", "+++ /dev/null", "@@ -1,2 +0,0 @@", "-old", "-text",
+      "diff --git a/name b/name", "new file mode 120000", "index 0000000..2222222",
+      "--- /dev/null", "+++ b/name", "@@ -0,0 +1 @@", "+target",
+      "diff --git a/other b/other", "old mode 100644", "new mode 100755",
+      "diff --git a/vendor b/vendor", "index 1111111..2222222 160000", "@@ -1 +1 @@", "-old pointer", "+next pointer", ""
+    ].join("\n");
+    const read = (options = {}) => parseWorkspaceDiff("project", raw, contract.GitDiffSource.STAGED, options);
+    const full = read();
+    expect(full.files.map(file => file.relativePath)).toEqual(["conflict.ts", "name", "other", "vendor"]);
+    expect(full.files[0]).toMatchObject({ status: contract.GitFileStatus.CONFLICTED, hunks: [] });
+    expect(full.files[1]).toMatchObject({ oldMode: "100644", newMode: "120000", status: contract.GitFileStatus.MODIFIED });
+    expect(full.files[1]!.hunks.flatMap(h => h.lines.map(line => line.text))).toEqual(["old", "text", "target"]);
+    expect(full.files[2]).toMatchObject({ oldMode: "100644", newMode: "100755" });
+    expect(full.files[3]).toMatchObject({ oldMode: "160000", newMode: "160000" });
+    expect(read({ maxSingleFileLines: 2 })).toMatchObject({ totalFileCount: 4, omittedFileCount: 1, omittedLineCount: 3 });
+    expect(read({ hardMaxFiles: 1 })).toMatchObject({ totalFileCount: 4, omittedFileCount: 3, omittedLineCount: 5 });
+    const pair = raw.slice(raw.indexOf("diff --git a/name"), raw.indexOf("diff --git a/other"));
+    expect(selectDiffFilePatch(pair, "name")).toBe(pair);
+    expect(() => selectDiffFilePatch(pair, "other")).toThrow(/ambiguous/u);
+    expect(() => selectDiffFilePatch(pair.replace("b/name", "b/another"), "name")).toThrow(/ambiguous/u);
+    expect(() => selectDiffFilePatch(pair + pair, "name")).toThrow(/ambiguous/u);
+    expect(() => selectDiffHunkPatch(raw.slice(raw.indexOf("diff --git a/vendor")), 0)).toThrow(/whole-file/u);
+  });
+
+  it("unstages only a complete Git type change and leaves adjacent paths and working bytes intact", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-review-type-"));
+    const workspaces = new WorkspaceService();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, windowsHide: true, encoding: "utf8" }).trim();
+    try {
+      git("init", "--quiet");
+      git("config", "core.autocrlf", "false");
+      const path = "notes diff --git item";
+      await writeFile(join(root, path), "regular file\n");
+      git("add", "--", path);
+      git("-c", "user.name=Review Test", "-c", "user.email=review@example.test", "commit", "--quiet", "-m", "base");
+      await writeFile(join(root, "adjacent"), "target");
+      git("add", "adjacent");
+      const oid = git("rev-parse", ":adjacent");
+      git("update-index", "--cacheinfo", `120000,${oid},${path}`);
+      await workspaces.register({ id: "ws", root, displayName: "Review", trusted: true });
+      const services = createConnectServices(application({ workspaces }));
+      const { diff } = await services.workspace.getWorkspaceDiff(create(contract.GetWorkspaceDiffRequestSchema, {
+        workspaceId: "ws", source: contract.GitDiffSource.STAGED, relativePaths: [path]
+      }), context() as never);
+      if (!diff?.repositoryRevision || !diff.files) throw new Error("Missing Git type change or repository revision.");
+      expect(diff.files).toHaveLength(1);
+      expect(diff.files[0]).toMatchObject({ relativePath: path, oldMode: "100644", newMode: "120000" });
+      const input = { source: "staged", path, action: "unstage", expectedRepositoryRevision: diff.repositoryRevision } as const;
+      await expect(workspaces.applyGitDiff("ws", { ...input, target: "hunk", hunkIndex: 0 })).rejects.toMatchObject({ kind: "unsupported" });
+      expect(git("rev-parse", ":" + path)).toBe(oid);
+      await workspaces.applyGitDiff("ws", { ...input, target: "file" });
+      expect(git("diff", "--cached", "--name-only")).toBe("adjacent");
+      expect(git("show", ":" + path)).toBe("regular file");
+      expect(git("diff", "--", path)).toBe("");
+    } finally {
+      await workspaces.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  }, 30_000);
+
   it.each([
     { path: "space name.txt", binary: false },
     { path: "preview-🧪.bin", binary: true }

@@ -174,7 +174,7 @@ import {
 import type { ArtifactRecord, ArtifactRepository, ArtifactStore } from "./artifact-store.js";
 import { ImageThumbnailRenderer, ThumbnailSourceError } from "./image-thumbnail.js";
 import { readWorkspaceHtmlSnapshot } from "./workspace-html-snapshot.js";
-import { readGitConflictPatchPath, readGitPatchPaths } from "./git-patch-paths.js";
+import { gitTypeChangePath, readGitConflictPatchPath, readGitPatchPaths } from "./git-patch-paths.js";
 import {
   ArtifactMaintenanceScanChangedError,
   ArtifactMaintenanceScanExpiredError,
@@ -10948,9 +10948,19 @@ export function parseWorkspaceDiff(
   };
 
   const lines = raw.split(/\r?\n/u);
+  let priorHeader = -1;
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
     if (line.startsWith("diff --git ")) {
+      const continuation = priorHeader >= 0 && gitTypeChangePath(lines, priorHeader, index) !== undefined;
+      priorHeader = index;
+      if (continuation) {
+        if (current) current.status = contract.GitFileStatus.MODIFIED;
+        currentHunk = undefined;
+        currentFileInHunk = false;
+        droppedInHunk = false;
+        continue;
+      }
       finalizeCurrent();
       totalFileCount += 1;
       if (files.length >= hardMaxFiles) {
@@ -10982,6 +10992,7 @@ export function parseWorkspaceDiff(
     if (line.startsWith("diff --")) {
       const path = readGitConflictPatchPath(line);
       if (path !== undefined) {
+        priorHeader = -1;
         finalizeCurrent();
         totalFileCount += 1;
         if (files.length >= hardMaxFiles) {
@@ -11004,9 +11015,20 @@ export function parseWorkspaceDiff(
       continue;
     }
     if (current === undefined) continue;
-    if (line.startsWith("new file mode")) current.status = contract.GitFileStatus.ADDED;
-    else if (line.startsWith("deleted file mode")) current.status = contract.GitFileStatus.DELETED;
+    if (line.startsWith("new file mode ")) {
+      current.newMode = /^new file mode ([0-7]{6})$/u.exec(line)?.[1];
+      if (!current.oldMode) current.status = contract.GitFileStatus.ADDED;
+    } else if (line.startsWith("deleted file mode ")) {
+      current.oldMode = /^deleted file mode ([0-7]{6})$/u.exec(line)?.[1];
+      current.status = contract.GitFileStatus.DELETED;
+    } else if (line.startsWith("old mode ")) current.oldMode = /^old mode ([0-7]{6})$/u.exec(line)?.[1];
+    else if (line.startsWith("new mode ")) current.newMode = /^new mode ([0-7]{6})$/u.exec(line)?.[1];
+    else if (line.startsWith("index ")) {
+      const mode = /^index [0-9a-f]+\.\.[0-9a-f]+ ([0-7]{6})$/u.exec(line)?.[1];
+      if (mode) { current.oldMode = mode; current.newMode = mode; }
+    }
     else if (line.startsWith("rename from ")) current.status = contract.GitFileStatus.RENAMED;
+    else if (line.startsWith("copy from ")) current.status = contract.GitFileStatus.COPIED;
     else if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) current.binary = true;
     else if (line.startsWith("@@")) {
       currentFileInHunk = true;

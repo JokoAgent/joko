@@ -19,6 +19,31 @@ afterEach(async () => {
 });
 
 describe("Workspace Review file list", () => {
+  it("shows a Git type change once with its whole-file action and no partial action", async () => {
+    const item: WorkspaceFileDiffView = {
+      ...file("docs/guide"), source: "staged", oldMode: "100644", newMode: "120000",
+      hunks: [
+        { oldStart: 1, oldCount: 1, newStart: 0, newCount: 0, heading: "", lines: [{ kind: "removed", oldLine: 1, newLine: 0, text: "regular content" }] },
+        { oldStart: 0, oldCount: 0, newStart: 1, newCount: 1, heading: "", lines: [{ kind: "added", oldLine: 0, newLine: 1, text: "target" }] }
+      ]
+    };
+    const onDiffAction = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<WorkspaceDiffPreview
+      diff={{ source: "staged", repositoryRevision: "snapshot", truncated: false, files: [item] }}
+      fallback={[]} t={key => key} canUnstage onDiffAction={onDiffAction}
+      expandedFileKeys={new Set([reviewFileKey(item)])} onFileExpandedChange={() => {}} />));
+    expect(container.querySelector(".review-diff-stats")?.textContent).toBe("+1−1");
+    expect(container.textContent).toContain("100644 → 120000");
+    expect(container.textContent).toContain("workspace.reviewWholeFileOnly");
+    expect(container.querySelectorAll(".review-hunk-actions button")).toHaveLength(0);
+    await act(async () => container.querySelector<HTMLButtonElement>(".review-file-preview-actions button")!.click());
+    expect(onDiffAction).toHaveBeenCalledExactlyOnceWith(item, "file", undefined, "unstage");
+  });
+
   it("keeps every changed file mounted when file-tree preference is enabled", async () => {
     const files = [file("src/one.ts"), file("src/two.ts")];
     const { container } = await renderPreview(files, true);
