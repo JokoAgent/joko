@@ -23,13 +23,14 @@ import { Button, Modal, Spinner } from "./ui.js";
 import { ExtensionCardForm } from "./ExtensionCardForm.js";
 import "./extension-card.css";
 import { ExtensionMailLinkContext } from "./ExtensionMailReader.js";
+import { extensionCardHeightKey, observeExtensionCardHeight, readExtensionCardHeight } from "./extension-card-height.js";
 import { ExtensionCardAudioHost } from "./extension-card-audio.js";
 import { applyExtensionCardBusyVisual, updateExtensionCardDocument } from "./extension-card-document.js";
 import { extensionCardSessionTarget, hydrateExtensionCardSlots, isExtensionCardCopyLinkAllowed } from "./extension-card-pr-slots.js";
 import { ExtensionCardMediaPreview } from "./ExtensionCardMediaPreview.js";
 import { extensionCardGalleryImages, type ExtensionCardGalleryImage } from "./extension-card-gallery.js";
 
-interface Actions { readonly ownerKey: string; readonly readOnly: boolean; readonly bind?: () => ExtensionCardApi | undefined; readonly openLink?: (url: string) => Promise<void>; readonly gallery?: () => readonly ExtensionCardGalleryImage[];
+interface Actions { readonly ownerKey: string; readonly heightOwner?: string; readonly readOnly: boolean; readonly bind?: () => ExtensionCardApi | undefined; readonly openLink?: (url: string) => Promise<void>; readonly gallery?: () => readonly ExtensionCardGalleryImage[];
   readonly modelOwnerId?: string; readonly models?: (groupFallback?: boolean) => readonly ModelView[]; readonly taskModels?: () => TaskModelGroupsApi | undefined;
   readonly archiveSession?: (sessionId: string) => Promise<void>; readonly openSession?: (target: ExtensionCardSessionTarget, separate: boolean, signal: AbortSignal) => Promise<void> }
 interface SessionPrState { readonly pullRequests: readonly CodeHostPullRequestView[]; readonly archivable: boolean }
@@ -72,7 +73,9 @@ export function ExtensionCardTimelineProvider({ controller, readOnly = false, ca
     }
     return map;
   }, [sessions, restricted]);
-  const actions = useMemo<Actions>(() => ({ ownerKey, readOnly: restricted,
+  const profile = controller.state.activeProfile;
+  const heightOwner = !restricted && profile ? JSON.stringify([profile.id, profile.serverId, profile.origin]) : undefined;
+  const actions = useMemo<Actions>(() => ({ ownerKey, readOnly: restricted, heightOwner,
     gallery: () => galleryCurrent.current,
     modelOwnerId: modelPreferenceOwnerId(current.current.state.activeProfile?.serverId),
     models: groupFallback => !restricted && ownerFor(current.current) === ownerKey && current.current.state.connectionState === "connected" ? cardModels(current.current.state.snapshot, groupFallback) : [],
@@ -109,7 +112,7 @@ export function ExtensionCardTimelineProvider({ controller, readOnly = false, ca
         current.current.navigate({ kind: "session", sessionId });
       }
     },
-  }), [ownerKey, restricted]);
+  }), [ownerKey, restricted, heightOwner]);
   return <SessionPrContext.Provider value={sessionPrs}><Context.Provider value={actions}>{children}</Context.Provider></SessionPrContext.Provider>;
 }
 export function ExtensionCard({ card, t, readOnly = false }: { readonly card: Card; readonly t: Translator; readonly readOnly?: boolean }) {
@@ -137,6 +140,10 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
   const [media, setMedia] = useState<Record<string, string>>({}), mediaCache = useRef<Record<string, string>>({});
   const html = snapshot?.html ?? card.html, fields = useMemo(() => readExtensionCardForm(html) ?? [], [html]);
   const pickers = useMemo(() => readExtensionCardModelPickers(html), [html]);
+  const heightKey = useMemo(() => !actions.readOnly && actions.heightOwner && !fields.length && !snapshot?.working
+    && html === card.html ? extensionCardHeightKey(actions.heightOwner, card) : undefined,
+    [actions.readOnly, actions.heightOwner, fields.length, snapshot?.working, html, card]);
+  const initialHeight = useMemo(() => readExtensionCardHeight(heightKey, card.height), [heightKey, card.height]);
   const incoming = Object.fromEntries(fields.map(field => [field.name, field.value]));
   const [model, setModel] = useState({ base: incoming, values: incoming });
   if (JSON.stringify(model.base) !== JSON.stringify(incoming)) setModel({ base: incoming, values: mergeExtensionCardFormValues(model.values, model.base, incoming) });
@@ -365,7 +372,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     {fields.length > 0 && <ExtensionCardForm fields={fields} values={model.values} images={inlineImages} onAttachment={attach} disabled={readOnly || locked} expanded={expanded} t={t} onChange={save} />}
     {snapshot?.hostAuthorization ? <div className="extension-card__host-authorization"><p>{t(snapshot.authorizationClientConfigured ? "extensions.oauth.waitingBody" : "extensions.oauth.clientRequired")}</p>
       {snapshot.authorizationPhase !== ExtensionAuthorizationPhase.COMPLETE && <Button tone="primary" disabled={!canAct || locked || !snapshot.authorizationClientConfigured} onClick={() => { void act(EXTENSION_OAUTH_CARD_ACTION); }}>{t("extensions.oauth.connect")}</Button>}
-    </div> : <Poster html={extensionCardPosterMedia(snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} form={fields.length > 0} height={card.height}
+    </div> : <Poster html={extensionCardPosterMedia(snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} form={fields.length > 0} height={initialHeight} heightKey={heightKey}
       title={card.extensionName} disabled={!canAct || locked} busyState={busyState} mail={mail} pullRequests={pullRequests} canArchiveTask={canArchiveTask} onClick={click} api={api} card={card} t={t} onMedia={(uri, gallery, imageIndex) => {
         const registered = actions.gallery?.().filter(image => image.sessionId === card.sessionId) ?? [];
         const index = uri.endsWith(".glb") ? -1 : registered.findIndex(image => image.cardId === card.cardId && image.imageIndex === imageIndex);
@@ -429,7 +436,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
 }
 const posterShell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-width:0;background:transparent;color:var(--text);font:var(--text-14,14px)/1.5 var(--app-font-ui,system-ui,sans-serif);overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-bottom:2px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent-edge);outline-offset:1px}[data-joko-action],[data-joko-link],[data-joko-session-link],button[data-joko-copy-link],button[data-joko-task-archive]{cursor:pointer}div[data-joko-audio]{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0}</style><body></body>`;
 
-function Poster({ html, form, height, title, disabled, busyState, mail, pullRequests, canArchiveTask, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; busyState: ExtensionCardBusyState | null; mail: MailCardData | null; pullRequests: readonly CodeHostPullRequestView[]; canArchiveTask: boolean; onClick(element: HTMLElement, separate: boolean): void;
+function Poster({ html, form, height, heightKey, title, disabled, busyState, mail, pullRequests, canArchiveTask, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; heightKey?: string; title: string; disabled: boolean; busyState: ExtensionCardBusyState | null; mail: MailCardData | null; pullRequests: readonly CodeHostPullRequestView[]; canArchiveTask: boolean; onClick(element: HTMLElement, separate: boolean): void;
   api?: ExtensionCardApi; card: Card; t: Translator; onMedia(uri: string, gallery: string[], imageIndex: number): void }) {
   const frame = useRef<HTMLIFrameElement>(null), current = useRef({ disabled, onClick, onMedia }); current.current = { disabled, onClick, onMedia };
   const [document, setDocument] = useState<Document>();
@@ -496,7 +503,6 @@ function Poster({ html, form, height, title, disabled, busyState, mail, pullRequ
       document.documentElement.style.setProperty("--app-font-ui", host.fontFamily);
       document.documentElement.style.colorScheme = host.colorScheme;
     };
-    const fit = () => { element.style.height = "0px"; element.style.height = `${Math.min(900, Math.max(form ? 44 : 120, document.documentElement.scrollHeight, document.body.scrollHeight))}px`; };
     const click = (event: Event) => {
       event.preventDefault();
       if (!event.isTrusted) return;
@@ -530,18 +536,20 @@ function Poster({ html, form, height, title, disabled, busyState, mail, pullRequ
     document.addEventListener("click", click);
     document.addEventListener("auxclick", click);
     document.addEventListener("keydown", keydown);
-    document.addEventListener("submit", submit); document.addEventListener("load", fit, true);
-    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit); resize?.observe(document.body);
+    document.addEventListener("submit", submit);
     const theme = new MutationObserver(paint); theme.observe(hostRoot, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
     const systemTheme = ownerWindow.matchMedia("(prefers-color-scheme: dark)");
     systemTheme.addEventListener?.("change", paint);
-    paint(); fit();
+    paint();
     return () => {
       systemTheme.removeEventListener?.("change", paint);
-      resize?.disconnect(); theme.disconnect(); document.removeEventListener("click", click); document.removeEventListener("auxclick", click); document.removeEventListener("keydown", keydown);
-      document.removeEventListener("submit", submit); document.removeEventListener("load", fit, true);
+      theme.disconnect(); document.removeEventListener("click", click); document.removeEventListener("auxclick", click); document.removeEventListener("keydown", keydown);
+      document.removeEventListener("submit", submit);
     };
-  }, [document, form, api]);
+  }, [document, api]);
+  useLayoutEffect(() => {
+    if (frame.current && document) return observeExtensionCardHeight(frame.current, document, form, heightKey, height);
+  }, [document, heightKey, height, form, content, busyKey, pullRequests, canArchiveTask, t]);
   return <iframe ref={frame} className="extension-card__poster" title={title} sandbox="allow-same-origin" srcDoc={posterShell} style={{ height: Math.min(900, Math.max(120, height)) }}
     onLoad={({ currentTarget }) => {
       const loaded = currentTarget.contentDocument;

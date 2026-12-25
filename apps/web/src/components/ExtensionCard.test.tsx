@@ -2,6 +2,7 @@
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
+import { extensionCardHeightKey, observeExtensionCardHeight, readExtensionCardHeight } from "./extension-card-height.js";
 import { TaskShortcutMenu } from "./TaskShortcutMenu.js";
 import { ExtensionCardTaskShortcutSchema } from "@joko/contracts";
 import { MergedTaskArchive } from "./MergedTaskArchive.js";
@@ -33,6 +34,80 @@ function apiFixture() {
   return { formScope, get: vi.fn(async () => create(ExtensionCardServiceGetResponseSchema, { card: card(), interactive: true })),
     dispatch: vi.fn(async () => ({ accepted: true })), authorizeLink: vi.fn(async () => ({ authorized: true })) } as unknown as ExtensionCardApi & { get: ReturnType<typeof vi.fn>; dispatch: ReturnType<typeof vi.fn> };
 }
+it("retains a settled height for the same card revision and never shrinks on an unresolved image", async () => {
+  const f = mount(), api = apiFixture(), owner = controller(api, "height-source");
+  const value = create(ExtensionCardSchema, { ...card(), html: "<div>original height</div>", cardId: "height-card" });
+  api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: value, interactive: true }));
+  const show = async (target: typeof value, current = owner) => {
+    await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={current}>
+      <ExtensionCard card={target} t={t} />
+    </ExtensionCardTimelineProvider>));
+    return f.element.querySelector("iframe")!;
+  };
+  const frame = await show(value), doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.getAttribute("srcdoc")!); doc.close();
+  let measured = 317.5;
+  vi.spyOn(doc.body, "getBoundingClientRect").mockImplementation(() => ({ height: measured } as DOMRect));
+  await act(async () => frame.dispatchEvent(new Event("load")));
+  expect(frame.style.height).toBe("318px");
+  const image = doc.createElement("img");
+  let ready = false;
+  Object.defineProperty(image, "complete", { get: () => ready });
+  doc.body.append(image);
+  measured = 145;
+  frame.dispatchEvent(new Event("load"));
+  expect(frame.style.height).toBe("318px");
+  measured = 450;
+  frame.dispatchEvent(new Event("load"));
+  expect(frame.style.height).toBe("450px");
+  await Promise.resolve();
+  const key = extensionCardHeightKey(JSON.stringify(["owner", "height-source", "https://height-source.example.test"]), value);
+  expect(readExtensionCardHeight(key, 160)).toBe(318);
+  measured = 205;
+  ready = true;
+  image.dispatchEvent(new Event("load"));
+  expect(frame.style.height).toBe("205px");
+  await act(async () => f.root.render(null));
+  expect((await show(value)).style.height).toBe("205px");
+  expect((await show(value, controller(api, "different"))).style.height).toBe("160px");
+  expect((await show(create(ExtensionCardSchema, { ...value, html: "<div>new height</div>" }))).style.height).toBe("160px");
+});
+
+it("coalesces projections of a card and discards late writes from forms, replaced documents and detached frames", async () => {
+  const controls: Array<() => void> = [];
+  const host = (key: string, initial: number, form = false) => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    frame.style.height = "160px";
+    const doc = frame.contentDocument!;
+    doc.body.innerHTML = "<div>Card</div>";
+    let height = initial;
+    vi.spyOn(doc.body, "getBoundingClientRect").mockImplementation(() => ({ height } as DOMRect));
+    const stop = observeExtensionCardHeight(frame, doc, form, key, 160);
+    controls.push(() => { stop(); frame.remove(); });
+    return { frame, stop, resize(next: number) { height = next; frame.dispatchEvent(new Event("load")); } };
+  };
+  const key = (name: string) => extensionCardHeightKey(name, card());
+  try {
+    const first = host(key("split"), 180), other = host(key("split"), 240);
+    const late = host(key("detached"), 200), replaced = host(key("replaced"), 260);
+    host(key("form"), 300, true);
+    late.frame.remove(); replaced.stop();
+    const coalesced = host(key("batch"), 175);
+    coalesced.resize(187); coalesced.resize(312);
+    await Promise.resolve();
+    expect([first.frame.style.height, other.frame.style.height]).toEqual(["180px", "240px"]);
+    expect(readExtensionCardHeight(key("split"), 160)).toBe(180);
+    for (const id of ["form", "detached", "replaced"]) expect(readExtensionCardHeight(key(id), 160)).toBe(160);
+    expect(readExtensionCardHeight(key("batch"), 160)).toBe(312);
+    coalesced.resize(314);
+    await Promise.resolve();
+    expect(readExtensionCardHeight(key("batch"), 160)).toBe(312);
+    coalesced.resize(1200);
+    await Promise.resolve();
+    expect(readExtensionCardHeight(key("batch"), 160)).toBe(900);
+  } finally { for (const stop of controls) stop(); }
+});
+
 it("keeps the task source for keyboard and separate activations, refusing missing or ambiguous sources", async () => {
   const f = mount(), api = apiFixture(), owner = controller(api);
   const remote = vi.fn(async () => {}), navigate = vi.fn();
