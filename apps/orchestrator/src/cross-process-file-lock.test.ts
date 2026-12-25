@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -115,5 +115,51 @@ describe("cross-process file lock", () => {
     await expect(readFile(a, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(b, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(c, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("reclaims a reused PID from its birth identity, retaining a live or legacy owner even after the heartbeat ages", async () => {
+    const dir = await tempDir("joko-xproc-birth-");
+    const lockPath = join(dir, "mutation.lock");
+    const first = acquireCrossProcessFileLocksSync([lockPath]);
+    expect(first).toBeDefined();
+    const recorded = JSON.parse(await readFile(lockPath, "utf8")) as { pid: number; nonce: string; processIdentity: string };
+    first!.release();
+    expect(recorded).toMatchObject({ pid: process.pid, processIdentity: expect.stringMatching(/^[\da-f]{64}$/u) });
+    const aged = new Date(Date.now() - 60_000), original = { pid: process.pid, nonce: "previous-owner", startedAt: aged.getTime() };
+    for (const identity of [recorded.processIdentity, undefined]) {
+      await writeFile(lockPath, JSON.stringify({ ...original, processIdentity: identity }));
+      await utimes(lockPath, aged, aged);
+      expect(acquireCrossProcessFileLocksSync([lockPath], { staleMs: 100 })).toBeUndefined();
+      expect(JSON.parse(await readFile(lockPath, "utf8")).nonce).toBe(original.nonce);
+    }
+
+    const previousBirth = (recorded.processIdentity.startsWith("0") ? "1" : "0") + recorded.processIdentity.slice(1);
+    await writeFile(lockPath, JSON.stringify({ ...original, processIdentity: previousBirth }));
+    const replacement = acquireCrossProcessFileLocksSync([lockPath]);
+    expect(replacement?.isHeld()).toBe(true);
+    expect(JSON.parse(await readFile(lockPath, "utf8")).processIdentity).toBe(recorded.processIdentity);
+    replacement!.release();
+    await expect(readFile(lockPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("coalesces canonical directory aliases and keeps release bound to the original directory after rebinding", async () => {
+    const root = await tempDir("joko-xproc-directory-");
+    const original = join(root, "first"), replacement = join(root, "second"), alias = join(root, "alias");
+    await mkdir(original);
+    await mkdir(replacement);
+    const linkKind = process.platform === "win32" ? "junction" : "dir";
+    await symlink(original, alias, linkKind);
+    const lockPath = join(original, "mutation.lock"), aliasedLockPath = join(alias, "mutation.lock");
+    const held = acquireCrossProcessFileLocksSync([lockPath, aliasedLockPath]);
+    expect(held?.isHeld()).toBe(true);
+    await rename(alias, join(root, "old-alias"));
+    await symlink(replacement, alias, linkKind);
+    const next = acquireCrossProcessFileLocksSync([aliasedLockPath]);
+    expect(next?.isHeld()).toBe(true);
+    expect(held!.isHeld()).toBe(false);
+    held!.release();
+    expect(next!.isHeld()).toBe(true);
+    next!.release();
+    await expect(readFile(lockPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

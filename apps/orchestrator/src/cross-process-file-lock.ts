@@ -5,13 +5,16 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   utimesSync,
   writeSync
 } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, unlink, utimes } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { createDefaultManagedProcessSupervisor } from "@joko/adapter-pi";
 
 export const DEFAULT_CROSS_PROCESS_LOCK_STALE_MS = 10_000;
 export const DEFAULT_CROSS_PROCESS_LOCK_WAIT_MS = 3_000;
@@ -19,6 +22,8 @@ export const DEFAULT_CROSS_PROCESS_LOCK_HEARTBEAT_MS = 2_000;
 const DEFAULT_RETRY_MS = 35;
 const MAX_TAKEOVERS = 3;
 const MAX_LOCK_RECORD_BYTES = 4_096;
+const processSupervisor = createDefaultManagedProcessSupervisor();
+let ownProcessIdentity: string | undefined;
 
 export type CrossProcessFileLockStatus =
   | { readonly held: true }
@@ -48,6 +53,7 @@ interface LockFileRecord {
   readonly pid: number;
   readonly nonce: string;
   readonly startedAt: number;
+  readonly processIdentity?: string;
   readonly label?: string;
 }
 
@@ -67,8 +73,8 @@ function defaultIsPidAlive(pid: number): boolean {
     return true;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    // EPERM means the process exists under another user/privilege context.
-    return code === "EPERM";
+    // Unknown or denied probes do not prove that a live owner has exited.
+    return code !== "ESRCH";
   }
 }
 
@@ -93,11 +99,46 @@ function parseLockRecord(raw: string): LockFileRecord | undefined {
       pid: parsed.pid,
       nonce: parsed.nonce,
       startedAt: parsed.startedAt,
+      ...(typeof parsed.processIdentity === "string" && /^[\da-f]{64}$/u.test(parsed.processIdentity)
+        ? { processIdentity: parsed.processIdentity } : {}),
       ...(typeof parsed.label === "string" ? { label: parsed.label } : {})
     };
   } catch {
     return undefined;
   }
+}
+
+function captureProcessIdentity(pid: number): string | undefined {
+  try { return pid === process.pid ? ownProcessIdentity ??= processSupervisor.captureSync(pid) : processSupervisor.captureSync(pid); }
+  catch { return undefined; }
+}
+
+interface SyncLockDirectory {
+  readonly requested: string;
+  readonly canonical: string;
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
+function syncLockDirectory(path: string): SyncLockDirectory {
+  const requested = resolve(dirname(path));
+  mkdirSync(requested, { recursive: true, mode: 0o700 });
+  const canonical = realpathSync.native(requested);
+  const info = lstatSync(canonical, { bigint: true });
+  const target = statSync(requested, { bigint: true });
+  if (!info.isDirectory() || !info.ino || target.dev !== info.dev || target.ino !== info.ino) {
+    throw new Error("The lock directory was replaced.");
+  }
+  return { requested, canonical, dev: info.dev, ino: info.ino };
+}
+
+function ownsSyncLockDirectory(directory: SyncLockDirectory, checkRequested = true): boolean {
+  try {
+    if (realpathSync.native(directory.canonical) !== directory.canonical
+      || (checkRequested && realpathSync.native(directory.requested) !== directory.canonical)) return false;
+    const info = lstatSync(directory.canonical, { bigint: true });
+    return info.isDirectory() && info.dev === directory.dev && info.ino === directory.ino;
+  } catch { return false; }
 }
 
 function isContentionError(error: unknown): boolean {
@@ -346,38 +387,48 @@ export function acquireCrossProcessFileLocksSync(
   lockPaths: readonly string[],
   options: SyncCrossProcessLockOptions = {}
 ): { readonly isHeld: () => boolean; readonly release: () => void } | undefined {
-  const sorted = [...new Set(lockPaths)].sort((left, right) => left.localeCompare(right, "en"));
-  if (sorted.length === 0) return { isHeld: () => true, release: () => undefined };
+  if (lockPaths.length === 0) return { isHeld: () => true, release: () => undefined };
+  const paths = new Map<string, { path: string; aliases: SyncLockDirectory[] }>();
+  const directories = new Map<string, SyncLockDirectory>();
+  try {
+    for (const original of new Set(lockPaths)) {
+      const parent = resolve(dirname(original));
+      const directory = directories.get(parent) ?? syncLockDirectory(original);
+      directories.set(parent, directory);
+      const path = join(directory.canonical, basename(original));
+      const key = process.platform === "win32" ? path.toLocaleLowerCase("en-US") : path;
+      const slot = paths.get(key) ?? { path, aliases: [] };
+      slot.aliases.push(directory);
+      paths.set(key, slot);
+    }
+  } catch { return undefined; }
+  const sorted = [...paths.values()].sort((left, right) => left.path.localeCompare(right.path, "en"));
 
   const now = options.now ?? Date.now;
   const staleMs = Math.max(100, options.staleMs ?? DEFAULT_CROSS_PROCESS_LOCK_STALE_MS);
   const heartbeatMs = Math.max(50, options.heartbeatMs ?? DEFAULT_CROSS_PROCESS_LOCK_HEARTBEAT_MS);
   const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
-  const acquired: Array<{ readonly path: string; readonly nonce: string }> = [];
+  const identity = captureProcessIdentity(process.pid);
+  const acquired: Array<{ readonly path: string; readonly nonce: string; readonly aliases: readonly SyncLockDirectory[] }> = [];
 
   const rollback = (): void => {
     for (let index = acquired.length - 1; index >= 0; index -= 1) {
       const entry = acquired[index]!;
-      releaseOwnedLockSync(entry.path, entry.nonce);
+      if (ownsSyncLockDirectory(entry.aliases[0]!, false)) releaseOwnedLockSync(entry.path, entry.nonce);
     }
     acquired.length = 0;
   };
 
-  for (const lockPath of sorted) {
-    try {
-      mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
-    } catch {
-      rollback();
-      return undefined;
-    }
-
+  for (const { path: lockPath, aliases } of sorted) {
     let acquiredPath = false;
     for (let attempt = 0; attempt <= MAX_TAKEOVERS; attempt += 1) {
+      if (!aliases.every(directory => ownsSyncLockDirectory(directory))) break;
       const nonce = randomBytes(16).toString("hex");
       const payload = JSON.stringify({
         pid: process.pid,
         nonce,
         startedAt: now(),
+        ...(identity === undefined ? {} : { processIdentity: identity }),
           label: options.label ?? "skill-mutation"
       } satisfies LockFileRecord);
       try {
@@ -387,7 +438,7 @@ export function acquireCrossProcessFileLocksSync(
         } finally {
           closeSync(fd);
         }
-        acquired.push({ path: lockPath, nonce });
+        acquired.push({ path: lockPath, nonce, aliases });
         acquiredPath = true;
         break;
       } catch (error) {
@@ -397,11 +448,9 @@ export function acquireCrossProcessFileLocksSync(
         }
         if (attempt < MAX_TAKEOVERS) {
           const snapshot = readLockSnapshotSync(lockPath);
-          // A suspended live owner can resume with an open transaction.
-          // Age only reclaims incomplete lock records. Valid records require a dead owner.
-          const abandoned = snapshot !== undefined && (snapshot.record === undefined
-            ? now() - snapshot.mtimeMs >= staleMs : !isPidAlive(snapshot.record.pid));
-          if (snapshot !== undefined && abandoned && quarantineStaleLockSync(lockPath, snapshot)) continue;
+          if (snapshot && syncLockAbandoned(snapshot, now(), staleMs, isPidAlive)
+            && aliases.every(directory => ownsSyncLockDirectory(directory))
+            && quarantineStaleLockSync(lockPath, snapshot)) continue;
         }
         break;
       }
@@ -414,7 +463,8 @@ export function acquireCrossProcessFileLocksSync(
   }
 
   let released = false;
-  const isHeld = () => !released && acquired.every(entry => readLockSnapshotSync(entry.path)?.record?.nonce === entry.nonce);
+  const isHeld = () => !released && acquired.every(entry => entry.aliases.every(directory => ownsSyncLockDirectory(directory))
+    && readLockSnapshotSync(entry.path)?.record?.nonce === entry.nonce);
   if (!isHeld()) {
     rollback();
     return undefined;
@@ -444,4 +494,12 @@ export function acquireCrossProcessFileLocksSync(
       rollback();
     }
   };
+}
+
+function syncLockAbandoned(snapshot: LockSnapshot, now: number, staleMs: number, isPidAlive: (pid: number) => boolean): boolean {
+  const record = snapshot.record;
+  if (!record) return now - snapshot.mtimeMs >= staleMs;
+  // A suspended live owner can resume an open transaction. A complete record needs a retired process.
+  const observed = record.processIdentity === undefined ? undefined : captureProcessIdentity(record.pid);
+  return observed !== undefined ? observed !== record.processIdentity : !isPidAlive(record.pid);
 }

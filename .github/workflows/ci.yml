@@ -2190,6 +2190,12 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/managed-orchestrator-real.test.ts test/runtime-staging.test.ts test/remote-desktop-native-build.test.ts test/remote-desktop-native-input-build.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-native-regressions.log"
 
+      - name: Verify the shared skill lock on real Windows process and directory identities
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
+        timeout-minutes: 3
+        shell: bash
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/cross-process-file-lock.test.ts src/skill-mutation-coordinator.test.ts
+
       - name: Check Windows worktree registrations, sparse profiles, long paths and checkout cancellation
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
         timeout-minutes: 5
