@@ -205,6 +205,41 @@ describe("Browser D4-4B-B3: lintBrowserOutput, normalizeUnifiedBrowserArgs, logi
     expect(actions).toContainEqual({ type: "wait", loadState: "load", timeoutMs: 1_500 });
   });
 
+  it("normalizes list aliases, evaluate expressions and extraction selectors through the browser bridge", async () => {
+    const { bridge, browser } = createMockBridge();
+    for (const action of ["list", "list_tabs", "listTabs"]) {
+      expect((await bridge.callTool("browser", { action })).structuredContent).toMatchObject({ ok: true, action: "tabs" });
+    }
+    const request = Object.freeze({ kind: "evaluate", expression: "() => document.title" });
+    expect((await bridge.callTool("browser", { action: "act", targetId: "page-1", request })).isError).toBe(false);
+    expect(browser.evaluatePage).toHaveBeenCalledWith("page-1", expect.anything(), request.expression, undefined);
+    const fields = { title: ".title" };
+    const extract = Object.freeze({ fields });
+    const batch = await bridge.callTool("browser", { action: "batch", targetId: "page-1", steps: [
+      { action: "list_tabs" }, { action: "extract", extract, itemSelector: "article", limit: 6 },
+      { action: "extract", fields, selector: "li", list: false, limit: 3 }
+    ] });
+    expect(batch.isError).toBe(false);
+    expect(browser.extract).toHaveBeenCalledWith("page-1", expect.anything(), { fields, from: "article", multiple: true, limit: 6 }, undefined, undefined);
+    expect(browser.extract).toHaveBeenCalledWith("page-1", expect.anything(), { fields, from: "li", multiple: false, limit: 3 }, undefined, undefined);
+    expect(extract).toEqual({ fields });
+  });
+
+  it("rejects ambiguous extraction aliases before any batch step is dispatched", async () => {
+    const { bridge, browser } = createMockBridge();
+    const fields = { name: "h1" };
+    for (const extra of [
+      { from: "article", itemSelector: "article" }, { selector: ".row", extract: { from: "li" } },
+      { multiple: false, list: false }, { extract: { fields } }, { limit: 1, extract: { limit: 2 } }
+    ]) {
+      await expect(bridge.callTool("browser", { action: "batch", steps: [
+        { action: "open", url: "https://example.test/" }, { action: "extract", fields, ...extra }
+      ] })).rejects.toThrow(/extract\./u);
+    }
+    expect(browser.createPage).not.toHaveBeenCalled();
+    expect(browser.extract).not.toHaveBeenCalled();
+  });
+
   it("detects password and one-time-code login walls on snapshot and afterSnapshot without evaluating secret pages", async () => {
     const { bridge, browser } = createMockBridge({
       pages: [{ id: "page-1", url: "https://auth.example.test/login", title: "Sign in", state: "ready" }]

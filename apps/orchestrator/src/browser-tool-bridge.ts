@@ -156,6 +156,7 @@ export function normalizeUnifiedBrowserArgs(
   raw: Readonly<Record<string, unknown>>
 ): Readonly<Record<string, unknown>> {
   const action = raw["action"];
+  if (action === "list" || action === "list_tabs" || action === "listTabs") return { ...raw, action: "tabs" };
   const request = raw["request"];
   if (
     action === "act"
@@ -173,20 +174,30 @@ export function normalizeUnifiedBrowserArgs(
       const { timeMs, ...condition } = req;
       return { ...raw, request: { ...condition, timeoutMs: timeMs } };
     }
+    if (req["kind"] === "evaluate" && typeof req["expression"] === "string") {
+      if (req["fn"] !== undefined) throw new Error("Specify only one of request.expression and request.fn.");
+      const { expression, ...rest } = req;
+      return { ...raw, request: { ...rest, fn: expression } };
+    }
   }
-  if (action === "extract" && raw["extract"] === undefined && raw["fields"] !== undefined) {
-    const { fields, from, multiple, limit, ...rest } = raw;
-    return {
-      ...rest,
-      extract: {
-        fields,
-        ...(from !== undefined ? { from } : {}),
-        ...(multiple !== undefined ? { multiple } : {}),
-        ...(limit !== undefined ? { limit } : {})
-      }
-    };
+  if (action !== "extract") return raw;
+  const nested = raw["extract"];
+  if (nested !== undefined && !isRecord(nested)) return raw;
+  if (!nested && raw["fields"] === undefined) return raw;
+  const extract: Record<string, unknown> = { ...nested };
+  const rest = { ...raw };
+  for (const [name, key] of [
+    ["fields", "fields"], ["from", "from"], ["itemSelector", "from"], ["selector", "from"],
+    ["limit", "limit"], ["multiple", "multiple"], ["list", "multiple"]
+  ] as const) {
+    const value = rest[name];
+    delete rest[name];
+    if (value === undefined) continue;
+    if (extract[key] !== undefined) throw new Error(`Browser argument '${name}' conflicts with extract.${key}. Specify the value once.`);
+    extract[key] = value;
   }
-  return raw;
+  if (extract["limit"] !== undefined && extract["multiple"] === undefined) extract["multiple"] = true;
+  return { ...rest, extract };
 }
 
 const cdpCommandSchema = objectSchema({

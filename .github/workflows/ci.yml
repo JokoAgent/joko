@@ -1183,7 +1183,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/provider-primitives.test.ts src/provider-proxy.test.ts src/proxy-request-gate.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-tool-bridge.test.ts src/hosted-agent-claude-web-fetch.test.ts src/personal-development-upstream.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-tool-bridge.test.ts src/browser-advisory-loginwall.test.ts src/browser-automation-node.test.ts src/hosted-agent-claude-web-fetch.test.ts src/personal-development-upstream.test.ts
       - name: Check spreadsheet bounds, presentation packages, LSP detection and realtime transcripts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
