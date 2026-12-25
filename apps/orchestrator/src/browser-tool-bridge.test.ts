@@ -6,7 +6,7 @@ import { BrowserUserKnowledgeStore } from "./browser-user-knowledge-store.js";
 
 import type { ArtifactStore } from "./artifact-store.js";
 import { BUILTIN_BROWSER_RECIPES, BUILTIN_BROWSER_SITE_GUIDES } from "./browser-builtin-catalog.js";
-import { BrowserToolBridgeProvider, type BrowserUserKnowledgeLayer } from "./browser-tool-bridge.js";
+import { BrowserToolBridgeProvider, LOGIN_WALL_FN, type BrowserUserKnowledgeLayer } from "./browser-tool-bridge.js";
 import type { BrowserTransferCoordinator } from "./browser-transfers.js";
 import { OperationalBrowserState } from "./operational-browser-state.js";
 import { MULTILINGUAL_FIXTURES } from "./i18n/multilingual-fixtures.js";
@@ -182,6 +182,7 @@ function fixture(
     listDialogs: vi.fn(async () => [{ id: "dialog-1", pageId: "page-1", type: "confirm", message: "Continue?", defaultValue: "" }]),
     handleDialog: vi.fn(async () => undefined),
     evaluatePage: vi.fn(async () => ({ value: "safe" })),
+    scrollPage: vi.fn(async () => ({ target: "element", scrolled: true, scroll: { movedX: -16, movedY: 3 } })),
     evaluateBundledRecipe: vi.fn(async () => ({ value: "bundled" })),
     readPageText: vi.fn(async (pageId: string, _lease: BrowserLease, spec?: { selector?: string }) => ({
       ok: true,
@@ -713,12 +714,12 @@ describe("BrowserToolBridgeProvider", () => {
     ]);
     expect(schema.properties["request"]?.properties?.["kind"]?.enum).toEqual([
       "click", "clickCoords", "type", "press", "hover", "drag", "select", "fill", "resize",
-      "wait", "evaluate", "saveResource", "close"
+      "scroll", "wait", "evaluate", "saveResource", "close"
     ]);
     expect(Object.keys(schema.properties["request"]?.properties ?? {})).toEqual([
       "kind", "targetId", "ref", "query", "doubleClick", "button", "modifiers", "x", "y", "text", "submit",
       "slowly", "key", "delayMs", "startRef", "endRef", "values", "fields", "width", "height", "timeMs",
-      "selector", "url", "loadState", "textGone", "timeoutMs", "fn"
+      "direction", "pixels", "deltaX", "deltaY", "selector", "url", "loadState", "textGone", "timeoutMs", "fn"
     ]);
 
     const status = await bridge.callTool("call_tool", { name: "browser", args: { action: "status" } });
@@ -1293,6 +1294,8 @@ describe("BrowserToolBridgeProvider", () => {
       targetId: "remote-page",
       request: { kind: "evaluate", fn: "() => true" }
     })).rejects.toThrow(/act:evaluate/u);
+    await expect(bridge.callTool("browser", { action: "act", target: "node", node: "node-a", targetId: "remote-page",
+      request: { kind: "scroll", direction: "right" } })).rejects.toThrow(/act:scroll/u);
     await expect(bridge.callTool("browser", {
       action: "navigate",
       target: "node",
@@ -1719,6 +1722,24 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
       }
     });
     expect(browser.closePage).toHaveBeenCalledTimes(2);
+  });
+
+  it("scrolls an owned region once and preflights every scroll in a batch before the first effect", async () => {
+    const { bridge, browser } = fixture();
+    const request = { kind: "scroll", ref: "r1", deltaX: -16, deltaY: 3, timeoutMs: 1200 };
+    const result = await bridge.callTool("browser", { action: "act", targetId: "page-1", request, afterSnapshot: { compact: true } });
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { targetId: "page-1", target: "element",
+      kind: "scroll", scrolled: true, scroll: { movedX: -16, movedY: 3 }, afterSnapshot: { ok: true } } });
+    expect(browser.scrollPage).toHaveBeenCalledWith("page-1", expect.anything(), request, 1200);
+    for (const invalid of [{ deltaX: 0.1 }, { pixels: 20001 }, { pixels: 0 }, { direction: "up", deltaX: 10 },
+      { ref: "r1", selector: "#search" }, { query: { role: "list" } }, { deltaY: -20001 }]) {
+      await expect(bridge.callTool("browser", { action: "batch", steps: [
+        { action: "act", targetId: "page-1", request }, { action: "act", request: { kind: "scroll", ...invalid } }
+      ] })).rejects.toThrow(/scroll/i);
+    }
+    await expect(bridge.callTool("browser", { action: "act", frame: "iframe", request })).rejects.toThrow(/frame/i);
+    expect(browser.scrollPage).toHaveBeenCalledOnce();
+    expect(vi.mocked(browser.evaluatePage).mock.calls.map(call => call[2])).toEqual([LOGIN_WALL_FN]);
   });
 
   it("executes batch steps with targetId propagation, fail-fast stopping, and rejects invalid batch shapes", async () => {

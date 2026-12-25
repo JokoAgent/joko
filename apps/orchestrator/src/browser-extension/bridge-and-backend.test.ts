@@ -387,12 +387,12 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     } finally { await host.close(); await backend.dispose(); store.close(); }
   });
 
-  it("routes UserBrowserBackend actions, tab aliases, inline uploads, and boot invalidation", async () => {
+  it.each(["0.4.65", "0.4.76"])("routes UserBrowserBackend actions, tab aliases, inline uploads, and boot invalidation on %s", async installedVersion => {
     const extensionId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const nativeToken = crypto.randomBytes(32).toString("hex");
     const bridge = new BrowserExtensionBridge({
       hostId: "test-host",
-      installedVersion: "0.4.65",
+      installedVersion,
       extensionIds: [extensionId],
       nativeToken,
       ports: [0]
@@ -400,7 +400,7 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     bridges.push(bridge);
     await bridge.start();
     const port = await bridgePort(bridge);
-    const ext = await connectExtension(bridge, { extensionId, nativeToken, installedVersion: "0.4.65" });
+    const ext = await connectExtension(bridge, { extensionId, nativeToken, installedVersion });
 
     // Create an upload fixture file inside an allowed upload root.
     const uploadRoot = await fs.mkdtemp(path.join(os.tmpdir(), "joko-ub-upload-"));
@@ -432,7 +432,7 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
       });
     };
 
-    // 1. Status reports parity capabilities for 0.4.65.
+    // 1. Status reports the connected extension capabilities.
     const status = await backend.call({ action: "status" });
     expect(status.ok).toBe(true);
     expect(status.data).toMatchObject({
@@ -452,6 +452,30 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     expect(opened.ok).toBe(true);
     const targetId = opened.data?.targetId as string;
     expect(targetId).toBeTruthy();
+
+    const scrollWorker = serveOnce(job => {
+      expect(job.action).toBe("scroll");
+      expect(job.payload).toMatchObject({ tabId: 42, direction: "down", pixels: 600, deltaX: 0, deltaY: 600 });
+      return { ok: true };
+    });
+    const simple = await backend.call({ action: "act", targetId, request: { kind: "scroll" } });
+    await scrollWorker;
+    expect(simple).toMatchObject({ ok: true, data: { targetId, direction: "down", deltaY: 600 } });
+    expect(simple.data).not.toHaveProperty("scrolled");
+    const detailed = { action: "act", targetId, request: { kind: "scroll", selector: "#rows", deltaX: -120.3, deltaY: 8 } };
+    if (installedVersion === "0.4.65") {
+      expect(await backend.call(detailed)).toMatchObject({ ok: false, message: expect.stringContaining("0.4.76") });
+    } else {
+      const areaWorker = serveOnce(job => {
+        expect(job.action).toBe("scroll");
+        expect(job.payload).toMatchObject({ tabId: 42, selector: "#rows", direction: "left", pixels: 120, deltaX: -120, deltaY: 8 });
+        return { ok: true, scroll: { x: -40, movedX: -40, movedY: 0, atLeft: true, atTop: 1, y: "2", text: "private" }, target: "element" };
+      });
+      const area = await backend.call(detailed);
+      await areaWorker;
+      expect(area).toMatchObject({ ok: true, data: { direction: "left", scrolled: true, target: "element" } });
+      expect(area.data?.scroll).toEqual({ x: -40, movedX: -40, movedY: 0, atLeft: true });
+    }
 
     // 3. Inline upload resolves the local file from uploadRoots and delivers base64 payload to the extension.
     const uploadWorker = serveOnce((job) => {

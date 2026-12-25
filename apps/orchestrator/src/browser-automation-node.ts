@@ -34,7 +34,7 @@ export const BROWSER_AUTOMATION_ACTIONS = [
 
 export const BROWSER_AUTOMATION_ACT_KINDS = [
   "click", "clickCoords", "type", "press", "hover", "drag", "select", "fill", "resize",
-  "wait", "evaluate", "saveResource", "close"
+  "scroll", "wait", "evaluate", "saveResource", "close"
 ] as const satisfies readonly BrowserAutomationActKind[];
 
 export const BROWSER_AUTOMATION_NODE_CAPABILITIES: ReadonlySet<BrowserRemoteNodeCapability> = new Set([

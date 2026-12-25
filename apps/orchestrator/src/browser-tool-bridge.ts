@@ -3,6 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { BrowserTransferState, type BrowserTransfer } from "@joko/contracts";
 import {
   BrowserPageGuardError,
+  MAX_BROWSER_SCROLL_PIXELS,
+  resolveBrowserScroll,
   cdpCommandIssue,
   sanitizeBrowserFileName,
   sanitizeBrowserUrlForDisplay,
@@ -165,6 +167,7 @@ export function normalizeUnifiedBrowserArgs(
     && !Array.isArray(request)
   ) {
     const req = request as Readonly<Record<string, unknown>>;
+    if (req["kind"] === "scroll") resolveBrowserScroll(req, raw["frame"]);
     if (
       req["kind"] === "wait"
       && req["timeMs"] !== undefined
@@ -220,7 +223,7 @@ const afterSnapshotSchema = objectSchema({
 
 const actKinds = [
   "click", "clickCoords", "type", "press", "hover", "drag", "select", "fill", "resize",
-  "wait", "evaluate", "saveResource", "close"
+  "scroll", "wait", "evaluate", "saveResource", "close"
 ] as const;
 
 const elementQuerySchema = objectSchema({
@@ -275,6 +278,10 @@ const actRequestSchema = objectSchema({
   width: { type: "integer", minimum: 1, maximum: MAXIMUM_VIEWPORT_EDGE },
   height: { type: "integer", minimum: 1, maximum: MAXIMUM_VIEWPORT_EDGE },
   timeMs: { type: "integer", minimum: 0, maximum: MAXIMUM_WAIT_MILLISECONDS },
+  direction: { type: "string", enum: ["up", "down", "left", "right"] },
+  pixels: { type: "integer", minimum: 1, maximum: MAX_BROWSER_SCROLL_PIXELS },
+  deltaX: { type: "number", minimum: -MAX_BROWSER_SCROLL_PIXELS, maximum: MAX_BROWSER_SCROLL_PIXELS },
+  deltaY: { type: "number", minimum: -MAX_BROWSER_SCROLL_PIXELS, maximum: MAX_BROWSER_SCROLL_PIXELS },
   selector: selectorProperty,
   url: { type: "string", minLength: 1, maxLength: 8_192 },
   loadState: { type: "string", enum: ["load", "domcontentloaded", "networkidle"] },
@@ -1826,6 +1833,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
             timeoutMs: requiredInteger(request, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS)
           })
         });
+      }
+      case "scroll": {
+        const timeout = optionalInteger(request, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS) ?? optionalInteger(input, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS);
+        const result = await this.#withPageReadLease(pageId, lease => this.#browser.scrollPage(pageId, lease, request, timeout));
+        return this.#result("act", { targetId: pageId, kind, ...result });
       }
       case "evaluate": {
         const result = await this.#withPageReadLease(pageId, (lease) => this.#browser.evaluatePage(

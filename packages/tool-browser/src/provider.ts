@@ -15,6 +15,7 @@ import {
 import { isWithin } from "@joko/core/policy";
 import { installHtmlSnapshot, isWorkspaceHtmlPreviewUrl, validateHtmlSnapshot, type BrowserHtmlSnapshot } from "./html-preview.js";
 import { BrowserProxyRequestGate, type BrowserProxyRequestGateHandle } from "./proxy-request-gate.js";
+import { resolveBrowserScroll, browserScrollReceipt } from "./scroll.js";
 import { compileBrowserRead, readVisiblePage } from "./read-expression.js";
 import { cdpCommandIssue, executeBrowserCdpCommands, type BrowserCdpCommand, type BrowserCdpStepResult } from "./cdp.js";
 import { isPublicBrowserHostname, requestPublicBrowserResource } from "./public-network.js";
@@ -430,7 +431,7 @@ export interface BrowserPageText {
 
 export type BrowserAutomationActKind =
   | "click" | "clickCoords" | "type" | "press" | "hover" | "drag" | "select" | "fill" | "resize"
-  | "wait" | "evaluate" | "saveResource" | "close";
+  | "scroll" | "wait" | "evaluate" | "saveResource" | "close";
 
 export type BrowserRemoteNodeCapability =
   | `action:${BrowserAutomationAction}`
@@ -2276,6 +2277,54 @@ export class BrowserProvider {
   }
 
   /** Executes only a function sourced from the immutable bundled recipe catalog. */
+  scrollPage(pageId: string, lease: BrowserLeaseFence, request: Readonly<Record<string, unknown>>, timeoutMs = 10_000) {
+    const fence = copyAgentFence(lease);
+    const safePageId = validatePublicPageId(pageId);
+    const scroll = resolveBrowserScroll(request);
+    const timeout = validateIntegerInRange(timeoutMs, "Browser scroll timeout", 1, MAXIMUM_WAIT_MILLISECONDS);
+    return this.withAgentControl(fence, async () => {
+      const page = this.requirePageNow(safePageId);
+      assertBrowserPageContentReadable(page);
+      const region = scroll.ref !== undefined || scroll.selector !== undefined;
+      const selector = region ? this.resolveElementSelector(safePageId, scroll) : "html";
+      const result = await withTimeout(page.locator(selector).first().evaluate((element, { dx, dy, region }) => {
+        if (!element.isConnected) throw new Error("Browser scroll target was detached.");
+        const root = document.scrollingElement ?? document.documentElement;
+        const canScrollPage = (dx !== 0 && root.scrollWidth > root.clientWidth) || (dy !== 0 && root.scrollHeight > root.clientHeight);
+        let node: Element | null = region ? element : canScrollPage ? root : document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+        while (node && node !== root) {
+          const css = getComputedStyle(node);
+          if ((dx !== 0 && /^(auto|overlay|scroll)$/.test(css.overflowX) && node.scrollWidth > node.clientWidth)
+            || (dy !== 0 && /^(auto|overlay|scroll)$/.test(css.overflowY) && node.scrollHeight > node.clientHeight)) break;
+          const owner = node.getRootNode();
+          node = node.parentElement ?? (owner instanceof ShadowRoot ? owner.host : null);
+        }
+        const target = node ?? root;
+        const previousX = target.scrollLeft;
+        const previousY = target.scrollTop;
+        target.scrollBy({ left: dx, top: dy, behavior: "instant" });
+        const x = Math.round(target.scrollLeft);
+        const y = Math.round(target.scrollTop);
+        const maxX = Math.max(0, target.scrollWidth - target.clientWidth);
+        const maxY = Math.max(0, target.scrollHeight - target.clientHeight);
+        // Offsets can be negative when an axis is reversed. Report physical edges.
+        const style = getComputedStyle(target);
+        const vertical = style.writingMode !== "horizontal-tb";
+        const flex = target !== root && (style.display === "flex" || style.display === "inline-flex");
+        const inlineReverse = ((style.direction === "rtl") !== (style.writingMode === "sideways-lr")) !== (flex && style.flexDirection === "row-reverse");
+        const blockReverse = style.writingMode.endsWith("-rl") !== (flex && style.flexDirection === "column-reverse");
+        const left = (vertical ? blockReverse : inlineReverse) ? -maxX : 0;
+        const top = (vertical ? inlineReverse : blockReverse) ? -maxY : 0;
+        return { target: target === root ? "page" : "element", scroll: {
+          x, y, maxX, maxY, movedX: Math.round(target.scrollLeft - previousX), movedY: Math.round(target.scrollTop - previousY),
+          atLeft: x <= left + 1, atRight: x >= left + maxX - 1, atTop: y <= top + 1, atBottom: y >= top + maxY - 1
+        } };
+      }, { dx: scroll.deltaX, dy: scroll.deltaY, region }, { timeout }), timeout, "Browser scroll timed out.");
+      assertBrowserPageContentReadable(page);
+      return browserScrollReceipt(scroll, result);
+    });
+  }
+
   readPageText(
     pageId: string,
     lease: BrowserLeaseFence,

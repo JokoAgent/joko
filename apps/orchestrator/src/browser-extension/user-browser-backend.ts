@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { isWithin } from "@joko/core/policy";
+import { browserScrollReceipt, DEFAULT_BROWSER_SCROLL_PIXELS, resolveBrowserScroll } from "@joko/tool-browser";
 
 import type {
   BrowserExtensionBridge,
@@ -78,6 +79,7 @@ interface TargetRecord {
 }
 
 export const USER_BROWSER_PARITY_VERSION = "0.4.43";
+const USER_BROWSER_SCROLL_VERSION = "0.4.76";
 export const USER_BROWSER_CHUNKED_UPLOAD_VERSION = "0.4.61";
 const USER_BROWSER_FRAMES_VERSION = "0.4.61";
 
@@ -855,6 +857,16 @@ export class UserBrowserBackend {
         : this.#failureResult(req.action, job);
 
     switch (request.kind) {
+      case "scroll": {
+        const scroll = resolveBrowserScroll(request, req.frame);
+        const client = this.#connectedClients(gate.control).find(value => value.id === record.clientId);
+        const basic = !scroll.ref && !scroll.selector && scroll.deltaX === 0 && scroll.deltaY === DEFAULT_BROWSER_SCROLL_PIXELS;
+        if (!basic && !extensionAtLeast(client?.version, USER_BROWSER_SCROLL_VERSION)) {
+          return actionFailed(req.action, `Directional or region scrolling requires extension version ${USER_BROWSER_SCROLL_VERSION}+. Update or reload it before retrying. This version only supports a default page scroll down.`, "BROWSER_RUNTIME_INVALID_REQUEST");
+        }
+        const job = await this.#pageJob(gate.control, record, "scroll", { ...scroll }, req.taskId);
+        return done(job, browserScrollReceipt(scroll, { scroll: job["scroll"], target: job["target"] }));
+      }
       case "click":
       case "hover":
       case "press":
