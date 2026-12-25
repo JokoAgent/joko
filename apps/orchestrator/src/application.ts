@@ -2412,6 +2412,7 @@ export async function createOrchestratorApplication(
   const workspaceCapture = new DurableWorkspaceRunCapture(store, workspaceChanges, workspaces, gitSafety);
   let androidRuntimeForSessionCleanup: AndroidRuntimeSupervisor | undefined;
   let computerBridgeForSessionCleanup: ComputerToolBridgeProvider | undefined;
+  let userBrowserBackend: UserBrowserBackend | undefined;
   let messaging: MessagingManager | undefined;
   let partnerMessaging: PartnerMessagingRuntime | undefined;
   let objectives: ObjectiveManager | undefined;
@@ -2630,6 +2631,7 @@ export async function createOrchestratorApplication(
       sessionWorktrees.notifyRecycleOpportunity(sessionId);
       androidRuntimeForSessionCleanup?.closeSession(sessionId);
       void computerBridgeForSessionCleanup?.closeSession(sessionId).catch(() => undefined);
+      void userBrowserBackend?.clearSessionMarks(sessionId).catch(() => undefined);
     },
     onUserInputAdmitted: (transactionStore, result) => objectives?.onUserInputAdmitted(transactionStore, result),
     onObjectiveRunStopDispatched: item => objectives?.onRunStopDispatched(item),
@@ -3728,7 +3730,6 @@ export async function createOrchestratorApplication(
   let browserTransfers: BrowserTransferCoordinator | undefined;
   let browserSettings: BrowserSettingsController | undefined;
   let browserPageControl: BrowserPageControlHost | undefined;
-  let userBrowserBackend: UserBrowserBackend | undefined;
   let refreshUserBrowserHealth: OrchestratorApplication["refreshUserBrowserHealth"];
   let browserAutomationNode: BrowserAutomationNodeExecutor | undefined;
   let unregisterBrowserBridge: (() => void) | undefined;

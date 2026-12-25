@@ -327,6 +327,77 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     expect(startBrowser).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["restart", "rebind", "gone", "redacted", "close", "complete", "partial", "live"])(
+    "clears only original task marks after the extension changes (%s)", async mode => {
+      const { getPageControl, bridge, extensionId, nativeToken } = testControl();
+      const ext = await connectExtension(bridge, { extensionId, nativeToken });
+      const url = "https://example.test/work";
+      const backend = new UserBrowserBackend({ getPageControl });
+      const act = vi.spyOn(bridge, "act").mockImplementation(async action => {
+        if (action === "open") return { ok: true, url, tabId: 7 };
+        if (action === "tabs") return { ok: true, truncated: mode === "partial", tabs: mode === "redacted" ? [{ id: 7, redacted: true }] : [] };
+        if (action === "focus" && mode === "gone") return { ok: false, error: "CHROME_ERROR", cause: "TAB_OR_WINDOW_GONE" };
+        return { ok: true };
+      });
+      const taskId = "original";
+      const opened = await backend.call({ action: "open", taskId, url });
+      const targetId = opened.data?.targetId as string;
+      expect(targetId).toBeTruthy();
+      if (mode === "restart") {
+        await fetch(`http://127.0.0.1:${bridge.listeningPort}/health`, { headers: ext.headers({ "x-joko-browser-boot": crypto.randomUUID() }) });
+      } else if (mode === "rebind") {
+        await connectExtension(bridge, { extensionId, nativeToken, clientId: ext.clientId, bootId: ext.bootId });
+      } else if (mode === "gone") {
+        const failed = await backend.call({ action: "focus", targetId, taskId });
+        expect(failed.data).toMatchObject({ error: "CHROME_ERROR", cause: "TAB_OR_WINDOW_GONE" });
+      } else if (mode === "close") {
+        expect((await backend.call({ action: "close", taskId, targetId })).ok).toBe(true);
+      } else if (mode !== "live") {
+        expect((await backend.call({ action: "tabs" })).ok).toBe(true);
+      }
+      await backend.clearSessionMarks(taskId);
+      await backend.clearSessionMarks(taskId);
+      const unmarks = act.mock.calls.filter(([action]) => action === "unmark");
+      const valid = mode === "live" || mode === "partial";
+      expect(unmarks.length).toBe(valid ? 1 : 0);
+      if (valid) expect(unmarks[0]).toMatchObject(["unmark", { browser: ext.clientId, tabId: 7 }, { taskId }]);
+      else {
+        expect((await backend.call({ action: "focus", targetId })).ok).toBe(false);
+        expect(backend.capturePageReader(targetId)).toBeUndefined();
+      }
+    }
+  );
+
+  it("retires queued tab work and refuses a late unmark across a new native binding", async () => {
+    const { bridge, extensionId, nativeToken } = testControl();
+    const first = await connectExtension(bridge, { extensionId, nativeToken });
+    const originalClient = bridge.connectedClients()[0]!;
+    const pending = bridge.act("tabs", { browser: first.clientId, limit: 1 });
+    await vi.waitFor(async () => expect(await bridge.status()).toMatchObject({ pending: 1 }));
+    const replacement = await connectExtension(bridge, { extensionId, nativeToken, clientId: first.clientId, bootId: first.bootId });
+    expect(await pending).toMatchObject({ ok: false, error: "BROWSER_RESTARTED", execution: "not_executed" });
+    expect(await bridge.act("unmark", { browser: first.clientId, tabId: 7 }, { taskId: "old", originalClient }))
+      .toMatchObject({ ok: false, execution: "not_executed" });
+    const polled = await fetch(`http://127.0.0.1:${bridge.listeningPort}/poll?nowait=1`, { headers: replacement.headers() });
+    expect(await polled.json()).toMatchObject({ job: null });
+  });
+
+  it("limits extension error details and gives a non-retryable debugger capability explanation", async () => {
+    const { getPageControl, bridge, extensionId, nativeToken } = testControl();
+    const ext = await connectExtension(bridge, { extensionId, nativeToken });
+    const backend = new UserBrowserBackend({ getPageControl });
+    vi.spyOn(bridge, "act").mockResolvedValue({
+      ok: false, error: "DEBUGGER_NOT_ALLOWED", cause: "should-not-be-returned", message: "enable it",
+      clients: bridge.connectedClients(), execution: "not_executed"
+    });
+    const failed = await backend.call({ action: "open", url: "https://example.test" });
+    expect(failed.message).toMatch(/do not retry.*external/iu);
+    expect(failed.data).toMatchObject({ error: "DEBUGGER_NOT_ALLOWED", execution: "not_executed", clients: [{ id: ext.clientId }] });
+    expect(failed.data).not.toHaveProperty("cause");
+    expect(JSON.stringify(failed)).not.toContain("publicKey");
+    expect(JSON.stringify(failed)).not.toContain(ext.origin);
+  });
+
   it("retains a proven browser family without granting trust or following an unsigned heartbeat", async () => {
     let now = 0;
     const nativeToken = crypto.randomBytes(32).toString("hex");

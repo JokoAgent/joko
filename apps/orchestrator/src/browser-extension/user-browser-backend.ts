@@ -125,6 +125,10 @@ export const USER_BROWSER_PARITY_CAPABILITIES = Object.freeze({
   rawProtocol: false
 });
 
+const CHROME_FAILURE_CAUSES = new Set([
+  "FRAME_NOT_READY", "PERMISSION_DENIED", "TAB_OR_WINDOW_GONE", "PAGE_UNAVAILABLE",
+  "CAPTURE_RATE_LIMITED", "BROWSER_BUSY", "SCRIPT_CONNECTION_LOST", "UNKNOWN"
+]);
 const UPLOAD_BATCH_BYTES_MAX = 30_000_000;
 const UPLOAD_CHUNK_BYTES = 4_000_000;
 const UPLOAD_CHUNKED_BYTES_MAX = 1024 * 1024 * 1024;
@@ -199,8 +203,8 @@ export class UserBrowserBackend {
   readonly kind = "user-browser" as const;
   readonly #options: UserBrowserBackendOptions;
   readonly #targets = new Map<string, TargetRecord>();
-  readonly #sessionTabs = new Map<string, Map<string, { readonly clientId: string; readonly tabId: number }>>();
-  readonly #clientBoots = new Map<string, string>();
+  readonly #sessionTabs = new Map<string, Map<string, TargetRecord>>();
+  readonly #clientIdentities = new Map<string, BrowserExtensionClientInfo>();
   readonly #everReady = new Set<string>();
   #nextAlias = 1;
   #activeBridge?: BrowserExtensionBridge;
@@ -232,7 +236,8 @@ export class UserBrowserBackend {
     return async () => {
       const unavailable = () => new Error("The original extension tab changed or is no longer readable.");
       if (!current()) throw unavailable();
-      const listed = await control.bridge.act("tabs", { browser: record.clientId, limit: 100 });
+      const listed = await control.bridge.act("tabs", { browser: record.clientId, limit: 100 },
+        { originalClient: this.#clientIdentities.get(record.clientId) });
       if (!listed.ok || !current() || !Array.isArray(listed.tabs)) throw unavailable();
       const matches = (listed.tabs as Array<Record<string, unknown>>).filter(tab => tab?.["id"] === record.tabId);
       if (matches.length !== 1 || matches[0]!["redacted"] || matches[0]!["url"] !== url) throw unavailable();
@@ -270,9 +275,12 @@ export class UserBrowserBackend {
     this.#sessionTabs.delete(sessionId);
     const control = this.#options.getPageControl();
     if (!tabs || !control || control.bridge !== this.#activeBridge) return;
-    for (const { clientId, tabId } of tabs.values()) {
-      if (!this.#parity(control, clientId)) continue;
-      await control.bridge.act("unmark", { browser: clientId, tabId }, { taskId: sessionId }).catch(() => undefined);
+    for (const record of tabs.values()) {
+      if (this.#disposed || this.#options.getPageControl()?.bridge !== control.bridge) return;
+      const { clientId, tabId, targetId } = record;
+      const client = this.#connectedClients(control).find(candidate => candidate.id === clientId);
+      if (!client || !extensionSupportsParity(client.version) || this.#targets.get(targetId) !== record) continue;
+      await control.bridge.act("unmark", { browser: clientId, tabId }, { taskId: sessionId, originalClient: client }).catch(() => undefined);
     }
   }
 
@@ -285,7 +293,7 @@ export class UserBrowserBackend {
   #resetTargets(): void {
     this.#targets.clear();
     this.#sessionTabs.clear();
-    this.#clientBoots.clear();
+    this.#clientIdentities.clear();
     this.#everReady.clear();
     this.#lastFailedLaunchAt = null;
     this.#preparing = null;
@@ -428,7 +436,7 @@ export class UserBrowserBackend {
       tabs = new Map();
       this.#sessionTabs.set(request.taskId, tabs);
     }
-    tabs.set(record.targetId, { clientId: record.clientId, tabId: record.tabId });
+    tabs.set(record.targetId, record);
   }
 
   #unavailable() {
@@ -470,19 +478,22 @@ export class UserBrowserBackend {
     }
   }
 
+  #forgetTarget(record: TargetRecord): void {
+    if (this.#targets.get(record.targetId) !== record) return;
+    this.#targets.delete(record.targetId);
+    for (const [taskId, tabs] of this.#sessionTabs) {
+      tabs.delete(record.targetId);
+      if (!tabs.size) this.#sessionTabs.delete(taskId);
+    }
+  }
+
   #forgetRestartedBrowsers(clients: readonly BrowserExtensionClientInfo[]): void {
     for (const client of clients) {
-      if (!client.boot) continue;
-      const known = this.#clientBoots.get(client.id);
-      this.#clientBoots.set(client.id, client.boot);
-      if (known === undefined || known === client.boot) continue;
-      for (const [targetId, record] of this.#targets) {
-        if (record.clientId === client.id) this.#targets.delete(targetId);
-      }
-      for (const tabs of this.#sessionTabs.values()) {
-        for (const [targetId, tab] of tabs) {
-          if (tab.clientId === client.id) tabs.delete(targetId);
-        }
+      const known = this.#clientIdentities.get(client.id);
+      this.#clientIdentities.set(client.id, client);
+      if (!known || (known.boot === client.boot && known.publicKey === client.publicKey && known.origin === client.origin)) continue;
+      for (const record of this.#targets.values()) {
+        if (record.clientId === client.id) this.#forgetTarget(record);
       }
     }
   }
@@ -492,7 +503,7 @@ export class UserBrowserBackend {
   }
 
   #targetKey(clientId: string, tabId: number): string {
-    const boot = this.#clientBoots.get(clientId);
+    const boot = this.#clientIdentities.get(clientId)?.boot;
     const suffix = `${boot ? `.${boot.slice(0, 8)}` : ""}:${tabId}`;
     for (let length = 8; length < clientId.length; length += 1) {
       const key = clientId.slice(0, length) + suffix;
@@ -592,7 +603,11 @@ export class UserBrowserBackend {
 
   #failureResult(action: string, job: BrowserExtensionJobResult): UserBrowserCallResult {
     const error = typeof job.error === "string" ? job.error : "BROWSER_EXTENSION_FAILED";
-    const message = typeof job.message === "string" ? job.message : "Browser extension action failed.";
+    const message = error === "DEBUGGER_NOT_ALLOWED" || error === "DEBUGGER_UNAVAILABLE"
+      ? "The extension cannot request Chrome debugger access. Do not retry or ask the user to enable it. Ask whether to use the external browser before switching."
+      : typeof job.message === "string" ? job.message : "Browser extension action failed.";
+    const clients = Array.isArray(job.clients) ? job.clients.slice(0, 16).flatMap(client =>
+      client && typeof client.id === "string" ? [{ id: client.id, browser: client.browser, version: client.version }] : []) : undefined;
     return {
       ok: false,
       action,
@@ -603,7 +618,8 @@ export class UserBrowserBackend {
       data: {
         error,
         ...(typeof job.execution === "string" ? { execution: job.execution } : {}),
-        ...(job.clients ? { clients: job.clients } : {}),
+        ...(clients ? { clients } : {}),
+        ...(typeof job.cause === "string" && CHROME_FAILURE_CAUSES.has(job.cause) ? { cause: job.cause } : {}),
         ...(job.reason ? { reason: job.reason } : {})
       }
     };
@@ -621,7 +637,9 @@ export class UserBrowserBackend {
     const restricted = (url: string) => readsPage && (isSecretPage(url) || isSecretPage(record.url));
     const blocked = { ok: false, error: "PRIVATE_INPUT", message: "Page reads are paused during private input." };
     if (restricted(record.url)) return blocked;
-    if (readsPage && this.#resolveTarget(record.targetId) !== record) return { ok: false, error: "TAB_CLOSED" };
+    const current = () => this.#options.getPageControl()?.bridge === control.bridge && this.#resolveTarget(record.targetId) === record;
+    if (!current()) return { ok: false, error: "TAB_CLOSED", execution: "not_executed" };
+    const originalClient = this.#clientIdentities.get(record.clientId);
     const job = await control.bridge.act(
       kind,
       {
@@ -630,15 +648,15 @@ export class UserBrowserBackend {
         ...(this.#parity(control, record.clientId) ? { tabId: record.tabId } : {}),
         ...extra
       },
-      taskId || readTimeoutMs !== undefined ? { taskId, readTimeoutMs } : undefined
+      { taskId, readTimeoutMs, originalClient }
     );
-    if (readsPage && this.#resolveTarget(record.targetId) !== record) return { ok: false, error: "TAB_CLOSED" };
+    if (!current()) return job.ok ? { ok: false, error: "TAB_CLOSED", execution: "unknown" } : job;
     if (restricted(typeof job.url === "string" ? job.url : record.url)) return blocked;
     if (job.ok) {
       if (typeof job.url === "string") record.url = job.url;
       if (typeof job.title === "string") record.title = job.title;
-    } else if (job.error === "TAB_CLOSED") {
-      this.#targets.delete(record.targetId);
+    } else if (job.error === "TAB_CLOSED" || job.cause === "TAB_OR_WINDOW_GONE") {
+      this.#forgetTarget(record);
     }
     return job;
   }
@@ -805,16 +823,18 @@ export class UserBrowserBackend {
       const listed = await gate.control.bridge.act("tabs", {
         browser: client.id,
         limit: Math.min(100, Math.max(1, req.limit ?? 50))
-      });
+      }, { originalClient: client });
       if (this.#options.getPageControl()?.bridge !== gate.control.bridge) return actionFailed(req.action, "Browser plugin changed.");
       if (!listed.ok) return this.#failureResult(req.action, listed);
       if (listed.truncated !== true) complete.add(client.id);
       for (const tab of (Array.isArray(listed.tabs) ? listed.tabs : []) as Array<Record<string, unknown>>) {
         if (typeof tab.id !== "number") continue;
         if (tab.redacted || typeof tab.url !== "string") {
-          seen.add(this.#targetKey(client.id, tab.id));
+          const targetId = this.#targetKey(client.id, tab.id);
+          const prior = this.#targets.get(targetId);
+          if (prior) this.#forgetTarget(prior);
           tabs.push({
-            targetId: this.#targetKey(client.id, tab.id),
+            targetId,
             redacted: true,
             browser: client.id,
             ...(tab.status ? { status: tab.status } : {}),
@@ -836,7 +856,7 @@ export class UserBrowserBackend {
       }
     }
     for (const [targetId, record] of this.#targets) {
-      if (complete.has(record.clientId) && !seen.has(targetId)) this.#targets.delete(targetId);
+      if (complete.has(record.clientId) && !seen.has(targetId)) this.#forgetTarget(record);
     }
     return actionOk(req.action, { backend: this.kind, tabs });
   }
@@ -859,7 +879,8 @@ export class UserBrowserBackend {
     }
     const job = existing && existing.clientId === picked.clientId
       ? await this.#pageJob(gate.control, existing, "navigate", { url: req.url }, req.taskId)
-      : await gate.control.bridge.act("open", { url: req.url, browser: picked.clientId }, req.taskId ? { taskId: req.taskId } : undefined);
+      : await gate.control.bridge.act("open", { url: req.url, browser: picked.clientId },
+        { taskId: req.taskId, originalClient: this.#clientIdentities.get(picked.clientId) });
     if (this.#options.getPageControl()?.bridge !== gate.control.bridge) return actionFailed(req.action, "Browser plugin changed.");
     if (!job.ok) return this.#failureResult(req.action, job);
     if (typeof job.tabId !== "number") {
@@ -1132,7 +1153,7 @@ export class UserBrowserBackend {
       case "close": {
         if (!parity) return actionFailed(req.action, `close requires extension version ${USER_BROWSER_PARITY_VERSION}+.`, "BROWSER_RUNTIME_INVALID_REQUEST");
         const job = await this.#pageJob(gate.control, record, "close", {}, req.taskId);
-        if (job.ok) this.#targets.delete(record.targetId);
+        if (job.ok) this.#forgetTarget(record);
         return done(job);
       }
       default:
@@ -1165,7 +1186,7 @@ export class UserBrowserBackend {
     if (!job.ok) return this.#failureResult(req.action, job);
     const base = { backend: this.kind, targetId: record.targetId };
     if (req.action === "close") {
-      this.#targets.delete(record.targetId);
+      this.#forgetTarget(record);
       return actionOk(req.action, base);
     }
     if (req.action === "screenshot" || req.action === "pdf") {

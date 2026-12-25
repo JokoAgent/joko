@@ -42,6 +42,8 @@ export type BrowserExtensionJobResult = { readonly ok: boolean; readonly [key: s
 export interface BrowserExtensionActOptions {
   readonly taskId?: string;
   readonly readTimeoutMs?: number;
+  /** Fence queued work to the original connection. Never included in the extension payload. */
+  readonly originalClient?: BrowserExtensionClientInfo;
 }
 
 export interface BrowserExtensionTrustedClient {
@@ -526,6 +528,7 @@ export class BrowserExtensionBridge {
         );
       }
     }
+    this.#waiting.get(clientId)?.();
   }
 
   #recordClientTaskId(clientId: string, taskId: string): void {
@@ -736,6 +739,7 @@ export class BrowserExtensionBridge {
       if (keyHeader !== undefined && publicKey !== client.publicKey) {
         this.#closeClientSocket(client.id, 4409, "SESSION_CHANGED");
         this.#clientTaskIds.delete(client.id);
+        this.#endJobsOf(client.id);
         client.handshakeStartedAt = client.seen;
         client.provenFamily = undefined;
         client.publicKey = publicKey;
@@ -889,10 +893,12 @@ export class BrowserExtensionBridge {
       result = this.#jobFailure(job, "INVALID_RESULT", "Invalid browser result. Verify before retrying.");
     }
     if (job.action === "tabs" && !result.error) {
-      const tabs = (Array.isArray(result.tabs) ? result.tabs : []).slice(0, 100) as Array<Record<string, unknown>>;
+      const listed = Array.isArray(result.tabs) ? result.tabs : [];
+      const tabs = listed.slice(0, 100) as Array<Record<string, unknown>>;
       result = {
         ...result,
         ok: true,
+        ...(listed.length > tabs.length ? { truncated: true } : {}),
         tabs: tabs.map((tab) => {
           if (this.#gate("text", tab.url).ok) return tab;
           const row: Record<string, unknown> = { id: tab.id, redacted: true };
@@ -1233,6 +1239,7 @@ export class BrowserExtensionBridge {
       if (!this.#sessionReady(client)) {
         this.#closeClientSocket(client.id, 4403, "UNTRUSTED");
         this.#clientTaskIds.delete(client.id);
+        this.#endJobsOf(client.id);
       }
     }
     return { ok: true };
@@ -1332,6 +1339,11 @@ export class BrowserExtensionBridge {
         ),
         clients: candidates.map((candidate) => this.#publicClient(candidate))
       };
+    }
+    const original = options?.originalClient;
+    if (original && (client.id !== original.id || client.boot !== original.boot || client.origin !== original.origin
+      || client.extensionId !== original.extensionId || (client.publicKey ?? undefined) !== original.publicKey)) {
+      return failure("BROWSER_RESTARTED", "The browser connection changed. Check its tabs before retrying.");
     }
     if (this.#jobs.size >= 16) return failure("BRIDGE_BUSY", "Wait for browser tasks to finish.");
     const taskId = normalizeTaskId(options?.taskId);
