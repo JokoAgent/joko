@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import { freezeBrowserCatalogData } from "./browser-catalog-data.js";
 import { readPublicSearchInput, readPublicSearchResponse, type PublicSearchRequest } from "./browser-public-recipe.js";
 
-export const STACK_OVERFLOW_ADAPTER_RECIPE = {
+export const STACK_OVERFLOW_ADAPTER_RECIPE = freezeBrowserCatalogData({
   id: "opencli:stackoverflow/search",
   description: "Search Stack Overflow questions",
   access: "read",
@@ -11,7 +12,7 @@ export const STACK_OVERFLOW_ADAPTER_RECIPE = {
     limit: { required: false, type: "int", default: 10, description: "Maximum results (up to 100)" }
   },
   steps: []
-} as const;
+} as const);
 
 export function prepareStackOverflowSearch(input: Readonly<Record<string, unknown>>): PublicSearchRequest {
   const { query, limit } = readPublicSearchInput(input, STACK_OVERFLOW_ADAPTER_RECIPE.inputs.limit.default, 100);

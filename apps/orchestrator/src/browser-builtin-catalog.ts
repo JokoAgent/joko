@@ -4,6 +4,7 @@
  * The bridge validates every entry before exposing it. Keeping the catalog
  * static guarantees that production never reads development-only files.
  */
+import { freezeBrowserCatalogData } from "./browser-catalog-data.js";
 import {
   DOUBAN_EMPTY_RESULTS_TEXT,
   DOUBAN_VERIFICATION_TEXT,
@@ -1696,3 +1697,6 @@ export const BUILTIN_BROWSER_SITE_GUIDES: readonly unknown[] = [{
     "taptap.cn"
   ]
 }];
+
+freezeBrowserCatalogData(BUILTIN_BROWSER_RECIPES);
+freezeBrowserCatalogData(BUILTIN_BROWSER_SITE_GUIDES);

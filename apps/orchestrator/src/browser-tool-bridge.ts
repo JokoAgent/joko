@@ -39,7 +39,8 @@ import { ARXIV_ADAPTER_RECIPE, executeArxivSearch, prepareArxivSearch } from "./
 import { STACK_OVERFLOW_ADAPTER_RECIPE, StackOverflowPublicSearch, prepareStackOverflowSearch } from "./browser-stackoverflow-recipe.js";
 import { browserReadFailure, extensionPageText, readBrowserTab, type BrowserReadPage } from "./browser-page-read.js";
 import { BrowserResultCache, lintBrowserOutput, type BrowserResultSource } from "./browser-result-cache.js";
-import { EXTRA_PUBLIC_BROWSER_ADAPTER_BY_ID, EXTRA_PUBLIC_BROWSER_ADAPTERS } from "./browser-public-adapters.js";
+import { freezeBrowserCatalogData } from "./browser-catalog-data.js";
+import { EXTRA_PUBLIC_BROWSER_ADAPTERS } from "./browser-public-adapters.js";
 import { BrowserExperienceRecorder, BROWSER_EXPERIENCE_ACTIONS, browserExperienceSite, deferredBrowserRecipeIssue, suggestBrowserRecipes,
   type BrowserExperience, type BrowserExperienceAction } from "./browser-experience.js";
 import { renderBrowserPreview, renderFields, rejectRenderFields, type BrowserRenderHost } from "./browser-render.js";
@@ -400,6 +401,36 @@ export interface BrowserUserKnowledgeLayer {
   }): Promise<void>;
 }
 
+interface BrowserBuiltinCatalog {
+  readonly recipes: ReadonlyMap<string, BrowserRecipe>;
+  readonly guides: ReadonlyMap<string, BrowserSiteGuide>;
+}
+let cachedCatalog: BrowserBuiltinCatalog | undefined;
+
+function builtinBrowserCatalog(): BrowserBuiltinCatalog {
+  if (cachedCatalog) return cachedCatalog;
+  const recipes = new Map<string, BrowserRecipe>();
+  const guides = new Map<string, BrowserSiteGuide>();
+  for (const raw of BUILTIN_BROWSER_RECIPES) {
+    if (!isRecord(raw)) throw new Error("Built-in Browser recipe is invalid.");
+    const recipe = freezeBrowserCatalogData(validateRecipe(raw));
+    if (recipes.has(recipe.id)) throw new Error(`Built-in Browser recipe '${recipe.id}' is duplicated.`);
+    recipes.set(recipe.id, recipe);
+  }
+  for (const value of [ARXIV_ADAPTER_RECIPE, STACK_OVERFLOW_ADAPTER_RECIPE, ...EXTRA_PUBLIC_BROWSER_ADAPTERS.map(adapter => adapter.recipe)]) {
+    if (recipes.has(value.id)) throw new Error(`Built-in Browser adapter '${value.id}' is duplicated.`);
+    recipes.set(value.id, value);
+  }
+  for (const raw of BUILTIN_BROWSER_SITE_GUIDES) {
+    if (!isRecord(raw)) throw new Error("Built-in Browser site guide is invalid.");
+    const guide = freezeBrowserCatalogData(validateSiteGuide(raw));
+    if (guides.has(guide.site)) throw new Error(`Built-in Browser site guide '${guide.site}' is duplicated.`);
+    guides.set(guide.site, guide);
+  }
+  cachedCatalog = { recipes, guides };
+  return cachedCatalog;
+}
+
 interface BrowserRecipeTaskState {
   readonly owner?: Pick<BridgeToolCallContext, "sessionId" | "targetId" | "generation" | "providerGeneration">;
   readonly verified: Map<string, {
@@ -565,8 +596,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   readonly #adapterFetch: typeof fetch;
   readonly #stackOverflowSearch = new StackOverflowPublicSearch();
   readonly #siteGuides = new Map<string, BrowserSiteGuide>();
-  readonly #builtinRecipeIds = new Set<string>();
-  readonly #builtinSiteGuideIds = new Set<string>();
+  readonly #builtin = builtinBrowserCatalog();
   readonly #userRecipeIds = new Set<string>();
   readonly #userSiteGuideIds = new Set<string>();
   readonly #recipeTasks = new Map<string, BrowserRecipeTaskState>();
@@ -611,38 +641,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     this.#activeMode = input.activeMode;
     this.#userBrowser = input.userBrowser;
     this.#setBackend = input.setBackend;
-    for (const raw of BUILTIN_BROWSER_RECIPES) {
-      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("Built-in Browser recipe is invalid.");
-      const recipe = validateRecipe(raw as Readonly<Record<string, unknown>>);
-      if (this.#recipes.has(recipe.id)) throw new Error(`Built-in Browser recipe '${recipe.id}' is duplicated.`);
-      this.#recipes.set(recipe.id, recipe);
-      this.#builtinRecipeIds.add(recipe.id);
-    }
-    for (const recipe of [ARXIV_ADAPTER_RECIPE, STACK_OVERFLOW_ADAPTER_RECIPE, ...EXTRA_PUBLIC_BROWSER_ADAPTERS.map(adapter => adapter.recipe)]) {
-      this.#recipes.set(recipe.id, recipe);
-      this.#builtinRecipeIds.add(recipe.id);
-    }
-    for (const raw of BUILTIN_BROWSER_SITE_GUIDES) {
-      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("Built-in Browser site guide is invalid.");
-      const guide = validateSiteGuide(raw as Readonly<Record<string, unknown>>);
-      if (this.#siteGuides.has(guide.site)) throw new Error(`Built-in Browser site guide '${guide.site}' is duplicated.`);
-      this.#siteGuides.set(guide.site, guide);
-      this.#builtinSiteGuideIds.add(guide.site);
-    }
-    for (const raw of input.userKnowledge?.recipes ?? []) {
-      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("User Browser recipe is invalid.");
-      const recipe = validateRecipe(raw as Readonly<Record<string, unknown>>);
-      validateUserRecipeSafety(recipe);
-      this.#recipes.set(recipe.id, recipe);
-      this.#userRecipeIds.add(recipe.id);
-    }
-    for (const raw of input.userKnowledge?.siteGuides ?? []) {
-      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("User Browser site guide is invalid.");
-      const guide = validateSiteGuide(raw as Readonly<Record<string, unknown>>);
-      this.#siteGuides.set(guide.site, guide);
-      this.#userSiteGuideIds.add(guide.site);
-    }
-    this.#knowledgeVersion = input.userKnowledge?.catalogVersion;
+    this.#refreshKnowledge(true);
   }
 
   get generation(): number {
@@ -2237,21 +2236,16 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     return state;
   }
 
-  #refreshKnowledge(): void {
+  #refreshKnowledge(initial = false): void {
     const layer = this.#userKnowledge;
-    if (layer?.catalogVersion === undefined || layer.catalogVersion === this.#knowledgeVersion) return;
-    const recipes = new Map<string, BrowserRecipe>(), guides = new Map<string, BrowserSiteGuide>();
-    for (const raw of BUILTIN_BROWSER_RECIPES) { if (!isRecord(raw)) throw new Error("Built-in Browser recipe is invalid."); const value = validateRecipe(raw); recipes.set(value.id, value); }
-    recipes.set(ARXIV_ADAPTER_RECIPE.id, ARXIV_ADAPTER_RECIPE);
-    recipes.set(STACK_OVERFLOW_ADAPTER_RECIPE.id, STACK_OVERFLOW_ADAPTER_RECIPE);
-    for (const adapter of EXTRA_PUBLIC_BROWSER_ADAPTERS) recipes.set(adapter.recipe.id, adapter.recipe);
-    for (const raw of BUILTIN_BROWSER_SITE_GUIDES) { if (!isRecord(raw)) throw new Error("Built-in Browser guide is invalid."); const value = validateSiteGuide(raw); guides.set(value.site, value); }
+    if (!initial && (layer?.catalogVersion === undefined || layer.catalogVersion === this.#knowledgeVersion)) return;
+    const recipes = new Map(this.#builtin.recipes), guides = new Map(this.#builtin.guides);
     const recipeIds = new Set<string>(), guideIds = new Set<string>();
-    for (const raw of layer.recipes ?? []) {
+    for (const raw of layer?.recipes ?? []) {
       if (!isRecord(raw)) throw new Error("User Browser recipe is invalid.");
       const value = validateRecipe(raw); validateUserRecipeSafety(value); recipes.set(value.id, value); recipeIds.add(value.id);
     }
-    for (const raw of layer.siteGuides ?? []) {
+    for (const raw of layer?.siteGuides ?? []) {
       if (!isRecord(raw)) throw new Error("User Browser site guide is invalid.");
       const value = validateSiteGuide(raw); guides.set(value.site, value); guideIds.add(value.site);
     }
@@ -2259,7 +2253,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     this.#siteGuides.clear(); for (const [site, value] of guides) this.#siteGuides.set(site, value);
     this.#userRecipeIds.clear(); for (const id of recipeIds) this.#userRecipeIds.add(id);
     this.#userSiteGuideIds.clear(); for (const site of guideIds) this.#userSiteGuideIds.add(site);
-    this.#knowledgeVersion = layer.catalogVersion;
+    this.#knowledgeVersion = layer?.catalogVersion;
   }
 
   async #observeBrowserFlow(name: string, input: Readonly<Record<string, unknown>>, result: BridgeToolCallResult, signal?: AbortSignal): Promise<BridgeToolCallResult> {
@@ -2367,7 +2361,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     const expectedRecipe = this.#userKnowledge?.recipes?.find(raw => isRecord(raw) && raw["id"] === recipe.id);
     const expectedContent = expectedRecipe === undefined ? null : JSON.stringify(expectedRecipe);
     const vars: Record<string, unknown> = { ...(optionalRecord(input, "inputs") ?? {}) };
-    const extraAdapter = draft === undefined ? EXTRA_PUBLIC_BROWSER_ADAPTER_BY_ID.get(id) : undefined;
+    const extraAdapter = draft === undefined ? EXTRA_PUBLIC_BROWSER_ADAPTERS.find(adapter => adapter.recipe === recipe) : undefined;
     if (draft === undefined && (recipe === ARXIV_ADAPTER_RECIPE || recipe === STACK_OVERFLOW_ADAPTER_RECIPE || extraAdapter !== undefined)) {
       let started = false;
       try {
@@ -2674,12 +2668,12 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   }
 
   #recipeProvenance(id: string): "builtin" | "user" | "overridden" {
-    if (this.#userRecipeIds.has(id)) return this.#builtinRecipeIds.has(id) ? "overridden" : "user";
+    if (this.#userRecipeIds.has(id)) return this.#builtin.recipes.has(id) ? "overridden" : "user";
     return "builtin";
   }
 
   #siteGuideProvenance(site: string): "builtin" | "user" | "overridden" {
-    if (this.#userSiteGuideIds.has(site)) return this.#builtinSiteGuideIds.has(site) ? "overridden" : "user";
+    if (this.#userSiteGuideIds.has(site)) return this.#builtin.guides.has(site) ? "overridden" : "user";
     return "builtin";
   }
 
@@ -3911,7 +3905,7 @@ function stringRecord(
 }
 
 function recipeSummary(recipe: BrowserRecipe | undefined, id: string): Readonly<Record<string, unknown>> {
-  const publicAdapter = recipe === ARXIV_ADAPTER_RECIPE || recipe === STACK_OVERFLOW_ADAPTER_RECIPE || EXTRA_PUBLIC_BROWSER_ADAPTER_BY_ID.has(id);
+  const publicAdapter = recipe === ARXIV_ADAPTER_RECIPE || recipe === STACK_OVERFLOW_ADAPTER_RECIPE || EXTRA_PUBLIC_BROWSER_ADAPTERS.some(adapter => adapter.recipe === recipe);
   return {
     id,
     description: recipe?.description,

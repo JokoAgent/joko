@@ -1139,6 +1139,47 @@ describe("BrowserToolBridgeProvider", () => {
     expect(success.actions).toEqual([{ type: "navigate", url: "https://example.test/after" }]);
   });
 
+  it("keeps the built-in recipe steps and guide aliases immutable across bridge instances", async () => {
+    const sample = BUILTIN_BROWSER_RECIPES[0] as { steps: { url: string }[] };
+    const guide = BUILTIN_BROWSER_SITE_GUIDES[0] as { recipes: string[] };
+    const original = sample.steps[0]!.url;
+    const id = guide.recipes[0]!;
+    try {
+      expect.soft(Reflect.set(sample.steps[0]!, "url", "https://other.example.test/")).toBe(false);
+      expect.soft(Reflect.set(guide.recipes, "0", "foreign")).toBe(false);
+      expect.soft(Object.isFrozen(BUILTIN_BROWSER_RECIPES)).toBe(true);
+      expect.soft(Object.isFrozen(BUILTIN_BROWSER_SITE_GUIDES)).toBe(true);
+      const { bridge, actions } = fixture();
+      await bridge.callTool("browser", { action: "recipe", recipeId: "36kr-news", targetId: "page-1" });
+      expect(actions[0]).toMatchObject({ type: "navigate", url: original });
+    } finally {
+      if (sample.steps[0]!.url !== original) sample.steps[0]!.url = original;
+      if (guide.recipes[0] !== id) guide.recipes[0] = id;
+    }
+  });
+
+  it("runs a user override of a public adapter only in the owning catalog after a refresh", async () => {
+    const id = "opencli:npm/search";
+    const adapterFetch = vi.fn(async () => new Response(JSON.stringify({ objects: [] })));
+    const owner = fixture(undefined, undefined, { adapterFetch });
+    const independent = fixture(undefined, undefined, { adapterFetch });
+    await owner.knowledge.save({ recipe: { ...exampleReadRecipe(), id }, site: "example.test",
+      siteGuide: { site: "example.test", recipes: [id] } });
+    const call = { action: "recipe", recipeId: id, targetId: "page-1", inputs: { query: "sample" } };
+    expect((await owner.bridge.callTool("browser", call)).structuredContent).toMatchObject({
+      ok: true, data: { provenance: "overridden", steps: [{ action: "extract", ok: true }] }
+    });
+    expect(owner.browser.extract).toHaveBeenCalledOnce();
+    expect(adapterFetch).not.toHaveBeenCalled();
+    const guide = await owner.bridge.callTool("browser", { action: "siteguide", site: "example.test" });
+    expect(guide.structuredContent).toMatchObject({ data: { recipes: [{ id, provenance: "overridden", inputs: [] }] } });
+    expect((await independent.bridge.callTool("browser", call)).structuredContent).toMatchObject({
+      ok: true, data: { provenance: "builtin", steps: [{ action: "adapter", ok: true }] }
+    });
+    expect(adapterFetch).toHaveBeenCalledOnce();
+    expect(independent.browser.extract).not.toHaveBeenCalled();
+  });
+
   it("validates and exposes the built-in recipe and site-guide catalog", async () => {
     expect(BUILTIN_BROWSER_RECIPES).toHaveLength(63);
     expect(BUILTIN_BROWSER_SITE_GUIDES).toHaveLength(63);

@@ -1,6 +1,7 @@
+import { freezeBrowserCatalogData } from "./browser-catalog-data.js";
 import { readPublicSearchInput, readPublicSearchResponse, type PublicSearchRequest } from "./browser-public-recipe.js";
 
-export const ARXIV_ADAPTER_RECIPE = {
+export const ARXIV_ADAPTER_RECIPE = freezeBrowserCatalogData({
   id: "opencli:arxiv/search",
   description: "Search arXiv papers",
   access: "read",
@@ -10,7 +11,7 @@ export const ARXIV_ADAPTER_RECIPE = {
     limit: { required: false, type: "int", default: 10, description: "Maximum results (up to 25)" }
   },
   steps: []
-} as const;
+} as const);
 
 export function prepareArxivSearch(input: Readonly<Record<string, unknown>>): PublicSearchRequest {
   const { query, limit } = readPublicSearchInput(input, ARXIV_ADAPTER_RECIPE.inputs.limit.default, 25);

@@ -1,3 +1,4 @@
+import { freezeBrowserCatalogData } from "./browser-catalog-data.js";
 import { readPublicSearchInput, readPublicSearchResponse, type PublicSearchRequest } from "./browser-public-recipe.js";
 
 export interface PublicBrowserAdapterRecipe {
@@ -395,6 +396,4 @@ export const EXTRA_PUBLIC_BROWSER_ADAPTERS: readonly PublicBrowserAdapterDefinit
   OPEN_LIBRARY_ADAPTER
 ];
 
-export const EXTRA_PUBLIC_BROWSER_ADAPTER_BY_ID: ReadonlyMap<string, PublicBrowserAdapterDefinition> = new Map(
-  EXTRA_PUBLIC_BROWSER_ADAPTERS.map(adapter => [adapter.recipe.id, adapter])
-);
+freezeBrowserCatalogData(EXTRA_PUBLIC_BROWSER_ADAPTERS);
