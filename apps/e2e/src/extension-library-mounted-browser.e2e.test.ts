@@ -129,7 +129,7 @@ describe("mounted Extension Library main-view bridge", () => {
     await waitFor(() => commandTask.textContent(), text => text === sessionId, "scoped command in the original plugin page");
     await commandView.getByRole("button", { name: "Close", exact: true }).click();
     const sessionMenu = page.locator("details.session-header-menu");
-    await sessionMenu.getByLabel("Actions for Original plugin task").click();
+    await sessionMenu.locator('summary[aria-label="Actions for Original plugin task"]').click();
     await sessionMenu.getByRole("menuitem", { name: "Inspect this task from its menu", exact: true }).click();
     const menuView = page.getByRole("dialog", { name: "Inspect this task from its menu", exact: true });
     const menuTask = menuView.frameLocator("iframe[title='Task controls']").locator("#original-task");
@@ -144,7 +144,10 @@ describe("mounted Extension Library main-view bridge", () => {
     await waitFor(() => settingsPage.textContent(), text => text === "Approved package settings", "declared page inside Settings");
     expect(await settingsPage.evaluate(() => "joko" in window)).toBe(false);
     await page.goto(fixture.baseUrl + "/#/tasks/" + sessionId);
+    await page.locator(".session-header").getByRole("button", { name: "Original plugin task", exact: true }).waitFor();
     const sidebarSlot = page.locator('[data-position="sidebar.section"]');
+    const openNavigation = page.getByRole("button", { name: "Open navigation", exact: true }).first();
+    if (await openNavigation.isVisible()) await openNavigation.click();
     await sidebarSlot.getByRole("button", { name: "Open package section" }).click();
     await sidebarSlot.frameLocator("iframe[title='Package settings']").getByText("Approved package settings", { exact: true }).waitFor();
     await control.click();
