@@ -233,7 +233,8 @@ export async function assertSparseCheckout(path: string, selected: WorktreeSpars
 
 /** Provision an attached --no-checkout slot before reading any tracked files. */
 export async function applySparseProfile(
-  path: string, profile: Profile, control: WorktreeOperationControl, onUnconfirmedExit?: GitRunOptions["onUnconfirmedExit"]
+  path: string, profile: Profile, control: WorktreeOperationControl, onUnconfirmedExit?: GitRunOptions["onUnconfirmedExit"],
+  configureOnly = false
 ): Promise<void> {
   const environment = {
     GIT_TERMINAL_PROMPT: "0",
@@ -262,6 +263,7 @@ export async function applySparseProfile(
   await set("lfs.fetchexclude", profile.exclude.join(","));
   await set("joko.worktreeSparseProfile", profile.option.id);
   await set("joko.worktreeSparseRevision", profile.option.revision);
+  if (configureOnly) return;
   const head = (await git(["rev-parse", "--verify", "HEAD"])).stdout.trim();
   await git(["read-tree", "-m", "-u", "--no-recurse-submodules", head]);
   await git(["hook", "run", "--ignore-missing", "post-checkout", "--", head, head, "0"]);

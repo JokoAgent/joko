@@ -36,7 +36,7 @@ export async function readWorktreeIncludeMatcher(root: string): Promise<Matcher 
   return path => safeRelativePath(path) && matchers.some(matches => matches(path));
 }
 
-function safeRelativePath(path: string): boolean {
+export function safeRelativePath(path: string): boolean {
   return path !== "" && !isAbsolute(path) && !path.includes("\\") && !path.includes("\0")
     && !path.split("/").some(part => part === ".." || part.toLowerCase() === ".git" || part === "");
 }
@@ -149,7 +149,7 @@ function includePathConflicts(candidates: ReadonlySet<string>, foldCase: boolean
   };
 }
 
-async function ordinaryParents(root: string, path: string, create: boolean): Promise<void> {
+export async function ordinaryParents(root: string, path: string, create: boolean): Promise<void> {
   let current = root;
   for (const segment of relative(root, dirname(path)).split(sep).filter(Boolean)) {
     current = join(current, segment);

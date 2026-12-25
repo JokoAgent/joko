@@ -26,8 +26,8 @@ export type ManagedWorktreeStatus =
   | "restoring";
 
 export type ManagedWorktreeArchiveSnapshot =
-  | { readonly kind: "clean"; readonly branchHeadSha: string }
-  | { readonly kind: "dirty"; readonly sha: string; readonly branchHeadSha: string }
+  | { readonly kind: "clean"; readonly branchHeadSha: string; readonly lfsReceipt?: string }
+  | { readonly kind: "dirty"; readonly sha: string; readonly branchHeadSha: string; readonly lfsReceipt?: string }
   | OperationCheckoutArchive;
 
 /** Git continues to own the interrupted operation in this exact linked checkout. */
@@ -372,7 +372,8 @@ function validateEntry(value: unknown): ManagedWorktreeEntry {
   if (checkoutRemoval !== undefined && (archiveSnapshot === undefined || (status !== "preserved" && status !== "destroying"))) {
     throw new WorktreeServiceError("STATE_CORRUPT", "The pending checkout removal has no durable archive identity.");
   }
-  if ((status === "restoring" || status === "restored") && archiveSnapshot?.kind !== "dirty") {
+  if ((status === "restoring" || status === "restored") && archiveSnapshot?.kind !== "dirty"
+    && !(status === "restoring" && archiveSnapshot?.kind === "clean" && archiveSnapshot.lfsReceipt)) {
     throw new WorktreeServiceError("STATE_CORRUPT", "A restoring worktree has no dirty archive identity.");
   }
   if (!/^joko\/ephemeral\/[a-f0-9]{12}-[a-f0-9]{8}$/u.test(branch)
@@ -458,8 +459,14 @@ function validateArchiveSnapshot(value: unknown): ManagedWorktreeArchiveSnapshot
   if (branchHeadSha === undefined) {
     throw new WorktreeServiceError("STATE_CORRUPT", "A worktree archive snapshot has no branch-tip identity.");
   }
-  if (value["kind"] === "clean" && Object.keys(value).length === 2) {
-    return { kind: "clean", branchHeadSha };
+  const receipt = value["lfsReceipt"];
+  if (receipt !== undefined && (value["kind"] === "operation" || typeof receipt !== "string" || !/^[a-f0-9]{64}$/u.test(receipt))) {
+    throw new WorktreeServiceError("STATE_CORRUPT", "The Git LFS recovery receipt is invalid.");
+  }
+  const recovery = receipt === undefined ? {} : { lfsReceipt: receipt };
+  const keys = Object.keys(value).length - (receipt === undefined ? 0 : 1);
+  if (value["kind"] === "clean" && keys === 2) {
+    return { kind: "clean", branchHeadSha, ...recovery };
   }
   if (value["kind"] === "operation" && Object.keys(value).length === 7 && typeof value["detached"] === "boolean") {
     const headSha = validateOptionalObjectId(value["headSha"]);
@@ -471,9 +478,9 @@ function validateArchiveSnapshot(value: unknown): ManagedWorktreeArchiveSnapshot
       return { kind: "operation", pinSha, branchHeadSha, headSha, detached: value["detached"], directoryId, gitDirectoryId };
     }
   }
-  if (value["kind"] === "dirty" && Object.keys(value).length === 3
+  if (value["kind"] === "dirty" && keys === 3
     && typeof value["sha"] === "string" && /^[a-f0-9]{40,64}$/u.test(value["sha"])) {
-    return { kind: "dirty", sha: value["sha"], branchHeadSha };
+    return { kind: "dirty", sha: value["sha"], branchHeadSha, ...recovery };
   }
   throw new WorktreeServiceError("STATE_CORRUPT", "A worktree archive snapshot record is invalid.");
 }

@@ -15,6 +15,7 @@ import {
   withTemporaryObjectStore
 } from "./read-only-git.js";
 import { assertPooledIncludes, assertTrackedCheckoutBytes, cleanCapturedUntrackedFiles, copyWorktreeIncludeFiles, readWorktreeIncludeMatcher } from "./include-files.js";
+import { lfsArchive, pinLfsArchive, releaseLfsArchive, restoreLfsArchive, transferLfsToStash, verifyLfsArchive } from "./lfs-recovery.js";
 import { cancelWorktreeSourceUses, withWorktreeSourceLock } from "./source-use.js";
 import { assertCheckoutRegistration, hasGitOperation, isManagedDetachedOperation, isOperationCheckoutArchived, moveOperationCheckout,
   needsOperationCheckout, prepareOperationArchive } from "./operation-checkout.js";
@@ -662,6 +663,7 @@ export class EphemeralWorktreeService {
           );
         }
         await this.#assertRecordedBranchTip(entry, control);
+        await verifyLfsArchive(entry, control);
         if (entry.pendingOwnerRefTransition !== undefined || entry.checkoutCleanup !== undefined
           || entry.deletionTransfer !== undefined) {
           throw new WorktreeServiceError(
@@ -1075,6 +1077,11 @@ export class EphemeralWorktreeService {
     if (current.archiveSnapshot?.kind === "operation") {
       return this.#releaseOperationCheckout(current, retainForRestore, control, assertCanRecycle);
     }
+    if (lfsArchive(current) && (current.status === "restoring" || current.status === "restored")) {
+      // A sweep must not snapshot partially restored files as new deletions.
+      throw new WorktreeServiceError("SESSION_CONFLICT", "The interrupted Git LFS restore must be resumed first.");
+    }
+    await verifyLfsArchive(current, control);
     let snapshotSha = retainForRestore
       ? await this.#prepareSnapshotForRestore(current, control)
       : await this.#snapshotForDeletion(current, control);
@@ -1105,6 +1112,7 @@ export class EphemeralWorktreeService {
         await this.#retireOwnerSnapshotAfterDeletion(current, snapshotSha, control);
       }
       await store.delete(current.id, control);
+      await releaseLfsArchive(current, control);
       await this.#removeEmptyRepositoryDirectory(current);
       return Object.freeze({ status: "destroyed", pathRemoved: true, branchPreserved: true });
     }
@@ -1185,7 +1193,7 @@ export class EphemeralWorktreeService {
     if (snapshotSha === undefined && current.archiveSnapshot === undefined) {
       current = await this.#recordCleanArchive(current, control);
     }
-    const checkoutRemoval = this.#recycle ? await captureWorktreeRemovalEvidence(current.path, control) : undefined;
+    const checkoutRemoval = this.#recycle || lfsArchive(current) ? await captureWorktreeRemovalEvidence(current.path, control) : undefined;
     if (checkoutRemoval !== undefined && !(await isWorktreeCompletelyClean(current.path, control, current.source?.sparseProfile))) {
       throw new WorktreeServiceError("SESSION_CONFLICT", "The checkout changed before removal.");
     }
@@ -1215,6 +1223,7 @@ export class EphemeralWorktreeService {
       await this.#retireOwnerSnapshotAfterDeletion(current, snapshotSha, control);
     }
     await store.delete(current.id, control);
+    await releaseLfsArchive(current, control);
     await this.#removeEmptyRepositoryDirectory(current);
     let branchPreserved = result.branchPreserved;
     if (deleteUnmodifiedBranch && result.pathRemoved && current.branch.startsWith(`${MANAGED_BRANCH_PREFIX}/`)
@@ -1331,8 +1340,10 @@ export class EphemeralWorktreeService {
       await store.set(active, control);
       return { entry: active };
     }
+    const lfs = lfsArchive(current);
+    await verifyLfsArchive(current, control);
     const selection = current.source.sparseProfile;
-    const profile = selection && !(await pathExists(current.path))
+    const profile = selection && ((lfs && current.checkoutRemoval) || !(await pathExists(current.path)))
       ? await requireSparseProfile(current.repositoryRoot, selection, control) : undefined;
     const branchWasMissing = !(await branchExists(current.repositoryRoot, current.branch, control));
     if (branchWasMissing) await this.#restoreArchivedBranch(current, control);
@@ -1347,6 +1358,7 @@ export class EphemeralWorktreeService {
         );
       }
       await this.#validateCheckout(current, control);
+      await verifyLfsArchive(current, control, true);
       if (selection) await assertSparseCheckout(current.path, selection, control);
       if (await attachedWorktreeBranch(current.path, control) !== current.branch
         || !(await this.#snapshotMatchesWorktree(current, current.archiveSnapshot.sha, control))) {
@@ -1366,6 +1378,7 @@ export class EphemeralWorktreeService {
         updatedAt: this.#now()
       };
       await store.set(active, control);
+      await releaseLfsArchive(current, control);
       return { entry: active };
     }
     const snapshotSha = await this.#prepareSnapshotForRestore(current, control);
@@ -1382,6 +1395,17 @@ export class EphemeralWorktreeService {
       current = store.get(entry.id) ?? current;
     }
 
+    if (lfs && snapshotSha && current.checkoutRemoval && await pathExists(current.path)) {
+      // A Git lock may have left the clean, post-reset checkout on disk. Resume
+      // removal only if every file is still the exact one we prepared to remove.
+      await this.#validateCheckout(current, control);
+      if (JSON.stringify(await captureWorktreeRemovalEvidence(current.path, control)) !== JSON.stringify(current.checkoutRemoval)
+        || !(await isWorktreeCompletelyClean(current.path, control, selection))) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The previously locked checkout has changed.");
+      }
+      await this.#destroyEntry(current, control);
+      current = store.get(entry.id) ?? current;
+    }
     const pathAvailable = await pathExists(current.path);
     if (pathAvailable && branchWasMissing) {
       throw new WorktreeServiceError("SESSION_CONFLICT", "The archived worktree path was occupied during branch recovery.");
@@ -1401,7 +1425,11 @@ export class EphemeralWorktreeService {
     if (!pathAvailable) {
       await this.#validateManagedPath(current, false);
       if (selection && !profile) throw new WorktreeServiceError("SESSION_CONFLICT", "The sparse checkout changed during recovery.");
-      const add = ["-c", "core.longpaths=true", "worktree", "add", ...(profile ? ["--no-checkout"] : []), current.path, current.branch];
+      if (lfs) {
+        current = { ...current, status: "restoring", checkoutRemoval: undefined, updatedAt: this.#now() };
+        await store.set(current, control);
+      }
+      const add = ["-c", "core.longpaths=true", "worktree", "add", ...(profile || lfs ? ["--no-checkout"] : []), current.path, current.branch];
       await runGit(add, current.repositoryRoot, control);
     }
 
@@ -1424,7 +1452,7 @@ export class EphemeralWorktreeService {
         const empty = current.archiveSnapshot && await isEmptySparseSlot(current, repository.gitCommonDirectory, control);
         if (empty && checkout.headCommit === current.archiveSnapshot?.branchHeadSha) {
           const selected = profile ?? await requireSparseProfile(current.repositoryRoot, selection, control);
-          await applySparseProfile(current.path, selected, control);
+          await applySparseProfile(current.path, selected, control, undefined, !!lfs);
           await requireSparseProfile(current.repositoryRoot, selection, control);
         } else await assertSparseCheckout(current.path, selection, control);
       }
@@ -1436,6 +1464,13 @@ export class EphemeralWorktreeService {
       if (branchWasMissing && await worktreeHeadCommit(current.path, control) !== current.archiveSnapshot?.branchHeadSha) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The restored Session worktree does not use the archived commit.");
       }
+      if (lfs) {
+        if (current.status === "restoring") await restoreLfsArchive(current, control);
+        else await verifyLfsArchive(current, control, true);
+        if (!snapshotSha && !(await isWorktreeCompletelyClean(current.path, control, selection))) {
+          throw new WorktreeServiceError("SESSION_CONFLICT", "The Git LFS checkout changed during recovery.");
+        }
+      }
       if (current.status === "restored" && snapshotSha !== undefined
         && !(await this.#snapshotMatchesWorktree(current, snapshotSha, control))) {
         throw new WorktreeServiceError(
@@ -1444,7 +1479,7 @@ export class EphemeralWorktreeService {
         );
       }
       if (current.status !== "restored" && snapshotSha !== undefined) {
-        if (await isWorktreeCompletelyClean(current.path, control, current.source?.sparseProfile)) {
+        if (!lfs && await isWorktreeCompletelyClean(current.path, control, current.source?.sparseProfile)) {
           recoveryRecord = { ...current, status: "restoring", updatedAt: this.#now() };
           await store.set(recoveryRecord, control);
           await runGit(["stash", "apply", "--index", snapshotSha], current.path, control);
@@ -1457,7 +1492,7 @@ export class EphemeralWorktreeService {
         }
         recoveryRecord = { ...current, status: "restored", updatedAt: this.#now() };
         await store.set(recoveryRecord, control);
-      } else if (current.status === "restoring") {
+      } else if (!lfs && current.status === "restoring") {
         throw new WorktreeServiceError(
           "STATE_CORRUPT",
           "The Session worktree lost its snapshot during recovery."
@@ -1484,6 +1519,7 @@ export class EphemeralWorktreeService {
         .catch(() => undefined);
       throw error;
     }
+    await releaseLfsArchive(current, control);
     // The archive is consumed before moving its branch, so recovery never expects the old tip after a restart.
     let mergedRefresh: WorktreeMergedRefreshNotice | undefined;
     if (this.#recycle && !pathAvailable
@@ -1954,6 +1990,7 @@ export class EphemeralWorktreeService {
     if (current.deletionTransfer !== undefined && current.deletionTransfer.stashSha !== snapshotSha) {
       throw new WorktreeServiceError("STATE_CORRUPT", "The deletion transfer changed object identity.");
     }
+    await transferLfsToStash(current, control);
     if (current.deletionTransfer === undefined) {
       current = {
         ...current,
@@ -1987,6 +2024,24 @@ export class EphemeralWorktreeService {
     return listing.stdout.split(/\r?\n/u).some((candidate) => candidate.trim().toLowerCase() === snapshotSha);
   }
 
+  async #commitArchive(
+    prior: ManagedWorktreeEntry,
+    next: ManagedWorktreeEntry,
+    control: WorktreeOperationControl
+  ): Promise<void> {
+    const changed = lfsArchive(prior)?.lfsReceipt !== lfsArchive(next)?.lfsReceipt;
+    try {
+      await this.#requireStore().set(next, control);
+    } catch (error) {
+      // The new pin never became authoritative. In particular cancellation
+      // must not discard the old archive or strand a new copy of a large file.
+      if (changed) await releaseLfsArchive(next, new WorktreeOperationControl(undefined, CREATION_ROLLBACK_TIMEOUT_MS, this.#now))
+        .catch(() => undefined);
+      throw error;
+    }
+    if (changed) await releaseLfsArchive(prior, control);
+  }
+
   async #recordCleanArchive(
     entry: ManagedWorktreeEntry,
     control: WorktreeOperationControl
@@ -1997,16 +2052,18 @@ export class EphemeralWorktreeService {
     if (branchHeadSha === undefined) {
       throw new WorktreeServiceError("SESSION_CONFLICT", "The archive branch tip is unavailable.");
     }
+    const snapshot = { kind: "clean" as const, branchHeadSha };
+    const lfsReceipt = await pinLfsArchive(current, snapshot, control);
     const recorded = {
       ...current,
-      archiveSnapshot: { kind: "clean" as const, branchHeadSha },
+      archiveSnapshot: { ...snapshot, ...(lfsReceipt && { lfsReceipt }) },
       pendingOwnerRefTransition: undefined,
       checkoutCleanup: undefined,
       checkoutRemoval: undefined,
       deletionTransfer: undefined,
       updatedAt: this.#now()
     };
-    await store.set(recorded, control);
+    await this.#commitArchive(current, recorded, control);
     return recorded;
   }
 
@@ -2026,9 +2083,11 @@ export class EphemeralWorktreeService {
         "The cleanup snapshot was created from a moved archive branch tip."
       );
     }
+    const snapshot = { kind: "dirty" as const, sha, branchHeadSha };
+    const lfsReceipt = await pinLfsArchive(current, snapshot, control);
     const recorded = {
       ...current,
-      archiveSnapshot: { kind: "dirty" as const, sha, branchHeadSha },
+      archiveSnapshot: { ...snapshot, ...(lfsReceipt && { lfsReceipt }) },
       pendingOwnerRefTransition: {
         sha,
         ...(previousSha === undefined ? {} : { previousSha })
@@ -2038,7 +2097,7 @@ export class EphemeralWorktreeService {
       deletionTransfer: undefined,
       updatedAt: this.#now()
     };
-    await store.set(recorded, control);
+    await this.#commitArchive(current, recorded, control);
     return recorded;
   }
 
@@ -2108,6 +2167,7 @@ export class EphemeralWorktreeService {
       return true;
     };
     const reset = await needsReset();
+    await verifyLfsArchive(current, control, phase === "capture");
     if (phase === "resume") await assertTrackedCheckoutBytes(current.path, reset ? snapshotSha : `${snapshotSha}^1`, control, current.source.sparseProfile);
     await cleanCapturedUntrackedFiles(current.path, snapshotSha, control, phase === "resume");
     if (reset && await needsReset()) {
@@ -2322,6 +2382,7 @@ export class EphemeralWorktreeService {
         throw new WorktreeServiceError("REPOSITORY_UNSAFE", "The repository is unavailable for safe worktree removal.");
       }
       await this.#validateCheckout(destroying, control);
+      await verifyLfsArchive(destroying, control, destroying.archiveSnapshot?.kind === "clean");
       try {
         await this.#assertRecordedBranchTip(destroying, control);
         if (await attachedWorktreeBranch(destroying.path, control) !== destroying.branch) {

@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import fs from "node:fs/promises";
 import {
   link,
   lstat,
@@ -26,6 +27,7 @@ import { EphemeralWorktreeService } from "./service.js";
 import { acquireWorktreeSourceUse, withWorktreeSourceLock } from "./source-use.js";
 import { WorktreeServiceError } from "./errors.js";
 import * as gitCommands from "./git.js";
+import * as lfsRecovery from "./lfs-recovery.js";
 import type { WorktreeErrorCode } from "./errors.js";
 import type { WorktreeResult } from "./types.js";
 
@@ -1167,6 +1169,196 @@ describe("EphemeralWorktreeService", () => {
     expect(await registrations()).toContain("branch refs/heads/unplugged");
     unwrap(await service.release(sessionId));
     expect(await registrations()).toContain("branch refs/heads/unplugged");
+  });
+
+  test.each(["clean", "dirty"] as const)(
+    "restores Git LFS bytes after losing the local object cache (%s)",
+    { timeout: 65_000 },
+    async scenario => {
+      const fixture = await createLfsFixture();
+      const request = { sessionId: "lfs-recovery", cwd: fixture.repositoryRoot };
+      const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+      unwrap(await service.initialize());
+      const { lease } = unwrap(await service.acquire(request));
+      const working = join(lease.path, "tracked.bin");
+      expect(await readFile(working)).toEqual(fixture.payload);
+      const edited = Buffer.from([8, 0, 9, 254, 1, 0]);
+      const staged = Buffer.from([1, 4, 8, 12, 0, 129]);
+      if (scenario === "dirty") {
+        await writeFile(working, staged);
+        await git(lease.path, ["add", "tracked.bin"]);
+        await writeFile(working, edited);
+        await writeFile(join(lease.path, "untracked.bin"), fixture.payload);
+      }
+      const index = await git(lease.path, ["show", ":tracked.bin"]);
+      expect(index).toContain("oid sha256:");
+      expect(unwrap(await service.release(request.sessionId, { retainForRestore: true })))
+        .toMatchObject({ status: "preserved", pathRemoved: true });
+      service.dispose();
+      await rename(fixture.media, join(fixture.root, "offline"));
+      const restarted = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+      unwrap(await restarted.initialize({ preserveSessionIds: [request.sessionId] }));
+      const restored = unwrap(await restarted.acquire(request));
+      expect(restored.lease.id).toBe(lease.id);
+      expect(await readFile(working)).toEqual(scenario === "dirty" ? edited : fixture.payload);
+      expect(await git(lease.path, ["show", ":tracked.bin"])).toBe(index);
+      if (scenario === "dirty") {
+        expect(await readFile(join(lease.path, "untracked.bin"))).toEqual(fixture.payload);
+        expect(await git(lease.path, ["status", "--porcelain"])).toContain("MM tracked.bin");
+      } else {
+        expect(await git(lease.path, ["status", "--porcelain"])).toBe("");
+      }
+    }
+  );
+
+  test("recovers Git LFS after an interruption without trusting a damaged receipt or overwriting local bytes", { timeout: 65_000 }, async () => {
+    const { storageRoot, repositoryRoot, payload, media, root } = await createLfsFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const request = { sessionId: "lfs-interrupted", cwd: repositoryRoot };
+    const { lease } = unwrap(await service.acquire(request));
+    const file = join(lease.path, "tracked.bin");
+    const sha = createHash("sha256").update(payload).digest("hex");
+    const raw = createHash("sha1").update("blob " + payload.length + "\0").update(payload).digest("hex");
+    unwrap(await service.release(request.sessionId, { retainForRestore: true }));
+    await rename(media, join(root, "offline"));
+    const directory = join(dirname(lease.path), (await readdir(dirname(lease.path))).find(name => name.startsWith("lfs-"))!);
+    const receipt = join(directory, "receipt");
+    const original = await readFile(receipt);
+    await writeFile(receipt, "another lease");
+    expectFailure(await service.acquire(request), "STATE_CORRUPT");
+    expect(existsSync(lease.path)).toBe(false);
+    await writeFile(receipt, original);
+    await writeFile(join(directory, sha), Buffer.alloc(payload.length));
+    expectFailure(await service.acquire(request), "STATE_CORRUPT");
+    expect(existsSync(lease.path)).toBe(false);
+    await writeFile(join(directory, sha), payload);
+    await git(repositoryRoot, ["gc", "--prune=now"]);
+    await expect(git(repositoryRoot, ["cat-file", "-e", raw])).rejects.toThrow();
+    const restore = lfsRecovery.restoreLfsArchive;
+    const interrupted = vi.spyOn(lfsRecovery, "restoreLfsArchive").mockImplementationOnce(async (...args) => {
+      await restore(...args);
+      await unlink(file);
+      throw new WorktreeServiceError("ABORTED", "Stopped during restore.");
+    });
+    try { expectFailure(await service.acquire(request), "ABORTED"); }
+    finally { interrupted.mockRestore(); }
+    service.dispose();
+    const restarted = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await restarted.initialize({ preserveSessionIds: [request.sessionId] }));
+    expect(existsSync(join(lease.path, ".gitattributes"))).toBe(true);
+    await writeFile(file, "new work", { flag: "wx" });
+    expectFailure(await restarted.acquire(request), "SESSION_CONFLICT");
+    expect(await readFile(file, "utf8")).toBe("new work");
+    expect(await readFile(receipt)).toEqual(original);
+    await unlink(file);
+    expect(unwrap(await restarted.acquire(request)).lease.id).toBe(lease.id);
+    expect(await readFile(file)).toEqual(payload);
+    expect(existsSync(directory)).toBe(false);
+    await expect(git(repositoryRoot, ["cat-file", "-e", raw])).rejects.toThrow();
+  });
+
+  test("keeps a Git LFS pointer and sparse profile without broadening the original scope", { timeout: 70_000 }, async () => {
+    const { storageRoot, repositoryRoot, media, root } = await createLfsFixture();
+    await mkdir(join(repositoryRoot, ".joko"));
+    await mkdir(join(repositoryRoot, "outside"));
+    await writeFile(join(repositoryRoot, "outside", "secret.bin"), Buffer.from([8, 6, 9]));
+    await writeFile(join(repositoryRoot, ".joko", "worktree-profiles.json"), JSON.stringify({
+      profiles: { src: { sparse_paths: ["src"], lfs_exclude: ["*"] } }
+    }));
+    await git(repositoryRoot, ["add", "."]); await git(repositoryRoot, ["commit", "-m", "two scopes"]);
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const { id, revision } = unwrap(await service.listSparseProfiles(repositoryRoot)).profiles[0]!;
+    const request = { sessionId: "lfs-sparse", cwd: repositoryRoot, sparseProfile: { id, revision } };
+    const { lease } = unwrap(await service.acquire(request));
+    const pointer = await readFile(join(lease.path, "tracked.bin"));
+    expect(pointer.toString("utf8")).toContain("oid sha256:");
+    expect(existsSync(join(lease.path, "outside"))).toBe(false);
+    unwrap(await service.release(request.sessionId, { retainForRestore: true }));
+    await rename(media, join(root, "offline"));
+    expect(unwrap(await service.acquire(request)).lease.id).toBe(lease.id);
+    expect(await readFile(join(lease.path, "tracked.bin"))).toEqual(pointer);
+    expect(existsSync(join(lease.path, "outside"))).toBe(false);
+    expect(existsSync(join(lease.path, "src", "index.ts"))).toBe(true);
+    expect(await git(lease.path, ["status", "--porcelain"])).toBe("");
+  });
+
+  test("refuses Git LFS content that a clean filter misreports as the original pointer", { timeout: 45_000 }, async () => {
+    const { storageRoot, repositoryRoot } = await createLfsFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const sessionId = "lfs-changed";
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: repositoryRoot }));
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", join(storageRoot, "no-global-config"));
+    try {
+      await git(repositoryRoot, ["config", "--unset", "filter.lfs.process"]);
+      await git(repositoryRoot, ["config", "filter.lfs.clean", "cat >/dev/null && git show HEAD:tracked.bin"]);
+      const file = join(lease.path, "tracked.bin");
+      await writeFile(file, "different");
+      expect(await git(lease.path, ["status", "--porcelain"])).toBe("");
+      expectFailure(await service.release(sessionId, { retainForRestore: true }), "SESSION_CONFLICT");
+      expect(await readFile(file, "utf8")).toBe("different");
+      expect((await readdir(dirname(lease.path))).filter(name => name.startsWith("lfs-"))).toHaveLength(0);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  test("transfers offline Git LFS contents with the user's stash on deletion", { timeout: 80_000 }, async () => {
+    const { storageRoot, repositoryRoot, media, root } = await createLfsFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const sessionId = "lfs-delete";
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: repositoryRoot }));
+    const edited = Buffer.from([8, 0, 9, 254, 1, 0]);
+    await writeFile(join(lease.path, "tracked.bin"), edited);
+    unwrap(await service.release(sessionId, { retainForRestore: true }));
+    await rename(media, join(root, "offline"));
+    expect(unwrap(await service.release(sessionId)).status).toBe("destroyed");
+    await git(repositoryRoot, ["stash", "apply", "--index", "stash@{0}"]);
+    expect(await readFile(join(repositoryRoot, "tracked.bin"))).toEqual(edited);
+    expect((await readdir(storageRoot)).filter(name => name.startsWith("repo-"))).toHaveLength(0);
+  });
+
+  test("keeps the original Git LFS checkout when private storage has no free space", { timeout: 50_000 }, async () => {
+    const { storageRoot, repositoryRoot, payload } = await createLfsFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const sessionId = "lfs-space";
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: repositoryRoot }));
+    const disk = await fs.statfs(storageRoot, { bigint: true });
+    const space = vi.spyOn(fs, "statfs").mockResolvedValue({ ...disk, bavail: 0n });
+    try {
+      expectFailure(await service.release(sessionId, { retainForRestore: true }), "STORAGE_UNSAFE");
+      expect(space).toHaveBeenCalled();
+    } finally { space.mockRestore(); }
+    expect(await readFile(join(lease.path, "tracked.bin"))).toEqual(payload);
+    expect((await readdir(dirname(lease.path))).filter(name => name.startsWith("lfs-"))).toHaveLength(0);
+    expect(unwrap(await service.release(sessionId, { retainForRestore: true })).pathRemoved).toBe(true);
+  });
+
+  test("reopens a Git LFS archive when a lock stopped clean checkout removal", { timeout: 75_000 }, async () => {
+    const { storageRoot, repositoryRoot, media, root } = await createLfsFixture();
+    const service = new EphemeralWorktreeService({ storageRoot, recycle: true });
+    unwrap(await service.initialize());
+    const sessionId = "lfs-locked";
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd: repositoryRoot }));
+    const edited = Buffer.from([8, 0, 9, 254, 1, 0]);
+    const file = join(lease.path, "tracked.bin");
+    await writeFile(file, edited);
+    await git(repositoryRoot, ["worktree", "lock", lease.path]);
+    expectFailure(await service.release(sessionId, { retainForRestore: true }), "SESSION_CONFLICT");
+    await git(repositoryRoot, ["worktree", "unlock", lease.path]);
+    await rename(media, join(root, "offline"));
+    const late = join(lease.path, "late.txt");
+    await writeFile(late, "local work", { flag: "wx" });
+    expectFailure(await service.acquire({ sessionId, cwd: repositoryRoot }), "SESSION_CONFLICT");
+    expect(await readFile(late, "utf8")).toBe("local work");
+    await unlink(late);
+    const recovered = unwrap(await service.acquire({ sessionId, cwd: repositoryRoot }));
+    expect(recovered.lease.id).toBe(lease.id);
+    expect(await readFile(file)).toEqual(edited);
+    expect((await readdir(dirname(lease.path))).filter(name => name.startsWith("lfs-"))).toHaveLength(0);
   });
 
   test("replays only an exact release and distinguishes a removed checkout from lost owner state", async () => {
@@ -2735,6 +2927,19 @@ async function createRepositoryFixture(): Promise<RepositoryFixture> {
   const root = await createTemporaryRoot();
   const repositoryRoot = await createRepository(join(root, "source"));
   return { root, repositoryRoot, storageRoot: join(root, "storage") };
+}
+
+async function createLfsFixture() {
+  const fixture = await createRepositoryFixture();
+  const root = fixture.repositoryRoot;
+  await git(root, ["lfs", "install", "--local", "--skip-repo"]);
+  await git(root, ["config", "lfs.url", "file:///" + join(fixture.root, "unavailable").replaceAll("\\", "/")]);
+  await writeFile(join(root, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+  const payload = Buffer.from([0, 255, 13, 10, 0, 100, 1, 16, 200]);
+  await writeFile(join(root, "tracked.bin"), payload);
+  await git(root, ["add", ".gitattributes", "tracked.bin"]);
+  await git(root, ["commit", "-m", "store asset"]);
+  return { ...fixture, payload, media: join(root, ".git", "lfs", "objects") };
 }
 
 async function createTemporaryRoot(): Promise<string> {

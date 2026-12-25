@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import type { FileHandle } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 
 import { WorktreeServiceError } from "./errors.js";
@@ -26,6 +27,8 @@ export interface GitRunOptions {
   readonly indexFile?: string;
   readonly objectDirectory?: string;
   readonly input?: string;
+  /** Already opened by the owner for a bounded, local Git LFS transfer. */
+  readonly inputHandle?: FileHandle;
   /** Reports the original ChildProcess close when termination outlives the caller's wait. */
   readonly onUnconfirmedExit?: (closed: Promise<void>) => void;
   readonly refTransaction?: {
@@ -102,6 +105,7 @@ export async function runGit(
     throw new WorktreeServiceError("INVALID_ARGUMENT", "A Git reference transaction already owns the input stream.");
   }
   const writesInput = transaction !== undefined || options.input !== undefined;
+  if (writesInput && options.inputHandle) throw new WorktreeServiceError("INVALID_ARGUMENT", "Git input has two owners.");
   return new Promise<GitResult>((resolve, reject) => {
     let child: ChildProcess;
     try {
@@ -115,7 +119,7 @@ export async function runGit(
         windowsHide: true,
         shell: false,
         detached: process.platform !== "win32",
-        stdio: [writesInput ? "pipe" : "ignore", "pipe", "pipe"]
+        stdio: [options.inputHandle?.fd ?? (writesInput ? "pipe" : "ignore"), "pipe", "pipe"]
       });
     } catch (error) {
       reject(spawnError(error));
