@@ -36,7 +36,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     if (!linkspanIdentity) throw new Error("Missing the second computer's public identity.");
     const owner = await fixture.pair("Mobile computer observer", DeviceKind.WEB);
     const catalogDirectory = join(fixture.rootDirectory, "catalog");
-    await writeLibraryPackageCatalog(catalogDirectory, false);
+    await writeLibraryPackageCatalog(catalogDirectory);
     const installed = await installLibraryExtension({ catalogDirectory }, owner);
     const task = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
       backendId: "pi", targetId: "workspace-real-pi", displayName: diagnosticsTask,

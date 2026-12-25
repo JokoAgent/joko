@@ -33,6 +33,7 @@ export interface ExtensionLibrarySystemFixtureOptions {
   readonly liveScreens?: boolean;
   readonly rootDirectory?: string;
   readonly webDirectory?: string;
+  readonly externalBrowserExecutable?: string;
   readonly keepRoot?: boolean;
   readonly beforePreviewImage?: (method: string) => Promise<void>;
 }
@@ -93,7 +94,7 @@ export class ExtensionLibrarySystemFixture {
         mkdir(dataDirectory, { recursive: true })
       ]);
       await writeFile(join(workspaceDirectory, "README.md"), "# Extension Library system E2E\n", { flag: "a" });
-      await writeLibraryPackageCatalog(catalogDirectory, options.desktopForms === true, options.hostUi === true, options.liveScreens === true);
+      await writeLibraryPackageCatalog(catalogDirectory, options);
       const config: OrchestratorConfig = {
         host: "127.0.0.1",
         port: 0,
@@ -114,6 +115,7 @@ export class ExtensionLibrarySystemFixture {
         },
         artifactDirectory: join(dataDirectory, "artifacts"),
         webDirectory: options.webDirectory ?? join(rootDirectory, "web-not-used-by-connect-e2e"),
+        ...(options.externalBrowserExecutable === undefined ? {} : { browser: { executablePath: options.externalBrowserExecutable, headless: true } }),
         corsOrigins: []
       };
       application = await createOrchestratorApplication(config, { desktopExtensionForms: options.desktopForms });
@@ -294,7 +296,9 @@ export function requireInstalledLibraryExtension(catalog: {
   return installed;
 }
 
-export async function writeLibraryPackageCatalog(catalogDirectory: string, form: boolean, hostUi = false, liveScreens = false): Promise<void> {
+export async function writeLibraryPackageCatalog(catalogDirectory: string, options: Pick<ExtensionLibrarySystemFixtureOptions,
+  "desktopForms" | "hostUi" | "liveScreens"> & { readonly cardFixtureUri?: string } = {}): Promise<void> {
+  const { desktopForms, hostUi, liveScreens, cardFixtureUri } = options;
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
   const viewDirectory = join(packageDirectory, "view");
   await Promise.all([
@@ -320,8 +324,10 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, form:
           extensions: [{
             entry: "extensions/index.js",
             mainView: { html: "view/index.html", title: "Library chain", icon: "layout" },
-            ...(form && { form: true }),
+            ...(desktopForms && { form: true }),
             ...(liveScreens && { runtime: { html: "runtime/index.html", tools: [], liveScreens: true } }),
+            ...(cardFixtureUri && { runtime: { html: "runtime/index.html", card: {},
+              tools: [{ name: "publish_card", description: "Publish a workspace card", inputSchema: { type: "object" }, readOnly: true }] } }),
             ...(hostUi && { hostUi: {
               views: [
                 { id: "task-view", title: "Task controls", html: "host/task/index.html", scope: "task" },
@@ -380,6 +386,29 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, form:
     await Promise.all([
       writeFile(join(runtime, "index.html"), '<script defer src="screens.js"></script>'),
       writeFile(join(runtime, "screens.js"), LIVE_SCREEN_SCRIPT)
+    ]);
+  }
+  if (cardFixtureUri) {
+    const runtime = join(packageDirectory, "runtime");
+    await mkdir(runtime, { recursive: true });
+    await Promise.all([
+      writeFile(join(runtime, "index.html"), '<script defer src="card.js"></script>'),
+      writeFile(join(runtime, "card.js"), `
+const image = ${JSON.stringify(cardFixtureUri)};
+let received = 0;
+const body = '<p>' + 'Keep this task card visible while the layout changes. '.repeat(22) + '</p>';
+joko.tools.register('publish_card', async ({ callId }) => {
+  const result = await joko.card.update({ callId, height: 600, html: body +
+    '<img src="' + image + '" width="120" height="80" alt="Late workspace image">' +
+    '<button data-joko-task-shortcut="panel" data-joko-action="verify">Verify installed card</button>' });
+  return { ok: result.ok, result: { published: result.ok } };
+});
+joko.onHostMessage(async message => {
+  if (message.actionId !== 'verify' || !message.clickId) return;
+  await joko.card.update({ callId: message.callId, html: '<p>Applied once ' + (++received) + '</p>' });
+  await joko.card.ack({ clickId: message.clickId, status: 'accepted' });
+});
+`)
     ]);
   }
 }

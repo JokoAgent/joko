@@ -1,24 +1,28 @@
-import { resolve } from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
+import { join, resolve } from "node:path";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Code } from "@connectrpc/connect";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
-  ModelInputModality, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind
+  ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
+  ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
+  ModelInputModality, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind, RunState
 } from "@joko/contracts";
 import { createE2eClients } from "./connect-clients.js";
 
-import { create, fromBinary, type MessageInitShape } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { CallExtensionLibraryRequestSchema, ExtensionLibraryCallSchema, type ExtensionCatalogEntry } from "@joko/contracts";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
   ExtensionLibrarySystemFixture,
-  installLibraryExtension
+  installLibraryExtension,
+  writeLibraryPackageCatalog
 } from "./extension-library-system-fixture.js";
-import { waitFor } from "./fixture.js";
-import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
+import { closeCompactNavigationDrawer, waitFor } from "./fixture.js";
+import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import type { PairedClient } from "./connect-clients.js";
 
 const MOUNTED_CHAIN_ENABLED = nonBlankEnvironment("JOKO_BROWSER_EXECUTABLE") !== undefined
@@ -91,6 +95,8 @@ describe("mounted Extension Library main-view bridge", () => {
     await pairLibraryBrowser(page, fixture, `#/tasks/${encodeURIComponent(sessionId)}`);
     const composer = page.locator(".composer");
     const control = composer.getByRole("button", { name: "Inspect this task" });
+    await control.waitFor();
+    await closeCompactNavigationDrawer(page);
     await control.click();
     const task = composer.frameLocator("iframe[title='Task controls']").locator("#original-task");
     await waitFor(() => task.textContent(), text => text === sessionId, "scoped task context in the installed plugin page");
@@ -174,7 +180,9 @@ describe("mounted Extension Library main-view bridge", () => {
   }, 60_000);
 
   mountedIt("streams an installed plugin screen to the original paired task and retires transferred screens", async () => {
-    fixture = await ExtensionLibrarySystemFixture.start({ liveScreens: true });
+    fixture = await ExtensionLibrarySystemFixture.start({
+      liveScreens: true, externalBrowserExecutable: requiredEnvironment("JOKO_BROWSER_EXECUTABLE")
+    });
     const owner = await fixture.pair("Live screen owner"), other = await fixture.pair("Other connection");
     const installed = await installLibraryExtension(fixture, owner);
     const api = owner.clients.extension, extensionId = installed.extensionId;
@@ -272,6 +280,121 @@ describe("mounted Extension Library main-view bridge", () => {
       await expect(api.openExtensionLiveScreen({ ...request, screenId: "stopped" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
     } finally { controlStop.abort(); }
   }, 60_000);
+
+  mountedIt("dispatches the installed card shortcut once and remembers settled card measurements in Chromium", async () => {
+    let publish = true;
+    const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE");
+    const pi = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath, workspaceTrusted: true, enableInternalServer: true,
+      webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")),
+      providerResponder: ({ request }) => {
+        const tools = (request.body as { tools?: readonly { function?: { name?: string } }[] }).tools ?? [];
+        const name = tools.find(tool => tool.function?.name?.endsWith("publish_card"))?.function?.name;
+        if (publish && name) {
+          publish = false;
+          return { kind: "tool", name, arguments: {}, callId: "publish-original-card" };
+        }
+        return { kind: "text", text: "The workspace card is ready." };
+      }
+    });
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const uri = "joko-media://blobs/" + createHash("sha256").update(png).digest("hex") + ".png";
+    const response = toBinary(ExtensionCardServiceReadMediaResponseSchema, create(ExtensionCardServiceReadMediaResponseSchema, {
+      dataUrl: "data:image/png;base64," + png.toString("base64")
+    }));
+    let releaseImage: () => void = () => {};
+    try {
+      const owner = await pi.pair("Installed card owner"), catalogDirectory = join(pi.rootDirectory, "card-catalog");
+      await writeLibraryPackageCatalog(catalogDirectory, { cardFixtureUri: uri });
+      const installed = await installLibraryExtension({ catalogDirectory }, owner);
+      expect(installed.permissions).toContainEqual(expect.objectContaining({ permissionId: "runtime-card", granted: true }));
+      const createTask = async (displayName: string) => {
+        const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+          backendId: "pi", targetId: "workspace-real-pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, displayName
+        }));
+        return sessionIdFrom(await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: receipt.operationId })).operation,
+          operation => operation?.state === OperationState.SUCCEEDED, displayName) ?? receipt);
+      };
+      const sessionId = await createTask("Original card task"), alternateId = await createTask("Task without a card");
+      const initialRunCount = () => pi.application.store.listRuns({ sessionId }).length;
+      const generation = BigInt(pi.application.store.getSession(sessionId).descriptor.binding.generation);
+      browser = await chromium.launch({ executablePath, headless: true });
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+      const readMediaRpc = "**/joko.v1.ExtensionCardService/ReadMedia";
+      let held = new Promise<void>(resolveImage => { releaseImage = resolveImage; });
+      await page.route(readMediaRpc, async route => {
+        const body = route.request().postDataBuffer();
+        const media = body ? fromBinary(ExtensionCardServiceReadMediaRequestSchema, body) : undefined;
+        if (media?.uri !== uri || media.sessionId !== sessionId || !media.cardId) { await route.continue(); return; }
+        await held;
+        await route.fulfill({ contentType: "application/proto", body: Buffer.from(response) }).catch(() => undefined);
+      });
+      await pairLibraryBrowser(page, pi, "#/tasks/" + sessionId);
+      const header = page.locator(".session-header");
+      await header.getByRole("button", { name: "Original card task" }).waitFor();
+      const mediaRead = page.waitForRequest(readMediaRpc);
+      const turn = await submit(owner.clients.operation, owner.connectionId,
+        sendInputMutation(sessionId, generation, "Publish the original task card."));
+      expect(turn.state).toBe(OperationState.SUCCEEDED);
+      const runId = queueRunIdFrom(turn);
+      await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "real Pi work card turn");
+      const media = fromBinary(ExtensionCardServiceReadMediaRequestSchema, (await mediaRead).postDataBuffer()!);
+      const poster = page.locator("iframe.extension-card__poster").first();
+      const lateImage = page.frameLocator("iframe.extension-card__poster").first().getByRole("img", { name: "Late workspace image" });
+      await lateImage.waitFor();
+      const settledHeights = () => page.evaluate(() => JSON.parse(localStorage.getItem("joko.extensionCardHeights.v1") ?? "[]") as [string, number][]);
+      const displayedHeight = () => poster.evaluate(node => Math.round(node.getBoundingClientRect().height));
+      expect(await settledHeights()).toEqual([]);
+      expect(await displayedHeight()).toBeGreaterThanOrEqual(600);
+      releaseImage();
+      const wide = await waitFor(settledHeights, records => records.length === 1 && records[0]![1] < 600, "settled wide card height");
+      expect(Math.abs(await displayedHeight() - wide[0]![1])).toBeLessThanOrEqual(2);
+      await page.setViewportSize({ width: 480, height: 900 });
+      const narrow = await waitFor(settledHeights, records => records.length === 1 && records[0]![1] > wide[0]![1] + 15,
+        "the same card revision measured at the narrow viewport");
+      expect(narrow[0]![0]).toBe(wide[0]![0]);
+
+      held = new Promise<void>(resolveImage => { releaseImage = resolveImage; });
+      const reloadMedia = page.waitForRequest(readMediaRpc);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await reloadMedia;
+      await lateImage.waitFor();
+      expect(await displayedHeight()).toBeGreaterThanOrEqual(narrow[0]![1]);
+      expect(await settledHeights()).toEqual(narrow);
+      await page.goto(pi.baseUrl + "/#/tasks/" + alternateId);
+      await header.getByRole("button", { name: "Task without a card" }).waitFor();
+      await poster.waitFor({ state: "detached" });
+      releaseImage();
+      expect(await settledHeights()).toEqual(narrow);
+      expect(await header.getByRole("button", { name: "Verify installed card" }).count()).toBe(0);
+
+      await page.goto(pi.baseUrl + "/#/tasks/" + sessionId);
+      const records: import("playwright-core").Response[] = [];
+      const dispatchSuffix = "/joko.v1.ExtensionCardService/DispatchTaskShortcut";
+      page.on("response", result => { if (result.url().endsWith(dispatchSuffix)) records.push(result); });
+      const shortcut = header.getByRole("button", { name: "Verify installed card", exact: true });
+      await shortcut.waitFor();
+      await closeCompactNavigationDrawer(page);
+      await shortcut.focus();
+      const before = initialRunCount();
+      await shortcut.press("Enter");
+      const applied = page.frameLocator("iframe.extension-card__poster").first().getByText("Applied once 1", { exact: true });
+      await applied.waitFor();
+      await shortcut.waitFor({ state: "detached" });
+      expect(records).toHaveLength(1);
+      const request = fromBinary(ExtensionCardServiceDispatchTaskShortcutRequestSchema, records[0]!.request().postDataBuffer()!);
+      const reply = fromBinary(ExtensionCardServiceDispatchTaskShortcutResponseSchema, await records[0]!.body());
+      expect(request).toMatchObject({ sessionId, cardId: media.cardId, actionId: "verify", revision: expect.any(String) });
+      expect(reply).toMatchObject({ accepted: true, clickId: expect.any(String) });
+      expect(reply.clickId.length).toBeGreaterThan(0);
+      expect(initialRunCount()).toBe(before);
+      expect(await settledHeights()).toEqual(expect.arrayContaining(narrow));
+    } finally {
+      releaseImage();
+      await browser?.close();
+      browser = undefined;
+      await pi.close();
+    }
+  }, 90_000);
 
   mountedIt("can choose a fresh Library location after cancelling a pending location check", async () => {
     fixture = await ExtensionLibrarySystemFixture.start({ webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")) });
@@ -442,7 +565,7 @@ describe("mounted Extension Library main-view bridge", () => {
   }, 90_000);
 });
 
-async function pairLibraryBrowser(page: Page, fixture: ExtensionLibrarySystemFixture, hash: string): Promise<void> {
+async function pairLibraryBrowser(page: Page, fixture: Pick<ExtensionLibrarySystemFixture, "baseUrl" | "anonymous" | "pairingCode">, hash: string): Promise<void> {
   const name = "Mounted Library Web";
   const { challenge } = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: name });
   if (!challenge) throw new Error("Mounted Web pairing returned no challenge.");

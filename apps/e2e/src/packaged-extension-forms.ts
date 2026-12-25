@@ -42,7 +42,7 @@ async function showForm(origin: Page, destination: Page, title: string) {
 
 export async function exercisePackagedExtensionForms(application: ElectronApplication, main: Page, owner: PairedClient, root: string, endpoint: string) {
   const catalogDirectory = join(root, "form-catalog");
-  await writeLibraryPackageCatalog(catalogDirectory, true);
+  await writeLibraryPackageCatalog(catalogDirectory, { desktopForms: true });
   const extension = await installLibraryExtension({ catalogDirectory }, owner);
   expect(extension.permissions).toContainEqual(expect.objectContaining({ permissionId: "extension-form", granted: true }));
   const providerId = "packaged-form-model", modelId = "form-model", backendId = "pi";
