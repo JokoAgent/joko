@@ -3240,7 +3240,9 @@ message OpenExtensionHostUiRequest {
   oneof placement {
     string contribution_id = 4;
     bool composer_pet = 5;
+    string command_id = 6;
   }
+  optional uint64 expected_session_generation = 7;
 }
 message OpenExtensionHostUiResponse {
   ExtensionMainViewSurface surface = 1;

@@ -698,6 +698,7 @@ message ExtensionMainViewSurface {
   // Name of the approved placement in the package, not an asset path.
   optional string host_ui_contribution_id = 15;
   bool composer_pet = 16;
+  optional string host_ui_command_id = 17;
 }
 
 message ExtensionFormOption {
@@ -817,6 +818,14 @@ message ExtensionCatalogEntry {
 message ExtensionHostUiDescriptor {
   repeated ExtensionHostUiContribution contributions = 1;
   ExtensionComposerPetDescriptor composer_pet = 2;
+  repeated ExtensionHostUiCommand commands = 3;
+}
+
+message ExtensionHostUiCommand {
+  string command_id = 1;
+  string title = 2;
+  bool task_scoped = 3;
+  optional string shortcut = 4;
 }
 
 message ExtensionHostUiContribution {

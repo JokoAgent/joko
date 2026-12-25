@@ -337,6 +337,10 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
                 { id: "task-inspection", title: "Inspect this task", position: "composer.header", view: "task-view", inline: true },
                 { id: "connected", title: "Plugin connected", position: "statusbar.trailing", kind: "status" }
               ],
+              commands: [
+                { id: "inspect-current-task", title: "Inspect task from command palette", view: "task-view", shortcut: "Mod+Shift+Y" },
+                { id: "companion-overview", title: "Open companion overview", view: "pet", shortcut: "Mod+Shift+P" }
+              ],
               composerPet: { view: "pet", width: 48, height: 48, overhang: 2, menu: [{ id: "wave", title: "Wave" }] }
             } }),
             library: { schemaVersion: 1 }

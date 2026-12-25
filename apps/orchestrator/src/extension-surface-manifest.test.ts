@@ -12,6 +12,7 @@ describe("Extension surface manifest", () => {
       { id: "companion", title: "Companion", html: files[4] }
     ];
     const contribution = { id: "review", title: "Review", position: "composer.header", view: "review", inline: true };
+    const command = { id: "open-review", title: "Open review", view: "review", shortcut: "Mod+Shift+Y" };
     const composerPet = { view: "companion", width: 48, height: 48, overhang: 4,
       hitArea: [{ x: 0, y: 0 }, { x: 48, y: 0 }, { x: 48, y: 44 }], menu: [{ id: "wave", title: "Wave" }] };
     const inspect = (hostUi: unknown) => parseExtensionSurfaceManifest({ joko: { extensionSurfaces: {
@@ -20,11 +21,16 @@ describe("Extension surface manifest", () => {
     expect(inspect({ views, contributions: [contribution], composerPet })[0]?.hostUi).toMatchObject({
       views: [views[0], { ...views[1], scope: "global" }], contributions: [contribution], composerPet
     });
+    expect(inspect({ views, commands: [command] })[0]?.hostUi?.commands).toEqual([command]);
     for (const bad of [
       { views: [{ ...views[0], html: "ui/not-inspected.html" }], contributions: [contribution] },
       { views, contributions: [{ ...contribution, view: "another-plugin" }] },
       { views, contributions: [{ ...contribution, view: "companion" }] },
       { views, contributions: [contribution, contribution] },
+      { views, commands: [{ ...command, view: "other-package" }] },
+      { views, commands: [{ ...command, shortcut: "Mod+Ctrl+Y" }] },
+      { views, commands: [{ ...command, shortcut: "Shift+Y" }] },
+      { views, commands: [command, command] },
       { views, composerPet: { ...composerPet, view: "review" } },
       { views, composerPet: { ...composerPet, hitArea: [{ x: 49, y: 3 }, ...composerPet.hitArea] } }
     ]) expect(() => inspect(bad)).toThrow();

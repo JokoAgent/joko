@@ -6294,14 +6294,22 @@ export function createConnectServices(application: OrchestratorApplication, proj
     openExtensionHostUi: async (request, context) => {
       const connection = authenticate(context);
       if (!dependencies.extensionMainViews) throw new ConnectError("Plugin host views are unavailable.", Code.Unimplemented);
-      const placement: ExtensionHostUiPlacement = request.placement.case === "contributionId" && contract.isExtensionHostUiId(request.placement.value)
-        ? { kind: "contribution", id: request.placement.value }
-        : request.placement.case === "composerPet" && request.placement.value ? { kind: "composerPet" }
-          : (() => { throw invalidArgument("A declared plugin UI placement is required."); })();
+      const { placement: selected } = request;
+      let placement: ExtensionHostUiPlacement;
+      if (selected.case === "composerPet" && selected.value) placement = { kind: "composerPet" };
+      else if ((selected.case === "contributionId" || selected.case === "commandId") && contract.isExtensionHostUiId(selected.value)) {
+        placement = { kind: selected.case === "commandId" ? "command" : "contribution", id: selected.value };
+      } else throw invalidArgument("A declared plugin UI placement is required.");
       const sessionId = request.sessionId === undefined ? undefined : nonBlankRequest(request.sessionId, "session_id");
       context.signal.throwIfAborted();
       const authority = requireExtensionMainViewAuthority(dependencies, nonBlankRequest(request.extensionId, "extension_id"),
         fromProtoRevision(request.expectedRevision, "open_extension_host_ui.expected_revision"), false, undefined, sessionId, placement);
+      const generation = authority.hostUi?.taskGeneration;
+      const expected = request.expectedSessionGeneration;
+      const needsGeneration = placement.kind === "command" && sessionId !== undefined;
+      if (expected === undefined ? needsGeneration : generation === undefined || BigInt(generation) !== expected) {
+        throw new ConnectError("The original plugin command task changed.", Code.FailedPrecondition);
+      }
       ensureExtensionSurfaceRevocation(connection.id);
       const assertCurrent = () => {
         dependencies.connections.fence(connection);
@@ -13856,15 +13864,20 @@ function extensionSearchText(entry: NativeExtensionCatalogDescriptor): string {
 function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor["hostUi"]>,
   permissions: NativeExtensionCatalogDescriptor["permissions"]): contract.ExtensionHostUiDescriptor | undefined {
   const allowed = (id: string) => permissions.some(permission => permission.id === id && permission.granted);
-  const contributions = allowed(contract.EXTENSION_HOST_UI_PERMISSION) ? hostUi.contributions.map(item => create(contract.ExtensionHostUiContributionSchema, {
+  const controls = allowed(contract.EXTENSION_HOST_UI_PERMISSION);
+  const contributions = controls ? hostUi.contributions.map(item => create(contract.ExtensionHostUiContributionSchema, {
     contributionId: item.id, title: item.title, position: item.position, status: item.kind === "status",
     taskScoped: hostUi.views.some(view => view.id === item.view && view.scope === "task"), inline: item.inline === true
   })) : [];
+  const commands = (controls ? hostUi.commands ?? [] : []).map(item => create(contract.ExtensionHostUiCommandSchema, {
+    commandId: item.id, title: item.title, shortcut: item.shortcut, taskScoped: hostUi.views.some(view => view.id === item.view && view.scope === "task")
+  }));
   const pet = allowed(contract.EXTENSION_COMPOSER_PET_PERMISSION) ? hostUi.composerPet : undefined;
   const petView = pet && hostUi.views.find(view => view.id === pet.view);
-  if (!contributions.length && !petView) return undefined;
+  if (!contributions.length && !commands.length && !petView) return undefined;
   return create(contract.ExtensionHostUiDescriptorSchema, {
     contributions,
+    commands,
     ...(pet && petView ? { composerPet: create(contract.ExtensionComposerPetDescriptorSchema, {
       title: petView.title, width: pet.width, height: pet.height, overhang: pet.overhang,
       hitArea: pet.hitArea?.map(point => create(contract.ExtensionComposerPetPointSchema, point)) ?? [],
@@ -14085,7 +14098,7 @@ function requireExtensionMainViewAuthority(
       throw new ConnectError("The plugin host placement is not authorized.", Code.PermissionDenied);
     }
     const position = hostPlacement.kind === "contribution" ? hostUi?.contributions.find(item => item.id === hostPlacement.id)?.position : undefined;
-    if (taskSessionId === undefined && (hostView.scope === "task" || position !== "sidebar.navigation")) {
+    if (taskSessionId === undefined && (hostView.scope === "task" || hostPlacement.kind !== "command" && position !== "sidebar.navigation")) {
       throw new ConnectError("The plugin host placement needs its original task.", Code.PermissionDenied);
     }
   }
@@ -14098,6 +14111,10 @@ function requireExtensionMainViewAuthority(
   const task = taskSessionId === undefined ? undefined : localExtensionTaskViewSession(dependencies.store, taskSessionId);
   if (taskSessionId !== undefined && (!task || !dependencies.extensionProjects?.enabledForTarget(extensionId, task.targetId))) {
     throw new ConnectError("The original task cannot host this plugin page.", Code.PermissionDenied);
+  }
+  if (hostPlacement?.kind === "command" && task
+    && (task.derivationOrigin?.sideChat || dependencies.store.findCollaborationWorkerBySession(task.id))) {
+    throw new ConnectError("The original task cannot run this plugin command.", Code.PermissionDenied);
   }
   let resource: NativePiResourceDescriptor;
   try {
@@ -14115,7 +14132,8 @@ function requireExtensionMainViewAuthority(
   const matchingDetails = resource.resourceDetails.filter((detail) => detail.kind === "extension"
     && detail.entryPath === declaration.extensionEntry
     && (hostPlacement ? !!detail.hostUi && JSON.stringify(detail.hostUi) === JSON.stringify({
-      views: hostUi!.views, contributions: hostUi!.contributions, ...(hostUi!.composerPet === undefined ? {} : { composerPet: hostUi!.composerPet })
+      views: hostUi!.views, contributions: hostUi!.contributions, ...(hostUi!.commands === undefined ? {} : { commands: hostUi!.commands }),
+      ...(hostUi!.composerPet === undefined ? {} : { composerPet: hostUi!.composerPet })
     }) : taskView ? detail.taskView?.html === taskView.html && detail.taskView?.assetRoot === taskView.assetRoot && detail.taskView?.title === taskView.title
       : settingsDescriptor ? detail.settings?.html === settingsDescriptor.html
       && detail.settings?.mobileHtml === settingsDescriptor.mobileHtml && detail.settings?.assetRoot === settingsDescriptor.assetRoot && detail.settings?.title === settingsDescriptor.title
@@ -15653,6 +15671,7 @@ function mapExtensionMainViewSurface(surface: NativeExtensionMainViewSurface): c
     settings: surface.authority.settings !== undefined, mobileSettings: surface.authority.mobileSettings === true,
     ...(surface.authority.taskView === undefined ? {} : { taskSessionId: surface.authority.taskView.sessionId }),
     ...(surface.authority.hostUi?.placement.kind === "contribution" ? { hostUiContributionId: surface.authority.hostUi.placement.id } : {}),
+    ...(surface.authority.hostUi?.placement.kind === "command" ? { hostUiCommandId: surface.authority.hostUi.placement.id } : {}),
     composerPet: surface.authority.hostUi?.placement.kind === "composerPet"
   });
 }

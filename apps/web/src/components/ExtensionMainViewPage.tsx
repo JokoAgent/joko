@@ -50,6 +50,7 @@ export function ExtensionMainViewPage({
   settings = false,
   taskSessionId,
   hostUi,
+  hostUiSessionGeneration,
   hostRevision,
   onDismissHostUi,
   petActivity,
@@ -69,6 +70,7 @@ export function ExtensionMainViewPage({
   readonly settings?: boolean;
   readonly taskSessionId?: string;
   readonly hostUi?: ExtensionHostUiOpenView;
+  readonly hostUiSessionGeneration?: bigint;
   readonly hostRevision?: bigint;
   readonly onDismissHostUi?: () => void;
   readonly petActivity?: "idle" | "running" | "waiting" | "failed";
@@ -77,7 +79,7 @@ export function ExtensionMainViewPage({
   readonly onOpenLibrary?: () => void;
 }) {
   const hostUiKind = hostUi?.kind;
-  const hostUiContributionId = hostUi?.kind === "contribution" ? hostUi.id : undefined;
+  const hostUiId = hostUi?.kind === "composerPet" ? undefined : hostUi?.id;
   const pet = hostUiKind === "composerPet";
   const controllerOwner = JSON.stringify([liveController.state.activeProfile?.id, liveController.state.activeProfile?.serverId,
     liveController.state.activeProfile?.origin, liveController.state.activeProfile?.endpointPublicKey,
@@ -196,9 +198,10 @@ export function ExtensionMainViewPage({
       const entry = catalog.extensions[0];
       const extension = !entry || taskSessionId === undefined && !hostUiKind ? entry : { ...entry, library: undefined };
       const placement = hostUiKind === "composerPet" ? { kind: "composerPet" as const }
-        : hostUiContributionId === undefined ? undefined : { kind: "contribution" as const, id: hostUiContributionId };
+        : hostUiKind === undefined || hostUiId === undefined ? undefined : { kind: hostUiKind, id: hostUiId };
       const approved = placement?.kind === "composerPet" ? extension?.hostUi?.composerPet !== undefined
-        : extension?.hostUi?.contributions.some(item => item.contributionId === hostUiContributionId && !item.status);
+        : placement?.kind === "command" ? extension?.hostUi?.commands?.some(item => item.commandId === hostUiId)
+          : extension?.hostUi?.contributions.some(item => item.contributionId === hostUiId && !item.status);
       if (extension === undefined || extension.id !== extensionId || (settings
         ? !extension.installed || !extension.settings || extension.owner.kind !== "resource"
         : placement ? !extension.installed || !extension.enabled || extension.owner.kind !== "resource"
@@ -212,7 +215,7 @@ export function ExtensionMainViewPage({
       if (settings && !api) throw new Error("Plugin author settings are unavailable.");
       settingsApi.current = api;
       const surface = settings ? await api!.open(extension.id, extension.revision, abort.signal)
-        : placement ? await controller.openExtensionHostUi!(extension.id, extension.revision, placement, taskSessionId, abort.signal)
+        : placement ? await controller.openExtensionHostUi!(extension.id, extension.revision, placement, taskSessionId, abort.signal, hostUiSessionGeneration)
         : taskSessionId === undefined ? await controller.openExtensionMainView(extension.id, extension.revision, abort.signal)
           : await controller.openExtensionTaskView(extension.id, extension.revision, taskSessionId, abort.signal);
       if (settings) settingsSurfaceClosers.current.set(surface, id => api!.close(id));
@@ -240,7 +243,8 @@ export function ExtensionMainViewPage({
       sourceWindow?.removeEventListener("pagehide", releaseOnPageHide);
       releaseSurface(surfaceRef.current);
     };
-  }, [controller, controllerOwner, extensionId, hostRevision, hostUiKind, hostUiContributionId, releaseSurface, retryRevision, settings, taskSessionId, ownerDocument]);
+  }, [controller, controllerOwner, extensionId, hostRevision, hostUiKind, hostUiId, hostUiSessionGeneration,
+    releaseSurface, retryRevision, settings, taskSessionId, ownerDocument]);
 
   useEffect(() => {
     if (state.phase !== "ready") return undefined;
@@ -886,5 +890,6 @@ export function sameExtensionMainViewSurface(left: ExtensionMainViewSurfaceView,
 }
 
 function sameHostUiPlacement(left: ExtensionHostUiOpenView | undefined, right: ExtensionHostUiOpenView | undefined): boolean {
-  return left?.kind === right?.kind && (left?.kind !== "contribution" || right?.kind === "contribution" && left.id === right.id);
+  return left?.kind === right?.kind
+    && (left === undefined || left.kind === "composerPet" || right !== undefined && right.kind !== "composerPet" && left.id === right.id);
 }

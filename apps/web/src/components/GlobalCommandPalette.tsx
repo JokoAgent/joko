@@ -11,6 +11,7 @@ import { canOpenShortcutDialog } from "./ShortcutHelpDialog.js";
 import { captureTaskCommandFocus, type PaletteProject, type PaletteTask, type TaskCommandFocus } from "./command-palette-tasks.js";
 import type { Translator } from "./types.js";
 import { Modal, modalOwnsKeyboardEvent } from "./ui.js";
+import type { ExtensionPaletteCommand } from "./ExtensionViewCommands.js";
 
 // Never synthesize keystrokes or infer executable actions from translated labels.
 const commandIds = [
@@ -41,7 +42,7 @@ interface PaletteRow {
   readonly action: PaletteRowAction;
 }
 
-export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }: {
+export function GlobalCommandPalette({ actions, overrides, t, tasks, projects, extensionCommands, onFocusCapture }: {
   readonly tasks?: {
     readonly list: () => readonly PaletteTask[];
     readonly contains: (key: string) => boolean;
@@ -55,6 +56,8 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
     readonly open: (project: PaletteProject, stillVisible: () => boolean) => boolean;
   };
   readonly actions: WindowCommands;
+  readonly extensionCommands?: (focus: TaskCommandFocus | undefined) => readonly ExtensionPaletteCommand[];
+  readonly onFocusCapture?: (focus: TaskCommandFocus | undefined) => void;
   readonly overrides: AppShortcutOverrides;
   readonly t: Translator;
 }): JSX.Element | null {
@@ -104,7 +107,9 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
       const entry = actions[id];
       return entry !== null && typeof entry === "object" && shortcutAvailableInWindow(id);
     });
-    setTaskFocus(needsTask ? captureTaskCommandFocus(document) : undefined);
+    const captured = needsTask || extensionCommands ? captureTaskCommandFocus(document) : undefined;
+    setTaskFocus(captured);
+    onFocusCapture?.(captured);
     setScope(undefined);
     setQuery("");
     setSelected(undefined);
@@ -157,6 +162,13 @@ export function GlobalCommandPalette({ actions, overrides, t, tasks, projects }:
     results.push({ id, label, description, combos, action: { kind: "command", run: resolved,
       afterClose: typeof command === "object" || id === "search-tasks" } });
     if (results.length === commandLimit) break;
+  }
+  if (open && !scope && !projectsOnly) for (const command of extensionCommands?.(taskFocus) ?? []) {
+    if (results.length >= commandLimit) break;
+    const combos = command.combo ? [command.combo] : [];
+    if (!matchesAppShortcutSearch({ label: command.title, description: command.extensionName, combos, platform, query: search })) continue;
+    results.push({ id: command.id, label: command.title, description: command.extensionName, combos,
+      action: { kind: "command", run: command.run, afterClose: true } });
   }
   // Pin even the implicit first task. A live reorder must not retarget Enter.
   const active = selected === undefined ? results[0] : results.find(row => row.id === selected);

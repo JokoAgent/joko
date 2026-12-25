@@ -1,7 +1,7 @@
 import { extname, posix } from "node:path";
 import {
-  isExtensionHostUiId, isExtensionHostUiPosition, parseMailReader, validExtensionCategory,
-  type ExtensionHostUiPosition, type MailReaderDeclaration
+  isExtensionHostUiId, isExtensionHostUiPosition, parseExtensionHostUiShortcut, parseMailReader, validExtensionCategory,
+  type ExtensionHostUiPlacement, type ExtensionHostUiPosition, type MailReaderDeclaration
 } from "@joko/contracts";
 import { extensionIconFormat } from "./extension-listing.js";
 import { extensionNetworkHostMatches, parseExtensionNetwork, type ExtensionNetworkDeclaration } from "./extension-cards/network-manifest.js";
@@ -66,15 +66,23 @@ export interface ExtensionComposerPet {
 export interface ExtensionHostUiDescriptor {
   readonly views: readonly ExtensionHostUiView[];
   readonly contributions: readonly ExtensionHostUiContribution[];
+  readonly commands?: readonly ExtensionHostUiCommand[];
   readonly composerPet?: ExtensionComposerPet;
 }
 
-export type ExtensionHostUiPlacement = { readonly kind: "contribution"; readonly id: string } | { readonly kind: "composerPet" };
+interface ExtensionHostUiCommand {
+  readonly id: string;
+  readonly title: string;
+  readonly view: string;
+  readonly shortcut?: string;
+}
+
+export type { ExtensionHostUiPlacement };
 
 export function extensionHostUiView(hostUi: ExtensionHostUiDescriptor | undefined, placement: ExtensionHostUiPlacement): ExtensionHostUiView | undefined {
   const viewId = placement.kind === "composerPet"
     ? hostUi?.composerPet?.view
-    : hostUi?.contributions.find(item => item.id === placement.id)?.view;
+    : (placement.kind === "command" ? hostUi?.commands : hostUi?.contributions)?.find(item => item.id === placement.id)?.view;
   return hostUi?.views.find(view => view.id === viewId);
 }
 
@@ -625,7 +633,7 @@ export function isExtensionTaskViewDescriptor(value: unknown): value is Extensio
 
 export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor {
   const raw = requirePlainObject(value, "Extension host UI");
-  requireExactKeys(raw, ["views", "contributions", "composerPet"], [], "Extension host UI");
+  requireExactKeys(raw, ["views", "contributions", "commands", "composerPet"], [], "Extension host UI");
   const views = readHostUiList(raw.views, 24, "Host views").map(item => {
     requireExactKeys(item, ["id", "title", "html", "assetRoot", "scope"], ["id", "title", "html"], "Host view");
     if (!isExtensionHostUiId(item.id) || item.scope !== undefined && item.scope !== "global" && item.scope !== "task") {
@@ -655,9 +663,21 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
       ...(item.inline === true ? { inline: true as const } : {}) };
   });
   if (new Set(contributions.map(item => item.id)).size !== contributions.length) throw new Error("Extension host contribution IDs must be unique.");
+  const commands = readHostUiList(raw.commands, 24, "Host commands").map(item => {
+    requireExactKeys(item, ["id", "title", "view", "shortcut"], ["id", "title", "view"], "Host command");
+    const view = views.find(candidate => candidate.id === item.view);
+    if (!isExtensionHostUiId(item.id) || !view || item.shortcut !== undefined && !parseExtensionHostUiShortcut(item.shortcut)) {
+      throw new Error("Extension host command must open a declared view with an optional valid shortcut.");
+    }
+    return { id: item.id, title: requireTitle(item.title), view: view.id,
+      ...(typeof item.shortcut === "string" ? { shortcut: item.shortcut.trim() } : {}) };
+  });
+  if (new Set(commands.map(item => item.id)).size !== commands.length) throw new Error("Extension host command IDs must be unique.");
   const composerPet = raw.composerPet === undefined ? undefined : parseExtensionComposerPet(raw.composerPet, views);
-  if (contributions.length === 0 && !composerPet) throw new Error("Extension host UI must declare a contribution or composer pet.");
-  return { views, contributions, ...(composerPet === undefined ? {} : { composerPet }) };
+  if (contributions.length === 0 && commands.length === 0 && !composerPet) {
+    throw new Error("Extension host UI must declare a contribution, command, or composer pet.");
+  }
+  return { views, contributions, ...(commands.length ? { commands } : {}), ...(composerPet === undefined ? {} : { composerPet }) };
 }
 
 function readHostUiList(value: unknown, limit: number, label: string): Record<string, unknown>[] {

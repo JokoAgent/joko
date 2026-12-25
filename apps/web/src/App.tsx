@@ -88,6 +88,7 @@ import { useAppShortcut } from "./use-app-shortcut.js";
 import { shortcutAvailableInWindow } from "./components/AppShortcutsSettings.js";
 import { canOpenShortcutDialog, ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
+import { useExtensionViewCommands } from "./components/ExtensionViewCommands.js";
 import { VimNavigation } from "./components/VimNavigation.js";
 import { vimOwnsShortcut } from "./vim-navigation.js";
 import { captureTaskCommandFocus, focusedCommandTask, paletteProjects, paletteTasks, type PaletteProjectNavigation, type PaletteTaskScope, type TaskCommandFocus } from "./components/command-palette-tasks.js";
@@ -1906,6 +1907,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       || interaction.permissionSubject?.kind === "customTool" && interaction.permissionSubject.toolId === "plugin_managed_task"));
 
   const shortcutOverrides = state.preferences.appShortcutOverrides;
+  const commandOwner = !auxiliaryApplicationWindow && state.route.kind !== "sharedTask" && state.sessionAccess === undefined
+    && state.taskSource?.kind !== "joined" ? connectionOwner : undefined;
+  const extensionViewCommands = useExtensionViewCommands(controller, commandOwner, shortcutOverrides, t);
   const shortcutInspectorOpen = state.preferences.inspectorOpen
     && state.route.kind === "session"
     && activeSession !== undefined
@@ -2608,8 +2612,6 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const settingsRoute = state.route.kind === "settings";
   const shellNavigationOpen = navigationOpen && !settingsRoute;
   const creatingNewSession = state.route.kind === "newSession";
-  const commandOwner = !auxiliaryApplicationWindow && state.route.kind !== "sharedTask" && state.sessionAccess === undefined
-    && state.taskSource?.kind !== "joined" ? connectionOwner : undefined;
   const commandKey = JSON.stringify([commandOwner, state.navigationRevision, state.route.kind, activeSession?.id, activeSession?.generation.toString()]);
   const openCommandRoute = (route: { kind: "newSession" } | { kind: "settings" }) => {
     const source = window.location.hash;
@@ -2690,6 +2692,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const renderTaskPalette = (scope: PaletteTaskScope, navigation?: PaletteProjectNavigation) => commandOwner === undefined
     || explicitSessionOwnerPending || backgroundTaskPending ? null : <GlobalCommandPalette
     key={`${commandKey}:mixed`} actions={windowCommands} overrides={shortcutOverrides} t={t}
+    extensionCommands={extensionViewCommands.available} onFocusCapture={extensionViewCommands.capture}
     projects={{
       inbox: state.preferences.sidebarDisplayPreferences.listMode === "inbox",
       searchOnly: project => navigation !== undefined && (project.remote || !navigation.canReveal(project.targetId)),
@@ -3506,7 +3509,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       <DesktopPageSearchBar overrides={shortcutOverrides} t={t} onOpenChange={setDesktopPageSearchOpen} />
       {commandOwner !== undefined && <GlobalCommandPalette
         key={commandKey}
-        actions={windowCommands} overrides={shortcutOverrides} t={t} />}
+        actions={windowCommands} overrides={shortcutOverrides} t={t} extensionCommands={extensionViewCommands.available}
+        onFocusCapture={extensionViewCommands.capture} />}
+      {extensionViewCommands.modal}
       {(formalFilesMode || settingsRoute) && renderTaskPalette((_profile, snapshot) =>
         snapshot.sessions.filter(session => !session.archived && !session.hidden && session.derivationOrigin?.sideChat !== true)
       )}

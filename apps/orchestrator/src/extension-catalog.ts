@@ -997,7 +997,7 @@ function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, for
 function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequirement & { readonly kind: "confirmation" })[] {
   if (!hostUi) return [];
   return [
-    ...(hostUi.contributions.length ? [{
+    ...(hostUi.contributions.length || hostUi.commands?.length ? [{
       id: EXTENSION_HOST_UI_PERMISSION, label: "Plugin controls · 插件控件",
       description: "Adds the plugin's declared controls to the workspace. · 允许插件在工作台显示已声明的控件。",
       kind: "confirmation" as const, required: false

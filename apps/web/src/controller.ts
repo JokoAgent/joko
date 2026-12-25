@@ -6021,10 +6021,10 @@ export function useAppController(): AppController {
       catalogGateway().openExtensionMainView(extensionId, expectedRevision, signal),
     openExtensionTaskView: async (extensionId, expectedRevision, sessionId, signal) =>
       catalogGateway().openExtensionTaskView(extensionId, expectedRevision, sessionId, signal),
-    openExtensionHostUi: async (extensionId, expectedRevision, placement, sessionId, signal) => {
+    openExtensionHostUi: async (extensionId, expectedRevision, placement, sessionId, signal, generation) => {
       const gateway = catalogGateway();
       if (!gateway.openExtensionHostUi) throw new Error("Plugin host views are unavailable.");
-      return gateway.openExtensionHostUi(extensionId, expectedRevision, placement, sessionId, signal);
+      return gateway.openExtensionHostUi(extensionId, expectedRevision, placement, sessionId, signal, generation);
     },
     watchExtensionTaskViews: async (focusedSessionId, signal, onOpen) =>
       catalogGateway().watchExtensionTaskViews(focusedSessionId, signal, onOpen),

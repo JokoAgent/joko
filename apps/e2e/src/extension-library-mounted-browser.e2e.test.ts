@@ -89,6 +89,11 @@ describe("mounted Extension Library main-view bridge", () => {
     await expect(owner.clients.extension.openExtensionHostUi({
       ...currentRequest, placement: { case: "contributionId", value: "connected" }
     })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const commandRequest = { ...currentRequest, placement: { case: "commandId" as const, value: "inspect-current-task" } };
+    const liveGeneration = (await owner.clients.session.getSession({ sessionId })).session!.nativeBinding!.runtimeGeneration;
+    await expect(owner.clients.extension.openExtensionHostUi(commandRequest)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(owner.clients.extension.openExtensionHostUi({ ...commandRequest, expectedSessionGeneration: liveGeneration + 1n }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
 
     browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
     const page = await browser.newPage({ locale: "en-US", viewport: { width: 390, height: 768 }, reducedMotion: "reduce" });
@@ -108,10 +113,25 @@ describe("mounted Extension Library main-view bridge", () => {
     const pet = composer.frameLocator("iframe[title='Test companion']");
     await waitFor(() => pet.locator("#pet-event").textContent(), text => text === "wave", "declared companion menu action");
     expect(await pet.locator("#pet-event").evaluate(() => "joko" in window)).toBe(false);
+    await control.focus();
+    await page.keyboard.press("Control+Shift+P");
+    const palette = page.getByRole("dialog", { name: "Commands", exact: true });
+    const search = palette.getByRole("combobox");
+    await search.fill("Inspect task from command palette");
+    await palette.getByRole("option", { name: /Inspect task from command palette/u }).waitFor();
+    await search.press("Enter");
+    const commandView = page.getByRole("dialog", { name: "Inspect task from command palette", exact: true });
+    const commandTask = commandView.frameLocator("iframe[title='Task controls']").locator("#original-task");
+    await waitFor(() => commandTask.textContent(), text => text === sessionId, "scoped command in the original plugin page");
+    await commandView.getByRole("button", { name: "Close", exact: true }).click();
+    await control.focus();
+    await page.keyboard.press("Control+Shift+Y");
+    await waitFor(() => commandTask.textContent(), text => text === sessionId, "conflict-free plugin shortcut");
     await mutate({ case: "setExtensionEnabled", value: { extensionId, expectedRevision: binding.revision, enabled: false } });
     await control.waitFor({ state: "detached" });
     await companion.waitFor({ state: "detached" });
     await task.waitFor({ state: "detached" });
+    await commandView.waitFor({ state: "hidden" });
     expect(page.url()).toContain(`#/tasks/${sessionId}`);
     await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, expectedRevision: (await getExtension()).revision }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });

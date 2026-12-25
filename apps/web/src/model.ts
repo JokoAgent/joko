@@ -4748,9 +4748,17 @@ export interface ExtensionHostUiView {
     readonly hitArea: readonly { readonly x: number; readonly y: number }[];
     readonly menu: readonly { readonly itemId: string; readonly title: string }[];
   };
+  readonly commands?: readonly ExtensionHostUiCommandView[];
 }
 
-export type ExtensionHostUiOpenView = { readonly kind: "contribution"; readonly id: string } | { readonly kind: "composerPet" };
+export interface ExtensionHostUiCommandView {
+  readonly commandId: string;
+  readonly title: string;
+  readonly taskScoped: boolean;
+  readonly shortcut?: string;
+}
+
+export type ExtensionHostUiOpenView = import("@joko/contracts").ExtensionHostUiPlacement;
 
 export interface ExtensionMainViewSurfaceView {
   readonly id: string;
@@ -7269,7 +7277,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   openExtensionMainView(extensionId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   openExtensionTaskView(extensionId: string, expectedRevision: bigint, sessionId: string, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   openExtensionHostUi?(extensionId: string, expectedRevision: bigint, placement: ExtensionHostUiOpenView,
-    sessionId: string | undefined, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
+    sessionId: string | undefined, signal: AbortSignal, generation?: bigint): Promise<ExtensionMainViewSurfaceView>;
   watchExtensionTaskViews(focusedSessionId: string | undefined, signal: AbortSignal,
     onOpen: (event: ExtensionTaskViewOpenView) => void): Promise<void>;
   getExtensionMainViewSurface(surfaceId: string, signal?: AbortSignal, keepAlive?: true | "hidden" | "resume", interactionAgeMs?: number): Promise<ExtensionMainViewSurfaceView>;
