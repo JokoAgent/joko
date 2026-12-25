@@ -232,7 +232,7 @@ export class ComputerRuntime {
   constructor(options: ComputerRuntimeOptions = {}) {
     this.#platformSource = options.platform ?? process.platform;
     this.#platform = normalizeComputerPlatform(this.#platformSource);
-    this.#architecture = options.architecture ?? resolvedHostArchitecture(this.#platformSource, options.environment ?? process.env);
+    this.#architecture = resolvedHostArchitecture(this.#platformSource, options.environment ?? process.env, options.architecture);
     this.#explicitExecutablePath = boundedOptionalPath(options.executablePath);
     this.#homeDirectory = options.homeDirectory ?? homedir();
     this.#environment = options.environment ?? process.env;
@@ -1148,11 +1148,7 @@ export function computerDriverReleaseAssetName(
   const stableVersion = validateStableVersion(version);
   const prefix = `cua-driver-rs-${stableVersion}`;
   if (platform === "darwin") return `${prefix}-darwin-universal.tar.gz`;
-  const normalizedArchitecture = normalizeArchitecture(architecture)
-    ?? (/^(?:|unknown)$/iu.test(architecture.trim())
-      ? normalizeArchitecture(platform === "win32" ? process.env["PROCESSOR_ARCHITECTURE"] ?? "" : "")
-        ?? normalizeArchitecture(process.arch)
-      : undefined);
+  const normalizedArchitecture = normalizeArchitecture(resolvedHostArchitecture(platform, process.env, architecture));
   if (platform === "linux") {
     if (normalizedArchitecture === "x64") return `${prefix}-linux-x86_64-binary.tar.gz`;
     if (normalizedArchitecture === "arm64") return `${prefix}-linux-arm64-binary.tar.gz`;
@@ -1171,15 +1167,13 @@ function normalizeArchitecture(value: string): "x64" | "arm64" | undefined {
   return undefined;
 }
 
-function resolvedHostArchitecture(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv): string {
-  const native = machine();
-  if (normalizeArchitecture(native) !== undefined) return native;
+function resolvedHostArchitecture(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv, native: string = machine()): string {
+  // A known machine, even an unsupported one, takes precedence over emulation.
   if (!/^(?:|unknown)$/iu.test(native.trim())) return native;
   if (platform === "win32") {
-    const environmentArchitecture = environment["PROCESSOR_ARCHITECTURE"];
-    if (environmentArchitecture !== undefined && normalizeArchitecture(environmentArchitecture) !== undefined) {
-      return environmentArchitecture;
-    }
+    return normalizeArchitecture(environment["PROCESSOR_ARCHITEW6432"] ?? "")
+      ?? normalizeArchitecture(environment["PROCESSOR_ARCHITECTURE"] ?? "")
+      ?? process.arch;
   }
   return process.arch;
 }

@@ -710,6 +710,40 @@ describe("ComputerRuntime update lifecycle", () => {
     expect(runner.run).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["unknown", "AMD64", " arm64 ", "arm64"],
+    ["", "x86", "AMD64", "x64"],
+    ["unknown", "AARCH64", "", "arm64"],
+    [" UNKNOWN ", "amd64", "unrecognized", "x64"],
+    ["x86_64", "arm64", "ARM64", "x64"],
+    ["arm64", "x86", "AMD64", "arm64"]
+  ])("verifies the Windows host binary for machine=%s process=%s native=%s", async (architecture, processArch, native, expected) => {
+    const runner = queuedRunner([result("driver 0.12.0")]);
+    const runtime = new ComputerRuntime({
+      platform: "win32", architecture, runner,
+      environment: { PROCESSOR_ARCHITEW6432: native, PROCESSOR_ARCHITECTURE: processArch }
+    });
+    const asset = expected === "arm64" ? "windows-arm64.zip" : "windows-x86_64.zip";
+    expect(computerDriverReleaseAssetName("0.13.0", "win32", runtime.platformSummary().architecture))
+      .toBe("cua-driver-rs-0.13.0-" + asset);
+    const fetchImpl = updateFetch("0.13.0", "win32", expected);
+    await expect(runtime.checkForUpdate({ fetchImpl })).resolves.toMatchObject({
+      latestVersion: "0.13.0", updateAvailable: true
+    });
+  });
+
+  it("uses WOW64 for an unknown Windows machine only and never masks a known unsupported machine", () => {
+    try {
+      vi.stubEnv("PROCESSOR_ARCHITEW6432", "ARM64");
+      vi.stubEnv("PROCESSOR_ARCHITECTURE", "AMD64");
+      expect(computerDriverReleaseAssetName("1.2.3", "win32", "unknown")).toBe("cua-driver-rs-1.2.3-windows-arm64.zip");
+      expect(computerDriverReleaseAssetName("1.2.3", "win32", "riscv64")).toBeUndefined();
+      expect(computerDriverReleaseAssetName("1.2.3", "linux", "ia32")).toBeUndefined();
+      expect(computerDriverReleaseAssetName("1.2.3", "linux", "unknown"))
+        .toBe(computerDriverReleaseAssetName("1.2.3", "linux", process.arch));
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("maps official release assets for every supported host family", () => {
     expect(computerDriverReleaseAssetName("1.2.3", "darwin", "arm64"))
       .toBe("cua-driver-rs-1.2.3-darwin-universal.tar.gz");
