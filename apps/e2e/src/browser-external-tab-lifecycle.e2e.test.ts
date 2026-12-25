@@ -397,6 +397,67 @@ it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
   }
 );
 
+it.skipIf(!existsSync(sidebarExecutable))(
+  "offers plugin discovery only on the first login wall in the original published Pi task",
+  { timeout: 100_000 }, async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end('<!doctype html><title>Login</title><p>Owner sign-in</p><input type="password"><input autocomplete="one-time-code">');
+    });
+    let fixture: RealPiSystemFixture | undefined;
+    try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing browser test address.");
+      const tool = "mcp__joko_browser__call_tool";
+      const url = "http://127.0.0.1:" + address.port + "/";
+      fixture = await RealPiSystemFixture.start({ externalBrowserExecutable: sidebarExecutable, enableInternalServer: true,
+        providerResponder: async ({ requestNumber }) => {
+          if (requestNumber > 3) return { kind: "text", text: "The login fields were observed." };
+          const opened = requestNumber > 1 ? (await fixture!.application.browser!.listPages()).find(page => page.url === url) : undefined;
+          if (requestNumber > 1 && !opened) throw new Error("The login page was not opened.");
+          return { kind: "tool", name: tool, callId: "login-probe-" + requestNumber, arguments: { name: "browser",
+            args: opened ? { action: "read", targetId: opened.id } : { action: "open", url } } };
+        } });
+      const { browser, store } = fixture.application;
+      if (!browser) throw new Error("The Browser Provider was not configured.");
+      const { clients, connectionId } = await fixture.pair("Login probe owner");
+      const targetId = "workspace-real-pi";
+      const mutate = (payload: NonNullable<MessageInitShape<typeof OperationMutationSchema>["payload"]>) =>
+        submit(clients.operation, connectionId, create(OperationMutationSchema, { payload }));
+      expect((await mutate({ case: "setWorkspaceTrust", value: { workspaceId: targetId, trusted: true } })).state)
+        .toBe(OperationState.SUCCEEDED);
+      expect((await mutate({ case: "updateBrowserSettings", value: { patch: {
+        browserProviderId: browser.id, automationTarget: BrowserAutomationTarget.SIDEBAR, targetId, enabled: true
+      } } })).state).toBe(OperationState.SUCCEEDED);
+      const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId: "pi", targetId,
+        displayName: "Observe login fields", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+        effortId: "off", permissionMode: PermissionMode.BYPASS_PERMISSIONS })));
+      const runId = queueRunIdFrom(await submit(clients.operation, connectionId,
+        sendInputMutation(sessionId, BigInt(store.getSession(sessionId).descriptor.binding.generation), "Inspect the login page twice.")));
+      const result = await waitFor(() => clients.run.getRun({ runId }),
+        value => value.run?.state === RunState.SUCCEEDED || value.run?.state === RunState.FAILED, "the login observations", 45_000);
+      expect(result.run?.state).toBe(RunState.SUCCEEDED);
+      const replies = store.listEvents({ sessionId }).flatMap(event =>
+        event.runId === runId && event.payload.type === "tool_result" ? [event.payload] : []);
+      expect(replies.map(item => item.name)).toEqual([tool, tool, tool]);
+      for (const index of [1, 2]) {
+        const reply = replies[index]!;
+        expect(reply.isError).toBe(false);
+        expect(reply.output).toContain("Owner sign-in");
+        expect(reply.output).toContain("request_input_handoff");
+        expect(reply.output).toContain("one-time-code");
+      }
+      expect(replies[1]!.output).toContain("mcp__joko_plugin_market__search_plugins");
+      expect(replies[2]!.output).not.toContain("search_plugins");
+    } finally {
+      server.closeAllConnections();
+      await Promise.all([fixture?.close({ removeRoot: true }), new Promise<void>(resolve => server.close(() => resolve()))]);
+    }
+  }
+);
+
 it.skipIf(!existsSync(sidebarExecutable))("cancels exactly the Owner's in-flight native download before artifact ingest", { timeout: 75_000 }, async () => {
   let disconnected = false;
   const server = createServer((request, response) => {

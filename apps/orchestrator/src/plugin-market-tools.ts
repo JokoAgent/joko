@@ -11,7 +11,8 @@ import type { PiExtensionPackagePreview, PiResourceManager } from "./resource-ma
 import type { SessionHost } from "./session-host.js";
 
 export const PLUGIN_MARKET_SERVER = "joko_plugin_market";
-const search = "search_plugins";
+export const PLUGIN_MARKET_SEARCH = "search_plugins";
+const search = PLUGIN_MARKET_SEARCH;
 const actions = { install_plugin: "install", update_plugin: "update", uninstall_plugin: "uninstall" } as const;
 type Action = (typeof actions)[keyof typeof actions];
 interface Selection {
@@ -85,6 +86,20 @@ export class PluginMarketTools implements BridgeToolProvider {
 
   constructor(private readonly options: Options) {}
 
+  canSuggestSearch(context: BridgeToolCallContext, signal: AbortSignal | undefined): boolean {
+    try {
+      const owner = this.#ownerPrompt(context, signal, false);
+      this.options.connections.fence(owner.connection);
+      return true;
+    } catch { return false; }
+  }
+
+  #ownerPrompt(context: BridgeToolCallContext, signal: AbortSignal | undefined, writes: boolean) {
+    return captureOwnerPrompt({ store: this.options.store, context, signal, writes, generation: this.generation,
+      available: (session, targetId) => this.includeForTarget(targetId) && this.#ordinary(session, targetId),
+      unavailable: () => new Error("No local plugin owner.") });
+  }
+
   includeForTarget(targetId: string): boolean {
     const { store } = this.options;
     try {
@@ -154,9 +169,7 @@ export class PluginMarketTools implements BridgeToolProvider {
     let claimed: string | undefined;
     let unlisten: (() => void) | undefined;
     try {
-      const scope = captureOwnerPrompt({ store, context, signal, writes: !!action, generation: this.generation,
-        available: (session, targetId) => this.includeForTarget(targetId) && this.#ordinary(session, targetId),
-        unavailable: () => new Error("No local plugin owner.") });
+      const scope = this.#ownerPrompt(context, signal, !!action);
       const revoked = new AbortController();
       unlisten = connections.onRevoked(scope.connection.id, () => revoked.abort());
       const assertCurrent = () => {

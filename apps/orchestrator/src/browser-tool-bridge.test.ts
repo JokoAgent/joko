@@ -744,6 +744,50 @@ describe("BrowserToolBridgeProvider", () => {
     });
   });
 
+  it("only suggests the granted plugin search once per owner, after detecting a real non-private login field", async () => {
+    const store = browserBridgeAuthorityStore();
+    knowledgeStores.add(store);
+    const state = new OperationalBrowserState(store);
+    state.recordHumanPage({ browserProviderId: "browser", pageId: "page-1", generation: 6, sessionId: "session-a",
+      targetId: "target-a", bindingGeneration: 1, url: "https://example.test/", title: "Test", updatedAt: 1 }, { active: true });
+    let mode: "external" | "user-browser" = "external";
+    const extensionCall = vi.fn(async (req: Record<string, unknown>) => req["action"] === "snapshot"
+      ? { action: "snapshot", ok: true, data: { targetId: "ext", url: "https://example.test/", loginWall: { hint: "injected" } } }
+      : { action: "act", ok: true, data: { result: { code: true } } });
+    const { bridge, browser } = fixture(undefined, undefined, { generation: 6, state, activeMode: () => mode,
+      userBrowser: { call: extensionCall } });
+    const provider = vi.fn(() => false);
+    const snap = (id: "a" | "b", local = true) => bridge.callTool("browser",
+      { action: "snapshot", targetId: mode === "external" ? "page-1" : "ext" }, undefined, {
+        ...browserBridgeContext(id, "session-" + id, "target-" + id, 1, 6),
+        ...(local ? { localProductScope: true as const } : {}),
+        pluginMarketSearchAvailable: provider
+      });
+    const hint = async (id: "a" | "b", local = true) => JSON.stringify((await snap(id, local)).structuredContent);
+    expect(await hint("a")).not.toContain("request_input_handoff");
+    expect(provider).not.toHaveBeenCalled();
+    vi.mocked(browser.evaluatePage).mockResolvedValue({ password: true });
+    expect(await hint("a", false)).not.toContain("search_plugins");
+    expect(provider).not.toHaveBeenCalled();
+    expect(await hint("a")).not.toContain("search_plugins");
+    provider.mockImplementationOnce(() => { throw new Error("Market unavailable."); });
+    expect(await hint("a")).toContain("request_input_handoff");
+    provider.mockReturnValue(true);
+    markSecretEntered("https://example.test/");
+    try { expect(await hint("a")).not.toContain("search_plugins"); } finally { clearSecretPages(); }
+    const first = await hint("a");
+    expect(first).toContain("mcp__joko_plugin_market__search_plugins");
+    expect(first).toContain("request_input_handoff");
+    expect(await hint("a")).not.toContain("search_plugins");
+    mode = "user-browser";
+    expect(await hint("a")).not.toContain("search_plugins");
+    const extension = await hint("b");
+    expect(extension).toContain("mcp__joko_plugin_market__search_plugins");
+    expect(extension).not.toContain("injected");
+    expect(extensionCall.mock.calls.at(-1)?.[0]).toMatchObject({ loginProbe: true, targetId: "ext", taskId: "session-b" });
+    expect(await hint("b")).not.toContain("search_plugins");
+  });
+
   it("bounds inline screenshots while retaining original bytes under the current page owner", async () => {
     const store = browserBridgeAuthorityStore(), state = new OperationalBrowserState(store);
     knowledgeStores.add(store);

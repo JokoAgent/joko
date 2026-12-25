@@ -16,6 +16,7 @@ import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 
 import { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
+import { PLUGIN_MARKET_SEARCH, PLUGIN_MARKET_SERVER, PluginMarketTools } from "./plugin-market-tools.js";
 import { MAKER_MEMORY_PROVIDER_ID, MAKER_MEMORY_TOOLS, MakerMemoryBridgeProvider } from "./maker-memory.js";
 import type { CredentialManager } from "./credential-manager.js";
 import { McpAudioArtifacts } from "./mcp-audio-artifacts.js";
@@ -325,6 +326,8 @@ export interface BridgeToolCallContext {
   /** The sole active Queue Attempt captured before native tool admission awaited policy. */
   readonly inputQueueItem?: NativeBridgeToolAdmission["inputQueueItem"];
   readonly localProductScope?: true;
+  /** Check only the current native prompt's granted search tool, without invoking it. */
+  readonly pluginMarketSearchAvailable?: () => boolean;
   readonly personalMemory?: true;
   readonly ownerMemoryProjects?: NativeBridgeToolAdmission["ownerMemoryProjects"];
   readonly memoryMaintenance?: NativeBridgeToolAdmission["memoryMaintenance"];
@@ -1636,6 +1639,17 @@ export class McpRouter {
               ...(admission?.taskSharingAction ? { taskSharingAction: admission.taskSharingAction } : {}),
               ...(admission?.inputQueueItem === undefined ? {} : { inputQueueItem: admission.inputQueueItem }),
               ...(!input.hostedExecutor && grant.productScope !== undefined ? { localProductScope: true as const } : {}),
+              ...(!input.hostedExecutor && grant.productScope && bridgeProvider.policySubject === "browser"
+                && admission?.inputQueueItem && grant.tools.some(tool => tool.serverId === PLUGIN_MARKET_SERVER && tool.name === PLUGIN_MARKET_SEARCH)
+                ? { pluginMarketSearchAvailable: () => {
+                  guard();
+                  const market = this.#bridgeToolProviders.get(PLUGIN_MARKET_SERVER);
+                  return market instanceof PluginMarketTools && market.available
+                    && market.generation === grant.serverGenerations.get(PLUGIN_MARKET_SERVER)
+                    && market.canSuggestSearch({ sessionId: input.sessionId, targetId: input.targetId,
+                      generation: input.generation, providerGeneration: market.generation, assertCurrent: guard,
+                      inputQueueItem: admission.inputQueueItem, localProductScope: true }, input.signal);
+                } } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.personalMemory ? { personalMemory: true as const } : {}),
               ...(!input.hostedExecutor && grant.productScope && admission?.canListRecentMemory
                 && input.serverId === MAKER_MEMORY_PROVIDER_ID && input.toolName === "memory_write"

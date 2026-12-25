@@ -571,6 +571,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   readonly #userRecipeIds = new Set<string>();
   readonly #userSiteGuideIds = new Set<string>();
   readonly #recipeTasks = new Map<string, BrowserRecipeTaskState>();
+  readonly #marketHints = new Map<string, string>();
   #knowledgeVersion: number | undefined;
   #tail: Promise<void> = Promise.resolve();
   #activeContext: BridgeToolCallContext | undefined;
@@ -2902,6 +2903,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         ? data["url"]
         : isRecord(data["page"]) && typeof data["page"]["url"] === "string" ? data["page"]["url"] : undefined;
       const loginWall = await this.#detectUserBrowserLoginWall(targetId, pageUrl);
+      delete data["loginWall"];
       if (loginWall !== null) data = { loginWall, ...data };
     }
     if (action === "extract" || action === "recipe" || (action === "act" && isRecord(input["request"]) && input["request"]["kind"] === "evaluate")) {
@@ -2929,6 +2931,25 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     return this.#mixedResult(action, data, [], recipeVerification);
   }
 
+  #loginWall(value: unknown): BrowserLoginWallInfo | null {
+    const wall = parseLoginWallProbe(value);
+    const context = this.#activeContext;
+    if (!wall || !context?.localProductScope || !context.pluginMarketSearchAvailable) return wall;
+    const owner = JSON.stringify([context.targetId, context.generation]);
+    if (this.#marketHints.get(context.sessionId) === owner) return wall;
+    try {
+      if (!context.pluginMarketSearchAvailable()) return wall;
+      // Changing browser modes does not replace the original task or its sign-in advice.
+      if (this.#marketHints.size >= 512 && !this.#marketHints.has(context.sessionId)) {
+        for (const id of this.#marketHints.keys()) if (this.#isRecipeSessionRetired?.(id)) this.#marketHints.delete(id);
+        if (this.#marketHints.size >= 512) return wall;
+      }
+    } catch { return wall; }
+    this.#marketHints.set(context.sessionId, owner);
+    return { ...wall, hint: wall.hint +
+      " Before asking the owner to sign in, if you have not checked yet, use mcp__joko_plugin_market__search_plugins to look for a plugin for this service." };
+  }
+
   async #detectLoginWallWithLease(
     pageId: string,
     pageUrl: string | undefined,
@@ -2939,7 +2960,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       await this.#assertPageReadable(pageId);
       const checked = await this.#browser.evaluatePage(pageId, lease, LOGIN_WALL_FN, 2_000);
       await this.#assertPageReadable(pageId);
-      return parseLoginWallProbe(checked);
+      return this.#loginWall(checked);
     } catch {
       return null;
     }
@@ -2955,11 +2976,12 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       const checked = await this.#userBrowser.call({
         action: "act",
         targetId,
+        ...(this.#activeContext ? { taskId: this.#activeContext.sessionId } : {}),
         loginProbe: true, timeoutMs: 2_000,
         request: { kind: "evaluate", fn: LOGIN_WALL_FN, timeoutMs: 2_000 }
       });
       if (!checked.ok) return null;
-      return parseLoginWallProbe(checked.data?.["result"]);
+      return this.#loginWall(checked.data?.["result"]);
     } catch {
       return null;
     }
