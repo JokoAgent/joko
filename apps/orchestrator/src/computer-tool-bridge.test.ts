@@ -332,7 +332,12 @@ describe("ComputerToolBridgeProvider", () => {
       expect(await call("get_window_state", { pid: 7, window_id: 2, screenshot_out_file: screenshot })).toMatchObject({ isError: false });
       expect(authorize).toHaveBeenLastCalledWith({ path: screenshot, operation: "write", overwrite: false });
       expect(provider.callRequests.at(-1)?.arguments["screenshot_out_file"]).toBe(screenshot);
-      expect(await call("replay_trajectory", { dir: recording })).toMatchObject({ isError: false });
+      const receipt = { attempted: 1, succeeded: 0, failed: 1, turns: [{ ok: false, result_summary: "ACTION_OUTCOME_UNKNOWN" }] };
+      provider.result = { structuredContent: { ok: true, tool: "replay_trajectory", data: receipt } };
+      const replay = await call("replay_trajectory", { dir: recording });
+      expect(replay).toMatchObject({ isError: false });
+      expect(textPayload(replay)).toEqual({ ok: true, tool: "replay_trajectory", data: receipt });
+      provider.result = { content: [], isError: false };
       expect(authorize).toHaveBeenLastCalledWith({ path: recording, operation: "read" });
       expect(await call("start_recording", { output_dir: recording })).toMatchObject({ isError: false });
       expect(authorize).toHaveBeenLastCalledWith({ path: recording, operation: "write", overwrite: true });

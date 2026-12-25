@@ -508,6 +508,13 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
       const replayedResult = await allowed;
       expect(replayedResult, JSON.stringify(replayedResult)).toMatchObject({ isError: false });
       if (probe) {
+        const receipt = replayedResult.content[0];
+        if (!receipt || typeof receipt !== "object" || !("text" in receipt) || typeof receipt.text !== "string") {
+          throw new Error("Missing the approved window replay receipt.");
+        }
+        expect(JSON.parse(receipt.text)).toMatchObject({ ok: true, tool: "replay_trajectory", data: {
+          attempted: 1, succeeded: 1, failed: 0, turns: [{ tool: "get_window_state", ok: true }]
+        } });
         await probe.verify(replayed);
         const stale = await computerCall("get_window_state", {
           pid: probe.pid, window_id: probe.retiredWindowId, include_screenshot: false

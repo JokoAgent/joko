@@ -1772,6 +1772,83 @@ describe("public computer automation surface", () => {
     }
   });
 
+  it.each(["sent", "partial", "unstable", "verification unavailable", "unsatisfied", "refused", "flagged"] as const)(
+    "stops replay after an uncertain turn even with stop_on_error disabled (%s)", async mode => {
+      const dir = mkdtempSync(join(tmpdir(), "joko-replay-outcome-"));
+      const target = { pid: 9, window_id: 2 };
+      const connection = new FakeConnection({ callTool: async name => {
+        if (name === "get_window_state") return { structuredContent: { ...target, elements: [] } };
+        if (name === "verify_state") return { structuredContent: mode === "unstable"
+          ? { status: "satisfied", stable: false } : { status: mode === "unsatisfied" ? mode : "unverifiable" } };
+        if (mode === "flagged") return { structuredContent: { ok: true, data: { outcome_unknown: true } } };
+        if (name === "get_screen_size") return { content: [{ type: "text", text: "Screen 1440x900" }] };
+        if (mode === "partial") return { isError: true, structuredContent: { effect: "partial", message: "Dispatch stopped" } };
+        if (mode === "refused") return { isError: true,
+          structuredContent: { code: "target_refused", message: "Target refused", diagnostic: "private details" } };
+        return { structuredContent: { ok: true, effect: "unverifiable", summary: "Click sent" } };
+      } });
+      const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+      try {
+        const verify = mode === "unstable" || mode === "verification unavailable" || mode === "unsatisfied";
+        writeTrajectoryAction(dir, "turn-001", verify
+          ? { tool: "verify_state", arguments: { ...target, expect: [{ window: { exists: true } }] } }
+          : { tool: "click", arguments: { ...target, x: 1, y: 1 } });
+        writeTrajectoryAction(dir, "turn-002", { tool: "get_screen_size", arguments: {} });
+        const fence = await provider.openSession("replay-cautious");
+        const response = await provider.callTool(fence, "replay_trajectory", { dir, delay_ms: 0, stop_on_error: false });
+        const result = response.structuredContent?.["data"];
+        if (mode === "unsatisfied") {
+          expect(result).toMatchObject({ attempted: 2, succeeded: 1, failed: 1,
+            first_failure: { error: "POSTCONDITION_NOT_SATISFIED" } });
+          const stopped = await provider.callTool(fence, "replay_trajectory", { dir, delay_ms: 0 });
+          expect(stopped.structuredContent?.["data"]).toMatchObject({ attempted: 1, failed: 1, stop_on_error: true });
+        } else if (mode === "refused") {
+          expect(result).toMatchObject({ attempted: 2, succeeded: 1, failed: 1, first_failure: { error: "target_refused: Target refused" },
+            turns: [{ result_summary: "target_refused: Target refused" }, { result_summary: "Screen 1440x900" }] });
+          expect(JSON.stringify(response)).not.toContain("private details");
+        } else {
+          expect(result).toMatchObject({ attempted: 1, succeeded: 0, failed: 1, turns: [{ ok: false }] });
+          expect(connection.callRequests.map(c => c.name)).toEqual(verify ? ["verify_state"] : mode === "flagged" ? ["click"] : ["click", "get_window_state"]);
+          if (verify) expect(result).toMatchObject({ first_failure: { error: "POSTCONDITION_UNVERIFIABLE" } });
+        }
+      } finally {
+        await provider.closeAll();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it("uses bounded summaries of the actual replay results and observes cancellation on the final turn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "joko-replay-summary-"));
+    const abort = new AbortController();
+    let cancel = false;
+    const connection = new FakeConnection({ callTool: async () => {
+      if (cancel) abort.abort();
+      return { structuredContent: { ok: true, data: "R".repeat(4_000) } };
+    } });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    try {
+      const fence = await provider.openSession("replay-summary");
+      const action = { tool: "get_screen_size", arguments: {} };
+      for (let index = 0; index < 34; index += 1) writeTrajectoryAction(dir, "turn-" + index, action);
+      const response = await provider.callTool(fence, "replay_trajectory", { dir, delay_ms: 0 });
+      const record = response.structuredContent?.["data"] as { turns: { result_summary: string }[] };
+      expect(record.turns).toHaveLength(34);
+      expect(record.turns[0]?.result_summary).toBe("R".repeat(2_047) + "…");
+      expect(record.turns.map(turn => turn.result_summary).join("")).toHaveLength(64 * 1024);
+      expect(record.turns.at(-1)?.result_summary).toBe("");
+      cancel = true;
+      const single = join(dir, "single");
+      mkdirSync(single);
+      writeTrajectoryAction(single, "turn-01", action);
+      await expect(provider.callTool(fence, "replay_trajectory", { dir: single, delay_ms: 0 }, abort.signal))
+        .rejects.toMatchObject({ name: "AbortError" });
+    } finally {
+      await provider.closeAll();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects nested replay before any driver effect", async () => {
     const root = mkdtempSync(join(tmpdir(), "joko-computer-replay-"));
     try {

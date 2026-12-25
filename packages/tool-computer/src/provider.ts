@@ -62,6 +62,8 @@ export type ComputerToolErrorCode =
   | "PID_NOT_ALLOWED"
   | "OBSERVATION_UNAVAILABLE"
   | "POSTCHECK_UNAVAILABLE"
+  | "POSTCONDITION_NOT_SATISFIED"
+  | "POSTCONDITION_UNVERIFIABLE"
   | "ACTION_OUTCOME_UNKNOWN"
   | "COMPUTER_DRIVER_INCOMPATIBLE"
   | "DRIVER_OUTPUT_SCHEMA_MISMATCH"
@@ -1517,8 +1519,12 @@ export class ComputerToolProvider {
     }
     if (name === "verify_state") {
       const payload = driverResultPayload(result);
-      const confirmed = payload?.["status"] === "satisfied" && payload["stable"] !== false;
-      return { ...result, isError: !confirmed, structuredContent: { ...payload, ok: confirmed } };
+      const outcome = computerOutcome(name, payload);
+      const confirmed = outcome.status === "confirmed";
+      const errorCode = outcome.status === "failed" ? "POSTCONDITION_NOT_SATISFIED" : "POSTCONDITION_UNVERIFIABLE";
+      return replaceJsonResultPayload({ ...result, isError: !confirmed }, {
+        ...payload, ok: confirmed, outcome, ...(confirmed ? {} : { errorCode })
+      });
     }
     if (name === "list_windows") {
       const payload = driverResultPayload(result);
@@ -2633,17 +2639,21 @@ export class ComputerToolProvider {
         if (isAbortError(error)) throw error;
         result = errorToolResult("COMPUTER_DRIVER_ERROR", { message: "Recorded action failed." });
       }
+      signal?.throwIfAborted();
+      const payload = driverResultPayload(result);
+      const unknown = outcomeUnknown(payload) || (isRecord(payload?.["data"]) && outcomeUnknown(payload["data"]));
+      const ok = !unknown && !driverResultFailed(result, payload);
       const summaryBudget = Math.max(0, Math.min(2_048, 64 * 1024 - summaryCharacters));
-      const summary = summarizeToolResult(result, summaryBudget);
+      const summary = summarizeToolResult(result, payload, summaryBudget);
       summaryCharacters += summary.length;
-      const ok = !driverResultFailed(result);
       turns.push({ turn: action.turn, tool: action.tool, ok, result_summary: summary });
       if (ok) {
         succeeded += 1;
       } else {
         failed += 1;
         firstFailure ??= { turn: action.turn, tool: action.tool, error: summary };
-        if (prepared.stopOnError) break;
+        // A subsequent turn could repeat an input which already took effect.
+        if (prepared.stopOnError || unknown) break;
       }
       if (index < prepared.actions.length - 1 && prepared.delayMs > 0) {
         await replayDelay(prepared.delayMs, signal);
@@ -3598,13 +3608,34 @@ function pathWithin(candidate: string, root: string): boolean {
   return relation === "" || (!relation.startsWith("..") && !isAbsolute(relation));
 }
 
-function summarizeToolResult(result: ComputerToolCallResult, maximumCharacters: number): string {
+function outcomeUnknown(value?: Readonly<Record<string, unknown>>): boolean {
+  return value?.["outcome_unknown"] === true
+    || (isRecord(value?.["outcome"]) && value["outcome"]["status"] === "unknown")
+    || value?.["errorCode"] === "ACTION_OUTCOME_UNKNOWN"
+    || value?.["errorCode"] === "POSTCHECK_UNAVAILABLE"
+    || value?.["errorCode"] === "POSTCONDITION_UNVERIFIABLE";
+}
+
+function summarizeToolResult(
+  result: ComputerToolCallResult,
+  payload: Record<string, unknown> | undefined,
+  maximumCharacters: number
+): string {
   if (maximumCharacters <= 0) return "";
-  const payload = driverResultPayload(result);
-  let text = payload === undefined ? "" : JSON.stringify(payload);
-  if (text === "" && Array.isArray(result.content)) {
+  const data = payload?.["data"];
+  const code = payload?.["errorCode"] ?? (result.isError === true ? payload?.["code"] : undefined);
+  let text = "";
+  if (typeof code === "string") {
+    const message = (isRecord(data) ? data["message"] : undefined) ?? payload?.["message"];
+    text = typeof message !== "string" ? code : code === "COMPUTER_DRIVER_ERROR" ? message : `${code}: ${message}`;
+  } else if (payload !== undefined) {
+    const value = payload["ok"] === true && Object.hasOwn(payload, "data") ? data : payload;
+    text = typeof value === "string" ? value : JSON.stringify(value) ?? "";
+  } else if (Array.isArray(result.content)) {
     const item = result.content.find((candidate) => isRecord(candidate) && candidate["type"] === "text");
     if (isRecord(item) && typeof item["text"] === "string") text = item["text"];
+  } else if (result.toolResult !== undefined) {
+    text = typeof result.toolResult === "string" ? result.toolResult : JSON.stringify(result.toolResult) ?? "";
   }
   return text.length <= maximumCharacters
     ? text
@@ -4266,7 +4297,7 @@ function computerOutcome(
   name: string,
   value?: Record<string, unknown>
 ): { status: "confirmed" | "unknown" | "failed"; next_step: "verify_state" | "fresh_state" | "done" } {
-  if (value?.["errorCode"] === "ACTION_OUTCOME_UNKNOWN" || value?.["errorCode"] === "POSTCHECK_UNAVAILABLE") {
+  if (outcomeUnknown(value)) {
     return { status: "unknown", next_step: "fresh_state" };
   }
   if (value?.["ok"] === false || value?.["isError"] === true || value?.["effect"] === "refused") {

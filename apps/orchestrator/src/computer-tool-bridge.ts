@@ -546,6 +546,10 @@ function mapSelectedToolResult(
       }
     }, true);
   }
+  // Replay is a host operation and already returns the public receipt.
+  if (name === "replay_trajectory" && isRecord(data) && data["ok"] === true && data["tool"] === name && isRecord(data["data"])) {
+    return textResult(data);
+  }
   const snapshotId = name === "get_window_state" && isRecord(data) && typeof data["snapshot_id"] === "string"
     ? data["snapshot_id"]
     : undefined;
