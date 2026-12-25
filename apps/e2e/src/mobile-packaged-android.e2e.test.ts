@@ -96,7 +96,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
-  | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
+  | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "extensions-all" | "extension-source"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
@@ -1240,10 +1240,35 @@ async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessio
   await waitFor(nodes, items => items.some(item => shows(item, taskName))
     && items.some(node => node.enabled && node.clickable && shows(node, "Files")), "original task Files authority", 25_000);
   await tap("Files");
-  await tap(`Preview file ${protectedPdfName}`, true);
+  const preview = (item: AndroidUiNode) => item.enabled && item.clickable
+    && item.contentDescription === `Preview file ${protectedPdfName}`
+    && item.bounds.x2 > item.bounds.x1 && item.bounds.y2 > item.bounds.y1;
+  try {
+    // File metadata and thumbnails can move rows after the first hierarchy.
+    // Send a single tap only when the original file has settled in the list.
+    const first = await scrollToNode(preview, "the original protected PDF", "later", undefined, true);
+    let bounds = JSON.stringify(first.bounds);
+    const ready = await waitFor(async () => {
+      const row = (await nodes()).find(preview);
+      const currentBounds = row ? JSON.stringify(row.bounds) : "";
+      const stable = row && bounds === currentBounds;
+      bounds = currentBounds;
+      return stable ? row : undefined;
+    }, row => row !== undefined, "the stable original PDF file row", 25_000);
+    if (!ready) throw new Error("Missing original PDF row.");
+    await interaction("tap", () => tapNode(ready));
+    await waitNode(item => item.enabled && item.clickable && shows(item, `Share ${protectedPdfName}`),
+      "the protected PDF viewer for the exact Workspace file");
+  } catch (error) {
+    await screenshot("protected-pdf-entry-error").catch(() => undefined);
+    throw error;
+  }
   const enterPassword = async (value: "incorrect-reader-code" | "reader-demo") => {
     const field = await waitNode(node => node.enabled && node.password === true && node.className === "android.widget.EditText",
-      "the Workspace PDF secure password field");
+      "the Workspace PDF secure password field").catch(async error => {
+        if (value === "incorrect-reader-code") await screenshot("protected-pdf-entry-error").catch(() => undefined);
+        throw error;
+      });
     await interaction("text-entry", async () => {
       await tapNode(field);
       await adb("shell", "input", "text", value);
