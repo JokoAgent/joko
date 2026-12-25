@@ -21,6 +21,7 @@ import type {
 } from "@joko/remote-ssh";
 
 import type { RemoteExecutionRouter } from "./remote-execution-router.js";
+import { workspaceGitArguments } from "./workspace-git-process.js";
 import { RemoteFileVersionCache, type RemoteFileCacheIdentity } from "./remote-file-version-cache.js";
 import {
   WORKSPACE_GIT_COMMIT_MESSAGE_MAXIMUM_BYTES,
@@ -1963,10 +1964,7 @@ async function runRemote(
   signal.throwIfAborted();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
-  const commandArgs = executable === "git" && ["diff", "show", "log"].includes(args[0] ?? "")
-    ? [args[0]!, "--no-ext-diff", "--no-textconv", ...args.slice(1)] : args;
-  const gitArgs = executable === "git"
-    ? ["-c", "core.fsmonitor=false", "-c", "core.useBuiltinFSMonitor=false", ...commandArgs] : commandArgs;
+  const gitArgs = executable === "git" ? workspaceGitArguments(args) : args;
   let process: RemoteProcessHandle;
   try {
     process = await processes.open({ executable, args: gitArgs, cwd, signal,

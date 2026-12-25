@@ -755,6 +755,52 @@ it.each(["ssh", "device_peer"] as const)("resolves remote %s branch default/name
   } finally { await f.close(); }
 });
 
+it.each(["local", "ssh", "device_peer"] as const)("separates %s Review gitlinks and child patches under custom diff configuration", { timeout: 60_000 }, async kind => {
+  const f = await fixture({ ssh: kind === "ssh" });
+  const service = kind === "local" ? new WorkspaceService() : f.workspaces;
+  try {
+    if (kind === "local") await service.register({ id: "workspace", root: f.root, displayName: "Project", trusted: true });
+    await f.git("config", "diff.submodule", kind === "ssh" ? "diff" : "log");
+    await f.git("config", "diff.noPrefix", "true");
+    await f.git("config", "color.diff", "always");
+    await writeFile(join(f.root, "space.txt"), "a b\n");
+    await f.git("add", "space.txt");
+    await f.git("commit", "-m", "root");
+    const seed = await f.git("rev-parse", "HEAD");
+    await f.git("update-index", "--add", "--cacheinfo", `160000,${seed},lib`);
+    await f.git("commit", "-m", "add submodule pointer");
+    await f.git("checkout", "-b", "changes");
+    await f.git("rm", "--cached", "lib");
+    await mkdir(join(f.root, "lib"), { recursive: true });
+    await writeFile(join(f.root, "lib", "child.txt"), "child content\n");
+    const marker = "notes diff --git b/report.txt";
+    await mkdir(join(f.root, "notes diff --git b"));
+    await writeFile(join(f.root, marker), "meaningful\n");
+    await writeFile(join(f.root, "space.txt"), "a   b\n");
+    await f.git("add", ".");
+    const check = (patch: string) => {
+      const { files } = parseWorkspaceDiff("workspace", patch);
+      expect(files.map(file => file.relativePath)).toEqual(["lib", "lib/child.txt", marker]);
+      expect(files.map(file => file.hunks.flatMap(hunk => hunk.lines.map(line => line.text))))
+        .toEqual([["Subproject commit " + seed], ["child content"], ["meaningful"]]);
+    };
+    const read = (source: "staged" | "unstaged" | "commit" | "branch", sourceRevision?: string, paths?: string[]) =>
+      service.gitReviewDiff("workspace", { source, ignoreWhitespace: true, ...(sourceRevision && { sourceRevision }), ...(paths && { paths }) });
+    check((await read("staged")).index);
+    await f.git("commit", "-m", "replace pointer with directory");
+    const head = await f.git("rev-parse", "HEAD");
+    check((await read("commit", head)).comparison);
+    check((await read("branch", "main")).comparison);
+    await writeFile(join(f.root, marker), "amended\n");
+    const single = (await read("unstaged", undefined, [marker])).workingTree;
+    expect(parseWorkspaceDiff("workspace", single).files.map(file => file.relativePath)).toEqual([marker]);
+    expect(single).toContain("+amended");
+  } finally {
+    if (kind === "local") await service.close();
+    await f.close();
+  }
+});
+
 it("caps oversized single files and multi-file diffs while preserving headers and setting truncated", () => {
   const lockfileLines = Array.from({ length: 40 }, (_, i) => `+lock-line-${i}`).join("\n");
   const raw = [

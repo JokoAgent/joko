@@ -1270,6 +1270,7 @@ jobs:
         shell: bash
         run: |
           pnpm exec vitest run --reporter=verbose src/remote-workspace-regressions.test.ts src/device-peer-capability-ports.test.ts src/git-review-sources.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-workspace.log"
+          pnpm exec vitest run --reporter=verbose src/workspace-service.git-review.test.ts -t 'inherited Git overrides|four Git sources exact|staging a|displayed untracked local hunk'
           pnpm exec vitest run --reporter=verbose src/review-findings-and-additional-repos.test.ts src/review-evidence.test.ts src/review-coordinator.test.ts src/review-prompt.test.ts src/review-evidence-provider.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/review-evidence.log"
           pnpm exec vitest run --reporter=verbose src/connect-services.git-review.test.ts -t 'reports omitted file and line counts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/review-omission.log"
       - name: Check native command retirement and plan requester ownership

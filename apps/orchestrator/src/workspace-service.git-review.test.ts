@@ -4,7 +4,7 @@ import { makeTestDirectory, mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   WORKSPACE_GIT_COMMIT_MESSAGE_MAXIMUM_BYTES,
   WORKSPACE_GIT_IMAGE_MAXIMUM_BYTES,
@@ -28,6 +28,38 @@ async function initializedRepository(prefix: string): Promise<string> {
 }
 
 describe("WorkspaceService Git Review backend", () => {
+  it("keeps local Review on its registered repository under inherited Git overrides", async () => {
+    const root = await initializedRepository("joko-review-inherited-");
+    const service = new WorkspaceService();
+    try {
+      await writeFile(join(root, "stable.txt"), "original\n");
+      await git(root, "add", "stable.txt");
+      await git(root, "commit", "-m", "base");
+      const head = await git(root, "rev-parse", "HEAD");
+      await writeFile(join(root, "stable.txt"), "edited\n");
+      await service.register({ id: "review", root, displayName: "Review", trusted: true });
+      vi.stubEnv("GIT_CONFIG_COUNT", "1");
+      vi.stubEnv("GIT_CONFIG_KEY_0", "diff.noprefix");
+      vi.stubEnv("GIT_CONFIG_VALUE_0", "true");
+      vi.stubEnv("GIT_DIR", join(root, "absent"));
+      vi.stubEnv("GIT_WORK_TREE", join(root, "other"));
+      vi.stubEnv("GIT_INDEX_FILE", join(root, "other-index"));
+      const diff = await service.gitReviewDiff("review", { source: "unstaged" });
+      expect(diff.headRevision).toBe(head);
+      expect(diff.workingTree).toContain("diff --git a/stable.txt b/stable.txt");
+      expect(diff.workingTree).toContain("+edited");
+      const original = await service.readGitReviewFile("review", {
+        source: "commit", sourceRevision: head, path: "stable.txt", expectedRepositoryRevision:
+          (await service.gitReviewDiff("review", { source: "commit", sourceRevision: head })).repositoryRevision
+      });
+      expect(original.text).toBe("original\n");
+    } finally {
+      vi.unstubAllEnvs();
+      await service.close();
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it.skipIf(process.platform === "win32").each([false, true])("pushes the confirmed local object after HEAD advances just before Git with lease=%s", async force => {
     const root = await initializedRepository("joko-review-push-frozen-head-");
     const bare = await mkdtemp(join(tmpdir(), "joko-review-push-frozen-remote-"));

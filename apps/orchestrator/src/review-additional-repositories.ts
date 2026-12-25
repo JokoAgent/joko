@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path
 
 import type { PersistedEvent } from "@joko/store";
 import { readGitPatchPaths } from "./git-patch-paths.js";
+import { workspaceGitArguments, workspaceGitEnvironment } from "./workspace-git-process.js";
 import {
   isSensitiveReviewPath,
   MAX_REVIEW_SOURCE_DIFFS,
@@ -24,7 +25,7 @@ const GIT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const MAX_ADDITIONAL_REPO_PATCH_CHARS = 250_000;
 const MAX_UNTRACKED_PATCH_BYTES = 64 * 1024;
 const MAX_ADDITIONAL_CONTENT_BYTES = 512 * 1024 * 1024;
-const DIFF_ARGS = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--submodule=short"];
+const DIFF_ARGS = ["diff", "--full-index"];
 
 const EDIT_TOOL_NAMES = new Set([
   "Edit", "Write", "MultiEdit", "NotebookEdit",
@@ -180,8 +181,8 @@ async function runGit(cwd: string, args: readonly string[], allowedExitCodes: re
   return await new Promise((resolvePromise, rejectPromise) => {
     execFile(
       "git",
-      args,
-      { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_STDOUT_BYTES, encoding: "utf8", windowsHide: true },
+      workspaceGitArguments(args),
+      { cwd, env: workspaceGitEnvironment(), timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_STDOUT_BYTES, encoding: "utf8", windowsHide: true },
       (error, stdout) => {
         if (!error) {
           resolvePromise({ exitCode: 0, stdout: typeof stdout === "string" ? stdout : "" });

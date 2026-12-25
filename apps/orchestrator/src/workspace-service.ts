@@ -5,6 +5,7 @@ import { type FileHandle, lstat, mkdir, open, readdir, readFile, readlink, realp
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES, reviewImageRasterMimeByExtension, workspaceEntryAbsentRevision, workspaceFileMetadataRevision as metadataFileRevision } from "@joko/contracts";
 import { JokoError, type RemoteWorkspaceBinding } from "@joko/core";
+import { workspaceGitArguments, workspaceGitEnvironment } from "./workspace-git-process.js";
 import { isWithin } from "@joko/core/policy";
 import createIgnore from "ignore";
 import { isSensitiveCredentialPath } from "./hosted-agent-credential-paths.js";
@@ -4403,26 +4404,9 @@ function isolatedLocalProcess(
 ): { readonly args: readonly string[]; readonly env?: NodeJS.ProcessEnv } {
   const base = basename(executable).toLowerCase();
   if (base !== "git" && base !== "git.exe") return { args };
-  const subcommand = args[0] ?? "";
-  const extraFlags = (subcommand === "diff" || subcommand === "show" || subcommand === "diff-tree")
-    ? [
-        ...(args.includes("--no-ext-diff") ? [] : ["--no-ext-diff"]),
-        ...(args.includes("--no-textconv") ? [] : ["--no-textconv"])
-      ]
-    : [];
-  const nextArgs = extraFlags.length > 0
-    ? ["-c", "core.fsmonitor=false", "-c", "core.useBuiltinFSMonitor=false", "-c", "diff.external=", subcommand, ...extraFlags, ...args.slice(1)]
-    : ["-c", "core.fsmonitor=false", "-c", "core.useBuiltinFSMonitor=false", "-c", "diff.external=", ...args];
   return {
-    args: nextArgs,
-    env: {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_ASKPASS: "",
-      SSH_ASKPASS: "",
-      GIT_EXTERNAL_DIFF: "",
-      GIT_OPTIONAL_LOCKS: "0"
-    }
+    args: ["-c", "diff.external=", ...workspaceGitArguments(args)],
+    env: workspaceGitEnvironment()
   };
 }
 
