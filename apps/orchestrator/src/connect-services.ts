@@ -2292,7 +2292,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
       let pulse: ReturnType<typeof setInterval> | undefined;
       let heartbeatQueued = false;
       let overflowed = false;
+      let extensionCatalogChanged = false;
       const stopRevocation = dependencies.connections.onRevoked(authenticated.id, () => queue.close());
+      const stopExtensionCatalog = projection === "ownerCatalog" ? dependencies.extensionCatalog?.onAuthorityChanged(() => {
+        extensionCatalogChanged = true;
+        queue.close();
+      }) : undefined;
       const unsubscribe = dependencies.store.subscribe((item) => {
         if (!queue.push(item)) {
           overflowed = true;
@@ -2334,6 +2339,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
         while (!signal.aborted) {
           const item = await queue.next();
           if (item === undefined) {
+            if (extensionCatalogChanged) {
+              dependencies.connections.fence(authenticated);
+              throw new ConnectError("Plugin authority changed; fetch a new owner snapshot.", Code.FailedPrecondition);
+            }
             if (overflowed) {
               throw new ConnectError("The live event stream fell behind; fetch a new snapshot.", Code.FailedPrecondition);
             }
@@ -2354,6 +2363,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       } finally {
         clearInterval(pulse);
         unsubscribe();
+        stopExtensionCatalog?.();
         stopRevocation();
         queue.close();
       }
