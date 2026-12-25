@@ -16475,8 +16475,14 @@ describe("native message rewinds", () => {
     }
   );
 
-  it("checks only the original history rewind after a lost response and keeps mismatched receipts pending across restart", async () => {
+  it.each(["dialogue", "combined"] as const)("checks only the original history rewind after a lost response and keeps mismatched receipts pending across restart (%s)", async mode => {
     const f = historyRewindFixture(), saved = memoryStorage(credential), drafts = memoryDraftStores();
+    if (mode === "combined") {
+      for (const event of f.state.events) event.identity!.backendId = "backend";
+      f.workspace.trusted = true;
+      f.network.previewWorkspaceRewind = vi.fn(async () => ({ ...f.files, historyPreview:
+        create(WorkspaceRewindPreviewSchema, { ...f.files, previewId: "tail" }) }));
+    }
     const identity = { profileId: credential.profileId, sessionId: "session" };
     drafts.composer.save(identity, plainTextMobileComposerDraft("Do not replace"));
     let receipt!: Operation;
@@ -16485,12 +16491,21 @@ describe("native message rewinds", () => {
       throw new Error("Lost response");
     });
     const app = client(f.network, saved.storage, undefined, undefined, undefined, undefined, drafts); await app.start();
-    await expect(app.commitTaskMessageRewind(await preview(app), "dialogue", new AbortController().signal)).resolves.toEqual({ kind: "unknown" });
+    await expect(app.commitTaskMessageRewind(await preview(app), mode, new AbortController().signal)).resolves.toEqual({ kind: "unknown" });
+    if (mode === "combined") {
+      expect(f.network.previewWorkspaceRewind).toHaveBeenCalledWith(credential, f.workspace.workspaceId, "checkpoint",
+        expect.any(AbortSignal), { sessionId: "session", sourceMessageId: "rewind-message", sourceEventId: "rewind-complete", expectedGeneration: 8n });
+      expect(receipt.mutation?.payload).toMatchObject({ case: "navigateSessionBranch", value: { historyFileRestore: {
+        workspaceId: f.workspace.workspaceId, changeSetId: "checkpoint", previewId: "tail" } } });
+    }
     expect(app.taskMessageRewindControls("rewind-complete")?.canRewind).toBe(false);
     app.dispose(); f.advance(); f.state.source.nativeBinding!.opaqueReference = "rebuilt";
     const wrong = clone(OperationSchema, receipt);
     if (wrong.mutation?.payload.case !== "navigateSessionBranch") throw new Error("Missing history rewind");
-    wrong.mutation.payload.value.sourceMessageId = "another-message";
+    if (mode === "combined") {
+      expect(wrong.mutation.payload.value.rebuildFromHistory).toBeUndefined();
+      wrong.mutation.payload.value.historyFileRestore!.previewId = "different";
+    } else wrong.mutation.payload.value.sourceMessageId = "another-message";
     const stale = clone(OperationSchema, receipt);
     stale.mutation!.preconditions[0]!.expectedRevision!.value = 7n;
     vi.mocked(f.network.getOperation).mockResolvedValueOnce(wrong).mockResolvedValueOnce(stale).mockResolvedValue(receipt);

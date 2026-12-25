@@ -2606,10 +2606,21 @@ message ListWorkspaceChangeSetsResponse {
 message PreviewWorkspaceRewindRequest {
   string workspace_id = 1;
   string change_set_id = 2;
+  // Also preview the complete visible tail starting with this exact prompt.
+  message MessageHistory {
+    string session_id = 1;
+    string source_message_id = 2;
+    string source_event_id = 3;
+    uint64 expected_generation = 4;
+  }
+  MessageHistory message_history = 3;
 }
 
 message PreviewWorkspaceRewindResponse {
   WorkspaceRewindPreview preview = 1;
+  // A separate single-use confirmation, valid only with history_file_restore.
+  // Absent if the complete set of affected runs cannot be proven.
+  WorkspaceRewindPreview history_preview = 2;
 }
 
 message ListArtifactsRequest {

@@ -552,7 +552,9 @@ export interface MobileNetwork {
   streamTaskActivity?(credential: PairedCredential, viewedSessionIds: readonly string[], signal: AbortSignal): AsyncIterable<import('@joko/contracts').TaskActivityState>;
   listWorkspaceDirectory(credential: PairedCredential, workspaceId: string, parentPath: string, signal?: AbortSignal): Promise<WorkspaceDirectorySnapshot>;
   listWorkspaceChangeSets(credential: PairedCredential, workspaceId: string, sessionId: string, signal?: AbortSignal): Promise<readonly WorkspaceChangeSet[]>;
-  previewWorkspaceRewind(credential: PairedCredential, workspaceId: string, changeSetId: string, signal?: AbortSignal): Promise<WorkspaceRewindPreview>;
+  previewWorkspaceRewind(credential: PairedCredential, workspaceId: string, changeSetId: string, signal?: AbortSignal,
+    messageHistory?: { sessionId: string; sourceMessageId: string; sourceEventId: string; expectedGeneration: bigint }
+  ): Promise<WorkspaceRewindPreview & { readonly historyPreview?: WorkspaceRewindPreview }>;
   listWorkspaceFileIndex(credential: PairedCredential, workspaceId: string, signal?: AbortSignal): Promise<WorkspaceFileIndexSnapshot>;
   searchWorkspace(credential: PairedCredential, workspaceId: string, query: string, caseSensitive: boolean, signal?: AbortSignal): Promise<WorkspaceSearchSnapshot>;
   watchWorkspace(credential: PairedCredential, workspaceId: string, signal: AbortSignal): AsyncIterable<WorkspaceFileChange>;
@@ -3255,13 +3257,14 @@ export const mobileNetwork: MobileNetwork = {
       return { changeSets: response.changeSets, nextPageToken: response.page.nextPageToken, totalSize: response.page.totalSize };
     });
   },
-  async previewWorkspaceRewind(credential, workspaceId, changeSetId, signal) {
+  async previewWorkspaceRewind(credential, workspaceId, changeSetId, signal, messageHistory) {
     signal?.throwIfAborted();
     if (!workspaceId || !changeSetId) throw new Error("A current Workspace checkpoint is required.");
     const response = await createClient(WorkspaceService, credentialTransport(credential))
-      .previewWorkspaceRewind({ workspaceId, changeSetId }, options(signal));
+      .previewWorkspaceRewind({ workspaceId, changeSetId, messageHistory }, options(signal));
     if (!response.preview) throw new Error("The Joko node did not return a Workspace rewind preview.");
-    return response.preview;
+    return messageHistory && response.historyPreview
+      ? { ...response.preview, historyPreview: response.historyPreview } : response.preview;
   },
   async listWorkspaceFileIndex(credential, workspaceId, signal) {
     if (!workspaceId) throw new Error("A current Workspace is required.");

@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Dirent, type Stats } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, realpath, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { isWithin } from "@joko/core/policy";
-import { isNativeNavigationTarget, type NativeNavigationAnchor } from "@joko/core";
+import { isNativeNavigationTarget, JokoError, type NativeNavigationAnchor } from "@joko/core";
 
 export interface SnapshotFile {
   readonly path: string;
@@ -54,6 +55,17 @@ export interface RewindPreviewRecord {
   readonly gaps: readonly string[];
   readonly safe: boolean;
   readonly expiresAt: number;
+  /** Never interchangeable with a one-turn file restore or native navigation. */
+  readonly history?: HistoryRewindScope;
+}
+
+export interface HistoryRewindScope {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+  readonly workspaceRoot: string;
+  /** Original connection, exact visible tail, binding and owner revisions. */
+  readonly fence: string;
+  readonly runs: readonly { readonly runId: string; readonly changeSetId: string; readonly baselineId: string }[];
 }
 
 export interface WorkspaceSnapshotRepository {
@@ -66,6 +78,8 @@ export interface WorkspaceSnapshotRepository {
   putRewindPreview(value: RewindPreviewRecord): Promise<void>;
   getRewindPreview(id: string): Promise<RewindPreviewRecord | undefined>;
   consumeRewindPreview(id: string, now: number): Promise<boolean>;
+  historyCommitState?(operationId: string, previewId: string): "committed" | "uncommitted" | undefined;
+  recordHistoryCompensation?(operationId: string, previewId: string): void;
 }
 
 export interface WorkspaceChangeSetOptions {
@@ -79,7 +93,7 @@ export interface WorkspaceChangeSetOptions {
   readonly now?: () => number;
 }
 
-type RewindJournalStatus = "claiming" | "applying" | "partial" | "failed" | "outcome_unknown" | "succeeded";
+type RewindJournalStatus = "claiming" | "applying" | "partial" | "failed" | "outcome_unknown" | "succeeded" | "compensated";
 type RewindJournalEntryState = "pending" | "applying" | "applied" | "outcome_unknown";
 
 interface RewindJournalEntry {
@@ -87,6 +101,8 @@ interface RewindJournalEntry {
   readonly kind: WorkspaceChange["kind"];
   readonly expectedHash?: string;
   readonly desiredHash?: string;
+  stagedIdentity?: FileIdentity;
+  createdParents?: PathIdentity[];
   state: RewindJournalEntryState;
   error?: string;
 }
@@ -95,6 +111,7 @@ interface RewindApplyJournal {
   readonly format: 1;
   readonly id: string;
   readonly previewId: string;
+  readonly historyOperationId?: string;
   readonly changeSetId: string;
   readonly workspaceId: string;
   readonly workspaceRoot: string;
@@ -142,8 +159,23 @@ interface RewindPreviewSeal {
   readonly format: 1;
   readonly previewId: string;
   readonly changeSetId: string;
+  readonly planDigest?: string;
   readonly workspaceRoot: string;
   readonly entries: readonly RewindPreviewSealEntry[];
+}
+
+function rewindPlanDigest(changeSet: WorkspaceChangeSetRecord): string {
+  const file = (value: SnapshotFile | undefined) => value && [value.path, value.sha256, value.byteLength];
+  return createHash("sha256").update(JSON.stringify([changeSet.workspaceId, changeSet.sessionId, changeSet.runId, changeSet.baselineId,
+    changeSet.changes.map(change => [change.path, change.kind, file(change.before), file(change.after)])])).digest("hex");
+}
+
+function unappliedHistoryRewind(cause: unknown): JokoError {
+  return new JokoError({
+    code: "HISTORY_REWIND_STALE", phase: "workspace_rewind", retryable: false, stateMayHaveChanged: false,
+    message: "The workspace preview is stale or a file identity could not be verified. No changes were applied.",
+    recovery: "Refresh the task and preview the changes again."
+  }, { cause });
 }
 
 export class WorkspaceChangeSetService {
@@ -313,6 +345,48 @@ export class WorkspaceChangeSetService {
   async previewRewind(changeSetId: string): Promise<RewindPreviewRecord> {
     const changeSet = await this.#options.repository.getChangeSet(changeSetId);
     if (changeSet === undefined) throw new Error("Workspace change set does not exist.");
+    return this.previewChanges(changeSet);
+  }
+
+  async previewHistoryRewind(scope: HistoryRewindScope) {
+    const changeSet = await this.historyChanges(scope);
+    if (!changeSet.changes.length) return undefined;
+    return { changeSet, preview: await this.previewChanges(changeSet, scope) };
+  }
+
+  /** Collapse only continuous before/after chains, in visible prompt order.
+   * Never infer a run from timestamps or roll back unrelated workspace edits. */
+  private async historyChanges(scope: HistoryRewindScope): Promise<WorkspaceChangeSetRecord> {
+    const paths = new Map<string, WorkspaceChange>();
+    let first: WorkspaceChangeSetRecord | undefined;
+    const seen = new Set<string>();
+    for (const run of scope.runs) {
+      const current = await this.#options.repository.getChangeSet(run.changeSetId);
+      if (!current?.complete || current.gaps.length || current.id !== run.changeSetId || current.baselineId !== run.baselineId
+        || current.sessionId !== scope.sessionId || current.runId !== run.runId || current.workspaceId !== scope.workspaceId
+        || !samePath(current.workspaceRoot, scope.workspaceRoot) || seen.has(run.runId)) {
+        throw new Error("Workspace rewind requires the complete original Run captures.");
+      }
+      first ??= current;
+      seen.add(run.runId);
+      for (const change of current.changes) {
+        validateRelativeFilePath(change.path);
+        const previous = paths.get(change.path);
+        if (previous && previous.after?.sha256 !== change.before?.sha256) {
+          throw new Error("Workspace content changed between the selected runs.");
+        }
+        const before = previous ? previous.before : change.before;
+        const after = change.after;
+        paths.set(change.path, { path: change.path, before, after, kind: !before ? "created" : !after ? "deleted" : "updated" });
+        if (paths.size > this.#maximumFiles) throw new Error("Workspace rewind exceeds the file limit.");
+      }
+    }
+    if (!first) throw new Error("Workspace rewind requires a visible prompt.");
+    const changes = [...paths.values()].filter(change => change.before?.sha256 !== change.after?.sha256);
+    return { ...first, changes };
+  }
+
+  private async previewChanges(changeSet: WorkspaceChangeSetRecord, history?: HistoryRewindScope): Promise<RewindPreviewRecord> {
     return this.withLock(changeSet.workspaceId, async () => {
       let conflicts = [...await this.findConflicts(changeSet)];
       const previewId = randomUUID();
@@ -326,7 +400,8 @@ export class WorkspaceChangeSetService {
       }
       const preview: RewindPreviewRecord = {
         id: previewId,
-        changeSetId,
+        changeSetId: changeSet.id,
+        ...(history ? { history } : {}),
         conflicts,
         gaps: changeSet.gaps,
         safe: changeSet.complete && conflicts.length === 0 && changeSet.gaps.length === 0,
@@ -338,10 +413,207 @@ export class WorkspaceChangeSetService {
     });
   }
 
+  /** Reject stale confirmations before disturbing the current runtime. */
+  async checkHistoryRewind(previewId: string, scope: HistoryRewindScope): Promise<void> {
+    await this.withLock(scope.workspaceId, () => this.checkedHistoryPlan(previewId, scope));
+  }
+
+  private async checkedHistoryPlan(previewId: string, scope: HistoryRewindScope) {
+    try {
+      const preview = await this.#options.repository.getRewindPreview(previewId);
+      if (!preview?.safe || !preview.history || preview.id !== previewId || preview.expiresAt <= this.#now()
+        || !isDeepStrictEqual(preview.history, scope) || preview.changeSetId !== scope.runs[0]?.changeSetId) {
+        throw new Error("The confirmed workspace history preview is unavailable or stale.");
+      }
+      const changeSet = await this.historyChanges(scope);
+      if (!changeSet.changes.length) throw new Error("Workspace history rewind has no changes.");
+      const seal = await this.assertPreviewSeal(previewId, changeSet);
+      if (!seal.planDigest || await this.loadJournal(previewId)) throw new Error("Workspace history preview is not available.");
+      return { preview, changeSet, seal };
+    } catch (error) {
+      throw unappliedHistoryRewind(error);
+    }
+  }
+
+  /** Keep original directory entries until the synchronous Store transaction
+   * adopts the new binding, retires the tail and completes this Operation. */
+  async commitHistoryRewind<T>(
+    previewId: string, operationId: string, scope: HistoryRewindScope, assertCurrent: () => void, commit: () => T
+  ): Promise<T> {
+    return this.withLock(scope.workspaceId, async () => {
+      const { preview, changeSet, seal } = await this.checkedHistoryPlan(previewId, scope);
+      const journal = { ...this.createJournal(preview, changeSet), historyOperationId: operationId };
+      try {
+        assertCurrent();
+        if (!await this.createJournalExclusive(journal)) throw new Error("Workspace history preview was already claimed.");
+        if (!await this.#options.repository.consumeRewindPreview(previewId, this.#now())) {
+          throw new Error("Workspace history preview expired or was already consumed.");
+        }
+        journal.status = "applying";
+        await this.persistJournal(journal);
+      } catch (error) {
+        throw unappliedHistoryRewind(error);
+      }
+      let result: T;
+      try {
+        for (const [index, change] of changeSet.changes.entries()) {
+          assertCurrent();
+          await this.stageHistoryEntry(journal, seal, index, change, assertCurrent);
+        }
+        for (const [index, entry] of journal.entries.entries()) {
+          await assertHistoryBoundary(journal, seal.entries[index]!);
+          await assertOwnedFile(journal.workspaceRoot, entry.path, entry.stagedIdentity, entry.desiredHash);
+        }
+        assertCurrent();
+        result = commit();
+      } catch (error) {
+        if (this.#options.repository.historyCommitState?.(operationId, previewId) === "committed") {
+          await this.finishHistoryJournal(journal, seal, true).catch(() => undefined);
+          throw error;
+        }
+        const restored = await this.finishHistoryJournal(journal, seal, false);
+        if (!restored) throw new JokoError({
+          code: "HISTORY_REWIND_CONFLICT", phase: "workspace_rewind", retryable: false, stateMayHaveChanged: true,
+          message: "Workspace rewind stopped. A changed file prevented full recovery.",
+          recovery: "Inspect the original operation and workspace before continuing."
+        }, { cause: error });
+        throw new JokoError({
+          code: "HISTORY_REWIND_REJECTED", phase: "workspace_rewind", retryable: false, stateMayHaveChanged: false,
+          message: "The conversation was not rewound. Workspace changes from this operation were rolled back.",
+          recovery: "Refresh the task and preview the changes again."
+        }, { cause: error });
+      }
+      // The Operation is authoritative even if cleanup has to resume on startup.
+      await this.finishHistoryJournal(journal, seal, true).catch(() => undefined);
+      return result;
+    });
+  }
+
+  private async stageHistoryEntry(journal: RewindApplyJournal, seal: RewindPreviewSeal, index: number,
+    change: WorkspaceChange, assertCurrent: () => void): Promise<void> {
+    const root = journal.workspaceRoot, entry = journal.entries[index]!, sealed = seal.entries[index]!;
+    const backup = this.entryArtifactPath(journal, entry, index, "bak");
+    const temporary = this.entryArtifactPath(journal, entry, index, "tmp");
+    await assertSealedWorkspaceBoundary(root, sealed, wasMissingAncestorCreatedByAppliedEntry(journal, seal, index));
+    if (change.before) {
+      const bytes = await this.readChangeSetFile(change.before, this.#maximumFileBytes);
+      assertCurrent();
+      await ensureSecureWorkspaceParent(root, entry.path, async parent => {
+        entry.state = "applying";
+        (entry.createdParents ??= []).push(parent);
+        await this.persistJournal(journal);
+      });
+      await assertHistoryBoundary(journal, sealed);
+      assertCurrent();
+      await this.ensureTemporaryFile(root, temporary, entry.desiredHash, bytes, async identity => {
+        entry.stagedIdentity = identity;
+        entry.state = "applying";
+        await this.persistJournal(journal);
+      });
+    } else {
+      entry.state = "applying";
+      await this.persistJournal(journal);
+    }
+    await assertHistoryBoundary(journal, sealed);
+    const original = await assertOwnedFile(root, entry.path, sealed.leafIdentity, entry.expectedHash);
+    // Same-directory links retain the original inode and fail if a new entry
+    // appeared. Never rename over a later editor's work.
+    if (change.after) {
+      const save = await assertOwnedFile(root, backup, undefined, undefined);
+      assertCurrent();
+      await link(original, save);
+      await assertOwnedFile(root, backup, sealed.leafIdentity, entry.expectedHash);
+      await assertOwnedFile(root, entry.path, sealed.leafIdentity, entry.expectedHash);
+      assertCurrent();
+      await unlink(original);
+    }
+    if (change.before) {
+      const staged = await assertOwnedFile(root, temporary, entry.stagedIdentity, entry.desiredHash);
+      await assertOwnedFile(root, entry.path, undefined, undefined);
+      assertCurrent();
+      await link(staged, original);
+    }
+    await assertOwnedFile(root, entry.path, entry.stagedIdentity, entry.desiredHash);
+    entry.state = "applied";
+    await this.persistJournal(journal);
+  }
+
+  private async finishHistoryJournal(journal: RewindApplyJournal, seal: RewindPreviewSeal, committed: boolean): Promise<boolean> {
+    const root = journal.workspaceRoot;
+    let complete = true;
+    for (let index = journal.entries.length - 1; index >= 0; index--) {
+      const entry = journal.entries[index]!, sealed = seal.entries[index]!;
+      if (entry.state === "pending") continue;
+      const backup = this.entryArtifactPath(journal, entry, index, "bak");
+      const temporary = this.entryArtifactPath(journal, entry, index, "tmp");
+      try {
+        await assertHistoryBoundary(journal, sealed);
+        const saved = await inspectWorkspaceFile(root, backup);
+        if (saved.leaf) await assertOwnedFile(root, backup, sealed.leafIdentity, entry.expectedHash);
+        if (!committed) {
+          const current = await inspectWorkspaceFile(root, entry.path);
+          const unchanged = current.leaf && sealed.leafIdentity && sameIdentity(fileIdentity(current.leaf), sealed.leafIdentity);
+          if (!unchanged) {
+            if (sealed.leafIdentity && !saved.leaf) throw new Error("Missing rewind backup.");
+            if (current.leaf) {
+              const destination = await assertOwnedFile(root, entry.path, entry.stagedIdentity, entry.desiredHash);
+              await unlink(destination);
+            }
+            if (saved.leaf) {
+              await assertOwnedFile(root, entry.path, undefined, undefined);
+              await link(saved.destination, current.destination);
+            }
+          }
+          await assertOwnedFile(root, entry.path, sealed.leafIdentity, entry.expectedHash);
+        }
+        if (saved.leaf) await unlink(await assertOwnedFile(root, backup, sealed.leafIdentity, entry.expectedHash));
+      } catch {
+        // Continue restoring independent paths, keep ambiguous originals for inspection.
+        complete = false;
+      }
+      if (entry.stagedIdentity) try {
+        await assertHistoryBoundary(journal, sealed);
+        const staged = await inspectWorkspaceFile(root, temporary);
+        if (staged.leaf) {
+          const current = await inspectWorkspaceFile(root, entry.path);
+          // A later in-place edit may still have the private staging link.
+          // Drop only our link, after independently verifying the user's copy.
+          const hash = current.leaf && sameIdentity(fileIdentity(current.leaf), entry.stagedIdentity)
+            ? await hashFromInspection(root, entry.path, current) : entry.desiredHash;
+          if (hash !== entry.desiredHash) await assertOwnedFile(root, entry.path, entry.stagedIdentity, hash);
+          await unlink(await assertOwnedFile(root, temporary, entry.stagedIdentity, hash));
+        }
+      } catch {
+        complete = false;
+      }
+      if (!committed && entry.createdParents) {
+        for (const parent of [...entry.createdParents].reverse()) {
+          try {
+            const inspection = await inspectWorkspaceFile(root, entry.path);
+            const directory = inspection.ancestors.find(candidate => samePath(candidate.path, parent.path));
+            if (!directory) continue;
+            if (!sealed.missingAncestor || sealed.ancestors.some(original => samePath(original.path, directory.path))) {
+              throw new Error("Cannot remove a directory that preceded this rewind.");
+            }
+            await assertHistoryBoundary(journal, sealed);
+            await assertDirectoryIdentity(directory.path, parent.identity);
+            await rmdir(directory.path);
+          } catch (error) {
+            if (!isNodeError(error, "ENOTEMPTY") && !isNodeError(error, "ENOENT")) complete = false;
+          }
+        }
+      }
+    }
+    journal.status = complete ? committed ? "succeeded" : "compensated" : "outcome_unknown";
+    await this.persistJournal(journal);
+    return complete;
+  }
+
   async applyRewind(previewId: string): Promise<void> {
     this.snapshotRoot();
     const existing = await this.loadJournal(previewId);
     if (existing !== undefined) {
+      if (existing.historyOperationId) throw new Error("This preview requires a combined history rewind.");
       const changeSet = await this.#options.repository.getChangeSet(existing.changeSetId);
       if (changeSet === undefined) throw new Error("Workspace rewind change set is missing.");
       await this.withLock(existing.workspaceId, async () => {
@@ -354,6 +626,7 @@ export class WorkspaceChangeSetService {
 
     const preview = await this.#options.repository.getRewindPreview(previewId);
     if (preview === undefined || preview.expiresAt <= this.#now()) throw new Error("Workspace rewind preview is missing or expired.");
+    if (preview.history) throw new Error("This preview requires a combined history rewind.");
     const changeSet = await this.#options.repository.getChangeSet(preview.changeSetId);
     if (changeSet === undefined) throw new Error("Workspace rewind change set is missing.");
     await this.withLock(changeSet.workspaceId, async () => {
@@ -402,6 +675,7 @@ export class WorkspaceChangeSetService {
   async consumeDialogueOnlyRewind(previewId: string): Promise<WorkspaceChangeSetRecord> {
     const preview = await this.#options.repository.getRewindPreview(previewId);
     if (preview === undefined || preview.expiresAt <= this.#now()) throw new Error("Workspace rewind preview is missing or expired.");
+    if (preview.history) throw new Error("This preview requires a combined history rewind.");
     const changeSet = await this.#options.repository.getChangeSet(preview.changeSetId);
     if (changeSet?.dialogueAnchor === undefined) throw new Error("Dialogue-only rewind is unavailable for this change set.");
     return this.withLock(changeSet.workspaceId, async () => {
@@ -449,7 +723,7 @@ export class WorkspaceChangeSetService {
         missingAncestor: inspection.missingAncestor
       });
     }
-    return { format: 1, previewId, changeSetId: changeSet.id, workspaceRoot: changeSet.workspaceRoot, entries };
+    return { format: 1, previewId, changeSetId: changeSet.id, planDigest: rewindPlanDigest(changeSet), workspaceRoot: changeSet.workspaceRoot, entries };
   }
 
   private async createPreviewSealExclusive(seal: RewindPreviewSeal): Promise<void> {
@@ -492,6 +766,7 @@ export class WorkspaceChangeSetService {
   private validatePreviewSeal(seal: RewindPreviewSeal, changeSet: WorkspaceChangeSetRecord): void {
     if (
       seal.changeSetId !== changeSet.id
+      || (seal.planDigest !== undefined && seal.planDigest !== rewindPlanDigest(changeSet))
       || !samePath(seal.workspaceRoot, changeSet.workspaceRoot)
       || seal.entries.length !== changeSet.changes.length
     ) {
@@ -602,6 +877,30 @@ export class WorkspaceChangeSetService {
         throw new Error("Workspace rewind journal file name is invalid.");
       }
       if (journal.status === "succeeded" || journal.status === "outcome_unknown") continue;
+      if (journal.status === "compensated") {
+        if (journal.historyOperationId) this.#options.repository.recordHistoryCompensation?.(journal.historyOperationId, journal.previewId);
+        continue;
+      }
+      if (journal.historyOperationId) {
+        try {
+          const state = this.#options.repository.historyCommitState?.(journal.historyOperationId, journal.previewId);
+          const preview = await this.#options.repository.getRewindPreview(journal.previewId);
+          if (!state || !preview?.history) throw new Error("History receipt unavailable.");
+          const changes = await this.historyChanges(preview.history);
+          this.validateJournal(journal, changes);
+          const seal = await this.loadPreviewSeal(journal.previewId);
+          if (!seal.planDigest) throw new Error("Missing history preview digest.");
+          this.validatePreviewSeal(seal, changes);
+          if (await this.finishHistoryJournal(journal, seal, state === "committed") && state === "uncommitted") {
+            this.#options.repository.recordHistoryCompensation?.(journal.historyOperationId, journal.previewId);
+          }
+        } catch {
+          journal.status = "outcome_unknown";
+          journal.error = "Unable to verify the original history rewind receipt.";
+          await this.persistJournal(journal);
+        }
+        continue;
+      }
       if (journal.status === "claiming") {
         journal.status = "outcome_unknown";
         journal.error = "Service stopped while claiming the preview.";
@@ -655,6 +954,7 @@ export class WorkspaceChangeSetService {
   }
 
   private async resumeRewind(journal: RewindApplyJournal, changeSet: WorkspaceChangeSetRecord): Promise<void> {
+    if (journal.historyOperationId || journal.status === "compensated") throw new Error("The history preview cannot be replayed.");
     this.validateJournal(journal, changeSet);
     if (journal.status === "succeeded") return;
     if (journal.status === "outcome_unknown") {
@@ -889,16 +1189,18 @@ export class WorkspaceChangeSetService {
     await rename(temporary.destination, destination.destination);
   }
 
-  private async ensureTemporaryFile(root: string, path: string, desiredHash: string | undefined, content: Buffer): Promise<void> {
+  private async ensureTemporaryFile(root: string, path: string, desiredHash: string | undefined, content: Buffer,
+    onCreated?: (identity: FileIdentity) => Promise<void>): Promise<void> {
     if (desiredHash === undefined) throw new Error("Workspace rewind temporary file has no desired hash.");
     const existingHash = await hashSecureWorkspaceFile(root, path);
     if (existingHash !== undefined) {
-      if (existingHash !== desiredHash) throw new Error("Workspace rewind temporary path is unexpectedly occupied.");
+      if (onCreated || existingHash !== desiredHash) throw new Error("Workspace rewind temporary path is unexpectedly occupied.");
       return;
     }
     const inspection = await inspectWorkspaceFile(root, path);
     const handle = await open(inspection.destination, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollowFlag(), 0o600);
     try {
+      if (onCreated) await onCreated(fileIdentity(await handle.stat()));
       await handle.writeFile(content);
       await handle.sync();
       const written = await handle.stat();
@@ -1180,13 +1482,14 @@ async function inspectWorkspaceFile(root: string, path: string): Promise<SecureP
   return { destination, parent, parentIdentity, ancestors, leaf, missingAncestor: false };
 }
 
-async function ensureSecureWorkspaceParent(root: string, path: string): Promise<SecurePathInspection> {
+async function ensureSecureWorkspaceParent(root: string, path: string, onCreated?: (directory: PathIdentity) => Promise<void>): Promise<SecurePathInspection> {
   const canonicalRoot = await requireCanonicalRoot(root);
   const segments = validateRelativeFilePath(path);
   let current = canonicalRoot;
   let currentIdentity = fileIdentity(await lstat(current));
   for (const component of segments.slice(0, -1)) {
     const next = join(current, component);
+    let created = false;
     try {
       await lstat(next);
     } catch (error) {
@@ -1194,6 +1497,7 @@ async function ensureSecureWorkspaceParent(root: string, path: string): Promise<
       await assertDirectoryIdentity(current, currentIdentity);
       try {
         await mkdir(next, { mode: 0o700 });
+        created = true;
       } catch (mkdirError) {
         if (!isNodeError(mkdirError, "EEXIST")) throw mkdirError;
       }
@@ -1202,6 +1506,7 @@ async function ensureSecureWorkspaceParent(root: string, path: string): Promise<
     const nextInfo = await assertRealDirectory(next);
     current = next;
     currentIdentity = fileIdentity(nextInfo);
+    if (created && onCreated) await onCreated({ path: current, identity: currentIdentity });
   }
   return inspectWorkspaceFile(canonicalRoot, path);
 }
@@ -1389,12 +1694,13 @@ function parseJournal(content: string): RewindApplyJournal {
     throw new Error("Workspace rewind journal is not valid JSON.");
   }
   if (!isRecord(parsed)) throw new Error("Workspace rewind journal has an invalid shape.");
-  const statuses: readonly RewindJournalStatus[] = ["claiming", "applying", "partial", "failed", "outcome_unknown", "succeeded"];
+  const statuses: readonly RewindJournalStatus[] = ["claiming", "applying", "partial", "failed", "outcome_unknown", "succeeded", "compensated"];
   const states: readonly RewindJournalEntryState[] = ["pending", "applying", "applied", "outcome_unknown"];
   if (
     parsed.format !== 1
     || !isNonEmptyString(parsed.id)
     || !isNonEmptyString(parsed.previewId)
+    || (parsed.historyOperationId !== undefined && !isNonEmptyString(parsed.historyOperationId))
     || !isNonEmptyString(parsed.changeSetId)
     || !isNonEmptyString(parsed.workspaceId)
     || !isNonEmptyString(parsed.workspaceRoot)
@@ -1424,18 +1730,29 @@ function parseJournal(content: string): RewindApplyJournal {
       throw new Error("Workspace rewind journal entry metadata is invalid.");
     }
     validateRelativeFilePath(candidate.path);
+    let createdParents: PathIdentity[] | undefined;
+    if (candidate.createdParents !== undefined) {
+      if (!Array.isArray(candidate.createdParents) || !parsed.historyOperationId) throw new Error("Invalid rewind directory list.");
+      createdParents = candidate.createdParents.map((parent: unknown) => {
+        if (!isRecord(parent) || !isNonEmptyString(parent.path) || !isAbsolute(parent.path)) throw new Error("Invalid rewind directory.");
+        return { path: parent.path, identity: parseFileIdentity(parent.identity) };
+      });
+    }
     return {
       path: candidate.path,
       kind: candidate.kind,
+      ...(createdParents ? { createdParents } : {}),
       ...(expectedHash === undefined ? {} : { expectedHash }),
       ...(desiredHash === undefined ? {} : { desiredHash }),
       state: candidate.state as RewindJournalEntryState,
+      ...(candidate.stagedIdentity === undefined ? {} : { stagedIdentity: parseFileIdentity(candidate.stagedIdentity) }),
       ...(candidate.error === undefined ? {} : { error: candidate.error })
     };
   });
   return {
     format: 1,
     id: parsed.id,
+    ...(parsed.historyOperationId === undefined ? {} : { historyOperationId: parsed.historyOperationId }),
     previewId: parsed.previewId,
     changeSetId: parsed.changeSetId,
     workspaceId: parsed.workspaceId,
@@ -1496,6 +1813,7 @@ function parsePreviewSeal(content: string): RewindPreviewSeal {
     format: 1,
     previewId: parsed.previewId,
     changeSetId: parsed.changeSetId,
+    planDigest: optionalHash(parsed.planDigest),
     workspaceRoot: parsed.workspaceRoot,
     entries
   };
@@ -1513,11 +1831,31 @@ function parseFileIdentity(value: unknown): FileIdentity {
   return { dev: value.dev, ino: value.ino, birthtimeMs: value.birthtimeMs };
 }
 
+async function assertOwnedFile(root: string, path: string, identity: FileIdentity | undefined, hash: string | undefined): Promise<string> {
+  const inspection = await inspectWorkspaceFile(root, path);
+  if (identity ? !inspection.leaf || !sameIdentity(identity, fileIdentity(inspection.leaf)) : inspection.leaf !== undefined) {
+    throw new Error("Workspace history file identity changed.");
+  }
+  await assertInspectionUnchanged(root, path, inspection, hash);
+  return inspection.destination;
+}
+
+async function assertHistoryBoundary(journal: RewindApplyJournal, sealed: RewindPreviewSealEntry): Promise<void> {
+  const inspection = await assertSealedWorkspaceBoundary(journal.workspaceRoot, sealed, true);
+  if (!sealed.missingAncestor) return;
+  for (const parent of inspection.ancestors.slice(sealed.ancestors.length)) {
+    if (!journal.entries.some(entry => entry.createdParents?.some(created =>
+      samePath(created.path, parent.path) && sameIdentity(created.identity, parent.identity)))) {
+      throw new Error("A directory appeared outside the confirmed rewind.");
+    }
+  }
+}
+
 async function assertSealedWorkspaceBoundary(
   root: string,
   sealed: RewindPreviewSealEntry,
   allowManagedIntermediate: boolean
-): Promise<void> {
+): Promise<SecurePathInspection> {
   const inspection = await inspectWorkspaceFile(root, sealed.path);
   const exactAncestors = sameAncestorIdentities(sealed.ancestors, inspection.ancestors);
   const sealedPrefix = inspection.ancestors.length >= sealed.ancestors.length
@@ -1537,6 +1875,7 @@ async function assertSealedWorkspaceBoundary(
     const hash = await hashFromInspection(root, sealed.path, inspection);
     if (hash !== sealed.hash) throw new Error(`Workspace content changed after preview for ${sealed.path}.`);
   }
+  return inspection;
 }
 
 function wasMissingAncestorCreatedByAppliedEntry(

@@ -1748,9 +1748,11 @@ describe("Connect typed feature boundaries", () => {
       receipt = completedRecord(operationId, "navigateSessionBranch", body, value);
       return { replayed: false, value, operation: receipt };
     });
-    const services = createConnectServices(stubApplication({ store, sessionHost: immediateHost(store, { navigateTree, rewindMessageHistory }) }));
+    const workspace = { id: "original", root: "/project", trusted: true };
+    const services = createConnectServices(stubApplication({ store, workspaces: { listRegistrations: () => [workspace] },
+      sessionHost: immediateHost(store, { navigateTree, rewindMessageHistory }) }));
     type RewindPatch = Partial<Pick<contract.NavigateSessionBranchMutation,
-      "sourceMessageId" | "sourceEventId" | "requireLatestUser" | "summarize" | "customInstructions" | "target">>;
+      "sourceMessageId" | "sourceEventId" | "requireLatestUser" | "summarize" | "customInstructions" | "target" | "historyFileRestore" | "rebuildFromHistory">>;
     const rewind = (operationId: string, patch: RewindPatch = {}, generation = 3n,
       connectionId = connection.id) => {
       const request = create(contract.SubmitOperationRequestSchema, { operationId, connectionId, mutation: {
@@ -1775,6 +1777,28 @@ describe("Connect typed feature boundaries", () => {
     await expect(rewind("history-receipt", { sourceEventId: "different" })).rejects.toThrow();
     expect(rewindMessageHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       operationId: "history-receipt", source: { sessionId: "history", generation: 3, messageId: "old-user", eventId: "old-event" }
+    }));
+    const restore = (previewId: string) => create(contract.NavigateSessionBranchMutation_HistoryFileRestoreSchema, {
+      previewId, workspaceId: workspace.id, changeSetId: "owner-set"
+    });
+    const combined = { historyFileRestore: restore("owner-preview"), rebuildFromHistory: undefined };
+    await expect(rewind("foreign-restore", combined, 3n, "guest")).rejects.toMatchObject({ code: Code.PermissionDenied });
+    for (const [index, patch] of [
+      { ...combined, rebuildFromHistory: false }, { ...combined, rebuildFromHistory: true },
+      { ...combined, historyFileRestore: restore("") }, { ...combined, sourceEventId: "" },
+      { ...combined, target: create(contract.NativeNavigationTargetSchema, { kind: { case: "sessionStart", value: {} } }) },
+      { rebuildFromHistory: undefined }
+    ].entries()) {
+      await expect(rewind(`invalid-combined-${index}`, patch)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    }
+    expect(rewindMessageHistory).toHaveBeenCalledOnce();
+    await rewind("combined-receipt", combined);
+    await rewind("combined-receipt", combined);
+    await expect(rewind("combined-receipt", { ...combined, historyFileRestore: restore("other") })).rejects.toThrow();
+    expect(rewindMessageHistory).toHaveBeenCalledTimes(2);
+    expect(rewindMessageHistory).toHaveBeenLastCalledWith(expect.objectContaining({
+      operationId: "combined-receipt", source: { sessionId: "history", generation: 3, messageId: "old-user", eventId: "old-event" },
+      files: expect.objectContaining({ workspaceId: workspace.id, changeSetId: "owner-set", previewId: "owner-preview" })
     }));
     expect(navigateTree).not.toHaveBeenCalled();
     expect(Object.hasOwn(create(contract.NavigateSessionBranchMutationSchema), "rebuildFromHistory")).toBe(false);

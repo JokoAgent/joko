@@ -170,7 +170,8 @@ async function settleHistoryRewind(navigate: AppController["navigateSessionBranc
     await navigate(record.sessionId, undefined, {
       expectedGeneration: BigInt(record.generation),
       sourceMessage: { messageId: record.messageId, eventId: record.eventId },
-      historyRewind: { operationId: record.operationId, checkOnly, binding: { backendId: record.backendId, targetId: record.targetId } }
+      historyRewind: { operationId: record.operationId, checkOnly, binding: { backendId: record.backendId, targetId: record.targetId },
+        ...(record.historyFileRestore ? { historyFileRestore: record.historyFileRestore } : {}) }
     });
     return "ready";
   } catch (error) {
@@ -2505,14 +2506,23 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           }
           return;
         }
-        const preview = await sourceController.previewWorkspaceRewind(workspaceId, changeSet.id);
+        const preview = navigationTarget.kind === "history"
+          ? await sourceController.previewWorkspaceRewind(workspaceId, changeSet.id, {
+            sessionId: sourceSessionId, expectedGeneration: generation,
+            sourceMessageId: navigationTarget.record.messageId, sourceEventId: navigationTarget.record.eventId
+          })
+          : await sourceController.previewWorkspaceRewind(workspaceId, changeSet.id);
         if (!isCurrent()) return;
         if (!ownsFiles() || preview.changeSetId !== changeSet.id) throw new Error(t("timeline.rewindFilesUnavailable"));
-        if (history && preview.inversePaths.length === 0 && !preview.gaps.length && !preview.conflicts.length) {
+        const historyPreview = history ? preview.historyPreview : undefined;
+        if (historyPreview && (historyPreview.id === preview.id || historyPreview.changeSetId !== changeSet.id)) {
+          throw new Error(t("timeline.rewindFilesUnavailable"));
+        }
+        if (history && !historyPreview && preview.inversePaths.length === 0 && !preview.gaps.length && !preview.conflicts.length) {
           setMessageRewind(current => current?.requestId === requestId ? { ...current, loadingFiles: false } : current);
           return;
         }
-        setMessageRewind(current => current?.requestId === requestId ? { ...current, loadingFiles: false, preview,
+        setMessageRewind(current => current?.requestId === requestId ? { ...current, loadingFiles: false, preview, historyPreview,
           fileSource: { workspaceId, runId }, ownsFilePreview: ownsFiles } : current);
       } catch {
         if (!isCurrent()) return;
@@ -2554,12 +2564,22 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     return currentItem;
   };
 
-  const rewindDialogueOnly = async (): Promise<void> => {
+  const rewindDialogue = async (withFiles = false): Promise<void> => {
     const rewind = messageRewind;
     if (rewind === undefined || !rewind.isCurrent() || rewind.sessionId !== session.id) throw new Error(t("timeline.rewindUnavailable"));
     const item = readCurrentRewindMessage(rewind);
     if (rewind.target.kind === "history") {
-      const { receipts, record, legacyKey } = rewind.target;
+      const { receipts, legacyKey } = rewind.target;
+      const restore = (): PendingHistoryRewind["historyFileRestore"] => {
+        const plan = rewind.historyPreview;
+        if (rewind.checkOnly || !plan || !workspace?.trusted || rewind.fileSource?.workspaceId !== workspace.id
+          || retainedFileRunId(readCurrentRewindMessage(rewind)) !== rewind.fileSource.runId || !rewind.ownsFilePreview?.()
+          || !canRestoreRewindFiles(plan) || !plan.expiresAt || plan.expiresAt <= Date.now()
+          || plan.changeSetId !== rewind.preview?.changeSetId || plan.id === rewind.preview.id
+          || !canRewindFromTimeline(backend, workspace) || reviewReadOnly) throw new Error(t("timeline.rewindStale"));
+        return { workspaceId: workspace.id, previewId: plan.id, changeSetId: plan.changeSetId };
+      };
+      const record = withFiles ? { ...rewind.target.record, historyFileRestore: restore() } : rewind.target.record;
       if (receipts !== rewindReceipts || !ownsRewindReceipt(record)) throw new Error(t("timeline.rewindStale"));
       let claimed: boolean;
       try {
@@ -2567,7 +2587,10 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         if (!claimed) {
           const previous = await receipts.read(record.sessionId, record.backendId, record.targetId);
           if (!previous || previous.operationId !== record.operationId || previous.generation !== record.generation
-            || previous.messageId !== record.messageId || previous.eventId !== record.eventId || previous.sourceGeneration !== record.sourceGeneration) {
+            || previous.messageId !== record.messageId || previous.eventId !== record.eventId || previous.sourceGeneration !== record.sourceGeneration
+            || previous.historyFileRestore?.previewId !== record.historyFileRestore?.previewId
+            || previous.historyFileRestore?.changeSetId !== record.historyFileRestore?.changeSetId
+            || previous.historyFileRestore?.workspaceId !== record.historyFileRestore?.workspaceId) {
             setRewindRecovery({ owner: rewindOwner, receipts, status: "pending" });
             throw new Error(t("timeline.historyRewindStorage"));
           }
@@ -2577,6 +2600,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       try {
         if (!rewind.isCurrent() || !ownsRewindReceipt(record)) throw new Error(t("timeline.rewindStale"));
         readCurrentRewindMessage(rewind);
+        if (withFiles && !checkOnly) restore();
       } catch (error) {
         if (!checkOnly) await receipts.finish(record);
         throw error;
@@ -2588,7 +2612,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         } catch { /* The durable receipt already owns this operation. */ }
       }
       setRewindRecovery({ owner: rewindOwner, receipts, status: "pending" });
-      setMessageRewind(current => current?.requestId === rewind.requestId ? { ...current, checkOnly: true } : current);
+      setMessageRewind(current => current?.requestId === rewind.requestId && current.target.kind === "history"
+        ? { ...current, checkOnly: true, target: { ...current.target, record } } : current);
       const outcome = await settleHistoryRewind(rewind.navigate, record, checkOnly);
       if (!ownsRewindReceipt(record)) throw new Error(t("timeline.rewindStale"));
       await receipts.finish(record);
@@ -2673,6 +2698,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     if (rewind === undefined || rewind.checkOnly || !rewind.isCurrent() || preview === undefined || workspace === undefined
       || rewind.fileSource?.workspaceId !== workspace.id
       || rewind.sessionId !== session.id || !rewind.ownsFilePreview?.() || !canRestoreRewindFiles(preview)
+      || (preview.expiresAt !== undefined && preview.expiresAt <= Date.now())
       || !canRewindFromTimeline(backend, workspace) || reviewReadOnly) {
       throw new Error(t("timeline.rewindFilesUnavailable"));
     }
@@ -3471,7 +3497,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         state={messageRewind ?? { loadingFiles: false }}
         t={t}
         onClose={() => closeMessageRewind(messageRewind?.requestId)}
-        onDialogueOnly={rewindDialogueOnly}
+        onDialogueOnly={() => rewindDialogue()}
+        onDialogueAndFiles={() => rewindDialogue(true)}
         onFilesOnly={rewindFilesOnly}
       />
       <Modal open={rewindPreview !== undefined} title={t("workspace.previewTitle")} description={t("workspace.previewDescription")} size="large" onClose={() => setRewindPreview(undefined)}>

@@ -2,11 +2,11 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { FileChangeKind, RewindSafety, WorkspaceRewindPreviewSchema } from "@joko/contracts";
+import { FileChangeKind, RewindSafety, WorkspaceDescriptorSchema, WorkspaceRewindPreviewSchema } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { plainTextMobileComposerDraft } from "./mobile-composer-document";
 import { mobileMessage } from "./mobile-messages";
-import type { MobileMessageRewindControls, MobileMessageRewindPreview, MobileMessageRewindResult } from "./mobile-message-rewind";
+import type { MobileMessageRewindControls, MobileMessageRewindMode, MobileMessageRewindPreview, MobileMessageRewindResult } from "./mobile-message-rewind";
 
 const native = vi.hoisted(() => ({ state: "active", listeners: new Set<(state: string) => void>() }));
 vi.mock("react-native", () => {
@@ -35,7 +35,7 @@ const colors = { background: "#fff", surface: "#fafafa", ink: "#111", muted: "#6
 let host: HTMLDivElement; let root: Root;
 const close = vi.fn(); const error = vi.fn(); const check = vi.fn<() => Promise<boolean>>();
 const load = vi.fn<(key: string, eventId: string, signal: AbortSignal) => Promise<MobileMessageRewindPreview | undefined>>();
-const commit = vi.fn<(preview: MobileMessageRewindPreview, mode: "dialogue" | "files", signal: AbortSignal) => Promise<MobileMessageRewindResult>>();
+const commit = vi.fn<(preview: MobileMessageRewindPreview, mode: MobileMessageRewindMode, signal: AbortSignal) => Promise<MobileMessageRewindResult>>();
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.state = "active";
   close.mockReset(); error.mockReset(); check.mockReset(); load.mockReset(); commit.mockReset();
@@ -57,6 +57,24 @@ function button(label: string) {
 async function click(label: string) { await act(async () => button(label).click()); }
 
 describe("native message rewind preview and confirmation", () => {
+  it("separates the later turns from this turn and confirms the combined plan only once", async () => {
+    const history = { ...controls, workspace: create(WorkspaceDescriptorSchema, { trusted: true }),
+      source: { ...controls.source, rebuildFromHistory: true as const } };
+    const single = files(); single.safety = RewindSafety.BLOCKED;
+    const combined = files(); combined.previewId = "tail"; combined.gaps = [];
+    combined.inverseChanges[0]!.relativePath = "later.ts";
+    const preview = { controls: history, files: single, historyFiles: combined };
+    load.mockResolvedValue(preview); commit.mockResolvedValue({ kind: "unknown" });
+    await render(history);
+    expect(host.textContent).toContain("later.ts");
+    expect(host.textContent).toContain("This message and later turns");
+    expect(button("Restore files only").disabled).toBe(true);
+    expect(commit).not.toHaveBeenCalled();
+    await click("Rewind dialogue and files");
+    await click("Rewind dialogue and files");
+    expect(commit).toHaveBeenCalledExactlyOnceWith(preview, "combined", expect.any(AbortSignal));
+    expect(button("Rewind dialogue only").disabled).toBe(true);
+  });
   it("explains the history cut without promising an input restore and requires explicit dialogue-only confirmation", async () => {
     const history = { ...controls, source: { ...controls.source, rebuildFromHistory: true as const }, canFiles: false };
     load.mockResolvedValue({ controls: history });

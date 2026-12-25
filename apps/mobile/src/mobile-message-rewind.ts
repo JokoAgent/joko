@@ -23,8 +23,10 @@ export interface MobileMessageRewindControls {
 export interface MobileMessageRewindPreview {
   readonly controls: MobileMessageRewindControls;
   readonly files?: WorkspaceRewindPreview; readonly fileError?: boolean;
+  readonly historyFiles?: WorkspaceRewindPreview;
 }
-export type MobileMessageRewindResult = { readonly kind: "rewound"; readonly mode: "dialogue" | "files" }
+export type MobileMessageRewindMode = "dialogue" | "files" | "combined";
+export type MobileMessageRewindResult = { readonly kind: "rewound"; readonly mode: MobileMessageRewindMode }
   | { readonly kind: "unknown" | "rejected" | "retired" };
 
 export function mobileRewindCapability(backend: BackendDescriptor, name: string): boolean {

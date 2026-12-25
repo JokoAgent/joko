@@ -487,7 +487,7 @@ import {
   sessionProjectionContext
 } from "./snapshot-projector.js";
 import { listProjectedToolCalls } from "./tool-call-projector.js";
-import type { RewindPreviewRecord, SnapshotFile, WorkspaceChange, WorkspaceChangeSetRecord, WorkspaceChangeSetService } from "./workspace-change-set.js";
+import type { HistoryRewindScope, RewindPreviewRecord, SnapshotFile, WorkspaceChange, WorkspaceChangeSetRecord, WorkspaceChangeSetService } from "./workspace-change-set.js";
 import {
   WorkspaceEntryMutationError,
   WorkspaceFilePreviewError,
@@ -4778,7 +4778,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { changeSets, page: result.page };
     },
     previewWorkspaceRewind: async (request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
       const changeSet = await dependencies.workspaceChanges.getChangeSet(request.changeSetId);
       if (changeSet === undefined) throw new ConnectError("Workspace change set not found.", Code.NotFound);
       if (changeSet.workspaceId !== request.workspaceId) {
@@ -4793,14 +4793,34 @@ export function createConnectServices(application: OrchestratorApplication, proj
         session.descriptor.binding.generation === changeSet.dialogueAnchor.generation &&
         backend?.capabilities.get("session.rewind")?.supported === true &&
         (changeSet.dialogueAnchor.target.kind !== "session_start" || backend.capabilities.get("session.rewind_to_start")?.supported === true);
-      return {
-        preview: mapWorkspaceRewindPreview(
-          changeSet,
-          preview,
-          dialogueOnlyAvailable,
-          await buildInverseWorkspaceDiff(changeSet)
-        )
-      };
+      const result = mapWorkspaceRewindPreview(changeSet, preview, dialogueOnlyAvailable, await buildInverseWorkspaceDiff(changeSet));
+      const history = request.messageHistory;
+      if (!history) return { preview: result };
+      if (history.sessionId !== changeSet.sessionId || history.expectedGeneration < 1n
+        || history.expectedGeneration > BigInt(Number.MAX_SAFE_INTEGER)) throw invalidArgument("Invalid message history scope.");
+      const source = { sessionId: history.sessionId, generation: Number(history.expectedGeneration),
+        messageId: strictDerivationIdentity(history.sourceMessageId, "message_history.source_message_id"),
+        eventId: strictDerivationIdentity(history.sourceEventId, "message_history.source_event_id") };
+      const readScope = () => dependencies.sessionHost.historyWorkspaceScope(source, connection, request.workspaceId, changeSet.id);
+      const assertWorkspace = historyWorkspaceGuard(dependencies.workspaceService, request.workspaceId);
+      dependencies.connections.fence(connection);
+      let historyPreview: contract.WorkspaceRewindPreview | undefined;
+      try {
+        const scope = readScope();
+        assertWorkspace(scope);
+        const combined = await dependencies.workspaceChanges.previewHistoryRewind(scope);
+        if (combined) {
+          const diff = await buildInverseWorkspaceDiff(combined.changeSet);
+          const current = readScope();
+          assertWorkspace(current);
+          if (current.fence === scope.fence) historyPreview = mapWorkspaceRewindPreview(combined.changeSet, combined.preview, false, diff);
+        }
+      } catch {
+        // A missing later capture must not grant combined restore or invalidate
+        // the independently sealed single-turn preview.
+      }
+      dependencies.connections.fence(connection);
+      return { preview: result, historyPreview };
     }
   } satisfies ServiceImpl<typeof contract.WorkspaceService>;
 
@@ -10217,6 +10237,16 @@ function requireWorkspace(service: NativeWorkspaceService, id: string): Workspac
   const item = service.listRegistrations().find((candidate) => candidate.id === id);
   if (item === undefined) throw new ConnectError(`Workspace ${id} does not exist.`, Code.NotFound);
   return item;
+}
+
+function historyWorkspaceGuard(service: NativeWorkspaceService, id: string): (scope: HistoryRewindScope) => void {
+  const original = requireWorkspace(service, id);
+  return scope => {
+    if (!original.trusted || original.remote || requireWorkspace(service, id) !== original || scope.workspaceId !== id
+      || serviceNodePathIdentity(scope.workspaceRoot) !== serviceNodePathIdentity(original.root)) {
+      throw new ConnectError("The trusted workspace for the selected history changed.", Code.FailedPrecondition);
+    }
+  };
 }
 
 function nativeWorkspaceFileChangeScope(scope: contract.WorkspaceFileChangeScope | undefined): WorkspaceFileChangeScope {
@@ -20815,13 +20845,22 @@ async function dispatchMutation(
       if (generation === undefined || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw invalidArgument("navigate_session_branch requires the source Session generation precondition");
       }
-      if (payload.value.rebuildFromHistory) {
+      const restore = payload.value.historyFileRestore;
+      if (payload.value.rebuildFromHistory || restore) {
         if (!sourceMessage || mutation.preconditions.length !== 1 || payload.value.target !== undefined
-          || payload.value.summarize || payload.value.customInstructions !== "" || payload.value.requireLatestUser) {
-          throw invalidArgument("A dialogue history rewind requires the exact source message and current generation only.");
+          || payload.value.summarize || payload.value.customInstructions !== "" || payload.value.requireLatestUser
+          || (restore && payload.value.rebuildFromHistory !== undefined)) {
+          throw invalidArgument("A history rewind requires the exact source message, generation and one rewind mode.");
         }
         return presented(await host.rewindMessageHistory({
           connection, operationId, body: mutation, precondition: store => validatePreconditions(store, mutation),
+          ...(restore ? { files: {
+            workspaceId: strictDerivationIdentity(restore.workspaceId, "history_file_restore.workspace_id"),
+            changeSetId: strictDerivationIdentity(restore.changeSetId, "history_file_restore.change_set_id"),
+            previewId: strictDerivationIdentity(restore.previewId, "history_file_restore.preview_id"),
+            changes: dependencies.workspaceChanges,
+            assertWorkspace: historyWorkspaceGuard(dependencies.workspaceService, restore.workspaceId)
+          } } : {}),
           source: { sessionId: payload.value.sessionId, generation: Number(generation), ...sourceMessage }
         }));
       }
@@ -22742,6 +22781,7 @@ async function dispatchMutation(
       }
       const preview = await dependencies.workspaceChanges.getRewindPreview(payload.value.previewId);
       if (preview === undefined) throw new ConnectError("Workspace rewind preview not found.", Code.NotFound);
+      if (preview.history) throw new ConnectError("This preview requires a combined history rewind.", Code.FailedPrecondition);
       if (preview.changeSetId !== payload.value.changeSetId) {
         throw new ConnectError("Workspace rewind preview does not match the requested change set.", Code.FailedPrecondition);
       }

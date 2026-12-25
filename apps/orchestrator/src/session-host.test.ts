@@ -114,6 +114,9 @@ import { isSilentTaskRun } from "./session-task-activity.js";
 import type { ScheduleScriptInput, ScheduleScriptCapabilityContext } from "./schedule-script-runner.js";
 import { HostScheduleScriptCapabilityBroker } from "./schedule-script-capability-broker.js";
 import { SessionHost, type InteractionDecisionSubmission, type WorkspaceRunCapture, type PartnerLearningHostPort } from "./session-host.js";
+import { OperationalWorkspaceSnapshotRepository } from "./operational-workspace-snapshots.js";
+import { WorkspaceChangeSetService } from "./workspace-change-set.js";
+import { DurableWorkspaceRunCapture } from "./workspace-run-capture.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { activeNativeTimeline } from "./snapshot-projector.js";
 import { taskShareEventAuthor } from "./task-sharing-author.js";
@@ -1407,6 +1410,110 @@ describe("SessionHost", () => {
     await move(second, "Continue the selected branch");
     expect(await move(third, "Check the selected branch")).toContain("Continue the selected branch");
     expect(f.store.findEvent(abandoned.id)).toBeDefined();
+  });
+
+  it.each(["success", "transaction", "stale", "revoked", "interrupted", "workspace busy"] as const)("commits a captured workspace with its dialogue rewind exactly once (%s)", async scenario => {
+    const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, capabilities: [
+      ...PI_LIKE_PROFILE.capabilities.filter(c => c.key !== "session.rewind" && c.key !== "workspace.rewind"),
+      { key: "workspace.rewind", supported: true }
+    ] });
+    let capture!: DurableWorkspaceRunCapture;
+    const f = await createFixture(adapter, { workspaceCapture: {
+      captureBeforeRun: input => capture.captureBeforeRun(input),
+      captureAfterRun: input => capture.captureAfterRun(input)
+    } });
+    const repository = new OperationalWorkspaceSnapshotRepository(f.store);
+    const changes = new WorkspaceChangeSetService({ snapshotDirectory: join(f.directory, "snapshots"), repository });
+    await changes.initialize();
+    capture = new DurableWorkspaceRunCapture(f.store, changes);
+    const root = join(f.directory, "project"), path = join(root, "note.txt"), workspaceId = "captured-project";
+    await mkdir(root);
+    await f.host.registerTarget({ id: workspaceId, backendId: adapter.id, displayName: "Project", workspaceRoot: root, managed: false, trusted: true });
+    const { connection } = f;
+    const { sessionId } = (await f.host.createSession({ operationId: "capture-create", connection, targetId: workspaceId,
+      title: "Keep one prefix", providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const send = adapter.send.bind(adapter);
+    const sent = vi.spyOn(adapter, "send").mockImplementation(async (input, context) => {
+      await context.emit({ type: "message_complete", role: "user", blocks: [{ kind: "text", text: input.text }] });
+      await writeFile(path, input.text);
+      return send(input, context);
+    });
+    const turn = async (text: string) => {
+      const { runId } = f.host.enqueueInput({ operationId: "turn-" + text, connection, sessionId,
+        prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await eventually(() => f.store.getRun(runId).descriptor.state === "completed");
+      await f.host.currentQueueDrain(sessionId);
+      await expect.poll(async () => (await capture.readRunOutput(sessionId, runId)).readiness).toBe("ready");
+      return { runId, ...f.store.findVisibleSessionMessageOrigin({ sessionId, role: "user" })! };
+    };
+    const keep = await turn("keep"), selected = await turn("selected-request-552"), later = await turn("later-request-553");
+    const before = f.store.getSession(sessionId).descriptor.binding;
+    const source = { sessionId, generation: before.generation, messageId: selected.messageId, eventId: selected.eventId };
+    const changeSetId = (await changes.listChangeSets({ sessionId })).find(row => row.runId === selected.runId)!.id;
+    const scope = f.host.historyWorkspaceScope(source, connection, workspaceId, changeSetId);
+    expect(scope.runs.map(run => run.runId)).toEqual([selected.runId, later.runId]);
+    const { preview } = (await changes.previewHistoryRewind(scope))!;
+    const historyFileRestore = { workspaceId, changeSetId, previewId: preview.id };
+    const operationId = "combined-restore";
+    const body = { generation: before.generation, payload: { case: "navigateSessionBranch", value: {
+      sessionId, sourceMessageId: selected.messageId, sourceEventId: selected.eventId, historyFileRestore } } };
+    const rebuild = vi.spyOn(adapter, "rebuildContext");
+    const rewind = () => f.host.rewindMessageHistory({ operationId, connection, source, body, precondition: () => undefined,
+      files: { ...historyFileRestore, changes, assertWorkspace: current => {
+        expect(current).toEqual(scope);
+        if (scenario === "revoked" && rebuild.mock.calls.length) throw new Error("Workspace permission revoked.");
+      } } });
+    if (scenario === "transaction") vi.spyOn(f.store, "completePendingContextRebuild").mockImplementationOnce(() => { throw new Error("Commit failed."); });
+    if (scenario === "stale") await writeFile(path, "manual");
+    if (scenario === "workspace busy") {
+      const other = (await f.host.createSession({ operationId: "other-create", connection, targetId: workspaceId,
+        title: "Using this workspace", providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask", planMode: false, fastMode: false })).value;
+      f.store.runOperation({ id: "other-prompt", kind: "sendInput", body: { sessionId: other.sessionId } },
+        store => f.host.commitQueuedInput(store, { sessionId: other.sessionId, operationId: "other-prompt",
+          prompt: { text: "active writer", images: [], files: [], mentions: [], disposition: "prompt" } }));
+      await expect(rewind()).rejects.toThrow("Another task");
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(await readFile(path, "utf8")).toBe("later-request-553");
+    } else if (scenario === "interrupted") {
+      const claimed = f.store.claimAuthorizedDeferredEffectOperation(connection.id, connection.authKeyDigest,
+        { id: operationId, kind: "navigateSessionBranch", body });
+      expect(claimed.claimed).toBe(true);
+      vi.spyOn(changes as unknown as { finishHistoryJournal(): Promise<boolean> }, "finishHistoryJournal").mockRejectedValue(new Error("Service stopped"));
+      await expect(changes.commitHistoryRewind(preview.id, operationId, scope, () => {}, () => {
+        throw new Error("Store interrupted");
+      })).rejects.toThrow("Service stopped");
+      expect(await readFile(path, "utf8")).toBe("keep");
+      expect(f.store.getOperation(operationId).status).toBe("started");
+      await new WorkspaceChangeSetService({ snapshotDirectory: join(f.directory, "snapshots"), repository }).initialize();
+      expect(f.store.getOperation(operationId)).toMatchObject({
+        status: "failed", error: { code: "HISTORY_REWIND_INTERRUPTED", stateMayHaveChanged: false }
+      });
+      await expect(rewind()).rejects.toThrow();
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(f.store.getSession(sessionId).descriptor.binding).toEqual(before);
+      expect(await readFile(path, "utf8")).toBe("later-request-553");
+    } else if (scenario === "success") {
+      const first = await rewind();
+      expect(first.value).toMatchObject({ accepted: true, generation: before.generation + 1 });
+      expect((await rewind()).replayed).toBe(true);
+      expect(rebuild).toHaveBeenCalledOnce();
+      expect(rebuild.mock.calls[0]![0].handoff).toContain("keep");
+      expect(rebuild.mock.calls[0]![0].handoff).not.toContain("selected-request-552");
+      expect(rebuild.mock.calls[0]![0].handoff).not.toContain("later-request-553");
+      expect(f.store.findVisibleSessionMessageOrigin({ sessionId, role: "user" })?.eventId).toBe(keep.eventId);
+      expect(await readFile(path, "utf8")).toBe("keep");
+      expect(repository.historyCommitState(operationId, preview.id)).toBe("committed");
+    } else {
+      await expect(rewind()).rejects.toThrow();
+      expect(f.store.getSession(sessionId).descriptor.binding).toEqual(before);
+      expect(f.store.findVisibleSessionMessageOrigin({ sessionId, role: "user" })?.eventId).toBe(later.eventId);
+      expect(await readFile(path, "utf8")).toBe(scenario === "stale" ? "manual" : "later-request-553");
+      expect(repository.historyCommitState(operationId, preview.id)).toBe("uncommitted");
+      if (scenario === "stale") expect(rebuild).not.toHaveBeenCalled();
+    }
+    expect(repository.historyCommitState(operationId, "another")).toBeUndefined();
+    expect(sent).toHaveBeenCalledTimes(3);
+    expect(f.store.findPendingContextRebuild(sessionId)).toBeUndefined();
   });
 
   it("rewinds only the visible conversation across a runtime handoff and durably replays the original Operation", async () => {

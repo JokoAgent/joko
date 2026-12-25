@@ -128,6 +128,8 @@ import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_D
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoff, estimateSessionHandoffTokens, fitSessionHandoffForInput, isPureControlSlashCommand, preservesLeadingSlashCommand, sessionHandoffMessages, shouldReplaceParkedHandoff, trailingSessionHandoff } from "./session-handoff-text.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
+import { historyRunCapture, workspaceIdFor } from "./workspace-run-capture.js";
+import type { HistoryRewindScope, WorkspaceChangeSetService } from "./workspace-change-set.js";
 import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
 import { boundOneShotScheduleProvider, scheduleExtensionSnapshot, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
 import type { SchedulePullRequestWakeup } from "./schedule-pull-request-watcher.js";
@@ -11944,13 +11946,68 @@ export class SessionHost {
     this.assertCurrentAdapterGeneration(backendId, adapter, backend.instanceGeneration);
   }
 
-  /** Dialogue only. No native tree target or file restore is inferred from this anchor. */
+  historyWorkspaceScope(source: HistoryForkSource, connection: ConnectionRecord, workspaceId: string, changeSetId: string): HistoryRewindScope {
+    const store = this.#store;
+    store.authorizeConnection(connection.id, connection.authKeyDigest);
+    const stored = store.getSession(source.sessionId), session = stored.descriptor;
+    this.assertHistoryRewindOwner(stored);
+    const target = store.getTarget(session.targetId).descriptor;
+    if (session.archived || session.binding.generation !== source.generation || workspaceIdFor(store, target, session.id) !== workspaceId
+      || store.getBackend(session.backendId).descriptor.capabilities.get("workspace.rewind")?.supported !== true) {
+      throw new StoreError("The original workspace is no longer authorized for this task.");
+    }
+    for (const other of store.listSessions({ targetId: session.targetId, includeArchived: true, includeDeleted: false })) {
+      const { id } = other.descriptor;
+      if (id === session.id || workspaceIdFor(store, target, id) !== workspaceId) continue;
+      if (store.listRuns({ sessionId: id, activeOnly: true, limit: 1 }).length
+        || store.listQueueItems({ sessionId: id, states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"], limit: 1 }).length) {
+        throw new StoreError("Another task is using this workspace.");
+      }
+    }
+    const plan = messageRewindPlan(store, session, source);
+    const runs: HistoryRewindScope["runs"][number][] = [];
+    const included = new Map<string, number>();
+    for (const event of plan.tail) {
+      if (event.payload.type === "context_rebuild" || event.payload.type === "runtime_handoff") continue;
+      const input = event.payload.type === "message_complete" && event.payload.role === "user" ? event.payload : undefined;
+      const { runId } = event;
+      if (!runId && !input) continue;
+      if (!runId || event.backendId !== session.backendId || event.targetId !== session.targetId
+        || event.generation < 1 || event.generation > source.generation
+        || (input && (included.has(runId) || taskShareEventAuthor(store, event) !== undefined
+          || input.automationOrigin || input.taskMessageOrigin || input.collaborationReportOrigin
+          || input.partnerPackageOpening || input.inputDelivery && input.inputDelivery !== "prompt"))) {
+        throw new StoreError("Workspace rewind requires the original owner and runtime.");
+      }
+      if (included.has(runId)) {
+        if (included.get(runId) !== event.generation) throw new StoreError("The original run changed generation.");
+        continue;
+      }
+      // Deleting just a user row can leave its assistant output in the
+      // retained prefix. Its run still needs the original accepted prompt.
+      const original = historyRunCapture(store, session.id, runId, workspaceId);
+      if (!original || original.queue.disposition !== "prompt" || !this.isOwnerRunInput(original.queue)) {
+        throw new StoreError("Workspace rewind requires a continuous sequence of captured owner prompts.");
+      }
+      included.set(runId, event.generation);
+      runs.push(original.capture);
+    }
+    if (runs[0]?.changeSetId !== changeSetId) {
+      throw new StoreError("The selected checkpoint does not cover the visible conversation.");
+    }
+    return { sessionId: session.id, workspaceId, workspaceRoot: this.targetForSession(stored).workspaceRoot, runs,
+      fence: operationBodyHash({ connectionId: connection.id, fence: plan.fence, tail: plan.deletedEventIds, runs }) };
+  }
+
+  /** No native tree target or file restore is inferred from a message anchor. */
   async rewindMessageHistory(input: {
     readonly operationId: string;
     readonly connection: ConnectionRecord;
     readonly source: HistoryForkSource;
     readonly body: unknown;
     readonly precondition: (store: OperationalStore) => void;
+    readonly files?: { readonly workspaceId: string; readonly changeSetId: string; readonly previewId: string;
+      readonly changes: WorkspaceChangeSetService; readonly assertWorkspace: (scope: HistoryRewindScope) => void };
     readonly editedInput?: Pick<QueuedInput, "prompt" | "overrides"> & { readonly inputTraceparent?: string };
   }): Promise<OperationExecution<
     { readonly accepted: true; readonly resultCase: "acknowledgement"; readonly prefixDigest: string;
@@ -11959,6 +12016,9 @@ export class SessionHost {
   >> {
     const { sessionId } = input.source;
     const editedInput = input.editedInput;
+    const files = input.files;
+    if (files && editedInput) throw new StoreError("Edited input cannot restore workspace files.");
+    let fileScope: HistoryRewindScope | undefined;
     const lifecycleOperationId = editedInput === undefined ? undefined : input.operationId;
     this.#assertOpen();
     this.assertMessageDeletionAdmission(sessionId);
@@ -11990,6 +12050,12 @@ export class SessionHost {
         this.validateTurnOverrides(sessionId, editedInput.overrides);
       }
       const current = messageRewindPlan(store, session, input.source);
+      if (files) {
+        const scope = this.historyWorkspaceScope(input.source, input.connection, files.workspaceId, files.changeSetId);
+        files.assertWorkspace(scope);
+        if (fileScope && scope.fence !== fileScope.fence) throw new StoreError("The original workspace history changed.");
+        fileScope = scope;
+      }
       if (prepared !== undefined && (prepared.fence !== current.fence || !sameEventIds(prepared.deletedEventIds, current.deletedEventIds))) {
         throw new StoreError("The visible conversation or its owner changed during dialogue rewind.");
       }
@@ -12011,6 +12077,11 @@ export class SessionHost {
             // The rewind fence blocks new reads while this original set settles.
             await Promise.race([Promise.all(catalogReads), delay(REWIND_CATALOG_WAIT_MS, undefined, { ref: false })]);
             catalogReads = [];
+            assertCurrent(this.#store);
+          }
+          if (files) {
+            if (!fileScope) throw new StoreError("The workspace rewind was not authorized.");
+            await files.changes.checkHistoryRewind(files.previewId, fileScope);
             assertCurrent(this.#store);
           }
           const adapter = this.assertMessageDeletionSupported(sessionId, lifecycleOperationId);
@@ -12038,6 +12109,15 @@ export class SessionHost {
             throw new StoreError("Dialogue rewind requires a fresh native context.");
           }
         },
+        ...(files ? { complete: async commit => {
+          if (!fileScope) throw new StoreError("The workspace rewind was not authorized.");
+          const scope = fileScope;
+          return files.changes.commitHistoryRewind(files.previewId, input.operationId, scope, () => {
+            this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+            files.assertWorkspace(scope);
+            this.assertHistoryRewindOwner(this.#store.getSession(sessionId));
+          }, commit);
+        } } : {}),
         commit: store => {
           if (!replacement || !prepared) throw new StoreError("Dialogue rewind has no confirmed replacement.");
           // Reuse the deletion transaction's search retirement and rebuild claim.
@@ -24006,7 +24086,8 @@ function messageRewindPlan(store: OperationalStore, session: SessionDescriptor, 
     throw new StoreError("Use native navigation for this message in the current context.");
   }
   const prefix = events.slice(0, index);
-  const deletedEventIds = events.slice(index).map(event => event.id);
+  const tail = events.slice(index);
+  const deletedEventIds = tail.map(event => event.id);
   if (deletedEventIds.length > 10_000) throw new StoreError("The dialogue rewind exceeds the message retirement limit.");
   const retainedEventCursors = prefix.map(event => event.globalCursor);
   // Apply the original provider refusal fence, and never inject tool calls,
@@ -24027,7 +24108,7 @@ function messageRewindPlan(store: OperationalStore, session: SessionDescriptor, 
   const fence = operationBodyHash({ prefixDigest, scope: historyForkSourceScope(session), backendGeneration: backend.instanceGeneration,
     targetRevision: store.getTarget(session.targetId).revision.toString(), provider: session.providerId ?? null,
     model: session.modelId ?? null, effort: session.effort ?? null, fast: session.fastMode });
-  return { rebuild, retainedEventCursors, deletedEventIds, prefixDigest, fence };
+  return { rebuild, retainedEventCursors, deletedEventIds, prefixDigest, fence, tail };
 }
 
 function contextRebuildInput(

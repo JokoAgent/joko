@@ -77,7 +77,10 @@ describe("Pi branch navigation gateway", () => {
     await expect(read()).resolves.toEqual(saved);
     await Promise.all([first.finishHistoryRewind(profile, saved), restarted.finishHistoryRewind(profile, saved)]);
     await expect(read()).resolves.toBeUndefined();
-    const next = claims[0] ? rival : original;
+    const next = { ...(claims[0] ? rival : original), historyFileRestore: {
+      workspaceId: "workspace", changeSetId: "change", previewId: "history" } };
+    const overshared = { ...next.historyFileRestore, paths: ["file"] };
+    await expect(restarted.claimHistoryRewind(profile, { ...next, historyFileRestore: overshared })).rejects.toThrow();
     await expect(restarted.claimHistoryRewind(profile, next)).resolves.toBe(true);
     // A late unchanged receipt in the other window cannot retire a new confirmation.
     await expect(second.finishHistoryRewind(profile, saved)).rejects.toThrow();
@@ -152,7 +155,7 @@ describe("Pi branch navigation gateway", () => {
     } finally { gateway.disconnect(); }
   });
 
-  it("submits a dialogue-only rewind once and reconciles only the original acknowledged mutation", async () => {
+  it.each([false, true])("submits a history rewind once and reconciles only the original acknowledged mutation (files=%s)", async combined => {
     const calls: string[] = [];
     let inventoryReads = 0;
     let request: any;
@@ -191,6 +194,7 @@ describe("Pi branch navigation gateway", () => {
           connectionId: mismatch === "connection" ? "other" : request.connectionId,
           mutation: { payload: { case: "navigateSessionBranch", value: { ...payload.value,
             ...(mismatch === "event" ? { sourceEventId: "other" } : {}),
+            ...(mismatch === "preview" ? { historyFileRestore: { ...payload.value.historyFileRestore, previewId: "other" } } : {}),
             ...(mismatch === "message" ? { sourceMessageId: "other" } : {}),
             ...(mismatch === "task" ? { sessionId: "other" } : {}),
             ...(mismatch === "native" ? { target: { kind: { case: "sessionStart", value: {} } } } : {}),
@@ -207,8 +211,9 @@ describe("Pi branch navigation gateway", () => {
       { id: "connection", deviceId: "device", name: "Browser", origin: "https://orchestrator.example", serverId: "server" },
       "secret", { onSnapshot: value => { snapshot = value; } }, () => transport
     );
+    const restore = combined ? { historyFileRestore: { workspaceId: "workspace", changeSetId: "change", previewId: "history" } } : {};
     const options = { expectedGeneration: 7n, sourceMessage: { messageId: "prompt", eventId: "event" },
-      historyRewind: { operationId: "original-rewind", checkOnly: false, binding: { backendId: "native", targetId: "project" } } };
+      historyRewind: { operationId: "original-rewind", checkOnly: false, binding: { backendId: "native", targetId: "project" }, ...restore } };
     const read = () => gateway.navigateSessionBranch("task", undefined, { ...options, historyRewind: { ...options.historyRewind, checkOnly: true } });
     try {
       await gateway.connect();
@@ -221,10 +226,11 @@ describe("Pi branch navigation gateway", () => {
       expect(calls).toEqual(["submitOperation", "getOperation"]);
       expect(request).toMatchObject({ operationId: "original-rewind", connectionId: "connection", mutation: {
         payload: { case: "navigateSessionBranch", value: { sessionId: "task", sourceMessageId: "prompt", sourceEventId: "event",
-          rebuildFromHistory: true, summarize: false, customInstructions: "", requireLatestUser: false } },
+          ...(combined ? restore : { rebuildFromHistory: true }), summarize: false, customInstructions: "", requireLatestUser: false } },
         preconditions: [{ entity: { kind: EntityKind.SESSION, id: "task" }, expectedGeneration: 7n }] } });
       expect(request.mutation.payload.value.target).toBeUndefined();
-      for (mismatch of ["operation", "connection", "task", "message", "generation", "duplicate", "native", "mode", "rejected", "pending"]) {
+      if (combined) expect(request.mutation.payload.value.rebuildFromHistory).toBeUndefined();
+      for (mismatch of ["operation", "connection", "task", "message", "generation", "duplicate", "native", "mode", "rejected", "pending", "preview"]) {
         await expect(read()).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
       }
       mismatch = "";

@@ -1,3 +1,4 @@
+import { JokoError } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
 
 import type {
@@ -62,6 +63,35 @@ export class OperationalWorkspaceSnapshotRepository implements WorkspaceSnapshot
 
   async getRewindPreview(id: string): Promise<RewindPreviewRecord | undefined> {
     return this.#store.findSetting<RewindPreviewRecord>(SCOPE, SCOPE_ID, `${PREVIEW_PREFIX}${id}`)?.value;
+  }
+
+  private historyOperation(operationId: string, previewId: string) {
+    const operation = this.#store.findOperation(operationId);
+    if (operation?.kind !== "navigateSessionBranch" || !operation.connectionId || operation.completionMode !== "external_effect") return undefined;
+    const preview = this.#store.findSetting<RewindPreviewRecord>(SCOPE, SCOPE_ID, PREVIEW_PREFIX + previewId)?.value;
+    const body = operation.body as { payload?: { case?: string; value?: { sessionId?: string;
+      historyFileRestore?: { workspaceId?: string; changeSetId?: string; previewId?: string } } } };
+    const restore = body?.payload?.value?.historyFileRestore;
+    if (body?.payload?.case !== "navigateSessionBranch" || restore?.previewId !== previewId || !preview?.history
+      || body.payload.value?.sessionId !== preview.history.sessionId || restore.workspaceId !== preview.history.workspaceId
+      || restore.changeSetId !== preview.changeSetId) return undefined;
+    return operation;
+  }
+
+  historyCommitState(operationId: string, previewId: string): "committed" | "uncommitted" | undefined {
+    const operation = this.historyOperation(operationId, previewId);
+    if (!operation) return undefined;
+    return operation.status === "completed" ? "committed" : "uncommitted";
+  }
+
+  recordHistoryCompensation(operationId: string, previewId: string): void {
+    const operation = this.historyOperation(operationId, previewId);
+    if (operation?.status !== "started") return;
+    this.#store.failEffectOperation(operationId, operation.bodyHash, new JokoError({
+      code: "HISTORY_REWIND_INTERRUPTED", phase: "workspace_rewind", retryable: false, stateMayHaveChanged: false,
+      message: "The service restarted before the conversation was rewound. File changes from the rewind were rolled back.",
+      recovery: "Refresh the task and preview the changes again."
+    }));
   }
 
   async consumeRewindPreview(id: string, now: number): Promise<boolean> {

@@ -6226,6 +6226,7 @@ export interface PendingHistoryRewind {
   readonly sourceGeneration: string;
   readonly messageId: string;
   readonly eventId: string;
+  readonly historyFileRestore?: { readonly workspaceId: string; readonly changeSetId: string; readonly previewId: string };
 }
 
 export interface PendingMessageFork {
@@ -7058,6 +7059,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     target: NativeNavigationTargetView | undefined,
     options: { readonly expectedGeneration: bigint; readonly summarize?: boolean; readonly customInstructions?: string;
       readonly historyRewind?: { readonly operationId: string; readonly checkOnly: boolean;
+        readonly historyFileRestore?: PendingHistoryRewind["historyFileRestore"];
         readonly binding?: { readonly backendId: string; readonly targetId: string } };
       readonly sourceMessage?: { readonly messageId: string; readonly eventId: string; readonly requireLatestUser?: boolean };
       readonly onSameGenerationConfirmed?: () => void;
@@ -7330,7 +7332,9 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   commitWorkspaceDiff(workspaceId: string, draft: WorkspaceGitCommitDraft): Promise<WorkspaceGitCommitResultView | undefined>;
   pushWorkspaceBranch(workspaceId: string, draft: WorkspaceGitPushDraft): Promise<WorkspaceGitPushResultView>;
   listWorkspaceChangeSets(workspaceId: string, sessionId: string): Promise<readonly WorkspaceChangeSetView[]>;
-  previewWorkspaceRewind(workspaceId: string, changeSetId: string): Promise<WorkspaceRewindPreviewView>;
+  previewWorkspaceRewind(workspaceId: string, changeSetId: string, messageHistory?: {
+    readonly sessionId: string; readonly sourceMessageId: string; readonly sourceEventId: string; readonly expectedGeneration: bigint
+  }): Promise<WorkspaceRewindPreviewView & { readonly historyPreview?: WorkspaceRewindPreviewView }>;
   executeWorkspaceRewind(workspaceId: string, previewId: string, changeSetId: string, dialogueOnly: boolean): Promise<void>;
   restartBackend(backendId: string): Promise<void>;
   probeLocalBackendRuntime(backendId: string, signal?: AbortSignal): Promise<LocalBackendRuntimeView>;

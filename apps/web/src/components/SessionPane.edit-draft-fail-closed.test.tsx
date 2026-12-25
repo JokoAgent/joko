@@ -330,7 +330,7 @@ describe("SessionPane dialogue rewind draft recovery", () => {
     expect(document.querySelector('[data-message-rewind-preview="true"]')).toBeNull();
   });
 
-  it.each(["original", "other backend", "other target", "ambiguous", "retired"] as const)(
+  it.each(["original", "other backend", "other target", "ambiguous", "retired", "combined", "expired"] as const)(
     "offers files for a retained message only from its original authorized run (%s)", async mode => {
       const task = { ...session(), historyRewindAllowed: true, generation: 7n };
       const manifest = { ...backend(), rewindCapabilityKnown: true, capabilities: new Map(backend().capabilities) };
@@ -341,23 +341,32 @@ describe("SessionPane dialogue rewind draft recovery", () => {
       const workspace: WorkspaceView = { id: "workspace-one", targetId: task.targetId, name: "Project", kind: "userProject",
         serverPath: "/workspace", trusted: true, dirty: true, entries: [] };
       const controller = controllerFor(task, manifest, row, { readDraft: vi.fn(), saveDraft: vi.fn(), navigateSessionBranch: vi.fn() });
-      bindRewindStore(controller);
+      const receipts = bindRewindStore(controller);
       const change = { id: "checkpoint", runId: "run", turnId: "turn", changeCount: 1, completeBaseline: true, gaps: [], capturedAt: 1 };
       controller.listWorkspaceChangeSets = vi.fn(async () => [change, { ...change, id: "newer",
         runId: mode === "ambiguous" ? "run" : "another", capturedAt: 2 }]);
+      const combined = mode === "combined" || mode === "expired";
       controller.previewWorkspaceRewind = vi.fn<AppController["previewWorkspaceRewind"]>(async () => ({ id: "preview",
-        changeSetId: "checkpoint", safety: "requiresConfirmation", inversePaths: ["src/main.ts"], gaps: [], conflicts: [], dialogueOnlyAvailable: false }));
+        changeSetId: "checkpoint", safety: combined ? "blocked" : "requiresConfirmation", inversePaths: ["src/main.ts"], gaps: [], conflicts: [], dialogueOnlyAvailable: false,
+        ...(combined ? { historyPreview: { id: "complete", changeSetId: "checkpoint", safety: "requiresConfirmation" as const,
+          inversePaths: ["src/next.ts"], gaps: [], conflicts: [], dialogueOnlyAvailable: false, expiresAt: mode === "expired" ? 1 : Date.now() + 60_000 } } : {}) }));
       controller.executeWorkspaceRewind = vi.fn(async () => undefined);
       const container = mountPane(controller, task, manifest, row, { workspace });
       await act(async () => undefined);
       await clickButton(container, "Preview rewind");
-      if (mode === "original" || mode === "retired") {
+      if (mode === "original" || mode === "retired" || combined) {
         expect(controller.listWorkspaceChangeSets).toHaveBeenCalledWith(workspace.id, task.id);
-        expect(controller.previewWorkspaceRewind).toHaveBeenCalledWith(workspace.id, "checkpoint");
+        expect(controller.previewWorkspaceRewind).toHaveBeenCalledWith(workspace.id, "checkpoint", {
+          sessionId: task.id, sourceMessageId: row.messageId, sourceEventId: row.sourceEventId, expectedGeneration: 7n });
         expect(document.body.textContent).toContain("src/main.ts");
-        expect(document.body.textContent).toContain("timeline.rewindAtomicBoundary");
+        expect(document.body.textContent).toContain(combined ? "timeline.rewindTailBoundary" : "timeline.rewindAtomicBoundary");
+        if (combined) expect(document.body.textContent).toContain("src/next.ts");
+        if (mode === "expired") {
+          expect(document.body.textContent).toContain("timeline.rewindExpired");
+          expect([...document.querySelectorAll("button")].find(button => button.textContent === "timeline.rewindTogether")?.disabled).toBe(true);
+        }
         if (mode === "retired") row.sourceRunOwner.runId = "replaced";
-        await clickButton(document, "timeline.rewindFilesOnly");
+        await clickButton(document, combined ? "timeline.rewindTogether" : "timeline.rewindFilesOnly");
       } else {
         expect(document.body.textContent).not.toContain("timeline.rewindFilesOnly");
         expect(controller.previewWorkspaceRewind).not.toHaveBeenCalled();
@@ -365,7 +374,13 @@ describe("SessionPane dialogue rewind draft recovery", () => {
       }
       if (mode === "original") expect(controller.executeWorkspaceRewind).toHaveBeenCalledExactlyOnceWith(workspace.id, "preview", "checkpoint", false);
       else expect(controller.executeWorkspaceRewind).not.toHaveBeenCalled();
-      expect(controller.navigateSessionBranch).not.toHaveBeenCalled();
+      if (mode === "combined") {
+        const historyFileRestore = { workspaceId: workspace.id, previewId: "complete", changeSetId: "checkpoint" };
+        expect(receipts.claim).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ historyFileRestore }));
+        expect(controller.navigateSessionBranch).toHaveBeenCalledExactlyOnceWith(task.id, undefined, expect.objectContaining({
+          expectedGeneration: 7n, historyRewind: expect.objectContaining({ checkOnly: false, historyFileRestore })
+        }));
+      } else expect(controller.navigateSessionBranch).not.toHaveBeenCalled();
       expect(controller.saveDraft).not.toHaveBeenCalled();
     });
 

@@ -663,8 +663,12 @@ function historyRewindKey(profile: ConnectionProfile, sessionId: string, backend
 
 function savedHistoryRewind(value: unknown, sessionId: string): PendingHistoryRewind {
   const row = value as Partial<PendingHistoryRewind> | null;
+  const files = row?.historyFileRestore;
   const generation = (v: unknown): v is string => typeof v === "string" && /^[1-9][0-9]{0,15}$/u.test(v) && BigInt(v) <= BigInt(Number.MAX_SAFE_INTEGER);
-  if (!row || typeof row !== "object" || Object.keys(row).length !== 8 || row.sessionId !== sessionId
+  if (!row || typeof row !== "object" || Object.keys(row).length !== (files === undefined ? 8 : 9) || row.sessionId !== sessionId
+    || files !== undefined && (!files || typeof files !== "object" || Object.keys(files).length !== 3
+      || !validConnectionIdentity(files.workspaceId, 1024) || !validConnectionIdentity(files.changeSetId, 1024)
+      || !validConnectionIdentity(files.previewId, 1024))
     || !validConnectionIdentity(row.backendId, 512) || !validConnectionIdentity(row.targetId, 512)
     || !validConnectionIdentity(row.sessionId, 512) || !validConnectionIdentity(row.messageId, 1024) || !validConnectionIdentity(row.eventId, 1024)
     || !generation(row.generation) || !generation(row.sourceGeneration) || BigInt(row.sourceGeneration) > BigInt(row.generation)
@@ -673,7 +677,8 @@ function savedHistoryRewind(value: unknown, sessionId: string): PendingHistoryRe
   }
   return { operationId: row.operationId, sessionId, backendId: row.backendId, targetId: row.targetId,
     generation: row.generation, sourceGeneration: row.sourceGeneration,
-    messageId: row.messageId, eventId: row.eventId };
+    messageId: row.messageId, eventId: row.eventId, ...(files ? { historyFileRestore: {
+      workspaceId: files.workspaceId, changeSetId: files.changeSetId, previewId: files.previewId } } : {}) };
 }
 
 function taskDeletionPrefix(profile: ConnectionProfile): string {

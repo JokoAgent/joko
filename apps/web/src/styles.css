@@ -2907,7 +2907,9 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .review-force-confirm p { margin: 0; color: var(--red); font-size: var(--text-10); line-height: 1.5; }
 @media (hover: none) { .review-hunk-actions { opacity: 1; } }
 @media (max-width: 720px) { .review-diff-table--split { min-width: 560px; }.review-image-preview, .review-push-target { grid-template-columns: 1fr; } }
-.message-rewind-preview { display: grid; gap: 10px; }
+.message-rewind-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
+.message-rewind-preview > .modal__actions { margin-top: 4px; gap: 8px; }
+.message-rewind-preview > .modal__actions > .button { min-width: 0; padding-inline: 12px; }
 .rewind-file-paths { min-width: 0; max-height: min(240px, 30vh); overflow: auto; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-sunken); }
 .rewind-file-paths > li { padding: 6px 8px; font: var(--text-12)/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .rewind-file-paths > li + li { border-top: 1px solid var(--line); }

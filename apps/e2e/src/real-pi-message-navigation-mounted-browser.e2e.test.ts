@@ -192,8 +192,12 @@ mountedIt("lists the captured paths in a narrow real Pi message preview before r
 mountedIt("restores only the captured files of a retained real Pi prompt after native replacement", { timeout: 150_000 },
   () => verifyFileRewind(true));
 
-async function verifyFileRewind(retained: boolean): Promise<void> {
+mountedIt("rewinds a retained real Pi dialogue and all later captured files with one confirmation", { timeout: 180_000 },
+  () => verifyFileRewind(true, true));
+
+async function verifyFileRewind(retained: boolean, combined = false): Promise<void> {
   const paths = ["first/report.txt", "second/report.txt", "second/" + "long-name-".repeat(7) + "草稿.txt"];
+  const laterPath = "first/only-later.txt";
   let writeChanges: (() => Promise<void>) | undefined;
   const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!,
     providerResponder: async () => {
@@ -231,6 +235,7 @@ async function verifyFileRewind(retained: boolean): Promise<void> {
       return result.changeSets.find(row => row.runId === runId)!;
     };
     await send("Keep this earlier round.");
+    const keep = store.findVisibleSessionMessageOrigin({ sessionId, role: "user", includeRetainedContext: false })!;
     writeChanges = () => write("after");
     const captured = await send("Review the original paths.");
     writeChanges = undefined;
@@ -242,7 +247,12 @@ async function verifyFileRewind(retained: boolean): Promise<void> {
       expect(temporary.eventId).not.toBe(source.eventId);
       expect((await submit(manager.clients.operation, manager.connectionId,
         deleteSessionMessageMutation(sessionId, temporary.eventId, BigInt(binding.generation)))).state).toBe(OperationState.SUCCEEDED);
-      await send("Continue in the replacement session without editing files.");
+      if (combined) writeChanges = async () => {
+        await write("latest");
+        await writeFile(join(fixture.workspaceDirectory, laterPath), "later only");
+      };
+      await send(combined ? "Update these files again and create a fourth file." : "Continue in the replacement session without editing files.");
+      writeChanges = undefined;
       expect((await manager.clients.session.getSession({ sessionId })).session?.historyRewindAllowed).toBe(true);
     }
     const beforeRestore = store.getSession(sessionId).descriptor.binding;
@@ -266,14 +276,18 @@ async function verifyFileRewind(retained: boolean): Promise<void> {
       const bytes = request.postDataBuffer();
       if (bytes) submissions.push(fromBinary(SubmitOperationRequestSchema, bytes));
     });
+    const paired = page.waitForResponse(response => response.url() === fixture.baseUrl + "/joko.v1.ConnectionService/CompletePairing"
+      && response.request().method() === "POST");
     await page.goto(fixture.baseUrl + "/#/tasks/" + encodeURIComponent(sessionId));
     await pairMountedNode(page, fixture, "File rewind browser");
+    const auth = fromBinary(CompletePairingResponseSchema, await (await paired).body()).result!;
     const pane = page.locator('.session-pane[data-input-session-id="' + sessionId + '"]');
     const editor = pane.locator(".composer-rich-editor__content[contenteditable=true]");
     await editor.fill("Keep the unsent draft");
     const row = pane.locator('[data-user-msg-id="' + source.messageId + '"]');
     const preview = page.locator('[data-message-rewind-preview="true"]');
     const files = preview.getByRole("list", { name: "Captured workspace changes", exact: true });
+    const allFiles = preview.getByRole("list", { name: "Files from this message and later turns", exact: true });
     const open = async () => {
       await row.hover();
       await row.locator(".message-action-menu > summary").click();
@@ -281,11 +295,19 @@ async function verifyFileRewind(retained: boolean): Promise<void> {
       await files.waitFor();
       expect((await files.getByRole("listitem").allTextContents()).sort()).toEqual([...paths].sort());
       expect(await files.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+      if (combined) {
+        expect((await allFiles.getByRole("listitem").allTextContents()).sort()).toEqual([...paths, laterPath].sort());
+        expect(await allFiles.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+        expect(await preview.getByRole("button", { name: "Restore files only", exact: true }).isDisabled()).toBe(true);
+        expect(await preview.getByRole("button", { name: "Rewind dialogue and files", exact: true }).isEnabled()).toBe(true);
+      }
     };
     await open();
     await preview.getByRole("button", { name: "Cancel", exact: true }).click();
     expect(submissions.some(item => item.mutation?.payload.case === "executeWorkspaceRewind")).toBe(false);
-    expect(await read()).toEqual(paths.map(path => "after:" + path));
+    expect(submissions.some(item => item.mutation?.payload.case === "navigateSessionBranch")).toBe(false);
+    expect(await read()).toEqual(paths.map(path => (combined ? "latest:" : "after:") + path));
+    if (combined) expect(await readFile(join(fixture.workspaceDirectory, laterPath), "utf8")).toBe("later only");
     await page.setViewportSize({ width: 390, height: 900 });
     await closeCompactNavigationDrawer(page);
     const closeDetails = page.locator(".inspector-dock-group[data-edge]")
@@ -298,7 +320,39 @@ async function verifyFileRewind(retained: boolean): Promise<void> {
     if (process.env.RUNNER_TEMP) {
       const directory = join(process.env.RUNNER_TEMP, "joko-web-evidence", "message-navigation");
       await mkdir(directory, { recursive: true });
-      await page.screenshot({ path: join(directory, retained ? "rewind-retained-paths-narrow.png" : "rewind-captured-paths-narrow.png") });
+      await page.screenshot({ path: join(directory, combined ? "rewind-combined-paths-narrow.png"
+        : retained ? "rewind-retained-paths-narrow.png" : "rewind-captured-paths-narrow.png") });
+    }
+    if (combined) {
+      await preview.getByRole("button", { name: "Rewind dialogue and files", exact: true }).click();
+      const rewinds = () => submissions.filter(item => item.mutation?.payload.case === "navigateSessionBranch");
+      const operation = await waitFor(async () => {
+        const request = rewinds()[0];
+        return request && store.findOperation(request.operationId);
+      }, record => record?.status === "completed" || record?.status === "failed", "the combined rewind receipt", 75_000);
+      expect(operation).toMatchObject({ status: "completed" });
+      await preview.waitFor({ state: "hidden", timeout: 15_000 });
+      await row.waitFor({ state: "hidden" });
+      await pane.locator('[data-user-msg-id="' + keep.messageId + '"]').waitFor({ state: "visible" });
+      await expect.poll(() => editor.innerText()).toBe("Keep the unsent draft");
+      expect(rewinds()).toHaveLength(1);
+      const request = rewinds()[0]!, payload = request.mutation!.payload;
+      expect(request.mutation!.preconditions[0]?.expectedGeneration).toBe(BigInt(beforeRestore.generation));
+      expect(payload).toMatchObject({ case: "navigateSessionBranch", value: { sessionId, sourceMessageId: source.messageId,
+        sourceEventId: source.eventId, historyFileRestore: { workspaceId, changeSetId: captured.changeSetId, previewId: expect.stringMatching(/.+/) } } });
+      if (payload.case !== "navigateSessionBranch") throw new Error("Missing combined rewind RPC.");
+      expect(payload.value.target).toBeUndefined();
+      expect(payload.value.rebuildFromHistory).toBeUndefined();
+      expect((await fixture.clients(auth.authKey).operation.getOperation({ operationId: request.operationId })).operation).toMatchObject({
+        state: OperationState.SUCCEEDED, connectionId: auth.connection?.connectionId
+      });
+      expect(store.getSession(sessionId).descriptor.binding.generation).toBeGreaterThan(beforeRestore.generation);
+      expect(store.findVisibleSessionMessageOrigin({ sessionId, role: "user" })?.eventId).toBe(keep.eventId);
+      expect(submissions.some(item => item.mutation?.payload.case === "executeWorkspaceRewind" || item.mutation?.payload.case === "sendInput")).toBe(false);
+      expect(await read()).toEqual(paths.map(path => "before:" + path));
+      await expect(readFile(join(fixture.workspaceDirectory, laterPath))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(fixture.providerRequests).toHaveLength(providerCalls);
+      return;
     }
     await preview.getByRole("button", { name: "Restore files only", exact: true }).click();
     const restores = () => submissions.filter(item => item.mutation?.payload.case === "executeWorkspaceRewind");

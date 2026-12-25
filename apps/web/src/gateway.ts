@@ -5048,7 +5048,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   ): Promise<void> {
     if (options.expectedGeneration < 1n) throw new GatewayError("A source task generation is required for navigation.");
     if (options.historyRewind !== undefined) {
-      const { operationId, checkOnly, binding } = options.historyRewind;
+      const { operationId, checkOnly, binding, historyFileRestore } = options.historyRewind;
       const source = options.sourceMessage;
       const connectionId = this.#profile?.id;
       const session = this.#snapshot?.sessions.find(candidate => candidate.id === sessionId);
@@ -5062,7 +5062,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       }
       const scope = this.captureActionScope();
       const payload = { case: "navigateSessionBranch", value: { sessionId, sourceMessageId: source.messageId,
-        sourceEventId: source.eventId, rebuildFromHistory: true } } as const;
+        sourceEventId: source.eventId, ...(historyFileRestore ? { historyFileRestore } : { rebuildFromHistory: true }) } } as const;
       const preconditions = [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedGeneration: options.expectedGeneration }];
       const expected = create(OperationMutationSchema, { payload, preconditions });
       const verify = (receipt: Operation) => {
@@ -9850,15 +9850,22 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     throw new GatewayError("Workspace change-set history exceeded the safe pagination limit.");
   }
 
-  async previewWorkspaceRewind(workspaceId: string, changeSetId: string): Promise<WorkspaceRewindPreviewView> {
+  async previewWorkspaceRewind(workspaceId: string, changeSetId: string,
+    messageHistory?: Parameters<OrchestratorGateway["previewWorkspaceRewind"]>[2]): ReturnType<OrchestratorGateway["previewWorkspaceRewind"]> {
     const client = createClient(WorkspaceService, this.requireTransport());
-    const response = await client.previewWorkspaceRewind({ workspaceId, changeSetId }, this.#abort === undefined ? undefined : { signal: this.#abort.signal });
+    const response = await client.previewWorkspaceRewind({ workspaceId, changeSetId, messageHistory }, this.#abort === undefined ? undefined : { signal: this.#abort.signal });
     if (response.preview === undefined) throw new GatewayError("Orchestrator returned no rewind preview.");
     if (!response.preview.previewId.trim() || response.preview.workspaceId !== workspaceId || response.preview.changeSetId !== changeSetId
       || response.preview.diff !== undefined && response.preview.diff.workspaceId !== workspaceId) {
       throw new GatewayError("The rewind preview does not match the requested workspace and change set.");
     }
-    return mapWorkspaceRewindPreview(response.preview);
+    const history = response.historyPreview;
+    if (history && (!messageHistory || !history.previewId.trim() || history.previewId === response.preview.previewId
+      || history.workspaceId !== workspaceId || history.changeSetId !== changeSetId || history.dialogueOnlyAvailable
+      || history.diff && history.diff.workspaceId !== workspaceId)) {
+      throw new GatewayError("The history preview does not match the requested workspace and change set.");
+    }
+    return { ...mapWorkspaceRewindPreview(response.preview), ...(history ? { historyPreview: mapWorkspaceRewindPreview(history) } : {}) };
   }
 
   async executeWorkspaceRewind(workspaceId: string, previewId: string, changeSetId: string, dialogueOnly: boolean): Promise<void> {

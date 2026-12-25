@@ -938,6 +938,15 @@ message NavigateSessionBranchMutation {
   // both source IDs, with no native target, summary or edit-and-resend.
   // Presence keeps old native-navigation Operation body hashes unchanged.
   optional bool rebuild_from_history = 8;
+  // An explicit alternative to rebuild_from_history and native navigation.
+  // With neither a native target nor rebuild_from_history, older nodes reject
+  // this request instead of silently committing a dialogue-only rewind.
+  message HistoryFileRestore {
+    string workspace_id = 1;
+    string change_set_id = 2;
+    string preview_id = 3;
+  }
+  HistoryFileRestore history_file_restore = 9;
 }
 
 message StartReviewMutation {

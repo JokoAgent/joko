@@ -4853,9 +4853,9 @@ export function useAppController(): AppController {
     if (artifactGateway === undefined) return Promise.reject(new Error("Connect to Joko before reading workspace changes."));
     return artifactGateway.listWorkspaceChangeSets(workspaceId, sessionId);
   }, [artifactGateway]);
-  const previewWorkspaceRewind = useCallback<AppController["previewWorkspaceRewind"]>((workspaceId, changeSetId) => {
+  const previewWorkspaceRewind = useCallback<AppController["previewWorkspaceRewind"]>((workspaceId, changeSetId, history) => {
     if (artifactGateway === undefined) return Promise.reject(new Error("Connect to Joko before previewing workspace changes."));
-    return artifactGateway.previewWorkspaceRewind(workspaceId, changeSetId);
+    return artifactGateway.previewWorkspaceRewind(workspaceId, changeSetId, history);
   }, [artifactGateway]);
   const executeWorkspaceRewind = useCallback<AppController["executeWorkspaceRewind"]>((workspaceId, previewId, changeSetId, dialogueOnly) => {
     if (artifactGateway === undefined) return Promise.reject(new Error("Connect to Joko before restoring workspace changes."));

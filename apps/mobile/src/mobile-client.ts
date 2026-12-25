@@ -16355,10 +16355,22 @@ export class MobileClient {
         const changeSet = mobileMessageChangeSet(sets, controls.workspace.workspaceId, controls.sessionId, controls.source.runId,
           controls.source.rebuildFromHistory === true);
         if (changeSet) {
-          const files = await this.network.previewWorkspaceRewind(credential, controls.workspace.workspaceId, changeSet.changeSetId, operationSignal);
+          const args = [credential, controls.workspace.workspaceId, changeSet.changeSetId, operationSignal] as const;
+          const history = controls.source.rebuildFromHistory && controls.canDialogue && controls.workspace.trusted;
+          const files = history ? await this.network.previewWorkspaceRewind(...args, {
+            sessionId: controls.sessionId, sourceMessageId: controls.source.messageId, sourceEventId: eventId,
+            expectedGeneration: this.#selectedSession()!.nativeBinding!.runtimeGeneration
+          }) : await this.network.previewWorkspaceRewind(...args);
           if (!current()) return undefined;
           assertMobileWorkspaceRewindPreview(files, controls.workspace.workspaceId, changeSet.changeSetId);
-          preview = { controls, files };
+          const historyFiles = history ? files.historyPreview : undefined;
+          if (historyFiles) {
+            assertMobileWorkspaceRewindPreview(historyFiles, controls.workspace.workspaceId, changeSet.changeSetId);
+            if (historyFiles.previewId === files.previewId || historyFiles.dialogueOnlyAvailable || !historyFiles.inverseChanges.length) {
+              throw new Error("The file history confirmation is invalid.");
+            }
+          }
+          preview = { controls, files, ...(historyFiles ? { historyFiles } : {}) };
         }
       } catch {
         if (!current()) return undefined;
@@ -16370,28 +16382,32 @@ export class MobileClient {
     return preview;
   }
 
-  async commitTaskMessageRewind(preview: MobileMessageRewindPreview, mode: "dialogue" | "files", signal: AbortSignal): Promise<MobileMessageRewindResult> {
+  async commitTaskMessageRewind(preview: MobileMessageRewindPreview, mode: import("./mobile-message-rewind").MobileMessageRewindMode, signal: AbortSignal): Promise<MobileMessageRewindResult> {
     const original = preview.controls; const eventId = original.source.eventId;
     const controls = this.taskMessageRewindControls(eventId);
     if (signal.aborted || !this.#messageRewindPreviews.has(preview) || controls?.authorityKey !== original.authorityKey
-      || (mode === "dialogue" ? !controls.canDialogue : !controls.canFiles)) throw new Error("The message rewind preview changed. Open it again from the current message.");
-    const files = preview.files;
+      || (mode !== "files" && !controls.canDialogue) || (mode !== "dialogue" && !controls.canFiles)
+      || (mode === "combined" && (!controls.source.rebuildFromHistory || !controls.workspace?.trusted || !preview.historyFiles))) {
+      throw new Error("The message rewind preview changed. Open it again from the current message.");
+    }
+    const files = mode === "combined" ? preview.historyFiles : preview.files;
     const fileCurrent = (): boolean => files !== undefined && files.safety !== RewindSafety.BLOCKED
       && mobileWorkspaceRewindExpiresAt(files) > this.now();
-    if (mode === "files" && !fileCurrent()) throw new Error("The Workspace rewind preview is blocked or expired. Open a new preview.");
+    if (mode !== "dialogue" && !fileCurrent()) throw new Error("The Workspace rewind preview is blocked or expired. Open a new preview.");
     const credential = this.#ready(); const epoch = this.#epoch; const profileId = this.#activeProfileId!;
     const session = this.#selectedSession()!; const operationId = this.newId(); const identity = { profileId, sessionId: session.sessionId };
     const serviceGeneration = this.#state.owner!.generation;
-    const history = mode === "dialogue" && controls.source.rebuildFromHistory === true;
+    const history = mode !== "files" && controls.source.rebuildFromHistory === true;
     const current = (): boolean => !signal.aborted && this.#current(epoch) && this.#foreground && this.#credential === credential
       && this.#state.status === "connected" && this.#state.selectedId === session.sessionId
       && this.#selectedSession()?.backendId === session.backendId && this.#selectedSession()?.targetId === session.targetId;
     const dispatchCurrent = (): boolean => current() && this.taskMessageRewindControls(eventId)?.authorityKey === original.authorityKey
-      && mobileMessageRewindIdle(this.#selectedSession()!, this.#state.detail!) && (mode !== "files" || fileCurrent());
+      && mobileMessageRewindIdle(this.#selectedSession()!, this.#state.detail!) && (mode === "dialogue" || fileCurrent())
+      && (mode !== "combined" || this.taskMessageRewindControls(eventId)?.workspace?.trusted === true);
     this.#assertNoPendingRuntimeControl(session.sessionId);
     const action = this.#claimMutation(); let retained = false;
     try {
-      if (mode === "dialogue") {
+      if (mode !== "files") {
         if (!this.composerDrafts) throw new Error("Retained task drafts are unavailable on this mobile client.");
         await this.composerDrafts.flush(identity);
         if (!dispatchCurrent()) return { kind: "retired" };
@@ -16403,15 +16419,17 @@ export class MobileClient {
       }
       const mutation = create(OperationMutationSchema, {
         preconditions: [this.#sessionRuntimePrecondition(session)],
-        payload: mode === "dialogue" ? { case: "navigateSessionBranch", value: create(NavigateSessionBranchMutationSchema, {
-          sessionId: session.sessionId, ...(history ? { rebuildFromHistory: true } : { target: controls.source.target! }),
+        payload: mode !== "files" ? { case: "navigateSessionBranch", value: create(NavigateSessionBranchMutationSchema, {
+          sessionId: session.sessionId, ...(mode === "combined" ? { historyFileRestore: {
+            workspaceId: controls.workspace!.workspaceId, previewId: files!.previewId, changeSetId: files!.changeSetId
+          } } : history ? { rebuildFromHistory: true } : { target: controls.source.target! }),
           sourceMessageId: controls.source.messageId, sourceEventId: eventId
         }) } : { case: "executeWorkspaceRewind", value: create(ExecuteWorkspaceRewindMutationSchema, {
           workspaceId: controls.workspace!.workspaceId, previewId: files!.previewId, changeSetId: files!.changeSetId,
           confirmFileRestore: true, allowDialogueOnly: false
         }) }
       });
-      const receipt = { kind: mode === "dialogue" ? "session-rewind" as const : "workspace-rewind" as const,
+      const receipt = { kind: mode !== "files" ? "session-rewind" as const : "workspace-rewind" as const,
         sessionId: session.sessionId, eventId, backendId: session.backendId, targetId: session.targetId,
         sourceGeneration: session.nativeBinding!.runtimeGeneration.toString(),
         ...(history ? { historyRewind: { messageId: controls.source.messageId,
@@ -16433,13 +16451,13 @@ export class MobileClient {
         catch (error) { cleanupError = message(error); }
       }
       if (!result.accepted) {
-        if (mode === "files" && result.operation === undefined && !fileCurrent()) {
+        if (mode !== "dialogue" && result.operation === undefined && !fileCurrent()) {
           throw new Error("The Workspace rewind preview is blocked or expired. Open a new preview.");
         }
         return { kind: "rejected" };
       }
       this.#messageRewindPreviews.delete(preview);
-      if (mode === "dialogue") this.#clearHistory();
+      if (mode !== "files") this.#clearHistory();
       await this.refresh();
       if (cleanupError && this.#foreground && this.#activeProfileId === profileId) this.#set({ error: cleanupError });
       return this.#foreground && this.#activeProfileId === profileId && this.#state.selectedId === session.sessionId
@@ -20926,13 +20944,14 @@ export class MobileClient {
       const request = mutation?.payload.case === "navigateSessionBranch" ? mutation.payload.value : undefined;
       if (pending.historyRewind) {
         return !this.#joinedTask && !pending.taskJoinId && operation.operationId === pending.operationId
-          && operation.connectionId === pending.connectionId && !!mutation && request?.rebuildFromHistory === true
+          && operation.connectionId === pending.connectionId && !!mutation && !!request && !request.target
+          && (request.historyFileRestore ? request.rebuildFromHistory === undefined : request.rebuildFromHistory === true)
           && request.sessionId === pending.sessionId && request.sourceEventId === pending.eventId
           && request.sourceMessageId === pending.historyRewind.messageId
           && mutation.preconditions[0]?.expectedGeneration.toString() === pending.sourceGeneration
           && bytesToHex(sha256(toBinary(OperationMutationSchema, mutation))) === pending.historyRewind.mutationDigest;
       }
-      if (request?.rebuildFromHistory) return false;
+      if (request?.rebuildFromHistory || request?.historyFileRestore) return false;
     }
     if (pending.taskJoinId !== undefined) {
       if (this.#joinedTask?.source.joined.joinId !== pending.taskJoinId) return false;

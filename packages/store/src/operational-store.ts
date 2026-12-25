@@ -24797,6 +24797,7 @@ function nativeNavigationOperationSession(operation: OperationRecord): string | 
   const value = payload !== undefined && isRecord(payload["value"]) ? payload["value"] : undefined;
   if (operation.kind === "navigate_session" && typeof body?.["sourceSessionId"] === "string") return body["sourceSessionId"];
   if ((operation.kind === "navigateSessionBranch" && payload?.["case"] === "navigateSessionBranch" && value?.["rebuildFromHistory"] !== true
+    && value?.["historyFileRestore"] === undefined
     || operation.kind === "sendInput" && payload?.["case"] === "sendInput" && isRecord(value?.["messageEdit"]))
     && typeof value?.["sessionId"] === "string") return value["sessionId"];
   return undefined;

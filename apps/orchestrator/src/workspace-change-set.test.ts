@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { renameSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   WorkspaceChangeSetService,
+  type HistoryRewindScope,
   type RewindPreviewRecord,
   type WorkspaceBaseline,
   type WorkspaceChangeSetRecord,
@@ -18,6 +20,8 @@ class MemoryRepository implements WorkspaceSnapshotRepository {
   readonly previews = new Map<string, RewindPreviewRecord>();
   readonly consumed = new Set<string>();
   onConsume: (() => Promise<void>) | undefined;
+  historyCommitState?: WorkspaceSnapshotRepository["historyCommitState"];
+  recordHistoryCompensation?: WorkspaceSnapshotRepository["recordHistoryCompensation"];
   async putBaseline(value: WorkspaceBaseline): Promise<void> { this.baselines.set(value.id, value); }
   async getBaseline(id: string): Promise<WorkspaceBaseline | undefined> { return this.baselines.get(id); }
   async listBaselines(): Promise<readonly WorkspaceBaseline[]> { return [...this.baselines.values()]; }
@@ -41,6 +45,203 @@ function rewindJournalPath(snapshotDirectory: string, previewId: string): string
 }
 
 describe("WorkspaceChangeSetService", () => {
+  async function historyFixture() {
+    const root = await mkdtemp(join(tmpdir(), "joko-rewind-history-"));
+    const snapshots = await mkdtemp(join(tmpdir(), "joko-rewind-journal-"));
+    const repository = new MemoryRepository();
+    const options = { snapshotDirectory: snapshots, repository };
+    const service = new WorkspaceChangeSetService(options);
+    await service.initialize();
+    const file = (name: string) => join(root, name);
+    await writeFile(file("a"), "before");
+    await writeFile(file("b"), "deleted");
+    const first = await service.captureBaseline("ws", root);
+    await writeFile(file("a"), "middle");
+    await rm(file("b"));
+    await writeFile(file("ephemeral"), "temporary");
+    const initial = await service.captureChangeSet(first.id, "task", "first");
+    const last = await service.captureBaseline("ws", root);
+    await writeFile(file("a"), "after");
+    await writeFile(file("c"), "created");
+    await rm(file("ephemeral"));
+    const final = await service.captureChangeSet(last.id, "task", "last");
+    await writeFile(file("unrelated"), "user edit");
+    const scope: HistoryRewindScope = { sessionId: "task", workspaceRoot: first.workspaceRoot, workspaceId: "ws",
+      fence: "original-fence", runs: [initial, final].map(row => ({ runId: row.runId, changeSetId: row.id, baselineId: row.baselineId })) };
+    const { preview, changeSet } = (await service.previewHistoryRewind(scope))!;
+    const read = async () => Object.fromEntries(await Promise.all((await readdir(root)).map(async name => [name, await readFile(file(name), "utf8")])));
+    return { scope, preview, changeSet, service, repository, options, file, read, snapshots, initial, final,
+      dispose: () => Promise.all([root, snapshots].map(path => rm(path, { recursive: true, force: true }))) };
+  }
+
+  it("binds a single-use history preview to every original run and commits their net file changes together", async () => {
+    const f = await historyFixture();
+    const { preview, service, scope } = f;
+    try {
+      expect(preview.safe).toBe(true);
+      expect(f.changeSet.changes.map(row => [row.path, row.kind])).toEqual([["a", "updated"], ["b", "deleted"], ["c", "created"]]);
+      await expect(service.applyRewind(preview.id)).rejects.toThrow("combined history");
+      await expect(service.consumeDialogueOnlyRewind(preview.id)).rejects.toThrow("combined history");
+      const commit = vi.fn(() => "committed");
+      for (const other of [{ ...scope, fence: "replaced" }, { ...scope, runs: scope.runs.slice(0, 1) }]) {
+        await expect(service.commitHistoryRewind(preview.id, "wrong", other, () => {}, commit)).rejects.toThrow("stale");
+      }
+      const filesOnly = await service.previewRewind(f.final.id);
+      await expect(service.commitHistoryRewind(filesOnly.id, "wrong", scope, () => {}, commit)).rejects.toThrow("stale");
+      expect(commit).not.toHaveBeenCalled();
+      await expect(service.commitHistoryRewind(preview.id, "operation", scope, () => {}, commit)).resolves.toBe("committed");
+      expect(await f.read()).toEqual({ a: "before", b: "deleted", unrelated: "user edit" });
+      await expect(service.commitHistoryRewind(preview.id, "another", scope, () => {}, commit)).rejects.toThrow();
+      await expect(service.applyRewind(preview.id)).rejects.toThrow("combined history");
+      expect(commit).toHaveBeenCalledOnce();
+    } finally { await f.dispose(); }
+  });
+
+  it.each(["transaction", "permission", "missing blob"] as const)("compensates a combined rewind after a late %s failure", async failure => {
+    const f = await historyFixture();
+    try {
+      if (failure === "missing blob") await rm(f.changeSet.changes[1]!.before!.blobPath);
+      let checked = 0;
+      const commit = vi.fn(() => { throw new Error("Store admission changed"); });
+      await expect(f.service.commitHistoryRewind(f.preview.id, "operation", f.scope, () => {
+        if (failure === "permission" && ++checked === 7) throw new Error("revoked");
+      }, commit)).rejects.toMatchObject({ publicError: { stateMayHaveChanged: false } });
+      expect(commit).toHaveBeenCalledTimes(failure === "transaction" ? 1 : 0);
+      expect(await f.read()).toEqual({ a: "after", c: "created", unrelated: "user edit" });
+      await new WorkspaceChangeSetService(f.options).initialize();
+      await expect(f.service.applyRewind(f.preview.id)).rejects.toThrow();
+      expect(await f.read()).toEqual({ a: "after", c: "created", unrelated: "user edit" });
+    } finally { await f.dispose(); }
+  });
+
+  it.each(["committed", "uncommitted", "unknown"] as const)("recovers interrupted file staging only against the original %s history receipt", async state => {
+    const f = await historyFixture();
+    try {
+      const { preview, service, repository, scope } = f;
+      const recovered = repository.recordHistoryCompensation = vi.fn();
+      const receipt = repository.historyCommitState = vi.fn((operationId, previewId) =>
+        operationId === "original" && previewId === preview.id && state !== "unknown" ? state : undefined);
+      // Interrupt immediately after the synchronous Store decision, leaving
+      // the persisted entries and their real original inodes for startup.
+      const interrupted = service as unknown as { finishHistoryJournal(): Promise<boolean> };
+      vi.spyOn(interrupted, "finishHistoryJournal").mockRejectedValue(new Error("Service stopped"));
+      const operation = service.commitHistoryRewind(preview.id, "original", scope, () => {}, () => {
+        if (state !== "committed") throw new Error("Store transaction interrupted");
+        return "committed";
+      });
+      if (state === "committed") await expect(operation).resolves.toBe("committed");
+      else await expect(operation).rejects.toThrow("Service stopped");
+      expect(await readFile(f.file("a"), "utf8")).toBe("before");
+      expect(Object.keys(await f.read()).some(name => name.endsWith(".bak"))).toBe(true);
+      receipt.mockClear();
+      await new WorkspaceChangeSetService(f.options).initialize();
+      expect(receipt).toHaveBeenCalledExactlyOnceWith("original", preview.id);
+      const status = JSON.parse(await readFile(rewindJournalPath(f.snapshots, preview.id), "utf8")).status;
+      if (state === "committed") {
+        expect(status).toBe("succeeded");
+        expect(await f.read()).toEqual({ a: "before", b: "deleted", unrelated: "user edit" });
+      } else if (state === "uncommitted") {
+        expect(status).toBe("compensated");
+        expect(recovered).toHaveBeenCalledExactlyOnceWith("original", preview.id);
+        expect(await f.read()).toEqual({ a: "after", c: "created", unrelated: "user edit" });
+      } else {
+        expect(status).toBe("outcome_unknown");
+        expect(Object.keys(await f.read()).some(name => name.endsWith(".bak"))).toBe(true);
+        expect(await readFile(f.file("a"), "utf8")).toBe("before");
+      }
+      if (state !== "uncommitted") expect(recovered).not.toHaveBeenCalled();
+      const after = await f.read();
+      const restarted = new WorkspaceChangeSetService(f.options);
+      await restarted.initialize();
+      await expect(restarted.applyRewind(preview.id)).rejects.toThrow();
+      expect(await f.read()).toEqual(after);
+    } finally { await f.dispose(); }
+  });
+
+  it.each(["edit", "same bytes"] as const)("keeps a later editor's %s and compensates independent history paths", async replacement => {
+    const f = await historyFixture();
+    try {
+      await expect(f.service.commitHistoryRewind(f.preview.id, "original", f.scope, () => {}, () => {
+        if (replacement === "same bytes") renameSync(f.file("a"), f.file("other"));
+        writeFileSync(f.file("a"), replacement === "edit" ? "manual" : "before");
+        throw new Error("Store transaction interrupted");
+      })).rejects.toMatchObject({ publicError: { stateMayHaveChanged: true } });
+      const files = await f.read();
+      expect(files).toMatchObject({ a: replacement === "edit" ? "manual" : "before", c: "created", unrelated: "user edit" });
+      expect(files.b).toBeUndefined();
+      expect(Object.entries(files).filter(([name]) => name.endsWith(".bak")).map(([, bytes]) => bytes)).toEqual(["after"]);
+      expect(Object.keys(files).some(name => name.endsWith(".tmp"))).toBe(false);
+      await new WorkspaceChangeSetService(f.options).initialize();
+      expect(await f.read()).toEqual(files);
+    } finally { await f.dispose(); }
+  });
+
+  it("rejects a replaced restore blob and an expired confirmation before adopting a replacement", async () => {
+    const f = await historyFixture();
+    try {
+      const [row, other] = f.initial.changes;
+      const commit = vi.fn();
+      f.repository.changes.set(f.initial.id, { ...f.initial, changes: [
+        { ...row!, before: { ...other!.before!, path: row!.path } }, ...f.initial.changes.slice(1)
+      ] });
+      await expect(f.service.commitHistoryRewind(f.preview.id, "one", f.scope, () => {}, commit)).rejects.toMatchObject({
+        publicError: { code: "HISTORY_REWIND_STALE", stateMayHaveChanged: false }
+      });
+      f.repository.changes.set(f.initial.id, f.initial);
+      f.repository.previews.set(f.preview.id, { ...f.preview, expiresAt: 0 });
+      await expect(f.service.checkHistoryRewind(f.preview.id, f.scope)).rejects.toThrow("stale");
+      await expect(f.service.commitHistoryRewind(f.preview.id, "two", f.scope, () => {}, commit)).rejects.toThrow("stale");
+      expect(f.repository.consumed.size).toBe(0);
+      expect(commit).not.toHaveBeenCalled();
+      expect(await f.read()).toEqual({ a: "after", c: "created", unrelated: "user edit" });
+    } finally { await f.dispose(); }
+  });
+
+  it.each([false, true])("rolls back only directories created by the history rewind, preserving external files (%s)", async edited => {
+    const f = await historyFixture();
+    try {
+      const dir = f.file("nested");
+      await mkdir(join(dir, "deep"), { recursive: true });
+      await writeFile(join(dir, "deep", "first"), "original");
+      await writeFile(join(dir, "deep", "second"), "original");
+      const baseline = await f.service.captureBaseline("ws", f.scope.workspaceRoot);
+      await rm(dir, { recursive: true });
+      const deleted = await f.service.captureChangeSet(baseline.id, "task", "removed");
+      const scope = { ...f.scope, runs: [{ runId: "removed", changeSetId: deleted.id, baselineId: baseline.id }] };
+      const { preview } = (await f.service.previewHistoryRewind(scope))!;
+      const commit = vi.fn(() => {
+        if (edited) writeFileSync(join(dir, "external"), "manual");
+        throw new Error("transaction");
+      });
+      await expect(f.service.commitHistoryRewind(preview.id, "operation", scope, () => {}, commit)).rejects.toMatchObject({
+        publicError: { stateMayHaveChanged: false }
+      });
+      expect(commit).toHaveBeenCalledOnce();
+      if (edited) {
+        expect(await readdir(dir)).toEqual(["external"]);
+        expect(await readFile(join(dir, "external"), "utf8")).toBe("manual");
+      } else await expect(readdir(dir)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { await f.dispose(); }
+  });
+
+  it("refuses a history gap, a missing run and a same-byte replacement after confirmation", async () => {
+    const f = await historyFixture();
+    try {
+      const row = f.final.changes[0]!;
+      f.repository.changes.set(f.final.id, { ...f.final, changes: [{ ...row, before: f.initial.changes[1]!.before }] });
+      await expect(f.service.previewHistoryRewind(f.scope)).rejects.toThrow("between");
+      f.repository.changes.delete(f.final.id);
+      await expect(f.service.previewHistoryRewind(f.scope)).rejects.toThrow("complete");
+      f.repository.changes.set(f.final.id, f.final);
+      await rename(f.file("a"), f.file("other"));
+      await writeFile(f.file("a"), "after");
+      const commit = vi.fn();
+      await expect(f.service.commitHistoryRewind(f.preview.id, "operation", f.scope, () => {}, commit)).rejects.toThrow("identity");
+      expect(commit).not.toHaveBeenCalled();
+      expect(await f.read()).toEqual({ a: "after", other: "after", c: "created", unrelated: "user edit" });
+    } finally { await f.dispose(); }
+  });
+
   it("keeps another workspace's captured blob alive while its baseline receipt is still committing", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-workspace-capture-"));
     const snapshots = await mkdtemp(join(tmpdir(), "joko-snapshot-collection-"));

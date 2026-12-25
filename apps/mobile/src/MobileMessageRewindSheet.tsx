@@ -7,7 +7,7 @@ import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { mobileWorkspaceRewindExpiresAt, type MobileMessageRewindControls, type MobileMessageRewindPreview,
-  type MobileMessageRewindResult } from "./mobile-message-rewind";
+  type MobileMessageRewindMode, type MobileMessageRewindResult } from "./mobile-message-rewind";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 export function MobileMessageRewindSheet({ visible, controls, busy, colors, locale, onClose, onLoad, onCommit, onCheckOperation, onError }: {
@@ -15,7 +15,7 @@ export function MobileMessageRewindSheet({ visible, controls, busy, colors, loca
   readonly colors: MobileInteractionSheetColors; readonly locale: MobileSupportedLocale;
   readonly onClose: () => void;
   readonly onLoad: (key: string, eventId: string, signal: AbortSignal) => Promise<MobileMessageRewindPreview | undefined>;
-  readonly onCommit: (preview: MobileMessageRewindPreview, mode: "dialogue" | "files", signal: AbortSignal) => Promise<MobileMessageRewindResult>;
+  readonly onCommit: (preview: MobileMessageRewindPreview, mode: MobileMessageRewindMode, signal: AbortSignal) => Promise<MobileMessageRewindResult>;
   readonly onCheckOperation: () => Promise<boolean>; readonly onError: (message: string) => void;
 }) {
   const [owner, setOwner] = useState<string>();
@@ -65,16 +65,20 @@ export function MobileMessageRewindSheet({ visible, controls, busy, colors, loca
     return () => { controller.abort(); if (request.current?.controller === controller) request.current = undefined; };
   }, [active, controls?.authorityKey, retry]);
   const expires = preview?.files ? mobileWorkspaceRewindExpiresAt(preview.files) : undefined;
+  const historyFiles = controls?.source.rebuildFromHistory && controls.workspace?.trusted ? preview?.historyFiles : undefined;
+  const historyExpires = historyFiles && mobileWorkspaceRewindExpiresAt(historyFiles);
   useEffect(() => {
-    if (expires === undefined || expires <= Date.now()) return;
-    const timer = setTimeout(() => setExpirationClock((value) => value + 1), Math.min(expires - Date.now() + 1, 2_147_483_647));
-    return () => clearTimeout(timer);
-  }, [expires]);
+    const timers = [expires, historyExpires].flatMap(time => time === undefined || time <= Date.now() ? [] :
+      [setTimeout(() => setExpirationClock(value => value + 1), Math.min(time - Date.now() + 1, 2_147_483_647))]);
+    return () => timers.forEach(timer => clearTimeout(timer));
+  }, [expires, historyExpires]);
 
-  const confirm = async (mode: "dialogue" | "files"): Promise<void> => {
+  const confirm = async (mode: MobileMessageRewindMode): Promise<void> => {
+    const plan = mode === "combined" ? historyFiles : preview?.files;
     if (!active || !preview || preview.controls.authorityKey !== controls?.authorityKey || busy || request.current
-      || phase !== "ready" || (mode === "dialogue" ? !controls.canDialogue
-        : !controls.canFiles || !preview.files || preview.files.safety === RewindSafety.BLOCKED || expires! <= Date.now())) return;
+      || phase !== "ready" || mode !== "files" && !controls.canDialogue
+      || mode !== "dialogue" && (!controls.canFiles || !plan || plan.safety === RewindSafety.BLOCKED
+        || mobileWorkspaceRewindExpiresAt(plan) <= Date.now())) return;
     const controller = new AbortController(); request.current = { controller, kind: "commit" }; setPhase("committing");
     try {
       const result = await callbacks.current.onCommit(preview, mode, controller.signal);
@@ -100,6 +104,7 @@ export function MobileMessageRewindSheet({ visible, controls, busy, colors, loca
     <Text style={[styles.buttonText, { color: mobileAccentInk }]}>{label}</Text>
   </Pressable>;
   const files = preview?.files; const expired = expires !== undefined && expires <= Date.now();
+  const historyExpired = historyExpires !== undefined && historyExpires <= Date.now();
   const history = controls?.source.rebuildFromHistory === true;
   const ready = phase === "ready" && !busy && preview?.controls.authorityKey === controls?.authorityKey;
   return <Modal visible={active} animationType="slide" onRequestClose={close}>
@@ -116,11 +121,17 @@ export function MobileMessageRewindSheet({ visible, controls, busy, colors, loca
           phase === "unknown" ? "rewind.unknown" : preview ? "rewind.failed" : "rewind.previewFailed")}</Text>}
         {preview?.fileError && <Text accessibilityLiveRegion="polite" style={{ color: colors.negative }}>{mobileMessage(locale, "rewind.previewFailed")}</Text>}
         {phase !== "loading" && !files && !preview?.fileError && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "rewind.filesUnavailable")}</Text>}
-        {files && <View style={styles.section}>
+        {[files, historyFiles].map((files, index) => {
+          if (!files) return null;
+          const expires = mobileWorkspaceRewindExpiresAt(files), expired = expires <= Date.now();
+          return <View style={styles.section} key={files.previewId}>
+          {historyFiles && <Text accessibilityRole="header" style={[styles.heading, { color: colors.ink }]}>
+            {mobileMessage(locale, index === 0 ? "rewind.currentFiles" : "rewind.tailFiles")}
+          </Text>}
           <Text style={[styles.body, { color: files.safety === RewindSafety.SAFE && !expired ? colors.muted : colors.negative }]}>{mobileMessage(locale,
             expired ? "rewind.expired" : files.safety === RewindSafety.BLOCKED ? "rewind.blocked"
               : files.safety === RewindSafety.REQUIRES_CONFIRMATION ? "rewind.confirmation" : "rewind.safe")}</Text>
-          <Text style={{ color: colors.muted }}>{mobileMessage(locale, "rewind.expires", { time: new Date(expires!).toLocaleString(locale) })}</Text>
+          <Text style={{ color: colors.muted }}>{mobileMessage(locale, "rewind.expires", { time: new Date(expires).toLocaleString(locale) })}</Text>
           <Text accessibilityRole="header" style={[styles.heading, { color: colors.ink }]}>{mobileMessage(locale, "rewind.changes", { count: files.inverseChanges.length })}</Text>
           {!files.inverseChanges.length && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "rewind.noChanges")}</Text>}
           {files.inverseChanges.map((change, index) => <Text selectable key={`${change.relativePath}:${index}`} style={[styles.path, { color: colors.ink }]}>{mobileMessage(locale,
@@ -131,10 +142,13 @@ export function MobileMessageRewindSheet({ visible, controls, busy, colors, loca
           {files.gaps.map((gap, index) => <Text selectable key={`gap:${index}`} style={[styles.body, { color: colors.negative }]}>{gap.relativePath}{gap.relativePath ? " · " : ""}{gap.explanation}</Text>)}
           {files.conflicts.length > 0 && <Text accessibilityRole="header" style={[styles.heading, { color: colors.ink }]}>{mobileMessage(locale, "rewind.conflicts", { count: files.conflicts.length })}</Text>}
           {files.conflicts.map((conflict, index) => <Text selectable key={`conflict:${index}`} style={[styles.body, { color: colors.negative }]}>{conflict.relativePath}{" · "}{conflict.explanation}</Text>)}
-        </View>}
+        </View>;
+        })}
         {button(mobileMessage(locale, "rewind.dialogue"), () => void confirm("dialogue"), !ready || !controls?.canDialogue)}
         {button(mobileMessage(locale, "rewind.files"), () => void confirm("files"), !ready || !controls?.canFiles || !files || files.safety === RewindSafety.BLOCKED || expired)}
-        {(phase === "failed" || phase === "ready" && (preview?.fileError || expired)) && button(mobileMessage(locale, "common.refresh"), () => setRetry((value) => value + 1), busy)}
+        {historyFiles && button(mobileMessage(locale, "rewind.combined"), () => void confirm("combined"),
+          !ready || !controls?.canFiles || !controls.canDialogue || historyFiles.safety === RewindSafety.BLOCKED || historyExpired)}
+        {(phase === "failed" || phase === "ready" && (preview?.fileError || expired || historyExpired)) && button(mobileMessage(locale, "common.refresh"), () => setRetry((value) => value + 1), busy)}
         {phase === "unknown" && button(mobileMessage(locale, "receipt.check"), () => void check(), busy)}
         {button(mobileMessage(locale, "common.close"), close)}
       </ScrollView>

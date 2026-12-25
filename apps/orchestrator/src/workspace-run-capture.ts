@@ -392,6 +392,19 @@ function referenceKey(runId: string): string {
   return `workspace_capture.${runId}`;
 }
 
+/** Rewinds may only consume the output of the originally accepted prompt.
+ * A private capture can also exist for an overlapping or unaccepted run. */
+export function historyRunCapture(store: OperationalStore, sessionId: string, runId: string, workspaceId: string) {
+  const seal = store.findSetting<RunOutputSeal>("session", sessionId, outputSealKey(runId))?.value;
+  const reference = store.findSetting<RunCaptureReference>("session", sessionId, referenceKey(runId))?.value;
+  if (seal?.state !== "ready" || seal.version !== 1 || seal.sessionId !== sessionId || seal.runId !== runId
+    || !seal.queueItemId || seal.changeSetId !== stableChangeSetId(runId) || reference?.workspaceId !== workspaceId
+    || reference.changeSetId !== seal.changeSetId || !store.hasVisibleWorkspaceDiff(sessionId, reference.changeSetId)) return undefined;
+  const queue = store.getQueueItem(seal.queueItemId);
+  if (queue.sessionId !== sessionId || queue.runId !== runId || queue.backendAcceptedAt === undefined) return undefined;
+  return { queue, capture: { runId, changeSetId: reference.changeSetId, baselineId: reference.baselineId } };
+}
+
 function outputSealKey(runId: string): string { return `workspace_output_seal.${runId}`; }
 
 function stableChangeSetId(runId: string): string {
