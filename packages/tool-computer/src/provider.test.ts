@@ -586,6 +586,85 @@ describe("isStaleComputerTransportError", () => {
 });
 
 describe("public computer automation surface", () => {
+  it("publishes markdown and links once without losing password metadata or click targets", async () => {
+    const target = { pid: 7, window_id: 3 };
+    let reads = 0;
+    const connection = new FakeConnection({ callTool: async name => {
+      if (name !== "get_window_state") return { structuredContent: { effect: "confirmed",
+        summary: "Selected nearest AXRow for [3] AXTextField. confirmed AXSelected=true.",
+        next_call: { tool: "get_window_state" } } };
+      const id = "s0000000" + ++reads;
+      const data = { ...target, snapshot_id: id, tree_markdown: reads > 2 ? " " : "[1] Link\n[2] Password",
+        elements: [
+          { element_index: 1, element_token: id + ":1", url: "https://example.test/page", name: "redundant link name" },
+          { element_index: 2, element_token: id + ":2", url: "", role: "AXSecureTextField" },
+          { element_index: 2.5, url: "invalid" }
+        ] };
+      return { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] };
+    } });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    try {
+      const fence = await provider.openSession("window-markdown");
+      const first = await provider.callTool(fence, "get_window_state", target);
+      const links = [{ element_index: 1, url: "https://example.test/page" }];
+      expect(first.structuredContent).toMatchObject({ links, tree_markdown: expect.stringContaining("[1] Link") });
+      expect(JSON.stringify(first)).not.toContain("redundant link name");
+      const snapshot_id = first.structuredContent?.["snapshot_id"];
+      await expect(provider.callTool(fence, "set_value", { ...target, snapshot_id, element_index: 2, value: "private" }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
+      const click = await provider.callTool(fence, "click", { ...target, snapshot_id, element_index: 1, observe: {} });
+      expect(click.structuredContent).toMatchObject({ outcome: { status: "unknown" },
+        hint: expect.stringMatching(/selection.*double_click.*observation.*snapshot_id/i),
+        observation: { ok: true, data: { links } } });
+      expect(JSON.stringify(click)).not.toMatch(/redundant link name|next_call/);
+      expect(connection.callRequests.map(c => c.name)).toEqual(["get_window_state", "click", "get_window_state"]);
+      const plain = await provider.callTool(fence, "get_window_state", target);
+      expect(plain.structuredContent?.["elements"]).toHaveLength(3);
+    } finally { await provider.closeAll(); }
+  });
+
+  it.each(["mouse", "touch", "confirmed touch"] as const)(
+    "replaces automatic foreground advice and explains an unconfirmed touch drag (%s)", async mode => {
+      const target = { pid: 7, window_id: 3 };
+      const route = mode === "mouse" ? "SendInput" : "synthetic-pen injection";
+      const effect = mode === "confirmed touch" ? "confirmed" : "unverifiable";
+      const retry = 'retry with delivery_mode:"foreground" if nothing changed';
+      const connection = new FakeConnection({ callTool: async name => name === "get_window_state"
+        ? { structuredContent: { ...target, elements: [] } }
+        : { structuredContent: { effect, summary: "Sent via " + route + " and " + retry + ".",
+          hint: "Check the target or " + retry + ". Send known next actions in one run_steps call here." } }
+      });
+      const provider = new UndecoratedComputerToolProvider({ platform: "linux", connectionFactory: connectionHarness([connection]).factory });
+      try {
+        const fence = await provider.openSession("pointer-advice");
+        const result = await provider.callTool(fence, "drag", { ...target, from_x: 1, from_y: 1, to_x: 12, to_y: 2 });
+        expect(result.structuredContent).toMatchObject({ summary: "Sent via " + route + ".",
+          hint: expect.stringMatching(/Check the target\..*run_steps.*pid.*7.*window_id.*3/) });
+        const hint = String(result.structuredContent?.["hint"]);
+        expect(hint.includes("touch")).toBe(mode === "touch");
+        expect(hint).toContain("set_value");
+        expect(JSON.stringify(result)).not.toContain("if nothing changed");
+        expect(connection.callRequests.filter(c => c.name === "drag")).toHaveLength(1);
+      } finally { await provider.closeAll(); }
+    }
+  );
+
+  it("keeps the driver observation without prompting to open another batch inside a batch", async () => {
+    const connection = new FakeConnection({ callTool: async () => ({ structuredContent: {
+      ok: true, effect: "confirmed", hint: "Dialog opened. Send known next actions in one run_steps call now."
+    } }) });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    try {
+      const fence = await provider.openSession("batch-hints");
+      const result = await provider.callTool(fence, "run_steps", { pid: 7, window_id: 3, steps: [
+        { tool: "click", args: { x: 1, y: 1 } }, { tool: "press_key", args: { key: "return" } }
+      ] });
+      expect(JSON.stringify(result)).toContain("Dialog opened.");
+      expect(JSON.stringify(result)).not.toContain("Send known next actions");
+      expect(connection.callRequests.map(call => call.name)).toEqual(["click", "press_key"]);
+    } finally { await provider.closeAll(); }
+  });
+
   it("inherits only the exact window's last explicit scope and publishes usable fresh element references", async () => {
     let reads = 0;
     const connection = new FakeConnection({ callTool: async (name, args) => {
@@ -2639,7 +2718,7 @@ describe("public computer automation surface", () => {
             }
           };
         }
-        return { structuredContent: { ok: true, effect: "unverifiable" } };
+        return { structuredContent: { ok: true, effect: "unverifiable", next_call: { tool: "get_window_state" } } };
       }
     });
 
@@ -2686,6 +2765,8 @@ describe("public computer automation surface", () => {
         snapshot_id: snapId
       });
       expect((clicked.structuredContent?.["postcheck"] as { data: object }).data).not.toHaveProperty("elements");
+      expect(clicked.structuredContent).not.toHaveProperty("next_call");
+      expect(clicked.structuredContent?.["hint"]).toMatch(/postcheck.*snapshot_id/);
 
       // Follow-up non-text click on the carried snapshot_id succeeds and uses remapped token s00000002:1!
       postcheckPhase = "value_only";

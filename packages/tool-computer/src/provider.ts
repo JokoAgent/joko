@@ -20,6 +20,7 @@ import {
   type RunStepsAllowedToolName
 } from "./catalog.js";
 import { safeComputerEnvironment } from "./process-runner.js";
+import { adviseAction, adviseAttachedRead, compactWindowTree, isSelectionOnlyClick } from "./result-advice.js";
 import { hasInputProgress, textInputError, textInputFailure } from "./text-input.js";
 import { LINUX_X11_EWMH_FALLBACK_SOURCE } from "./linux-x11-fallback.js";
 import { ComputerOutputSchemaError, validateComputerDriverOutput } from "./output-validation.js";
@@ -1517,6 +1518,11 @@ export class ComputerToolProvider {
       );
     }
 
+    const raw = driverResultPayload(result);
+    if (raw !== undefined) {
+      const advised = adviseAction(name, raw, arguments_, executionOptions?.suppressAutoPostcheck === true);
+      if (advised !== raw) result = replaceJsonResultPayload(result, advised);
+    }
     if (observationArgs !== undefined) {
       return this.#observeAfterAction(entry, observationArgs, result, signal, context);
     }
@@ -1954,15 +1960,10 @@ export class ComputerToolProvider {
       context,
       reconnect
     );
-    const payload = { ...(driverResultPayload(result) ?? { result: result.toolResult ?? result.content ?? null }) };
-    if (observation["ok"] === true) {
-      const next = payload["next_call"];
-      if (isRecord(next) && next["tool"] === "get_window_state") delete payload["next_call"];
-      if (arguments_["include_accessibility_tree"] === false) {
-        const hint = typeof payload["hint"] === "string" ? payload["hint"].trim() : "";
-        payload["hint"] = (hint + " Use the attached screenshot for the next visual decision. Read the window again if the image is unclear or stale.").trim();
-      }
-    }
+    const raw: Record<string, unknown> = driverResultPayload(result) ?? { result: result.toolResult ?? result.content ?? null };
+    const payload = observation["ok"] === true
+      ? adviseAttachedRead(raw, arguments_["include_accessibility_tree"] === false ? "screenshot" : "observation")
+      : raw;
     return {
       ...jsonToolResult({ ...payload, outcome: payload["outcome"] ?? computerOutcome("action", payload), observation }),
       isError: result.isError === true,
@@ -2088,7 +2089,7 @@ export class ComputerToolProvider {
         };
 
     const final = jsonToolResult({
-      ...payload,
+      ...(reusableSnapshot ? adviseAttachedRead(payload, "postcheck") : payload),
       outcome,
       postcheck: postcheckRecord
     });
@@ -4292,13 +4293,6 @@ function driverResultFailed(result: ComputerToolCallResult, payload = driverResu
     || payload?.["effect"] === "partial" || textInputError(payload) !== undefined;
 }
 
-function isSelectionOnlyClick(name: string, payload?: Readonly<Record<string, unknown>>): boolean {
-  return name === "click"
-    && typeof payload?.["summary"] === "string"
-    && payload["summary"].includes("Selected nearest ")
-    && /confirmed AXSelected=true\.?$/u.test(payload["summary"].trimEnd());
-}
-
 function withoutStepAdvice(data: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const { hint: _hint, next_call: _nextCall, ...rest } = data;
   return rest;
@@ -4429,22 +4423,8 @@ function stampSnapshotId(
       return accepted === undefined ? output : { ...output, element_token: accepted };
     });
   }
-  let replaced = false;
-  const content = Array.isArray(result.content)
-    ? result.content.map((item) => {
-        if (replaced || !isRecord(item) || item["type"] !== "text" || typeof item["text"] !== "string") return item;
-        try {
-          const parsed: unknown = JSON.parse(item["text"]);
-          if (!isRecord(parsed)) return item;
-          replaced = true;
-          return { ...item, text: JSON.stringify({ ...parsed, ...stamped }) };
-        } catch {
-          return item;
-        }
-      })
-    : [];
-  if (!replaced) content.push({ type: "text", text: JSON.stringify({ snapshot_id: snapshotId }) });
-  return { ...result, content, structuredContent: stamped };
+  // Register all tokens and secure indices before removing duplicate UI metadata.
+  return replaceJsonResultPayload(result, compactWindowTree(stamped));
 }
 
 function replaceJsonResultPayload(
