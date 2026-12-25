@@ -524,6 +524,10 @@ function mapSelectedToolResult(
   const data = sanitizeResultValue(computerResultData(result), workspaceRoot);
   if (result.isError === true) {
     if (isRecord(data) && data["ok"] === false && typeof data["errorCode"] === "string") {
+      if (data["errorCode"] === "POSTCONDITION_NOT_SATISFIED" || data["errorCode"] === "POSTCONDITION_UNVERIFIABLE") {
+        const { outcome, postcheck, ...detail } = data;
+        return textResult({ ok: false, tool: name, errorCode: data["errorCode"], outcome, postcheck, data: detail }, true);
+      }
       return textResult(data, true);
     }
     const raw = isRecord(data) ? data : {};
@@ -553,9 +557,17 @@ function mapSelectedToolResult(
   const snapshotId = name === "get_window_state" && isRecord(data) && typeof data["snapshot_id"] === "string"
     ? data["snapshot_id"]
     : undefined;
-  if (isComputerPublicToolName(name) && COMPUTER_POSTCHECK_ACTIONS.has(name) && isRecord(data) && isRecord(data["observation"])) {
+  if (isComputerPublicToolName(name) && (COMPUTER_POSTCHECK_ACTIONS.has(name) || name === "verify_state" || name === "run_steps")
+    && isRecord(data)) {
     const { observation, ...action } = data;
-    return textResult({ ok: true, tool: name, data: action, observation });
+    const outcome = isRecord(action["outcome"]) ? action["outcome"]
+      : action["effect"] === "confirmed" ? { status: "confirmed", next_step: "done" } : undefined;
+    return textResult({
+      ok: true, tool: name, data: action,
+      ...(outcome === undefined ? {} : { outcome }),
+      ...(isRecord(action["postcheck"]) ? { postcheck: action["postcheck"] } : {}),
+      ...(isRecord(observation) ? { observation } : {})
+    });
   }
   return textResult({
     ok: true,

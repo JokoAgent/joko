@@ -1530,9 +1530,8 @@ export class ComputerToolProvider {
       const payload = driverResultPayload(result);
       const outcome = computerOutcome(name, payload);
       const confirmed = outcome.status === "confirmed";
-      const errorCode = outcome.status === "failed" ? "POSTCONDITION_NOT_SATISFIED" : "POSTCONDITION_UNVERIFIABLE";
       return replaceJsonResultPayload({ ...result, isError: !confirmed }, {
-        ...payload, ok: confirmed, outcome, ...(confirmed ? {} : { errorCode })
+        ...payload, ok: confirmed, outcome, ...verificationFailure(outcome.status)
       });
     }
     if (name === "list_windows") {
@@ -2056,7 +2055,9 @@ export class ComputerToolProvider {
       }
     }
 
-    const checkOutcome = computerOutcome("verify_state", data);
+    const checkOutcome = checked.isError === true && data["status"] !== "unsatisfied"
+      ? { status: "unknown", next_step: "fresh_state" } as const
+      : computerOutcome("verify_state", data);
     const outcome = expected !== undefined
       && !(result.isError === true && outcomeUnknown(payload))
       && !(typeof payload["remaining_chars"] === "number" && payload["remaining_chars"] > 0)
@@ -2090,6 +2091,7 @@ export class ComputerToolProvider {
 
     const final = jsonToolResult({
       ...(reusableSnapshot ? adviseAttachedRead(payload, "postcheck") : payload),
+      ...(expected !== undefined && result.isError !== true ? verificationFailure(outcome.status) : {}),
       outcome,
       postcheck: postcheckRecord
     });
@@ -3063,22 +3065,42 @@ function isOffScreenWindowPayload(payload: Readonly<Record<string, unknown>>): b
   );
 }
 
+function verificationFailure(status: "confirmed" | "unknown" | "failed"): Record<string, unknown> {
+  if (status === "confirmed") return {};
+  if (status === "failed") return { ok: false, errorCode: "POSTCONDITION_NOT_SATISFIED" };
+  return {
+    ok: false,
+    errorCode: "POSTCONDITION_UNVERIFIABLE",
+    hint: "This check could not establish the result. Inspect the window with get_window_state instead of repeating the same check. Web content can report untrusted_source for text predicates. Use a role selector if it proves the condition without text."
+  };
+}
+
 function refusalAdviceForFailure(
   name: ComputerPublicToolName,
   arguments_: Readonly<Record<string, unknown>>,
   code: string | undefined,
   message: string
 ): string | undefined {
+  if (name === "hotkey" && code === "window_not_key") {
+    return "The shortcut was refused because this window is not the key window. Do not repeat the same shortcut. Use invoke_menu if the command has a menu item, or set_value on the name or path field in a file dialog.";
+  }
+  if (name === "zoom" && code === "screenshot_context_missing") {
+    return "Capture this window with get_window_state and include_screenshot:true. If zoom still fails, use the full screenshot or element tokens.";
+  }
+  if (name === "set_value" && /No option matching/iu.test(message)) {
+    return "Use the exact option text and a fresh element_token. If the choice is missing, inspect the dropdown with get_window_state before acting.";
+  }
+  const targetRef = typeof arguments_["element_token"] === "string"
+    ? `element_token:${JSON.stringify(arguments_["element_token"])}`
+    : typeof arguments_["element_index"] === "number" && typeof arguments_["snapshot_id"] === "string"
+      ? `snapshot_id:${JSON.stringify(arguments_["snapshot_id"])},element_index:${arguments_["element_index"]}`
+      : 'element_token:"…"';
+  const address = `pid:${String(arguments_["pid"] ?? "…")},window_id:${String(arguments_["window_id"] ?? "…")},${targetRef}`;
   if (code === "select_menu_would_raise_window" || /\bselect_menu_would_raise_window\b/iu.test(message)) {
-    const targetRef = typeof arguments_["element_token"] === "string"
-      ? `element_token:${JSON.stringify(arguments_["element_token"])}`
-      : typeof arguments_["element_index"] === "number"
-        ? `element_index:${arguments_["element_index"]}`
-        : 'element_token:"…"';
-    return `Opening this dropdown in the background would raise the window. Choose the option without opening it via set_value({pid:${String(arguments_["pid"] ?? "…")},window_id:${String(arguments_["window_id"] ?? "…")},${targetRef},value:"<exact option text>"}), or call bring_to_front first.`;
+    return `Opening the dropdown would raise the window. Leave it closed and use set_value({${address},value:"<exact option text>"}). Read get_window_state if the choices are unknown. Do not click the dropdown again.`;
   }
   if (name === "set_value" && /Allow JavaScript from Apple Events/iu.test(message)) {
-    return 'Safari only allows set_value on web dropdowns when "Allow JavaScript from Apple Events" is enabled in Safari\'s Develop menu. Do not change browser settings yourself; either use type_text on the closed dropdown and confirm with observe:{include_screenshot:true}, or ask the user to enable that setting or allow foreground clicks.';
+    return `Safari requires "Allow JavaScript from Apple Events" for this change. Do not change browser settings or repeat set_value. Try type_text({${address},text:"<start of the option text>",observe:{include_screenshot:true}}) on the closed dropdown. Check what it selected. If needed, ask the user to enable the setting or allow foreground input.`;
   }
   if ((name === "press_key" || name === "hotkey") && /Unknown key name/iu.test(message)) {
     return 'Use canonical physical key names: return, tab, escape, space, delete, forwarddelete, up, down, left, right, pageup, pagedown, home, end, f1-f12, or a single unshifted letter/digit/punctuation key. For shifted symbols (e.g. *, ?, +), use hotkey with "shift" and the base key, or use type_text / set_value.';
@@ -3216,6 +3238,15 @@ async function callDriverTool(
         code: inputCode,
         outcome_unknown: "outcomeUnknown" in error && error.outcomeUnknown === true,
         input_progress: "inputProgress" in error ? error.inputProgress : undefined
+      } };
+    }
+    const code = "code" in error ? error.code : undefined;
+    if ((name === "zoom" && code === "screenshot_context_missing")
+      || (name === "hotkey" && code === "window_not_key")
+      || (name === "click" && code === "select_menu_would_raise_window")
+      || (name === "set_value" && /No option matching/iu.test(error.message))) {
+      return { isError: true, structuredContent: {
+        ok: false, code: typeof code === "string" ? code : "COMPUTER_DRIVER_ERROR", message: boundedText(error.message, 1024)
       } };
     }
     const failure = { message: error.message };

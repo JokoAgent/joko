@@ -536,6 +536,26 @@ describe("ComputerToolBridgeProvider", () => {
         next_call: { tool: "bring_to_front", args: { pid: 7, window_id: 8 } } } });
   });
 
+  it("exposes the actual action outcome and verification evidence alongside the original action data", async () => {
+    const provider = new FakeComputerProvider(COMPUTER_PUBLIC_TOOLS);
+    const bridge = createBridge(provider);
+    try {
+      await bridge.prepare();
+      const call = () => bridge.callTool("call_tool", { name: "click", args: { pid: 7, window_id: 8, x: 1, y: 2 } },
+        undefined, bridgeContext("session-checked"));
+      const outcome = { status: "confirmed", next_step: "done" };
+      const postcheck = { ok: true, tool: "verify_state", data: { status: "satisfied", stable: true } };
+      provider.result = { structuredContent: { ok: true, outcome, postcheck, summary: "Sent" } };
+      expect(textPayload(await call())).toMatchObject({ ok: true, tool: "click", outcome, postcheck,
+        data: { summary: "Sent", outcome, postcheck } });
+      provider.result = { isError: true, structuredContent: { ok: false, errorCode: "POSTCONDITION_UNVERIFIABLE",
+        hint: "Read again", outcome: { status: "unknown", next_step: "fresh_state" }, postcheck: { ok: false, tool: "verify_state" }
+      } };
+      expect(textPayload(await call())).toMatchObject({ ok: false, tool: "click", errorCode: "POSTCONDITION_UNVERIFIABLE",
+        outcome: { status: "unknown" }, data: { hint: "Read again" }, postcheck: { ok: false } });
+    } finally { await bridge.close(); }
+  });
+
   it("projects the current window snapshot id at the call envelope boundary", async () => {
     const state = computerPublicTool("get_window_state");
     if (state === undefined) throw new Error("Missing window state fixture.");

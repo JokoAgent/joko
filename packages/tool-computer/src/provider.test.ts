@@ -665,6 +665,62 @@ describe("public computer automation surface", () => {
     } finally { await provider.closeAll(); }
   });
 
+  it.each(["unsatisfied", "untrusted", "unstable", "unavailable"] as const)(
+    "reports a distinct postcondition result without retrying when %s", async mode => {
+      const connection = new FakeConnection({ callTool: async name => {
+        if (name !== "verify_state") return { structuredContent: { effect: "confirmed", ok: true } };
+        if (mode === "unavailable") throw new Error("Cannot inspect the field");
+        return { structuredContent: mode === "untrusted"
+          ? { status: "unknown", predicates: [{ status: "unknown", unknown_reason: "untrusted_source" }] }
+          : { status: mode === "unstable" ? "satisfied" : mode, stable: mode !== "unstable" } };
+      } });
+      const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+      try {
+        const fence = await provider.openSession("postcondition");
+        const response = await provider.callTool(fence, "click", { pid: 7, window_id: 3, x: 1, y: 1,
+          postcondition: [{ window: { exists: true } }] });
+        expect(response).toMatchObject({ isError: true, structuredContent: {
+          ok: false, errorCode: mode === "unsatisfied" ? "POSTCONDITION_NOT_SATISFIED" : "POSTCONDITION_UNVERIFIABLE",
+          outcome: { status: mode === "unsatisfied" ? "failed" : "unknown" }, postcheck: { tool: "verify_state" }
+        } });
+        if (mode !== "unsatisfied") expect(response.structuredContent?.["hint"]).toMatch(/get_window_state.*untrusted_source/);
+        expect(connection.callRequests.map(c => c.name)).toEqual(["click", "verify_state"]);
+      } finally { await provider.closeAll(); }
+    }
+  );
+
+  it("explains refusals for missing screen context, non-key windows and closed dropdowns without retargeting", async () => {
+    const target = { pid: 7, window_id: 3 };
+    const refusal = (code: string, message: string) => Object.assign(new Error(message), { code });
+    const connection = new FakeConnection({ callTool: async name => {
+      if (name === "hotkey") return { structuredContent: { ok: false, code: "window_not_key" } };
+      if (name === "zoom") throw refusal("screenshot_context_missing", "No screenshot");
+      if (name === "click") throw refusal("select_menu_would_raise_window", "Popup refused");
+      if (name === "set_value") throw refusal("tool_invocation_failed", "No option matching value");
+      return { structuredContent: { ...target, snapshot_id: "s00000001", elements: [{ element_index: 1, element_token: "s00000001:1" }] } };
+    } });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
+    try {
+      const fence = await provider.openSession("guide-refusals");
+      await expect(provider.callTool(fence, "hotkey", { ...target, keys: ["ctrl", "g"] }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { hint: expect.stringContaining("invoke_menu") } });
+      await expect(provider.callTool(fence, "zoom", { ...target, x1: 1, y1: 2, x2: 5, y2: 7 }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { hint: expect.stringContaining("include_screenshot:true") } });
+      const state = await provider.callTool(fence, "get_window_state", target);
+      const element_token = (state.structuredContent?.["elements"] as { element_token: string }[])[0]!.element_token;
+      const click = await provider.callTool(fence, "click", { ...target, element_token });
+      expect(click).toMatchObject({ isError: true, structuredContent: {
+        code: "select_menu_would_raise_window", hint: expect.stringContaining("set_value({pid:7,window_id:3,element_token:" + JSON.stringify(element_token))
+      } });
+      expect(JSON.stringify(click)).not.toContain("bring_to_front");
+      const next = await provider.callTool(fence, "get_window_state", target);
+      await expect(provider.callTool(fence, "set_value", { ...target, value: "invalid",
+        element_token: (next.structuredContent?.["elements"] as { element_token: string }[])[0]!.element_token }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { hint: expect.stringContaining("exact option text") } });
+      expect(connection.callRequests.map(call => call.name)).toEqual(["hotkey", "zoom", "get_window_state", "click", "get_window_state", "set_value"]);
+    } finally { await provider.closeAll(); }
+  });
+
   it("inherits only the exact window's last explicit scope and publishes usable fresh element references", async () => {
     let reads = 0;
     const connection = new FakeConnection({ callTool: async (name, args) => {
