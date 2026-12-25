@@ -2187,7 +2187,7 @@ export async function cleanupRepoIdleWorktrees(
           }
         }
 
-        // 9. Remove worktree WITHOUT --force (or prune if directory already absent on disk).
+        // 9. Remove only this registration, including when its directory is already gone.
         let stillOnDisk = false;
         try {
           const currentStat = await lstat(wtPath);
@@ -2204,18 +2204,15 @@ export async function cleanupRepoIdleWorktrees(
           stillOnDisk = false;
         }
 
+        if (stillOnDisk !== entry.pathExists) {
+          skipped.push(Object.freeze({ path: wtPath, reason: "check-unavailable" }));
+          return;
+        }
         try {
-          if (stillOnDisk) {
-            await exec(physicalMainRepo, ["worktree", "remove", wtPath], {
-              readOnly: false,
-              signal: request.signal
-            });
-          } else {
-            await exec(physicalMainRepo, ["worktree", "prune"], {
-              readOnly: false,
-              signal: request.signal
-            });
-          }
+          await exec(physicalMainRepo, ["worktree", "remove", wtPath], {
+            readOnly: false,
+            signal: request.signal
+          });
         } catch (error) {
           skipped.push(
             Object.freeze({

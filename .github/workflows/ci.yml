@@ -1121,7 +1121,7 @@ jobs:
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'rejects reuse of an operation ID|keeps delegated-run detail and transcript paging|isolated workspace binding|baseline without changing'
           pnpm --filter @joko/runtime-governance exec vitest run --reporter=verbose src/worker-capacity.test.ts src/command-gate.test.ts
           pnpm --filter @joko/git-safety exec vitest run --reporter=verbose src/project-bootstrap.test.ts src/coordinator.test.ts
-          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'finishes an exact restored checkout|rolls back a worktree creation|reconciles an interrupted worktree creation|sparse profile'
+          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts src/idle-cleanup.test.ts -t 'finishes an exact restored checkout|rolls back a worktree creation|reconciles an interrupted worktree creation|sparse profile|substituted checkout|unrelated disconnected|resumes partial Git removal'
       - name: Check captured Remote Desktop lease retirement on device revocation
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -2161,11 +2161,11 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/managed-orchestrator-real.test.ts test/runtime-staging.test.ts test/remote-desktop-native-build.test.ts test/remote-desktop-native-input-build.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-native-regressions.log"
 
-      - name: Check Windows sparse profiles, long paths and checkout cancellation
+      - name: Check Windows worktree registrations, sparse profiles, long paths and checkout cancellation
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
         timeout-minutes: 5
         shell: bash
-        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'sparse profile'
+        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts src/idle-cleanup.test.ts -t 'sparse profile|substituted checkout|unrelated disconnected|resumes partial Git removal'
 
       - name: Run the affected Windows queue checks
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}

@@ -13,6 +13,7 @@ import {
   rm,
   symlink,
   unlink,
+  utimes,
   writeFile
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -1113,6 +1114,59 @@ describe("EphemeralWorktreeService", () => {
     });
     await expect(lstat(acquired.lease.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await gitBranchExists(fixture.repositoryRoot, acquired.lease.branch)).toBe(true);
+  });
+
+  test.each(["preview", "restore", "release", "wrong backlink", "archived"] as const)(
+    "refuses a substituted checkout during %s without changing either checkout",
+    { timeout: 35_000 },
+    async stage => {
+      const fixture = await createRepositoryFixture();
+      const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+      unwrap(await service.initialize());
+      const request = { sessionId: "substituted", cwd: fixture.repositoryRoot };
+      const { lease } = unwrap(await service.acquire(request));
+      const target = { sessionId: request.sessionId, leaseId: lease.id };
+      const moved = join(fixture.root, "moved");
+      if (stage === "archived") {
+        unwrap(await service.release(request.sessionId, { retainForRestore: true }));
+      } else {
+        await git(fixture.repositoryRoot, ["worktree", "move", lease.path, moved]);
+      }
+      if (stage === "wrong backlink") {
+        await rename(moved, lease.path);
+      } else {
+        await git(fixture.root, ["clone", "--no-local", "--branch", lease.branch, fixture.repositoryRoot, lease.path]);
+      }
+      const registrations = await git(fixture.repositoryRoot, ["worktree", "list", "--porcelain"]);
+      const head = await git(lease.path, ["rev-parse", "HEAD"]);
+      if (stage === "preview") expectFailure(await service.previewRemoval(target), "SESSION_CONFLICT");
+      else if (stage === "release") expectFailure(await service.release(request.sessionId), "SESSION_CONFLICT");
+      else expectFailure(await service.acquire(request), "SESSION_CONFLICT");
+      expect(await git(lease.path, ["rev-parse", "HEAD"])).toBe(head);
+      expect(await git(fixture.repositoryRoot, ["worktree", "list", "--porcelain"])).toBe(registrations);
+      if (stage !== "archived" && stage !== "wrong backlink") {
+        expect(await git(moved, ["rev-parse", "HEAD"])).toBe(head);
+      }
+    }
+  );
+
+  test("preserves an unrelated disconnected worktree registration after release", { timeout: 35_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const sessionId = "independent";
+    unwrap(await service.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    const unrelated = join(fixture.root, "unplugged");
+    await git(fixture.repositoryRoot, ["worktree", "add", "-b", "unplugged", unrelated]);
+    await writeFile(join(unrelated, "local.txt"), "keep\n", "utf8");
+    await rename(unrelated, join(fixture.root, "offline"));
+    const old = new Date("2000-01-01T00:00:00Z");
+    await utimes(join(fixture.repositoryRoot, ".git", "worktrees", "unplugged", "gitdir"), old, old);
+    await git(fixture.repositoryRoot, ["config", "gc.worktreePruneExpire", "now"]);
+    const registrations = () => git(fixture.repositoryRoot, ["worktree", "list", "--porcelain"]);
+    expect(await registrations()).toContain("branch refs/heads/unplugged");
+    unwrap(await service.release(sessionId));
+    expect(await registrations()).toContain("branch refs/heads/unplugged");
   });
 
   test("replays only an exact release and distinguishes a removed checkout from lost owner state", async () => {

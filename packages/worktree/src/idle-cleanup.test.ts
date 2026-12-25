@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
   symlink,
   unlink,
@@ -685,6 +686,27 @@ describe("safeguards, index-flag masked files, idle days, recovery snapshots, an
     expect(await computeIdleDays(noReflogWt, { now: nowMs })).toBe(0);
   });
 
+  it("removes a vanished slot without pruning an unrelated disconnected registration", { timeout: 35_000 }, async () => {
+    const ws = await createTempWorkspace();
+    const vanished = await ws.addManagedWorktree(1, "joko/ephemeral/vanished");
+    const external = join(ws.root, "external");
+    await runGitCmd(ws.repo, ["worktree", "add", "-b", "retained", external]);
+    await writeFile(join(external, "local.txt"), "keep\n", "utf8");
+    await rename(external, join(ws.root, "offline"));
+    await rm(vanished, { recursive: true });
+    const old = new Date("2000-01-01T00:00:00Z");
+    await utimes(join(ws.repo, ".git", "worktrees", "external", "gitdir"), old, old);
+    await runGitCmd(ws.repo, ["config", "gc.worktreePruneExpire", "now"]);
+    const result = await cleanupRepoIdleWorktrees(ws.repo, {
+      paths: [vanished], isManagedWorktreePath: ws.isManaged
+    });
+    expect(result.removedPaths).toEqual([vanished]);
+    const registrations = await runGitCmd(ws.repo, ["worktree", "list", "--porcelain"]);
+    expect(registrations).toContain("branch refs/heads/retained");
+    expect(registrations).not.toContain("branch refs/heads/joko/ephemeral/vanished");
+    expect(await readFile(join(ws.root, "offline", "local.txt"), "utf8")).toBe("keep\n");
+  });
+
   it("captures refs/joko/worktree-recovery/direct-cleanup/<uuid> before allowUnpushed removal, aborts if snapshot fails, and deletes only merged joko/ephemeral/* branches via -d", { timeout: 60_000 }, async () => {
     const ws = await createTempWorkspace();
 
@@ -701,7 +723,7 @@ describe("safeguards, index-flag masked files, idle days, recovery snapshots, an
     // 3. Managed worktree on `joko/ephemeral/merged-ephemeral` (merged into main)
     const mergedEphemeralWt = await ws.addManagedWorktree(3, "joko/ephemeral/merged-ephemeral");
 
-    // 4. Vanished managed worktree directory on disk -> classified safe and pruned cleanly!
+    // 4. The selected managed registration can be removed after its directory disappears.
     const vanishedWt = await ws.addManagedWorktree(4, "joko/ephemeral/vanished-dir");
     await rm(vanishedWt, { recursive: true, force: true });
 

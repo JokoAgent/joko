@@ -81,18 +81,38 @@ function archivePath(entry: ManagedWorktreeEntry): string {
   return join(dirname(entry.path), `operation-${entry.id}`);
 }
 
+async function checkoutRegistration(repositoryRoot: string, path: string, control: WorktreeOperationControl) {
+  const gitfile = await readGitPath(join(path, ".git"));
+  if (!gitfile.startsWith("gitdir: ")) throw changed();
+  const admin = resolve(path, gitfile.slice(8));
+  const [common, root] = (await runGit(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"],
+    repositoryRoot, control)).stdout.trimEnd().split(/\r?\n/u);
+  if (!common || !root || !samePath(root, repositoryRoot) || !samePath(dirname(admin), join(common, "worktrees"))) throw changed();
+  const gitDirectoryId = await directoryIdentity(admin);
+  if (!gitDirectoryId || !samePath(resolve(admin, await readGitPath(join(admin, "commondir"))), common)) throw changed();
+  const registered = resolve(admin, await readGitPath(join(admin, "gitdir")));
+  return { admin, gitDirectoryId, registered };
+}
+
+/** A matching branch or commit alone cannot identify a linked checkout. */
+export async function assertCheckoutRegistration(entry: Pick<ManagedWorktreeEntry, "path" | "repositoryRoot">,
+  control: WorktreeOperationControl): Promise<void> {
+  try {
+    const { registered } = await checkoutRegistration(entry.repositoryRoot, entry.path, control);
+    if (!samePath(registered, join(entry.path, ".git"))) throw changed();
+  } catch (error) {
+    control.check();
+    if (error instanceof WorktreeServiceError && error.code !== "SESSION_CONFLICT") throw error;
+    throw new WorktreeServiceError("SESSION_CONFLICT", "The checkout no longer matches the project's Git worktree registration.");
+  }
+}
+
 /** The native checkout retains its live index, operation files, rewritten refs and raw worktree bytes. */
 async function inspectOperationCheckout(entry: ManagedWorktreeEntry, path: string, control: WorktreeOperationControl) {
   const directoryId = await directoryIdentity(path);
   if (!directoryId) throw changed();
-  const gitfile = await readGitPath(join(path, ".git"));
-  if (!gitfile.startsWith("gitdir: ")) throw changed();
-  const admin = resolve(path, gitfile.slice(8));
-  const common = (await runGit(["rev-parse", "--path-format=absolute", "--git-common-dir"], entry.repositoryRoot, control)).stdout.trimEnd();
-  const gitDirectoryId = await directoryIdentity(admin);
-  if (!gitDirectoryId || !samePath(dirname(admin), join(common, "worktrees"))
-    || !samePath(admin, await gitDirectory(path, control))) throw changed();
-  const registered = resolve(admin, await readGitPath(join(admin, "gitdir")));
+  const { admin, gitDirectoryId, registered } = await checkoutRegistration(entry.repositoryRoot, path, control);
+  if (!samePath(admin, await gitDirectory(path, control))) throw changed();
   const branch = await runGit(["symbolic-ref", "--quiet", "HEAD"], path, control, { expectedExitCodes: [0, 1] });
   const detached = branch.exitCode === 1;
   if (detached ? !await operationStartedOnBranch(admin, entry.branch) : branch.stdout.trimEnd() !== `refs/heads/${entry.branch}`) throw changed();
