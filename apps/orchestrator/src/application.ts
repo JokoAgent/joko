@@ -182,6 +182,7 @@ import { ExtensionLibraryManager } from "./extension-library-manager.js";
 import { PluginViewRetention } from "./plugin-view-retention.js";
 import { ExtensionMainViewManager } from "./extension-main-view-manager.js";
 import { ExtensionTaskViewDispatcher, extensionTaskViewInstallation, localExtensionTaskViewSession } from "./extension-task-view-dispatcher.js";
+import { ExtensionLiveScreens } from "./extension-live-screens.js";
 import { ExtensionSettingsManager } from "./extension-settings.js";
 import { ExtensionDirectoryPicker } from "./extension-directory-picker.js";
 import { ExtensionPackagePublisher } from "./extension-package-publisher.js";
@@ -670,6 +671,7 @@ export interface OrchestratorApplication {
   readonly extensionLibraries?: ExtensionLibraryManager;
   readonly extensionMainViews?: ExtensionMainViewManager;
   readonly extensionTaskViews?: ExtensionTaskViewDispatcher;
+  readonly extensionLiveScreens?: ExtensionLiveScreens;
   readonly extensionSettings?: ExtensionSettingsManager;
   readonly extensionImageModels?: () => ReturnType<ImageGenerationBridgeToolProvider["listModels"]>;
   readonly desktopExtensionContext?: Pick<ExtensionCardRuntime, "desktopHostLocale" | "setDesktopHostLocale">;
@@ -3500,6 +3502,7 @@ export async function createOrchestratorApplication(
       } catch { return false; }
     }
   });
+  const extensionLiveScreens = new ExtensionLiveScreens(store, sessionId => extensionCardRuntime?.liveScreenProviders(sessionId) ?? []);
   const extensionCards = new ExtensionCardsManager({ store, vault: credentialVault,
     assertProject: (extensionId, sessionId) => extensionProjects.assertEnabledForSession(extensionId, sessionId),
     captureModelSelection: (route, connectionId, group) => {
@@ -4523,6 +4526,7 @@ export async function createOrchestratorApplication(
     await attempt(() => skillPublication.close());
     await attempt(() => skills.close());
     await attempt(() => skillMarket.close());
+    await attempt(() => extensionLiveScreens.drain());
     await attempt(() => extensionCardRuntime?.stop());
     await attempt(() => extensionCards.dispose());
     await attempt(() => extensionOAuth.dispose());
@@ -4761,6 +4765,7 @@ export async function createOrchestratorApplication(
     extensionLibraries,
     extensionMainViews,
     extensionTaskViews,
+    extensionLiveScreens,
     extensionSettings,
     extensionImageModels: listExtensionImageModels,
     ...(dependencies.desktopManagedExtensionContext ? { desktopExtensionContext: extensionCardRuntime } : {}),
@@ -4875,6 +4880,7 @@ export async function createOrchestratorApplication(
         await attempt(() => skillPublication.close());
         await attempt(() => skills.close());
         await attempt(() => skillMarket.close());
+        await attempt(() => extensionLiveScreens.drain());
         await attempt(() => extensionCardRuntime?.stop());
         await attempt(() => extensionCards.dispose());
         await attempt(() => extensionNetwork.dispose());

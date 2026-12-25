@@ -15,6 +15,8 @@ import { MobileInboxClear } from "./mobile-inbox-clear";
 import { MobileReorderHandle } from "./MobileReorderHandle";
 import { MobileTaskActivityProvider, MobileTaskActivityBanner, useMobileActiveCollaborationLeads, useMobileTaskActivityView } from "./MobileTaskActivity";
 import { useMobileTaskShortcuts } from "./use-mobile-task-shortcuts";
+import { mobileLiveScreenKey, useMobileExtensionLiveScreens } from "./mobile-extension-live-screens";
+import { MobileExtensionLiveScreen } from "./MobileExtensionLiveScreen";
 import { useMobileTaskHeaderRole } from "./use-mobile-task-header-role";
 import { mobileTaskHeaderNotice } from "./mobile-task-header-notice";
 import { taskActionFeedback } from "./mobile-action-feedback";
@@ -6627,6 +6629,15 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       && voiceSurfaceActive && !conversationShare.active && !drawerMounted ? headerSourceKey : undefined,
     disabled: state.busy || voice.busy || attachmentBusy
   });
+  const liveScreenSource = ordinaryReadingTask && voiceSurfaceActive && !conversationShare.active && !drawerMounted
+    ? client.taskExtensionLiveScreenSource() : undefined;
+  const taskLiveScreens = useMobileExtensionLiveScreens(liveScreenSource);
+  const [selectedLiveScreen, setSelectedLiveScreen] = useState<{ readonly ownerKey: string;
+    readonly screen: import("@joko/contracts").ExtensionLiveScreen }>();
+  const openedLiveScreen = selectedLiveScreen?.ownerKey === liveScreenSource?.ownerKey ? selectedLiveScreen : undefined;
+  useEffect(() => {
+    setSelectedLiveScreen(previous => previous?.ownerKey === liveScreenSource?.ownerKey ? previous : undefined);
+  }, [liveScreenSource?.ownerKey]);
   const composerEditOwnerReady = composerOwnerReady && queueEdit === undefined
     && !composerOperationPending && !conversationShare.active
     && !voice.busy && !attachmentBusy;
@@ -8802,6 +8813,13 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         failed={taskAccountUsage.failed} now={taskAccountUsage.now} colors={colors} locale={locale} />}
       actions={([
         ...taskShortcuts,
+        ...taskLiveScreens.map((screen): MobileTaskHeaderAction => {
+          const key = "screen:" + mobileLiveScreenKey(screen);
+          return { id: `shortcut:${key}`, label: screen.name, shortcut: { icon: "screen", key }, disabled: !liveScreenSource,
+            onPress: () => { if (liveScreenSource && liveScreenSource.ownerKey === client.taskHeaderSourceKey()) {
+              setSelectedLiveScreen({ ownerKey: liveScreenSource.ownerKey, screen });
+            } } };
+        }),
         ...(partnerIdentity.partner && partnerCall ? [{ id: "partner-voice" as const, label: mobilePartnerVoiceCopy(locale).title,
           onPress: () => partnerCall.open(partnerIdentity.partner!.partnerId),
           disabled: state.status !== "connected" || state.busy || attachmentBusy || voice.busy }] : []),
@@ -9826,6 +9844,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     <MobileTaskTagsSheet visible={taskTagsVisible && state.status === "connected"} session={session}
       catalog={state.owner?.taskTagCatalog} client={client} colors={colors} locale={locale}
       onClose={() => setTaskTagsVisible(false)} />
+    {liveScreenSource && openedLiveScreen && <MobileExtensionLiveScreen key={mobileLiveScreenKey(openedLiveScreen.screen)}
+      source={liveScreenSource} screen={openedLiveScreen.screen} colors={colors} locale={locale}
+      onClose={() => setSelectedLiveScreen(undefined)} />}
     </View>
     <MobileDrawer visible={drawerOpen} width={drawerWidthRef.current} backgroundColor={colors.surface}
       borderColor={colors.border} locale={locale}

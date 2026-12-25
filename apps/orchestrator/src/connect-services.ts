@@ -267,6 +267,7 @@ import {
   type ExtensionMainViewSurface as NativeExtensionMainViewSurface
 } from "./extension-main-view-manager.js";
 import { localExtensionTaskViewSession, type ExtensionTaskViewDispatcher, type ExtensionTaskViewOpen } from "./extension-task-view-dispatcher.js";
+import type { ExtensionLiveScreens, LiveScreenCaller } from "./extension-live-screens.js";
 import type {
   ExtensionPackageExportAuthority as NativeExtensionPackageExportAuthority,
   ExtensionPackageExportJob as NativeExtensionPackageExportJob,
@@ -691,6 +692,7 @@ export interface ConnectServiceDependencies {
   readonly extensionLibraries?: ExtensionLibraryManager;
   readonly extensionMainViews?: ExtensionMainViewManager;
   readonly extensionTaskViews?: ExtensionTaskViewDispatcher;
+  readonly extensionLiveScreens?: ExtensionLiveScreens;
   readonly extensionSettings?: ExtensionSettingsManager;
   readonly extensionDirectoryPicker?: ExtensionDirectoryPicker;
   readonly extensionPackagePublisher?: ExtensionPackagePublisher;
@@ -6014,6 +6016,15 @@ export function createConnectServices(application: OrchestratorApplication, proj
     }
   } satisfies ServiceImpl<typeof contract.ToolService>;
 
+  const liveScreens = (context: HandlerContext) => {
+    const connection = authenticate(context);
+    if (!dependencies.extensionLiveScreens) throw new ConnectError("Plugin live screens are unavailable.", Code.Unimplemented);
+    const caller: LiveScreenCaller = {
+      connectionId: connection.id, assertCurrent: () => { dependencies.connections.fence(connection); },
+      onRevoked: listener => dependencies.connections.onRevoked(connection.id, listener)
+    };
+    return { screens: dependencies.extensionLiveScreens, caller };
+  };
   const extension = {
     getSetupExtensionGitSource: (request, context) => {
       authenticate(context);
@@ -6306,6 +6317,31 @@ export function createConnectServices(application: OrchestratorApplication, proj
           throw error;
         }
       });
+    },
+    listExtensionLiveScreens: async (request, context) => {
+      const { screens, caller } = liveScreens(context);
+      return { screens: await screens.list(request.sessionId, caller, context.signal) };
+    },
+    openExtensionLiveScreen: async (request, context) => {
+      const { screens, caller } = liveScreens(context);
+      return { lease: await screens.open({
+        sessionId: request.sessionId, extensionId: request.extensionId,
+        revision: fromProtoRevision(request.expectedRevision, "open_extension_live_screen.expected_revision"),
+        screenId: request.screenId, control: request.control, expectedSessionGeneration: request.expectedSessionGeneration
+      }, caller, context.signal) };
+    },
+    watchExtensionLiveScreen: async function* (request, context) {
+      const { screens, caller } = liveScreens(context);
+      const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
+      yield* screens.watch(request.leaseId, caller, signal);
+    },
+    sendExtensionLiveScreenInput: async (request, context) => {
+      const { screens, caller } = liveScreens(context);
+      return { sequence: await screens.input(request.leaseId, request.sequence, request.events, caller, context.signal) };
+    },
+    closeExtensionLiveScreen: async (request, context) => {
+      const { screens, caller } = liveScreens(context);
+      return { closed: await screens.close(request.leaseId, caller) };
     },
     watchExtensionTaskViews: async function* (request, context) {
       const connection = authenticate(context), dispatcher = dependencies.extensionTaskViews;

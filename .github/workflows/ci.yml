@@ -323,7 +323,7 @@ jobs:
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/task-shortcuts.test.ts
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileTaskHeader.test.tsx src/MobileExtensionCard.test.tsx src/mobile-native-intent.test.ts src/MobileMcpAppCard.test.tsx src/mobile-mcp-app-view.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/cross-process-file-lock.test.ts src/extension-library-vault.test.ts src/skill-mutation-coordinator.test.ts
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/extension-library-mounted-browser.e2e.test.ts -t 'delivers an installed plugin form|mounts approved host views'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/extension-library-mounted-browser.e2e.test.ts -t 'delivers an installed plugin form|mounts approved host views|streams an installed plugin screen'
       - name: Verify the owner approval and native permission of plugin tasks
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

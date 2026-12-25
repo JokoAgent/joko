@@ -8,7 +8,7 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
     if (serialized === undefined) throw new Error("Invalid extension message.");
     return transport(JSON.parse(serialized));
   };
-  const handlers = new Map(), listeners = [], calls = new Map(), hooks = new Map();
+  const handlers = new Map(), listeners = [], calls = new Map(), hooks = new Map(), liveScreens = new Map();
   const workerRequest = (type, { callId, ...payload } = {}) => request({ type, callId, payload });
   Object.defineProperty(window, "joko", { value: Object.freeze({
     send: payload => request(payload),
@@ -17,6 +17,12 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
     ...(capabilities.messageHooks?.length ? { messages: Object.freeze({ register: (name, handler) => {
       if (!capabilities.messageHooks.includes(name) || typeof handler !== "function" || hooks.has(name)) throw new Error("Invalid message hook.");
       hooks.set(name, handler);
+    } }) } : {}),
+    ...(capabilities.liveScreens ? { liveScreens: Object.freeze({ register: (name, handler) => {
+      if (!["list", "open", "frame", "input", "close"].includes(name) || typeof handler !== "function" || liveScreens.has(name)) {
+        throw new Error("Invalid live-screen handler.");
+      }
+      liveScreens.set(name, handler);
     } }) } : {}),
     tools: Object.freeze({ register: (name, handler) => { if (typeof name !== "string" || typeof handler !== "function" || handlers.has(name) || handlers.size >= 64) throw new Error("Invalid tool handler."); handlers.set(name, handler); } }),
     card: Object.freeze({
@@ -50,6 +56,19 @@ export const EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE = String.raw`(capabilities)
     }]))) } : {})
   }), writable: false, configurable: false });
   target.__jokoRuntime = {
+    async liveScreen({ callId, type, ...input }) {
+      const handler = liveScreens.get(type);
+      if (!handler) throw new Error("Live-screen handler unavailable.");
+      const controller = new AbortController();
+      calls.set(callId, controller);
+      try {
+        const result = await handler({ ...input, signal: controller.signal });
+        controller.signal.throwIfAborted();
+        const serialized = JSON.stringify(result);
+        if (serialized === undefined || serialized.length > 3 * 1024 * 1024) throw new Error("Live-screen response is too large.");
+        return JSON.parse(serialized);
+      } finally { calls.delete(callId); }
+    },
     async tool({ usageNonce, ...input }) {
       const handler = handlers.get(input.name); if (!handler) throw new Error("Tool handler unavailable.");
       const controller = new AbortController(); calls.set(input.callId, controller);

@@ -16,7 +16,7 @@ import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileTaskHeaderAction {
 readonly id: "rename" | "pin" | "archive" | "delete" | "task-sharing" | "search" | "clone" | "side-chat" | "side-chats" | "side-chat-parent" | "branches" | "context" | "collaboration" | "controls" | "remote-desktop" | "copy-link" | "files" | "refresh" | "tags" | "partner-voice" | "partner-glance" | "reply-quotes" | `tag:${string}` | `shortcut:${string}`;
-  readonly shortcut?: { readonly icon: import("@joko/contracts").ExtensionCardShortcutIcon; readonly key: string };
+  readonly shortcut?: { readonly icon: import("@joko/contracts").ExtensionCardShortcutIcon | "screen"; readonly key: string };
   readonly label: string;
   readonly disabled: boolean;
   readonly onPress: () => void;
@@ -90,7 +90,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
     disabled: disabled || !primaryActionsReady || actions.find(action => action.id === id)?.disabled !== false, onPress: () => activate(id) });
   const desktop = primary("remote-desktop", "desktopcomputer", mobileRemoteDesktopCopy(locale).title);
   const files = primary("files", "folder", mobileMessage(locale, "task.files"));
-  const symbols = { gamepad: "gamecontroller", globe: "globe", panel: "rectangle.split.2x1" };
+  const symbols = { gamepad: "gamecontroller", globe: "globe", panel: "rectangle.split.2x1", screen: "iphone" };
   const contextual = shortcutScope && primaryActionsReady && !detailsOnly && !identity && actions.some(item => item.shortcut)
     ? headerTaskShortcuts(shortcutScope, actions).map((action): MobileNavigationButton => action.shortcut
       ? { id: action.id, label: action.label, symbol: symbols[action.shortcut.icon], disabled: disabled || action.disabled,

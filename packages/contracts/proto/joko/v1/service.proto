@@ -592,6 +592,11 @@ service ExtensionService {
   rpc OpenExtensionMainView(OpenExtensionMainViewRequest) returns (OpenExtensionMainViewResponse);
   rpc OpenExtensionTaskView(OpenExtensionTaskViewRequest) returns (OpenExtensionTaskViewResponse);
   rpc OpenExtensionHostUi(OpenExtensionHostUiRequest) returns (OpenExtensionHostUiResponse);
+  rpc ListExtensionLiveScreens(ListExtensionLiveScreensRequest) returns (ListExtensionLiveScreensResponse);
+  rpc OpenExtensionLiveScreen(OpenExtensionLiveScreenRequest) returns (OpenExtensionLiveScreenResponse);
+  rpc WatchExtensionLiveScreen(WatchExtensionLiveScreenRequest) returns (stream WatchExtensionLiveScreenResponse);
+  rpc SendExtensionLiveScreenInput(SendExtensionLiveScreenInputRequest) returns (SendExtensionLiveScreenInputResponse);
+  rpc CloseExtensionLiveScreen(CloseExtensionLiveScreenRequest) returns (CloseExtensionLiveScreenResponse);
   rpc WatchExtensionTaskViews(WatchExtensionTaskViewsRequest) returns (stream WatchExtensionTaskViewsResponse);
   rpc OpenExtensionSettings(OpenExtensionSettingsRequest) returns (OpenExtensionSettingsResponse);
   // Requires the committed native Desktop host authorization in addition to the connection.
@@ -3240,6 +3245,33 @@ message OpenExtensionHostUiRequest {
 message OpenExtensionHostUiResponse {
   ExtensionMainViewSurface surface = 1;
 }
+message ListExtensionLiveScreensRequest { string session_id = 1; }
+message ListExtensionLiveScreensResponse { repeated ExtensionLiveScreen screens = 1; }
+message OpenExtensionLiveScreenRequest {
+  string session_id = 1;
+  string extension_id = 2;
+  Revision expected_revision = 3;
+  string screen_id = 4;
+  bool control = 5;
+  uint64 expected_session_generation = 6;
+}
+message OpenExtensionLiveScreenResponse { ExtensionLiveScreenLease lease = 1; }
+message WatchExtensionLiveScreenRequest { string lease_id = 1; }
+message WatchExtensionLiveScreenResponse {
+  // Ephemeral frames, never stored in the task or artifact history.
+  bytes frame = 1;
+  string media_type = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+}
+message SendExtensionLiveScreenInputRequest {
+  string lease_id = 1;
+  uint64 sequence = 2;
+  repeated ExtensionLiveScreenInput events = 3;
+}
+message SendExtensionLiveScreenInputResponse { uint64 sequence = 1; }
+message CloseExtensionLiveScreenRequest { string lease_id = 1; }
+message CloseExtensionLiveScreenResponse { bool closed = 1; }
 message WatchExtensionTaskViewsRequest {
   // Captured from this UI instance; an empty value means no foreground Task.
   string focused_session_id = 1;

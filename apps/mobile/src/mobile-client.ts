@@ -2984,6 +2984,22 @@ export class MobileClient {
           || this.#selectedSession()?.archived) throw new Error("The input handoff owner changed."); } });
   }
 
+  taskExtensionLiveScreenSource(): import("./mobile-extension-live-screens").MobileTaskLiveScreenSource | undefined {
+    const credential = this.#credential, task = this.#selectedSession(), ownerKey = this.taskHeaderSourceKey();
+    const generation = task?.nativeBinding?.runtimeGeneration;
+    if (!credential || !task || !ownerKey || generation === undefined || !this.network.extensionSettingsApi
+      || this.#joinedTask || !this.#foreground || this.#state.status !== "connected" || task.archived
+      || task.collaborationWorker || task.derivationOrigin?.sideChat) return undefined;
+    return { ownerKey, sessionId: task.sessionId, generation, api: this.network.extensionSettingsApi(credential),
+      assertCurrent: () => {
+        if (this.#credential !== credential || this.taskHeaderSourceKey() !== ownerKey || this.#joinedTask
+          || !this.#foreground || this.#state.status !== "connected" || this.#selectedSession()?.archived) {
+          throw new ConnectError("The live-screen task changed.", Code.FailedPrecondition);
+        }
+      }
+    };
+  }
+
   phoneDiagnosticsTransport(): import("./MobilePhoneDiagnosticsCard").MobilePhoneDiagnosticsTransport | undefined {
     const ownerKey = this.taskHeaderSourceKey(), credential = this.#credential, task = this.#selectedSession();
     const get = this.network.getPhoneDiagnosticRequest, resolve = this.network.resolvePhoneDiagnosticRequest;

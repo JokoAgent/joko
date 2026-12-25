@@ -1,0 +1,396 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import sharp from "sharp";
+import {
+  EXTENSION_LIVE_SCREEN_ICONS, EXTENSION_LIVE_SCREEN_PLATFORMS, ExtensionLiveScreenLeaseSchema,
+  ExtensionLiveScreenSchema, type ExtensionLiveScreen, type ExtensionLiveScreenButton,
+  type ExtensionLiveScreenInput, type ExtensionLiveScreenLease
+} from "@joko/contracts";
+import type { OperationalStore } from "@joko/store";
+import { localExtensionTaskViewSession } from "./extension-task-view-dispatcher.js";
+import { sniffMediaMime } from "./extension-cards/media-sniff.js";
+
+type ScreenMethod = "list" | "open" | "frame" | "input" | "close";
+const LEASE_IDLE_MS = 30_000;
+const MAX_FRAME_BYTES = 2 * 1024 * 1024;
+const MAX_FRAME_PIXELS = 16_777_216;
+const FRAME_INTERVAL_MS = 100;
+const SCOPE_REFRESH_MS = 1_000;
+const SCREEN_ID = /^[a-zA-Z0-9._:-]{1,128}$/u;
+const LEASE_ID = /^extension_screen_[0-9a-f]{32}$/u;
+const MAX_TOUCHES = 10;
+
+export interface ExtensionLiveScreenProvider {
+  readonly extensionId: string;
+  readonly extensionName: string;
+  readonly revision: bigint;
+  readonly signal: AbortSignal;
+  readonly assertCurrent: () => void;
+  invoke(method: ScreenMethod, input: Readonly<Record<string, unknown>>, signal: AbortSignal): Promise<unknown>;
+}
+
+export interface LiveScreenCaller {
+  readonly connectionId: string;
+  readonly assertCurrent: () => void;
+  readonly onRevoked: (listener: () => void) => () => void;
+}
+
+interface Lease {
+  readonly screenKey: string;
+  readonly receipt: ExtensionLiveScreenLease;
+  readonly provider: ExtensionLiveScreenProvider;
+  readonly connectionId: string;
+  readonly assertCurrent: () => void;
+  readonly signal: AbortController;
+  readonly unregister: () => void;
+  sequence: bigint;
+  input: Promise<void> | undefined;
+  watch: boolean;
+  nextScopeCheck: number;
+  checking: Promise<void> | undefined;
+  expiresAt: number;
+  timer?: NodeJS.Timeout;
+}
+
+/** Owns virtual-screen leases separately from native desktop capture and input. */
+export class ExtensionLiveScreens {
+  readonly #leases = new Map<string, Lease>();
+  readonly #busy = new Set<string>();
+  readonly #shutdown = new AbortController();
+  readonly #opening = new Set<Promise<void>>();
+  readonly #closing = new Map<string, { connectionId: string; done: Promise<void> }>();
+
+  constructor(private readonly store: OperationalStore, private readonly providers: (sessionId: string) => readonly ExtensionLiveScreenProvider[]) {}
+
+  async list(sessionId: string, caller: LiveScreenCaller, signal: AbortSignal): Promise<ExtensionLiveScreen[]> {
+    const fence = this.#taskFence(sessionId, caller);
+    const found = await Promise.allSettled(this.providers(sessionId).slice(0, 64).map(async provider => {
+      const result = await provider.invoke("list", { sessionId }, AbortSignal.any([signal, provider.signal, this.#shutdown.signal, AbortSignal.timeout(5_000)]));
+      fence();
+      provider.assertCurrent();
+      return screensForTask(result, sessionId, provider);
+    }));
+    signal.throwIfAborted();
+    fence();
+    return found.flatMap(outcome => outcome.status === "fulfilled" ? outcome.value : []).slice(0, 64);
+  }
+
+  async open(request: { readonly sessionId: string; readonly extensionId: string; readonly revision: bigint;
+    readonly screenId: string; readonly control: boolean; readonly expectedSessionGeneration: bigint },
+    caller: LiveScreenCaller, signal: AbortSignal): Promise<ExtensionLiveScreenLease> {
+    const fence = this.#taskFence(request.sessionId, caller, request.expectedSessionGeneration);
+    const provider = this.providers(request.sessionId).find(item => item.extensionId === request.extensionId && item.revision === request.revision);
+    if (!provider || !SCREEN_ID.test(request.screenId)) throw unavailable();
+    const key = this.#screenKey(provider, request.screenId);
+    if (this.#busy.has(key) || [...this.#leases.values()].some(lease => lease.screenKey === key)
+      || this.#leases.size + this.#busy.size >= 16) {
+      throw new ConnectError("The plugin screen is already in use.", Code.ResourceExhausted);
+    }
+    this.#busy.add(key);
+    let settleOpening!: () => void;
+    const opening = new Promise<void>(resolve => { settleOpening = resolve; });
+    this.#opening.add(opening);
+    const sessionId = request.sessionId;
+    const selector = { sessionId, screenId: request.screenId };
+    const lifetime = new AbortController();
+    const current = () => { fence(); provider.assertCurrent(); lifetime.signal.throwIfAborted(); };
+    const leaseId = "extension_screen_" + randomUUID().replaceAll("-", "");
+    let unregister: (() => void) | undefined;
+    let opened = false;
+    try {
+      const retire = () => { lifetime.abort(); void this.#retire(leaseId); };
+      provider.signal.addEventListener("abort", retire, { once: true });
+      const revoke = caller.onRevoked(retire);
+      unregister = () => { revoke(); provider.signal.removeEventListener("abort", retire); };
+      const scope = AbortSignal.any([signal, provider.signal, lifetime.signal, this.#shutdown.signal, AbortSignal.timeout(15_000)]);
+      scope.throwIfAborted();
+      const list = await provider.invoke("list", { sessionId }, scope);
+      current();
+      scope.throwIfAborted();
+      const screen = screensForTask(list, sessionId, provider).find(item => item.screenId === request.screenId);
+      if (!screen) throw unavailable();
+      // The original plugin receives a stable lease even if its response is lost.
+      opened = true;
+      const result = await provider.invoke("open", { ...selector, leaseId, control: request.control }, scope);
+      current();
+      scope.throwIfAborted();
+      const receipt = create(ExtensionLiveScreenLeaseSchema, {
+        leaseId, sessionId, screen, control: request.control, ...parseGeometry(result)
+      });
+      current();
+      const lease: Lease = {
+        receipt, provider, screenKey: key, connectionId: caller.connectionId, assertCurrent: current, signal: lifetime, sequence: 0n,
+        input: undefined, watch: false, nextScopeCheck: Date.now() + SCOPE_REFRESH_MS, checking: undefined,
+        expiresAt: Date.now() + LEASE_IDLE_MS, unregister
+      };
+      this.#leases.set(leaseId, lease);
+      this.#scheduleExpiration(lease);
+      return receipt;
+    } catch (error) {
+      unregister?.();
+      if (opened) await this.#closeProvider(provider, selector, leaseId);
+      if (error instanceof ConnectError) throw error;
+      throw unavailable();
+    } finally {
+      this.#busy.delete(key);
+      this.#opening.delete(opening);
+      settleOpening();
+    }
+  }
+
+  async *watch(leaseId: string, caller: LiveScreenCaller, signal: AbortSignal): AsyncGenerator<ScreenFrame> {
+    const lease = this.#owned(leaseId, caller);
+    if (lease.watch) throw new ConnectError("This plugin screen is already being watched.", Code.AlreadyExists);
+    lease.watch = true;
+    const scope = AbortSignal.any([signal, lease.signal.signal, lease.provider.signal]);
+    try {
+      while (!scope.aborted) {
+        lease.assertCurrent();
+        const startedAt = Date.now();
+        await this.#checkScreenScope(lease, false);
+        scope.throwIfAborted();
+        const value = await lease.provider.invoke("frame", this.#selector(lease), AbortSignal.any([scope, AbortSignal.timeout(5_000)]));
+        const frame = value === null ? undefined : await parseFrame(value);
+        scope.throwIfAborted();
+        lease.assertCurrent();
+        lease.expiresAt = Date.now() + LEASE_IDLE_MS;
+        if (frame) yield frame;
+        await delay(Math.max(0, FRAME_INTERVAL_MS - (Date.now() - startedAt)), undefined, { signal: scope });
+      }
+    } catch {
+      if (!scope.aborted) throw unavailable();
+    } finally {
+      lease.watch = false;
+      await this.#retire(leaseId);
+    }
+  }
+
+  async input(leaseId: string, sequence: bigint, events: readonly ExtensionLiveScreenInput[], caller: LiveScreenCaller, signal: AbortSignal): Promise<bigint> {
+    const lease = this.#owned(leaseId, caller);
+    if (!lease.receipt.control || !lease.watch) throw new ConnectError("This plugin screen is view-only.", Code.PermissionDenied);
+    if (sequence !== lease.sequence + 1n || lease.input) throw new ConnectError("The live-screen input sequence changed.", Code.FailedPrecondition);
+    const input = parseInput(events, lease.receipt);
+    signal.throwIfAborted();
+    lease.sequence = sequence;
+    const scope = AbortSignal.any([signal, lease.signal.signal, lease.provider.signal, AbortSignal.timeout(5_000)]);
+    const delivery = (async () => {
+      await this.#checkScreenScope(lease, true);
+      scope.throwIfAborted();
+      await lease.provider.invoke("input", { ...this.#selector(lease), events: input }, scope);
+      scope.throwIfAborted();
+      lease.assertCurrent();
+    })();
+    lease.input = delivery;
+    try {
+      await delivery;
+      lease.expiresAt = Date.now() + LEASE_IDLE_MS;
+      return sequence;
+    } catch {
+      // Close after uncertain delivery. Reconnecting never replays input.
+      void this.#retire(leaseId);
+      throw unavailable();
+    } finally { lease.input = undefined; }
+  }
+
+  async close(leaseId: string, caller: LiveScreenCaller): Promise<boolean> {
+    caller.assertCurrent();
+    const owner = this.#leases.get(leaseId)?.connectionId ?? this.#closing.get(leaseId)?.connectionId;
+    if (owner !== caller.connectionId) return false;
+    await this.#retire(leaseId);
+    return true;
+  }
+
+  async drain(): Promise<void> {
+    this.#shutdown.abort();
+    await Promise.allSettled([...this.#opening, ...[...this.#closing.values()].map(item => item.done),
+      ...[...this.#leases.keys()].map(id => this.#retire(id))]);
+  }
+
+  #localTask(sessionId: string) {
+    const task = localExtensionTaskViewSession(this.store, sessionId);
+    return task && !task.derivationOrigin?.sideChat && !this.store.findCollaborationWorkerBySession(sessionId) ? task : undefined;
+  }
+
+  #taskFence(sessionId: string, caller: LiveScreenCaller, generation?: bigint): () => void {
+    caller.assertCurrent();
+    if (this.#shutdown.signal.aborted || !/^[a-zA-Z0-9._:-]{1,256}$/u.test(sessionId)) throw unavailable();
+    const original = this.#localTask(sessionId);
+    if (!original || generation !== undefined && BigInt(original.binding.generation) !== generation) throw unavailable();
+    return () => {
+      caller.assertCurrent();
+      const task = this.#localTask(sessionId);
+      if (this.#shutdown.signal.aborted || !task || task.createdAt !== original.createdAt || task.targetId !== original.targetId
+        || task.binding.generation !== original.binding.generation) throw unavailable();
+    };
+  }
+
+  #owned(id: string, caller: LiveScreenCaller): Lease {
+    caller.assertCurrent();
+    const lease = LEASE_ID.test(id) ? this.#leases.get(id) : undefined;
+    if (!lease || lease.connectionId !== caller.connectionId || lease.expiresAt <= Date.now()) throw unavailable();
+    try { lease.assertCurrent(); } catch (error) { void this.#retire(id); throw error; }
+    return lease;
+  }
+
+  #selector(lease: Lease) {
+    return { sessionId: lease.receipt.sessionId, screenId: lease.receipt.screen!.screenId, leaseId: lease.receipt.leaseId };
+  }
+
+  #screenKey(provider: ExtensionLiveScreenProvider, screenId: string): string {
+    return JSON.stringify([provider.extensionId, provider.revision.toString(10), screenId]);
+  }
+
+  async #checkScreenScope(lease: Lease, forInput: boolean): Promise<void> {
+    if (lease.checking) return lease.checking;
+    if (!forInput && lease.nextScopeCheck > Date.now()) return;
+    const { sessionId, screenId } = this.#selector(lease);
+    const scope = AbortSignal.any([lease.signal.signal, lease.provider.signal, AbortSignal.timeout(4_000)]);
+    const check = (async () => {
+      const result = await lease.provider.invoke("list", { sessionId }, scope);
+      scope.throwIfAborted();
+      lease.assertCurrent();
+      if (!screensForTask(result, sessionId, lease.provider).some(screen => screen.screenId === screenId)) throw unavailable();
+      lease.nextScopeCheck = Date.now() + SCOPE_REFRESH_MS;
+    })();
+    lease.checking = check;
+    try { await check; } finally { lease.checking = undefined; }
+  }
+
+  #scheduleExpiration(lease: Lease): void {
+    lease.timer = setTimeout(() => {
+      if (lease.expiresAt <= Date.now()) void this.#retire(lease.receipt.leaseId);
+      else this.#scheduleExpiration(lease);
+    }, Math.max(1, lease.expiresAt - Date.now()));
+    lease.timer.unref();
+  }
+
+  async #retire(leaseId: string): Promise<void> {
+    const lease = this.#leases.get(leaseId);
+    if (!lease) return this.#closing.get(leaseId)?.done;
+    this.#leases.delete(leaseId);
+    lease.signal.abort();
+    clearTimeout(lease.timer);
+    lease.unregister();
+    const selector = this.#selector(lease);
+    this.#busy.add(lease.screenKey);
+    const done = (async () => {
+      await lease.input?.catch(() => undefined);
+      await this.#closeProvider(lease.provider, selector, leaseId);
+    })();
+    this.#closing.set(leaseId, { connectionId: lease.connectionId, done });
+    try { await done; } finally {
+      this.#busy.delete(lease.screenKey);
+      this.#closing.delete(leaseId);
+    }
+  }
+
+  async #closeProvider(provider: ExtensionLiveScreenProvider, selector: { readonly sessionId: string; readonly screenId: string }, leaseId: string): Promise<void> {
+    if (provider.signal.aborted) return;
+    const scope = AbortSignal.any([provider.signal, AbortSignal.timeout(3_000)]);
+    await provider.invoke("close", { ...selector, leaseId }, scope).catch(() => undefined);
+  }
+}
+
+function unavailable(): ConnectError {
+  return new ConnectError("The original plugin screen is unavailable.", Code.FailedPrecondition);
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function text(value: unknown, length: number): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= length && !/[\r\n]/u.test(value);
+}
+
+function screensForTask(value: unknown, sessionId: string, provider: ExtensionLiveScreenProvider): ExtensionLiveScreen[] {
+  const raw = object(value)?.screens;
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  return raw.slice(0, 64).flatMap(value => {
+    const item = object(value);
+    if (!item || typeof item.id !== "string" || !SCREEN_ID.test(item.id) || seen.has(item.id)
+      || !text(item.name, 128) || item.state !== "running" || !EXTENSION_LIVE_SCREEN_PLATFORMS.some(platform => platform === item.platform)
+      || !Array.isArray(item.taskIds) || item.taskIds.length > 32 || !item.taskIds.includes(sessionId)) return [];
+    seen.add(item.id);
+    return [create(ExtensionLiveScreenSchema, {
+      extensionId: provider.extensionId, extensionName: provider.extensionName, extensionRevision: { value: provider.revision },
+      screenId: item.id, name: item.name, platform: item.platform as string
+    })];
+  });
+}
+
+function integer(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function parseGeometry(value: unknown): Pick<ExtensionLiveScreenLease, "width" | "height" | "cornerRadius" | "maxTouches" | "keyboard"> & {
+  buttons: Omit<ExtensionLiveScreenButton, "$typeName">[];
+} {
+  const screen = object(value);
+  if (!screen || !integer(screen.width, 16, 16_384) || !integer(screen.height, 16, 16_384)) throw unavailable();
+  const buttons = new Map<string, { buttonId: string; icon: string; label: string }>();
+  for (const raw of Array.isArray(screen.buttons) ? screen.buttons.slice(0, 16) : []) {
+    const item = object(raw);
+    if (item && typeof item.id === "string" && /^[a-z][a-z0-9-]{0,31}$/u.test(item.id) && text(item.label, 64)
+      && typeof item.icon === "string" && EXTENSION_LIVE_SCREEN_ICONS.some(icon => icon === item.icon) && !buttons.has(item.id)) {
+      buttons.set(item.id, { buttonId: item.id, icon: item.icon, label: item.label });
+    }
+  }
+  return { width: screen.width, height: screen.height, keyboard: screen.keyboard === true,
+    cornerRadius: typeof screen.cornerRadius === "number" && Number.isFinite(screen.cornerRadius) ? Math.min(0.5, Math.max(0, screen.cornerRadius)) : 0,
+    maxTouches: integer(screen.maxTouches, 0, MAX_TOUCHES) ? screen.maxTouches : 0, buttons: [...buttons.values()] };
+}
+
+interface ScreenFrame {
+  readonly frame: Uint8Array<ArrayBuffer>;
+  readonly mediaType: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+async function parseFrame(value: unknown): Promise<ScreenFrame> {
+  const item = object(value), raw = item?.base64, mediaType = item?.mediaType;
+  if (typeof raw !== "string" || !raw.length || raw.length > 4 * Math.ceil(MAX_FRAME_BYTES / 3)
+    || !/^[a-zA-Z0-9+/]+={0,2}$/u.test(raw) || (mediaType !== "image/png" && mediaType !== "image/jpeg")) throw unavailable();
+  const frame = Buffer.from(raw, "base64");
+  if (frame.length > MAX_FRAME_BYTES || frame.toString("base64") !== raw || sniffMediaMime(frame, mediaType) !== mediaType) throw unavailable();
+  const image = await sharp(frame, { limitInputPixels: MAX_FRAME_PIXELS, pages: 1, failOn: "warning" }).metadata();
+  if (!image.width || !image.height || image.width * image.height > MAX_FRAME_PIXELS || (image.pages ?? 1) > 1) throw unavailable();
+  return { frame: Uint8Array.from(frame), mediaType, width: image.width, height: image.height };
+}
+
+function parseInput(events: readonly ExtensionLiveScreenInput[], lease: ExtensionLiveScreenLease): readonly Readonly<Record<string, unknown>>[] {
+  const invalid = () => new ConnectError("Invalid input for the original plugin screen.", Code.InvalidArgument);
+  if (events.length === 0 || events.length > 32) throw invalid();
+  return events.map(({ event }) => {
+    switch (event.case) {
+      case "release":
+        if (event.value) return { kind: "release" };
+        break;
+      case "buttonId":
+        if (lease.buttons.some(button => button.buttonId === event.value)) return { kind: "press", button: event.value };
+        break;
+      case "text":
+        if (lease.keyboard && event.value.length > 0 && event.value.length <= 2048) return { kind: "text", text: event.value };
+        break;
+      case "key":
+        if (lease.keyboard && /^[a-zA-Z0-9]{1,32}$/u.test(event.value.code) && event.value.modifiers.length <= 4
+          && event.value.modifiers.every(modifier => ["shift", "control", "option", "command"].includes(modifier))) {
+          return { kind: "key", code: event.value.code, modifiers: event.value.modifiers };
+        }
+        break;
+      case "touch": {
+        const touches = event.value.touches;
+        if (touches.length > 0 && touches.length <= lease.maxTouches && new Set(touches.map(touch => touch.pointerId)).size === touches.length
+          && touches.every(touch => touch.x >= 0 && touch.x <= 1 && touch.y >= 0 && touch.y <= 1 && ["down", "move", "up", "cancel"].includes(touch.phase))) {
+          return { kind: "touch", touches: touches.map(touch => ({ id: touch.pointerId, x: touch.x, y: touch.y, phase: touch.phase })) };
+        }
+        break;
+      }
+    }
+    throw invalid();
+  });
+}

@@ -847,6 +847,61 @@ message ExtensionComposerPetMenuItem {
   string title = 2;
 }
 
+// Plugin-owned virtual screens are independent from OS capture and input.
+message ExtensionLiveScreen {
+  string extension_id = 1;
+  Revision extension_revision = 2;
+  string extension_name = 3;
+  string screen_id = 4;
+  string name = 5;
+  string platform = 6;
+}
+
+message ExtensionLiveScreenButton {
+  string button_id = 1;
+  string label = 2;
+  string icon = 3;
+}
+
+message ExtensionLiveScreenLease {
+  string lease_id = 1;
+  string session_id = 2;
+  ExtensionLiveScreen screen = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  double corner_radius = 6;
+  uint32 max_touches = 7;
+  bool keyboard = 8;
+  repeated ExtensionLiveScreenButton buttons = 9;
+  bool control = 10;
+}
+
+message ExtensionLiveScreenTouch {
+  uint32 pointer_id = 1;
+  double x = 2;
+  double y = 3;
+  string phase = 4;
+}
+
+message ExtensionLiveScreenTouchInput {
+  repeated ExtensionLiveScreenTouch touches = 1;
+}
+
+message ExtensionLiveScreenKeyInput {
+  string code = 1;
+  repeated string modifiers = 2;
+}
+
+message ExtensionLiveScreenInput {
+  oneof event {
+    ExtensionLiveScreenTouchInput touch = 1;
+    string button_id = 2;
+    string text = 3;
+    ExtensionLiveScreenKeyInput key = 4;
+    bool release = 5;
+  }
+}
+
 message ExtensionTaskViewDescriptor {
   optional string title = 1;
 }

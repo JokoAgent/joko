@@ -239,5 +239,6 @@ export * from "./project-directory-path.js";
 export * from "./conversation-search-query.js";
 export * from "./extension-card-pending.js";
 export * from "./extension-host-ui.js";
+export * from "./extension-live-screen.js";
 export * from "./gen/joko/v1/phone_diagnostics_pb.js";
 export * from "./mobile-diagnostic-journal.js";

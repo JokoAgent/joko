@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Code } from "@connectrpc/connect";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import {
-  decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION,
+  decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
   ModelInputModality, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind
 } from "@joko/contracts";
 import { createE2eClients } from "./connect-clients.js";
@@ -171,6 +171,106 @@ describe("mounted Extension Library main-view bridge", () => {
       await expect(api.getExtensionMainViewSurface({ surfaceId, windowHidden: false }))
         .resolves.toMatchObject({ surface: { surfaceId, endpoint: surface.endpoint }, windowHidden: false });
     } finally { await api.closeExtensionMainView({ surfaceId }); }
+  }, 60_000);
+
+  mountedIt("streams an installed plugin screen to the original paired task and retires transferred screens", async () => {
+    fixture = await ExtensionLibrarySystemFixture.start({ liveScreens: true });
+    const owner = await fixture.pair("Live screen owner"), other = await fixture.pair("Other connection");
+    const installed = await installLibraryExtension(fixture, owner);
+    const api = owner.clients.extension, extensionId = installed.extensionId;
+    const mutate = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
+      const operation = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload }));
+      expect(operation.state).toBe(OperationState.SUCCEEDED);
+    };
+    const target = (await owner.clients.target.listTargets({})).targets.find(item => item.backendId === "pi");
+    if (!target) throw new Error("Missing the Pi workspace for the live-screen task.");
+    const providerId = "live-screen-fixture", modelId = "idle-model";
+    await mutate({ case: "upsertProvider", value: { provider: {
+      providerId, displayName: "Live screen fixture", enabled: true, kind: ProviderKind.CUSTOM_ENDPOINT, version: { revision: { value: 0n } },
+      runtimes: [{ backendId: "pi", endpoint: fixture.baseUrl, keyless: true, apiCompatibility: ProviderApiCompatibility.OPENAI_COMPLETIONS,
+        models: [{ modelId, displayName: "Idle model", inputModalities: [ModelInputModality.TEXT], contextWindowTokens: 32_000n, maximumOutputTokens: 4096n }] }]
+    } } });
+    const task = async (displayName: string) => {
+      const created = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+        backendId: "pi", targetId: target.targetId, providerId, modelId, displayName
+      }));
+      const completed = await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: created.operationId })).operation,
+        operation => operation?.state === OperationState.SUCCEEDED, displayName);
+      return sessionIdFrom(completed!);
+    };
+    const sessionId = await task("Original virtual phone task"), otherTaskId = await task("Another task");
+    const session = (await owner.clients.session.getSession({ sessionId })).session;
+    const expectedSessionGeneration = session?.nativeBinding?.runtimeGeneration;
+    if (expectedSessionGeneration === undefined) throw new Error("Missing the task runtime generation.");
+    expect((await api.listExtensionLiveScreens({ sessionId })).screens).toEqual([]);
+    await expect(fixture.anonymous.extension.listExtensionLiveScreens({ sessionId })).rejects.toMatchObject({ code: Code.Unauthenticated });
+    const getExtension = async () => (await api.getExtension({ extensionId })).extension!;
+    let binding = await getExtension();
+    await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: binding.revision } });
+    binding = await getExtension();
+    const attemptId = binding.setup?.attemptId;
+    if (!attemptId) throw new Error("Missing live-screen setup attempt.");
+    await mutate({ case: "submitExtensionSetupInteraction", value: {
+      extensionId, expectedRevision: binding.revision, attemptId, fieldId: EXTENSION_LIVE_SCREEN_PERMISSION, value: { case: "confirmed", value: true }
+    } });
+    binding = await getExtension();
+    await mutate({ case: "completeExtensionSetup", value: { extensionId, expectedRevision: binding.revision, attemptId } });
+    binding = await getExtension();
+    const screens = await waitFor(async () => (await api.listExtensionLiveScreens({ sessionId })).screens,
+      items => items.length > 0, "running plugin screen on the original task");
+    expect(screens).toMatchObject([{ extensionId, screenId: "phone", name: "Virtual phone", platform: "android" }]);
+    expect((await api.listExtensionLiveScreens({ sessionId: otherTaskId })).screens).toEqual([]);
+    const request = { sessionId, extensionId, expectedRevision: binding.revision, screenId: "phone", expectedSessionGeneration };
+    await expect(api.openExtensionLiveScreen({ ...request, expectedSessionGeneration: expectedSessionGeneration + 1n }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const watching = (leaseId: string, signal: AbortSignal) =>
+      api.watchExtensionLiveScreen({ leaseId }, { signal, timeoutMs: 15_000 })[Symbol.asyncIterator]();
+    const input = (leaseId: string, sequence: bigint, text = "transfer screen") =>
+      api.sendExtensionLiveScreenInput({ leaseId, sequence, events: [{ event: { case: "text", value: text } }] });
+    const view = (await api.openExtensionLiveScreen(request)).lease!;
+    const viewStop = new AbortController();
+    let firstFrame: Uint8Array;
+    try {
+      expect(view).toMatchObject({ sessionId, control: false, maxTouches: 2, keyboard: true });
+      await expect(other.clients.extension.watchExtensionLiveScreen({ leaseId: view.leaseId })[Symbol.asyncIterator]().next())
+        .rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect((await other.clients.extension.closeExtensionLiveScreen({ leaseId: view.leaseId })).closed).toBe(false);
+      const first = (await watching(view.leaseId, viewStop.signal).next()).value;
+      expect(first).toMatchObject({ mediaType: "image/png", width: 32, height: 24 });
+      firstFrame = first!.frame;
+      expect(firstFrame.length).toBeGreaterThan(30);
+      await expect(input(view.leaseId, 1n)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      expect((await api.closeExtensionLiveScreen({ leaseId: view.leaseId })).closed).toBe(true);
+    } finally { viewStop.abort(); }
+
+    const revoked = (await other.clients.extension.openExtensionLiveScreen(request)).lease!;
+    const revokedStop = new AbortController();
+    try {
+      const stream = other.clients.extension.watchExtensionLiveScreen({ leaseId: revoked.leaseId },
+        { signal: revokedStop.signal, timeoutMs: 6_000 })[Symbol.asyncIterator]();
+      expect((await stream.next()).value?.frame).toEqual(firstFrame);
+      fixture.application.connections.revoke(other.connectionId);
+      let outcome: IteratorResult<unknown>;
+      do { outcome = await stream.next(); } while (!outcome.done);
+      await expect(other.clients.extension.openExtensionLiveScreen(request)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    } finally { revokedStop.abort(); }
+
+    const controlled = (await api.openExtensionLiveScreen({ ...request, control: true })).lease!;
+    const controlStop = new AbortController();
+    try {
+      const watch = watching(controlled.leaseId, controlStop.signal);
+      expect((await watch.next()).value?.frame).toEqual(firstFrame);
+      await expect(input(controlled.leaseId, 2n)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(api.sendExtensionLiveScreenInput({ leaseId: controlled.leaseId, sequence: 1n,
+        events: [{ event: { case: "buttonId", value: "home" } }] })).resolves.toMatchObject({ sequence: 1n });
+      await waitFor(async () => (await watch.next()).value?.frame,
+        bytes => bytes !== undefined && !Buffer.from(bytes).equals(firstFrame), "frame with applied original plugin input");
+      await expect(input(controlled.leaseId, 1n)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(input(controlled.leaseId, 2n)).resolves.toMatchObject({ sequence: 2n });
+      await expect(input(controlled.leaseId, 3n)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect((await api.listExtensionLiveScreens({ sessionId })).screens).toEqual([]);
+      await expect(api.openExtensionLiveScreen({ ...request, screenId: "stopped" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    } finally { controlStop.abort(); }
   }, 60_000);
 
   mountedIt("can choose a fresh Library location after cancelling a pending location check", async () => {

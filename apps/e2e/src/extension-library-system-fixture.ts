@@ -30,6 +30,7 @@ export const LIBRARY_EXTENSION_LABEL = "Library Surface";
 export interface ExtensionLibrarySystemFixtureOptions {
   readonly desktopForms?: boolean;
   readonly hostUi?: boolean;
+  readonly liveScreens?: boolean;
   readonly rootDirectory?: string;
   readonly webDirectory?: string;
   readonly keepRoot?: boolean;
@@ -92,7 +93,7 @@ export class ExtensionLibrarySystemFixture {
         mkdir(dataDirectory, { recursive: true })
       ]);
       await writeFile(join(workspaceDirectory, "README.md"), "# Extension Library system E2E\n", { flag: "a" });
-      await writeLibraryPackageCatalog(catalogDirectory, options.desktopForms === true, options.hostUi === true);
+      await writeLibraryPackageCatalog(catalogDirectory, options.desktopForms === true, options.hostUi === true, options.liveScreens === true);
       const config: OrchestratorConfig = {
         host: "127.0.0.1",
         port: 0,
@@ -293,7 +294,7 @@ export function requireInstalledLibraryExtension(catalog: {
   return installed;
 }
 
-export async function writeLibraryPackageCatalog(catalogDirectory: string, form: boolean, hostUi = false): Promise<void> {
+export async function writeLibraryPackageCatalog(catalogDirectory: string, form: boolean, hostUi = false, liveScreens = false): Promise<void> {
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
   const viewDirectory = join(packageDirectory, "view");
   await Promise.all([
@@ -320,6 +321,7 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, form:
             entry: "extensions/index.js",
             mainView: { html: "view/index.html", title: "Library chain", icon: "layout" },
             ...(form && { form: true }),
+            ...(liveScreens && { runtime: { html: "runtime/index.html", tools: [], liveScreens: true } }),
             ...(hostUi && { hostUi: {
               views: [
                 { id: "task-view", title: "Task controls", html: "host/task/index.html", scope: "task" },
@@ -372,7 +374,54 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, form:
       ].join("\n"))
     ]);
   }
+  if (liveScreens) {
+    const runtime = join(packageDirectory, "runtime");
+    await mkdir(runtime, { recursive: true });
+    await Promise.all([
+      writeFile(join(runtime, "index.html"), '<script defer src="screens.js"></script>'),
+      writeFile(join(runtime, "screens.js"), LIVE_SCREEN_SCRIPT)
+    ]);
+  }
 }
+
+const LIVE_SCREEN_SCRIPT = `
+let owner, lease, transferred = false, inputCount = 0;
+const canvas = document.createElement('canvas');
+canvas.width = 32;
+canvas.height = 24;
+const paint = canvas.getContext('2d');
+joko.liveScreens.register('list', ({ sessionId }) => {
+  owner ??= sessionId;
+  return { screens: [
+    { id: 'phone', name: 'Virtual phone', platform: 'android', state: 'running', taskIds: [transferred ? 'elsewhere' : owner] },
+    { id: 'stopped', name: 'Stopped', platform: 'ios', state: 'stopped', taskIds: [owner] },
+    { id: 'desktop', name: 'Not virtual', platform: 'windows', state: 'running', taskIds: [owner] }
+  ] };
+});
+joko.liveScreens.register('open', ({ sessionId, screenId, leaseId, control }) => {
+  if (sessionId !== owner || screenId !== 'phone' || lease) throw new Error('The previous screen must close');
+  lease = { id: leaseId, control };
+  inputCount = 0;
+  return { width: 32, height: 24, cornerRadius: 0.1, maxTouches: 2, keyboard: true,
+    buttons: [{ id: 'home', label: 'Home', icon: 'home' }] };
+});
+joko.liveScreens.register('frame', ({ leaseId }) => {
+  if (lease?.id !== leaseId) throw new Error('Wrong screen lease');
+  paint.fillStyle = inputCount ? '#245dad' : '#db7230';
+  paint.fillRect(0, 0, canvas.width, canvas.height);
+  return { mediaType: 'image/png', base64: canvas.toDataURL('image/png').split(',')[1] };
+});
+joko.liveScreens.register('input', ({ leaseId, events }) => {
+  if (lease?.id !== leaseId || !lease.control) throw new Error('Wrong input authority');
+  inputCount += events.length;
+  if (events.some(event => event.kind === 'text' && event.text === 'transfer screen')) transferred = true;
+  return null;
+});
+joko.liveScreens.register('close', ({ leaseId }) => {
+  if (lease?.id === leaseId) lease = undefined;
+  return null;
+});
+`;
 
 const MAIN_VIEW_SCRIPT = `
 const output = document.querySelector("#bridge-result");

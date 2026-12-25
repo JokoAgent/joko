@@ -402,12 +402,13 @@ function parseAccountWorker(value: unknown): ExtensionEngineAccountWorker {
 
 export function parseExtensionRuntime(value: unknown, taskViewAvailable = false): ExtensionRuntimeDescriptor {
   const raw = requirePlainObject(value, "Extension runtime");
-  requireExactKeys(raw, ["html", "tools", "card", "mail", "mailReader", "agent", "network", "node", "browserExtension", "tasks", "targets", "text", "showTaskPreferences", "deviceSync", "pick", "image", "subscribe", "form", "mcpApps"], ["html", "tools"], "Extension runtime");
+  requireExactKeys(raw, ["html", "tools", "card", "mail", "mailReader", "agent", "network", "node", "browserExtension", "tasks", "targets", "text", "showTaskPreferences", "deviceSync", "pick", "image", "subscribe", "form", "mcpApps", "liveScreens"], ["html", "tools"], "Extension runtime");
   if (raw.form !== undefined && raw.form !== true) throw new Error("Extension form permission is invalid.");
+  if (raw.liveScreens !== undefined && raw.liveScreens !== true) throw new Error("Extension live-screen permission is invalid.");
   const html = requirePortablePath(raw.html, "Extension runtime HTML");
   if (extname(html) !== ".html" || posix.dirname(html) === ".") throw new Error("Extension runtime HTML must be in a self-contained directory.");
   const subscribe = raw.subscribe === undefined ? undefined : parseMessageSubscription(raw.subscribe);
-  if (!Array.isArray(raw.tools) || raw.tools.length > 64 || raw.tools.length === 0 && !taskViewAvailable && raw.tasks === undefined && raw.text === undefined && raw.deviceSync === undefined && raw.pick === undefined && raw.image === undefined && subscribe === undefined && !raw.form) throw new Error("Extension runtime must declare a tool or a supported capability.");
+  if (!Array.isArray(raw.tools) || raw.tools.length > 64 || raw.tools.length === 0 && !taskViewAvailable && raw.tasks === undefined && raw.text === undefined && raw.deviceSync === undefined && raw.pick === undefined && raw.image === undefined && subscribe === undefined && !raw.form && !raw.liveScreens) throw new Error("Extension runtime must declare a tool or a supported capability.");
   const tools = raw.tools.map(item => {
     const tool = requirePlainObject(item, "Extension tool");
     requireExactKeys(tool, ["name", "description", "inputSchema", "readOnly"], ["name", "description", "inputSchema"], "Extension tool");
@@ -461,6 +462,7 @@ export function parseExtensionRuntime(value: unknown, taskViewAvailable = false)
     ...(node === undefined ? {} : { node }), ...(browserExtension ? { browserExtension } : {}), ...(raw.deviceSync === true ? { deviceSync: true } : {}),
     ...(raw.pick === true ? { pick: true } : {}),
     ...(raw.form === true ? { form: true } : {}),
+    ...(raw.liveScreens === true ? { liveScreens: true as const } : {}),
     ...(raw.image === undefined ? {} : { image: ["generate"] as const }),
     ...(raw.targets === true ? { targets: true } : {}),
     ...(subscribe === undefined ? {} : { subscribe }),
@@ -896,6 +898,7 @@ export interface ExtensionRuntimeDescriptor {
   readonly mcpApps?: ExtensionApps;
   readonly html: string;
   readonly form?: true;
+  readonly liveScreens?: true;
   readonly tools: readonly { readonly name: string; readonly description: string; readonly inputSchema: Readonly<Record<string, unknown>>; readonly readOnly: boolean }[];
   readonly card?: { readonly externalLinks?: true };
   readonly mail?: true;

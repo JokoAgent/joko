@@ -35,8 +35,9 @@ import type { ExtensionText } from "../extension-text.js";
 import type { ExtensionProjectPolicies } from "../extension-project-policy.js";
 import type { ExtensionDeviceSync } from "../extension-device-sync.js";
 import type { ExtensionFormHost } from "../extension-form-host.js";
-import { decodeExtensionFormValues, parseExtensionForm } from "@joko/contracts";
+import { decodeExtensionFormValues, EXTENSION_LIVE_SCREEN_PERMISSION, parseExtensionForm } from "@joko/contracts";
 import { extensionTaskViewInstallation, type ExtensionTaskViewDispatcher } from "../extension-task-view-dispatcher.js";
+import type { ExtensionLiveScreenProvider } from "../extension-live-screens.js";
 import type { ExtensionNodeWorkers } from "./node-workers.js";
 
 interface Authority extends ExtensionCardAuthority {
@@ -45,6 +46,8 @@ interface Authority extends ExtensionCardAuthority {
   readonly taskViewInstallation?: string;
   readonly approvedAt: number;
   readonly nodeApproved: boolean;
+  readonly liveScreensApproved: boolean;
+  readonly revision: bigint;
 }
 interface SubscriptionQueue {
   readonly items: { readonly event: SubscriptionEvent; readonly assertCurrent: () => void }[];
@@ -264,7 +267,10 @@ export class ExtensionCardRuntime {
     const taskViewInstallation = extensionTaskViewInstallation(extension);
     const nodeApproved = this.options.nodeWorkers !== undefined && runtime.node !== undefined
       && extension.permissions.some(permission => permission.id === EXTENSION_NODE_PERMISSION_ID && permission.granted);
+    const liveScreensApproved = runtime.liveScreens === true
+      && extension.permissions.some(permission => permission.id === EXTENSION_LIVE_SCREEN_PERMISSION && permission.granted);
     return { key, installationKey, name: extension.name, runtime, surface, approvedAt: resource.approvedAt ?? 0, nodeApproved,
+      revision: extension.revision, liveScreensApproved,
       ...(taskViewInstallation === undefined ? {} : { taskViewInstallation }) };
   }
   #assert(instance: Instance): void {
@@ -283,6 +289,25 @@ export class ExtensionCardRuntime {
     this.#stopSubscriptionEvents = this.options.store.subscribe(event => this.#observeRun(event));
     this.#timer = setInterval(() => { void this.#reconcile(); }, 15_000); this.#timer.unref();
     await this.#reconcile();
+  }
+
+  liveScreenProviders(sessionId: string): ExtensionLiveScreenProvider[] {
+    return [...this.#instances.values()].flatMap(instance => {
+      const { authority } = instance;
+      if (!authority.liveScreensApproved || !instance.current) return [];
+      const extensionId = authority.surface.extensionId;
+      const assertCurrent = () => {
+        this.#assert(instance);
+        this.options.projects?.assertEnabledForSession(extensionId, sessionId);
+      };
+      try { assertCurrent(); } catch { return []; }
+      const provider: ExtensionLiveScreenProvider = {
+        extensionId, extensionName: authority.name, revision: authority.revision, signal: instance.abort.signal, assertCurrent,
+        invoke: (method, input, signal) => this.#invokeHook(instance, signal,
+          method === "close" ? () => this.#assert(instance) : assertCurrent, { ...input, type: method }, "liveScreen")
+      };
+      return [provider];
+    });
   }
   #retire(instance: Instance): void {
     if (!instance.current) return;
@@ -452,7 +477,8 @@ export class ExtensionCardRuntime {
     });
     await page.addInitScript({ content: `(${EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE})(${JSON.stringify({ agent: instance.authority.runtime.agent === true, network: instance.authority.runtime.network !== undefined,
       node: instance.authority.nodeApproved, downloads: instance.authority.nodeApproved && (instance.authority.runtime.network?.hosts.length ?? 0) > 0,
-      form: instance.authority.runtime.form === true, tasks: !!instance.authority.runtime.tasks, targets: instance.authority.runtime.targets === true, text: !!instance.authority.runtime.text, deviceSync: instance.authority.runtime.deviceSync === true, taskView: instance.authority.taskViewInstallation !== undefined, messageHooks: instance.authority.runtime.subscribe?.hooks ?? [] })})` });
+      form: instance.authority.runtime.form === true, tasks: !!instance.authority.runtime.tasks, targets: instance.authority.runtime.targets === true, text: !!instance.authority.runtime.text, deviceSync: instance.authority.runtime.deviceSync === true, taskView: instance.authority.taskViewInstallation !== undefined, messageHooks: instance.authority.runtime.subscribe?.hooks ?? [],
+      liveScreens: instance.authority.liveScreensApproved })})` });
     if (instance.authority.runtime.mail) await page.addInitScript({ content: `${MAIL_COMPOSE_RUNTIME_SOURCE}\nObject.defineProperty(window, "jokoMail", { value: jokoMail, writable: false, configurable: false });` });
     await page.goto(url.href, { waitUntil: "load", timeout: 15_000 }); this.#assert(instance);
     return page;
@@ -956,14 +982,16 @@ export class ExtensionCardRuntime {
     }
   }
 
-  async #invokeHook(instance: Instance, deadline: AbortSignal, guard: () => void, input: Readonly<Record<string, unknown>>) {
-    instance.messageHooksPending++;
+  async #invokeHook(instance: Instance, deadline: AbortSignal, guard: () => void, input: Readonly<Record<string, unknown>>,
+    channel: "message" | "liveScreen" = "message") {
     let page: Page | undefined;
     const callId = randomUUID();
     const signal = AbortSignal.any([deadline, instance.abort.signal]);
+    signal.throwIfAborted();
+    if (channel === "message") instance.messageHooksPending++;
     let rejectWait: () => void = () => {};
     const interrupted = new Promise<never>((_, reject) => {
-      rejectWait = () => reject(new Error("The original extension message hook expired."));
+      rejectWait = () => reject(new Error("The original extension request expired."));
       signal.addEventListener("abort", rejectWait, { once: true });
     });
     try {
@@ -971,12 +999,13 @@ export class ExtensionCardRuntime {
         page = await this.#ensure(instance);
         guard();
         signal.throwIfAborted();
-        return page.evaluate(payload => (window as unknown as { __jokoRuntime: { message: (input: unknown) => Promise<unknown> } })
-          .__jokoRuntime.message(payload), { callId, ...input });
+        return page.evaluate(({ channel, payload }) => (window as unknown as {
+          __jokoRuntime: Record<"message" | "liveScreen", (input: unknown) => Promise<unknown>>;
+        }).__jokoRuntime[channel](payload), { channel, payload: { callId, ...input } });
       })()]);
     } finally {
       signal.removeEventListener("abort", rejectWait);
-      instance.messageHooksPending--;
+      if (channel === "message") instance.messageHooksPending--;
       if (signal.aborted) void page?.evaluate(id => (window as unknown as { __jokoRuntime: { cancel(id: string): void } })
         .__jokoRuntime.cancel(id), callId).catch(() => undefined);
     }

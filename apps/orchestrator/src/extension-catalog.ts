@@ -3,7 +3,7 @@ import { approvedEngineModel, type EngineModelRoute } from "./extension-engine-m
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 
-import { EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION } from "@joko/contracts";
+import { EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION } from "@joko/contracts";
 import type { RuntimeCommand, RuntimeToolDescriptor } from "@joko/core";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 
@@ -866,7 +866,7 @@ export class ExtensionCatalogManager {
             && typeof record.authorization?.values[permission.id] === "string"
             && record.authorization.values[taskEnginePermissionId(permission.id.slice("task-engine-model:".length))] === true
           : permission.id.startsWith("task-engine:") || permission.id.startsWith("task-engine-accounts:") || permission.id === EXTENSION_NODE_PERMISSION_ID || permission.id === BROWSER_PAGE_CONTROL_PERMISSION_ID
-            || permission.id === EXTENSION_HOST_UI_PERMISSION || permission.id === EXTENSION_COMPOSER_PET_PERMISSION
+            || permission.id === EXTENSION_HOST_UI_PERMISSION || permission.id === EXTENSION_COMPOSER_PET_PERMISSION || permission.id === EXTENSION_LIVE_SCREEN_PERMISSION
           ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
             && record.authorization?.values[permission.id] === true
           : setup.state === "ready" || setup.state === "not_required"
@@ -971,6 +971,7 @@ function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, for
     ...(runtime.mail ? [{ id: "runtime-mail", label: "Mail drafts", description: "Uses the host mail editor with its provider account adapters.", required: true }] : []),
     ...(runtime.network ? [{ id: `runtime-network:${digest(runtime.network)}`, label: "Network access", description: `HTTPS requests to: ${[...runtime.network.hosts, ...(runtime.network.connections?.length ? ["addresses configured in connection settings"] : [])].join(", ")}. Protected credentials stay in the host.`, required: true }] : []),
     ...(runtime.node ? [NODE_WORKER_SETUP] : []),
+    ...(runtime.liveScreens ? [LIVE_SCREEN_SETUP] : []),
     ...browserPageControlSetup(runtime),
     ...(runtime.agent ? [{ id: "runtime-task-continuation", label: "Task continuation", description: "May continue the original task once after an explicit card action.", required: true }] : []),
     ...(runtime.tasks ? [{ id: "runtime-managed-tasks", label: "Managed tasks", description: "Creates and controls its own ordinary tasks using your selected model and task permissions.", required: true }] : []),
@@ -1051,17 +1052,26 @@ function gitLabConnection(name: string | undefined, runtime: ExtensionRuntimeDes
 
 const gitLabReadAccess = "Tasks and schedules can check merge requests using the connection for that GitLab host. 任务和调度可用对应主机的 GitLab 连接查询合并请求。";
 
+const LIVE_SCREEN_SETUP = {
+  id: EXTENSION_LIVE_SCREEN_PERMISSION, label: "Plugin live screens · 插件实时屏幕",
+  description: "Lets paired devices view and control virtual screens the plugin associates with its tasks. · 允许配对设备查看并操作此插件与任务关联的虚拟屏幕。",
+  kind: "confirmation", required: false
+} as const;
+
 function runtimeSetup(extensionId: string, runtime: ExtensionRuntimeDescriptor | undefined, name?: string): readonly SetupRequirement[] {
   const network = runtime?.network;
   const pick: readonly SetupRequirement[] = runtime?.pick ? [{ id: "directory-confirmation", label: "Allow directory selection", description: "The plugin can request a native chooser and receive a bounded read deposit only for a directory you explicitly select.", kind: "confirmation", required: true }] : [];
-  const node = runtime?.node ? [NODE_WORKER_SETUP, ...browserPageControlSetup(runtime)] : [];
-  if (!network) return [...pick, ...node];
+  const capabilities = [
+    ...(runtime?.node ? [NODE_WORKER_SETUP, ...browserPageControlSetup(runtime)] : []),
+    ...(runtime?.liveScreens ? [LIVE_SCREEN_SETUP] : [])
+  ];
+  if (!network) return [...pick, ...capabilities];
   return [...(network.secrets ?? []).filter(secret => secret.source !== "oauth").map(secret => ({ id: `network-secret:${secret.key}`, label: secret.label,
     description: secret.hint ?? `Protected ${secret.inject.header} credential for ${(secret.inject.hosts ?? network.hosts).join(", ")}.`,
     kind: "secret" as const, required: true, credentialReferenceId: extensionNetworkCredentialReference(extensionId, network, secret),
     credentialKinds: ["header_secret" as const, "api_key" as const] })),
     { id: "permission-confirmation", label: "Allow extension network access", description: `Allow HTTPS requests to ${[...network.hosts, ...(network.connections?.length ? ["addresses explicitly configured in connection settings"] : [])].join(", ")}.`
-      + (gitLabConnection(name, runtime) ? " " + gitLabReadAccess : ""), kind: "confirmation", required: true }, ...pick, ...node];
+      + (gitLabConnection(name, runtime) ? " " + gitLabReadAccess : ""), kind: "confirmation", required: true }, ...pick, ...capabilities];
 }
 
 const require = createRequire(import.meta.url);
