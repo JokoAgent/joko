@@ -1,5 +1,5 @@
 export { markdownToDocxBuffer, type MarkdownToDocxOptions } from "./markdownToDocx.js";
-export { prepareLocalDocumentOutput, publishDocumentOutput, DocumentOutputError } from "./output.js";
+export { prepareDocumentOutput, publishDocumentOutput, DocumentOutputError } from "./output.js";
 export { DOCS_THEME_NAMES, type DocsThemeName } from "./themes.js";
 export { readDocumentInput, DocumentInputError } from "./input.js";
 export { DocumentPathError, isDisplayableLocalPath, type DocumentPathAuthorizer } from "./document-path.js";

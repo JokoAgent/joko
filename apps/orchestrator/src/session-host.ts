@@ -7,6 +7,7 @@ import { MAXIMUM_EDITABLE_PLAN_LENGTH, modelPricesWithOverride, NATIVE_HISTORY_A
   parseNativeModelUsage, parseNativeUsageRequests, VOICE_DICTATION_INPUT_NOTE, type ModelPriceOverride } from "@joko/core";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 import { DOCUMENT_TOOL_PROVIDER_ID } from "./document-tool-provider.js";
+import { BROWSER_BRIDGE_PROVIDER_ID } from "./browser-tool-bridge.js";
 import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpBackgroundEvent } from "./extension-acp-adapter.js";
 import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
 import { EngineAccountUnavailable } from "./extension-engine-accounts.js";
@@ -332,7 +333,7 @@ interface ActiveSession {
   externalPathDispatch?: {
     readonly queueId: string;
     readonly attemptId: string;
-    readonly authorize: (tool: "document" | "computer") => DocumentPathAuthorizer;
+    readonly authorize: (tool: "document" | "computer" | "browser") => DocumentPathAuthorizer;
   } | undefined;
   lastActivityAt: number;
 }
@@ -20767,7 +20768,7 @@ export class SessionHost {
         const action = request.operation === "read" ? "Read" : request.overwrite ? "Write (may replace)" : "Write";
         const answer = await context.requestInteraction({
           id: `${tool}-path-${randomUUID()}`, kind: "permission",
-          title: `Allow this ${tool} path?`, toolName: tool === "document" ? "Document tools" : "Computer tools",
+          title: `Allow this ${tool} path?`, toolName: tool === "document" ? "Document tools" : tool === "browser" ? "Browser tools" : "Computer tools",
           summary: `${action}\n${request.path}`, risk: "medium", choices: ["allow_once", "deny_once"]
         }, { signal });
         assertCurrent();
@@ -20792,6 +20793,10 @@ export class SessionHost {
     const invitation = sharingAction === "invite";
     const contactEffect = serverId === CONTACT_TOOL_PROVIDER_ID ? contactsToolEffect(toolName, args) : undefined;
     const contactWrite = contactEffect === "write" || contactEffect === "sensitive";
+    const renderArgs = serverId === BROWSER_BRIDGE_PROVIDER_ID && toolName === "call_tool" && args["name"] === "browser"
+      && isRecord(args["args"]) && args["args"]["action"] === "render" ? args["args"] : undefined;
+    const renderWrite = renderArgs && (renderArgs["outPath"] !== undefined ||
+      (Array.isArray(renderArgs["shots"]) && renderArgs["shots"].some(shot => isRecord(shot) && shot["outPath"] !== undefined)));
     const computerPolicy = serverId === COMPUTER_TOOL_PROVIDER_ID ? computerToolApprovalPolicy(toolName, args) : undefined;
     const computerReadOnly = serverId === COMPUTER_TOOL_PROVIDER_ID ? isReadOnlyComputerToolCall(toolName, args) : false;
     const computerPromptEachTime = computerPolicy === "prompt-each-time";
@@ -20924,6 +20929,9 @@ export class SessionHost {
       }
       if (contactEffect !== undefined && contactEffect !== "read"
         && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) throw new StoreError("Plan mode permits only read-only Contacts actions.");
+      if (renderWrite && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) {
+        throw new StoreError("Plan mode permits only inline Browser previews.");
+      }
       if (computerPolicy !== undefined && !computerReadOnly
         && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) throw new StoreError("Plan mode permits only read-only computer inspection tools.");
       if (sharingOwner) {
@@ -20936,7 +20944,8 @@ export class SessionHost {
       }
       assertContactInput?.();
     };
-    const pathTool = serverId === DOCUMENT_TOOL_PROVIDER_ID ? "document" : serverId === COMPUTER_TOOL_PROVIDER_ID ? "computer" : undefined;
+    const pathTool = serverId === DOCUMENT_TOOL_PROVIDER_ID ? "document"
+      : serverId === COMPUTER_TOOL_PROVIDER_ID ? "computer" : renderArgs ? "browser" : undefined;
     const pathDispatch = pathTool !== undefined && nativeBridge ? this.#active.get(sessionId)?.externalPathDispatch : undefined;
     // A guest's one-off approval never establishes a reusable reading audience.
     // Even an owner turn in a previously shared task must get its own full read.

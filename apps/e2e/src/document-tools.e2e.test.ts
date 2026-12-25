@@ -8,7 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { COMPUTER_TOOL_PROVIDER_ID, type AdapterContext, type PromptInput } from "@joko/core";
 import { PermissionDecisionKind, ToolFileAction, readDocumentOutput } from "@joko/contracts";
-import { CredentialManager, CredentialVault, DocumentToolBridgeProvider, McpRouter, createInternalServer, createOrchestratorApplication, type OrchestratorConfig } from "@joko/orchestrator";
+import {
+  BrowserToolBridgeProvider, BROWSER_BRIDGE_PROVIDER_ID, CredentialManager, CredentialVault, DocumentToolBridgeProvider,
+  McpRouter, OperationalBrowserState, createInternalServer, createOrchestratorApplication, localDocumentTaskRoot, type OrchestratorConfig
+} from "@joko/orchestrator";
 import { ComputerToolBridgeProvider, ComputerToolProvider } from "@joko/orchestrator/testing";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { expect, it } from "vitest";
@@ -223,6 +226,8 @@ if (executablePath) it("captures the original Windows fixture through the releas
 }, 150_000);
 
 async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
+  const snapshot = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4P4Ph/wwGAA0mAy+pQWBxAAAAAElFTkSuQmCC", "base64");
+  const rendered: string[] = [];
   let fixture: OrchestratorE2eFixture | undefined;
   try {
     fixture = await OrchestratorE2eFixture.start({
@@ -241,6 +246,18 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
         await mcpRouter.initialize();
         mcpRouter.setNativeToolAdmission((...args) => fixture!.application.sessionHost.authorizeNativeBridgeTool(...args));
         mcpRouter.registerBridgeToolProvider(new DocumentToolBridgeProvider({ store, artifacts, redactText: value => credentials.redactText(value) }));
+        mcpRouter.registerBridgeToolProvider(new BrowserToolBridgeProvider({
+          browser: { id: "browser", generation: 1, targetMode: "sidebar" } as never,
+          state: new OperationalBrowserState(store), artifacts, transfers: {} as never,
+          renderer: {
+            taskRoot: context => localDocumentTaskRoot(store, context),
+            capture: async source => {
+              if (!("html" in source)) throw new Error("Expected an HTML snapshot.");
+              rendered.push(source.html);
+              return { blockedRequests: 0, fontsReady: true, images: [{ buffer: snapshot, width: 2, height: 1 }] };
+            }
+          }
+        }));
         type Provider = ConstructorParameters<typeof ComputerToolBridgeProvider>[0]["provider"];
         const simulatedDriver = {
           openSession: async (sessionId: string) => ({ sessionId, generation: 1, token: sessionId }),
@@ -297,6 +314,11 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
       serverId: COMPUTER_TOOL_PROVIDER_ID, toolName: "call_tool",
       arguments: { name, args }
     });
+    const render = (args: Record<string, unknown>) => router.executeBridgeCall({
+      authorization: `Bearer ${bridge.mcpBridge.token}`, requestId: randomUUID(), sessionId, targetId, generation,
+      serverId: BROWSER_BRIDGE_PROVIDER_ID, toolName: "call_tool",
+      arguments: { name: "browser", args: { action: "render", ...args } }
+    });
     const windowState = (path: string) => ({ pid: probe?.pid ?? 7, window_id: probe?.windowId ?? 2,
       capture_mode: "vision", include_screenshot: true, screenshot_out_file: path });
     const screenshot = (path: string) => computerCall("get_window_state", windowState(path));
@@ -304,6 +326,12 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
     const screenshotPath = join(directory, "window.png");
     await expect(call("read_sheet", { path: oneShotInput })).resolves.toMatchObject(failure);
     await expect(screenshot(screenshotPath)).resolves.toMatchObject({ isError: true });
+    const htmlPath = join(directory, "preview.html");
+    const resource = join(directory, "tile.png");
+    const renderedPath = join(directory, "preview.png");
+    await writeFile(htmlPath, '<img src="tile.png">');
+    await writeFile(resource, snapshot);
+    await expect(render({ htmlPath })).resolves.toMatchObject({ isError: true });
     const accepted = await submit(paired.clients.operation, paired.connectionId, sendInputMutation(sessionId, BigInt(generation), "Work with the specified document paths."));
     const queueItemId = queueItemIdFrom(accepted), runId = queueRunIdFrom(accepted);
     const queue = await waitFor(async () => store.getQueueItem(queueItemId), item => item.state === "backend_accepted", "document path owner accepted");
@@ -320,6 +348,25 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
         connectionId: paired.connectionId, interactionId: interaction!.id, generation: BigInt(interaction!.generation), decision
       }));
     };
+    const blocked = render({ htmlPath });
+    await answer(`Read\n${htmlPath}`, PermissionDecisionKind.ALLOW_ONCE);
+    await answer(`Read\n${resource}`, PermissionDecisionKind.DENY_ONCE);
+    await expect(blocked).resolves.toMatchObject({ isError: true });
+    await expect(render({ htmlPath, outPath: join(selected, "draft.png") })).resolves.toMatchObject({ isError: true });
+    expect(rendered).toEqual([]);
+    expect(open()).toHaveLength(0);
+    const originalRender = render({ htmlPath, shots: [{ outPath: renderedPath }] });
+    await answer(`Write\n${renderedPath}`, PermissionDecisionKind.ALLOW_ONCE);
+    await answer(`Read\n${htmlPath}`, PermissionDecisionKind.ALLOW_ONCE);
+    await answer(`Read\n${resource}`, PermissionDecisionKind.ALLOW_ONCE);
+    await expect(originalRender).resolves.toMatchObject({ isError: false });
+    expect(rendered).toEqual([expect.stringContaining("data:image/png;base64,")]);
+    expect(await readFile(renderedPath)).toEqual(snapshot);
+    const refusedOverwrite = render({ html: "second", outPath: renderedPath, overwrite: true });
+    await answer(`Write (may replace)\n${renderedPath}`, PermissionDecisionKind.DENY_ONCE);
+    await expect(refusedOverwrite).resolves.toMatchObject({ isError: true });
+    expect(rendered).toHaveLength(1);
+    expect(open()).toHaveLength(0);
     const deniedRead = call("read_sheet", { path: oneShotInput });
     await answer(`Read\n${oneShotInput}`, PermissionDecisionKind.DENY_ONCE);
     await expect(deniedRead).resolves.toMatchObject(failure);

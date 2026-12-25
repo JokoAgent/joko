@@ -60,8 +60,9 @@ describe("isolated render snapshots", () => {
     expect(result.content).toHaveLength(3);
     const receipt = JSON.parse((result.content[0] as { text: string }).text);
     expect(receipt).toMatchObject({ ok: true, action: "render", data: {
-      shots: [{ index: 0, name: "first", saved: { path: join("proof", "a.png"), bytes: png.length } }, { index: 1 }]
+      shots: [{ index: 0, name: "first", saved: { path: join("proof", "a.png"), relativePath: join("proof", "a.png"), bytes: png.length } }, { index: 1 }]
     } });
+    expect(JSON.stringify(receipt)).not.toContain(JSON.stringify(root).slice(1, -1));
     expect(result.content.slice(1)).toEqual([0, 1].map(() => ({ type: "image", data: png.toString("base64"), mimeType: "image/png" })));
     expect(host.capture.mock.calls[0]!.slice(0, 3)).toMatchObject([{ html: expect.stringContaining("data:text/css;base64,") }, [
       { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, colorScheme: "dark" },
@@ -111,11 +112,11 @@ describe("isolated render snapshots", () => {
       return { fontsReady: true, blockedRequests: 0, images: [0, 1].map(() => ({ buffer: png, width: 2, height: 1 })) };
     });
     expect(await run({ ...args, overwrite: true }, host)).toMatchObject({ ok: false, data: {
-      errorCode: "PATH_NOT_ALLOWED", savedShots: [{ index: 0, saved: { path: "first.png", bytes: png.length } }]
+      errorCode: "PATH_NOT_ALLOWED", savedShots: [{ index: 0, saved: { relativePath: "first.png", bytes: png.length } }]
     } });
     expect(await readFile(path, "utf8")).toBe("changed during capture");
     expect(await run({ html: "a", outPath: "later.png", overwrite: true }, host)).toMatchObject({
-      ok: true, data: { shots: [{ saved: { path: "later.png", existingTarget: true } }] }
+      ok: true, data: { shots: [{ saved: { relativePath: "later.png", existingTarget: true } }] }
     });
     expect(await readFile(path)).toEqual(png);
   });
@@ -133,6 +134,36 @@ describe("isolated render snapshots", () => {
     host.capture.mockImplementationOnce(async () => { controller.abort(new Error("cancelled")); return pair; });
     await expect(run(args, host, context, controller.signal)).rejects.toThrow("cancelled");
     expect(await readdir(root)).toEqual([]);
+  });
+
+  it("keeps all source and output permissions live until publication and never reuses a grant", async () => {
+    const host = sample();
+    const directory = join(root, "project");
+    await mkdir(directory);
+    const htmlPath = join(root, "source.xhtml"), resource = join(root, "a.png"), outPath = join(root, "result.png");
+    await writeFile(htmlPath, '<img src="a.png">');
+    await writeFile(resource, png);
+    const seen: string[] = [];
+    let revoked = false;
+    const scope: BridgeToolCallContext = { ...context, authorizeTaskPath: async request => {
+      seen.push(request.path);
+      return () => { if (revoked && request.path === resource) throw new Error("Permission withdrawn"); };
+    } };
+    host.capture.mockImplementationOnce(async () => {
+      revoked = true;
+      return { fontsReady: true, blockedRequests: 0, images: [{ buffer: png, width: 2, height: 1 }] };
+    });
+    const isolated = { ...host, taskRoot: () => directory };
+    expect((await run({ htmlPath, outPath }, isolated, scope)).ok).toBe(false);
+    expect(seen).toEqual([outPath, htmlPath, resource]);
+    await expect(readFile(outPath)).rejects.toMatchObject({ code: "ENOENT" });
+    revoked = false;
+    expect((await run({ htmlPath, outPath }, isolated)).ok).toBe(false);
+    expect(await run({ htmlPath, outPath }, isolated, scope)).toMatchObject({
+      ok: true, data: { shots: [{ saved: { path: "result.png", outsideTask: true } }] }
+    });
+    expect(seen).toEqual([outPath, htmlPath, resource, outPath, htmlPath, resource]);
+    expect(await readFile(outPath)).toEqual(png);
   });
 
   it("budgets fractional scales on both axes including the first viewport and tall pages", () => {

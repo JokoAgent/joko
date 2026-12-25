@@ -1915,6 +1915,7 @@ jobs:
           pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/html-preview.test.ts -t 'runs inline interactions in an opaque secure document'
           pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/scroll.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-render.test.ts src/document-pdf-renderer.test.ts
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/document-tools.e2e.test.ts -t "binds external document"
 
       - name: Check task history scans and configuration editors after a service restart
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}

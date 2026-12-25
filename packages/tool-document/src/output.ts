@@ -43,27 +43,34 @@ type WriterResult =
 
 /** Publish completed document bytes through one root-bound writer process. */
 /** Validate all destinations before an expensive multi-output job. Never create a directory during preflight. */
-export async function prepareLocalDocumentOutput(root: string, outPath: string, overwrite: boolean, signal?: AbortSignal) {
+export async function prepareDocumentOutput(
+  root: string, outPath: string, overwrite: boolean, signal?: AbortSignal, authorizePath?: DocumentPathAuthorizer
+) {
   signal?.throwIfAborted();
   const directory = await fs.realpath(root);
   const identity = await fs.lstat(directory, { bigint: true });
   const path = resolve(directory, outPath);
-  if (!identity.isDirectory() || !documentPathInside(directory, path)) {
+  const inTask = documentPathInside(directory, path);
+  if (!identity.isDirectory() || (!inTask && (!authorizePath || path === directory))) {
     throw new DocumentOutputError("PATH_NOT_ALLOWED", "Output must stay in the task working directory.");
   }
-  const checkLocation = async (): Promise<ApprovedDocumentPath> =>
-    approveExternalDocumentPath({ operation: "write", path, overwrite, ...(signal ? { signal } : {}) }, async candidate => {
-      if (candidate.path !== path) throw new DocumentOutputError("PATH_NOT_ALLOWED", "Output path contains a link.");
-      return () => signal?.throwIfAborted();
-    });
-  const before = await checkLocation();
+  const request = { operation: "write" as const, path, overwrite, ...(signal ? { signal } : {}) };
+  const before = await approveExternalDocumentPath(request, async candidate => {
+    if (!inTask) return authorizePath!(candidate);
+    if (candidate.path !== path) throw new DocumentOutputError("PATH_NOT_ALLOWED", "Output path contains a link.");
+    return () => signal?.throwIfAborted();
+  });
   if (before.fileIdentity && !overwrite) throw new DocumentOutputError("FILE_EXISTS", "Document output already exists.");
   return {
-    path,
-    async confirm(currentRoot: string, currentPath: string): Promise<ApprovedDocumentPath> {
+    path: before.path,
+    async confirm(currentRoot: string, currentPath: string, currentOverwrite: boolean): Promise<ApprovedDocumentPath> {
       // A previous output in the batch can have created a shared parent, never the target.
-      const current = await checkLocation();
-      if (currentRoot !== directory || currentPath !== path ||
+      before.assertCurrent();
+      const current = await approveExternalDocumentPath(request, async candidate => {
+        if (candidate.path !== before.path) throw new DocumentOutputError("PATH_NOT_ALLOWED", "Output path changed.");
+        return before.assertCurrent;
+      });
+      if (currentRoot !== directory || currentPath !== path || currentOverwrite !== overwrite ||
           !sameDocumentIdentity(identity, await fs.lstat(directory, { bigint: true })) ||
           !sameDocumentIdentity(before.rootIdentity, await fs.lstat(before.root, { bigint: true })) ||
           (before.fileIdentity === null ? current.fileIdentity !== null :
@@ -76,7 +83,7 @@ export async function prepareLocalDocumentOutput(root: string, outPath: string, 
 }
 
 export async function publishDocumentOutput(input: {
-  readonly preparedLocal?: Awaited<ReturnType<typeof prepareLocalDocumentOutput>>;
+  readonly prepared?: Awaited<ReturnType<typeof prepareDocumentOutput>>;
   readonly root: string;
   readonly outPath: string;
   readonly bytes: Uint8Array;
@@ -110,7 +117,8 @@ export async function publishDocumentOutput(input: {
   if (!inTask && (input.authorizePath === undefined || requested === root)) {
     throw new DocumentOutputError("PATH_NOT_ALLOWED", "Document output must stay in the task working directory.");
   }
-  const approved = inTask ? await input.preparedLocal?.confirm(root, requested) : input.authorizePath === undefined ? undefined : await approveExternalDocumentPath({
+  const approved = input.prepared ? await input.prepared.confirm(root, requested, input.overwrite)
+    : inTask || input.authorizePath === undefined ? undefined : await approveExternalDocumentPath({
     path: requested, operation: "write", overwrite: input.overwrite,
     ...(input.signal === undefined ? {} : { signal: input.signal })
   }, input.authorizePath);

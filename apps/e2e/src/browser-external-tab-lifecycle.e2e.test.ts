@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createServer, type ServerResponse } from "node:http";
 import { create, fromBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
@@ -394,6 +396,54 @@ it.skipIf(!existsSync(sidebarExecutable) || !mountedWebDirectory)(
       await Promise.all([clientBrowser?.close(), fixture?.close({ removeRoot: true }),
         new Promise<void>(resolve => server.close(() => resolve()))]);
     }
+  }
+);
+
+it.skipIf(!existsSync(sidebarExecutable))(
+  "returns the isolated preview to the original published Pi image turn without starting the external profile",
+  { timeout: 100_000 }, async () => {
+    const tool = "mcp__joko_browser__call_tool";
+    const fixture = await RealPiSystemFixture.start({
+      workspaceTrusted: true, externalBrowserExecutable: sidebarExecutable, enableInternalServer: true, providerSupportsImages: true,
+      providerResponder: async ({ requestNumber }) => requestNumber === 1
+        ? { kind: "tool", name: tool, callId: "preview-draft", arguments: { name: "browser", args: {
+            action: "render", htmlPath: "draft.html", selector: "#tile", deviceScaleFactor: 2, outPath: "proof.png"
+          } } }
+        : { kind: "text", text: "The draft was captured." }
+    });
+    try {
+      const { browser, store } = fixture.application;
+      if (!browser) throw new Error("Missing browser provider.");
+      const { clients, connectionId } = await fixture.pair("Draft review owner");
+      const targetId = "workspace-real-pi";
+      const enabled = await submit(clients.operation, connectionId, create(OperationMutationSchema, {
+        payload: { case: "updateBrowserSettings", value: { patch: {
+          browserProviderId: browser.id, automationTarget: BrowserAutomationTarget.EXTERNAL, targetId, enabled: true
+        } } }
+      }));
+      expect(enabled.state).toBe(OperationState.SUCCEEDED);
+      const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId: "pi", targetId,
+        displayName: "Local draft", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+        effortId: "off", permissionMode: PermissionMode.BYPASS_PERMISSIONS })));
+      expect(browser.running).toBe(false);
+      await writeFile(join(fixture.workspaceDirectory, "draft.html"),
+        '<!doctype html><div id="tile" style="background:#375887;width:120px;height:72px"></div>');
+      const runId = queueRunIdFrom(await submit(clients.operation, connectionId,
+        sendInputMutation(sessionId, BigInt(store.getSession(sessionId).descriptor.binding.generation), "Inspect the draft tile.")));
+      const result = await waitFor(() => clients.run.getRun({ runId }),
+        value => value.run?.state === RunState.SUCCEEDED || value.run?.state === RunState.FAILED, "the rendered draft", 55_000);
+      expect(result.run?.state).toBe(RunState.SUCCEEDED);
+      const replies = store.listEvents({ sessionId }).flatMap(event =>
+        event.runId === runId && event.payload.type === "tool_result" ? [event.payload] : []);
+      expect(replies.map(item => item.name)).toEqual([tool]);
+      expect(replies[0]!.isError, replies[0]!.output).toBe(false);
+      expect(replies[0]!.output).toContain("proof.png");
+      const original = await readFile(join(fixture.workspaceDirectory, "proof.png"));
+      expect([original.readUInt32BE(16), original.readUInt32BE(20)]).toEqual([240, 144]);
+      expect(fixture.providerRequests).toHaveLength(2);
+      expect(JSON.stringify(fixture.providerRequests[1]!.body)).toContain("data:image/png;base64," + original.toString("base64"));
+      expect(browser.running).toBe(false);
+    } finally { await fixture.close({ removeRoot: true }); }
   }
 );
 
