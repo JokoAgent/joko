@@ -763,7 +763,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     "11-pdf-find-tapped", "11-pdf-find-opened", "11-pdf-find-submitted",
     "17-cross-project-result-tapped", "17-cross-project-header-visible",
     "11-pdf-task-read-retried", "11-pdf-header-role-retry-tapped", "11-pdf-partner-read-retry-tapped",
-    "11-pdf-task-opened", "11-pdf-task-link-visible", "11-pdf-task-link-tapped", "12-native-pdf-copy-tapped"]);
+    "11-pdf-task-opened", "11-pdf-task-link-visible", "11-pdf-task-link-tapped", "12-native-pdf-copy-tapped",
+    "12-native-pdf-back-to-files", "12-native-pdf-back-to-task", "12-native-pdf-task-ready", "12-native-pdf-editor-tapped"]);
   // A loopback-only Connect error endpoint exercises the real native transport.
   // It never supplies a node identity, challenge, credential or successful pair.
   let requests = 0, unexpectedRequests = 0, screenshotCount = 0;

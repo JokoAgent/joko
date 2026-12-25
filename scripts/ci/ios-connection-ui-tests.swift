@@ -746,15 +746,25 @@ final class JokoConnectionUITests: XCTestCase {
         reportCheckpoint("12-native-pdf-selection")
         reportCheckpoint("12-native-pdf-copy-tapped")
 
-        tap(backToFiles, atCenter: true)
+        // Native navigation can expose the next accessibility tree while the
+        // previous screen is still leaving. Never scroll through that screen
+        // to locate a control on the original task.
+        dismissDevelopmentNotice(overlapping: backToFiles.frame, beforeConnectionInput: false)
+        tapPresentedButton(backToFiles)
+        reportCheckpoint("12-native-pdf-back-to-files")
         let backToTask = app.buttons["Back to Task"].firstMatch
-        XCTAssertTrue(backToTask.waitForExistence(timeout: 10))
-        tap(backToTask, atCenter: true)
-        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        tapPresentedButton(backToTask)
+        reportCheckpoint("12-native-pdf-back-to-task")
         let composer = app.webViews.textViews["Task message"].firstMatch
-        wait(composer, "exists == true AND enabled == true", timeout: 25)
-        waitForStableLayout(composer)
-        tap(composer, atCenter: true)
+        waitForTaskRead("Original workspace PDF task", composer: composer, timeout: 25)
+        XCTAssertTrue(title.exists, "The original task must still own the PDF paste target.")
+        reportCheckpoint("12-native-pdf-task-ready")
+        dismissDevelopmentNotice(overlapping: composer.frame, beforeConnectionInput: false)
+        waitForStableLayout(composer, requireButton: true)
+        XCTAssertTrue(title.exists && composer.isEnabled && composer.isHittable,
+                      "The original task must have an active and exposed message editor.")
+        composer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        reportCheckpoint("12-native-pdf-editor-tapped")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The task composer must enter text editing before the paste gesture.")
         composer.press(forDuration: 0.8)
         let paste = try XCTUnwrap(visibleTextMenuAction("Paste"), "The system text menu must offer Paste.")
