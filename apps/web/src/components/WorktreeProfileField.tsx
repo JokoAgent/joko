@@ -18,7 +18,7 @@ export function WorktreeProfileField({ catalog, value, disabled, onChange, onRet
   return <div className="worktree-profile-field">
     <label>
       <span>{t("worktree.profile")}</span>
-      <SelectControl value={unavailable ? "?" : value?.id ?? ""} disabled={disabled}
+      <SelectControl aria-label={t("worktree.profile")} value={unavailable ? "?" : value?.id ?? ""} disabled={disabled}
         onChange={event => {
           const id = event.target.value;
           if (!id) return onChange(null);
@@ -28,7 +28,8 @@ export function WorktreeProfileField({ catalog, value, disabled, onChange, onRet
         {unavailable && <option value="?" disabled>{value?.id ?? t("common.unavailable")}</option>}
         <option value="">{t("worktree.profileFull")}</option>
         {catalog?.profiles.map(item => <option key={item.selection.id} value={item.selection.id}>
-          {item.label || item.selection.id}{item.selection.id === catalog.defaultProfile ? " · " + t("worktree.profileDefault") : ""}
+          {item.label && item.label !== item.selection.id ? `${item.label} (${item.selection.id})` : item.selection.id}
+          {item.selection.id === catalog.defaultProfile ? " · " + t("worktree.profileDefault") : ""}
         </option>)}
       </SelectControl>
     </label>

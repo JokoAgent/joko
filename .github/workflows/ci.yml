@@ -2114,6 +2114,7 @@ jobs:
             ${{ runner.temp }}/joko-ci-logs/browser-regressions.log
             ${{ runner.temp }}/joko-ci-logs/browser-navigation-copy.log
             ${{ runner.temp }}/joko-ci-logs/group-screens/
+            ${{ runner.temp }}/joko-ci-logs/worktree-profiles/
             ${{ runner.temp }}/joko-ci-logs/browser-native-routes.log
             ${{ runner.temp }}/joko-ci-logs/browser-provider-tasks.log
             ${{ runner.temp }}/joko-ci-logs/browser-owners.log
