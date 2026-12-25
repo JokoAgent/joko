@@ -260,10 +260,17 @@ export class ExtensionCardRuntime {
       discoveredRevision: resource.discoveredRevision, packageName: resource.packageIdentity,
       ...(resource.version === undefined ? {} : { packageVersion: resource.version }), extensionEntry,
       mainView: { html: runtime.html }, runtime: structuredClone(runtime) };
-    const key = JSON.stringify({ ...surface, backendRevision: surface.backendRevision.toString(), resourceRevision: surface.resourceRevision.toString(),
+    const installation = { ...surface, backendRevision: surface.backendRevision.toString(), resourceRevision: surface.resourceRevision.toString() };
+    const binding = { ...installation,
       extensionRevision: extension.revision.toString(), connections: runtime.network?.connections?.map(declaration => this.options.connections?.identity(id, declaration) ?? null),
-      oauth: runtime.network?.secrets?.filter(secret => secret.source === "oauth").map(secret => this.options.oauth?.identity(id, secret.key) ?? null) });
-    const installationKey = JSON.stringify({ ...surface, backendRevision: surface.backendRevision.toString(), resourceRevision: surface.resourceRevision.toString() });
+      oauth: runtime.network?.secrets?.filter(secret => secret.source === "oauth").map(secret => this.options.oauth?.identity(id, secret.key) ?? null) };
+    const active = this.#instances.get(id);
+    const admittedRevision = active?.current ? active.authority.surface.backendRevision.toString() : installation.backendRevision;
+    // Keep an admitted key across Backend metadata updates while every other authority input matches.
+    const admittedKey = JSON.stringify({ ...binding, backendRevision: admittedRevision });
+    const unchanged = active?.current === true && admittedKey === active.authority.key;
+    const key = unchanged ? admittedKey : JSON.stringify(binding);
+    const installationKey = unchanged ? active.authority.installationKey : JSON.stringify(installation);
     const taskViewInstallation = extensionTaskViewInstallation(extension);
     const nodeApproved = this.options.nodeWorkers !== undefined && runtime.node !== undefined
       && extension.permissions.some(permission => permission.id === EXTENSION_NODE_PERMISSION_ID && permission.granted);
@@ -273,10 +280,13 @@ export class ExtensionCardRuntime {
       revision: extension.revision, liveScreensApproved,
       ...(taskViewInstallation === undefined ? {} : { taskViewInstallation }) };
   }
-  #assert(instance: Instance): void {
-    if (this.#stopped || !instance.current || this.#instances.get(instance.authority.surface.extensionId) !== instance
-      || this.#capture(instance.authority.surface.extensionId).key !== instance.authority.key) throw new Error("Extension runtime changed.");
+  #assert(instance: Instance): Authority {
+    const id = instance.authority.surface.extensionId;
+    if (this.#stopped || !instance.current || this.#instances.get(id) !== instance) throw new Error("Extension runtime changed.");
+    const current = this.#capture(id);
+    if (current.key !== instance.authority.key) throw new Error("Extension runtime changed.");
     instance.abort.signal.throwIfAborted();
+    return current;
   }
   async start(): Promise<void> {
     if (!this.#stopped) return;
@@ -433,9 +443,10 @@ export class ExtensionCardRuntime {
     return instance.opening;
   }
   async #open(instance: Instance): Promise<Page> {
-    const browser = await this.#getBrowser(); this.#assert(instance);
-    const surface = await this.options.surfaces.open({ authority: instance.authority.surface, connectionId: instance.connectionId,
-      assertAuthorityCurrent: () => this.#assert(instance) });
+    const browser = await this.#getBrowser();
+    const { surface: authority } = this.#assert(instance);
+    const surface = await this.options.surfaces.open({ authority, connectionId: instance.connectionId,
+      assertAuthorityCurrent: () => { this.#assert(instance); } });
     instance.surface = surface; this.#assert(instance);
     const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false, permissions: [] });
     instance.context = context;
@@ -1098,10 +1109,11 @@ export class ExtensionCardRuntime {
     const installed = instance.authority.surface;
     if (installed.resourceId !== authority.resourceId || installed.resourceRevision !== authority.resourceRevision
       || installed.discoveredRevision !== authority.discoveredRevision || installed.backendId !== authority.backendId
-      || installed.backendRevision !== authority.backendRevision || installed.backendGeneration !== authority.backendGeneration
+      || installed.backendGeneration !== authority.backendGeneration
       || installed.packageName !== authority.packageName || installed.packageVersion !== authority.packageVersion
       || installed.extensionEntry !== authority.extensionEntry) return;
-    assertCaller(); this.#assert(instance);
+    assertCaller();
+    if (this.#assert(instance).surface.backendRevision !== authority.backendRevision) return;
     this.#postHostEvent(instance.page, "settings-changed");
   }
   #postHostEvent(

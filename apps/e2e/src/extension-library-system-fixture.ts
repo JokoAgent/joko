@@ -415,8 +415,8 @@ joko.tools.register('publish_card', async ({ callId }) => {
 });
 joko.onHostMessage(async message => {
   if (message.actionId !== 'verify' || !message.clickId) return;
-  await joko.card.update({ callId: message.callId, html: '<p>Applied once ' + (++received) + '</p>' });
-  await joko.card.ack({ clickId: message.clickId, status: 'accepted' });
+  const updated = await joko.card.update({ callId: message.callId, html: '<p>Applied once ' + (++received) + '</p>' });
+  await joko.card.ack({ clickId: message.clickId, status: updated.ok ? 'done' : 'rejected' });
 });
 `)
     ]);

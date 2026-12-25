@@ -3,7 +3,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Code } from "@connectrpc/connect";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import {
-  decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
+  decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_CARD_IMAGE_PLACEHOLDER, EXTENSION_COMPOSER_PET_PERMISSION,
+  EXTENSION_HOST_UI_PERMISSION, EXTENSION_LIVE_SCREEN_PERMISSION,
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
   InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState
@@ -20,7 +21,7 @@ import {
   installLibraryExtension,
   writeLibraryPackageCatalog
 } from "./extension-library-system-fixture.js";
-import { closeCompactNavigationDrawer, waitFor } from "./fixture.js";
+import { closeCompactNavigationDrawer, reconnectSavedMountedNode, waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import type { PairedClient } from "./connect-clients.js";
@@ -362,9 +363,8 @@ describe("mounted Extension Library main-view bridge", () => {
     });
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
     const uri = "joko-media://blobs/" + createHash("sha256").update(png).digest("hex") + ".png";
-    const response = toBinary(ExtensionCardServiceReadMediaResponseSchema, create(ExtensionCardServiceReadMediaResponseSchema, {
-      dataUrl: "data:image/png;base64," + png.toString("base64")
-    }));
+    const dataUrl = "data:image/png;base64," + png.toString("base64");
+    const response = toBinary(ExtensionCardServiceReadMediaResponseSchema, create(ExtensionCardServiceReadMediaResponseSchema, { dataUrl }));
     let releaseImage: () => void = () => {};
     try {
       const owner = await pi.pair("Installed card owner"), catalogDirectory = join(pi.rootDirectory, "card-catalog");
@@ -426,15 +426,24 @@ describe("mounted Extension Library main-view bridge", () => {
         throw new Error(`The card turn issued ${pi.providerRequests.length} provider requests. Events: ${eventTypes.join(", ")}. Diagnostics: ${runtimeWarnings.join(", ")}.`, { cause: error });
       });
       expect(completed.run?.state).toBe(RunState.SUCCEEDED);
+      const cardEvent = pi.application.store.listEvents({ sessionId, limit: 100 })
+        .find(event => event.payload.type === "extension_card_changed");
+      const messages = pi.providerRequests.at(-1)?.body.messages as readonly { role: string; content?: unknown }[] | undefined;
+      const toolResult = messages?.findLast(message => message.role === "tool")?.content;
+      expect(cardEvent?.payload, JSON.stringify(toolResult)).toMatchObject({
+        type: "extension_card_changed", card: { sessionId, html: expect.stringContaining(uri), height: 600 }
+      });
       const media = fromBinary(ExtensionCardServiceReadMediaRequestSchema, (await mediaRead).postDataBuffer()!);
       const poster = page.locator("iframe.extension-card__poster").first();
-      const lateImage = page.frameLocator("iframe.extension-card__poster").first().getByRole("img", { name: "Late workspace image" });
-      await lateImage.waitFor();
+      const lateImage = page.frameLocator("iframe.extension-card__poster").first().locator('img[alt="Late workspace image"][data-joko-image]');
+      await lateImage.waitFor({ timeout: 12_000 });
+      expect(await lateImage.getAttribute("src")).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
       const settledHeights = () => page.evaluate(() => JSON.parse(localStorage.getItem("joko.extensionCardHeights.v1") ?? "[]") as [string, number][]);
       const displayedHeight = () => poster.evaluate(node => Math.round(node.getBoundingClientRect().height));
       expect(await settledHeights()).toEqual([]);
       expect(await displayedHeight()).toBeGreaterThanOrEqual(600);
       releaseImage();
+      await waitFor(() => lateImage.getAttribute("src"), value => value === dataUrl, "returned original card image");
       const wide = await waitFor(settledHeights, records => records.length === 1 && records[0]![1] < 600, "settled wide card height");
       expect(Math.abs(await displayedHeight() - wide[0]![1])).toBeLessThanOrEqual(2);
       await page.setViewportSize({ width: 480, height: 900 });
@@ -446,12 +455,17 @@ describe("mounted Extension Library main-view bridge", () => {
       const reloadMedia = page.waitForRequest(readMediaRpc);
       void reloadMedia.catch(() => undefined);
       await page.reload({ waitUntil: "domcontentloaded" });
+      await reconnectSavedMountedNode(page, pi.baseUrl);
+      if (!page.url().endsWith("#/tasks/" + sessionId)) await page.goto(pi.baseUrl + "/#/tasks/" + sessionId);
+      await page.getByRole("main", { name: "Original card task", exact: true }).waitFor();
+      await lateImage.waitFor({ timeout: 12_000 });
+      await poster.scrollIntoViewIfNeeded({ timeout: 12_000 });
       await reloadMedia;
-      await lateImage.waitFor();
+      expect(await lateImage.getAttribute("src")).toBe(EXTENSION_CARD_IMAGE_PLACEHOLDER);
       expect(await displayedHeight()).toBeGreaterThanOrEqual(narrow[0]![1]);
       expect(await settledHeights()).toEqual(narrow);
       await page.goto(pi.baseUrl + "/#/tasks/" + alternateId);
-      await header.getByRole("button", { name: "Task without a card" }).waitFor();
+      await page.getByRole("main", { name: "Task without a card", exact: true }).waitFor();
       await poster.waitFor({ state: "detached" });
       releaseImage();
       expect(await settledHeights()).toEqual(narrow);

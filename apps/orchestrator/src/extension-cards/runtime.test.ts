@@ -262,6 +262,10 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
   try {
     await surfaces.initialize(); await runtime.start();
     const provider = providers.get(`${id}-runtime`)!; expect(provider, startupErrors.join("; ")).toBeDefined();
+    const backend = store.getBackend("runtime");
+    const renamed = store.upsertBackend({ ...backend.descriptor, displayName: "Reported Runtime" });
+    expect(renamed.revision).toBeGreaterThan(backend.revision);
+    expect(renamed.descriptor.instanceGeneration).toBe(backend.descriptor.instanceGeneration);
     expect(provider.tools.find(tool => tool.name === "inspect")?.appResourceUri).toBe("ui://sample/review");
     expect(provider.tools.some(tool => tool.name === "usage")).toBe(false);
     const configuration = provider.appConfig!("task");
@@ -513,7 +517,8 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     expect(JSON.parse(chosen.messageJson)).toMatchObject({ subject: "Opened", bodyText: "@sample/alternate-mail" });
     expect((await alternateProvider.callTool("inspect", {}, undefined, context)).structuredContent?.mailReads).toEqual([{ url: mailUrl, markRead: true }]);
 
-    const authority = surfaceOpen.mock.calls.find(([input]) => input.authority.extensionId === id)![0].authority;
+    const openedAuthority = surfaceOpen.mock.calls.find(([input]) => input.authority.extensionId === id)![0].authority;
+    const authority = { ...openedAuthority, backendRevision: store.getBackend("runtime").revision };
     const updated = { parameter: "saved setting" };
     store.setSetting("service", "extension-runtime-kv", id, vault.seal(JSON.stringify({ version: 1, data: updated }), id));
     runtime.notifyRoutingChanged({ ...authority, resourceRevision: authority.resourceRevision + 1n }, () => {});
