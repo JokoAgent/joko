@@ -1585,6 +1585,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     ...(application.extensionLibraries === undefined ? {} : { extensionLibraries: application.extensionLibraries }),
     ...(application.extensionMainViews === undefined ? {} : { extensionMainViews: application.extensionMainViews }),
     ...(application.extensionTaskViews === undefined ? {} : { extensionTaskViews: application.extensionTaskViews }),
+    ...(application.extensionLiveScreens === undefined ? {} : { extensionLiveScreens: application.extensionLiveScreens }),
     ...(application.extensionSettings === undefined ? {} : { extensionSettings: application.extensionSettings }),
     ...(application.extensionDirectoryPicker === undefined ? {} : { extensionDirectoryPicker: application.extensionDirectoryPicker }),
     ...(application.extensionPackagePublisher === undefined ? {} : { extensionPackagePublisher: application.extensionPackagePublisher }),
