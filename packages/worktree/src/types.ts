@@ -11,14 +11,19 @@ export interface WorktreeCallOptions {
   readonly timeoutMs?: number;
 }
 
-export interface WorktreeAcquireOptions extends WorktreeCallOptions {
+interface WorktreeRestoreOptions extends WorktreeCallOptions {
+  /** Called under the checkout lock before rebuilding the archive and again before restoring its contents. */
+  readonly checkRestoreReferences?: (lease: WorktreeLease) => Promise<"clear" | "in-use" | "unverified">;
+}
+
+export interface WorktreeAcquireOptions extends WorktreeRestoreOptions {
   /** Restore only this durable lease, without ever creating a replacement. */
   readonly expectedLease?: WorktreeExactReleaseRequest;
   /** Check that the caller still owns an automatic restore before advancing a rebuilt branch. */
   readonly mayRefreshMergedArchive?: () => boolean;
 }
 
-export interface WorktreeInitializeOptions extends WorktreeCallOptions {
+export interface WorktreeInitializeOptions extends WorktreeRestoreOptions {
   /** Product recovery resumes pending release intents after native owners are ready. */
   readonly deferRecycle?: boolean;
   /** Private external-writer owners must retain unclaimed leases until an

@@ -1,4 +1,6 @@
-import { realpath } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
+import { JokoError } from "@joko/core";
+import { worktreeRestoreMessage, type WorktreeRestoreFailureCode } from "@joko/contracts";
 import { readWorkerWorkspaceBinding, workerDirectoryCurrent, workerWorkspaceTarget, WORKER_WORKSPACE_PLAN_KEY, WORKER_WORKSPACE_BINDING_KEY,
   type WorkerWorkspaceBinding, type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -219,6 +221,19 @@ export class SessionWorktreeCoordinatorError extends Error {
   }
 }
 
+class SessionWorktreeRestoreError extends JokoError {
+  constructor(readonly code: WorktreeErrorCode, reason?: unknown) {
+    const failure: WorktreeRestoreFailureCode = reason === "in-use" ? "WORKTREE_IN_USE"
+      : reason === "references-unverified" ? "WORKTREE_REFERENCES_UNVERIFIED"
+      : ["SESSION_CONFLICT", "STATE_CORRUPT", "SOURCE_NOT_FOUND", "PATH_UNSAFE", "REPOSITORY_UNSAFE"].includes(code)
+        ? "WORKTREE_STATE_CHANGED" : "WORKTREE_RESTORE_GIT_FAILED";
+    super({ code: failure, message: worktreeRestoreMessage(failure), phase: "worktree_restore",
+      retryable: false, stateMayHaveChanged: true,
+      recovery: "Check the original task and repository before requesting another restore." });
+    this.name = "SessionWorktreeRestoreError";
+  }
+}
+
 /** Owns the cross-store lifecycle for Session-scoped isolated workspaces. */
 export class SessionWorktreeCoordinator {
   readonly #store: OperationalStore;
@@ -311,6 +326,7 @@ export class SessionWorktreeCoordinator {
       .map((session) => session.descriptor.id);
     const archivedSessionIdSet = new Set(archivedSessionIds);
     const initialized = await this.#service.initialize({
+      checkRestoreReferences: lease => this.#checkRestoreReferences(lease),
       preserveUnclaimed: true,
       deferRecycle: true,
       retainSessionIds: [...new Set([
@@ -1093,17 +1109,34 @@ export class SessionWorktreeCoordinator {
     });
   }
 
+  #localReferenceRoots(sessionId: string): Set<string> {
+    const roots = new Set<string>();
+    for (const { descriptor } of this.#store.listSessions({ includeArchived: false, includeDeleted: false })) {
+      if (descriptor.id === sessionId || descriptor.worktree?.remote !== undefined) continue;
+      const target = this.#store.getTarget(descriptor.targetId).descriptor;
+      if (target.remoteWorkspace !== undefined) continue;
+      roots.add(readWorkerWorkspaceBinding(this.#store, descriptor.id)?.path ?? descriptor.worktree?.path ?? target.workspaceRoot);
+    }
+    return roots;
+  }
+
+  async #checkRestoreReferences(lease: WorktreeLease): Promise<"clear" | "in-use" | "unverified"> {
+    const inUse = () => this.#workerReferencesLease(lease.id) || this.#reviewUsesCheckout(lease.sessionId);
+    if (inUse()) return "in-use";
+    const roots = this.#localReferenceRoots(lease.sessionId);
+    const root = await physicalPath(lease.path);
+    for (const other of roots) {
+      if (localPathWithin(lease.path, other) || localPathWithin(root, await physicalPath(other))) return "in-use";
+    }
+    if (inUse()) return "in-use";
+    // A task can move while resolving an alias. An unchecked new root must not authorize recovery.
+    for (const other of this.#localReferenceRoots(lease.sessionId)) if (!roots.has(other)) return "unverified";
+    return "clear";
+  }
+
   async #hasPhysicalLiveReference(lease: WorktreeLease): Promise<boolean> {
-    try {
-      const root = await physicalPath(lease.path);
-      for (const other of this.#store.listSessions({ includeArchived: false, includeDeleted: false })) {
-        if (other.descriptor.id === lease.sessionId || other.descriptor.worktree?.remote !== undefined) continue;
-        const target = this.#store.getTarget(other.descriptor.targetId).descriptor;
-        if (target.remoteWorkspace !== undefined) continue;
-        if (localPathWithin(root, await physicalPath(readWorkerWorkspaceBinding(this.#store, other.descriptor.id)?.path ?? other.descriptor.worktree?.path ?? target.workspaceRoot))) return true;
-      }
-      return false;
-    } catch { return true; }
+    try { return await this.#checkRestoreReferences(lease) !== "clear"; }
+    catch { return true; }
   }
 
   #runRecycleMaintenance(): Promise<void> {
@@ -1460,6 +1493,7 @@ export class SessionWorktreeCoordinator {
       }, {
         ...options,
         expectedLease: exactLeaseFor(sessionId, binding),
+        checkRestoreReferences: lease => this.#checkRestoreReferences(lease),
         assertCurrent,
         ...(mayRefresh !== undefined && session.descriptor.archived && binding.state === "preserved"
           && target.descriptor.trusted && target.descriptor.remoteWorkspace === undefined
@@ -1468,7 +1502,10 @@ export class SessionWorktreeCoordinator {
       });
       if (!result.ok) {
         assertCurrent();
-        throw new SessionWorktreeCoordinatorError(result.error.code);
+        if (result.error.code === "ABORTED" || result.error.code === "DISPOSED" || result.error.code === "NOT_INITIALIZED") {
+          throw new SessionWorktreeCoordinatorError(result.error.code);
+        }
+        throw new SessionWorktreeRestoreError(result.error.code, result.error.details?.["restoreReason"]);
       }
       if (!sameLease(result.value.lease, { ...binding, state: "active" })) {
         await this.#service.release(sessionId, { retainForRestore: true }).catch(() => undefined);
@@ -1635,12 +1672,22 @@ function localPathWithin(root: string, candidate: string): boolean {
 }
 
 async function physicalPath(value: string): Promise<string> {
+  if (!isAbsolute(value)) throw new Error("The project path is not absolute.");
   let cursor = resolve(value);
   const suffix: string[] = [];
   for (;;) {
-    try { return join(await realpath(cursor), ...suffix); }
-    catch (error) {
+    try {
+      const base = await realpath(cursor);
+      if (!(await stat(base)).isDirectory()) throw new Error("The project path is not a directory.");
+      return join(base, ...suffix);
+    } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" || dirname(cursor) === cursor) throw error;
+      // A dangling alias is not a verified missing folder.
+      const absent = await lstat(cursor).then(() => false, (failure: NodeJS.ErrnoException) => {
+        if (failure.code !== "ENOENT") throw failure;
+        return true;
+      });
+      if (!absent) throw error;
       suffix.unshift(basename(cursor)); cursor = dirname(cursor);
     }
   }

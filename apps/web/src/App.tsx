@@ -3,7 +3,7 @@ import { parseDeviceLink, parseDeviceAuthorizationReview, type DeviceAuthorizati
 import { DeviceAuthorizationReview } from './components/DeviceAuthorizationReview.js';
 import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { AlertTriangle, ArrowLeft, ArrowRight, Bell, CircleAlert, CirclePlus, Info, Menu, RefreshCcw, ServerCrash, Sparkles, X } from "lucide-react";
-import { taskSnoozeDeadline, type TaskSnoozeChoice } from "@joko/contracts";
+import { localizeWorktreeRestoreMessage, taskSnoozeDeadline, type TaskSnoozeChoice } from "@joko/contracts";
 import { appRouteHash, extensionBackgroundTaskForRoute, useAppController } from "./controller.js";
 import { useAppDefaultModelBridge } from "./app-default-model-bridge.js";
 import { useWallpaperSettings } from "./wallpaper-settings.js";
@@ -2531,7 +2531,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     : undefined;
   const actionErrorFeedback = actionError === undefined ? null : (
     <ErrorBanner
-      message={actionError}
+      message={localizeWorktreeRestoreMessage(actionError, state.effectiveLocale)}
       retryLabel={t("common.retry")}
       dismissLabel={t("common.dismiss")}
       onRetry={retryMessageDeepLink}
@@ -2877,7 +2877,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       {layoutNotice !== undefined && <div className="offline-banner" role="status"><span>{layoutNotice}</span><IconButton label={t("common.dismiss")} onClick={() => setLayoutNotice(undefined)}><X aria-hidden="true" /></IconButton></div>}
       {state.connectionState === "offline" && <div className="offline-banner" role="status"><AlertTriangle aria-hidden="true" /><span>{t("error.offline")}</span><Button tone="ghost" onClick={() => runAction("refresh", controller.refresh)}><RefreshCcw aria-hidden="true" />{t("common.refresh")}</Button></div>}
       {state.snapshot.server.health === "degraded" && <div className="degraded-banner" role="status"><ServerCrash aria-hidden="true" /><span>{t("app.degraded")}</span></div>}
-      {state.error !== undefined && <ErrorBanner message={state.error} retryLabel={t("common.retry")} onRetry={() => runAction("refresh", controller.refresh)} />}
+      {state.error !== undefined && <ErrorBanner message={localizeWorktreeRestoreMessage(state.error, state.effectiveLocale)} retryLabel={t("common.retry")} onRetry={() => runAction("refresh", controller.refresh)} />}
       {actionErrorFeedback}
       {backgroundInteraction !== undefined && <div className="pending-interaction-banner" role="status"><Bell aria-hidden="true" /><span>{t("interaction.pendingElsewhere")}</span><Button tone="ghost" onClick={() => controller.navigate({ kind: "session", sessionId: backgroundInteraction.sessionId })}>{t("interaction.openTask")}</Button></div>}
       {busyAction !== undefined && <div className="action-progress" role="status"><Spinner label={t("common.working")} /><span>{t("app.applyingChange")}</span></div>}

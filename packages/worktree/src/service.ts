@@ -188,7 +188,7 @@ export class EphemeralWorktreeService {
             continue;
           }
           if (retained.has(entry.sessionId)) {
-            const { entry: active } = await this.#restoreEntry(entry, control);
+            const { entry: active } = await this.#restoreEntry(entry, control, options);
             records.push(sweepRecord(active, "preserved", "live_session"));
             continue;
           }
@@ -393,7 +393,7 @@ export class EphemeralWorktreeService {
         if (existing.status === "creating") {
           await this.#rollbackCreation(existing, control);
         } else {
-          const restored = await this.#restoreEntry(existing, control, options?.mayRefreshMergedArchive);
+          const restored = await this.#restoreEntry(existing, control, options);
           return Object.freeze({
             lease: leaseFromEntry(restored.entry),
             existing: true,
@@ -1311,22 +1311,37 @@ export class EphemeralWorktreeService {
   async #restoreEntry(
     entry: ManagedWorktreeEntry,
     control: WorktreeOperationControl,
-    mayRefreshMergedArchive?: () => boolean
+    options?: WorktreeAcquireOptions
   ): Promise<{ readonly entry: ManagedWorktreeEntry; readonly mergedRefresh?: WorktreeMergedRefreshNotice }> {
-    return withWorktreeSourceLock(entry.path, () => this.#restoreLockedEntry(entry, control, mayRefreshMergedArchive), control.signal);
+    return withWorktreeSourceLock(entry.path, () => this.#restoreLockedEntry(entry, control, options), control.signal);
   }
 
   async #restoreLockedEntry(
     entry: ManagedWorktreeEntry,
     control: WorktreeOperationControl,
-    mayRefreshMergedArchive: (() => boolean) | undefined
+    { mayRefreshMergedArchive, checkRestoreReferences }: WorktreeAcquireOptions = {}
   ): Promise<{ readonly entry: ManagedWorktreeEntry; readonly mergedRefresh?: WorktreeMergedRefreshNotice }> {
     control.check();
     const store = this.#requireStore();
     let current = store.get(entry.id) ?? entry;
     await this.#validateManagedRecord(current);
     control.check();
-    if (await cancelWorktreeSourceUses(current.path)) throw new WorktreeServiceError("SESSION_CONFLICT", "The project worktree is still in use.");
+    const checkReferences = async (): Promise<void> => {
+      control.check();
+      if (!current.archiveSnapshot || !checkRestoreReferences) return;
+      let state: "clear" | "in-use" | "unverified";
+      try { state = await checkRestoreReferences(leaseFromEntry(current)); }
+      catch { state = "unverified"; }
+      control.check();
+      if (state !== "clear") {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The archive requires exclusive access to the original checkout.",
+          { restoreReason: state === "in-use" ? "in-use" : "references-unverified" });
+      }
+    };
+    await checkReferences();
+    if (await cancelWorktreeSourceUses(current.path)) {
+      throw new WorktreeServiceError("SESSION_CONFLICT", "The project worktree is still in use.", { restoreReason: "in-use" });
+    }
     await validateOrdinaryDirectory(
       current.repositoryRoot,
       "REPOSITORY_UNSAFE",
@@ -1334,7 +1349,7 @@ export class EphemeralWorktreeService {
     );
     if (current.archiveSnapshot?.kind === "operation") {
       await this.#validateManagedPath(current, false);
-      await moveOperationCheckout(current, current.archiveSnapshot, false, control, async () => control.check());
+      await moveOperationCheckout(current, current.archiveSnapshot, false, control, checkReferences);
       if (current.source.sparseProfile) await assertSparseCheckout(current.path, current.source.sparseProfile, control);
       const active: ManagedWorktreeEntry = { ...current, status: "active", archiveSnapshot: undefined, recycle: undefined, updatedAt: this.#now() };
       await store.set(active, control);
@@ -1346,7 +1361,7 @@ export class EphemeralWorktreeService {
     const profile = selection && ((lfs && current.checkoutRemoval) || !(await pathExists(current.path)))
       ? await requireSparseProfile(current.repositoryRoot, selection, control) : undefined;
     const branchWasMissing = !(await branchExists(current.repositoryRoot, current.branch, control));
-    if (branchWasMissing) await this.#restoreArchivedBranch(current, control);
+    if (branchWasMissing) await this.#restoreArchivedBranch(current, control, checkReferences);
     if (current.archiveSnapshot !== undefined) await this.#assertRecordedBranchTip(current, control);
     if (current.status === "restored" && current.archiveSnapshot?.kind === "dirty"
       && current.pendingOwnerRefTransition === undefined
@@ -1388,6 +1403,7 @@ export class EphemeralWorktreeService {
         throw new WorktreeServiceError("STATE_CORRUPT", "The checkout cleanup lost its exact owner snapshot.");
       }
       if (await pathExists(current.path)) {
+        await checkReferences();
         await this.#finishCheckoutCleanup(current, snapshotSha, control, "resume");
       } else {
         await this.#clearCheckoutCleanup(current, control);
@@ -1403,6 +1419,7 @@ export class EphemeralWorktreeService {
         || !(await isWorktreeCompletelyClean(current.path, control, selection))) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The previously locked checkout has changed.");
       }
+      await checkReferences();
       await this.#destroyEntry(current, control);
       current = store.get(entry.id) ?? current;
     }
@@ -1430,6 +1447,7 @@ export class EphemeralWorktreeService {
         await store.set(current, control);
       }
       const add = ["-c", "core.longpaths=true", "worktree", "add", ...(profile || lfs ? ["--no-checkout"] : []), current.path, current.branch];
+      await checkReferences();
       await runGit(add, current.repositoryRoot, control);
     }
 
@@ -1442,6 +1460,7 @@ export class EphemeralWorktreeService {
         && await isManagedDetachedOperation(current, control))) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The restored Session worktree branch does not match its owner record.");
       }
+      await checkReferences();
       if (selection) {
         const repository = await probeWorktreeCwd(current.repositoryRoot, control);
         const checkout = await probeWorktreeCwd(current.path, control);
@@ -1465,8 +1484,10 @@ export class EphemeralWorktreeService {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The restored Session worktree does not use the archived commit.");
       }
       if (lfs) {
-        if (current.status === "restoring") await restoreLfsArchive(current, control);
-        else await verifyLfsArchive(current, control, true);
+        if (current.status === "restoring") {
+          await checkReferences();
+          await restoreLfsArchive(current, control);
+        } else await verifyLfsArchive(current, control, true);
         if (!snapshotSha && !(await isWorktreeCompletelyClean(current.path, control, selection))) {
           throw new WorktreeServiceError("SESSION_CONFLICT", "The Git LFS checkout changed during recovery.");
         }
@@ -1482,6 +1503,7 @@ export class EphemeralWorktreeService {
         if (!lfs && await isWorktreeCompletelyClean(current.path, control, current.source?.sparseProfile)) {
           recoveryRecord = { ...current, status: "restoring", updatedAt: this.#now() };
           await store.set(recoveryRecord, control);
+          await checkReferences();
           await runGit(["stash", "apply", "--index", snapshotSha], current.path, control);
         }
         if (!(await this.#snapshotMatchesWorktree(current, snapshotSha, control))) {
@@ -1499,6 +1521,7 @@ export class EphemeralWorktreeService {
         );
       }
       await this.#validateCheckout(current, control);
+      await checkReferences();
       if (recoveryRecord.status === "restored" && snapshotSha !== undefined) {
         await this.#deleteSnapshotRef(current, snapshotSha, control);
       }
@@ -2206,7 +2229,7 @@ export class EphemeralWorktreeService {
     );
   }
 
-  async #restoreArchivedBranch(entry: ManagedWorktreeEntry, control: WorktreeOperationControl): Promise<void> {
+  async #restoreArchivedBranch(entry: ManagedWorktreeEntry, control: WorktreeOperationControl, checkReferences: () => Promise<void>): Promise<void> {
     const snapshot = entry.archiveSnapshot;
     if (!this.#recycle || entry.status !== "preserved" || snapshot === undefined || snapshot.kind === "operation" || entry.pendingOwnerRefTransition !== undefined
       || entry.checkoutCleanup !== undefined || entry.deletionTransfer !== undefined) {
@@ -2219,6 +2242,7 @@ export class EphemeralWorktreeService {
     const gitDirectory = repository.gitCommonDirectory;
     const originalMetadata = await lstat(gitDirectory);
     const assertVacantCheckout = async (): Promise<void> => {
+      await checkReferences();
       await this.#validateManagedPath(entry, false);
       if (await pathExists(entry.path)) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The archived worktree path was occupied during branch recovery.");

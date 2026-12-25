@@ -2310,6 +2310,44 @@ describe("EphemeralWorktreeService", () => {
     expect((await git(fixture.repositoryRoot, ["rev-parse", "refs/joko/worktree-snapshots"])).trim()).toBe(head);
   });
 
+  test("rechecks archive restore references before applying the index and keeps the original snapshot", { timeout: 30_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const request = { sessionId: "restore-guard", cwd: fixture.repositoryRoot };
+    const { lease } = unwrap(await service.acquire(request));
+    await writeFile(join(lease.path, "tracked.txt"), "guarded archive\n");
+    await git(lease.path, ["add", "tracked.txt"]);
+    unwrap(await service.release(request.sessionId, { retainForRestore: true }));
+    const saved = await snapshotRefSha(request.cwd, request.sessionId);
+    const checked: boolean[] = [];
+    const conflict = await service.acquire(request, {
+      checkRestoreReferences: async current => {
+        expect(current).toEqual(lease);
+        const exists = await lstat(current.path).then(() => true, () => false);
+        checked.push(exists);
+        return exists ? "in-use" : "clear";
+      }
+    });
+    expect(conflict).toMatchObject({ ok: false, error: { code: "SESSION_CONFLICT", details: { restoreReason: "in-use" } } });
+    expect(checked[0]).toBe(false);
+    expect(checked.at(-1)).toBe(true);
+    expect(await snapshotRefSha(request.cwd, request.sessionId)).toBe(saved);
+    expect((await git(lease.path, ["diff", "--cached", "--name-only"])).trim()).toBe("");
+    expect((await readFile(join(lease.path, "tracked.txt"), "utf8")).trim()).not.toBe("guarded archive");
+    service.dispose();
+    const restarted = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    const result = unwrap(await restarted.initialize({ retainSessionIds: [request.sessionId], checkRestoreReferences: async () => {
+      throw new Error("Cannot verify the live checkout catalog");
+    } }));
+    expect(result.records[0]).toMatchObject({ status: "preserved", reason: "SESSION_CONFLICT" });
+    expect(await snapshotRefSha(request.cwd, request.sessionId)).toBe(saved);
+    expect(unwrap(await restarted.acquire(request, { checkRestoreReferences: async () => "clear" })).lease).toEqual(lease);
+    expect((await git(lease.path, ["diff", "--cached", "--name-only"])).trim()).toBe("tracked.txt");
+    expect((await readFile(join(lease.path, "tracked.txt"), "utf8")).trim()).toBe("guarded archive");
+    restarted.dispose();
+  });
+
   test("finishes a restore that crashed after applying the snapshot and preserves the index", { timeout: 20_000 }, async () => {
     const fixture = await createRepositoryFixture();
     const first = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });

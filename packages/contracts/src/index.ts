@@ -234,6 +234,7 @@ export * from "./viewed-task-attention.js";
 export * from "./workspace-file-metadata.js";
 export * from "./workspace-directory-download.js";
 export * from "./worktree-profile.js";
+export * from "./worktree-restore.js";
 export * from "./project-directory-path.js";
 export * from "./conversation-search-query.js";
 export * from "./extension-card-pending.js";

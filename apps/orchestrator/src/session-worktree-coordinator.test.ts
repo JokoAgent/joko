@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
@@ -155,12 +155,64 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
     const retained = store.findSessionWorktree(sessionId)!;
     expect(retained).toMatchObject({ sparseProfile: { id: "code", revision: selection.revision }, state: "preserved" });
     await configure("private");
-    await expect(worktrees.restore(sessionId)).rejects.toMatchObject({ code: "SESSION_CONFLICT" });
+    await expect(worktrees.restore(sessionId)).rejects.toMatchObject({ code: "SESSION_CONFLICT",
+      publicError: { code: "WORKTREE_STATE_CHANGED" } });
     await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
     await configure("src");
     await worktrees.restore(sessionId);
     expect(store.findSessionWorktree(sessionId)).toMatchObject({ leaseId: retained.leaseId, state: "active", sparseProfile: retained.sparseProfile });
     await expect(lstat(join(path, "private"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("rechecks archive restore references across aliases and returns the original failure through Connect", { timeout: 60_000 }, async () => {
+    const { client, request, auth, service, repositoryRoot, host, worktrees, workspaces, store } = await createProjectFixture();
+    expect((await client.submitOperation(request("create-restore-check"), auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    const { sessionId, path, id } = service.snapshot().active[0]!;
+    await host.close(sessionId);
+    await writeFile(join(path, "tracked.txt"), "Staged archive\n");
+    await git(path, ["add", "tracked.txt"]);
+    await worktrees.archive(sessionId);
+    store.updateSession(sessionId, { archived: true });
+    const restore = (operationId: string) => client.submitOperation({ operationId, connectionId: "owner", mutation: {
+      payload: { case: "archiveSession", value: { sessionId, archived: false } }
+    } }, auth);
+    const alias = join(dirname(repositoryRoot), "checkout-alias");
+    await symlink(dirname(path), alias, process.platform === "win32" ? "junction" : "dir");
+    const backendId = store.getTarget("project").descriptor.backendId;
+    const changeRoot = (workspaceRoot: string) => store.upsertTarget({ id: "other-project", backendId,
+      displayName: "Other project", workspaceRoot, managed: false, trusted: true });
+    changeRoot(join(alias, basename(path), "nested"));
+    store.createSession({ id: "other-task", backendId, targetId: "other-project", title: "Other",
+      binding: { opaqueRef: "native/other", generation: 0 }, pinned: false, archived: false,
+      permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+    const first = (await restore("restore-in-use")).operation!;
+    expect(first).toMatchObject({ state: contract.OperationState.FAILED, error: {
+      code: "WORKTREE_IN_USE", message: expect.stringContaining("Another task")
+    } });
+    expect(first.error?.message).not.toContain(path);
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: true, worktree: { state: "preserved", leaseId: id } });
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(workspaces.listRegistrations().some(item => item.root === path)).toBe(false);
+    changeRoot(join(repositoryRoot, "tracked.txt", "unknown"));
+    const unknown = (await restore("restore-unverified")).operation!;
+    expect(unknown).toMatchObject({ state: contract.OperationState.FAILED, error: { code: "WORKTREE_REFERENCES_UNVERIFIED" } });
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    changeRoot(repositoryRoot);
+    expect((await restore("restore-in-use")).operation).toEqual(first);
+    expect(contract.localizeWorktreeRestoreMessage(first.error!.message, "zh-CN")).toContain("其他任务");
+    expect(contract.localizeWorktreeRestoreMessage(unknown.error!.message, "zh-CN")).toContain("无法确认");
+    vi.spyOn(service, "acquire").mockResolvedValueOnce({ ok: false, error: {
+      code: "GIT_FAILED", message: "private diagnostic from the checkout" } });
+    const gitError = (await restore("restore-git-error")).operation!;
+    expect(gitError).toMatchObject({ state: contract.OperationState.FAILED, error: { code: "WORKTREE_RESTORE_GIT_FAILED",
+      message: contract.worktreeRestoreMessage("WORKTREE_RESTORE_GIT_FAILED") } });
+    expect(contract.localizeWorktreeRestoreMessage(gitError.error!.message, "zh-CN")).toContain("磁盘空间");
+    expect(contract.localizeWorktreeRestoreMessage("unrelated", "zh-CN")).toBe("unrelated");
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await restore("restore-clear")).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: false, worktree: { state: "active", leaseId: id } });
+    expect((await readFile(join(path, "tracked.txt"), "utf8")).trim()).toBe("Staged archive");
+    expect((await git(path, ["diff", "--cached", "--name-only"])).trim()).toBe("tracked.txt");
   });
 
   test("cancels only the original pending project creation before dispatch, after checkout or during native startup", { timeout: 60_000 }, async () => {

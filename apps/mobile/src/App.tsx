@@ -37,7 +37,7 @@ import {
   type QueueItem, type QueueTextEditSplice, type Session
 } from "@joko/contracts";
 import type { PartnerLearningSettingsDestination } from "@joko/contracts";
-import { inboxCompletionTime, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type PartnerGlanceRow, type TaskSnoozeChoice } from "@joko/contracts";
+import { inboxCompletionTime, localizeWorktreeRestoreMessage, parseLocalTaskSnoozeTime, taskSnoozeChoices, taskSnoozeDeadline, type PartnerGlanceRow, type TaskSnoozeChoice } from "@joko/contracts";
 import { sessionHandoffDetails, sessionHandoffMessages as handoffMessages, sessionHandoffMetricsLabel, sessionImportBoundaryCopy, type RuntimeHandoffInspection } from "@joko/contracts";
 import { MobilePartnerLearningFooter } from "./MobilePartnerLearningFooter";
 import { MobileSharedConnectionScreen } from "./MobileSharedConnectionScreen";
@@ -2115,7 +2115,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       {state.status === "offline" && <Action label={mobileMessage(locale, "common.retry")}
         onPress={() => void client.refresh()} colors={colors} compact />}
     </View>}
-    {state.status === "connected" && state.error && <Banner text={state.error} colors={colors} />}
+    {state.status === "connected" && state.error && <Banner text={localizeWorktreeRestoreMessage(state.error, locale)} colors={colors} />}
     {client.offlineInboxRejected?.() && <Banner text={mobileMessage(locale, "taskInbox.rejected")} colors={colors} />}
     {projectWorkspace !== undefined ? <View style={[styles.searchRow, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 4 }]}>
       <Back colors={colors} label={mobileMessage(locale, "common.tasks")}
@@ -8896,7 +8896,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     </Text>
     {state.status === "offline" && state.offlineSnapshotAt !== undefined
       && <MobileOfflineNotice cachedAt={state.offlineSnapshotAt} locale={locale} colors={colors} />}
-    {state.error && <Banner text={state.error} colors={colors} />}
+    {state.error && <Banner text={localizeWorktreeRestoreMessage(state.error, locale)} colors={colors} />}
     {headerRole.failed && <View accessibilityLiveRegion="polite" style={[styles.connectionNotice, readingSurface]}>
       <Text style={[styles.caption, styles.fill, { color: colors.muted }]}>{mobileMessage(locale, "task.headerRoleUnavailable")}</Text>
       <Action label={mobileMessage(locale, "common.retry")} colors={colors} onPress={headerRole.retry} testID="task.header-role.retry" />
