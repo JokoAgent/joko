@@ -7399,6 +7399,13 @@ const en = {
   ,"worktree.ineligible.unavailable": "Worktree isolation is unavailable for this project."
   ,"worktree.probeTargetMismatch": "The worktree check returned for a different project. Retry the current project."
   ,"worktree.retry": "Retry worktree check"
+  ,"worktree.profile": "Checkout scope"
+  ,"worktree.profileMain": "Use the project directory"
+  ,"worktree.profileFull": "Full checkout"
+  ,"worktree.profileDefault": "Project default"
+  ,"worktree.profileCount": "Directories selected · {count}"
+  ,"worktree.profileChanged": "The saved checkout scope changed or is no longer available. Choose a scope again."
+  ,"worktree.profileUnreadable": "Could not read the project’s checkout profiles. Retry or select a full checkout."
   ,"worktree.source": "Start from"
   ,"worktree.defaultSource": "Current branch"
   ,"worktree.current": "current"
@@ -12591,6 +12598,13 @@ const zhBase: Record<MessageKey, string> = {
   "worktree.ineligible.unavailable": "此项目无法使用工作树隔离。",
   "worktree.probeTargetMismatch": "工作树检查返回了其他项目的结果，请重试当前项目。",
   "worktree.retry": "重试工作树检查",
+  "worktree.profile": "检出范围",
+  "worktree.profileMain": "使用项目目录",
+  "worktree.profileFull": "完整检出",
+  "worktree.profileDefault": "项目默认",
+  "worktree.profileCount": "已选 {count} 个目录",
+  "worktree.profileChanged": "原检出范围已变更或不可用，请重新选择。",
+  "worktree.profileUnreadable": "无法读取项目的检出配置，请重试或选择完整检出。",
   "worktree.source": "起始来源",
   "worktree.defaultSource": "当前分支",
   "worktree.current": "当前",

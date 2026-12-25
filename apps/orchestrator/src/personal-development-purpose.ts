@@ -92,7 +92,7 @@ export function samePersonalWorktree(left: SessionWorktreeBinding, right: Sessio
     leaseId: value.leaseId, workspaceId: value.workspaceId, path: value.path, repositoryRoot: value.repositoryRoot,
     branch: value.branch, sourceRef: value.sourceRef, sourceCommit: value.sourceCommit,
     sourceStrategy: value.sourceStrategy, sourceRefreshed: value.sourceRefreshed,
-    sourceRemote: value.sourceRemote, acquiredAt: value.acquiredAt, remote: value.remote
+    sourceRemote: value.sourceRemote, sparseProfile: value.sparseProfile, acquiredAt: value.acquiredAt, remote: value.remote
   });
   return left.remote === undefined && right.remote === undefined && operationBodyHash(identity(left)) === operationBodyHash(identity(right));
 }

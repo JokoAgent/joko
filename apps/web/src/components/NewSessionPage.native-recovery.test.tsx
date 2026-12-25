@@ -1202,6 +1202,98 @@ describe("new-task native draft recovery", () => {
 });
 
 describe("new-task worktree authority", () => {
+  const code = { id: "code", revision: "a".repeat(64) }, docs = { id: "docs", revision: "b".repeat(64) };
+  const profileProbe = async (targetId: string): Promise<TargetWorktreeProbeView> => ({
+    targetId, eligibility: "eligible", repositoryRoot: "/project", canRefreshRemote: true,
+    sparseProfiles: { defaultProfile: "code", unavailable: false, profiles: [
+      { selection: code, label: "Code", pathCount: 2, summary: "Source and tests" }, { selection: docs, pathCount: 1 }
+    ] }
+  });
+  const listBranches = async () => ["main", "release"].map(name => ({
+    name, ref: "refs/heads/" + name, commit: "a".repeat(40), remote: false, current: name === "main"
+  }));
+  const profileSelect = (root: ParentNode) => required(root.querySelector<HTMLSelectElement>(".worktree-profile-field select"));
+
+  it("uses the project default sparse profile and retains the chosen scope through branch changes and submission", async () => {
+    const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
+    const api = controller({ discover: async () => [], profile: connectionProfile("paired", "node"),
+      draft: freshWorktreeDraft(true), worktreeEnabled: true, probe: profileProbe, listSources: listBranches, saveDraft: save });
+    const remember = vi.fn(async () => undefined);
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const { container } = await renderPage({ ...api, setProjectWorktreeProfile: remember }, submit);
+    await flush();
+    expect(profileSelect(container).value).toBe("code");
+    expect(container.textContent).toContain("Source and tests");
+    await act(async () => setSelect(profileSelect(container), "docs"));
+    expect(remember).toHaveBeenCalledWith(expect.stringMatching(/^[a-f0-9]{64}$/u), docs);
+    await act(async () => setSelect(worktreeSourceSelect(container), "refs/heads/release"));
+    await act(async () => worktreeRefreshCheckbox(container).click());
+    expect(profileSelect(container).value).toBe("docs");
+    await vi.waitFor(() => expect(save.mock.lastCall?.[0].worktree).toMatchObject({ sparseProfile: docs }));
+    await act(async () => sendButton(container).click());
+    expect(submit.mock.calls[0]?.[0].worktree).toEqual({ sourceRef: "refs/heads/release", refreshRemote: true, sparseProfile: docs });
+  });
+
+  it("rechecks the original sparse profile after reconnect without carrying over the branch or borrowing another pairing", async () => {
+    const profile = connectionProfile("profile", "server");
+    const draft = freshWorktreeDraft(true, "refs/heads/release", true);
+    let changed = false;
+    const api = controller({ discover: async () => [], profile, worktreeEnabled: true, listSources: listBranches,
+      draft: { ...draft, worktree: { ...draft.worktree!, sparseProfile: docs } },
+      probe: async id => {
+        const probe = await profileProbe(id);
+        return changed ? { ...probe, sparseProfiles: { ...probe.sparseProfiles!, profiles: probe.sparseProfiles!.profiles.slice(0, 1) } } : probe;
+      } });
+    const { container, rerender } = await renderPage(api, vi.fn().mockResolvedValue(undefined));
+    await flush();
+    expect(profileSelect(container).value).toBe("docs");
+    changed = true;
+    const state = { ...api.state, connectionGeneration: 2 };
+    await rerender({ ...api, state });
+    await flush();
+    expect(worktreeSourceSelect(container).value).toBe("refs/heads/main");
+    expect(worktreeRefreshCheckbox(container).checked).toBe(false);
+    expect(profileSelect(container).value).toBe("?");
+    expect(sendButton(container).disabled).toBe(true);
+    await rerender({ ...api, state: { ...state, activeProfile: { ...profile, deviceId: "replacement" } } });
+    await flush();
+    expect(profileSelect(container).value).toBe("code");
+  });
+
+  it.each(["changed", "unreadable", "unsupported"] as const)("blocks a %s sparse profile until an explicit new choice", async state => {
+    const draft = freshWorktreeDraft(true);
+    const api = controller({ discover: async () => [], worktreeEnabled: true, listSources: listBranches,
+      draft: { ...draft, worktree: { ...draft.worktree!, sparseProfile: { ...code, revision: "c".repeat(64) } } },
+      probe: async id => {
+        const value = await profileProbe(id);
+        return state === "changed" ? value : { ...value,
+          sparseProfiles: state === "unsupported" ? undefined : { unavailable: true, profiles: [] } };
+      }
+    });
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const { container } = await renderPage(api, submit);
+    await flush();
+    expect(sendButton(container).disabled).toBe(true);
+    expect(profileSelect(container).value).toBe("?");
+    await act(async () => setSelect(profileSelect(container), state === "changed" ? "code" : ""));
+    expect(sendButton(container).disabled).toBe(false);
+    await act(async () => sendButton(container).click());
+    expect(submit.mock.calls[0]?.[0].worktree).toEqual({ sourceRef: "refs/heads/main", refreshRemote: false,
+      ...(state === "changed" && { sparseProfile: code }) });
+  });
+
+  it("keeps the explicit full choice above the sparse profile default on draft hydration", async () => {
+    const draft = freshWorktreeDraft(true);
+    const api = controller({ discover: async () => [], worktreeEnabled: true, listSources: listBranches, probe: profileProbe,
+      draft: { ...draft, worktree: { ...draft.worktree!, sparseProfile: null } } });
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const { container } = await renderPage(api, submit);
+    await flush();
+    expect(profileSelect(container).value).toBe("");
+    await act(async () => sendButton(container).click());
+    expect(submit.mock.calls[0]?.[0].worktree).not.toHaveProperty("sparseProfile");
+  });
+
   it.each([
     [false, true],
     [true, false]

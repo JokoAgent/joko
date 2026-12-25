@@ -4110,6 +4110,12 @@ export class OperationalStore {
           worktree.updatedAt,
           asSqlInteger(this.requireActiveRevision())
         );
+        if (worktree.sparseProfile !== undefined) {
+          const profile = normalizeSparseProfile(worktree.sparseProfile, worktree.remote !== undefined);
+          this.database.prepare(`
+            INSERT INTO session_worktree_sparse_profiles(session_id, profile_id, profile_revision) VALUES (?, ?, ?)
+          `).run(descriptor.id, profile.id, profile.revision);
+        }
       }
       if (options.nativeSessionBlank === true) {
         this.setSetting("session", descriptor.id, NATIVE_BLANK_RECOVERY_SETTING_KEY, true, descriptor.createdAt);
@@ -4235,7 +4241,8 @@ export class OperationalStore {
   findSessionWorktree(sessionId: string): SessionWorktreeBinding | undefined {
     this.assertOpen();
     const row = this.database.prepare(
-      "SELECT * FROM session_worktrees WHERE session_id = ?"
+      `SELECT w.*, p.profile_id, p.profile_revision FROM session_worktrees w
+       LEFT JOIN session_worktree_sparse_profiles p ON w.session_id = p.session_id WHERE w.session_id = ?`
     ).get(sessionId) as Row | undefined;
     return row === undefined ? undefined : sessionWorktreeFromRow(row);
   }
@@ -24510,6 +24517,15 @@ function sessionAttentionFromRow(row: Row): SessionAttentionRecord {
   };
 }
 
+function normalizeSparseProfile(value: unknown, remote: boolean): NonNullable<SessionWorktreeBinding["sparseProfile"]> {
+  if (remote || !isRecord(value) || Object.keys(value).length !== 2
+    || typeof value["id"] !== "string" || !/^(?:@inherited|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/u.test(value["id"])
+    || typeof value["revision"] !== "string" || !/^[a-f0-9]{64}$/u.test(value["revision"])) {
+    throw new StoreError("The Session worktree sparse profile is invalid.");
+  }
+  return { id: value["id"], revision: value["revision"] };
+}
+
 function sessionWorktreeFromRow(row: Row): SessionWorktreeBinding {
   return {
     leaseId: stringValue(row["lease_id"]),
@@ -24528,6 +24544,9 @@ function sessionWorktreeFromRow(row: Row): SessionWorktreeBinding {
       "head"
     ] as const),
     sourceRefreshed: booleanValue(row["source_refreshed"]),
+    ...(row["profile_id"] === null && row["profile_revision"] === null ? {} : {
+      sparseProfile: normalizeSparseProfile({ id: row["profile_id"], revision: row["profile_revision"] }, row["remote_authority_json"] !== null)
+    }),
     ...optionalString("sourceRemote", row["source_remote"]),
     ...(row["remote_authority_json"] === null ? {} : {
       remote: normalizeRemoteWorktreeAuthority(
@@ -24829,7 +24848,7 @@ function normalizeNativeDerivationWorktree(value: SessionWorktreeBinding): Sessi
   if (!isRecord(value)) throw new StoreError("Native derivation worktree authority is invalid.");
   const allowed = new Set([
     "leaseId", "workspaceId", "path", "repositoryRoot", "branch", "sourceRef", "sourceCommit",
-    "sourceStrategy", "sourceRefreshed", "sourceRemote", "remote", "state", "acquiredAt", "updatedAt"
+    "sourceStrategy", "sourceRefreshed", "sourceRemote", "sparseProfile", "remote", "state", "acquiredAt", "updatedAt"
   ]);
   if (Object.keys(value).some((key) => !allowed.has(key))) {
     throw new StoreError("Native derivation worktree authority is invalid.");
@@ -24865,6 +24884,7 @@ function normalizeNativeDerivationWorktree(value: SessionWorktreeBinding): Sessi
     sourceCommit: nativeDerivationWorktreeText(value.sourceCommit, "source commit", 256),
     sourceStrategy: sourceStrategy as SessionWorktreeBinding["sourceStrategy"],
     sourceRefreshed: value.sourceRefreshed,
+    ...(value.sparseProfile === undefined ? {} : { sparseProfile: normalizeSparseProfile(value.sparseProfile, remote !== undefined) }),
     ...(sourceRemote === undefined ? {} : { sourceRemote }),
     ...(remote === undefined ? {} : { remote }),
     state: value.state,

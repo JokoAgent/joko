@@ -12,6 +12,8 @@ export interface WorktreeCallOptions {
 }
 
 export interface WorktreeAcquireOptions extends WorktreeCallOptions {
+  /** Restore only this durable lease, without ever creating a replacement. */
+  readonly expectedLease?: WorktreeExactReleaseRequest;
   /** Check that the caller still owns an automatic restore before advancing a rebuilt branch. */
   readonly mayRefreshMergedArchive?: () => boolean;
 }

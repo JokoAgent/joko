@@ -334,6 +334,37 @@ describe("PortableSessionImportDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("waits for the destination sparse profile before importing and retains the selection through replacement", async () => {
+    const selection = { id: "docs", revision: "b".repeat(64) };
+    const catalog = deferred<import("../model.js").TargetWorktreeProbeView>();
+    const probe = vi.fn().mockResolvedValueOnce({ targetId: "other", eligibility: "eligible", canRefreshRemote: false })
+      .mockImplementationOnce(() => catalog.promise);
+    const commit = vi.fn().mockRejectedValueOnce({ publicError: { code: "PORTABLE_SESSION_IMPORT_CONFLICT" } })
+      .mockResolvedValueOnce({ sessionId: "imported", fidelity: "full", status: "ready", replacedSessionIds: [] });
+    const container = await render(<PortableSessionImportDialog
+      open initialFile={new File(["task"], "task.jshare")} labels={labels} t={key => key}
+      targets={[{ id: "target", label: "Local", worktreeSupported: true, nativeFormat: "native-portable-session-v1" }]}
+      defaultTargetId="target" executionForTarget={() => ({ fastMode: false, permissionMode: "ask", planMode: false })}
+      onInspect={vi.fn().mockResolvedValue({ draftId: "scoped", passwordRequired: false, preview: preview() })}
+      probeTargetWorktree={probe} onCommit={commit} onUnlock={vi.fn()} onCancelDraft={vi.fn().mockResolvedValue(undefined)}
+      onClose={vi.fn()} onOpenTask={vi.fn()} onRetryActivation={vi.fn()}
+    />);
+    await flush();
+    await act(async () => checkbox(container).click());
+    expect(buttonWithText(container, "Import").disabled).toBe(true);
+    await act(async () => buttonWithText(container, "worktree.retry").click());
+    expect(buttonWithText(container, "Import").disabled).toBe(true);
+    await act(async () => catalog.resolve({ targetId: "target", eligibility: "eligible", canRefreshRemote: false,
+      sparseProfiles: { profiles: [{ selection, pathCount: 2 }], defaultProfile: "docs", unavailable: false } }));
+    expect(required(container.querySelector<HTMLSelectElement>(".worktree-profile-field select")).value).toBe("docs");
+    await act(async () => buttonWithText(container, "Import").click());
+    await act(async () => buttonWithText(container, "Replace and import").click());
+    expect(commit).toHaveBeenCalledTimes(2);
+    for (const [index, call] of commit.mock.calls.entries()) {
+      expect(call[0]).toMatchObject({ targetId: "target", useWorktree: true, worktreeSparseProfile: selection, overwrite: index > 0 });
+    }
+  });
+
   it("cancels a draft returned after the dialog unmounts", async () => {
     const inspection = deferred<PortableSessionImportDraftView>();
     const onCancelDraft = vi.fn().mockResolvedValue(undefined);

@@ -46,7 +46,7 @@ afterEach(async () => {
 });
 
 describe("SessionWorktreeCoordinator lifecycle", () => {
-  test("cancels only the original pending project creation before dispatch, after checkout or during native startup", { timeout: 60_000 }, async () => {
+  async function createProjectFixture() {
     const root = await mkdtemp(join(tmpdir(), "joko-cancel-create-"));
     const repositoryRoot = await createRepository(join(root, "project"));
     const store = new OperationalStore(join(root, "store.db"));
@@ -75,7 +75,8 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
       scheduler: {}, blobTransfers: {}, workspaceChanges: {}, browserActivity: [],
       registerServiceCleanup: (close: () => void) => { cleanups.push(close); return () => undefined; }
     } as unknown as OrchestratorApplication;
-    const client = createClient(contract.OperationService, createRouterTransport(router => registerConnectServices(router, application)));
+    const transport = createRouterTransport(router => registerConnectServices(router, application));
+    const client = createClient(contract.OperationService, transport);
     const auth = { headers: { authorization: "Bearer owner-token" } }, foreign = { headers: { authorization: "Bearer foreign-token" } };
     const owner = store.createConnection({ id: "owner", name: "Owner", authKeyDigest: digestAuthKey("owner-token") });
     store.createConnection({ id: "foreign", name: "Foreign", authKeyDigest: digestAuthKey("foreign-token") });
@@ -88,6 +89,82 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
           useWorktree: true, worktreeSourceRef: "refs/heads/main" } }
       }
     });
+    return { client, request, auth, foreign, adapter, service, repositoryRoot, workspaces, host, worktrees, transport, store };
+  }
+
+  test("binds a trusted sparse profile to the exact Connect task through archive and restore", { timeout: 65_000 }, async () => {
+    const { client, request, auth, service, repositoryRoot, host, worktrees, transport, store } = await createProjectFixture();
+    const projects = createClient(contract.WorktreeService, transport);
+    const sessions = createClient(contract.SessionService, transport);
+    const target = store.getTarget("project").descriptor;
+    await mkdir(join(repositoryRoot, ".joko"));
+    for (const dir of ["src", "private"]) {
+      await mkdir(join(repositoryRoot, dir));
+      await writeFile(join(repositoryRoot, dir, "file.txt"), dir);
+    }
+    const configure = (dir: string) => writeFile(join(repositoryRoot, ".joko", "worktree-profiles.json"),
+      JSON.stringify({ default_profile: "code", profiles: { code: { label: "Code", sparse_paths: [dir] } } }));
+    await configure("src");
+    await git(repositoryRoot, ["add", "."]); await git(repositoryRoot, ["commit", "-m", "scopes"]);
+    const probe = () => projects.probeTargetWorktree({ targetId: "project", includeSparseProfiles: true }, auth);
+    const readProfiles = service.listSparseProfiles.bind(service);
+    const list = vi.spyOn(service, "listSparseProfiles");
+    expect((await projects.probeTargetWorktree({ targetId: "project" }, auth)).sparseProfiles).toBeUndefined();
+    store.upsertTarget({ ...target, trusted: false });
+    expect((await probe()).sparseProfiles).toBeUndefined();
+    expect(list).not.toHaveBeenCalled();
+    store.upsertTarget(target);
+    list.mockImplementationOnce((root, options) => {
+      store.upsertTarget({ ...target, trusted: false });
+      return readProfiles(root, options);
+    });
+    await expect(probe()).rejects.toMatchObject({ code: Code.Aborted });
+    store.upsertTarget(target);
+    const profiles = (await probe()).sparseProfiles!;
+    expect(profiles).toMatchObject({ defaultProfile: "code", unavailable: false, profiles: [
+      { selection: { id: "code", revision: expect.any(String) }, pathCount: 1, label: "Code" }
+    ] });
+    expect(JSON.stringify(profiles)).not.toContain("src");
+    const selection = profiles.profiles[0]!.selection!;
+    const scoped = (id: string, useWorktree = true, revision = selection.revision) => {
+      const original = request(id);
+      const payload = original.mutation!.payload;
+      if (payload.case !== "createSession") throw new Error("expected Session input");
+      payload.value.worktreeSparseProfile = create(contract.WorktreeSparseProfileSelectionSchema, { id: selection.id, revision });
+      payload.value.useWorktree = useWorktree;
+      if (!useWorktree) delete payload.value.worktreeSourceRef;
+      return original;
+    };
+    await expect(client.submitOperation(scoped("bad-profile", true, "unknown"), auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(client.submitOperation(scoped("no-isolation", false), auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    expect(service.snapshot().active).toHaveLength(0);
+    const original = scoped("create-sparse");
+    const result = await client.submitOperation(original, auth);
+    expect(result.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    expect(result.operation?.result?.payload).toMatchObject({ case: "session", value: { worktree: { sparseProfile: selection } } });
+    expect((await client.submitOperation(original, auth)).operation?.result).toEqual(result.operation?.result);
+    const active = service.snapshot().active;
+    expect(active).toHaveLength(1);
+    const { sessionId, path } = active[0]!;
+    expect((await sessions.getSession({ sessionId }, auth)).session?.worktree?.sparseProfile).toEqual(selection);
+    expect(await readFile(join(path, "src", "file.txt"), "utf8")).toBe("src");
+    await expect(lstat(join(path, "private"))).rejects.toMatchObject({ code: "ENOENT" });
+    await host.close(sessionId);
+    await worktrees.archive(sessionId);
+    store.updateSession(sessionId, { archived: true });
+    const retained = store.findSessionWorktree(sessionId)!;
+    expect(retained).toMatchObject({ sparseProfile: { id: "code", revision: selection.revision }, state: "preserved" });
+    await configure("private");
+    await expect(worktrees.restore(sessionId)).rejects.toMatchObject({ code: "SESSION_CONFLICT" });
+    await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await configure("src");
+    await worktrees.restore(sessionId);
+    expect(store.findSessionWorktree(sessionId)).toMatchObject({ leaseId: retained.leaseId, state: "active", sparseProfile: retained.sparseProfile });
+    await expect(lstat(join(path, "private"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("cancels only the original pending project creation before dispatch, after checkout or during native startup", { timeout: 60_000 }, async () => {
+    const { adapter, service, request, client, auth, foreign, repositoryRoot, workspaces } = await createProjectFixture();
     const createNative = adapter.createSession.bind(adapter), start = vi.spyOn(adapter, "createSession");
     const close = vi.spyOn(adapter, "closeSession"), acquire = service.acquire.bind(service);
     const checkout = vi.spyOn(service, "acquire");

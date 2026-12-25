@@ -3244,7 +3244,22 @@ CREATE INDEX operations_session_creation_idx
   ON operations(json_extract(response_json, '$.sessionId'), created_at)
   WHERE ${SESSION_CREATION_RECEIPTS};
 `;
-export const BASELINE_SCHEMA = schemaBeforeSessionCreationLookup + sessionCreationLookupSchema;
+const schemaBeforeSparseProfiles = schemaBeforeSessionCreationLookup + sessionCreationLookupSchema;
+const worktreeSparseProfilesSchema = `
+CREATE TABLE session_worktree_sparse_profiles (
+  session_id TEXT PRIMARY KEY REFERENCES session_worktrees(session_id) ON DELETE CASCADE,
+  profile_id TEXT NOT NULL CHECK (
+    profile_id = '@inherited' OR (
+      length(profile_id) BETWEEN 1 AND 64 AND instr(profile_id, char(0)) = 0 AND
+      profile_id GLOB '[a-zA-Z0-9]*' AND profile_id NOT GLOB '*[^a-zA-Z0-9._-]*'
+    )
+  ),
+  profile_revision TEXT NOT NULL CHECK (
+    length(profile_revision) = 64 AND instr(profile_revision, char(0)) = 0 AND profile_revision NOT GLOB '*[^a-f0-9]*'
+  )
+) STRICT;
+`;
+export const BASELINE_SCHEMA = schemaBeforeSparseProfiles + worktreeSparseProfilesSchema;
 function baselineId(schema: string): string {
   return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
 }
@@ -3256,7 +3271,8 @@ export const additiveSchemaBaselines = Object.freeze({
   beforeMemoryRepositories: baselineId(schemaBeforeMemoryRepositories),
   beforeNewComposer: baselineId(schemaBeforeNewComposer),
   beforeMessagingNotificationOrigins: baselineId(schemaBeforeMessagingNotificationOrigins),
-  beforeSessionCreationLookup: baselineId(schemaBeforeSessionCreationLookup)
+  beforeSessionCreationLookup: baselineId(schemaBeforeSessionCreationLookup),
+  beforeSparseProfiles: baselineId(schemaBeforeSparseProfiles)
 });
 
 let expectedSchemaCatalogId: string | undefined;
@@ -3392,11 +3408,12 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
           ? newComposerSchema + messagingNotificationOriginsSchema
           : previous === additiveSchemaBaselines.beforeMessagingNotificationOrigins
             ? messagingNotificationOriginsSchema
-            : previous === additiveSchemaBaselines.beforeSessionCreationLookup ? "" : undefined;
+            : previous === additiveSchemaBaselines.beforeSessionCreationLookup || previous === additiveSchemaBaselines.beforeSparseProfiles ? "" : undefined;
     if (storedVersion === SCHEMA_VERSION && userVersion === SCHEMA_VERSION && upgrade !== undefined) {
       database.exec("BEGIN IMMEDIATE");
       try {
-        database.exec(upgrade + sessionCreationLookupSchema);
+        database.exec(upgrade + (previous === additiveSchemaBaselines.beforeSparseProfiles ? "" : sessionCreationLookupSchema)
+          + worktreeSparseProfilesSchema);
         assertExactSchemaCatalog(database);
         database.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(SCHEMA_BASELINE_ID);
         database.exec("COMMIT");

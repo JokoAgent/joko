@@ -85,6 +85,7 @@ import {
   personalizationPromptForOwner,
   withPersonalizationPrompt,
   withProjectWorktreeEnabled,
+  withProjectWorktreeProfile,
   withWorktreeClutterSnoozedUntil,
   WORKTREE_CLUTTER_SNOOZE_MS
 } from "./local-state.js";
@@ -472,6 +473,7 @@ export interface AppController extends OperationApi {
   setSessionNotificationsEnabled(enabled: boolean): Promise<void>;
   setNewSessionWorktreeEnabled(enabled: boolean): Promise<void>;
   setProjectWorktreeEnabled(projectKey: string, enabled: boolean): Promise<void>;
+  setProjectWorktreeProfile(projectKey: string, profile: import("./model.js").WorktreeSparseProfileSelection | null): Promise<void>;
   snoozeWorktreeClutter(targetKey: string, untilMs?: number): Promise<void>;
   openHttpLink(url: string, options?: HttpLinkOpenOptions & { readonly sessionId?: string }): Promise<void>;
   openWorkspaceHtml(sessionId: string, workspaceId: string, path: string, options?: HttpLinkOpenOptions): Promise<void>;
@@ -5680,6 +5682,9 @@ export function useAppController(): AppController {
     resetStreamFadeEnabled: () => updatePreferences({ streamFadeEnabled: true }),
     setSessionNotificationsEnabled,
     setNewSessionWorktreeEnabled: (newSessionWorktreeEnabled) => updatePreferences({ newSessionWorktreeEnabled }),
+    setProjectWorktreeProfile: (projectKey, profile) => mutatePreferences(current => ({
+      ...current, worktreeProfilesByProject: withProjectWorktreeProfile(current.worktreeProfilesByProject, projectKey, profile)
+    })),
     setProjectWorktreeEnabled: (projectKey, enabled) => mutatePreferences((current) => ({
       ...current,
       worktreeEnabledByProject: withProjectWorktreeEnabled(current.worktreeEnabledByProject, projectKey, enabled)

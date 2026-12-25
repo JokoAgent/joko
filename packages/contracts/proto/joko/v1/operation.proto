@@ -721,6 +721,8 @@ message CreateSessionMutation {
   string reuse_provisional_session_id = 15;
   // Explicit owner model group for a fresh ordinary task.
   TaskModelGroupSelection task_model_group = 16;
+  // Only for fresh isolated workspaces on the probed service node.
+  WorktreeSparseProfileSelection worktree_sparse_profile = 17;
 }
 
 message NativeCatalogImportPresentation {

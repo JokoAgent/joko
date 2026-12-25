@@ -475,3 +475,10 @@ message WorkspaceSearchSubmatch {
   uint64 start_byte = 1;
   uint64 end_byte = 2;
 }
+
+// The service owns the directory list and LFS settings. Clients can request
+// only an exact profile revision observed on the selected project.
+message WorktreeSparseProfileSelection {
+  string id = 1;
+  string revision = 2;
+}

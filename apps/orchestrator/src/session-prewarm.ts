@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { SessionWorktreeBinding } from "@joko/core";
 import type { OperationalStore, ConnectionRecord } from "@joko/store";
 
 export const PROVISIONAL_SESSION_KEY = "session.provisional-draft.v1";
@@ -44,11 +45,12 @@ export function provisionalConfiguration(value: {
   readonly targetId: string; readonly providerId?: string; readonly modelId?: string; readonly effort?: string;
   readonly fastMode: boolean | "ultrafast"; readonly permissionMode: string; readonly planMode: boolean;
   readonly appendSystemPrompt?: string; readonly initialPlacement?: "project" | "dialogue";
-  readonly worktree?: { readonly sourceRef?: string; readonly refreshRemote?: boolean };
+  readonly worktree?: { readonly sourceRef?: string; readonly refreshRemote?: boolean; readonly sparseProfile?: SessionWorktreeBinding["sparseProfile"] };
 }): string {
   const worktreePart = value.worktree === undefined
     ? null
-    : [true, value.worktree.sourceRef ?? "", value.worktree.refreshRemote === true];
+    : [true, value.worktree.sourceRef ?? "", value.worktree.refreshRemote === true,
+      ...(value.worktree.sparseProfile ? [value.worktree.sparseProfile.id, value.worktree.sparseProfile.revision] : [])];
   return createHash("sha256").update(JSON.stringify([value.targetId, value.providerId ?? "", value.modelId ?? "", value.effort ?? "",
     value.fastMode, value.permissionMode, value.planMode, value.appendSystemPrompt ?? "", value.initialPlacement ?? "project",
     worktreePart])).digest("hex");

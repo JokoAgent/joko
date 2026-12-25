@@ -1967,7 +1967,24 @@ export interface TimelineMessageUsageView {
   readonly generationReliable?: boolean;
 }
 
+export interface WorktreeSparseProfileSelection {
+  readonly id: string;
+  readonly revision: string;
+}
+
+export interface WorktreeSparseCatalog {
+  readonly profiles: readonly {
+    readonly selection: WorktreeSparseProfileSelection;
+    readonly label?: string;
+    readonly summary?: string;
+    readonly pathCount: number;
+  }[];
+  readonly defaultProfile?: string;
+  readonly unavailable: boolean;
+}
+
 export interface SessionWorktreeView {
+  readonly sparseProfile?: WorktreeSparseProfileSelection;
   readonly leaseId: string;
   readonly workspaceId: string;
   readonly workingPath: string;
@@ -6012,12 +6029,14 @@ export interface NewSessionDraft {
   readonly worktree?: {
     readonly sourceRef?: string;
     readonly refreshRemote: boolean;
+    readonly sparseProfile?: WorktreeSparseProfileSelection;
   };
 }
 
 export type WorktreeEligibilityView = "eligible" | "notGitRepository" | "alreadyLinked" | "gitNotFound" | "unsafe" | "unavailable";
 
 export interface TargetWorktreeProbeView {
+  readonly sparseProfiles?: WorktreeSparseCatalog;
   readonly targetId: string;
   readonly eligibility: WorktreeEligibilityView;
   readonly repositoryRoot?: string;
@@ -6100,6 +6119,8 @@ export interface NewSessionLocalDraft {
     readonly enabled: boolean;
     readonly sourceRef?: string;
     readonly refreshRemote: boolean;
+    /** null is an explicit complete checkout. Omission defers to the project. */
+    readonly sparseProfile?: WorktreeSparseProfileSelection | null;
     readonly linked?: Pick<LinkedWorktreeSummaryView, "worktreeKey" | "branch">;
   };
   readonly text: string;
@@ -7046,6 +7067,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     readonly overwrite: boolean;
     readonly useWorktree: boolean;
     readonly worktreeSourceRef?: string;
+    readonly worktreeSparseProfile?: WorktreeSparseProfileSelection;
     readonly refreshWorktreeRemote?: boolean;
   }): Promise<PortableSessionImportResultView>;
   retryPortableSessionActivation(sessionId: string): Promise<PortableSessionActivationResultView>;

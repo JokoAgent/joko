@@ -187,10 +187,58 @@ describe("isolated-workspace gateway", () => {
       { ref: "refs/remotes/origin/release", commit: "fedcba9876543210", name: "origin/release", remote: true, current: false }
     ]);
     expect(requests).toEqual([
-      { method: "probeTargetWorktree", input: { targetId: "target-1" } },
+      { method: "probeTargetWorktree", input: { targetId: "target-1", includeSparseProfiles: true } },
       { method: "listTargetWorktreeSources", input: { targetId: "target-1", page: { pageSize: 500, pageToken: "" } } },
       { method: "listTargetWorktreeSources", input: { targetId: "target-1", page: { pageSize: 500, pageToken: "source-page-2" } } }
     ]);
+    gateway.disconnect();
+  });
+
+  it("validates the sparse profile on the connected node before dispatch and on the creation receipt", async () => {
+    const selection = { id: "code", revision: "a".repeat(64) };
+    const catalog = { profiles: [{ selection, label: "Code", summary: "Source", pathCount: 2 }], defaultProfile: "code", unavailable: false };
+    let available = false, confirmed = false;
+    const submits: unknown[] = [];
+    const transport = transportWithSnapshot(async (method, input) => {
+      if (method.localName === "probeTargetWorktree") {
+        expect(input).toEqual({ targetId: "target-1", includeSparseProfiles: true });
+        return response(method, create(ProbeTargetWorktreeResponseSchema, {
+          targetId: "target-1", eligibility: WorktreeEligibility.ELIGIBLE,
+          ...(available ? { sparseProfiles: catalog } : {})
+        }));
+      }
+      if (method.localName === "prepareTargetWorkspace") return response(method, create(PrepareTargetWorkspaceResponseSchema, {
+        workspace: { workspaceId: "workspace-1", targetId: input.targetId, displayName: "Project",
+          serverPathDisplay: "/project", location: { kind: { case: "serviceNode", value: {} } }, version: { revision: input.expectedTargetRevision } }
+      }));
+      if (method.localName !== "submitOperation") throw new Error(method.localName);
+      submits.push(input.mutation?.payload);
+      return response(method, create(SubmitOperationResponseSchema, {
+        operation: { operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED,
+          result: { payload: { case: "session", value: {
+            sessionId: "scoped", backendId: "pi", targetId: "target-1", nativeBinding: { runtimeGeneration: 1n },
+            ...(confirmed ? { worktree: { sparseProfile: selection } } : {})
+          } } } }
+      }));
+    });
+    const gateway = createOrchestratorGateway(profile("worktree-profiles"), "secret", {}, () => transport);
+    await gateway.connect();
+    const draft = { targetId: "target-1", name: "Code", nativeStart: { kind: "fresh" as const },
+      providerId: "", modelId: "", fastMode: false, permissionMode: "ask" as const, planMode: false,
+      worktree: { refreshRemote: false, sparseProfile: selection } };
+    await expect(gateway.createSession(draft)).rejects.toThrow("unavailable");
+    available = true;
+    expect((await gateway.probeTargetWorktree("target-1")).sparseProfiles).toEqual(catalog);
+    await expect(gateway.createSession({ ...draft, worktree: { refreshRemote: false,
+      sparseProfile: { ...selection, revision: "b".repeat(64) } } })).rejects.toThrow("changed");
+    expect(submits).toHaveLength(0);
+    await expect(gateway.createSession(draft)).rejects.toThrow("confirm");
+    confirmed = true;
+    await expect(gateway.createSession(draft)).resolves.toEqual({ sessionId: "scoped", generation: 1n });
+    expect(submits).toHaveLength(2);
+    for (const payload of submits) expect(payload).toMatchObject({
+      case: "createSession", value: { useWorktree: true, worktreeSparseProfile: selection }
+    });
     gateway.disconnect();
   });
 

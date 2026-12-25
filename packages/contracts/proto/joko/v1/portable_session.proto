@@ -101,6 +101,7 @@ message CommitPortableSessionImportRequest {
   bool use_worktree = 9;
   optional string worktree_source_ref = 10;
   bool refresh_worktree_remote = 11;
+  WorktreeSparseProfileSelection worktree_sparse_profile = 12;
 }
 
 message PortableSessionImportResult {

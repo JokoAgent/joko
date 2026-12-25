@@ -369,6 +369,19 @@ describe("owner-scoped delayed-create drafts", () => {
     expect(normalizeNewSessionLocalDraft(common)).toBeUndefined();
   });
 
+  it("round-trips an exact sparse profile draft and rejects injected checkout paths", () => {
+    const draft = { selection: { kind: "target", targetId: "target-1" }, text: "inspect",
+      editorDocument: plainTextToComposerDocument("inspect"), nativeStart: { kind: "fresh" }, mentions: [] };
+    const selection = { id: "code", revision: "a".repeat(64) };
+    for (const sparseProfile of [null, selection]) {
+      const worktree = { enabled: true, refreshRemote: false, sparseProfile };
+      expect(normalizeNewSessionLocalDraft({ ...draft, worktree })?.worktree).toEqual(worktree);
+    }
+    for (const sparseProfile of [{ ...selection, paths: [".."] }, { ...selection, id: "" }, { ...selection, revision: "old" }]) {
+      expect(normalizeNewSessionLocalDraft({ ...draft, worktree: { enabled: true, sparseProfile } })).toBeUndefined();
+    }
+  });
+
   it("restores only bounded isolated-workspace intent without persisting service paths", () => {
     expect(normalizeNewSessionLocalDraft({
       selection: { kind: "target", targetId: "target-1" },

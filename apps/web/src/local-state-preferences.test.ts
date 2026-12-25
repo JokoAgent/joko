@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_UI_PREFERENCES, LocalState, type UiPreferences } from "./local-state.js";
+import { DEFAULT_UI_PREFERENCES, LocalState, sparseProfileProjectKey, withProjectWorktreeProfile, type UiPreferences } from "./local-state.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, withSidebarOwnerLayout } from "./sidebar-layout.js";
 import { subscribeAppearancePreferencesChange } from "./appearance-preference-sync.js";
 import { currentAppShortcutPlatform, withAppShortcutOverride, type AppShortcutCombo } from "./app-shortcuts.js";
@@ -9,6 +9,22 @@ import { subscribeLocalePreferenceChange } from "./locale-preference-sync.js";
 import { subscribeConversationPreferencesChange } from "./conversation-preference-sync.js";
 
 describe("cross-window durable UI preference mutations", () => {
+  it("scopes sparse profile preferences to the original computer and repository, including explicit full checkout", async () => {
+    const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database);
+    const first = sparseProfileProjectKey("computer", "D:\\Project\\"), second = sparseProfileProjectKey("other", "D:\\Project");
+    expect(first).toBe(sparseProfileProjectKey("computer", "d:/Project"));
+    expect(first).not.toBe(second);
+    const profile = { id: "code", revision: "a".repeat(64) };
+    const profiles = withProjectWorktreeProfile(withProjectWorktreeProfile({}, first, profile), second, null);
+    await local.savePreferences({ ...DEFAULT_UI_PREFERENCES, worktreeProfilesByProject: profiles });
+    expect((await memoryLocalState(database.database).readPreferences())?.worktreeProfilesByProject).toEqual({ [first]: profile, [second]: null });
+    let updated = profiles;
+    for (let i = 0; i < 128; i++) updated = withProjectWorktreeProfile(updated, sparseProfileProjectKey("other", "/repo/" + i), null);
+    expect(Object.keys(updated)).toHaveLength(128);
+    expect(updated[first]).toBeUndefined();
+    expect(() => withProjectWorktreeProfile({}, second, { ...profile, revision: "" })).toThrow();
+  });
+
   it("rechecks approved application shortcuts against late edits and replays the original per-action receipt", async () => {
     const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database), check = () => {};
     const clientStoreId = await local.initializeSetupAppearanceOwner(), retire = local.bindRendererDocument(clientStoreId);

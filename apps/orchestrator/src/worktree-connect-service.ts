@@ -54,10 +54,32 @@ export function createWorktreeConnectService(
   return {
     ...createWorktreeBranchSyncService(coordinator, store, authenticate),
     probeTargetWorktree: async (request, context) => worktreeRpc(async () => {
-      authenticate(context);
+      const owner = authenticate(context) as { readonly connectionId?: string; readonly authKeyDigest?: string } | undefined;
       const target = store.getTarget(publicTargetId(request.targetId));
-      const probe = await requireCoordinator(coordinator).probe(target.descriptor);
+      const service = requireCoordinator(coordinator);
+      const probe = await service.probe(target.descriptor);
+      let sparseProfiles: contract.WorktreeSparseProfiles | undefined;
+      if (request.includeSparseProfiles && probe.eligibility === "eligible" && target.descriptor.trusted
+        && !target.descriptor.remoteWorkspace && !target.descriptor.managed) {
+        const assertOwner = requireOwnerFence(owner);
+        const assertCurrent = () => {
+          assertOwner();
+          context.signal.throwIfAborted();
+          if (store.getTarget(target.descriptor.id).revision !== target.revision) {
+            throw new ConnectError("The project changed while loading its checkout profiles.", Code.Aborted);
+          }
+        };
+        assertCurrent();
+        const value = await service.sparseProfiles(target.descriptor, { signal: context.signal, assertCurrent });
+        assertCurrent();
+        sparseProfiles = create(contract.WorktreeSparseProfilesSchema, {
+          profiles: value.profiles.map(({ id, revision, ...option }) => ({ ...option, selection: { id, revision } })),
+          ...(value.defaultProfile && { defaultProfile: value.defaultProfile }),
+          unavailable: value.unavailable === true
+        });
+      }
       return create(contract.ProbeTargetWorktreeResponseSchema, {
+        ...(sparseProfiles && { sparseProfiles }),
         targetId: probe.targetId,
         eligibility: toProtoEligibility(probe.eligibility),
         repositoryRootDisplay: probe.repositoryRoot ?? "",

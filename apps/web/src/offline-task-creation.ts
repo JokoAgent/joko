@@ -1,4 +1,5 @@
 import { EntityKind, OperationMutationSchema, OperationState, SessionState, StateImpact, type Operation, type OperationMutation } from "@joko/contracts";
+import { sameSparseProfile } from "./worktree-sparse-profile.js";
 import { toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { LocalState } from "./local-state.js";
@@ -115,6 +116,8 @@ export function queuedTaskCreationReceipt(row: QueuedTaskCreation, connectionId:
         && session.nativeBinding?.backendId === session.backendId;
       if (!generation || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER) || generation !== observed || !backendMatches
         || session.targetId !== draft.targetId || request.reuseProvisionalSessionId && session.sessionId !== request.reuseProvisionalSessionId
+        || !sameSparseProfile(draft.worktree?.sparseProfile, request.worktreeSparseProfile)
+        || request.worktreeSparseProfile && !sameSparseProfile(request.worktreeSparseProfile, session.worktree?.sparseProfile)
         || session.archived || session.state === SessionState.CLOSED
         || session.permissionMode !== request.permissionMode || session.planMode !== request.planMode
         || model && (session.model?.model?.providerId !== model.providerId || session.model?.model?.modelId !== model.modelId)) return { state: "bindingChanged" };

@@ -1096,6 +1096,8 @@ import { setupProviderMutation, setupProviderRuntimeSupported, type SetupProvide
 import type { SetupExtensionPackage } from "@joko/contracts";
 import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-receipt.js";
 import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputObservation, type TaskInputSubmission } from "./task-input-admission.js";
+import type { WorktreeSparseCatalog, WorktreeSparseProfileSelection } from "./model.js";
+import { sameSparseProfile, sparseProfileUnavailable, validSparseProfile } from "./worktree-sparse-profile.js";
 import { offlineCreationTargetKey, offlineDialogueDestination, queuedTaskCreationReceipt, type QueuedTaskCreation, type QueuedTaskDestination, type TaskCreationObservation } from "./offline-task-creation.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
 import type { ModelImageInputChoiceView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
@@ -3879,10 +3881,14 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   async createSession(draft: NewSessionDraft): ReturnType<OperationApi["createSession"]> {
     const mutation = this.sessionCreationMutation(draft);
     await this.prepareTargetWorkspace(draft.targetId, mutation.preconditions[0]!.expectedRevision!.value);
+    if (draft.worktree?.sparseProfile) await this.requireSparseProfile(draft.targetId, draft.worktree.sparseProfile);
     const operation = await this.submit(mutation.payload, true, mutation.preconditions, undefined, undefined, draft.operationId);
     const payload = operation.result?.payload;
     if (payload?.case !== "session" || payload.value.sessionId.length === 0) {
       throw new GatewayError("Orchestrator completed task creation without a typed task result.");
+    }
+    if (draft.worktree?.sparseProfile && !sameSparseProfile(draft.worktree.sparseProfile, payload.value.worktree?.sparseProfile)) {
+      throw new GatewayError("The created task did not confirm the requested checkout scope.");
     }
     const generation = payload.value.nativeBinding?.runtimeGeneration;
     if (generation === undefined || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -3954,6 +3960,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         }),
         useWorktree: draft.worktree !== undefined,
         ...(draft.worktree?.sourceRef === undefined ? {} : { worktreeSourceRef: draft.worktree.sourceRef }),
+        ...(draft.worktree?.sparseProfile && { worktreeSparseProfile: draft.worktree.sparseProfile }),
         refreshWorktreeRemote: draft.worktree?.refreshRemote ?? false,
         ...(draft.nativeStart.kind === "fresh" && draft.appendSystemPrompt !== undefined
           ? { appendSystemPrompt: draft.appendSystemPrompt }
@@ -4034,6 +4041,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const mutation = row.mutation;
     if (!this.#profile || this.#taskSharing || mutation?.payload.case !== "createSession") throw new GatewayError("The queued task mutation is unavailable.");
     const connectionId = this.#profile.id;
+    const profile = row.draft.worktree?.sparseProfile;
+    if (!sameSparseProfile(profile, mutation.payload.value.worktreeSparseProfile)) {
+      throw new GatewayError("The queued task has a different checkout scope.");
+    }
+    if (profile) await this.requireSparseProfile(mutation.payload.value.targetId, profile, signal);
     const result = await this.submit(mutation.payload, true, mutation.preconditions, signal, undefined, row.operationId, true);
     return queuedTaskCreationReceipt(row, connectionId, result);
   }
@@ -4065,6 +4077,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           .some(impact => impact !== StateImpact.UNCHANGED) };
       const result = operation.result?.payload;
       if (result?.case !== "session" || !result.value.sessionId || !result.value.nativeBinding?.runtimeGeneration) throw new GatewayError("The prepared task receipt has no exact Session result.");
+      const profile = operation.mutation!.payload;
+      if (profile.case === "createSession" && profile.value.worktreeSparseProfile
+        && !sameSparseProfile(profile.value.worktreeSparseProfile, result.value.worktree?.sparseProfile)) {
+        throw new GatewayError("The prepared task has a different checkout scope.");
+      }
       return { state: "succeeded", sessionId: result.value.sessionId, generation: result.value.nativeBinding.runtimeGeneration,
         provisionalDraftId: result.value.provisionalDraftId || undefined };
     } catch (error) {
@@ -4579,10 +4596,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     };
   }
 
+  private async requireSparseProfile(targetId: string, profile: WorktreeSparseProfileSelection, signal?: AbortSignal): Promise<void> {
+    const scope = this.captureActionScope(signal);
+    const probe = await this.probeTargetWorktree(targetId, scope.signal);
+    scope.signal.throwIfAborted();
+    if (probe.eligibility !== "eligible" || !validSparseProfile(profile) || sparseProfileUnavailable(probe.sparseProfiles, profile)) {
+      throw new GatewayError("The selected checkout profile changed or is unavailable on this computer.");
+    }
+  }
+
   async probeTargetWorktree(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView> {
     const client = createClient(WorktreeService, this.requireTransport());
     const response = await client.probeTargetWorktree(
-      { targetId },
+      { targetId, includeSparseProfiles: true },
       signal === undefined ? undefined : { signal }
     );
     if (response.targetId !== targetId) throw new GatewayError("Orchestrator returned a Worktree probe for another Target.");
@@ -4592,6 +4618,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       ...(response.repositoryRootDisplay === "" ? {} : { repositoryRoot: response.repositoryRootDisplay }),
       ...(response.currentBranch === "" ? {} : { currentBranch: response.currentBranch }),
       ...(response.headCommit === "" ? {} : { headCommit: response.headCommit }),
+      ...(response.sparseProfiles && { sparseProfiles: mapSparseProfiles(response.sparseProfiles) }),
       canRefreshRemote: response.canRefreshRemote
     };
   }
@@ -4863,11 +4890,16 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     readonly overwrite: boolean;
     readonly useWorktree: boolean;
     readonly worktreeSourceRef?: string;
+    readonly worktreeSparseProfile?: WorktreeSparseProfileSelection;
     readonly refreshWorktreeRemote?: boolean;
   }): Promise<PortableSessionImportResultView> {
     const scope = this.captureActionScope();
     const client = createClient(PortableSessionService, scope.transport);
     const options = { signal: scope.signal };
+    if (input.worktreeSparseProfile) {
+      if (!input.useWorktree) throw new GatewayError("A checkout profile requires an isolated workspace.");
+      await this.requireSparseProfile(input.targetId, input.worktreeSparseProfile, scope.signal);
+    }
     const hasModel = input.execution.providerId !== undefined && input.execution.providerId !== ""
       && input.execution.modelId !== undefined && input.execution.modelId !== "";
     const intent = JSON.stringify([
@@ -4883,7 +4915,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       input.overwrite,
       input.useWorktree,
       input.useWorktree ? input.worktreeSourceRef ?? null : null,
-      input.useWorktree && input.refreshWorktreeRemote === true
+      input.useWorktree && input.refreshWorktreeRemote === true,
+      ...(input.worktreeSparseProfile ? [input.worktreeSparseProfile.id, input.worktreeSparseProfile.revision] : [])
     ]);
     const digest = await sha256Hex(new TextEncoder().encode(intent).buffer as ArrayBuffer);
     scope.signal.throwIfAborted();
@@ -4910,6 +4943,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         ...(input.useWorktree && input.worktreeSourceRef !== undefined
           ? { worktreeSourceRef: input.worktreeSourceRef }
           : {}),
+        ...(input.worktreeSparseProfile && { worktreeSparseProfile: input.worktreeSparseProfile }),
         refreshWorktreeRemote: input.useWorktree && input.refreshWorktreeRemote === true
       }, options);
       this.#portableImportDrafts.get(input.draftId)?.release();
@@ -17741,6 +17775,23 @@ function mapWorktreeBranchOperation(value: import("@joko/contracts").WorktreeBra
     ...(value.status === undefined ? {} : { status: mapWorktreeBranchStatus(value.status) }) };
 }
 
+function mapSparseProfiles(value: import("@joko/contracts").WorktreeSparseProfiles): WorktreeSparseCatalog {
+  const invalid = () => new GatewayError("The project checkout profile catalog is invalid.");
+  if (value.profiles.length > 64 || value.unavailable && value.profiles.length) throw invalid();
+  const ids = new Set<string>();
+  const profiles = value.profiles.map(item => {
+    if (!item.selection) throw invalid();
+    const selection = { id: item.selection.id, revision: item.selection.revision };
+    if (!validSparseProfile(selection) || ids.has(selection.id) || item.pathCount < 1 || item.pathCount > 512
+      || (item.label?.length ?? 0) > 80 || (item.summary?.length ?? 0) > 300) throw invalid();
+    ids.add(selection.id);
+    return { selection, pathCount: item.pathCount,
+      ...(item.label && { label: item.label }), ...(item.summary && { summary: item.summary }) };
+  });
+  if (value.defaultProfile !== undefined && !ids.has(value.defaultProfile)) throw invalid();
+  return { profiles, unavailable: value.unavailable, ...(value.defaultProfile && { defaultProfile: value.defaultProfile }) };
+}
+
 function mapWorktreeEligibility(value: WorktreeEligibility): TargetWorktreeProbeView["eligibility"] {
   switch (value) {
     case WorktreeEligibility.ELIGIBLE: return "eligible";
@@ -17792,6 +17843,7 @@ function mapSessionWorktree(value: NonNullable<Session["worktree"]>): SessionWor
     sourceCommit: value.sourceCommit,
     sourceStrategy,
     sourceRefreshed: value.sourceRefreshed,
+    ...(value.sparseProfile && { sparseProfile: { id: value.sparseProfile.id, revision: value.sparseProfile.revision } }),
     ...(value.sourceRemote === undefined ? {} : { sourceRemote: value.sourceRemote }),
     state,
     acquiredAt: timestampMs(value.acquiredAt),

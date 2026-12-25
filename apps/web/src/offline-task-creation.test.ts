@@ -17,7 +17,8 @@ const makeRow = (n: number): QueuedTaskCreation => ({ operationId: `00000000-000
 const form = (text: string): NewSessionLocalDraft => ({ ...options, selection: { kind: "target", targetId: "project" }, text,
   editorDocument: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, mentions: [], attachments: [] });
 const mutation = (draft: NewSessionDraft) => create(OperationMutationSchema, {
-  payload: { case: "createSession", value: { targetId: draft.targetId, backendId: "backend", displayName: draft.name, taskModelGroup: draft.taskModelGroup } },
+  payload: { case: "createSession", value: { targetId: draft.targetId, backendId: "backend", displayName: draft.name, taskModelGroup: draft.taskModelGroup,
+    useWorktree: !!draft.worktree, worktreeSparseProfile: draft.worktree?.sparseProfile } },
   preconditions: [{ entity: { kind: EntityKind.TARGET, id: draft.targetId }, expectedRevision: { value: draft.expectedTargetRevision } }]
 });
 
@@ -68,6 +69,36 @@ it("keeps independent creations and atomically transfers the original attachment
   await cold.clearNewSessionDraft(scope);
   await cold.restoreQueuedTaskCreation(profile, b.operationId);
   expect((await cold.readNewSessionDraft(scope))?.text).toBe("Rejected draft");
+});
+
+it("retains the queued sparse profile after reopening and checks the scope on both the mutation and the receipt", async () => {
+  const first = await LocalState.open();
+  await first.saveProfile(profile, "paired");
+  const row = makeRow(1);
+  const sparseProfile = { id: "client", revision: "a".repeat(64) };
+  const worktree = { refreshRemote: false, sparseProfile };
+  const draft = { ...row.draft, worktree };
+  const input = { ...form("Scoped task"), worktree: { ...worktree, enabled: true } };
+  await expect(first.queueTaskCreation(profile, { ...row, draft: { ...row.draft, worktree: { refreshRemote: false } } }, input))
+    .rejects.toThrow("cannot be queued");
+  await first.queueTaskCreation(profile, { ...row, draft }, input);
+  const [queued] = await (await LocalState.open()).listQueuedTaskCreations(profile);
+  expect(queued!.record.draft.worktree).toEqual(worktree);
+  expect(queued!.form.worktree?.sparseProfile).toEqual(sparseProfile);
+  const receipt = (scope?: typeof sparseProfile, sent: NewSessionDraft = draft) => {
+    const issued = { ...queued!.record, mutation: mutation(sent) };
+    return queuedTaskCreationReceipt(issued, profile.id, create(OperationSchema, {
+      operationId: row.operationId, connectionId: profile.id, state: OperationState.SUCCEEDED, mutation: issued.mutation,
+      result: { createdTaskRuntimeGeneration: 7n, payload: { case: "session", value: {
+        targetId: "project", backendId: "backend", sessionId: "created", nativeBinding: { runtimeGeneration: 7n },
+        worktree: { sparseProfile: scope }
+      } } }
+    }));
+  };
+  expect(receipt()).toEqual({ state: "bindingChanged" });
+  expect(receipt({ ...sparseProfile, revision: "b".repeat(64) })).toEqual({ state: "bindingChanged" });
+  expect(receipt(sparseProfile, row.draft)).toEqual({ state: "bindingChanged" });
+  expect(receipt(sparseProfile)).toEqual({ state: "created", sessionId: "created", backendId: "backend", generation: 7n });
 });
 
 it("requires the original creation mutation, paired connection and typed nonprovisional Session", () => {

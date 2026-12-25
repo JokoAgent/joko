@@ -1,4 +1,5 @@
 import type { SessionWorktreeBinding } from "@joko/core";
+import { sameSparseProfile } from "@joko/worktree";
 import type { OperationalStore } from "@joko/store";
 import type { SessionWorktreeRecycleSafetyCheck } from "./session-worktree-coordinator.js";
 
@@ -32,6 +33,7 @@ export function createWorktreeRecycleSafetyCheck(options: {
 
 function sameBinding(actual: SessionWorktreeBinding | undefined, expected: SessionWorktreeBinding): boolean {
   return actual !== undefined && actual.remote === undefined && expected.remote === undefined
+    && sameSparseProfile(actual.sparseProfile, expected.sparseProfile)
     && actual.leaseId === expected.leaseId && actual.workspaceId === expected.workspaceId && actual.path === expected.path
     && actual.repositoryRoot === expected.repositoryRoot && actual.branch === expected.branch && actual.acquiredAt === expected.acquiredAt;
 }

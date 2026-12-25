@@ -87,6 +87,8 @@ export function PortableSessionDialogHost({
       key={JSON.stringify(["import", request.id, request.owner!.key])}
       open
       initialFile={request.file}
+      probeTargetWorktree={importApi.probeTargetWorktree}
+      t={t}
       labels={labels}
       targets={targets}
       defaultTargetId={validDefaultTargetId}

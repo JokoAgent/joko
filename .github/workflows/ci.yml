@@ -1118,7 +1118,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'rejects reuse of an operation ID|keeps delegated-run detail and transcript paging'
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'rejects reuse of an operation ID|keeps delegated-run detail and transcript paging|isolated workspace binding|baseline without changing'
           pnpm --filter @joko/runtime-governance exec vitest run --reporter=verbose src/worker-capacity.test.ts src/command-gate.test.ts
           pnpm --filter @joko/git-safety exec vitest run --reporter=verbose src/project-bootstrap.test.ts src/coordinator.test.ts
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'finishes an exact restored checkout|rolls back a worktree creation|reconciles an interrupted worktree creation|sparse profile'
@@ -1214,7 +1214,8 @@ jobs:
       - name: Cancel only the original pending checkout and retain unsent mobile input
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-worktree-coordinator.test.ts -t 'cancels only the original pending project creation|requires a durable plan before remote checkout'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-worktree-coordinator.test.ts src/provisional-worktree.test.ts -t 'cancels only the original pending project creation|requires a durable plan before remote checkout|sparse profile'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NewSessionPage.native-recovery.test.tsx src/gateway.worktree.test.ts src/local-state.test.ts src/local-state-preferences.test.ts src/offline-task-creation.test.ts src/components/PortableSessionDialogs.test.tsx -t 'sparse profile'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePendingNewTaskConversation.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'dispatched creation|closes the stop gate before pending persistence'
       - name: Return an independent task summary to its original Partner messaging conversation

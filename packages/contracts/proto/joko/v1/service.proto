@@ -1954,6 +1954,8 @@ enum WorktreeEligibility {
 
 message ProbeTargetWorktreeRequest {
   string target_id = 1;
+  // Legacy callers do not require a repository configuration read.
+  bool include_sparse_profiles = 2;
 }
 
 message ProbeTargetWorktreeResponse {
@@ -1963,6 +1965,8 @@ message ProbeTargetWorktreeResponse {
   string current_branch = 4;
   string head_commit = 5;
   bool can_refresh_remote = 6;
+  // Present only when requested on a trusted, eligible service-local project.
+  WorktreeSparseProfiles sparse_profiles = 7;
 }
 
 message ListTargetWorktreeSourcesRequest {
@@ -4187,4 +4191,18 @@ message CancelSessionCreationRequest {
 
 message CancelSessionCreationResponse {
   Operation operation = 1;
+}
+
+message WorktreeSparseProfileOption {
+  WorktreeSparseProfileSelection selection = 1;
+  optional string label = 2;
+  optional string summary = 3;
+  uint32 path_count = 4;
+}
+
+message WorktreeSparseProfiles {
+  repeated WorktreeSparseProfileOption profiles = 1;
+  optional string default_profile = 2;
+  // Distinguishes unreadable project configuration from an empty catalog.
+  bool unavailable = 3;
 }

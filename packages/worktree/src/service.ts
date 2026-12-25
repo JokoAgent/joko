@@ -226,6 +226,20 @@ export class EphemeralWorktreeService {
     });
   }
 
+  verifySparseLease(request: WorktreeExactReleaseRequest, options?: WorktreeCallOptions): Promise<WorktreeResult<void>> {
+    return this.#serialize(options, true, async control => {
+      const expected = validateExactReleaseRequest(request);
+      const entry = this.#requireStore().get(expected.leaseId);
+      if (!entry || entry.status !== "active" || entry.pool || !entry.source.sparseProfile
+        || !sameExactReleaseLease(leaseFromEntry(entry), expected)) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The sparse checkout no longer belongs to this task.");
+      }
+      await this.#validateManagedPath(entry, true);
+      await requireSparseProfile(entry.repositoryRoot, entry.source.sparseProfile, control);
+      await assertSparseCheckout(entry.path, entry.source.sparseProfile, control);
+    });
+  }
+
   listSparseProfiles(cwd: string, options?: WorktreeCallOptions): Promise<WorktreeResult<WorktreeSparseProfiles>> {
     return this.#serialize(options, true, async control => {
       const detection = await probeWorktreeCwd(cwd, control);
@@ -360,6 +374,10 @@ export class EphemeralWorktreeService {
       const accepted = validateAcquireRequest(request);
       const store = this.#requireStore();
       const existing = store.entries().find((entry) => entry.sessionId === accepted.sessionId);
+      if (options?.expectedLease && (!existing || existing.status === "creating"
+        || !sameExactReleaseLease(leaseFromEntry(existing), validateExactReleaseRequest(options.expectedLease)))) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The original Session worktree is no longer available.");
+      }
       const detection = await probeWorktreeCwd(accepted.cwd, control);
       if (existing !== undefined) {
         if (existing.pool) throw new WorktreeServiceError("SESSION_CONFLICT", "The prior worktree owner is retired.");

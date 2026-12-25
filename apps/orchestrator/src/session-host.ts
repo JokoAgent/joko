@@ -206,6 +206,7 @@ import {
   SCHEDULED_WORKTREE_OWNER_SETTING_KEY,
   type SessionWorktreeCoordinator
 } from "./session-worktree-coordinator.js";
+import { sameSparseProfile } from "@joko/worktree";
 import { matchesRemoteWorktreeTargetRevision } from "./ssh-worktree-rename-authority.js";
 import {
   buildPortableSessionExport,
@@ -684,6 +685,12 @@ export function sessionCreationCancelled(): JokoError {
     message: "Task creation was cancelled.", recovery: "Review the retained input before starting a new task." });
 }
 
+interface SessionWorktreeRequest {
+  readonly sourceRef?: string;
+  readonly refreshRemote: boolean;
+  readonly sparseProfile?: SessionWorktreeBinding["sparseProfile"];
+}
+
 export interface CreateSessionInput {
   readonly operationId: string;
   /** Host-owned cancellation of preparation, independent of the RPC transport. */
@@ -717,7 +724,7 @@ export interface CreateSessionInput {
     readonly modifiedAt: number;
     readonly snapshotToken: string;
   };
-  readonly worktree?: { readonly sourceRef?: string; readonly refreshRemote: boolean };
+  readonly worktree?: SessionWorktreeRequest;
 }
 
 export interface CreateScheduledSessionInput {
@@ -746,7 +753,7 @@ export interface CreateScheduledSessionInput {
   readonly appendSystemPrompt?: undefined;
   readonly nativeStart?: undefined;
   readonly catalogImport?: undefined;
-  readonly worktree?: { readonly sourceRef?: string; readonly refreshRemote: boolean };
+  readonly worktree?: SessionWorktreeRequest;
   readonly automationOrigin: {
     readonly scheduleId: string;
     readonly scheduleName?: string;
@@ -795,7 +802,7 @@ export interface CreateServiceSessionInput {
   readonly assertServiceScope?: () => void;
   /** Prime private group ownership before a native context freezes tools, Skills or identity. */
   readonly preparePrivateSession?: (sessionId: string, target: TargetDescriptor) => Promise<void>;
-  readonly worktree?: { readonly sourceRef?: string; readonly refreshRemote: boolean };
+  readonly worktree?: SessionWorktreeRequest;
   /** Exact local project snapshot adopted only by the collaboration owner. */
   readonly workerWorkspace?: WorkerWorkspacePlan;
   /** Private personal-task intent, committed before checkout/native effects. */
@@ -898,7 +905,7 @@ export interface ImportPortableSessionInput {
   readonly permissionMode: PermissionMode;
   readonly planMode: boolean;
   readonly overwrite: boolean;
-  readonly worktree?: { readonly sourceRef?: string; readonly refreshRemote: boolean };
+  readonly worktree?: SessionWorktreeRequest;
   /** Private node-to-node import. The public file-import APIs cannot assign worker ownership. */
   readonly taskCopy?: TaskCopyImportRole;
   readonly assertTaskCopyCurrent?: () => void;
@@ -2529,6 +2536,8 @@ export class SessionHost {
           ? session.worktree === undefined
           : session.worktree !== undefined
             && session.worktree.state === "active"
+            && (input.worktree.sparseProfile === undefined && session.worktree.sparseProfile?.id === "@inherited"
+              || sameSparseProfile(input.worktree.sparseProfile, session.worktree.sparseProfile))
             && (input.worktree.sourceRef === undefined || session.worktree.sourceRef === input.worktree.sourceRef);
         if (owner.configuration !== provisionalConfiguration(input) || owner.targetRevision !== target.revision.toString()
           || session.targetId !== input.targetId || session.archived || session.deletedAt !== undefined || session.binding.generation !== 1
@@ -2546,6 +2555,9 @@ export class SessionHost {
         body: createSessionOperationBody(input), sessionLifecycleFenceId: sessionId, precondition: store => { validate(store); },
         effect: async () => {
           const current = validate(this.#store);
+          if (current.descriptor.worktree?.sparseProfile) {
+            await this.#worktrees!.verifySparseLease(sessionId, current.descriptor.worktree, () => { validate(this.#store); });
+          }
           const target = this.#store.getTarget(input.targetId).descriptor;
           if (!target.managed && current.descriptor.worktree === undefined && this.#prepareProjectGit) await this.#prepareProjectGit({ workspaceRoot: target.workspaceRoot,
             assertCurrent: () => { this.#assertOpen(); validate(this.#store); } });
@@ -15465,6 +15477,7 @@ export class SessionHost {
               input.assertTaskCopyCurrent?.();
             },
             ...(input.worktree.sourceRef === undefined ? {} : { sourceRef: input.worktree.sourceRef }),
+            ...(input.worktree.sparseProfile && { sparseProfile: input.worktree.sparseProfile }),
             refreshRemote: input.worktree.refreshRemote
           });
       if (sessionWorktree !== undefined) acquiredWorktree = true;
@@ -16170,6 +16183,7 @@ export class SessionHost {
               ? { ...registeredTarget.descriptor, workspaceRoot: input.workerWorkspace.worktreeRoot }
               : registeredTarget.descriptor,
             ...(input.worktree.sourceRef === undefined ? {} : { sourceRef: input.worktree.sourceRef }),
+            ...(input.worktree.sparseProfile && { sparseProfile: input.worktree.sparseProfile }),
             refreshRemote: input.worktree.refreshRemote
           });
       if (forkWorktree && !sessionWorktree) throw new StoreError("The history fork could not preserve the source worktree.");
@@ -24297,6 +24311,7 @@ function sameSessionWorktreeBinding(left: SessionWorktreeBinding, right: Session
     && left.sourceStrategy === right.sourceStrategy
     && left.sourceRefreshed === right.sourceRefreshed
     && left.sourceRemote === right.sourceRemote
+    && sameSparseProfile(left.sparseProfile, right.sparseProfile)
     && JSON.stringify(left.remote ?? null) === JSON.stringify(right.remote ?? null)
     && left.state === right.state
     && left.acquiredAt === right.acquiredAt

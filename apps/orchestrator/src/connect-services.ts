@@ -89,6 +89,7 @@ import {
   type PiSupportedApi
 } from "@joko/adapter-pi";
 import * as contract from "@joko/contracts";
+import { validSparseSelection } from "@joko/worktree";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { isRemoteSshError } from "@joko/remote-ssh";
 import {
@@ -3852,7 +3853,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
       if (request.model !== undefined && (
         model === undefined || model.providerId.trim() === "" || model.modelId.trim() === ""
       )) throw invalidArgument("model requires both provider_id and model_id");
-      if (!request.useWorktree && (request.worktreeSourceRef !== undefined || request.refreshWorktreeRemote)) {
+      const sparseProfile = requestedSparseProfile(request.worktreeSparseProfile);
+      if (!request.useWorktree && (request.worktreeSourceRef !== undefined || request.refreshWorktreeRemote || sparseProfile)) {
         throw invalidArgument("Worktree options require use_worktree");
       }
       const execution = await dependencies.sessionHost.commitPortableSessionImport({
@@ -3872,6 +3874,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         ...(request.useWorktree ? {
           worktree: {
             ...(request.worktreeSourceRef === undefined ? {} : { sourceRef: request.worktreeSourceRef }),
+            ...(sparseProfile && { sparseProfile }),
             refreshRemote: request.refreshWorktreeRemote
           }
         } : {})
@@ -7663,6 +7666,13 @@ function validRuntimeProcessInstanceId(value: string): boolean {
 
 function browserAutomationErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Browser automation request failed.";
+}
+
+function requestedSparseProfile(value: contract.WorktreeSparseProfileSelection | undefined) {
+  if (!value) return undefined;
+  const selection = { id: value.id, revision: value.revision };
+  if (!validSparseSelection(selection)) throw invalidArgument("worktree_sparse_profile is invalid");
+  return selection;
 }
 
 function invalidArgument(message: string): ConnectError {
@@ -20051,6 +20061,10 @@ async function dispatchMutation(
         throw invalidArgument("create_session.initial_placement dialogue is unavailable for derived tasks");
       }
       const worktreeSourceRef = payload.value.worktreeSourceRef;
+      const sparseProfile = requestedSparseProfile(payload.value.worktreeSparseProfile);
+      if (sparseProfile && initialPlacement !== "project") {
+        throw invalidArgument("create_session.worktree_sparse_profile requires project placement");
+      }
       if (payload.value.useWorktree) {
         const freshNativeStart = nativeStart?.case === undefined
           || (nativeStart.case === "newSession" && nativeStart.value.parentNativeReference === "");
@@ -20066,7 +20080,7 @@ async function dispatchMutation(
         )) {
           throw invalidArgument("create_session.worktree_source_ref is invalid");
         }
-      } else if (worktreeSourceRef !== undefined || payload.value.refreshWorktreeRemote) {
+      } else if (worktreeSourceRef !== undefined || payload.value.refreshWorktreeRemote || sparseProfile) {
         throw invalidArgument("create_session Worktree options require use_worktree");
       }
       const catalogImportValue = payload.value.catalogImport;
@@ -20274,6 +20288,7 @@ async function dispatchMutation(
               ...(payload.value.useWorktree ? {
                 worktree: {
                   ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
+                  ...(sparseProfile && { sparseProfile }),
                   refreshRemote: payload.value.refreshWorktreeRemote
                 }
               } : {}),

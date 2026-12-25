@@ -10,6 +10,8 @@ import { endpointOrigin, normalizeEndpointTransport, rememberEndpointTransport, 
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
 import { savedTaskDeletion, type PendingTaskDeletion } from "./task-deletion-receipt.js";
 import { validTaskInput, type PendingTaskInput, type TaskInputRecovery } from "./task-input-admission.js";
+import type { WorktreeSparseProfileSelection } from "./model.js";
+import { sameSparseProfile, validSparseProfile } from "./worktree-sparse-profile.js";
 import { canCancelQueuedTaskCreation, type QueuedTaskCreation } from "./offline-task-creation.js";
 import { setupGroupIds, type SetupGroupId, type SetupGroupOperation } from "./setup-migration.js";
 import { normalizeBrowserCommentStyleChanges, normalizeBrowserCommentTarget, sanitizeBrowserCommentPageUrl } from "./browser-comment-draft.js";
@@ -167,6 +169,8 @@ export interface UiPreferences extends AppearancePreferences {
   readonly newSessionWorktreeEnabled: boolean;
   /** Per-project worktree isolation overrides (max 200 normalized project keys); falls back to newSessionWorktreeEnabled when absent. */
   readonly worktreeEnabledByProject: Readonly<Record<string, boolean>>;
+  /** Local to a paired node and repository. null selects the whole checkout. */
+  readonly worktreeProfilesByProject: Readonly<Record<string, WorktreeSparseProfileSelection | null>>;
   /** Per-target 7-day snooze timestamps (Unix ms) for the urgent worktree clutter indicator. */
   readonly worktreeClutterSnoozedUntilByTarget: Readonly<Record<string, number>>;
   /** The display strategy is local/global; only ordered identities are owner-scoped. */
@@ -223,6 +227,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   sessionNotificationsEnabled: true,
   newSessionWorktreeEnabled: false,
   worktreeEnabledByProject: {},
+  worktreeProfilesByProject: {},
   worktreeClutterSnoozedUntilByTarget: {},
   sidebarDisplayPreferences: DEFAULT_SIDEBAR_DISPLAY_PREFERENCES,
   sidebarOwnerLayouts: {},
@@ -250,6 +255,7 @@ const UI_PREFERENCE_KEYS = [
   "navigationWidth",
   "newSessionWorktreeEnabled",
   "worktreeEnabledByProject",
+  "worktreeProfilesByProject",
   "worktreeClutterSnoozedUntilByTarget",
   "personalizationPrompts",
   "sessionNotificationsEnabled",
@@ -289,6 +295,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
   const appearance = normalizeAppearancePreferences(record);
   const personalizationPrompts = normalizePersonalizationPrompts(record["personalizationPrompts"]);
   const worktreeEnabledByProject = normalizeWorktreeEnabledByProject(record["worktreeEnabledByProject"]);
+  const worktreeProfilesByProject = normalizeWorktreeProfiles(record["worktreeProfilesByProject"]);
   const worktreeClutterSnoozedUntilByTarget = normalizeWorktreeClutterSnoozedUntilByTarget(record["worktreeClutterSnoozedUntilByTarget"]);
   const sidebarDisplayPreferences = normalizeSidebarDisplayPreferences(record["sidebarDisplayPreferences"]);
   const sidebarOwnerLayouts = normalizeSidebarOwnerLayouts(record["sidebarOwnerLayouts"]);
@@ -328,6 +335,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     || typeof record["sessionNotificationsEnabled"] !== "boolean"
     || typeof record["newSessionWorktreeEnabled"] !== "boolean"
     || !samePersistedValue(worktreeEnabledByProject, record["worktreeEnabledByProject"])
+    || !samePersistedValue(worktreeProfilesByProject, record["worktreeProfilesByProject"])
     || !samePersistedValue(worktreeClutterSnoozedUntilByTarget, record["worktreeClutterSnoozedUntilByTarget"])
     || !samePersistedValue(sidebarDisplayPreferences, record["sidebarDisplayPreferences"])
     || !samePersistedValue(sidebarOwnerLayouts, record["sidebarOwnerLayouts"])
@@ -356,6 +364,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     sessionNotificationsEnabled: record["sessionNotificationsEnabled"],
     newSessionWorktreeEnabled: record["newSessionWorktreeEnabled"],
     worktreeEnabledByProject,
+    worktreeProfilesByProject,
     worktreeClutterSnoozedUntilByTarget,
     sidebarDisplayPreferences,
     sidebarOwnerLayouts,
@@ -496,6 +505,7 @@ function persistedUiPreferences(value: UiPreferences): { -readonly [Key in keyof
   if (value.sessionNotificationsEnabled) delete persisted.sessionNotificationsEnabled;
   if (!value.newSessionWorktreeEnabled) delete persisted.newSessionWorktreeEnabled;
   if (Object.keys(value.worktreeEnabledByProject).length === 0) delete persisted.worktreeEnabledByProject;
+  if (Object.keys(value.worktreeProfilesByProject).length === 0) delete persisted.worktreeProfilesByProject;
   if (Object.keys(value.worktreeClutterSnoozedUntilByTarget).length === 0) delete persisted.worktreeClutterSnoozedUntilByTarget;
   if (Object.keys(value.personalizationPrompts).length === 0) delete persisted.personalizationPrompts;
   if (value.automaticConnectionTarget === undefined) delete persisted.automaticConnectionTarget;
@@ -1929,11 +1939,12 @@ export class LocalState {
       : source?.selection.kind === "target" && source.selection.targetId === record.draft.targetId
         && record.draft.expectedTargetRevision !== undefined && record.draft.expectedTargetRevision > 0n;
     const linked = source?.worktree?.linked;
+    const scopeMatches = !record.draft.worktree || sameSparseProfile(source?.worktree?.sparseProfile, record.draft.worktree.sparseProfile);
     const linkedMatches = !record.linkedWorktree || !!linked && !record.dialogueTargetOperationId && !record.draft.worktree
       && linked.worktreeKey === record.linkedWorktree.worktreeKey && linked.branch === record.linkedWorktree.branch;
     if (!source || !newTaskFormHasInput(source) || source.attachments.length !== form.attachments.length
       || source.nativeStart.kind !== "fresh" || source.contactsDialogue || source.builtinSkillIntent || source.preparation?.adoptOperationId
-      || !selectionMatches || !linkedMatches || record.draft.nativeStart.kind !== "fresh" || record.revision !== 1
+      || !selectionMatches || !linkedMatches || !scopeMatches || record.draft.nativeStart.kind !== "fresh" || record.revision !== 1
       || record.mutation || record.cancelRequested || record.failure || record.destination || record.destinationStarted) throw new Error("This new-task draft cannot be queued offline.");
     const prefix = taskCreationProfilePrefix(profile), key = prefix + record.operationId;
     const draftKey = newSessionDraftKey(`${profile.serverId}\u0000${profile.id}`);
@@ -2472,6 +2483,29 @@ export function normalizeWorktreeProjectKey(rawKey: string | null | undefined): 
   return normalized;
 }
 
+export function sparseProfileProjectKey(owner: string | undefined, root: string | undefined): string {
+  const repository = normalizeWorktreeProjectKey(root);
+  return repository && owner ? sha256HexSync(new TextEncoder().encode(JSON.stringify([owner, repository]))) : "";
+}
+
+function normalizeWorktreeProfiles(value: unknown): UiPreferences["worktreeProfilesByProject"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(([key, profile]) =>
+    /^[a-f0-9]{64}$/u.test(key) && (profile === null || validSparseProfile(profile))).slice(-128));
+}
+
+export function withProjectWorktreeProfile(
+  value: UiPreferences["worktreeProfilesByProject"], key: string, profile: WorktreeSparseProfileSelection | null
+): UiPreferences["worktreeProfilesByProject"] {
+  if (!/^[a-f0-9]{64}$/u.test(key) || profile !== null && !validSparseProfile(profile)) {
+    throw new Error("The project checkout selection is invalid.");
+  }
+  const next = { ...normalizeWorktreeProfiles(value) };
+  delete next[key];
+  next[key] = profile;
+  return normalizeWorktreeProfiles(next);
+}
+
 export function normalizeWorktreeEnabledByProject(value: unknown): Readonly<Record<string, boolean>> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
   const entries = new Map<string, boolean>();
@@ -2820,6 +2854,8 @@ function normalizeNewSessionWorktreeDraft(
     typeof sourceRef !== "string" || sourceRef.length === 0 || sourceRef.length > 1_024
     || sourceRef !== sourceRef.trim() || /[\u0000-\u001f\u007f\u2028\u2029]/u.test(sourceRef)
   )) return undefined;
+  const sparseProfile = record["sparseProfile"];
+  if (sparseProfile !== undefined && sparseProfile !== null && !validSparseProfile(sparseProfile)) return undefined;
   const linked = record["linked"] as Partial<NonNullable<NonNullable<NewSessionLocalDraft["worktree"]>["linked"]>> | undefined;
   if (linked !== undefined && (!linked || typeof linked.worktreeKey !== "string" || !linked.worktreeKey || linked.worktreeKey.length > 1024
     || typeof linked.branch !== "string" || linked.branch.length > 1024 || /[\u0000-\u001f\u007f]/u.test(linked.worktreeKey + linked.branch))) return undefined;
@@ -2827,6 +2863,7 @@ function normalizeNewSessionWorktreeDraft(
     enabled: record["enabled"] === true,
     ...(sourceRef === undefined ? {} : { sourceRef }),
     refreshRemote: record["refreshRemote"] === true,
+    ...(sparseProfile === undefined ? {} : { sparseProfile }),
     ...(linked === undefined ? {} : { linked: { worktreeKey: linked.worktreeKey!, branch: linked.branch! } })
   };
 }

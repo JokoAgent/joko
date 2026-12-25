@@ -197,6 +197,28 @@ describe("EphemeralWorktreeService", () => {
     service.dispose();
   });
 
+  test("never replaces a missing or mismatched sparse profile lease when restoring a Session", { timeout: 40_000 }, async () => {
+    const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot });
+    unwrap(await service.initialize());
+    const sparseProfile = await addSparseProfile(cwd, service);
+    const sessionId = "restore-original";
+    const { lease } = unwrap(await service.acquire({ sessionId, cwd, sparseProfile }));
+    const { id: leaseId, ...binding } = lease;
+    const expectedLease = { leaseId, ...binding };
+    unwrap(await service.release(sessionId, { retainForRestore: true }));
+    const { sparseProfile: _scope, ...full } = lease.source;
+    expectFailure(await service.acquire({ sessionId, cwd }, { expectedLease: { ...expectedLease, source: full } }), "SESSION_CONFLICT");
+    expect(existsSync(lease.path)).toBe(false);
+    expect(unwrap(await service.acquire({ sessionId, cwd }, { expectedLease })).lease.id).toBe(leaseId);
+    unwrap(await service.releaseExact(expectedLease));
+    const listing = await git(cwd, ["worktree", "list", "--porcelain"]);
+    expectFailure(await service.acquire({ sessionId, cwd }, { expectedLease }), "SESSION_CONFLICT");
+    expect(await git(cwd, ["worktree", "list", "--porcelain"])).toBe(listing);
+    expect(service.snapshot().active).toEqual([]);
+    service.dispose();
+  });
+
   test("retries an interrupted sparse profile restore and preserves hidden edits and a changed cone", { timeout: 60_000 }, async () => {
     const { repositoryRoot: cwd, storageRoot } = await createRepositoryFixture();
     const service = new EphemeralWorktreeService({ storageRoot });

@@ -6,6 +6,9 @@ import type { PairedNewDraftOrigin } from "../paired-draft-outbox.js";
 import { extensionSettingsProfileKey } from "../extension-settings-operation.js";
 import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
+import type { WorktreeSparseProfileSelection } from "../model.js";
+import { resolveSparseProfile, sparseProfileUnavailable } from "../worktree-sparse-profile.js";
+import { WorktreeProfileField } from "./WorktreeProfileField.js";
 import { WorktreeBranchSync } from "./WorktreeBranchSync.js";
 import {
   NewTaskWorktreeBar,
@@ -16,6 +19,7 @@ import {
 import {
   isWorktreeClutterSnoozed,
   normalizeWorktreeProjectKey,
+  sparseProfileProjectKey,
   resolveProjectWorktreeEnabled
 } from "../local-state.js";
 import { ProvisionalDraftTask } from "../provisional-draft-task.js";
@@ -307,7 +311,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [worktreeEnabled, setWorktreeEnabled] = useState(() => controller.state.preferences.newSessionWorktreeEnabled);
   const [worktreeAuthority, setWorktreeAuthority] = useState<string>();
   const [worktreeChoice, setWorktreeChoice] = useState<{
-    readonly owner: string; readonly sourceRef: string | undefined; readonly refreshRemote: boolean;
+    readonly owner: string; readonly project: string; readonly sourceRef: string | undefined; readonly refreshRemote: boolean;
+    readonly sparseProfile?: WorktreeSparseProfileSelection | null;
   }>();
   const [worktreeProbe, setWorktreeProbe] = useState<TargetWorktreeProbeView>();
   const [worktreeSources, setWorktreeSources] = useState<readonly WorktreeSourceView[]>([]);
@@ -1001,9 +1006,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const supportsWorktreeWorkspaceSummary = typeof controller.getTargetWorktreeWorkspaceSummary === "function";
   const worktreeConnection = JSON.stringify([pairedPin, controller.state.connectionGeneration]);
   const worktreeHydrationOwner = useRef({ profileScope, connection: worktreeConnection });
-  const worktreeOwnerKeyFor = (target: typeof selected) => JSON.stringify([
-    worktreeConnection, target?.id, target?.revision?.toString(), target?.workspaceId
+  const worktreeProjectFor = (target: typeof selected) => JSON.stringify([
+    profileScope, pairedPin, target?.id, target?.revision?.toString(), target?.workspaceId
   ]);
+  const worktreeProject = worktreeProjectFor(selected);
+  const worktreeOwnerKeyFor = (target: typeof selected) => JSON.stringify([worktreeConnection, worktreeProjectFor(target)]);
   const worktreeOwnerKey = worktreeOwnerKeyFor(selected);
   // A local draft owns a preference, not a probe result. Keep it through workspace
   // preparation and retries, but never borrow it for a different connection or Target.
@@ -1013,6 +1020,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const ownsWorktreeState = worktreeApplicable && worktreeAuthority === worktreeOwnerKey;
   const currentWorktreeChoice = worktreeCandidate && worktreeChoice?.owner === worktreeOwnerKey ? worktreeChoice : undefined;
   const worktreeSourceRef = currentWorktreeChoice?.sourceRef;
+  // The branch list belongs to a connection. A draft's checkout scope must
+  // survive a reconnect to that exact project until its revision is checked.
+  const sparseProfile = worktreeCandidate && worktreeChoice?.project === worktreeProject ? worktreeChoice.sparseProfile : undefined;
   const refreshWorktreeRemote = currentWorktreeChoice?.refreshRemote === true;
   const wtExistingWorktree = ownsWorktreeState ? storedExistingWorktree : undefined;
   const wtOneOff = ownsWorktreeState && storedOneOff;
@@ -1062,6 +1072,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const worktreeIsolationRequested = worktreeMode === "new" || worktreeMode === "oneoff";
   const worktreeRequested = worktreeApplicable && worktreeIsolationRequested;
   const effectiveWorktreeEnabled = worktreeRequested && worktreeEligible;
+  const worktreeProfileMissing = worktreeRequested && (worktreeCatalogReady
+    ? sparseProfileUnavailable(currentWorktreeProbe?.sparseProfiles, sparseProfile)
+    : !!sparseProfile && worktreeConfirmedIneligible);
   const worktreePreferenceRelevant = worktreeApplicable && !worktreeConfirmedIneligible;
   const showWorktreeControls = ownsWorktreeState && worktreePreferenceRelevant && (supportsWorktreeWorkspaceSummary || worktreeEnabled || worktreeEligible);
   const worktreeClutterSnoozed = selected !== undefined && isWorktreeClutterSnoozed(controller.state.preferences, selected.id);
@@ -1425,7 +1438,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         && restoredSelection?.kind === "target" && draft.selection.targetId === restoredSelection.targetId
         ? snapshot.targets.find(target => target.id === restoredSelection.targetId) : undefined;
       setWorktreeChoice(draftTarget && draft?.worktree ? {
-        owner: worktreeOwnerKeyFor(draftTarget), sourceRef: draft.worktree.sourceRef, refreshRemote: draft.worktree.refreshRemote
+        owner: worktreeOwnerKeyFor(draftTarget), project: worktreeProjectFor(draftTarget),
+        sourceRef: draft.worktree.sourceRef, refreshRemote: draft.worktree.refreshRemote,
+        sparseProfile: draft.worktree.sparseProfile
       } : undefined);
       if (draftTarget && draft?.worktree?.linked) setRetainedLinkedCheckout({ owner: worktreeOwnerKeyFor(draftTarget), ...draft.worktree.linked });
       setDraftError(hydrationError);
@@ -1676,7 +1691,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     if (!hydrated) return;
     const authorityTargetId = worktreeApplicable ? selected!.id : undefined;
     setWorktreeAuthority(authorityTargetId === undefined ? undefined : worktreeOwnerKey);
-    if (!worktreeCandidate || worktreeChoice?.owner !== worktreeOwnerKey) setWorktreeChoice(undefined);
+    if (!worktreeCandidate || worktreeChoice?.project !== worktreeProject) setWorktreeChoice(undefined);
     if (authorityTargetId === undefined || worktreeAuthority !== undefined && worktreeAuthority !== worktreeOwnerKey) {
       setWtExistingWorktree(undefined);
       setWtOneOff(false);
@@ -1707,7 +1722,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       }
       setWorktreeProbe(probe);
       if (probe.eligibility !== "eligible") {
-        if (worktreeEligibilityConfirmsPlainTask(probe.eligibility)) setWorktreeChoice(undefined);
+        if (worktreeEligibilityConfirmsPlainTask(probe.eligibility)) setWorktreeChoice(current => current?.sparseProfile ? current : undefined);
         setWorktreeSummary(undefined);
         return;
       }
@@ -1725,11 +1740,16 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           ? undefined
           : summary.linkedWorktrees.find((candidate) => candidate.worktreeKey === current.worktreeKey));
       }
-      // Only a draft without a selected ref can adopt the default automatically.
+      const key = sparseProfileProjectKey(pairedPin, probe.repositoryRoot);
+      const preferred = key ? controllerRef.current.state.preferences.worktreeProfilesByProject?.[key] : undefined;
+      // Original draft choices survive catalog refreshes, including a removed
+      // branch or changed profile. Only a new choice may use a project default.
       setWorktreeChoice(current => {
         const previous = current?.owner === worktreeOwnerKey ? current : undefined;
-        return { owner: worktreeOwnerKey,
+        const scope = current?.project === worktreeProject ? current.sparseProfile : undefined;
+        return { owner: worktreeOwnerKey, project: worktreeProject,
           sourceRef: previous?.sourceRef ?? sources.find(source => source.current)?.ref ?? sources[0]?.ref,
+          sparseProfile: resolveSparseProfile(probe.sparseProfiles, scope === undefined ? preferred : scope),
           refreshRemote: probe.canRefreshRemote && previous?.refreshRemote === true };
       });
     }).catch((cause: unknown) => {
@@ -1773,6 +1793,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       planMode: execution.planModeSupported && planMode,
       worktree: {
         enabled: worktreeEnabled,
+        ...(sparseProfile === undefined ? {} : { sparseProfile }),
         ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
         refreshRemote: refreshWorktreeRemote,
         ...(linkedCheckout ? { linked: { worktreeKey: linkedCheckout.worktreeKey, branch: linkedCheckout.branch } } : {})
@@ -1803,7 +1824,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     }, 420);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [controller.saveNewSessionDraft, controller.openNewComposerDraft, pairedEligible, pairedPin, preparationOwner, backend?.id, backend?.instanceGeneration, selected?.revision, selected?.workspaceId,
-    attachments, browserComments, canSelectExtraDirectories, editorDocument, effort, execution.effortSupported, execution.fastModeSupported, execution.permissionModes, execution.planModeSupported, extraDirectoryIds, fastMode, hydrated, hydratedProfileScope, linkedCheckoutToRestore, mentions, inlineMentionRanges, modelKey, nativeReference, permissionMode, planMode, preparation, profileScope, refreshWorktreeRemote, selected?.id, selectedModel?.efforts, selectedModel?.supportsFast, selectionKey, startKind, submitting, taskModelGroupId, taskModelGroupsAllowed, text, voiceDictation, worktreeEnabled, worktreeSourceRef, wtExistingWorktree?.worktreeKey, wtExistingWorktree?.branch]);
+    attachments, browserComments, canSelectExtraDirectories, editorDocument, effort, execution.effortSupported, execution.fastModeSupported, execution.permissionModes, execution.planModeSupported, extraDirectoryIds, fastMode, hydrated, hydratedProfileScope, linkedCheckoutToRestore, mentions, inlineMentionRanges, modelKey, nativeReference, permissionMode, planMode, preparation, profileScope, refreshWorktreeRemote, selected?.id, selectedModel?.efforts, selectedModel?.supportsFast, selectionKey, startKind, submitting, taskModelGroupId, taskModelGroupsAllowed, text, voiceDictation, worktreeEnabled, worktreeSourceRef, sparseProfile, wtExistingWorktree?.worktreeKey, wtExistingWorktree?.branch]);
 
   const draftMedia = [...attachments, ...browserComments.map((item) => item.screenshot)];
   const attachmentsAllowed = draftAttachmentsAllowed(draftMedia, attachmentPolicy);
@@ -1818,11 +1839,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     : selection?.kind === "target" && selected !== undefined && backend !== undefined && targetWorkspaceReady
       && (startKind === "fresh" || nativeSelectionReady);
   const canQueueCreation = (offlineTargetReady || offlineDialogueReady) && startKind === "fresh" && contactsDraft === undefined && recommendationNonce === undefined
-    && preparation?.adoptOperationId === undefined && !linkedCheckoutToRestore && !worktreePreferenceSaving && !worktreeSourceMissing
+    && preparation?.adoptOperationId === undefined && !linkedCheckoutToRestore && !worktreePreferenceSaving && !worktreeSourceMissing && !worktreeProfileMissing
     && !builtinSkillIntentForText(text, builtinSkillIntentRef.current)
     && !composerBuiltInCommand(text, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true });
   const modelRouteReady = groupPreview?.selected !== undefined || modelSourceAccess(backend, modelSelection, selectedModel, snapshot.providers).available;
-  const worktreeDecisionReady = !linkedCheckoutToRestore && (!worktreePreferenceRelevant || (
+  const worktreeDecisionReady = !linkedCheckoutToRestore && !worktreeProfileMissing && (!worktreePreferenceRelevant || (
     ownsWorktreeState && !worktreePreferenceSaving
     && (!worktreeIsolationRequested || (worktreeCatalogReady && !worktreeSourceMissing))
     && (worktreeMode !== "existing" || (!worktreeLoading && worktreeError === undefined))
@@ -1850,6 +1871,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const prewarmWorktree = effectiveWorktreeEnabled
     ? {
         ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
+        ...(sparseProfile && { sparseProfile }),
         refreshRemote: refreshWorktreeRemote && currentWorktreeProbe?.canRefreshRemote === true
       }
     : undefined;
@@ -1926,6 +1948,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     worktreeMode,
     wtExistingWorktree?.worktreeKey,
     worktreeSourceRef,
+    sparseProfile,
     refreshWorktreeRemote,
     controller.getArtifactUrl,
     voiceRoot
@@ -2503,11 +2526,29 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   }, [voiceRoot?.ownerDocument]);
 
   const setWorktreeSourceRef = (sourceRef: string | undefined): void => {
-    setWorktreeChoice({ owner: worktreeOwnerKey, sourceRef, refreshRemote: !worktreeSourceMissing && refreshWorktreeRemote });
+    setWorktreeChoice({ owner: worktreeOwnerKey, project: worktreeProject, sourceRef, sparseProfile, refreshRemote: !worktreeSourceMissing && refreshWorktreeRemote });
   };
   const setRefreshWorktreeRemote = (refreshRemote: boolean): void => {
-    setWorktreeChoice(current => ({ owner: worktreeOwnerKey,
-      sourceRef: current?.owner === worktreeOwnerKey ? current.sourceRef : undefined, refreshRemote }));
+    setWorktreeChoice(current => ({ owner: worktreeOwnerKey, project: worktreeProject,
+      sourceRef: current?.owner === worktreeOwnerKey ? current.sourceRef : undefined, sparseProfile, refreshRemote }));
+  };
+
+  const selectWorktreeProfile = (profile: WorktreeSparseProfileSelection | null): void => {
+    if (worktreePreferenceSavingRef.current || submittingRef.current || !ownsWorktreeState) return;
+    const key = sparseProfileProjectKey(pairedPin, currentWorktreeProbe?.repositoryRoot);
+    setWorktreeChoice({ owner: worktreeOwnerKey, project: worktreeProject, sourceRef: worktreeSourceRef, refreshRemote: refreshWorktreeRemote, sparseProfile: profile });
+    if (!key || !controllerRef.current.setProjectWorktreeProfile) return;
+    worktreePreferenceSavingRef.current = true;
+    setWorktreePreferenceSaving(true);
+    setDraftError(undefined);
+    void controllerRef.current.setProjectWorktreeProfile(key, profile).catch((error: unknown) => {
+      if (!mountedRef.current) return;
+      setWorktreeChoice(current => current?.owner === worktreeOwnerKey ? { ...current, sparseProfile } : current);
+      setDraftError(messageOf(error));
+    }).finally(() => {
+      worktreePreferenceSavingRef.current = false;
+      if (mountedRef.current) setWorktreePreferenceSaving(false);
+    });
   };
 
   const updateWorktreeEnabled = (enabled: boolean): void => {
@@ -2682,6 +2723,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const worktree = (queueOffline ? worktreeRequested && !worktreeConfirmedIneligible : effectiveWorktreeEnabled)
       ? {
           ...(worktreeSourceRef === undefined ? {} : { sourceRef: worktreeSourceRef }),
+          ...(sparseProfile && { sparseProfile }),
           refreshRemote: refreshWorktreeRemote && (queueOffline || currentWorktreeProbe?.canRefreshRemote === true)
         }
       : undefined;
@@ -2705,6 +2747,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       attachments: sourceAttachments, browserComments: sourceBrowserComments, extraDirectoryIds: sourceInput.extraDirectoryIds,
       voiceDictation: sourceInput.voiceDictation,
       worktree: { enabled: worktreeEnabled, refreshRemote: refreshWorktreeRemote, sourceRef: worktreeSourceRef,
+        ...(sparseProfile === undefined ? {} : { sparseProfile }),
         ...(worktreeMode === "existing" && wtExistingWorktree ? { linked: { worktreeKey: wtExistingWorktree.worktreeKey, branch: wtExistingWorktree.branch } } : {}) }
     });
     if (queueOffline) {
@@ -3432,6 +3475,15 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               onUpdated={async signal => { const sources = await controller.listTargetWorktreeSources(selected!.id, signal); if (!signal.aborted) setWorktreeSources(sources); }} />}
           </div>}
         </section>)}
+        {worktreeRequested && worktreeCatalogReady && <WorktreeProfileField
+          catalog={currentWorktreeProbe?.sparseProfiles} value={sparseProfile} t={t}
+          disabled={submitting || worktreePreferenceSaving} onChange={selectWorktreeProfile}
+          onRetry={() => setWorktreeProbeRevision(value => value + 1)} />}
+        {worktreeProfileMissing && worktreeConfirmedIneligible && <div className="new-task-worktree__recovery" role="alert">
+          <p className="inline-error">{t("worktree.profileChanged")}</p>
+          <button type="button" disabled={submitting} onClick={() => setWorktreeProbeRevision(value => value + 1)}>{t("worktree.retry")}</button>
+          <button type="button" disabled={submitting || worktreePreferenceSaving} onClick={() => updateWorktreeEnabled(false)}>{t("worktree.profileMain")}</button>
+        </div>}
         {startKind === "attach" && selected !== undefined && <section className="native-session-picker new-task-native" aria-label={t("session.nativeSessions")}>
           {currentNativeLoading && <p className="muted">{t("common.loading")}</p>}
           {currentNativeError !== undefined && <div className="new-task-native__recovery" role="alert"><p className="inline-error">{currentNativeError}</p><button type="button" disabled={submitting || currentNativeLoading} onClick={() => setNativeDiscoveryRevision((value) => value + 1)}>{t("session.nativeRetry")}</button></div>}

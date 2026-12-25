@@ -13,6 +13,7 @@ import {
   normalizeComparablePath,
   readWorktreeBranchStatus,
   resolvePhysicalOrMissingPath,
+  sameSparseProfile,
   syncWorktreeBranch,
   type MainBranchCheckoutStrategy,
   type WorktreeAcquisition,
@@ -26,6 +27,7 @@ import {
   type WorktreeMergedRefreshNotice,
   type WorktreeRecycleControl,
   type WorktreeRecycleRecord,
+  type WorktreeSparseProfiles,
   type WorktreeSourceOption
 } from "@joko/worktree";
 import { isTargetDeleted } from "@joko/store";
@@ -176,6 +178,7 @@ export interface AcquireSessionWorktreeInput extends WorktreeCallOptions {
   readonly sessionId: string;
   readonly target: TargetDescriptor;
   readonly sourceRef?: string;
+  readonly sparseProfile?: SessionWorktreeBinding["sparseProfile"];
   readonly refreshRemote?: boolean;
 }
 
@@ -414,6 +417,16 @@ export class SessionWorktreeCoordinator {
     };
   }
 
+  async sparseProfiles(target: TargetDescriptor, options: WorktreeCallOptions): Promise<WorktreeSparseProfiles & { unavailable?: boolean }> {
+    if (!target.trusted || target.remoteWorkspace || target.managed) throw new SessionWorktreeCoordinatorError("REPOSITORY_UNSAFE");
+    const result = await this.#service.listSparseProfiles(target.workspaceRoot, options);
+    // The Git service converts failed guards to a result. Preserve the caller's authority error.
+    options.assertCurrent?.();
+    if (result.ok) return result.value;
+    if (result.error.code === "REPOSITORY_UNSAFE") return { profiles: [], unavailable: true };
+    throw new SessionWorktreeCoordinatorError(result.error.code);
+  }
+
   async listSources(target: TargetDescriptor): Promise<readonly WorktreeSourceOption[]> {
     const result = await this.#service.listSources(target.workspaceRoot);
     if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
@@ -430,9 +443,20 @@ export class SessionWorktreeCoordinator {
     return syncWorktreeBranch({ cwd: target.workspaceRoot, sourceRef, expectedRevision, assertCurrent, rebase });
   }
 
+  async verifySparseLease(sessionId: string, binding: SessionWorktreeBinding, assertCurrent: () => void): Promise<void> {
+    this.#requireInitialized();
+    const result = await this.#service.verifySparseLease(exactLeaseFor(sessionId, binding), { assertCurrent });
+    assertCurrent();
+    if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
+  }
+
   async acquire(input: AcquireSessionWorktreeInput): Promise<SessionWorktreeBinding> {
     this.#requireInitialized();
+    if (input.sparseProfile && (!input.target.trusted || input.target.remoteWorkspace || input.target.managed)) {
+      throw new SessionWorktreeCoordinatorError("REPOSITORY_UNSAFE");
+    }
     const result = await this.#pool.acquire({
+      ...(input.sparseProfile && { sparseProfile: input.sparseProfile }),
       sessionId: input.sessionId,
       cwd: input.target.workspaceRoot,
       ...(input.sourceRef === undefined ? {} : { sourceRef: input.sourceRef }),
@@ -1233,15 +1257,7 @@ export class SessionWorktreeCoordinator {
       if (expectedBinding === undefined && pendingCleanup?.disposition === "delete"
         && pendingCleanup.closeCompleted && pendingCleanup.nativeCompleted
         && pendingCleanup.releaseWorktree && !pendingCleanup.worktreeCompleted) {
-        result = await this.#service.releaseExact({
-          sessionId, leaseId: binding.leaseId, path: binding.path, repositoryRoot: binding.repositoryRoot,
-          branch: binding.branch,
-          source: {
-            ref: binding.sourceRef, commit: binding.sourceCommit, strategy: binding.sourceStrategy,
-            refreshed: binding.sourceRefreshed,
-            ...(binding.sourceRemote === undefined ? {} : { remote: binding.sourceRemote })
-          }, acquiredAt: binding.acquiredAt
-        }, { ...reviewGuard, ...(options?.deleteUnmodifiedBranch === true ? { deleteUnmodifiedBranch: true } : {}) });
+        result = await this.#service.releaseExact(exactLeaseFor(sessionId, binding), { ...reviewGuard, ...(options?.deleteUnmodifiedBranch === true ? { deleteUnmodifiedBranch: true } : {}) });
       } else if (expectedBinding !== undefined) {
         const retiredCleanup = options?.retiredCleanupOperationId === undefined ? undefined : this.#store.findSessionLifecycleCleanup(options.retiredCleanupOperationId);
         const canReconcileReleased = retiredCleanup?.sessionId === sessionId && retiredCleanup.state === "pending"
@@ -1250,21 +1266,7 @@ export class SessionWorktreeCoordinator {
           || (authoritativeBinding !== undefined && !samePersistedBinding(authoritativeBinding, binding))) {
           throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
         }
-        result = await this.#service.releaseExact({
-          sessionId,
-          leaseId: binding.leaseId,
-          path: binding.path,
-          repositoryRoot: binding.repositoryRoot,
-          branch: binding.branch,
-          source: {
-            ref: binding.sourceRef,
-            commit: binding.sourceCommit,
-            strategy: binding.sourceStrategy,
-            refreshed: binding.sourceRefreshed,
-            ...(binding.sourceRemote === undefined ? {} : { remote: binding.sourceRemote })
-          },
-          acquiredAt: binding.acquiredAt
-        }, { ...reviewGuard, ...(options?.deleteUnmodifiedBranch === true ? { deleteUnmodifiedBranch: true } : {}) });
+        result = await this.#service.releaseExact(exactLeaseFor(sessionId, binding), { ...reviewGuard, ...(options?.deleteUnmodifiedBranch === true ? { deleteUnmodifiedBranch: true } : {}) });
       } else if (binding.state === "active") {
         const activeLease = this.#service.snapshot().active
           .find((candidate) => candidate.sessionId === sessionId);
@@ -1319,21 +1321,7 @@ export class SessionWorktreeCoordinator {
       throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     }
     this.#assertCheckoutNotUnderReview(receipt.replacedSessionId);
-    const result = await this.#service.releaseExact({
-      sessionId: receipt.replacedSessionId,
-      leaseId: binding.leaseId,
-      path: binding.path,
-      repositoryRoot: binding.repositoryRoot,
-      branch: binding.branch,
-      source: {
-        ref: binding.sourceRef,
-        commit: binding.sourceCommit,
-        strategy: binding.sourceStrategy,
-        refreshed: binding.sourceRefreshed,
-        ...(binding.sourceRemote === undefined ? {} : { remote: binding.sourceRemote })
-      },
-      acquiredAt: binding.acquiredAt
-    }, { assertCurrent: () => this.#assertCheckoutNotUnderReview(receipt.replacedSessionId) });
+    const result = await this.#service.releaseExact(exactLeaseFor(receipt.replacedSessionId, binding), { assertCurrent: () => this.#assertCheckoutNotUnderReview(receipt.replacedSessionId) });
     if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
     if (result.value.status === "preserved") throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     this.#activeBindings.delete(receipt.replacedSessionId);
@@ -1381,16 +1369,7 @@ export class SessionWorktreeCoordinator {
     const options = { retainForRestore: true, assertCurrent };
     const result = retiredArchiveOperationId === undefined
       ? await this.#service.release(sessionId, options)
-      : await this.#service.releaseExact({
-          sessionId, leaseId: binding.leaseId, path: binding.path, repositoryRoot: binding.repositoryRoot,
-          branch: binding.branch,
-          source: {
-            ref: binding.sourceRef, commit: binding.sourceCommit, strategy: binding.sourceStrategy,
-            refreshed: binding.sourceRefreshed,
-            ...(binding.sourceRemote === undefined ? {} : { remote: binding.sourceRemote })
-          },
-          acquiredAt: binding.acquiredAt
-        }, options);
+      : await this.#service.releaseExact(exactLeaseFor(sessionId, binding), options);
     this.notifyRecycleOpportunity(sessionId);
     assertCurrent();
     if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
@@ -1480,6 +1459,7 @@ export class SessionWorktreeCoordinator {
         cwd: binding.repositoryRoot
       }, {
         ...options,
+        expectedLease: exactLeaseFor(sessionId, binding),
         assertCurrent,
         ...(mayRefresh !== undefined && session.descriptor.archived && binding.state === "preserved"
           && target.descriptor.trusted && target.descriptor.remoteWorkspace === undefined
@@ -1670,6 +1650,21 @@ function workspaceIdFor(sessionId: string): string {
   return `worktree-${sessionId}`;
 }
 
+function exactLeaseFor(sessionId: string, binding: SessionWorktreeBinding) {
+  return {
+    sessionId, leaseId: binding.leaseId, path: binding.path, repositoryRoot: binding.repositoryRoot,
+    branch: binding.branch, source: leaseSourceFor(binding), acquiredAt: binding.acquiredAt
+  };
+}
+
+function leaseSourceFor(binding: SessionWorktreeBinding): WorktreeLease["source"] {
+  return {
+    ref: binding.sourceRef, commit: binding.sourceCommit, strategy: binding.sourceStrategy, refreshed: binding.sourceRefreshed,
+    ...(binding.sourceRemote === undefined ? {} : { remote: binding.sourceRemote }),
+    ...(binding.sparseProfile && { sparseProfile: binding.sparseProfile })
+  };
+}
+
 function worktreeBindingFor(
   sessionId: string,
   lease: ReturnType<EphemeralWorktreeService["snapshot"]>["active"][number]
@@ -1685,6 +1680,7 @@ function worktreeBindingFor(
     sourceCommit: lease.source.commit,
     sourceStrategy: lease.source.strategy,
     sourceRefreshed: lease.source.refreshed,
+    ...(lease.source.sparseProfile && { sparseProfile: lease.source.sparseProfile }),
     ...(lease.source.remote === undefined ? {} : { sourceRemote: lease.source.remote }),
     state: "active",
     acquiredAt: lease.acquiredAt,
@@ -1707,6 +1703,7 @@ function sameLease(
     && lease.source.commit === binding.sourceCommit
     && lease.source.strategy === binding.sourceStrategy
     && lease.source.refreshed === binding.sourceRefreshed
+    && sameSparseProfile(lease.source.sparseProfile, binding.sparseProfile)
     && lease.source.remote === binding.sourceRemote
     && lease.acquiredAt === binding.acquiredAt;
 }
@@ -1724,6 +1721,7 @@ function samePersistedBinding(left: SessionWorktreeBinding, right: SessionWorktr
     && left.sourceCommit === right.sourceCommit
     && left.sourceStrategy === right.sourceStrategy
     && left.sourceRefreshed === right.sourceRefreshed
+    && sameSparseProfile(left.sparseProfile, right.sparseProfile)
     && left.sourceRemote === right.sourceRemote
     && (remote ? operationBodyHash(left.remote) === operationBodyHash(right.remote) : true)
     && left.state === right.state
@@ -1737,6 +1735,7 @@ function remoteBindingMatchesPlan(binding: SessionWorktreeBinding, plan: RemoteG
     && binding.path === plan.path && binding.repositoryRoot === plan.repositoryRoot
     && binding.branch === plan.branch && binding.sourceRef === plan.sourceRef
     && binding.sourceCommit === plan.sourceCommit && binding.sourceStrategy === plan.sourceStrategy
+    && binding.sparseProfile === undefined
     && binding.sourceRefreshed === plan.sourceRefreshed
     && operationBodyHash(binding.remote) === operationBodyHash(plan.remote);
 }

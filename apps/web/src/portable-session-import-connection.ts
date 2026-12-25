@@ -2,7 +2,7 @@ import type { OperationApi } from "./model.js";
 
 export type PortableSessionImportApi = Pick<OperationApi,
   "inspectPortableSessionImport" | "unlockPortableSessionImport" | "cancelPortableSessionImport"
-  | "commitPortableSessionImport" | "retryPortableSessionActivation">;
+  | "commitPortableSessionImport" | "retryPortableSessionActivation"> & Partial<Pick<OperationApi, "probeTargetWorktree">>;
 
 export interface PortableSessionImportOwner {
   readonly key: string;
@@ -26,6 +26,9 @@ export function bindPortableSessionImportApi(source: PortableSessionImportApi | 
     return result;
   };
   return {
+    ...(source?.probeTargetWorktree && {
+      probeTargetWorktree: (targetId: string, signal?: AbortSignal) => checked(api => api.probeTargetWorktree!(targetId, signal))
+    }),
     inspectPortableSessionImport: async file => {
       check();
       const api = original(), draft = await api.inspectPortableSessionImport(file);

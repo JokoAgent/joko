@@ -117,6 +117,49 @@ async function createWorktreePrewarmFixture() {
 }
 
 describe("Provisional worktree precreation and discard reclamation", () => {
+  it("adopts only the original sparse profile after verifying the project and the precreated checkout", { timeout: 45_000 }, async () => {
+    const f = await createWorktreePrewarmFixture(), target = f.store.getTarget("target-git").descriptor;
+    await mkdir(join(f.repo, ".joko"));
+    for (const dir of ["src", "other"]) {
+      await mkdir(join(f.repo, dir));
+      await writeFile(join(f.repo, dir, "index.txt"), dir);
+    }
+    const configure = (dir: string) => writeFile(join(f.repo, ".joko", "worktree-profiles.json"),
+      JSON.stringify({ profiles: { code: { sparse_paths: [dir] } } }));
+    await configure("src");
+    await git(f.repo, "add", "."); await git(f.repo, "commit", "-m", "two scopes");
+    const { id, revision } = (await f.worktrees.sparseProfiles(target, {})).profiles[0]!;
+    const input = {
+      operationId: "prepare-scoped", connection: f.connection, targetId: target.id, title: "Scoped draft",
+      provisionalDraftId: "provisional_wt_sparse_01", providerId: f.model.providerId, modelId: f.model.modelId,
+      permissionMode: "ask" as const, planMode: false, fastMode: false,
+      worktree: { sourceRef: "main", refreshRemote: false, sparseProfile: { id, revision } }
+    };
+    const sessionId = (await f.host.createSession(input)).value.sessionId;
+    const binding = f.store.findSessionWorktree(sessionId)!;
+    expect(binding.sparseProfile).toEqual({ id, revision });
+    expect(await pathExists(join(binding.path, "other"))).toBe(false);
+    const adopt = { ...input, reuseProvisionalSessionId: sessionId };
+    await expect(f.host.createSession({ ...adopt, operationId: "adopt-scoped-as-full",
+      worktree: { sourceRef: "main", refreshRemote: false } })).rejects.toThrow("configuration changed");
+    await configure("other");
+    const changed = (await f.worktrees.sparseProfiles(target, {})).profiles[0]!.revision;
+    await expect(f.host.createSession({ ...adopt, operationId: "adopt-different-profile",
+      worktree: { ...input.worktree, sparseProfile: { id, revision: changed } } })).rejects.toThrow("configuration changed");
+    await expect(f.host.createSession({ ...adopt, operationId: "adopt-stale-profile" })).rejects.toThrow();
+    expect(readProvisionalSession(f.store, sessionId)?.draftId).toBe(input.provisionalDraftId);
+    await configure("src");
+    await git(binding.path, "sparse-checkout", "add", "other");
+    await expect(f.host.createSession({ ...adopt, operationId: "adopt-changed-checkout" })).rejects.toThrow();
+    await git(binding.path, "sparse-checkout", "set", "--cone", "src");
+    const result = await f.host.createSession({ ...adopt, operationId: "adopt-scoped" });
+    expect(result.value.sessionId).toBe(sessionId);
+    expect(f.adapter.creations).toBe(1);
+    expect(readProvisionalSession(f.store, sessionId)).toBeUndefined();
+    expect(f.store.findSessionWorktree(sessionId)).toEqual(binding);
+    expect(await pathExists(join(binding.path, "other"))).toBe(false);
+  });
+
   it("precreates an isolated worktree before first input and adopts it without creating a second worktree", { timeout: 30_000 }, async () => {
     const f = await createWorktreePrewarmFixture();
     const input = {

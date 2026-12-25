@@ -54,7 +54,8 @@ describe("OperationalStore", () => {
     ["with composer drafts", additiveSchemaBaselines.beforeMemoryRepositories, true, false, false, false],
     ["with repository memory", additiveSchemaBaselines.beforeNewComposer, true, true, false, false],
     ["with new composer drafts", additiveSchemaBaselines.beforeMessagingNotificationOrigins, true, true, true, false],
-    ["with messaging receipts", additiveSchemaBaselines.beforeSessionCreationLookup, true, true, true, true]
+    ["with messaging receipts", additiveSchemaBaselines.beforeSessionCreationLookup, true, true, true, true],
+    ["with task lookup", additiveSchemaBaselines.beforeSparseProfiles, true, true, true, true]
   ] as const)("upgrades the %s baseline without changing existing memory or draft data", (_name, baseline, hasDrafts, hasRepositories, hasNewComposer, hasMessagingReceipts) => {
     const f = createFixture(), file = f.store.filePath;
     const fields = { targetId: "target-1", kind: "project" as const, slug: "release", title: "Release", description: "Checklist", body: "Original" };
@@ -63,7 +64,8 @@ describe("OperationalStore", () => {
     const draft = hasDrafts ? f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42)) : undefined;
     f.store.close();
     const old = new DatabaseSync(file);
-    old.exec("DROP INDEX operations_session_creation_idx");
+    old.exec("DROP TABLE session_worktree_sparse_profiles");
+    if (baseline !== additiveSchemaBaselines.beforeSparseProfiles) old.exec("DROP INDEX operations_session_creation_idx");
     if (!hasMessagingReceipts) old.exec("DROP TABLE messaging_notification_replies; DROP TABLE messaging_notification_origins");
     if (!hasNewComposer) old.exec("DROP TABLE new_composer_drafts");
     if (!hasRepositories) old.exec("DROP TABLE maker_memory_repository_entries");
@@ -1512,10 +1514,13 @@ describe("OperationalStore", () => {
     }
   });
 
-  it("persists one isolated workspace binding per Session and updates only its lifecycle state", () => {
-    const { store } = createFixture();
+  it.each([undefined, { id: "mobile", revision: "c".repeat(64) }, { id: "@inherited", revision: "d".repeat(64) }])(
+    "persists one isolated workspace binding per Session with sparse profile %j and updates only its lifecycle state", sparseProfile => {
+    const f = createFixture();
+    const { store } = f;
     const source = store.getSession("session-1").descriptor;
     const worktree = {
+      ...(sparseProfile && { sparseProfile }),
       leaseId: "lease-isolated-1",
       workspaceId: "workspace-isolated-1",
       path: "D:/managed/worktrees/slot-1",
@@ -1539,6 +1544,15 @@ describe("OperationalStore", () => {
     });
 
     expect(created.descriptor.worktree).toEqual(worktree);
+    if (sparseProfile) {
+      for (const invalid of [{ ...sparseProfile, id: "../full" }, { ...sparseProfile, revision: "invalid" }, { ...sparseProfile, paths: ["."] }]) {
+        expect(() => store.createSession({
+          ...source, id: "invalid-scope", binding: { opaqueRef: "native/invalid.jsonl", generation: 0 },
+          worktree: { ...worktree, workspaceId: "other", leaseId: "other", sparseProfile: invalid }
+        })).toThrow(/sparse profile/i);
+        expect(store.findSessionWorktree("invalid-scope")).toBeUndefined();
+      }
+    }
     expect(store.listSessions({ includeArchived: true }).find((item) => item.descriptor.id === created.descriptor.id)
       ?.descriptor.worktree).toEqual(worktree);
     expect(store.findSessionWorktree(created.descriptor.id)).toEqual(worktree);
@@ -1557,6 +1571,10 @@ describe("OperationalStore", () => {
       createdAt: 5,
       updatedAt: 5
     })).toThrow();
+    const file = store.filePath;
+    store.close();
+    f.replaceStore(new OperationalStore(file));
+    expect(f.store.findSessionWorktree(created.descriptor.id)).toEqual({ ...worktree, state: "preserved", updatedAt: 4 });
   });
 
   it("round-trips and revision-fences the private Session append prompt", () => {

@@ -13,6 +13,10 @@ import type {
   PortableSessionImportResultView,
   PortableSessionTargetOption
 } from "../model.js";
+import type { TargetWorktreeProbeView, WorktreeSparseCatalog, WorktreeSparseProfileSelection } from "../model.js";
+import { resolveSparseProfile, sparseProfileUnavailable } from "../worktree-sparse-profile.js";
+import { WorktreeProfileField } from "./WorktreeProfileField.js";
+import type { Translator } from "./types.js";
 import { Button, IconButton, Modal, cx, CheckboxControl, SelectControl } from "./ui.js";
 import "./PortableSessionDialogs.css";
 
@@ -231,6 +235,8 @@ export function PortableSessionImportDialog({
   labels,
   targets,
   defaultTargetId,
+  probeTargetWorktree,
+  t,
   executionForTarget,
   onClose,
   onInspect,
@@ -245,6 +251,8 @@ export function PortableSessionImportDialog({
   readonly labels: PortableSessionDialogLabels;
   readonly targets: readonly PortableSessionTargetOption[];
   readonly defaultTargetId?: string;
+  readonly probeTargetWorktree?: (targetId: string, signal?: AbortSignal) => Promise<TargetWorktreeProbeView>;
+  readonly t?: Translator;
   readonly executionForTarget: (targetId: string) => PortableSessionExecutionSelection | undefined;
   readonly onClose: () => void;
   readonly onInspect: (file: File) => Promise<PortableSessionImportDraftView>;
@@ -256,6 +264,7 @@ export function PortableSessionImportDialog({
     readonly execution: PortableSessionExecutionSelection;
     readonly overwrite: boolean;
     readonly useWorktree: boolean;
+    readonly worktreeSparseProfile?: WorktreeSparseProfileSelection;
   }) => Promise<PortableSessionImportResultView>;
   readonly onRetryActivation: (sessionId: string) => Promise<PortableSessionActivationResultView>;
   readonly onOpenTask: (sessionId: string) => void;
@@ -268,6 +277,14 @@ export function PortableSessionImportDialog({
   const [targetId, setTargetId] = useState("");
   const [conflictTargetId, setConflictTargetId] = useState<string>();
   const [useWorktree, setUseWorktree] = useState(false);
+  const [probeRevision, retryProbe] = useState(0);
+  const [scope, setScope] = useState<{
+    readonly targetId: string;
+    readonly catalog?: WorktreeSparseCatalog;
+    readonly value?: WorktreeSparseProfileSelection | null;
+    readonly failed?: boolean;
+    readonly pending?: boolean;
+  }>();
   const [result, setResult] = useState<PortableSessionImportResultView>();
   const [error, setError] = useState<string>();
   const [inspecting, setInspecting] = useState(false);
@@ -290,6 +307,29 @@ export function PortableSessionImportDialog({
   const busy = inspecting || unlocking || retryingActivation || step === "committing";
   const selectedTarget = availableTargets.find(target => target.id === targetId);
   const selectedExecution = selectedTarget === undefined ? undefined : executionForTarget(selectedTarget.id);
+  const isolated = preview?.workspaceKind === "project" && selectedTarget?.worktreeSupported === true && useWorktree;
+  const needsProbe = open && isolated && !!probeTargetWorktree;
+  const currentScope = needsProbe && scope?.targetId === targetId ? scope : undefined;
+  const scopeReady = !needsProbe || !!currentScope && !currentScope.pending && !currentScope.failed
+    && !sparseProfileUnavailable(currentScope.catalog, currentScope.value);
+  useEffect(() => {
+    if (!needsProbe || !probeTargetWorktree) { setScope(undefined); return; }
+    const abort = new AbortController();
+    setScope(previous => previous?.targetId === targetId ? { ...previous, pending: true } : undefined);
+    void probeTargetWorktree(targetId, abort.signal).then(result => {
+      if (abort.signal.aborted) return;
+      if (result.targetId !== targetId || result.eligibility !== "eligible") {
+        setScope(previous => ({ targetId, failed: true, value: previous?.targetId === targetId ? previous.value : undefined }));
+        return;
+      }
+      setScope(previous => ({ targetId, catalog: result.sparseProfiles,
+        value: resolveSparseProfile(result.sparseProfiles, previous?.targetId === targetId ? previous.value : undefined) }));
+    }).catch(() => {
+      if (!abort.signal.aborted) setScope(previous => ({ targetId, failed: true,
+        value: previous?.targetId === targetId ? previous.value : undefined }));
+    });
+    return () => abort.abort();
+  }, [needsProbe, targetId, probeTargetWorktree, probeRevision]);
 
   useLayoutEffect(() => {
     lifecycleRef.current += 1;
@@ -413,7 +453,7 @@ export function PortableSessionImportDialog({
     }
   };
   const commit = async (overwrite: boolean): Promise<void> => {
-    if (draft === undefined || targetId === "" || selectedExecution === undefined || (overwrite && conflictTargetId !== targetId)) return;
+    if (!scopeReady || draft === undefined || targetId === "" || selectedExecution === undefined || (overwrite && conflictTargetId !== targetId)) return;
     const lifecycle = lifecycleRef.current;
     setStep("committing");
     setError(undefined);
@@ -423,7 +463,8 @@ export function PortableSessionImportDialog({
         targetId,
         execution: selectedExecution,
         overwrite,
-        useWorktree: preview?.workspaceKind === "project" && selectedTarget?.worktreeSupported === true && useWorktree
+        useWorktree: isolated,
+        ...(currentScope?.value && { worktreeSparseProfile: currentScope.value })
       });
       if (lifecycle !== lifecycleRef.current || !openRef.current) return;
       liveDraftRef.current = undefined;
@@ -467,7 +508,7 @@ export function PortableSessionImportDialog({
     }
   };
 
-  const canCommit = preview !== undefined && targetId !== "" && selectedExecution !== undefined;
+  const canCommit = scopeReady && preview !== undefined && targetId !== "" && selectedExecution !== undefined;
   const waitingForInitialInspection = step === "picking" && initialFile !== undefined && error === undefined;
   return <Modal
     open={open && !waitingForInitialInspection}
@@ -539,6 +580,13 @@ export function PortableSessionImportDialog({
           <CheckboxControl checked={useWorktree} disabled={step === "committing"} onChange={(event) => setUseWorktree(event.target.checked)} />
           <span><strong>{labels.createWorktree}</strong><small>{labels.createWorktreeHint}</small></span>
         </label>}
+        {needsProbe && t && (!currentScope || currentScope.pending ? <p role="status">{t("worktree.checking")}</p>
+          : currentScope.failed ? <div className="new-task-worktree__recovery" role="alert">
+            <p className="inline-error">{t("worktree.ineligible.unavailable")}</p>
+            <button type="button" disabled={busy} onClick={() => retryProbe(n => n + 1)}>{t("worktree.retry")}</button>
+          </div> : <WorktreeProfileField t={t} catalog={currentScope.catalog} value={currentScope.value}
+            disabled={busy} onRetry={() => retryProbe(n => n + 1)}
+            onChange={value => setScope({ ...currentScope, value })} />)}
       </>}
 
       {step === "conflict" && <div className="portable-session-conflict"><strong>{labels.conflictTitle}</strong><p>{labels.conflictBody}</p></div>}

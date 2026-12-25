@@ -908,6 +908,8 @@ export interface SessionWorktreeBinding {
   readonly sourceCommit: string;
   readonly sourceStrategy: SessionWorktreeSourceStrategy;
   readonly sourceRefreshed: boolean;
+  /** Exact service-owned checkout scope, including an inherited Git cone. */
+  readonly sparseProfile?: { readonly id: string; readonly revision: string };
   readonly sourceRemote?: string;
   /** Stable remote checkout authority. Absent only for a service-node checkout. */
   readonly remote?: {
