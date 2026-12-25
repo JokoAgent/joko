@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, open, realpath, stat } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import { lstat, open, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 import type { PersistedEvent } from "@joko/store";
@@ -22,6 +23,8 @@ const GIT_TIMEOUT_MS = 10_000;
 const GIT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const MAX_ADDITIONAL_REPO_PATCH_CHARS = 250_000;
 const MAX_UNTRACKED_PATCH_BYTES = 64 * 1024;
+const MAX_ADDITIONAL_CONTENT_BYTES = 512 * 1024 * 1024;
+const DIFF_ARGS = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--submodule=short"];
 
 const EDIT_TOOL_NAMES = new Set([
   "Edit", "Write", "MultiEdit", "NotebookEdit",
@@ -221,7 +224,7 @@ export async function reviewRepositoryChangedSince(
   const threshold = since - CLOCK_SKEW_MS;
   const paths = (repo.workspace?.diffs ?? []).map((item) => item.relativePath);
   for (const relativePath of paths.slice(0, MAX_MTIME_PROBES)) {
-    const info = await stat(resolve(repoRoot, relativePath)).catch(() => null);
+    const info = await lstat(resolve(repoRoot, relativePath)).catch(() => null);
     if (info && info.mtimeMs >= threshold) return true;
   }
   if (repo.branch && repo.branch.fileCount > 0) {
@@ -240,6 +243,7 @@ export async function loadAdditionalReviewRepositories(input: {
   readonly primaryRoot: string;
   readonly allowedRoots: readonly string[];
   readonly touchedDirs: readonly ReviewTouchedDir[];
+  readonly assertCurrent?: () => void;
   readonly resolveRepoRoot?: (dir: string) => Promise<string | null>;
   readonly changedSince?: (repoRoot: string, repo: Pick<LoadedAdditionalReviewRepository, "workspace" | "branch">, since: number | null) => Promise<boolean>;
 }): Promise<AdditionalReviewRepositoriesResult> {
@@ -254,10 +258,16 @@ export async function loadAdditionalReviewRepositories(input: {
   const isAuthorizedRoot = (repoRoot: string): boolean =>
     authorizedRoots.some((root) => isWithinDirectory(root, repoRoot));
 
-  const usableDirs = input.touchedDirs.filter((touched) => !isSensitiveAbsoluteDir(touched.dir));
+  const declaredRoots = [input.primaryRoot, ...input.allowedRoots, ...authorizedRoots];
+  const usableDirs = input.touchedDirs.filter(({ dir }) =>
+    declaredRoots.some(root => isWithinDirectory(root, dir)) && !isSensitiveAbsoluteDir(dir));
   const candidates = new Map<string, CandidateRoot>();
   for (const touched of usableDirs.slice(0, MAX_RESOLVED_TASK_DIRS)) {
-    const root = await resolveRoot(touched.dir);
+    const dir = await realpath(touched.dir).catch(() => undefined);
+    if (!dir || !isAuthorizedRoot(dir) || isSensitiveAbsoluteDir(dir)) continue;
+    input.assertCurrent?.();
+    const root = await resolveRoot(dir);
+    input.assertCurrent?.();
     if (!root) continue;
     const canonicalRoot = await realpath(root).catch(() => resolve(root));
     if (canonicalRoot === primary || isSensitiveAbsoluteDir(canonicalRoot) || !isAuthorizedRoot(canonicalRoot)) continue;
@@ -274,6 +284,7 @@ export async function loadAdditionalReviewRepositories(input: {
 
   const repos: LoadedAdditionalReviewRepository[] = [];
   const skipped: SkippedAdditionalReviewRepository[] = [];
+  const content = { bytes: MAX_ADDITIONAL_CONTENT_BYTES, files: MAX_REVIEW_SOURCE_DIFFS };
   let labelIndex = 0;
   for (const candidate of candidates.values()) {
     const label = safeAdditionalRepoLabel(candidate.root, primary, labelIndex++);
@@ -281,8 +292,9 @@ export async function loadAdditionalReviewRepositories(input: {
       skipped.push({ label, reason: "limit" });
       continue;
     }
+    input.assertCurrent?.();
     try {
-      const loaded = await captureAdditionalRepository(candidate.root, label);
+      const loaded = await captureAdditionalRepository(candidate.root, label, content);
       if (!loaded || !additionalRepositoryHasChanges(loaded)) continue;
       if (!candidate.edited && !(await changedSince(candidate.root, loaded, candidate.firstSeenAt))) continue;
       repos.push(loaded);
@@ -291,6 +303,7 @@ export async function loadAdditionalReviewRepositories(input: {
     }
   }
 
+  input.assertCurrent?.();
   return {
     repos,
     skipped,
@@ -298,7 +311,10 @@ export async function loadAdditionalReviewRepositories(input: {
   };
 }
 
-async function captureAdditionalRepository(repoRoot: string, label: string): Promise<LoadedAdditionalReviewRepository | null> {
+interface ContentBudget { bytes: number; files: number }
+
+async function captureAdditionalRepository(repoRoot: string, label: string, content: ContentBudget): Promise<LoadedAdditionalReviewRepository | null> {
+  if (relative(repoRoot, await realpath(repoRoot)) !== "") throw new Error("The additional Review repository changed.");
   const statusResult = await runGit(repoRoot, ["status", "--porcelain=v1", "-z", "-uall"]);
   const entries = parsePorcelainStatus(statusResult.stdout);
   const headResult = await runGit(repoRoot, ["rev-parse", "--verify", "HEAD^{commit}"], [0, 128]);
@@ -306,10 +322,8 @@ async function captureAdditionalRepository(repoRoot: string, label: string): Pro
     ? headResult.stdout.trim()
     : null;
 
-  const stagedResult = headOid !== null
-    ? await runGit(repoRoot, ["diff", "--cached", "--no-color", "--no-ext-diff"])
-    : await runGit(repoRoot, ["diff", "--cached", "--no-color", "--no-ext-diff"], [0, 128]);
-  const unstagedResult = await runGit(repoRoot, ["diff", "--no-color", "--no-ext-diff"]);
+  const stagedResult = await runGit(repoRoot, [...DIFF_ARGS, "--cached"], headOid === null ? [0, 128] : [0]);
+  const unstagedResult = await runGit(repoRoot, DIFF_ARGS);
 
   const budget = { remaining: MAX_ADDITIONAL_REPO_PATCH_CHARS };
   let branch: ReviewSourceBranchEvidence | null = null;
@@ -324,7 +338,7 @@ async function captureAdditionalRepository(repoRoot: string, label: string): Pro
       if (mergeBaseResult.exitCode === 0 && /^[0-9a-f]{40,64}$/iu.test(mergeBaseResult.stdout.trim())) {
         mergeBaseOid = mergeBaseResult.stdout.trim();
         if (mergeBaseOid !== headOid) {
-          const branchDiffResult = await runGit(repoRoot, ["diff", "--no-color", "--no-ext-diff", mergeBaseOid, headOid]);
+          const branchDiffResult = await runGit(repoRoot, [...DIFF_ARGS, mergeBaseOid, headOid]);
           const branchBudget = { remaining: entries.length > 0 ? Math.floor(budget.remaining / 2) : budget.remaining };
           const branchDiffs = parseUnifiedDiffs(branchDiffResult.stdout, "branch", branchBudget);
           budget.remaining -= (entries.length > 0 ? Math.floor(MAX_ADDITIONAL_REPO_PATCH_CHARS / 2) : MAX_ADDITIONAL_REPO_PATCH_CHARS) - branchBudget.remaining;
@@ -345,14 +359,14 @@ async function captureAdditionalRepository(repoRoot: string, label: string): Pro
     ...parseUnifiedDiffs(unstagedResult.stdout, "unstaged", budget)
   ];
   const seenPaths = new Set(diffs.map((item) => item.relativePath));
+  const untrackedContent: [string, string][] = [];
   for (const entry of entries) {
-    if (diffs.length >= MAX_REVIEW_SOURCE_DIFFS) break;
+    if (entry.index !== "?" || entry.worktree !== "?" || entry.path.endsWith("/")) continue;
     if (isSensitiveReviewPath(entry.path) || seenPaths.has(entry.path)) continue;
-    if (entry.index === "?" && entry.worktree === "?") {
-      const untracked = await readUntrackedPreview(repoRoot, entry.path, budget);
-      diffs.push(untracked);
-      seenPaths.add(entry.path);
-    }
+    const { diff, identity } = await readUntrackedPreview(repoRoot, entry.path, budget, content);
+    untrackedContent.push([entry.path, identity]);
+    if (diffs.length < MAX_REVIEW_SOURCE_DIFFS) diffs.push(diff);
+    seenPaths.add(entry.path);
   }
 
   const dirty = entries.length > 0;
@@ -370,6 +384,7 @@ async function captureAdditionalRepository(repoRoot: string, label: string): Pro
     entries,
     stagedSha: sha256(stagedResult.stdout),
     unstagedSha: sha256(unstagedResult.stdout),
+    ...(untrackedContent.length && { untrackedContent }),
     baseOid,
     mergeBaseOid
   }));
@@ -425,9 +440,9 @@ function parsePorcelainStatus(stdout: string): readonly PorcelainEntry[] {
     if (!token || token.length < 4) continue;
     const index = token[0]!;
     const worktree = token[1]!;
-    const filePath = token.slice(3).replace(/\\/gu, "/");
+    const filePath = token.slice(3);
     if (index === "R" || index === "C" || worktree === "R" || worktree === "C") {
-      const originalPath = (tokens[i + 1] ?? "").replace(/\\/gu, "/");
+      const originalPath = tokens[i + 1] ?? "";
       i += 1;
       entries.push({ index, worktree, path: filePath, ...(originalPath ? { originalPath } : {}) });
     } else {
@@ -453,6 +468,7 @@ function parseUnifiedDiffs(
     const relativePath = parsedPaths.path.replace(/\\/gu, "/");
     if (isSensitiveReviewPath(relativePath)) continue;
     const oldRelativePath = parsedPaths.oldPath?.replace(/\\/gu, "/");
+    if (oldRelativePath && isSensitiveReviewPath(oldRelativePath)) continue;
     const binary = block.includes("Binary files ") || block.includes("GIT binary patch");
     let additions = 0;
     let deletions = 0;
@@ -482,36 +498,61 @@ function parseUnifiedDiffs(
   return result;
 }
 
+function sameFile(left: BigIntStats, right: BigIntStats): boolean {
+  return left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.nlink === right.nlink
+    && left.mode === right.mode && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+}
+
+// The patch budget limits what the reviewer sees. Freshness still depends on the
+// complete bytes, including binary files and content beyond the visible excerpt.
 async function readUntrackedPreview(
   repoRoot: string,
   relativePath: string,
-  budget: { remaining: number }
-): Promise<ReviewSourceDiffEvidence> {
+  budget: { remaining: number },
+  content: ContentBudget
+): Promise<{ diff: ReviewSourceDiffEvidence; identity: string }> {
   const fullPath = resolve(repoRoot, relativePath);
-  const info = await lstat(fullPath).catch(() => null);
-  if (!info || info.isSymbolicLink() || !info.isFile()) {
-    return { relativePath, source: "unstaged", status: "untracked", additions: 0, deletions: 0, binary: true };
+  const placeholder: ReviewSourceDiffEvidence = { relativePath, source: "unstaged", status: "untracked", additions: 0, deletions: 0 };
+  const changed = () => new Error("An additional Review file changed during capture.");
+  if (--content.files < 0 || !isWithinDirectory(repoRoot, fullPath)
+    || relative(dirname(fullPath), await realpath(dirname(fullPath))) !== "") throw changed();
+  const before = await lstat(fullPath, { bigint: true });
+  if (before.isSymbolicLink()) {
+    const target = await readlink(fullPath, { encoding: "buffer" });
+    if (!sameFile(before, await lstat(fullPath, { bigint: true }))) throw changed();
+    return { diff: { ...placeholder, binary: true }, identity: "link:" + createHash("sha256").update(target).digest("hex") };
   }
-  if (info.size > MAX_UNTRACKED_PATCH_BYTES || budget.remaining <= 0) {
-    return { relativePath, source: "unstaged", status: "untracked", additions: 0, deletions: 0 };
+  if (!before.isFile() || before.nlink !== 1n) {
+    return { diff: { ...placeholder, binary: true }, identity: "unavailable" };
   }
-  const handle = await open(fullPath, "r").catch(() => null);
-  if (!handle) return { relativePath, source: "unstaged", status: "untracked", additions: 0, deletions: 0 };
+  if (before.size > BigInt(content.bytes)) throw new Error("Additional Review content exceeded its byte limit.");
+  const length = Number(before.size);
+  content.bytes -= length;
+  const handle = await open(fullPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
-    const buffer = Buffer.alloc(Math.min(info.size, MAX_UNTRACKED_PATCH_BYTES));
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    const slice = buffer.subarray(0, bytesRead);
-    if (slice.includes(0)) {
-      return { relativePath, source: "unstaged", status: "untracked", additions: 0, deletions: 0, binary: true };
+    if (!sameFile(before, await handle.stat({ bigint: true }))) throw changed();
+    const hash = createHash("sha256");
+    const buffer = Buffer.alloc(Math.min(length, 256 * 1024));
+    let offset = 0;
+    while (offset < length) {
+      const start = length <= buffer.length ? offset : 0;
+      const { bytesRead } = await handle.read(buffer, start, Math.min(buffer.length - start, length - offset), offset);
+      if (bytesRead === 0) throw changed();
+      hash.update(buffer.subarray(start, start + bytesRead));
+      offset += bytesRead;
     }
-    const text = slice.toString("utf8");
-    const lines = text.split(/\r?\n/u);
+    if (!sameFile(before, await handle.stat({ bigint: true })) || !sameFile(before, await lstat(fullPath, { bigint: true }))
+      || relative(fullPath, await realpath(fullPath)) !== "") throw changed();
+    const identity = hash.digest("hex");
+    if (length > MAX_UNTRACKED_PATCH_BYTES || budget.remaining <= 0) return { diff: placeholder, identity };
+    if (buffer.includes(0)) return { diff: { ...placeholder, binary: true }, identity };
+    const lines = buffer.toString("utf8").split(/\r?\n/u);
     const patch = `--- /dev/null\n+++ b/${relativePath}\n${lines.map((line) => `+${line}`).join("\n")}`;
     const bounded = patch.length <= budget.remaining ? patch : `${patch.slice(0, budget.remaining)}\n... (truncated)`;
     budget.remaining = Math.max(0, budget.remaining - bounded.length);
-    return { relativePath, source: "unstaged", status: "untracked", additions: lines.length, deletions: 0, patch: bounded };
+    return { diff: { ...placeholder, additions: lines.length, patch: bounded }, identity };
   } finally {
-    await handle.close().catch(() => undefined);
+    await handle.close();
   }
 }
 

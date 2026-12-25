@@ -218,39 +218,52 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
         throw new ReviewEvidenceCaptureError("source-changed", "The staged Review submodule changed during evidence capture.");
       }
     }
-    assertSourceIdle(this.#store, request.sourceSessionId);
-    const currentSource = this.#store.getSession(request.sourceSessionId);
-    if (currentSource.descriptor.deletedAt !== source.descriptor.deletedAt ||
-        currentSource.descriptor.archived !== source.descriptor.archived ||
-        currentSource.descriptor.targetId !== source.descriptor.targetId ||
-        currentSource.descriptor.binding.generation !== source.descriptor.binding.generation ||
-        currentSource.descriptor.binding.opaqueRef !== source.descriptor.binding.opaqueRef ||
-        currentSource.descriptor.binding.nativeSessionId !== source.descriptor.binding.nativeSessionId ||
-        this.#store.getTarget(target.descriptor.id).revision !== target.revision) {
-      throw new ReviewEvidenceCaptureError("source-changed", "Review source authority changed during evidence capture.");
-    }
-    const currentWorker = readWorkerWorkspaceBinding(this.#store, request.sourceSessionId);
-    if (JSON.stringify(currentWorker) !== JSON.stringify(worker) || currentSource.descriptor.worktree?.leaseId !== source.descriptor.worktree?.leaseId) {
-      throw new ReviewEvidenceCaptureError("source-changed", "The source task's workspace changed during evidence capture.");
-    }
-    if (worker || source.descriptor.worktree) {
+    const assertSourceCurrent = () => {
+      assertSourceIdle(this.#store, request.sourceSessionId);
+      const currentSource = this.#store.getSession(request.sourceSessionId);
+      if (currentSource.descriptor.deletedAt !== source.descriptor.deletedAt ||
+          currentSource.descriptor.archived !== source.descriptor.archived ||
+          currentSource.descriptor.targetId !== source.descriptor.targetId ||
+          currentSource.descriptor.binding.generation !== source.descriptor.binding.generation ||
+          currentSource.descriptor.binding.opaqueRef !== source.descriptor.binding.opaqueRef ||
+          currentSource.descriptor.binding.nativeSessionId !== source.descriptor.binding.nativeSessionId ||
+          this.#store.getTarget(target.descriptor.id).revision !== target.revision) {
+        throw new ReviewEvidenceCaptureError("source-changed", "Review source authority changed during evidence capture.");
+      }
+      const currentWorker = readWorkerWorkspaceBinding(this.#store, request.sourceSessionId);
+      if (JSON.stringify(currentWorker) !== JSON.stringify(worker) || currentSource.descriptor.worktree?.leaseId !== source.descriptor.worktree?.leaseId) {
+        throw new ReviewEvidenceCaptureError("source-changed", "The source task's workspace changed during evidence capture.");
+      }
       const current = exactWorkspaceRegistration(this.#store, currentSource.descriptor, target, this.#workspaces, currentWorker);
-      if (current.id !== registration.id || relative(current.root, registration.root) !== "") {
+      if (current.id !== registration.id || relative(current.root, registration.root) !== ""
+        || current.trusted !== registration.trusted || JSON.stringify(current.remote) !== JSON.stringify(registration.remote)) {
         throw new ReviewEvidenceCaptureError("source-changed", "The source workspace registration changed during evidence capture.");
       }
-    }
-    const additionalRepos = registration.trusted && registration.remote === undefined && target.descriptor.trusted
-      && !source.descriptor.remoteWorkspace && !target.descriptor.remoteWorkspace
+    };
+    assertSourceCurrent();
+    const localReview = registration.trusted && registration.remote === undefined && target.descriptor.trusted
+      && !source.descriptor.remoteWorkspace && !target.descriptor.remoteWorkspace;
+    const availableRoots = () => new Set([
+      ...this.#workspaces.listRegistrations().filter(item => item.trusted && !item.remote).map(item => item.root),
+      ...(this.#extraDirectories?.listForTarget(target.descriptor.id).map(item => item.path) ?? [])
+    ]);
+    const touchedDirs = localReview ? collectSessionTouchedDirs(events, registration.root) : [];
+    const allowedRoots = touchedDirs.length === 0 ? [] : [...availableRoots()].filter(
+      root => touchedDirs.some(touched => isWithinRoot(root, touched.dir))
+    );
+    const assertAdditionalAccess = () => {
+      assertSourceCurrent();
+      const current = availableRoots();
+      if (allowedRoots.some(root => !current.has(root))) {
+        throw new ReviewEvidenceCaptureError("source-changed", "Additional Review access changed during evidence capture.");
+      }
+    };
+    const additionalRepos = touchedDirs.length > 0
       ? await loadAdditionalReviewRepositories({
           primaryRoot: registration.root,
-          allowedRoots: [
-            registration.root,
-            ...this.#workspaces.listRegistrations()
-              .filter((item) => item.trusted && item.remote === undefined)
-              .map((item) => item.root),
-            ...(this.#extraDirectories?.listForTarget(target.descriptor.id).map((item) => item.path) ?? [])
-          ],
-          touchedDirs: collectSessionTouchedDirs(events, registration.root),
+          allowedRoots,
+          assertCurrent: assertAdditionalAccess,
+          touchedDirs,
           ...(this.#resolveAdditionalRepoRoot === undefined ? {} : { resolveRepoRoot: this.#resolveAdditionalRepoRoot }),
           ...(this.#additionalRepoChangedSince === undefined ? {} : { changedSince: this.#additionalRepoChangedSince })
         })

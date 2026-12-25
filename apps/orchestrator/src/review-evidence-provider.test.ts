@@ -26,6 +26,27 @@ const cleanups: Array<() => void> = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((cleanup) => cleanup()));
 
 describe("DurableReviewEvidenceProvider", () => {
+  it("discards additional Review evidence when a directory grant is revoked during discovery", async () => {
+    const { store, root, directory } = setup();
+    const extra = path.join(directory, "extra");
+    mkdirSync(extra);
+    store.appendEvent({
+      backendId: "pi", targetId: "workspace", sessionId: "source", generation: 1, traceId: "addition",
+      payload: { type: "tool_start", callId: "edit", name: "Edit", input: JSON.stringify({ file_path: path.join(extra, "local.ts") }) }
+    });
+    let granted = true;
+    const provider = new DurableReviewEvidenceProvider({
+      store,
+      workspaces: workspaceStub(root, cleanGit(), cleanDiff()) as unknown as WorkspaceService,
+      workspaceChanges: { listChangeSets: async () => [] } as unknown as WorkspaceChangeSetService,
+      artifacts: {} as ArtifactStore,
+      extraDirectories: { listForTarget: () => granted ? [{ path: extra }] : [] },
+      resolveAdditionalRepoRoot: async dir => { granted = false; return dir; }
+    });
+    await expect(provider.capture(request())).rejects.toMatchObject({ code: "source-changed" });
+    expect(granted).toBe(false);
+  });
+
   it.each([
     ["报告.txt", /^diff --git "a\/\\[0-7]{3}.*\n[\s\S]*\n-old\n\+new\n$/u],
     ["report#1.txt", /^diff --git a\/report#1\.txt b\/report#1\.txt\n[\s\S]*\n-old\n\+new\n$/u]

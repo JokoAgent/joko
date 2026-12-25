@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,7 @@ import {
   type ReviewRuntimeOutcome
 } from "./review-coordinator.js";
 import { buildReviewEvidence, compareReviewFreshness } from "./review-evidence.js";
+import { loadAdditionalReviewRepositories } from "./review-additional-repositories.js";
 import { DurableReviewEvidenceProvider } from "./review-evidence-provider.js";
 import { splitReviewFindingsMarker } from "./review-findings-marker.js";
 import { buildReviewPrompt } from "./review-prompt.js";
@@ -269,6 +270,58 @@ describe("review findings marker and additional repositories (D4-4A13)", () => {
       failureCode: "no-visible-result"
     });
   });
+
+  it("seals untracked additional Review content even when the path, size, status and visible patch limits do not change", async () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-review-content-"));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const dir = join(root, "sub");
+    initRepo(dir, { "main.ts": "original\n" });
+    const capture = async () => {
+      const { repos } = await loadAdditionalReviewRepositories({
+        primaryRoot: root, allowedRoots: [], touchedDirs: [{ dir, edited: true, firstSeenAt: null }]
+      });
+      expect(repos).toHaveLength(1);
+      return repos[0]!;
+    };
+    const text = join(dir, "new.ts"), large = join(dir, "large.txt"), binary = join(dir, "image.bin");
+    writeFileSync(text, "first\n");
+    writeFileSync(binary, Buffer.from([0, 1, 2]));
+    writeFileSync(large, "a".repeat(90_000));
+    const first = await capture();
+    expect(first.workspace?.diffs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ relativePath: "new.ts", patch: expect.stringContaining("+first") }),
+      expect.objectContaining({ relativePath: "image.bin", binary: true })
+    ]));
+    expect(first.workspace?.diffs.find(item => item.relativePath === "large.txt")?.patch).toBeUndefined();
+    const revision = async () => (await capture()).git.worktreeRevision;
+    expect(await revision()).toBe(first.git.worktreeRevision);
+    writeFileSync(text, "other\n");
+    const next = await revision();
+    expect(next).not.toBe(first.git.worktreeRevision);
+    writeFileSync(binary, Buffer.from([0, 1, 3]));
+    const last = await revision();
+    expect(last).not.toBe(next);
+    writeFileSync(large, "a".repeat(89_999) + "b");
+    expect(await revision()).not.toBe(last);
+  }, 60_000);
+
+  it("does not read additional Review data through hard links or probe unauthorized task directories", async () => {
+    const root = mkdtempSync(join(tmpdir(), "joko-review-bounds-"));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const primaryRoot = join(root, "primary"), dir = join(primaryRoot, "sub");
+    initRepo(dir, { "main.ts": "original\n" });
+    writeFileSync(join(root, "private.txt"), "hidden outside material\n");
+    linkSync(join(root, "private.txt"), join(dir, "alias.txt"));
+    writeFileSync(join(dir, "ok.ts"), "visible edit\n");
+    const probed: string[] = [];
+    const result = await loadAdditionalReviewRepositories({
+      primaryRoot, allowedRoots: [], touchedDirs: [dir, root].map(dir => ({ dir, edited: true, firstSeenAt: null })),
+      resolveRepoRoot: async candidate => { probed.push(candidate); return candidate; }
+    });
+    expect(probed).toEqual([realpathSync(dir)]);
+    expect(JSON.stringify(result)).not.toContain("hidden outside material");
+    expect(JSON.stringify(result)).toContain("visible edit");
+  }, 30_000);
 
   it("collects bounded additional Git repositories up to 4, enforces trust & freshness boundaries, and omits raw host paths", async () => {
     const baseDir = mkdtempSync(join(tmpdir(), "joko-review-multi-repo-"));
