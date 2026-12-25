@@ -1160,6 +1160,39 @@ describe("public computer automation surface", () => {
     } finally { await provider.closeAll(); }
   });
 
+  it("checks paste shortcuts as text entry before direct and batched input, and keeps copy available", async () => {
+    const connection = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true, effect: "confirmed" } }) });
+    const check = vi.fn(async () => true);
+    const provider = new UndecoratedComputerToolProvider({
+      platform: "darwin", checkSecureInputTarget: check, connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("pasting");
+    const target = { pid: 7, window_id: 2 };
+    try {
+      for (const [tool, args] of [
+        ["hotkey", { keys: ["command", "V"] }],
+        ["hotkey", { keys: ["ctrl", "Shift", "v"] }],
+        ["press_key", { key: "v", modifiers: ["control"] }],
+        ["press_key", { key: "Insert", modifiers: ["Shift"] }],
+        ["press_key", { key: "Cmd+V" }]
+      ] as const) {
+        await expect(provider.callTool(fence, tool, { ...target, ...args })).resolves.toMatchObject({
+          isError: true, structuredContent: { errorCode: "SECURE_FIELD" }
+        });
+      }
+      const result = await provider.callTool(fence, "run_steps", { ...target, steps: [
+        { tool: "hotkey", args: { keys: ["cmd", "c"] } },
+        { tool: "hotkey", args: { keys: ["shift", "insert"] } },
+        { tool: "press_key", args: { key: "return" } }
+      ] });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.structuredContent)).toContain("SECURE_FIELD");
+      expect(check).toHaveBeenCalledTimes(6);
+      expect(connection.callRequests).toEqual([expect.objectContaining({ name: "hotkey",
+        arguments: expect.objectContaining({ keys: ["cmd", "c"] }) })]);
+    } finally { await provider.closeAll(); }
+  });
+
   it("stops later typing chunks when the macOS focus becomes a password field", async () => {
     const check = vi.fn(async () => true).mockResolvedValueOnce(false);
     const connection = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true, inserted: 400 } }) });

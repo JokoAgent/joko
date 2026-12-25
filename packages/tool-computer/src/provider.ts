@@ -289,19 +289,23 @@ function canonicalHotkeyTokens(keys: readonly string[]): readonly string[] {
   return [...tokens].sort();
 }
 
-export function blockedSessionHotkey(
-  name: string,
-  arguments_: Readonly<Record<string, unknown>>
-): string | undefined {
+function shortcutKeys(name: string, arguments_: Readonly<Record<string, unknown>>): readonly string[] {
   const rawKeys = name === "hotkey"
     ? arguments_["keys"]
     : name === "press_key" && typeof arguments_["key"] === "string"
       ? [...(Array.isArray(arguments_["modifiers"]) ? arguments_["modifiers"] : []), arguments_["key"]]
       : undefined;
   if (!Array.isArray(rawKeys) || rawKeys.length === 0 || !rawKeys.every((key): key is string => typeof key === "string")) {
-    return undefined;
+    return [];
   }
-  const tokens = canonicalHotkeyTokens(rawKeys);
+  return canonicalHotkeyTokens(rawKeys);
+}
+
+export function blockedSessionHotkey(
+  name: string,
+  arguments_: Readonly<Record<string, unknown>>
+): string | undefined {
+  const tokens = shortcutKeys(name, arguments_);
   if (tokens.length < 2) return undefined;
   const chord = tokens.join("+");
   if (EXACT_BLOCKED_HOTKEY_CHORDS.has(chord)) return chord;
@@ -4075,9 +4079,10 @@ const KEY_MODIFIER_ALIASES: Readonly<Record<string, string>> = {
 };
 
 function isTextEntryStep(name: ComputerPublicToolName, arguments_: Readonly<Record<string, unknown>>): boolean {
-  return name === "type_text"
-    || name === "set_value"
-    || (name === "press_key" && isPrintableKeyPress(arguments_));
+  if (name === "type_text" || name === "set_value" || (name === "press_key" && isPrintableKeyPress(arguments_))) return true;
+  const keys = shortcutKeys(name, arguments_);
+  return (keys.includes("v") && (keys.includes("cmd") || keys.includes("ctrl")))
+    || (keys.includes("insert") && keys.includes("shift"));
 }
 
 function isPrintableKeyPress(arguments_: Readonly<Record<string, unknown>>): boolean {
