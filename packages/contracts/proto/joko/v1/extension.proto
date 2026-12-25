@@ -695,6 +695,9 @@ message ExtensionMainViewSurface {
   optional string host_locale = 13;
   // Present only on a task view; never grants access to Task state or files.
   optional string task_session_id = 14;
+  // Name of the approved placement in the package, not an asset path.
+  optional string host_ui_contribution_id = 15;
+  bool composer_pet = 16;
 }
 
 message ExtensionFormOption {
@@ -808,6 +811,40 @@ message ExtensionCatalogEntry {
   optional string market_category = 26;
   // Static PNG thumbnail normalized by the package owner. Never an arbitrary URL.
   optional bytes icon_png = 27;
+  ExtensionHostUiDescriptor host_ui = 28;
+}
+
+message ExtensionHostUiDescriptor {
+  repeated ExtensionHostUiContribution contributions = 1;
+  ExtensionComposerPetDescriptor composer_pet = 2;
+}
+
+message ExtensionHostUiContribution {
+  string contribution_id = 1;
+  string title = 2;
+  string position = 3;
+  bool status = 4;
+  bool task_scoped = 5;
+  bool inline = 6;
+}
+
+message ExtensionComposerPetDescriptor {
+  string title = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  uint32 overhang = 4;
+  repeated ExtensionComposerPetPoint hit_area = 5;
+  repeated ExtensionComposerPetMenuItem menu = 6;
+}
+
+message ExtensionComposerPetPoint {
+  uint32 x = 1;
+  uint32 y = 2;
+}
+
+message ExtensionComposerPetMenuItem {
+  string item_id = 1;
+  string title = 2;
 }
 
 message ExtensionTaskViewDescriptor {

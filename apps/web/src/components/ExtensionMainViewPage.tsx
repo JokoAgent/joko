@@ -19,6 +19,7 @@ import type {
   ExtensionLibraryCallResultView,
   ExtensionLibrarySessionView,
   ExtensionLibrarySourceMatch,
+  ExtensionHostUiOpenView,
   ExtensionMainViewSurfaceView,
   ExtensionSettingsApi
 } from "../model.js";
@@ -48,6 +49,12 @@ export function ExtensionMainViewPage({
   registerCloseGuard,
   settings = false,
   taskSessionId,
+  hostUi,
+  hostRevision,
+  onDismissHostUi,
+  petActivity,
+  petEvent,
+  onPetReady,
   onOpenLibrary
 }: {
   readonly controller: AppController;
@@ -61,8 +68,17 @@ export function ExtensionMainViewPage({
   readonly registerCloseGuard?: (guard: () => Promise<boolean>) => () => void;
   readonly settings?: boolean;
   readonly taskSessionId?: string;
+  readonly hostUi?: ExtensionHostUiOpenView;
+  readonly hostRevision?: bigint;
+  readonly onDismissHostUi?: () => void;
+  readonly petActivity?: "idle" | "running" | "waiting" | "failed";
+  readonly petEvent?: { readonly kind: "tap" | "menu"; readonly itemId?: string };
+  readonly onPetReady?: (ready: boolean) => void;
   readonly onOpenLibrary?: () => void;
 }) {
+  const hostUiKind = hostUi?.kind;
+  const hostUiContributionId = hostUi?.kind === "contribution" ? hostUi.id : undefined;
+  const pet = hostUiKind === "composerPet";
   const controllerOwner = JSON.stringify([liveController.state.activeProfile?.id, liveController.state.activeProfile?.serverId,
     liveController.state.activeProfile?.origin, liveController.state.activeProfile?.endpointPublicKey,
     liveController.state.activeProfile?.transportKind, liveController.state.connectionGeneration, liveController.state.connectionState]);
@@ -98,6 +114,24 @@ export function ExtensionMainViewPage({
   const settingsResume = useRef<((original: PendingExtensionSettingsOperation) => void) | undefined>(undefined);
   const settingsRecovery = useRef<{ readonly api: ExtensionSettingsApi; readonly owner: string; readonly extensionId: string;
     readonly signal: AbortSignal; readonly refresh: () => Promise<PendingExtensionSettingsOperation | undefined> } | undefined>(undefined);
+
+  useEffect(() => {
+    if (!pet || state.phase !== "ready") return;
+    const owner = ownerDocument.defaultView;
+    const ready = (event: MessageEvent) => {
+      if (event.origin === "null" && event.source === frameRef.current?.contentWindow
+        && event.data?.type === "joko:composer-pet-ready" && event.data.surfaceId === state.surface.id
+        && surfaceRef.current === state.surface && liveOwnerRef.current === controllerOwner) setFrameLoaded(true);
+    };
+    owner?.addEventListener("message", ready);
+    return () => owner?.removeEventListener("message", ready);
+  }, [controllerOwner, ownerDocument, pet, state]);
+
+  useEffect(() => {
+    if (!pet || !onPetReady) return;
+    onPetReady(frameLoaded && state.phase === "ready");
+    return () => onPetReady(false);
+  }, [frameLoaded, onPetReady, pet, state.phase]);
 
   useEffect(() => {
     setSettingsOperation(undefined); setSettingsOperationNotice(undefined); setCheckingSettingsOperation(false); setCompletedDirectoryOperation(false); settingsChecking.current = undefined;
@@ -157,12 +191,18 @@ export function ExtensionMainViewPage({
       ownerDocument.addEventListener("visibilitychange", wake);
       return () => ownerDocument.removeEventListener("visibilitychange", wake);
     }
-    void controller.getExtension(extensionId, undefined, abort.signal).then(async (catalog) => {
+    void controller.getExtension(extensionId, hostUiKind ? taskSessionId : undefined, abort.signal).then(async (catalog) => {
       if (disposed || request !== requestRevision.current || liveOwnerRef.current !== controllerOwner || abort.signal.aborted) return;
       const entry = catalog.extensions[0];
-      const extension = taskSessionId === undefined || entry === undefined ? entry : { ...entry, library: undefined };
+      const extension = !entry || taskSessionId === undefined && !hostUiKind ? entry : { ...entry, library: undefined };
+      const placement = hostUiKind === "composerPet" ? { kind: "composerPet" as const }
+        : hostUiContributionId === undefined ? undefined : { kind: "contribution" as const, id: hostUiContributionId };
+      const approved = placement?.kind === "composerPet" ? extension?.hostUi?.composerPet !== undefined
+        : extension?.hostUi?.contributions.some(item => item.contributionId === hostUiContributionId && !item.status);
       if (extension === undefined || extension.id !== extensionId || (settings
         ? !extension.installed || !extension.settings || extension.owner.kind !== "resource"
+        : placement ? !extension.installed || !extension.enabled || extension.owner.kind !== "resource"
+          || extension.revision !== hostRevision || !approved || !controller.openExtensionHostUi
         : taskSessionId === undefined ? !extensionMainViewReady(extension) : !extensionTaskViewReady(extension))) {
         if (!disposed && request === requestRevision.current) setState({ phase: "error", ...(extension === undefined ? {} : { extension }) });
         return;
@@ -172,6 +212,7 @@ export function ExtensionMainViewPage({
       if (settings && !api) throw new Error("Plugin author settings are unavailable.");
       settingsApi.current = api;
       const surface = settings ? await api!.open(extension.id, extension.revision, abort.signal)
+        : placement ? await controller.openExtensionHostUi!(extension.id, extension.revision, placement, taskSessionId, abort.signal)
         : taskSessionId === undefined ? await controller.openExtensionMainView(extension.id, extension.revision, abort.signal)
           : await controller.openExtensionTaskView(extension.id, extension.revision, taskSessionId, abort.signal);
       if (settings) settingsSurfaceClosers.current.set(surface, id => api!.close(id));
@@ -179,8 +220,8 @@ export function ExtensionMainViewPage({
         releaseSurface(surface);
         return;
       }
-      if (surface.purpose !== (settings ? "settings" : taskSessionId === undefined ? undefined : "task")
-        || surface.mobileSettings || surface.taskSessionId !== taskSessionId) {
+      if (surface.purpose !== (settings ? "settings" : placement ? "hostUi" : taskSessionId === undefined ? undefined : "task")
+        || surface.mobileSettings || surface.taskSessionId !== taskSessionId || !sameHostUiPlacement(surface.hostUi, placement)) {
         releaseSurface(surface); throw new Error("The plugin page purpose changed.");
       }
       surfaceRef.current = surface;
@@ -199,7 +240,7 @@ export function ExtensionMainViewPage({
       sourceWindow?.removeEventListener("pagehide", releaseOnPageHide);
       releaseSurface(surfaceRef.current);
     };
-  }, [controller, controllerOwner, extensionId, releaseSurface, retryRevision, settings, taskSessionId, ownerDocument]);
+  }, [controller, controllerOwner, extensionId, hostRevision, hostUiKind, hostUiContributionId, releaseSurface, retryRevision, settings, taskSessionId, ownerDocument]);
 
   useEffect(() => {
     if (state.phase !== "ready") return undefined;
@@ -228,7 +269,7 @@ export function ExtensionMainViewPage({
       hidden = next;
       frame.inert = true;
       if (next) {
-        if (!frameLoaded || !controller.state.activeProfile?.managedLocal) { retire(true); return; }
+        if (hostUiKind || !frameLoaded || !controller.state.activeProfile?.managedLocal) { retire(true); return; }
         if (!keepOffscreen(frame, true, lastInteraction, () => retire(true), "page")) return;
       } else {
         const held = forgetOffscreen(frame);
@@ -268,7 +309,20 @@ export function ExtensionMainViewPage({
       ownerDocument.defaultView?.removeEventListener("blur", rememberFocus);
       ownerDocument.defaultView?.removeEventListener("message", backgroundRequest);
     };
-  }, [controller, frameLoaded, frameRevision, ownerDocument, releaseSurface, settings, state]);
+  }, [controller, frameLoaded, frameRevision, hostUiKind, ownerDocument, releaseSurface, settings, state]);
+
+  useEffect(() => {
+    if (!pet || state.phase !== "ready" || !frameLoaded || frameRef.current?.inert
+      || ownerDocument.visibilityState === "hidden" || surfaceRef.current !== state.surface || liveOwnerRef.current !== controllerOwner) return;
+    frameRef.current?.contentWindow?.postMessage({ type: "joko:composer-pet", kind: "activity", activity: petActivity ?? "idle",
+      reducedMotion: ownerDocument.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true }, "*");
+  }, [controllerOwner, frameLoaded, ownerDocument, pet, petActivity, state]);
+
+  useEffect(() => {
+    if (!petEvent || !pet || state.phase !== "ready" || !frameLoaded || frameRef.current?.inert
+      || ownerDocument.visibilityState === "hidden" || surfaceRef.current !== state.surface || liveOwnerRef.current !== controllerOwner) return;
+    frameRef.current?.contentWindow?.postMessage({ type: "joko:composer-pet", ...petEvent }, "*");
+  }, [petEvent]);
 
   const surfaceUrl = useMemo(() => {
     if (state.phase !== "ready") return undefined;
@@ -307,7 +361,7 @@ export function ExtensionMainViewPage({
         if (settings || state.extension.library === undefined || !libraryVideo.current) throw new Error("Extension Library video is unavailable.");
         return libraryVideo.current(path, maximumBytes, signal);
       },
-      signal: abort.signal, current, navigate: url => { if (current()) { closeLibrary(); setFrameLoaded(false); setFrameEndpoint(new URL(url).pathname + new URL(url).hash); setFrameRevision(value => value + 1); } } });
+      signal: abort.signal, current, navigate: url => { if (current() && !pet) { closeLibrary(); setFrameLoaded(false); setFrameEndpoint(new URL(url).pathname + new URL(url).hash); setFrameRevision(value => value + 1); } } });
     const document = (async () => {
       if (profile === undefined || new URL(surfaceUrl).origin !== new URL(profile.origin).origin) throw new Error("Extension surface endpoint changed.");
       const response = await fetcher!(surfaceUrl, { headers: { "x-joko-isolated-document": "1" }, signal: abort.signal });
@@ -319,7 +373,7 @@ export function ExtensionMainViewPage({
     })();
     const dispose = mountIsolatedSurface(frame, document, { signal: abort.signal, failed, bootstrapBaseUrl: window.location.href });
     return () => { abort.abort(); disposeResources(); dispose(); };
-  }, [closeLibrary, controller, frameRevision, releaseSurface, state, surfaceUrl, ownerDocument, settings]);
+  }, [closeLibrary, controller, frameRevision, pet, releaseSurface, state, surfaceUrl, ownerDocument, settings]);
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -672,7 +726,10 @@ export function ExtensionMainViewPage({
 
   const title = (state.phase === "ready" ? state.surface.title : undefined)
     ?? declaredTitle ?? extension?.name ?? t("extensions.mainView.title");
-  const back = (): void => controller.navigate({ kind: "tools", extensionId });
+  const back = (): void => {
+    if (hostUiKind) onDismissHostUi?.();
+    else controller.navigate({ kind: "tools", extensionId });
+  };
   const retry = (): void => setRetryRevision((value) => value + 1);
   const checkSettingsOperation = (): void => {
     const original = settingsOperation, recovery = settingsRecovery.current;
@@ -708,7 +765,9 @@ export function ExtensionMainViewPage({
     });
   };
 
-  return <main className="extension-main-view-page">
+  if (pet && (state.phase === "error" || state.phase === "revoked")) return null;
+  return <main className={pet ? "extension-main-view-page extension-host-pet__page" : hostUiKind
+    ? "extension-main-view-page extension-host-view" : "extension-main-view-page"}>
     {!embedded && <header className="extension-main-view-page__header">
       <div className="extension-main-view-page__leading">
         {!navigationOpen && <IconButton className="mobile-panel-toggle" label={t("a11y.openNavigation")} onClick={onOpenNavigation}><Menu aria-hidden="true" /></IconButton>}
@@ -727,10 +786,10 @@ export function ExtensionMainViewPage({
         {checkingSettingsOperation ? t("common.loading") : t("extensions.settingsOperationCheck")}</Button>}
     </div>}
     <section className="extension-main-view-page__surface" aria-busy={state.phase === "loading" || state.phase === "opening" || !frameLoaded}>
-      {(state.phase === "loading" || state.phase === "opening") && <div className="extension-main-view-page__status"><Spinner /><p>{state.phase === "loading" ? t("extensions.mainView.loading") : t("extensions.mainView.opening")}</p></div>}
-      {(state.phase === "error" || state.phase === "revoked") && <div className="extension-main-view-page__status extension-main-view-page__status--error"><AlertTriangle aria-hidden="true" /><h2>{state.phase === "revoked" ? t("extensions.mainView.revoked") : t("extensions.mainView.unavailable")}</h2><p>{state.phase === "revoked" ? t("extensions.mainView.revokedBody") : t("extensions.mainView.unavailableBody")}</p><div><Button tone="primary" onClick={retry}>{t("common.retry")}</Button><Button tone="ghost" onClick={back}>{t("extensions.mainView.back")}</Button></div></div>}
+      {!pet && (state.phase === "loading" || state.phase === "opening") && <div className="extension-main-view-page__status"><Spinner /><p>{state.phase === "loading" ? t("extensions.mainView.loading") : t("extensions.mainView.opening")}</p></div>}
+      {(state.phase === "error" || state.phase === "revoked") && <div className="extension-main-view-page__status extension-main-view-page__status--error"><AlertTriangle aria-hidden="true" /><h2>{state.phase === "revoked" ? t("extensions.mainView.revoked") : t("extensions.mainView.unavailable")}</h2><p>{state.phase === "revoked" ? t("extensions.mainView.revokedBody") : t("extensions.mainView.unavailableBody")}</p><div><Button tone="primary" onClick={retry}>{t("common.retry")}</Button><Button tone="ghost" onClick={back}>{t(hostUiKind ? "common.close" : "extensions.mainView.back")}</Button></div></div>}
       {state.phase === "ready" && surfaceUrl !== undefined && <>
-        {!frameLoaded && <div className="extension-main-view-page__status"><Spinner /><p>{t("extensions.mainView.loadingContent")}</p></div>}
+        {!pet && !frameLoaded && <div className="extension-main-view-page__status"><Spinner /><p>{t("extensions.mainView.loadingContent")}</p></div>}
         <iframe
           ref={frameRef}
           key={`${state.surface.id}:${frameRevision}`}
@@ -738,8 +797,10 @@ export function ExtensionMainViewPage({
           data-joko-extension-surface=""
           title={title}
           sandbox="allow-scripts"
+          tabIndex={pet ? -1 : undefined}
+          aria-hidden={pet ? true : undefined}
           referrerPolicy="no-referrer"
-          onLoad={() => { if (surfaceRef.current?.id === state.surface.id) setFrameLoaded(true); }}
+          onLoad={() => { if (!pet && surfaceRef.current?.id === state.surface.id) setFrameLoaded(true); }}
           onError={() => {
             if (surfaceRef.current?.id !== state.surface.id) return;
             releaseSurface(state.surface);
@@ -820,5 +881,10 @@ export function sameExtensionMainViewSurface(left: ExtensionMainViewSurfaceView,
     && left.backendRevision === right.backendRevision && left.backendGeneration === right.backendGeneration
     && (left.purpose !== "settings" ? right.expiresAt >= left.expiresAt : left.expiresAt === right.expiresAt)
     && left.title === right.title && left.icon === right.icon
-    && left.purpose === right.purpose && left.mobileSettings === right.mobileSettings && left.taskSessionId === right.taskSessionId;
+    && left.purpose === right.purpose && left.mobileSettings === right.mobileSettings && left.taskSessionId === right.taskSessionId
+    && sameHostUiPlacement(left.hostUi, right.hostUi);
+}
+
+function sameHostUiPlacement(left: ExtensionHostUiOpenView | undefined, right: ExtensionHostUiOpenView | undefined): boolean {
+  return left?.kind === right?.kind && (left?.kind !== "contribution" || right?.kind === "contribution" && left.id === right.id);
 }

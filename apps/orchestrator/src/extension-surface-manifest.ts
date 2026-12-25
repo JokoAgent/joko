@@ -1,5 +1,8 @@
 import { extname, posix } from "node:path";
-import { parseMailReader, validExtensionCategory, type MailReaderDeclaration } from "@joko/contracts";
+import {
+  isExtensionHostUiId, isExtensionHostUiPosition, parseMailReader, validExtensionCategory,
+  type ExtensionHostUiPosition, type MailReaderDeclaration
+} from "@joko/contracts";
 import { extensionIconFormat } from "./extension-listing.js";
 import { extensionNetworkHostMatches, parseExtensionNetwork, type ExtensionNetworkDeclaration } from "./extension-cards/network-manifest.js";
 import { uiToolUri, validateCspDomains } from "./mcp-apps/protocol.js";
@@ -34,6 +37,45 @@ export interface ExtensionTaskViewDescriptor {
   readonly html: string;
   readonly assetRoot?: string;
   readonly title?: string;
+}
+
+export interface ExtensionHostUiView extends ExtensionTaskViewDescriptor {
+  readonly id: string;
+  readonly title: string;
+  readonly scope: "global" | "task";
+}
+
+export interface ExtensionHostUiContribution {
+  readonly id: string;
+  readonly title: string;
+  readonly position: ExtensionHostUiPosition;
+  readonly kind?: "status";
+  readonly view?: string;
+  readonly inline?: true;
+}
+
+export interface ExtensionComposerPet {
+  readonly view: string;
+  readonly width: number;
+  readonly height: number;
+  readonly overhang: number;
+  readonly hitArea?: readonly { readonly x: number; readonly y: number }[];
+  readonly menu?: readonly { readonly id: string; readonly title: string }[];
+}
+
+export interface ExtensionHostUiDescriptor {
+  readonly views: readonly ExtensionHostUiView[];
+  readonly contributions: readonly ExtensionHostUiContribution[];
+  readonly composerPet?: ExtensionComposerPet;
+}
+
+export type ExtensionHostUiPlacement = { readonly kind: "contribution"; readonly id: string } | { readonly kind: "composerPet" };
+
+export function extensionHostUiView(hostUi: ExtensionHostUiDescriptor | undefined, placement: ExtensionHostUiPlacement): ExtensionHostUiView | undefined {
+  const viewId = placement.kind === "composerPet"
+    ? hostUi?.composerPet?.view
+    : hostUi?.contributions.find(item => item.id === placement.id)?.view;
+  return hostUi?.views.find(view => view.id === viewId);
 }
 
 export interface ExtensionLibraryDescriptor {
@@ -133,6 +175,7 @@ export interface ExtensionSurfaceBinding {
   readonly form?: true;
   readonly mainView?: ExtensionMainViewDescriptor;
   readonly taskView?: ExtensionTaskViewDescriptor;
+  readonly hostUi?: ExtensionHostUiDescriptor;
   readonly settings?: ExtensionSettingsDescriptor;
   readonly library?: ExtensionLibraryDescriptor;
   readonly routineEvents?: ExtensionRoutineEventsDescriptor;
@@ -189,7 +232,7 @@ export function parseExtensionSurfaceManifest(
   const result: ExtensionSurfaceBinding[] = [];
   for (const rawBinding of surfaces.extensions) {
     const binding = requirePlainObject(rawBinding, "Extension surface declaration");
-    requireExactKeys(binding, ["entry", "mainView", "taskView", "settings", "library", "routineEvents", "runtime", "recommendations", "taskEngines", "form", "icon", "marketCategory"], ["entry"], "Extension surface declaration");
+    requireExactKeys(binding, ["entry", "mainView", "taskView", "hostUi", "settings", "library", "routineEvents", "runtime", "recommendations", "taskEngines", "form", "icon", "marketCategory"], ["entry"], "Extension surface declaration");
     const icon = binding.icon === undefined ? undefined : requirePortablePath(binding.icon, "Extension icon");
     if (icon !== undefined && (!extensionIconFormat(icon) || !discoveredFiles.has(icon))) {
       throw new Error("Extension icon must name an inspected PNG, JPEG, GIF or WebP file.");
@@ -204,7 +247,7 @@ export function parseExtensionSurfaceManifest(
     if (seenEntries.has(entry)) throw new Error("Extension surface entry is declared more than once.");
     seenEntries.add(entry);
 
-    if (icon === undefined && binding.marketCategory === undefined && binding.mainView === undefined && binding.taskView === undefined && binding.settings === undefined && binding.library === undefined && binding.routineEvents === undefined && binding.runtime === undefined && binding.recommendations === undefined && binding.taskEngines === undefined) {
+    if (icon === undefined && binding.marketCategory === undefined && binding.mainView === undefined && binding.taskView === undefined && binding.hostUi === undefined && binding.settings === undefined && binding.library === undefined && binding.routineEvents === undefined && binding.runtime === undefined && binding.recommendations === undefined && binding.taskEngines === undefined) {
       throw new Error("Extension surface declaration must advertise at least one current capability.");
     }
     let mainView: ExtensionMainViewDescriptor | undefined;
@@ -230,6 +273,10 @@ export function parseExtensionSurfaceManifest(
     }
     const taskView = binding.taskView === undefined ? undefined : parseExtensionTaskView(binding.taskView);
     if (taskView && !discoveredFiles.has(taskView.html)) throw new Error("Extension task-view HTML is not an inspected regular package file.");
+    const hostUi = binding.hostUi === undefined ? undefined : parseExtensionHostUi(binding.hostUi);
+    if (hostUi?.views.some(view => !discoveredFiles.has(view.html))) {
+      throw new Error("Extension host view HTML is not an inspected regular package file.");
+    }
     const settings = binding.settings === undefined ? undefined : parseExtensionSettings(binding.settings);
     if (settings && (!discoveredFiles.has(settings.html) || settings.mobileHtml !== undefined && !discoveredFiles.has(settings.mobileHtml))) {
       throw new Error("Extension settings HTML is not an inspected regular package file.");
@@ -280,6 +327,7 @@ export function parseExtensionSurfaceManifest(
       ...(binding.form === true ? { form: true } : {}),
       ...(mainView === undefined ? {} : { mainView }),
       ...(taskView === undefined ? {} : { taskView }),
+      ...(hostUi === undefined ? {} : { hostUi }),
       ...(settings === undefined ? {} : { settings }),
       ...(library === undefined ? {} : { library }),
       ...(routineEvents === undefined ? {} : { routineEvents }),
@@ -571,6 +619,82 @@ export function parseExtensionTaskView(value: unknown): ExtensionTaskViewDescrip
 
 export function isExtensionTaskViewDescriptor(value: unknown): value is ExtensionTaskViewDescriptor {
   try { parseExtensionTaskView(value); return true; } catch { return false; }
+}
+
+export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor {
+  const raw = requirePlainObject(value, "Extension host UI");
+  requireExactKeys(raw, ["views", "contributions", "composerPet"], [], "Extension host UI");
+  const views = readHostUiList(raw.views, 24, "Host views").map(item => {
+    requireExactKeys(item, ["id", "title", "html", "assetRoot", "scope"], ["id", "title", "html"], "Host view");
+    if (!isExtensionHostUiId(item.id) || item.scope !== undefined && item.scope !== "global" && item.scope !== "task") {
+      throw new Error("Extension host view identity or scope is invalid.");
+    }
+    const { html, assetRoot } = parseExtensionTaskView({ html: item.html, ...(item.assetRoot === undefined ? {} : { assetRoot: item.assetRoot }) });
+    const scope = item.scope === "task" ? "task" as const : "global" as const;
+    return { id: item.id, title: requireTitle(item.title), html, ...(assetRoot === undefined ? {} : { assetRoot }), scope };
+  });
+  if (new Set(views.map(view => view.id)).size !== views.length) throw new Error("Extension host view IDs must be unique.");
+  const contributions = readHostUiList(raw.contributions, 32, "Host contributions").map(item => {
+    requireExactKeys(item, ["id", "title", "position", "kind", "view", "inline"], ["id", "title", "position"], "Host contribution");
+    if (!isExtensionHostUiId(item.id) || !isExtensionHostUiPosition(item.position)) {
+      throw new Error("Extension host contribution identity or position is invalid.");
+    }
+    const view = views.find(candidate => candidate.id === item.view);
+    if (item.kind === "status") {
+      if (item.view !== undefined || item.inline !== undefined || item.position !== "statusbar" && item.position !== "statusbar.trailing") {
+        throw new Error("Extension status contributions require a status bar position.");
+      }
+    } else if (item.kind !== undefined && item.kind !== "button" || !view
+      || item.inline !== undefined && (item.inline !== true || view.scope !== "task"
+        || item.position !== "composer.header" && item.position !== "composer.toolbar")) {
+      throw new Error("Extension contribution must open a declared view. Inline views require a task composer.");
+    }
+    return { id: item.id, title: requireTitle(item.title), position: item.position, ...(view === undefined ? { kind: "status" as const } : { view: view.id }),
+      ...(item.inline === true ? { inline: true as const } : {}) };
+  });
+  if (new Set(contributions.map(item => item.id)).size !== contributions.length) throw new Error("Extension host contribution IDs must be unique.");
+  const composerPet = raw.composerPet === undefined ? undefined : parseExtensionComposerPet(raw.composerPet, views);
+  if (contributions.length === 0 && !composerPet) throw new Error("Extension host UI must declare a contribution or composer pet.");
+  return { views, contributions, ...(composerPet === undefined ? {} : { composerPet }) };
+}
+
+function readHostUiList(value: unknown, limit: number, label: string): Record<string, unknown>[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > limit) throw new Error(`${label} exceeds the package declaration limit.`);
+  return value.map(item => requirePlainObject(item, label));
+}
+
+function parseExtensionComposerPet(value: unknown, views: readonly ExtensionHostUiView[]): ExtensionComposerPet {
+  const raw = requirePlainObject(value, "Extension composer pet");
+  requireExactKeys(raw, ["view", "width", "height", "overhang", "hitArea", "menu"], ["view", "width", "height"], "Extension composer pet");
+  const view = views.find(item => item.id === raw.view && item.scope === "global");
+  const { width, height, overhang = 0 } = raw;
+  if (!view || !boundedInteger(width, 24, 96) || !boundedInteger(height, 24, 96) || !boundedInteger(overhang, 0, Math.min(24, height / 2))) {
+    throw new Error("Extension composer pet requires a global view and bounded dimensions.");
+  }
+  const hitArea = raw.hitArea === undefined ? undefined : readHostUiList(raw.hitArea, 24, "Composer pet hit area").map(point => {
+    requireExactKeys(point, ["x", "y"], ["x", "y"], "Composer pet point");
+    if (!boundedInteger(point.x, 0, width) || !boundedInteger(point.y, 0, height - overhang)) {
+      throw new Error("Extension composer pet point falls outside its hit area.");
+    }
+    return { x: point.x, y: point.y };
+  });
+  if (hitArea && hitArea.length < 3) throw new Error("Extension composer pet hit area needs at least three points.");
+  const menu = raw.menu === undefined ? undefined : readHostUiList(raw.menu, 8, "Composer pet menu").map(item => {
+    requireExactKeys(item, ["id", "title"], ["id", "title"], "Composer pet menu item");
+    if (!isExtensionHostUiId(item.id) || typeof item.title !== "string" || item.title.length > 48) {
+      throw new Error("Extension composer pet menu item is invalid.");
+    }
+    return { id: item.id, title: requireTitle(item.title) };
+  });
+  if (menu && (!menu.length || new Set(menu.map(item => item.id)).size !== menu.length)) {
+    throw new Error("Extension composer pet menu item IDs must be unique.");
+  }
+  return { view: view.id, width, height, overhang, ...(hitArea ? { hitArea } : {}), ...(menu ? { menu } : {}) };
+}
+
+function boundedInteger(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
 
 export function parseExtensionSettings(value: unknown): ExtensionSettingsDescriptor {

@@ -591,6 +591,7 @@ service ExtensionService {
   rpc GetExtensionPackageExport(GetExtensionPackageExportRequest) returns (GetExtensionPackageExportResponse);
   rpc OpenExtensionMainView(OpenExtensionMainViewRequest) returns (OpenExtensionMainViewResponse);
   rpc OpenExtensionTaskView(OpenExtensionTaskViewRequest) returns (OpenExtensionTaskViewResponse);
+  rpc OpenExtensionHostUi(OpenExtensionHostUiRequest) returns (OpenExtensionHostUiResponse);
   rpc WatchExtensionTaskViews(WatchExtensionTaskViewsRequest) returns (stream WatchExtensionTaskViewsResponse);
   rpc OpenExtensionSettings(OpenExtensionSettingsRequest) returns (OpenExtensionSettingsResponse);
   // Requires the committed native Desktop host authorization in addition to the connection.
@@ -3223,6 +3224,20 @@ message OpenExtensionTaskViewRequest {
   string session_id = 3;
 }
 message OpenExtensionTaskViewResponse {
+  ExtensionMainViewSurface surface = 1;
+}
+message OpenExtensionHostUiRequest {
+  string extension_id = 1;
+  Revision expected_revision = 2;
+  // Task identity where the control was mounted. A global view may be opened
+  // from that task, but cannot read its state or draft.
+  optional string session_id = 3;
+  oneof placement {
+    string contribution_id = 4;
+    bool composer_pet = 5;
+  }
+}
+message OpenExtensionHostUiResponse {
   ExtensionMainViewSurface surface = 1;
 }
 message WatchExtensionTaskViewsRequest {

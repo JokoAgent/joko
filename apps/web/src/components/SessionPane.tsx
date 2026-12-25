@@ -101,6 +101,7 @@ import {
   type UsageLimitRecoveryHint
 } from "../usage-limit-recovery.js";
 import { TaskShortcutMenu } from "./TaskShortcutMenu.js";
+import { ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
 import { SessionHeaderActionsMenu } from "./SessionHeaderActionsMenu.js";
 import { SessionPullRequestAssociations } from "./SessionPullRequestAssociations.js";
 import { PartnerConversationHeader } from "./PartnerConversationHeader.js";
@@ -2999,6 +3000,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         return;
       }
     }}>
+      <ExtensionHostUiScope controller={controller} session={session} t={t} enabled={!reviewReadOnly && !guest && !session.pairedWorkerOrigin
+        && !session.derivationOrigin?.sideChat && !currentShareSelection && presentation === "standard"}>
       {presentation !== "filesRail" && <PartnerConversationHeader session={session} navigationOpen={navigationOpen} onOpenNavigation={onOpenNavigation} t={t}><header className="session-header">
         <div className="session-header__leading">
           {!navigationOpen && <IconButton className="mobile-panel-toggle" label={t("a11y.openNavigation")} onClick={onOpenNavigation}><Menu aria-hidden="true" /></IconButton>}
@@ -3009,6 +3012,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           </div>
         </div>
         <div className="session-header__actions">
+          <ExtensionHostUiSlot position="session.header" t={t} />
           {canStop && running && session.activeRunId !== undefined && <Button className="session-header__abort" tone="danger" disabled={stopInFlight} onClick={stopRun}><CircleStop aria-hidden="true" />{t("controls.abort")}</Button>}
           {!reviewReadOnly && session.state === "error" && session.retryRunId !== undefined && <Button onClick={() => runAction("retry", () => controller.retry(session.retryRunId as string))}><RotateCcw aria-hidden="true" />{t("common.retry")}</Button>}
           {!guest && !reviewReadOnly && !session.archived && !session.pairedWorkerOrigin && !currentShareSelection && !session.derivationOrigin?.sideChat
@@ -3138,6 +3142,10 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       />
 
       <ExtensionStatuses statuses={extensionStatuses} />
+      <div className="extension-host-statusbar">
+        <ExtensionHostUiSlot position="statusbar" t={t} />
+        <ExtensionHostUiSlot position="statusbar.trailing" t={t} />
+      </div>
 
       {derivationOrigin?.sideChat === true && <div className="session-schedule-notice" role="note">
         <span>{t("session.sideChatContext")}</span>
@@ -3530,6 +3538,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           </div>
         </div>}
       </Modal>
+      </ExtensionHostUiScope>
     </main>
     </DesktopMessageReadAloudProvider>
   );

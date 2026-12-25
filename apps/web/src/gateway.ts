@@ -1,4 +1,4 @@
-import { extensionIconUrl, validExtensionCategory } from "@joko/contracts";
+import { extensionIconUrl, isExtensionHostUiId, isExtensionHostUiPosition, validExtensionCategory } from "@joko/contracts";
 import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment } from "./image-attachment.js";
 import { projectAutomationPreview, projectAutomationDecisionInput, type ProjectAutomationDecision, type ProjectAutomationPreview } from "@joko/contracts";
@@ -8255,6 +8255,30 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       const surface = mapExtensionMainViewSurface(response.surface);
       if (surface.extensionId !== extensionId || surface.purpose !== "task" || surface.taskSessionId !== sessionId) {
         throw new GatewayError("Orchestrator returned a plugin page for another task.");
+      }
+      return surface;
+    } catch (error) {
+      if (response.surface?.surfaceId) void client.closeExtensionMainView({ surfaceId: response.surface.surfaceId }, { timeoutMs: 5_000 }).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async openExtensionHostUi(extensionId: string, expectedRevision: bigint, placement: import("./model.js").ExtensionHostUiOpenView,
+    sessionId: string | undefined, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView> {
+    const scope = this.captureActionScope(signal);
+    const client = createClient(ExtensionService, scope.transport);
+    const response = await client.openExtensionHostUi({
+      extensionId, expectedRevision: { value: expectedRevision }, sessionId,
+      placement: placement.kind === "composerPet" ? { case: "composerPet", value: true } : { case: "contributionId", value: placement.id }
+    }, { signal: scope.signal });
+    try {
+      scope.signal.throwIfAborted();
+      if (!response.surface) throw new GatewayError("The host returned an empty plugin view.");
+      const expected = placement.kind === "contribution" ? placement.id : undefined;
+      const surface = mapExtensionMainViewSurface(response.surface);
+      if (surface.extensionId !== extensionId || surface.purpose !== "hostUi" || surface.taskSessionId !== sessionId
+        || surface.hostUi?.kind !== placement.kind || response.surface.hostUiContributionId !== expected) {
+        throw new GatewayError("The host returned a plugin view for a different placement.");
       }
       return surface;
     } catch (error) {
@@ -21746,6 +21770,7 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
   if (settings && (!Number.isInteger(settings.height) || settings.height < 160 || settings.height > 800 || settings.title !== undefined && (!settings.title.trim() || settings.title.length > 80))) throw new GatewayError("Plugin settings declaration is invalid.");
   const taskView = extension.taskView === undefined ? undefined : { title: extension.taskView.title };
   if (taskView?.title !== undefined && (!taskView.title.trim() || taskView.title.length > 64)) throw new GatewayError("Plugin task-view declaration is invalid.");
+  const hostUi = mapExtensionHostUi(extension.hostUi);
   return {
     id: extension.extensionId,
     revision,
@@ -21764,6 +21789,7 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
     enabled: extension.enabled,
     ...(mainView === undefined ? {} : { mainView }),
     ...(taskView === undefined ? {} : { taskView }),
+    ...(hostUi === undefined ? {} : { hostUi }),
     ...(library === undefined ? {} : { library }),
     ...(settings === undefined ? {} : { settings }),
     sidebarSupported: extension.sidebarSupported,
@@ -21867,6 +21893,33 @@ function mapExtensionRecommendations(
   return recommendations;
 }
 
+function mapExtensionHostUi(value: ProtoExtensionCatalogEntry["hostUi"]): import("./model.js").ExtensionHostUiView | undefined {
+  if (!value) return undefined;
+  const title = (text: string, limit = 80) => text.length > 0 && text.length <= limit && text.trim() === text && !/[\r\n]/u.test(text);
+  if (value.contributions.length > 32 || new Set(value.contributions.map(item => item.contributionId)).size !== value.contributions.length) {
+    throw new GatewayError("Invalid plugin host controls.");
+  }
+  const contributions = value.contributions.flatMap(item => {
+    if (!isExtensionHostUiPosition(item.position)) return [];
+    if (!isExtensionHostUiId(item.contributionId) || !title(item.title) || item.status && (item.inline || item.taskScoped
+      || item.position !== "statusbar" && item.position !== "statusbar.trailing")
+      || item.inline && (!item.taskScoped || item.position !== "composer.header" && item.position !== "composer.toolbar")) {
+      throw new GatewayError("Invalid plugin host control.");
+    }
+    const { contributionId, inline, taskScoped, status, position } = item;
+    return [{ contributionId, inline, taskScoped, status, position, title: item.title }];
+  });
+  const pet = value.composerPet;
+  if (pet && (!title(pet.title) || pet.width < 24 || pet.width > 96 || pet.height < 24 || pet.height > 96
+    || pet.overhang > Math.min(24, pet.height / 2) || pet.hitArea.length > 24 || pet.hitArea.length > 0 && pet.hitArea.length < 3
+    || pet.hitArea.some(point => point.x > pet.width || point.y > pet.height - pet.overhang)
+    || pet.menu.length > 8 || new Set(pet.menu.map(item => item.itemId)).size !== pet.menu.length
+    || pet.menu.some(item => !isExtensionHostUiId(item.itemId) || !title(item.title, 48)))) {
+    throw new GatewayError("Invalid plugin composer pet.");
+  }
+  return { contributions, ...(pet === undefined ? {} : { composerPet: pet }) };
+}
+
 function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): ExtensionMainViewSurfaceView {
   const resourceRevision = surface.owner?.resourceVersion?.value;
   const backendRevision = surface.backendRevision?.value;
@@ -21882,6 +21935,8 @@ function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): Ex
     || backendGeneration === undefined || expiresAt === undefined || !Number.isSafeInteger(expiresAt) || expiresAt < 0
     || !validExtensionSurfaceEndpoint(surface.endpoint, surface.surfaceId) || surface.mobileSettings && !surface.settings
     || surface.taskSessionId !== undefined && (surface.settings || !/^[A-Za-z0-9._:-]{1,512}$/u.test(surface.taskSessionId))
+    || surface.hostUiContributionId !== undefined && (!isExtensionHostUiId(surface.hostUiContributionId) || surface.composerPet || surface.settings)
+    || surface.composerPet && (surface.settings || surface.taskSessionId === undefined)
     || surface.title !== undefined && (surface.title.trim() !== surface.title || surface.title.length === 0 || surface.title.length > 80)) {
     throw new GatewayError("Orchestrator returned an invalid Extension main-view surface.");
   }
@@ -21903,6 +21958,8 @@ function mapExtensionMainViewSurface(surface: ProtoExtensionMainViewSurface): Ex
     expiresAt,
     ...(surface.settings ? { purpose: "settings" as const } : {}),
     ...(surface.taskSessionId === undefined ? {} : { purpose: "task" as const, taskSessionId: surface.taskSessionId }),
+    ...(surface.hostUiContributionId === undefined ? {} : { purpose: "hostUi" as const, hostUi: { kind: "contribution" as const, id: surface.hostUiContributionId } }),
+    ...(surface.composerPet ? { purpose: "hostUi" as const, hostUi: { kind: "composerPet" as const } } : {}),
     ...(surface.mobileSettings ? { mobileSettings: true as const } : {})
   };
 }

@@ -20,6 +20,8 @@ import {
   type ExtensionLibraryDescriptor,
   type ExtensionMainViewDescriptor,
   type ExtensionTaskViewDescriptor,
+  type ExtensionHostUiDescriptor,
+  parseExtensionHostUi,
   type ExtensionSettingsDescriptor,
   type ExtensionRecommendationDescriptor
 } from "./extension-surface-manifest.js";
@@ -48,6 +50,7 @@ export interface ExtensionSourceEntryDescriptor {
   readonly packageNameDeclared?: boolean;
   readonly mainView?: ExtensionMainViewDescriptor;
   readonly taskView?: ExtensionTaskViewDescriptor;
+  readonly hostUi?: ExtensionHostUiDescriptor;
   readonly settings?: ExtensionSettingsDescriptor;
   readonly library?: ExtensionLibraryDescriptor;
   readonly runtime?: ExtensionRuntimeDescriptor;
@@ -795,6 +798,7 @@ async function discoverMarketplace(
           description: inspection.description,
           mainView: extension.mainView ?? null,
           ...(extension.taskView === undefined ? {} : { taskView: extension.taskView }),
+          ...(extension.hostUi === undefined ? {} : { hostUi: extension.hostUi }),
           settings: extension.settings ?? null,
           library: extension.library ?? null,
           runtime: extension.runtime ?? null,
@@ -814,6 +818,7 @@ async function discoverMarketplace(
           bindingOrdinal: ordinal,
           ...(extension.mainView === undefined ? {} : { mainView: { ...extension.mainView } }),
           ...(extension.taskView === undefined ? {} : { taskView: { ...extension.taskView } }),
+          ...(extension.hostUi === undefined ? {} : { hostUi: structuredClone(extension.hostUi) }),
           ...(extension.settings === undefined ? {} : { settings: { ...extension.settings } }),
           ...(extension.library === undefined ? {} : { library: { ...extension.library } }),
           ...(extension.runtime === undefined ? {} : { runtime: structuredClone(extension.runtime) }),
@@ -1079,6 +1084,7 @@ function copyEntry(entry: StoredExtensionSourceEntry): ExtensionSourceEntryDescr
     ...entry,
     ...(entry.mainView === undefined ? {} : { mainView: { ...entry.mainView } }),
     ...(entry.taskView === undefined ? {} : { taskView: { ...entry.taskView } }),
+    ...(entry.hostUi === undefined ? {} : { hostUi: structuredClone(entry.hostUi) }),
     ...(entry.settings === undefined ? {} : { settings: { ...entry.settings } }),
     ...(entry.library === undefined ? {} : { library: { ...entry.library } }),
     ...(entry.runtime === undefined ? {} : { runtime: structuredClone(entry.runtime) }),
@@ -1157,7 +1163,7 @@ function validateStoredSource(value: unknown): StoredExtensionSource {
 function validateStoredEntry(value: unknown): StoredExtensionSourceEntry {
   if (!plainObject(value) || !exactKeys(value, [
     "id", "revision", "contentRevision", "packageContentRevision", "resourceId", "packageRelativePath", "extensionRelativePath", "bindingName", "bindingOrdinal",
-    "mainView", "taskView", "settings", "library", "runtime", "form", "recommendations", "marketCategory", "iconPngBase64",
+    "mainView", "taskView", "hostUi", "settings", "library", "runtime", "form", "recommendations", "marketCategory", "iconPngBase64",
     "name", "packageName", "packageNameDeclared", "version", "author", "description"
   ]) || typeof value.id !== "string" || !ENTRY_ID.test(value.id) || typeof value.revision !== "string" || !CONTENT_REVISION.test(value.revision)
     || typeof value.contentRevision !== "string" || value.contentRevision !== value.revision
@@ -1182,6 +1188,7 @@ function validateStoredEntry(value: unknown): StoredExtensionSourceEntry {
   return {
     ...value,
     ...storedExtensionListing(value),
+    ...(value.hostUi === undefined ? {} : { hostUi: parseExtensionHostUi(value.hostUi) }),
     ...(value.runtime === undefined ? {} : { runtime: parseExtensionRuntime(value.runtime, value.taskView !== undefined) }),
     ...(value.form === true && { form: true }),
     ...(recommendations === undefined ? {} : { recommendations: recommendations.items })

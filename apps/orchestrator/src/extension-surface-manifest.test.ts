@@ -6,6 +6,30 @@ const entries = ["extensions/review.ts", "extensions/search/index.js"];
 const files = [...entries, "ui/review/index.html", "ui/review/app.js", "ui/search.html"];
 
 describe("Extension surface manifest", () => {
+  it("binds host slots and a separate composer pet to their inspected pages", () => {
+    const views = [
+      { id: "review", title: "Review", html: files[2], scope: "task" },
+      { id: "companion", title: "Companion", html: files[4] }
+    ];
+    const contribution = { id: "review", title: "Review", position: "composer.header", view: "review", inline: true };
+    const composerPet = { view: "companion", width: 48, height: 48, overhang: 4,
+      hitArea: [{ x: 0, y: 0 }, { x: 48, y: 0 }, { x: 48, y: 44 }], menu: [{ id: "wave", title: "Wave" }] };
+    const inspect = (hostUi: unknown) => parseExtensionSurfaceManifest({ joko: { extensionSurfaces: {
+      schemaVersion: 1, extensions: [{ entry: entries[0], hostUi }]
+    } } }, entries, files);
+    expect(inspect({ views, contributions: [contribution], composerPet })[0]?.hostUi).toMatchObject({
+      views: [views[0], { ...views[1], scope: "global" }], contributions: [contribution], composerPet
+    });
+    for (const bad of [
+      { views: [{ ...views[0], html: "ui/not-inspected.html" }], contributions: [contribution] },
+      { views, contributions: [{ ...contribution, view: "another-plugin" }] },
+      { views, contributions: [{ ...contribution, view: "companion" }] },
+      { views, contributions: [contribution, contribution] },
+      { views, composerPet: { ...composerPet, view: "review" } },
+      { views, composerPet: { ...composerPet, hitArea: [{ x: 49, y: 3 }, ...composerPet.hitArea] } }
+    ]) expect(() => inspect(bad)).toThrow();
+  });
+
   it("binds MCP App pages to inspected files, declared tools, package roots and approved network hosts", () => {
     const resource = { uri: "ui://review/card", file: "ui/review/index.html", assetRoot: "ui/review",
       csp: { connectDomains: ["https://data.example.com"] }, prefersBorder: false };

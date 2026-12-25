@@ -2,7 +2,10 @@ import { resolve } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Code } from "@connectrpc/connect";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
-import { decodeExtensionFormValues, encodeExtensionFormValues } from "@joko/contracts";
+import {
+  decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION,
+  ModelInputModality, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind
+} from "@joko/contracts";
 import { createE2eClients } from "./connect-clients.js";
 
 import { create, fromBinary, type MessageInitShape } from "@bufbuild/protobuf";
@@ -15,6 +18,7 @@ import {
   installLibraryExtension
 } from "./extension-library-system-fixture.js";
 import { waitFor } from "./fixture.js";
+import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 import type { PairedClient } from "./connect-clients.js";
 
 const MOUNTED_CHAIN_ENABLED = nonBlankEnvironment("JOKO_BROWSER_EXECUTABLE") !== undefined
@@ -31,6 +35,81 @@ describe("mounted Extension Library main-view bridge", () => {
     await fixture?.close();
     fixture = undefined;
   });
+
+  mountedIt("mounts approved host views and the companion in the original task and retires them after disable", async () => {
+    fixture = await ExtensionLibrarySystemFixture.start({ hostUi: true, webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")) });
+    const owner = await fixture.pair("Plugin control owner");
+    const installed = await installLibraryExtension(fixture, owner);
+    const { extensionId } = installed;
+    const mutate = async (payload: MessageInitShape<typeof OperationMutationSchema>["payload"]) => {
+      const operation = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, { payload }));
+      expect(operation.state).toBe(OperationState.SUCCEEDED);
+    };
+    const getExtension = async () => (await owner.clients.extension.getExtension({ extensionId })).extension!;
+    const target = (await owner.clients.target.listTargets({})).targets.find(item => item.backendId === "pi");
+    if (!target) throw new Error("Missing the Pi workspace for the mounted task.");
+    const providerId = "host-ui-fixture", modelId = "idle-model";
+    await mutate({ case: "upsertProvider", value: { provider: {
+      providerId, displayName: "Host UI fixture", enabled: true, kind: ProviderKind.CUSTOM_ENDPOINT, version: { revision: { value: 0n } },
+      runtimes: [{ backendId: "pi", endpoint: fixture.baseUrl, keyless: true, apiCompatibility: ProviderApiCompatibility.OPENAI_COMPLETIONS,
+        models: [{ modelId, displayName: "Idle model", inputModalities: [ModelInputModality.TEXT], contextWindowTokens: 32_000n, maximumOutputTokens: 4096n }] }]
+    } } });
+    const original = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+      backendId: "pi", targetId: target.targetId, providerId, modelId, displayName: "Original plugin task"
+    }));
+    const completed = await waitFor(async () => (await owner.clients.operation.getOperation({ operationId: original.operationId })).operation,
+      operation => operation?.state === OperationState.SUCCEEDED, "original plugin task");
+    if (!completed) throw new Error("Original task was not created.");
+    const sessionId = sessionIdFrom(completed);
+    const request = { extensionId, sessionId, placement: { case: "contributionId" as const, value: "task-inspection" } };
+    let binding = await getExtension();
+    expect(binding.hostUi).toBeUndefined();
+    await expect(owner.clients.extension.openExtensionHostUi({ ...request, expectedRevision: binding.revision }))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    await mutate({ case: "beginExtensionSetup", value: { extensionId, expectedRevision: binding.revision } });
+    binding = await getExtension();
+    const attemptId = binding.setup?.attemptId;
+    if (!attemptId) throw new Error("The original plugin setup attempt was not created.");
+    for (const fieldId of [EXTENSION_HOST_UI_PERMISSION, EXTENSION_COMPOSER_PET_PERMISSION]) {
+      await mutate({ case: "submitExtensionSetupInteraction", value: {
+        extensionId, expectedRevision: binding.revision, attemptId, fieldId, value: { case: "confirmed", value: true }
+      } });
+      binding = await getExtension();
+    }
+    await mutate({ case: "completeExtensionSetup", value: { extensionId, expectedRevision: binding.revision, attemptId } });
+    binding = await getExtension();
+    const currentRequest = { ...request, expectedRevision: binding.revision };
+    expect(binding.hostUi?.contributions.map(item => item.contributionId)).toEqual(["task-inspection", "connected"]);
+    await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, sessionId: "unknown-task" }))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(owner.clients.extension.openExtensionHostUi({
+      ...currentRequest, placement: { case: "contributionId", value: "connected" }
+    })).rejects.toMatchObject({ code: Code.PermissionDenied });
+
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 390, height: 768 }, reducedMotion: "reduce" });
+    await pairLibraryBrowser(page, fixture, `#/tasks/${encodeURIComponent(sessionId)}`);
+    const composer = page.locator(".composer");
+    const control = composer.getByRole("button", { name: "Inspect this task" });
+    await control.click();
+    const task = composer.frameLocator("iframe[title='Task controls']").locator("#original-task");
+    await waitFor(() => task.textContent(), text => text === sessionId, "scoped task context in the installed plugin page");
+    await page.locator("[data-position='statusbar.trailing']").getByText("Plugin connected", { exact: true }).waitFor();
+    const companion = composer.getByRole("button", { name: "Test companion" });
+    await companion.focus();
+    await companion.press("Enter");
+    await page.getByRole("dialog", { name: "Test companion" }).getByRole("button", { name: "Wave" }).click();
+    const pet = composer.frameLocator("iframe[title='Test companion']");
+    await waitFor(() => pet.locator("#pet-event").textContent(), text => text === "wave", "declared companion menu action");
+    expect(await pet.locator("#pet-event").evaluate(() => "joko" in window)).toBe(false);
+    await mutate({ case: "setExtensionEnabled", value: { extensionId, expectedRevision: binding.revision, enabled: false } });
+    await control.waitFor({ state: "detached" });
+    await companion.waitFor({ state: "detached" });
+    await task.waitFor({ state: "detached" });
+    expect(page.url()).toContain(`#/tasks/${sessionId}`);
+    await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, expectedRevision: (await getExtension()).revision }))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+  }, 60_000);
 
   mountedIt("delivers an installed plugin form only to the original foreground Desktop document", async () => {
     fixture = await ExtensionLibrarySystemFixture.start({ desktopForms: true, webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")) });

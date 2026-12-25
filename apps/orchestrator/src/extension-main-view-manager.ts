@@ -5,7 +5,7 @@ import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { extensionSettingsSdkSource } from "@joko/contracts";
 
-import type { ExtensionLibraryDescriptor, ExtensionMainViewDescriptor, ExtensionTaskViewDescriptor, ExtensionSettingsDescriptor, ExtensionRoutineEventsDescriptor, ExtensionRuntimeDescriptor } from "./extension-surface-manifest.js";
+import { extensionHostUiView, type ExtensionHostUiPlacement, type ExtensionLibraryDescriptor, type ExtensionMainViewDescriptor, type ExtensionTaskViewDescriptor, type ExtensionSettingsDescriptor, type ExtensionRoutineEventsDescriptor, type ExtensionRuntimeDescriptor } from "./extension-surface-manifest.js";
 import { EXTENSION_VIEW_LIFECYCLE_ASSET, EXTENSION_VIEW_LIFECYCLE_SCRIPT, MOBILE_SETTINGS_LIFECYCLE_SCRIPT } from "./extension-view-lifecycle.js";
 import { inspectPiPackageCatalog } from "./pi-package-compatibility.js";
 import { isolatedExtensionDocument } from "./extension-main-view-document.js";
@@ -43,6 +43,13 @@ export interface ExtensionMainViewAuthority {
   readonly extensionEntry: string;
   readonly mainView: ExtensionMainViewDescriptor;
   readonly taskView?: ExtensionTaskViewDescriptor & { readonly sessionId: string; readonly sessionCreatedAt: number; readonly targetId: string };
+  readonly hostUi?: {
+    readonly placement: ExtensionHostUiPlacement;
+    readonly viewId: string;
+    readonly scope: "global" | "task";
+    readonly approvalRevision: string;
+    readonly taskGeneration?: number;
+  };
   readonly settings?: ExtensionSettingsDescriptor;
   readonly mobileSettings?: true;
   readonly library?: ExtensionLibraryDescriptor;
@@ -247,11 +254,13 @@ export class ExtensionMainViewManager {
     if (!SAFE_CONNECTION_ID.test(input.connectionId)) throw new Error("Extension main-view connection ID is invalid.");
     return this.#mutate(async () => {
       await this.#destroyExpired(this.#now());
-      const isMainView = input.authority.runtime === undefined && input.authority.routineEvents === undefined && input.authority.taskView === undefined;
+      const isMainView = input.authority.runtime === undefined && input.authority.routineEvents === undefined
+        && input.authority.taskView === undefined && input.authority.hostUi === undefined;
       const previousViews = isMainView && input.authority.mainView.multiple !== true ? [...this.#surfaces.values()].filter(surface =>
         surface.connectionId === input.connectionId && surface.authority.extensionId === input.authority.extensionId
         && (surface.authority.settings !== undefined) === (input.authority.settings !== undefined)
-        && surface.authority.runtime === undefined && surface.authority.routineEvents === undefined && surface.authority.taskView === undefined) : [];
+        && surface.authority.runtime === undefined && surface.authority.routineEvents === undefined
+        && surface.authority.taskView === undefined && surface.authority.hostUi === undefined) : [];
       if (this.#surfaces.size - previousViews.length >= this.#maximumSurfaces) {
         throw new ExtensionMainViewError(429, "Extension main-view surface limit reached.");
       }
@@ -279,8 +288,13 @@ export class ExtensionMainViewManager {
         const extension = catalog.extensions.find((entry) => entry.relativePath === input.authority.extensionEntry);
         const publisher = input.authority.routineEvents;
         const runtime = input.authority.runtime;
+        const hostUi = input.authority.hostUi;
+        const hostView = hostUi === undefined ? undefined : extensionHostUiView(extension?.hostUi, hostUi.placement);
         const declarationMatches = input.authority.settings !== undefined
           ? sameSettings(extension?.settings, input.authority.settings)
+          : hostUi !== undefined ? hostView?.id === hostUi.viewId && hostView.scope === hostUi.scope
+            && hostView.html === input.authority.mainView.html && hostView.assetRoot === input.authority.mainView.assetRoot
+            && hostView.title === input.authority.mainView.title
           : input.authority.taskView !== undefined
           ? extension?.taskView?.html === input.authority.taskView.html && extension.taskView.assetRoot === input.authority.taskView.assetRoot && extension.taskView.title === input.authority.taskView.title
           : runtime !== undefined ? extension?.runtime?.html === input.authority.mainView.html && JSON.stringify(extension.runtime) === JSON.stringify(runtime) : publisher === undefined
@@ -320,7 +334,10 @@ export class ExtensionMainViewManager {
           authority: installedAuthority,
           connectionId: input.connectionId,
           ...(settingsBridgeScript === undefined ? {} : { settingsBridgeScript }),
-          ...(input.authority.taskView === undefined ? {} : { taskContextScript: Buffer.from(`(() => {
+          ...(hostUi?.placement.kind === "composerPet" ? { taskContextScript: Buffer.from(`(() => {
+            addEventListener("load", () => parent.postMessage({ type: "joko:composer-pet-ready", surfaceId: ${JSON.stringify(id)} }, "*"), { once: true });
+          })();`, "utf8") }
+          : input.authority.taskView === undefined || hostUi?.scope === "global" ? {} : { taskContextScript: Buffer.from(`(() => {
             const taskContext = Object.freeze(${JSON.stringify({ sessionId: input.authority.taskView.sessionId })});
             Object.defineProperty(window, "joko", { value: Object.freeze({ taskContext }), writable: false, configurable: false });
           })();`, "utf8") }),
@@ -739,11 +756,18 @@ function validateAuthority(authority: ExtensionMainViewAuthority): void {
     || authority.mainView.html !== (authority.mobileSettings ? authority.settings.mobileHtml ?? authority.settings.html : authority.settings.html)
     || authority.mainView.title !== authority.settings.title)
     || authority.mobileSettings !== undefined && authority.settings === undefined) throw new Error("Extension settings authority is invalid.");
+  if (authority.hostUi && (authority.settings || authority.runtime || authority.routineEvents || authority.library || authority.form
+    || authority.hostUi.scope === "task" && !authority.taskView
+    || (authority.hostUi.taskGeneration === undefined) !== (authority.taskView === undefined)
+    || authority.hostUi.taskGeneration !== undefined && (!Number.isSafeInteger(authority.hostUi.taskGeneration) || authority.hostUi.taskGeneration < 0))) {
+    throw new Error("Extension host view authority is invalid.");
+  }
 }
 
 function copyAuthority(authority: ExtensionMainViewAuthority): ExtensionMainViewAuthority {
   return { ...authority, mainView: { ...authority.mainView }, ...(authority.library === undefined ? {} : { library: { ...authority.library } }),
     ...(authority.taskView === undefined ? {} : { taskView: { ...authority.taskView } }),
+    ...(authority.hostUi === undefined ? {} : { hostUi: structuredClone(authority.hostUi) }),
     ...(authority.settings === undefined ? {} : { settings: { ...authority.settings } }),
     ...(authority.routineEvents === undefined ? {} : { routineEvents: structuredClone(authority.routineEvents) }),
     ...(authority.runtime === undefined ? {} : { runtime: structuredClone(authority.runtime) }) };

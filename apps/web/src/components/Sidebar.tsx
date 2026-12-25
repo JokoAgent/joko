@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import { useProvisionalTaskPreview } from "../provisional-draft-preview.js";
 import { inspectorLayoutOwner, openInspectorExtension } from "./inspector-layout.js";
+import { ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
 import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -2682,6 +2683,9 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           }}
           onOpenNewWindow={props.onOpenSessionWindow === undefined ? undefined : (profileId, session, presence) => openRemoteSessionInNewWindow(profileId, session, presence)}
         />}
+        {!searchPopupOpen && props.partnerController && <ExtensionHostUiScope controller={props.partnerController} t={t}>
+          <ExtensionHostUiSlot position="sidebar.navigation" t={t} />
+        </ExtensionHostUiScope>}
         {!searchPopupOpen && sidebarExtensions.length > 0 && <section className="sidebar-extension-shortcuts" aria-label={t("extensions.sidebar")}>
           <h2>{t("extensions.sidebar")}</h2>
           {sidebarExtensions.map((extension) => <button

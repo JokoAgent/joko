@@ -1,4 +1,4 @@
-import type { WorktreeProfileChoice as WorktreeSparseProfileSelection, WorktreeSparseCatalog } from "@joko/contracts";
+import type { ExtensionHostUiPosition, WorktreeProfileChoice as WorktreeSparseProfileSelection, WorktreeSparseCatalog } from "@joko/contracts";
 import type { JSONContent } from "@tiptap/core";
 import type { PartnerAvatarView, PartnerAvatarInputView } from "./partner-avatar.js";
 import type { SessionWorkingStatus, VoiceDictionaryPeerApi, VoiceInputSaucSettingsView, VoiceInputRecognitionContextView, PartnerWorkbenchRoutine, BackgroundTaskOutput } from "@joko/contracts";
@@ -4680,6 +4680,7 @@ export interface ExtensionCatalogEntryView {
   };
   readonly library?: { readonly schemaVersion: 1 };
   readonly taskView?: { readonly title?: string };
+  readonly hostUi?: ExtensionHostUiView;
   readonly settings?: { readonly title?: string; readonly height: number; readonly mobileCustom: boolean };
   readonly sidebarSupported: boolean;
   readonly sidebarVisible: boolean;
@@ -4730,6 +4731,27 @@ export type ExtensionMainViewIconView =
   | "terminal"
   | "tool";
 
+export interface ExtensionHostUiView {
+  readonly contributions: readonly {
+    readonly contributionId: string;
+    readonly title: string;
+    readonly position: ExtensionHostUiPosition;
+    readonly status: boolean;
+    readonly taskScoped: boolean;
+    readonly inline: boolean;
+  }[];
+  readonly composerPet?: {
+    readonly title: string;
+    readonly width: number;
+    readonly height: number;
+    readonly overhang: number;
+    readonly hitArea: readonly { readonly x: number; readonly y: number }[];
+    readonly menu: readonly { readonly itemId: string; readonly title: string }[];
+  };
+}
+
+export type ExtensionHostUiOpenView = { readonly kind: "contribution"; readonly id: string } | { readonly kind: "composerPet" };
+
 export interface ExtensionMainViewSurfaceView {
   readonly id: string;
   readonly extensionId: string;
@@ -4742,7 +4764,8 @@ export interface ExtensionMainViewSurfaceView {
   readonly title?: string;
   readonly icon?: ExtensionMainViewIconView;
   readonly expiresAt: number;
-  readonly purpose?: "settings" | "task";
+  readonly purpose?: "settings" | "task" | "hostUi";
+  readonly hostUi?: ExtensionHostUiOpenView;
   readonly taskSessionId?: string;
   readonly mobileSettings?: true;
 }
@@ -7245,6 +7268,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   getExtension(extensionId: string, sessionId?: string, signal?: AbortSignal, includeProjectDisabled?: boolean): Promise<ExtensionCatalogView>;
   openExtensionMainView(extensionId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   openExtensionTaskView(extensionId: string, expectedRevision: bigint, sessionId: string, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
+  openExtensionHostUi?(extensionId: string, expectedRevision: bigint, placement: ExtensionHostUiOpenView,
+    sessionId: string | undefined, signal: AbortSignal): Promise<ExtensionMainViewSurfaceView>;
   watchExtensionTaskViews(focusedSessionId: string | undefined, signal: AbortSignal,
     onOpen: (event: ExtensionTaskViewOpenView) => void): Promise<void>;
   getExtensionMainViewSurface(surfaceId: string, signal?: AbortSignal, keepAlive?: true | "hidden" | "resume", interactionAgeMs?: number): Promise<ExtensionMainViewSurfaceView>;

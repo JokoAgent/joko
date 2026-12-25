@@ -3,11 +3,12 @@ import { approvedEngineModel, type EngineModelRoute } from "./extension-engine-m
 import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 
+import { EXTENSION_COMPOSER_PET_PERMISSION, EXTENSION_HOST_UI_PERMISSION } from "@joko/contracts";
 import type { RuntimeCommand, RuntimeToolDescriptor } from "@joko/core";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 
 import type { CredentialKind, CredentialManager } from "./credential-manager.js";
-import type { ExtensionRuntimeDescriptor, ExtensionRoutineEventsDescriptor, ExtensionMainViewDescriptor, ExtensionTaskViewDescriptor, ExtensionSettingsDescriptor, ExtensionRecommendationDescriptor, ExtensionTaskEngineDescriptor } from "./extension-surface-manifest.js";
+import type { ExtensionRuntimeDescriptor, ExtensionRoutineEventsDescriptor, ExtensionMainViewDescriptor, ExtensionTaskViewDescriptor, ExtensionSettingsDescriptor, ExtensionRecommendationDescriptor, ExtensionTaskEngineDescriptor, ExtensionHostUiDescriptor } from "./extension-surface-manifest.js";
 import { BROWSER_PAGE_CONTROL_PERMISSION_ID, EXTENSION_NODE_PERMISSION_ID } from "./extension-surface-manifest.js";
 import type { ExtensionSourceDescriptor } from "./extension-source-manager.js";
 import type { McpServerDescriptor, McpServerInput } from "./mcp-router.js";
@@ -91,6 +92,7 @@ export interface ExtensionCatalogDescriptor {
   readonly runtimeEntryPath?: string;
   readonly mainView?: ExtensionMainViewDescriptor & { readonly extensionEntry: string };
   readonly taskView?: ExtensionTaskViewDescriptor & { readonly extensionEntry: string };
+  readonly hostUi?: ExtensionHostUiDescriptor & { readonly extensionEntry: string };
   readonly settings?: ExtensionSettingsDescriptor & { readonly extensionEntry: string };
   readonly library?: { readonly schemaVersion: 1; readonly extensionEntry: string };
   readonly routineEvents?: ExtensionRoutineEventsDescriptor & { readonly extensionEntry: string };
@@ -184,6 +186,7 @@ interface ExtensionDefinition {
   readonly enabled: boolean;
   readonly mainView?: ExtensionMainViewDescriptor & { readonly extensionEntry: string };
   readonly taskView?: ExtensionTaskViewDescriptor & { readonly extensionEntry: string };
+  readonly hostUi?: ExtensionHostUiDescriptor & { readonly extensionEntry: string };
   readonly settings?: ExtensionSettingsDescriptor & { readonly extensionEntry: string };
   readonly library?: { readonly schemaVersion: 1; readonly extensionEntry: string };
   readonly routineEvents?: ExtensionRoutineEventsDescriptor & { readonly extensionEntry: string };
@@ -848,6 +851,7 @@ export class ExtensionCatalogManager {
       ...(definition.runtimeEntryPath === undefined ? {} : { runtimeEntryPath: definition.runtimeEntryPath }),
       ...(definition.mainView === undefined ? {} : { mainView: { ...definition.mainView } }),
       ...(definition.taskView === undefined ? {} : { taskView: { ...definition.taskView } }),
+      ...(definition.hostUi === undefined ? {} : { hostUi: structuredClone(definition.hostUi) }),
       ...(definition.settings === undefined ? {} : { settings: { ...definition.settings } }),
       ...(definition.library === undefined ? {} : { library: { ...definition.library } }),
       ...(definition.routineEvents === undefined ? {} : { routineEvents: structuredClone(definition.routineEvents) }),
@@ -862,6 +866,7 @@ export class ExtensionCatalogManager {
             && typeof record.authorization?.values[permission.id] === "string"
             && record.authorization.values[taskEnginePermissionId(permission.id.slice("task-engine-model:".length))] === true
           : permission.id.startsWith("task-engine:") || permission.id.startsWith("task-engine-accounts:") || permission.id === EXTENSION_NODE_PERMISSION_ID || permission.id === BROWSER_PAGE_CONTROL_PERMISSION_ID
+            || permission.id === EXTENSION_HOST_UI_PERMISSION || permission.id === EXTENSION_COMPOSER_PET_PERMISSION
           ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
             && record.authorization?.values[permission.id] === true
           : setup.state === "ready" || setup.state === "not_required"
@@ -988,6 +993,22 @@ function runtimePermissions(runtime: ExtensionRuntimeDescriptor | undefined, for
   ];
 }
 
+function hostUiSetup(hostUi?: ExtensionHostUiDescriptor): readonly (SetupRequirement & { readonly kind: "confirmation" })[] {
+  if (!hostUi) return [];
+  return [
+    ...(hostUi.contributions.length ? [{
+      id: EXTENSION_HOST_UI_PERMISSION, label: "Plugin controls · 插件控件",
+      description: "Adds the plugin's declared controls to the workspace. · 允许插件在工作台显示已声明的控件。",
+      kind: "confirmation" as const, required: false
+    }] : []),
+    ...(hostUi.composerPet ? [{
+      id: EXTENSION_COMPOSER_PET_PERMISSION, label: "Composer pet · 输入框挂件",
+      description: "Shows a companion by the composer. It receives interaction and activity signals. · 在输入框旁显示挂件，接收交互及任务活动状态。",
+      kind: "confirmation" as const, required: false
+    }] : [])
+  ];
+}
+
 function taskEnginePermissionId(engineId: string): string {
   return `task-engine:${engineId}`;
 }
@@ -1109,6 +1130,7 @@ function projectDefinitions(
           mainView: { ...entry.mainView, extensionEntry: entry.extensionRelativePath }
         }),
         ...(entry.taskView === undefined ? {} : { taskView: { ...entry.taskView, extensionEntry: entry.extensionRelativePath } }),
+        ...(entry.hostUi === undefined ? {} : { hostUi: { ...structuredClone(entry.hostUi), extensionEntry: entry.extensionRelativePath } }),
         ...(entry.settings === undefined ? {} : { settings: { ...entry.settings, extensionEntry: entry.extensionRelativePath } }),
         ...(entry.library === undefined ? {} : {
           library: { ...entry.library, extensionEntry: entry.extensionRelativePath }
@@ -1116,16 +1138,17 @@ function projectDefinitions(
         ...(entry.runtime === undefined ? {} : { runtime: { ...structuredClone(entry.runtime), extensionEntry: entry.extensionRelativePath } }),
         sidebarSupported: entry.mainView !== undefined,
         tools: (entry.runtime?.tools ?? []).map(tool => ({ name: tool.name, description: tool.description, requiresPermission: !tool.readOnly || entry.runtime?.network !== undefined })),
-        permissions: runtimePermissions(entry.runtime, entry.form),
+        permissions: [...runtimePermissions(entry.runtime, entry.form), ...hostUiSetup(entry.hostUi)],
         ...extensionListing(entry),
         recommendations: copyRecommendations(entry.recommendations ?? []),
-        setupRequirements: runtimeSetup(extensionId(bindingKey), entry.runtime),
+        setupRequirements: [...runtimeSetup(extensionId(bindingKey), entry.runtime), ...hostUiSetup(entry.hostUi)],
         authorityIdentity,
         projectionIdentity: digest({
           authorityIdentity,
           sourceState: source.state,
           sourceContentRevision: source.contentRevision,
           library: entry.library ?? null,
+          ...(entry.hostUi === undefined ? {} : { hostUi: entry.hostUi }),
           settings: entry.settings ?? null,
           runtime: entry.runtime ?? null,
           ...extensionListing(entry),
@@ -1200,7 +1223,7 @@ function projectDefinitions(
         label: api,
         description: `Uses the ${api} runtime extension capability.`,
         required: true
-      })), ...runtimePermissions(detail.runtime, detail.form),
+      })), ...runtimePermissions(detail.runtime, detail.form), ...hostUiSetup(detail.hostUi),
         ...(gitLabConnection(detail.name, detail.runtime) ? [{ id: "gitlab-mr-read", label: "GitLab merge requests · 合并请求", description: gitLabReadAccess, required: true }] : []),
         ...engineSetup.map(({ id, label, description, required }) => ({ id, label, description, required }))];
       const authorityIdentity = digest({
@@ -1232,6 +1255,7 @@ function projectDefinitions(
           mainView: { ...detail.mainView, extensionEntry: detail.entryPath }
         }),
         ...(detail.taskView === undefined || detail.entryPath === undefined ? {} : { taskView: { ...detail.taskView, extensionEntry: detail.entryPath } }),
+        ...(detail.hostUi === undefined || detail.entryPath === undefined ? {} : { hostUi: { ...structuredClone(detail.hostUi), extensionEntry: detail.entryPath } }),
         ...(detail.settings === undefined || detail.entryPath === undefined ? {} : { settings: { ...detail.settings, extensionEntry: detail.entryPath } }),
         ...(detail.library === undefined || detail.entryPath === undefined ? {} : {
           library: { ...detail.library, extensionEntry: detail.entryPath }
@@ -1244,7 +1268,7 @@ function projectDefinitions(
         permissions,
         ...extensionListing(detail),
         recommendations: copyRecommendations(detail.recommendations ?? []),
-        setupRequirements: [...runtimeSetup(id, detail.runtime, detail.name), ...engineSetup],
+        setupRequirements: [...runtimeSetup(id, detail.runtime, detail.name), ...engineSetup, ...hostUiSetup(detail.hostUi)],
         authorityIdentity,
         projectionIdentity: digest({
           authorityIdentity,
@@ -1253,6 +1277,7 @@ function projectDefinitions(
           state: resource.state,
           enabled: resource.enabled,
           library: detail.library ?? null,
+          ...(detail.hostUi === undefined ? {} : { hostUi: detail.hostUi }),
           settings: detail.settings ?? null,
           routineEvents: detail.routineEvents ?? null,
           runtime: detail.runtime ?? null,

@@ -43,6 +43,7 @@ import {
   parseExtensionTaskEngines,
   isExtensionMainViewDescriptor,
   isExtensionTaskViewDescriptor,
+  parseExtensionHostUi,
   isExtensionSettingsDescriptor,
   validateExtensionRecommendations,
   type ExtensionRecommendationDescriptor
@@ -5532,6 +5533,7 @@ function copyResourceDetail(detail: PiPackageResourceDetail): PiPackageResourceD
     ...(detail.entryPath === undefined ? {} : { entryPath: detail.entryPath }),
     ...(detail.mainView === undefined ? {} : { mainView: { ...detail.mainView } }),
     ...(detail.taskView === undefined ? {} : { taskView: { ...detail.taskView } }),
+    ...(detail.hostUi === undefined ? {} : { hostUi: parseExtensionHostUi(detail.hostUi) }),
     ...(detail.settings === undefined ? {} : { settings: { ...detail.settings } }),
     ...(detail.library === undefined ? {} : { library: { ...detail.library } }),
     ...(detail.routineEvents === undefined ? {} : { routineEvents: parseExtensionRoutineEvents(detail.routineEvents) }),
@@ -5631,13 +5633,14 @@ function validateStoredResourceDetails(value: readonly PiPackageResourceDetail[]
       !detail || typeof detail !== "object" || !kinds.has(detail.kind) || !compatibility.has(detail.compatibility)
       || typeof detail.name !== "string" || detail.name.trim() === "" || detail.name.length > 256
       || Object.keys(detail).some((key) => ![
-        "kind", "name", "entryPath", "mainView", "taskView", "settings", "library", "routineEvents", "runtime", "form", "recommendations",
+        "kind", "name", "entryPath", "mainView", "taskView", "hostUi", "settings", "library", "routineEvents", "runtime", "form", "recommendations",
         "marketCategory", "iconPngBase64", "taskEngines", "compatibility", "compatibilityIssues", "detectedApis", "adaptedApis", "unsupportedApis"
       ].includes(key))
       || detail.kind === "extension" !== (typeof detail.entryPath === "string")
       || detail.entryPath !== undefined && !isStoredPackageRelativePath(detail.entryPath)
       || detail.mainView !== undefined && (detail.kind !== "extension" || !isExtensionMainViewDescriptor(detail.mainView))
       || detail.taskView !== undefined && (detail.kind !== "extension" || !isExtensionTaskViewDescriptor(detail.taskView))
+      || detail.hostUi !== undefined && detail.kind !== "extension"
       || detail.settings !== undefined && (detail.kind !== "extension" || !isExtensionSettingsDescriptor(detail.settings))
       || detail.library !== undefined && (detail.kind !== "extension" || !isExtensionLibraryDescriptor(detail.library))
       || detail.routineEvents !== undefined && detail.kind !== "extension"
@@ -5664,6 +5667,7 @@ function validateStoredResourceDetails(value: readonly PiPackageResourceDetail[]
       ...(detail.entryPath === undefined ? {} : { entryPath: detail.entryPath }),
       ...(detail.mainView === undefined ? {} : { mainView: { ...detail.mainView } }),
       ...(detail.taskView === undefined ? {} : { taskView: { ...detail.taskView } }),
+      ...(detail.hostUi === undefined ? {} : { hostUi: parseExtensionHostUi(detail.hostUi) }),
       ...(detail.settings === undefined ? {} : { settings: { ...detail.settings } }),
       ...(detail.library === undefined ? {} : { library: { ...detail.library } }),
     ...(detail.routineEvents === undefined ? {} : { routineEvents: parseExtensionRoutineEvents(detail.routineEvents) }),

@@ -48,6 +48,7 @@ import { QueueStrip, deliveryLabel, isHiddenSystemQueueItem, type QueueStripActi
 import { composerBuiltInCommand, composerCommandItems, detectComposerCommandActivation, filterComposerPaletteItems, replaceComposerCommandRun, runtimeCommandOwnsApplicationCommand, type ComposerCommandActivation, type ComposerPaletteItem } from "./composer-palette.js";
 import { ComposerInlineMentionPanel } from "./composer-inline-mention-panel.js";
 import { ComposerAddMenu } from "./ComposerAddMenu.js";
+import { ExtensionComposerPet, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
 import { ComposerAttachmentTray } from "./ComposerAttachmentTray.js";
 import { editImageAttachment } from "../image-attachment.js";
 import { composerCaretTextOffset, composerDirectoryQueryToken, composerMentionCatalog, composerMentionNeedsTrailingSeparator, composerMentionsFromRanges, composerSelectionTextRange, detectComposerInlineMention, firstEnabledComposerMentionIndex, remapComposerInlineMentionRanges, replaceComposerDocumentTextRange, resolveComposerInlineMentionKey, resolveComposerMentionResults, restoreComposerInlineMentionRanges, setComposerCaretTextOffset, type ComposerInlineMentionActivation, type ComposerInlineMentionRange, type ComposerMentionCatalogItem, type ComposerMentionProviderState } from "./composer-inline-mention.js";
@@ -3087,6 +3088,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
           <button type="button" onClick={() => partnerConversation.locateReplyQuote?.(partnerConversation.replyQuote!)}>{partnerConversation.replyQuote.excerpt || t('timeline.inputReferences')}</button>
           <IconButton label={t('common.close')} disabled={composerLocked} onClick={partnerConversation.clearReplyQuote}><X aria-hidden="true" /></IconButton>
         </div></div>}
+        {!readOnly && !effectiveBashMode && <><ExtensionComposerPet t={t} /><ExtensionHostUiSlot position="composer.header" t={t} /></>}
         {dragging && !effectiveBashMode && <div className="composer__drop"><Paperclip aria-hidden="true" /><span>{t("composer.drop")}</span></div>}
         {effectiveBashMode && <div className="composer__bash-notice" role="status"><Terminal aria-hidden="true" /><div><strong>{t("composer.shell")}</strong><span>{t("composer.shellHelp")}</span>{!bashPermitted && <em>{t("composer.shellUnavailable")}</em>}{attachments.length > 0 && <em>{t("composer.shellAttachments")}</em>}</div></div>}
         {mentions.some((mention) => mention.kind === "message") && (
@@ -3247,6 +3249,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             onUseTranscript={useRetainedVoiceTranscript}
           />
         )}
+        {!readOnly && !effectiveBashMode && <ExtensionHostUiSlot position="composer.toolbar" t={t} />}
         <div className="composer__toolbar">
           <div className="composer__tools">
             <input ref={fileInputRef} className="sr-only" type="file" multiple disabled={composerLocked} accept={attachmentPolicy.images && !attachmentPolicy.files ? "image/*" : undefined} onChange={(event) => consumeAttachmentPicker(event.currentTarget)} />

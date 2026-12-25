@@ -1,0 +1,93 @@
+.extension-host-slot {
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+
+.extension-host-slot__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.extension-host-slot__controls .button {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.extension-host-slot[data-position="composer.header"] {
+  padding: 4px 8px;
+}
+
+.extension-host-slot[data-position="composer.toolbar"] {
+  flex: 1 1 100%;
+}
+
+.extension-host-slot[data-position="statusbar.trailing"] {
+  margin-inline-start: auto;
+}
+
+.extension-host-slot[data-position="sidebar.navigation"] {
+  padding: 4px 8px;
+}
+
+.extension-main-view-page.extension-host-view {
+  padding: 0;
+}
+
+.extension-host-view > .extension-main-view-page__surface {
+  min-height: min(320px, 42vh);
+}
+
+.extension-host-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-inline: var(--conversation-gutter, 16px);
+}
+
+.extension-host-statusbar:not(:has(.extension-host-slot)) {
+  display: none;
+}
+
+.extension-host-pet {
+  position: absolute;
+  bottom: calc(100% - var(--pet-overhang));
+  width: var(--pet-width);
+  height: var(--pet-height);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.extension-main-view-page.extension-host-pet__page,
+.extension-host-pet__page > .extension-main-view-page__surface,
+.extension-host-pet__page .extension-main-view-page__frame {
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.extension-host-pet__target {
+  position: absolute;
+  inset: 0 0 var(--pet-overhang);
+  width: 100%;
+  border: 0;
+  background: transparent;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+
+.extension-host-pet__target:active {
+  cursor: grabbing;
+}
+
+.extension-host-pet__target:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  clip-path: none !important;
+}

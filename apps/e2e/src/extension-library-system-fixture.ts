@@ -29,6 +29,7 @@ export const LIBRARY_EXTENSION_LABEL = "Library Surface";
 
 export interface ExtensionLibrarySystemFixtureOptions {
   readonly desktopForms?: boolean;
+  readonly hostUi?: boolean;
   readonly rootDirectory?: string;
   readonly webDirectory?: string;
   readonly keepRoot?: boolean;
@@ -91,7 +92,7 @@ export class ExtensionLibrarySystemFixture {
         mkdir(dataDirectory, { recursive: true })
       ]);
       await writeFile(join(workspaceDirectory, "README.md"), "# Extension Library system E2E\n", { flag: "a" });
-      await writeLibraryPackageCatalog(catalogDirectory, options.desktopForms === true);
+      await writeLibraryPackageCatalog(catalogDirectory, options.desktopForms === true, options.hostUi === true);
       const config: OrchestratorConfig = {
         host: "127.0.0.1",
         port: 0,
@@ -292,7 +293,7 @@ export function requireInstalledLibraryExtension(catalog: {
   return installed;
 }
 
-export async function writeLibraryPackageCatalog(catalogDirectory: string, form: boolean): Promise<void> {
+export async function writeLibraryPackageCatalog(catalogDirectory: string, form: boolean, hostUi = false): Promise<void> {
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
   const viewDirectory = join(packageDirectory, "view");
   await Promise.all([
@@ -319,6 +320,17 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, form:
             entry: "extensions/index.js",
             mainView: { html: "view/index.html", title: "Library chain", icon: "layout" },
             ...(form && { form: true }),
+            ...(hostUi && { hostUi: {
+              views: [
+                { id: "task-view", title: "Task controls", html: "host/task/index.html", scope: "task" },
+                { id: "pet", title: "Test companion", html: "host/pet/index.html" }
+              ],
+              contributions: [
+                { id: "task-inspection", title: "Inspect this task", position: "composer.header", view: "task-view", inline: true },
+                { id: "connected", title: "Plugin connected", position: "statusbar.trailing", kind: "status" }
+              ],
+              composerPet: { view: "pet", width: 48, height: 48, overhang: 2, menu: [{ id: "wave", title: "Wave" }] }
+            } }),
             library: { schemaVersion: 1 }
           }]
         }
@@ -345,6 +357,21 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, form:
     writeFile(join(viewDirectory, "preview.png"), Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"))
   ]);
+  if (hostUi) {
+    const task = join(packageDirectory, "host", "task"), pet = join(packageDirectory, "host", "pet");
+    await Promise.all([mkdir(task, { recursive: true }), mkdir(pet, { recursive: true })]);
+    await Promise.all([
+      writeFile(join(task, "index.html"), '<script defer src="main.js"></script><output id="original-task"></output>'),
+      writeFile(join(task, "main.js"), 'document.querySelector("output").value = window.joko?.taskContext?.sessionId ?? "missing";'),
+      writeFile(join(pet, "index.html"), '<script defer src="main.js"></script><output id="pet-event">ready</output>'),
+      writeFile(join(pet, "main.js"), [
+        'window.addEventListener("message", event => {',
+        '  if (event.source === parent && event.data?.type === "joko:composer-pet" && event.data.kind === "menu")',
+        '    document.querySelector("output").value = String(event.data.itemId);',
+        '});'
+      ].join("\n"))
+    ]);
+  }
 }
 
 const MAIN_VIEW_SCRIPT = `

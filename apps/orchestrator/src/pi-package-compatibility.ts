@@ -16,6 +16,7 @@ import {
   type ExtensionRuntimeDescriptor,
   type ExtensionMainViewDescriptor,
   type ExtensionTaskViewDescriptor,
+  type ExtensionHostUiDescriptor,
   type ExtensionTaskEngineDescriptor,
   type ExtensionSettingsDescriptor,
   type ExtensionRecommendationDescriptor
@@ -91,6 +92,7 @@ export interface PiPackageResourceDetail {
   readonly entryPath?: string;
   readonly mainView?: ExtensionMainViewDescriptor;
   readonly taskView?: ExtensionTaskViewDescriptor;
+  readonly hostUi?: ExtensionHostUiDescriptor;
   readonly settings?: ExtensionSettingsDescriptor;
   readonly library?: ExtensionLibraryDescriptor;
   readonly routineEvents?: ExtensionRoutineEventsDescriptor;
@@ -146,6 +148,7 @@ export interface PiPackageCatalogInspection {
     readonly resourceName: string;
     readonly mainView?: ExtensionMainViewDescriptor;
     readonly taskView?: ExtensionTaskViewDescriptor;
+    readonly hostUi?: ExtensionHostUiDescriptor;
     readonly settings?: ExtensionSettingsDescriptor;
     readonly library?: ExtensionLibraryDescriptor;
     readonly routineEvents?: ExtensionRoutineEventsDescriptor;
@@ -473,6 +476,7 @@ export async function inspectPiPackageCatalog(packagePath: string): Promise<PiPa
       ...(surface?.form ? { form: true as const } : {}),
       ...(surface?.mainView === undefined ? {} : { mainView: surface.mainView }),
       ...(surface?.taskView === undefined ? {} : { taskView: surface.taskView }),
+      ...(surface?.hostUi === undefined ? {} : { hostUi: surface.hostUi }),
       ...(surface?.settings === undefined ? {} : { settings: { ...surface.settings } }),
       ...(surface?.library === undefined ? {} : { library: surface.library }),
       ...(surface?.routineEvents === undefined ? {} : { routineEvents: surface.routineEvents }),
@@ -602,6 +606,7 @@ async function extensionDetail(
   surface?: {
     readonly mainView?: ExtensionMainViewDescriptor;
     readonly taskView?: ExtensionTaskViewDescriptor;
+    readonly hostUi?: ExtensionHostUiDescriptor;
     readonly settings?: ExtensionSettingsDescriptor;
     readonly library?: ExtensionLibraryDescriptor;
     readonly routineEvents?: ExtensionRoutineEventsDescriptor;
@@ -622,6 +627,7 @@ async function extensionDetail(
       ...(surface?.form && { form: true }),
       ...(surface?.mainView === undefined ? {} : { mainView: surface.mainView }),
       ...(surface?.taskView === undefined ? {} : { taskView: surface.taskView }),
+      ...(surface?.hostUi === undefined ? {} : { hostUi: surface.hostUi }),
       ...(surface?.settings === undefined ? {} : { settings: { ...surface.settings } }),
       ...(surface?.library === undefined ? {} : { library: surface.library }),
       ...(surface?.routineEvents === undefined ? {} : { routineEvents: surface.routineEvents }),
@@ -642,6 +648,7 @@ async function extensionDetail(
       ...(surface?.form && { form: true }),
       ...(surface?.mainView === undefined ? {} : { mainView: surface.mainView }),
       ...(surface?.taskView === undefined ? {} : { taskView: surface.taskView }),
+      ...(surface?.hostUi === undefined ? {} : { hostUi: surface.hostUi }),
       ...(surface?.settings === undefined ? {} : { settings: { ...surface.settings } }),
       ...(surface?.library === undefined ? {} : { library: surface.library }),
       ...(surface?.routineEvents === undefined ? {} : { routineEvents: surface.routineEvents }),
