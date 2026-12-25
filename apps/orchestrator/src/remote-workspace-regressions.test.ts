@@ -755,6 +755,30 @@ it.each(["ssh", "device_peer"] as const)("resolves remote %s branch default/name
   } finally { await f.close(); }
 });
 
+it.each(["ssh", "device_peer"] as const)("fences every %s branch patch reload with the selected merge base", { timeout: 30_000 }, async kind => {
+  const f = await fixture({ ssh: kind === "ssh" });
+  try {
+    await writeFile(join(f.root, "base"), "base\n");
+    await f.git("add", ".");
+    await f.git("commit", "-m", "root");
+    const base = await f.git("rev-parse", "HEAD");
+    await f.git("checkout", "-b", "work");
+    await writeFile(join(f.root, "child"), "work\n");
+    await f.git("add", ".");
+    await f.git("commit", "-m", "child");
+    const request = { source: "branch" as const, sourceRevision: base };
+    const initial = await f.workspaces.gitReviewDiff("workspace", request);
+    const reload = { ...request, paths: ["child"], expectedRepositoryRevision: initial.repositoryRevision };
+    await expect(f.workspaces.gitReviewDiff("workspace", {
+      ...reload, expectedMergeBaseRevision: initial.headRevision
+    })).rejects.toMatchObject({ kind: "stale" });
+    await expect(f.workspaces.gitReviewDiff("workspace", reload)).rejects.toMatchObject({ kind: "invalid" });
+    await expect(f.workspaces.gitReviewDiff("workspace", {
+      ...reload, expectedMergeBaseRevision: initial.mergeBaseRevision
+    })).resolves.toMatchObject({ comparison: expect.stringContaining("+work"), mergeBaseRevision: base });
+  } finally { await f.close(); }
+});
+
 it.each(["local", "ssh", "device_peer"] as const)("reloads %s Review renames by destination without merging adjacent patches", { timeout: 60_000 }, async kind => {
   const f = await fixture({ ssh: kind === "ssh" });
   const service = kind === "local" ? new WorkspaceService() : f.workspaces;

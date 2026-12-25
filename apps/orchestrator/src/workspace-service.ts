@@ -1812,7 +1812,9 @@ export class WorkspaceService {
     input: WorkspaceGitReviewDiffInput
   ): Promise<WorkspaceGitDiff> {
     if (this.#isRemote(workspaceId)) {
-      return this.#remoteInvoke(workspaceId, "gitReviewDiff", [input]);
+      const current = await this.#remoteInvoke<WorkspaceGitDiff>(workspaceId, "gitReviewDiff", [input]);
+      this.#assertReviewFence(current, input.expectedRepositoryRevision, input.expectedMergeBaseRevision, false);
+      return current;
     }
     await this.#gitMutationTail;
     const current = await this.#readGitReviewDiff(workspaceId, input);
