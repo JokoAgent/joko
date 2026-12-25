@@ -1,5 +1,5 @@
 export { SOURCE_ADAPTERS } from "@joko/agent-import";
-export { ComputerRuntime, ComputerToolProvider } from "@joko/tool-computer";
+export { BoundedCommandRunner, ComputerRuntime, ComputerToolProvider } from "@joko/tool-computer";
 export { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
 export { ExternalSessionImportManager } from "./external-session-import.js";
 export { PartnerGroupAttachments } from "./partner-group-attachments.js";

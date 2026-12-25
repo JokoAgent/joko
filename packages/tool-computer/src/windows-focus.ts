@@ -7,7 +7,6 @@ export type WindowsFocusKind = "ordinary" | "password" | "unavailable";
 // thread from its editor, and the foreground desktop may belong to another app.
 const inspectFocus = String.raw`
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -72,21 +71,24 @@ public static class JokoEditor {
 }
 '@
 $editor = [JokoEditor]::Focus($owner, $root)
-if ($editor -eq [IntPtr]::Zero) { exit 1 }
+if ($editor -eq [IntPtr]::Zero) { exit 10 }
 $mask = [JokoEditor]::Mask($editor)
 if ($mask -eq 'masked') { 'password'; exit 0 }
-if ($mask -eq 'unknown') { exit 1 }
+if ($mask -eq 'unknown') { exit 11 }
+# Loading the automation provider can be slow or fail. Never let it obscure
+# a native password verdict or delay rejection of an unrelated window.
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $node = [System.Windows.Automation.AutomationElement]::FromHandle($editor)
 $current = $node.Current
-if ($current.ProcessId -ne $owner -or $current.NativeWindowHandle -ne $editor.ToInt64()) { exit 1 }
+if ($current.ProcessId -ne $owner -or $current.NativeWindowHandle -ne $editor.ToInt64()) { exit 12 }
 $secure = $node.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::IsPasswordProperty, $true)
 if ($secure -is [bool] -and $secure) { 'password'; exit 0 }
 if ($mask -eq 'uia') {
-    if ($secure -isnot [bool] -or !$current.HasKeyboardFocus) { exit 1 }
+    if ($secure -isnot [bool] -or !$current.HasKeyboardFocus) { exit 13 }
     $editors = @([System.Windows.Automation.ControlType]::Document, [System.Windows.Automation.ControlType]::Edit)
-    if ($current.ControlType -notin $editors) { exit 1 }
+    if ($current.ControlType -notin $editors) { exit 14 }
 }
-if ([JokoEditor]::Focus($owner, $root) -ne $editor -or [JokoEditor]::Mask($editor) -ne $mask) { exit 1 }
+if ([JokoEditor]::Focus($owner, $root) -ne $editor -or [JokoEditor]::Mask($editor) -ne $mask) { exit 15 }
 'ordinary'
 `;
 

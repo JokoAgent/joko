@@ -29,6 +29,7 @@ using System;
 using System.Runtime.InteropServices;
 public static class JokoFixtureWindow {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern IntPtr GetFocus();
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
@@ -78,8 +79,20 @@ $form.Add_Shown({
     } finally { $retired.Dispose() }
     if ([JokoFixtureWindow]::IsWindow($previous)) { throw 'The retired handle is still valid.' }
     if ($Editor -ne 'none') {
-        if (!$field.Focus() -or !$field.Focused) { throw 'Cannot focus the owned editor.' }
         $field.Add_TextChanged({ if ($field.TextLength -gt 0) { [Environment]::Exit(2) } })
+        # Shown may still be followed by activation messages. Check both WinForms
+        # and the thread's native focus on the next turn of its own message loop.
+        $script:retiredEditorWindow = $previous
+        [void]$form.BeginInvoke([Action]{
+            $form.Activate()
+            if (!$field.Focus() -or !$field.Focused -or [JokoFixtureWindow]::GetFocus() -ne $field.Handle) {
+                [Console]::Error.WriteLine('Cannot focus the owned editor.')
+                [Environment]::Exit(3)
+            }
+            [Console]::WriteLine(('{0} {1} {2}' -f $form.Handle.ToInt64(), $script:retiredEditorWindow.ToInt64(), $PID))
+            [Console]::Out.Flush()
+        })
+        return
     }
     [Console]::WriteLine(('{0} {1}' -f $form.Handle.ToInt64(), $previous.ToInt64()))
     [Console]::Out.Flush()

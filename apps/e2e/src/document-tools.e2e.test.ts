@@ -12,7 +12,7 @@ import {
   BrowserToolBridgeProvider, BROWSER_BRIDGE_PROVIDER_ID, CredentialManager, CredentialVault, DocumentToolBridgeProvider,
   McpRouter, OperationalBrowserState, createInternalServer, createOrchestratorApplication, localDocumentTaskRoot, type OrchestratorConfig
 } from "@joko/orchestrator";
-import { ComputerRuntime, ComputerToolBridgeProvider, ComputerToolProvider } from "@joko/orchestrator/testing";
+import { BoundedCommandRunner, ComputerRuntime, ComputerToolBridgeProvider, ComputerToolProvider } from "@joko/orchestrator/testing";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { expect, it } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
@@ -206,17 +206,34 @@ if (executablePath) it.each(["plain", "password", "mask"] as const)("checks the 
   const script = fileURLToPath(new URL("./computer-path-window.ps1", import.meta.url));
   const child = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-File", script, "-Editor", mode],
     { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
-  const runtime = new ComputerRuntime({ executablePath });
+  const commands = new BoundedCommandRunner();
+  let diagnostics = "No focus probe was launched.";
+  const runtime = new ComputerRuntime({ executablePath, runner: {
+    async run(request) {
+      const start = Date.now();
+      try {
+        const result = await commands.run(request);
+        diagnostics = `Probe exit ${result.exitCode} after ${Date.now() - start}ms, ${result.stdout.length} stdout bytes, ${result.stderr.slice(0, 512)}`;
+        return result;
+      } catch (error) {
+        diagnostics = `Probe failed after ${Date.now() - start}ms, ${String(error)}`;
+        throw error;
+      }
+    }
+  } });
   const provider = new ComputerToolProvider({ runtime, allowedPids: [child.pid!], decorateCursor: false });
   try {
     const [handle] = await once(child.stdout, "data", { signal: AbortSignal.timeout(20_000) });
-    const [window_id = 0, retired = 0] = String(handle).trim().split(/\s+/u).map(Number);
+    const [window_id = 0, retired = 0, owner] = String(handle).trim().split(/\s+/u).map(Number);
     const pid = child.pid!;
+    expect(owner).toBe(pid);
     expect(pid > 0 && window_id > 0 && retired > 0 && window_id !== retired).toBe(true);
     const signal = AbortSignal.timeout(30_000);
-    expect(await runtime.windowsFocus(pid, window_id, signal)).toBe(mode === "plain" ? "ordinary" : "password");
-    expect(await runtime.windowsFocus(process.pid, window_id, signal)).toBe("unavailable");
-    expect(await runtime.windowsFocus(pid, retired, signal)).toBe("unavailable");
+    expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(mode === "plain" ? "ordinary" : "password");
+    expect(child.exitCode).toBeNull();
+    expect(await runtime.windowsFocus(process.pid, window_id, signal), diagnostics).toBe("unavailable");
+    expect(await runtime.windowsFocus(pid, retired, signal), diagnostics).toBe("unavailable");
+    expect(await runtime.windowsFocus(pid, window_id, signal), diagnostics).toBe(mode === "plain" ? "ordinary" : "password");
     if (mode !== "plain") {
       const session = await provider.openSession("secure-editor-" + mode);
       await expect(provider.callTool(session, "type_text", { pid, window_id, text: "blocked" }, signal))
