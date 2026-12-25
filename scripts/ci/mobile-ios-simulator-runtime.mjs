@@ -761,6 +761,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     "diagnostics-sent", "diagnostics-purpose", "diagnostics-auto-stop", "diagnostics-range", "diagnostics-size",
     "11-partner-directory-back-tapped", "11-partner-directory-back-retapped", "11-partner-directory-home-restored", "11-pdf-original-task-tapped",
     "11-pdf-find-tapped", "11-pdf-find-opened", "11-pdf-find-submitted",
+    "17-cross-project-result-tapped", "17-cross-project-header-visible",
     "11-pdf-task-read-retried", "11-pdf-header-role-retry-tapped", "11-pdf-partner-read-retry-tapped",
     "11-pdf-task-opened", "11-pdf-task-link-visible", "11-pdf-task-link-tapped", "12-native-pdf-copy-tapped"]);
   // A loopback-only Connect error endpoint exercises the real native transport.

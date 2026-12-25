@@ -1193,7 +1193,9 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("16-cross-project-import-progress")
         try requireExternalImportReceipt("running")
         XCTAssertTrue(app.staticTexts["Imported 2 tasks"].firstMatch.waitForExistence(timeout: 20))
-        let result = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "mobile-session-import-result-codex:")).firstMatch
+        let matchingResults = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label BEGINSWITH %@",
+            "mobile-session-import-result-codex:", codexTitle + ","))
+        let result = matchingResults.firstMatch
         try requireExternalImportReceipt("completed")
         let offline = app.descendants(matching: .any).matching(identifier: "mobile-session-import-offline").firstMatch
         let rescan = app.buttons["mobile-session-import-rescan"].firstMatch
@@ -1207,9 +1209,24 @@ final class JokoConnectionUITests: XCTestCase {
             return
         }
         screenshot("17-cross-project-import-result")
-        tap(result, atCenter: true)
+        // Refresh can replace the result row while the screenshot is exported.
+        // Resolve its native button again and activate that one result exactly once.
+        waitForStableLayout(result, requireButton: true)
+        guard matchingResults.count == 1, !offline.exists, rescan.exists, rescan.isEnabled else {
+            XCTFail("The original Codex result or its paired connection changed before activation.")
+            return
+        }
+        result.tap()
+        reportCheckpoint("17-cross-project-result-tapped")
         let taskHeader = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
-        wait(taskHeader, "exists == true AND label == '\(codexTitle)'", timeout: 20)
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@", codexTitle), object: taskHeader)
+        guard XCTWaiter.wait(for: [opened], timeout: 20) == .completed else {
+            let state = offline.exists ? "disconnected" : !result.exists ? "left the receipt"
+                : result.isEnabled ? "result still enabled" : "result busy"
+            XCTFail("The selected import did not show the exact Codex task title (\(state)).")
+            return
+        }
+        reportCheckpoint("17-cross-project-header-visible")
         XCTAssertTrue(app.buttons["Back to Tasks"].firstMatch.waitForExistence(timeout: 15), "The import receipt must open the original task view.")
         let originalReply = app.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@", "The original Codex reply describes the copper key.")).firstMatch

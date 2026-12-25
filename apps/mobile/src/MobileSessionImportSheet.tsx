@@ -232,7 +232,9 @@ export function MobileSessionImportSheet({
   }, []);
 
   const load = useCallback(async (force: boolean) => {
-    if (starting.current || opening.current) return;
+    // Replacement connections must be able to read the exact batch even if
+    // an aborted request on the old connection has not settled yet.
+    if (starting.current || (opening.current && !opening.current.signal.aborted)) return;
     scanning.current?.abort();
     const abort = new AbortController();
     scanning.current = abort;
@@ -392,22 +394,28 @@ export function MobileSessionImportSheet({
   const running = job?.status === "running";
   const canScan = online && !api.scanScope?.aborted && !loading && !running && !busy && openingKey === undefined;
   const open = async (requestId: string, key: string, sessionId: string) => {
-    if (opening.current || !online || api.scanScope?.aborted || !onOpenSession) return;
+    if ((opening.current && !opening.current.signal.aborted) || !online || api.scanScope?.aborted || !onOpenSession) return;
     const request = new AbortController();
     opening.current = request;
     setOpeningKey(key);
     setOpeningFailed(false);
     try {
       const selection = await api.openResult(requestId, key, sessionId, request.signal);
-      if (!alive.current || opening.current !== request || handles.current.api.ownerKey !== api.ownerKey
-        || (selection ?? request.signal).aborted) return;
+      const current = handles.current.api;
+      // A successful selection retires its own old stream. Only its new,
+      // live scope may survive a change of connection in this sheet.
+      if (!alive.current || opening.current !== request || current.ownerKey !== api.ownerKey
+        || (selection ?? request.signal).aborted
+        || (current.scanScope !== api.scanScope && current.scanScope !== selection)) return;
       onOpenSession(sessionId);
       onBack();
     } catch {
       if (alive.current && !request.signal.aborted) setOpeningFailed(true);
     } finally {
-      if (opening.current === request) opening.current = null;
-      if (alive.current && !request.signal.aborted) setOpeningKey(undefined);
+      if (opening.current === request) {
+        opening.current = null;
+        if (alive.current) setOpeningKey(undefined);
+      }
     }
   };
   const canStart = online && !loading && !busy && picked.length > 0;
@@ -461,6 +469,7 @@ export function MobileSessionImportSheet({
                     key={item.key}
                     testID={`mobile-session-import-result-${item.key}`}
                     accessibilityRole={openable ? "button" : undefined}
+                    accessibilityLabel={openable ? `${item.title}, ${item.source} · ${statusText}` : undefined}
                     disabled={disabled}
                     accessibilityState={{ busy: openingKey === item.key, disabled }}
                     onPress={() => { if (openable && item.sessionId) void open(job.requestId, item.key, item.sessionId); }}

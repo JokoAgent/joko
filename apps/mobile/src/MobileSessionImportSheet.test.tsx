@@ -274,6 +274,42 @@ describe("MobileSessionImportSheet", () => {
     expect(host.querySelector('[data-testid="mobile-session-import-job"]')).toBeNull();
   });
 
+  it("recovers a receipt while a retired open is pending and never lets it replace the next selection", async () => {
+    const original = new AbortController();
+    const replacement = new AbortController();
+    const running = create(ExternalSessionImportJobSchema, { requestId: "original", status: "running" });
+    const ready = create(ExternalSessionImportJobSchema, { requestId: "original", status: "done",
+      items: [{ key: "codex:1", status: "ready", title: "Checkpoint", sessionId: "task" }] });
+    const client = makeClient({ getJob: async () => running, async *watch() { yield ready; } });
+    let finish!: (selection: AbortSignal) => void;
+    const slow = new Promise<AbortSignal>(resolve => { finish = resolve; });
+    const openResult = vi.fn(async () => slow);
+    const owner = { ownerKey: "node:current", deviceName: "Mac" };
+    const { host, onBack, onOpenSession } = await renderSheet({ api: { ...owner, scanScope: original.signal, client, openResult } });
+    const result = () => host.querySelector<HTMLButtonElement>('[data-testid="mobile-session-import-result-codex:1"]');
+    await act(async () => { result()!.click(); });
+    expect(openResult).toHaveBeenCalledOnce();
+    expect(result()?.disabled).toBe(true);
+    const getJob = vi.fn(async () => ready);
+    const next = vi.fn(async () => replacement.signal);
+    await act(async () => {
+      original.abort();
+      root?.render(createElement(MobileSessionImportSheet, {
+        api: { ...owner, scanScope: replacement.signal, client: { ...client, getJob }, openResult: next },
+        colors, locale: "en", online: true, onOpenSession, onBack
+      }));
+    });
+    expect(getJob).toHaveBeenCalledExactlyOnceWith("original", expect.any(AbortSignal));
+    expect(result()?.disabled).toBe(false);
+    expect(result()?.getAttribute("aria-label")).toMatch(/^Checkpoint,/u);
+    expect(next).not.toHaveBeenCalled();
+    await act(async () => { result()!.click(); });
+    expect(next).toHaveBeenCalledExactlyOnceWith("original", "codex:1", "task", expect.any(AbortSignal));
+    await act(async () => { finish(new AbortController().signal); });
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith("task");
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
   it("rejects a different same-owner batch after retirement and a superseded selection after adoption", async () => {
     let scope = new AbortController();
     const running = create(ExternalSessionImportJobSchema, { requestId: "original", status: "running" });
