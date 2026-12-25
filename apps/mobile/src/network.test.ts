@@ -1,4 +1,5 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { ProbeTargetWorktreeRequestSchema, ProbeTargetWorktreeResponseSchema, WorktreeEligibility } from "@joko/contracts";
 import { ListTaskModelGroupsResponseSchema, PreviewTaskModelGroupRequestSchema, PreviewTaskModelGroupResponseSchema } from "@joko/contracts";
 import { mobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import { EventCursorSchema, GetProviderUsageRequestSchema, GetProviderUsageResponseSchema, JOKO_API_VERSION,
@@ -1923,6 +1924,33 @@ describe("mobile Automation paging", () => {
     expect(() => validateScheduleHistoryPage("schedule", "", {
       history: [item], nextPageToken: "x".repeat(4_097), totalSize: 2n
     })).toThrow(/invalid Automation history page metadata/);
+  });
+
+  it("requests sparse profiles only for task creation and rejects a different project or an ambiguous catalog", async () => {
+    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", serverId: "server",
+      deviceId: "phone", connectionId: "connection", origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };
+    const selection = { id: "client", revision: "a".repeat(64) };
+    const response = create(ProbeTargetWorktreeResponseSchema, { targetId: "project", eligibility: WorktreeEligibility.ELIGIBLE,
+      sparseProfiles: { defaultProfile: "client", profiles: [{ selection, label: "Client", pathCount: 2 }] } });
+    const reads: boolean[] = [];
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      expect(String(input)).toBe("https://node.example/joko.v1.WorktreeService/ProbeTargetWorktree");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-only");
+      const request = fromBinary(ProbeTargetWorktreeRequestSchema, new Uint8Array(init?.body as Uint8Array));
+      expect(request.targetId).toBe("project");
+      reads.push(request.includeSparseProfiles);
+      return new Response(toBinary(ProbeTargetWorktreeResponseSchema, response), { headers: { "content-type": "application/proto" } });
+    });
+    const load = () => mobileNetwork.probeTargetWorktree(credential, "project", undefined, true);
+    try {
+      expect((await mobileNetwork.probeTargetWorktree(credential, "project")).sparseProfiles).toBeUndefined();
+      expect((await load()).sparseProfiles).toEqual({ defaultProfile: "client", unavailable: false, profiles: [{ selection, label: "Client", pathCount: 2 }] });
+      response.sparseProfiles!.profiles.push(response.sparseProfiles!.profiles[0]!);
+      await expect(load()).rejects.toThrow(/catalog is invalid/);
+      response.targetId = "other";
+      await expect(load()).rejects.toThrow(/another Target/);
+      expect(reads).toEqual([false, true, true, true]);
+    } finally { fetcher.mockRestore(); }
   });
 
   it("collects complete Worktree sources and rejects duplicate refs", async () => {

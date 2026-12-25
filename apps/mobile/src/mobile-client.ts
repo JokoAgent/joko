@@ -3,7 +3,7 @@ import { allowsUnpinnedEndpoint, EndpointTrustError, isEndpointTrustError, obser
 import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./mobile-push-device-store";
 import { projectAutomationDecisionInput, type ProjectAutomationPreview, type ProjectAutomationDecision } from "@joko/contracts";
 import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
-import { encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
+import { encodeModelSpeed, decodeModelSpeed, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
 import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedPartnerConversation, type ViewedPartnerReply, type ViewedTaskAttention } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
@@ -11882,7 +11882,7 @@ export class MobileClient {
     };
     let probe: Awaited<ReturnType<MobileNetwork["probeTargetWorktree"]>>;
     try {
-      probe = await this.network.probeTargetWorktree(credential, targetId, signal ?? this.#abort?.signal);
+      probe = await this.network.probeTargetWorktree(credential, targetId, signal ?? this.#abort?.signal, true);
     } catch (error) {
       const code = (error as { readonly code?: number }).code;
       if (code !== Code.Unimplemented && code !== Code.Unavailable) throw error;
@@ -11894,6 +11894,7 @@ export class MobileClient {
       ? await this.network.listTargetWorktreeSources(credential, targetId, signal ?? this.#abort?.signal) : [];
     assertCurrent();
     return { targetId, eligibility: probe.eligibility, canRefreshRemote: probe.canRefreshRemote,
+      ...(probe.sparseProfiles && { sparseProfiles: probe.sparseProfiles }),
       sources: sources.map(source => ({ ...source })) };
   }
 
@@ -12316,7 +12317,10 @@ export class MobileClient {
     if (submission.worktree) {
       const proof = await this.loadNewTaskWorktree(target.targetId, signal);
       this.#assertNewTaskCreateAuthority(submission);
-      const { sourceRef, refreshRemote } = submission.worktree;
+      const { sourceRef, refreshRemote, sparseProfile } = submission.worktree;
+      if (sparseProfileUnavailable(proof.sparseProfiles, sparseProfile)) {
+        throw new Error("The selected checkout profile changed or is unavailable. Reload the options and review this draft.");
+      }
       if (proof.eligibility !== "eligible" || sourceRef !== undefined && !proof.sources.some(source => source.ref === sourceRef)
         || refreshRemote && !proof.canRefreshRemote) {
         throw new Error("The selected Worktree source is unavailable. Review the retained draft and reload its branches.");
@@ -12455,6 +12459,7 @@ export class MobileClient {
         permissionMode: PermissionMode.ASK,
         initialPlacement: NativeSessionPlacement.PROJECT,
         useWorktree: submission.worktree !== undefined,
+        ...(submission.worktree?.sparseProfile && { worktreeSparseProfile: submission.worktree.sparseProfile }),
         ...(submission.worktree?.sourceRef === undefined ? {} : { worktreeSourceRef: submission.worktree.sourceRef }),
         refreshWorktreeRemote: submission.worktree?.refreshRemote ?? false
       }) }
@@ -12633,6 +12638,7 @@ export class MobileClient {
     const generation = session?.nativeBinding?.runtimeGeneration;
     if (operation.state !== OperationState.SUCCEEDED || operation.operationId !== submission.createOperationId || operation.connectionId !== submission.connectionId
       || !session || !session.sessionId || session.targetId !== submission.targetId
+      || submission.worktree?.sparseProfile && !sameSparseProfile(submission.worktree.sparseProfile, session.worktree?.sparseProfile)
       || (submission.taskModelGroup ? !session.backendId || !session.model?.model?.providerId || !session.model.model.modelId
         || session.backendId !== submission.backendId && session.nativeBinding?.backendId !== session.backendId
         || submission.phase === "sending" && session.backendId !== submission.adoptedBackendId : session.backendId !== submission.backendId)
@@ -12730,6 +12736,8 @@ export class MobileClient {
     const generation = session.nativeBinding?.runtimeGeneration;
     const detailGeneration = detailSession.nativeBinding?.runtimeGeneration;
     if (session.backendId !== runtimeBackend || session.targetId !== submission.targetId
+      || submission.worktree?.sparseProfile && (!sameSparseProfile(submission.worktree.sparseProfile, session.worktree?.sparseProfile)
+        || !sameSparseProfile(submission.worktree.sparseProfile, detailSession.worktree?.sparseProfile))
       || detailSession.backendId !== runtimeBackend || detailSession.targetId !== submission.targetId
       || !target || !mobileSessionMatchesTarget(session, target) || !mobileSessionMatchesTarget(detailSession, target)
       || target.backendId !== submission.backendId || !backend || !supportsText(backend)

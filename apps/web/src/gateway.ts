@@ -1096,8 +1096,8 @@ import { setupProviderMutation, setupProviderRuntimeSupported, type SetupProvide
 import type { SetupExtensionPackage } from "@joko/contracts";
 import type { PendingTaskDeletion, TaskDeletionReceipt } from "./task-deletion-receipt.js";
 import { inputAdmissionUnknown, taskInputOutcome, type PendingTaskInput, type TaskInputObservation, type TaskInputSubmission } from "./task-input-admission.js";
-import type { WorktreeSparseCatalog, WorktreeSparseProfileSelection } from "./model.js";
-import { sameSparseProfile, sparseProfileUnavailable, validSparseProfile } from "./worktree-sparse-profile.js";
+import type { WorktreeSparseProfileSelection } from "./model.js";
+import { mapSparseProfiles, sameSparseProfile, sparseProfileUnavailable, validSparseProfile } from "@joko/contracts";
 import { offlineCreationTargetKey, offlineDialogueDestination, queuedTaskCreationReceipt, type QueuedTaskCreation, type QueuedTaskDestination, type TaskCreationObservation } from "./offline-task-creation.js";
 import type { ModelWorkingContextView as ProtoModelWorkingContextView } from "@joko/contracts";
 import type { ModelImageInputChoiceView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView } from "./model.js";
@@ -4618,7 +4618,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       ...(response.repositoryRootDisplay === "" ? {} : { repositoryRoot: response.repositoryRootDisplay }),
       ...(response.currentBranch === "" ? {} : { currentBranch: response.currentBranch }),
       ...(response.headCommit === "" ? {} : { headCommit: response.headCommit }),
-      ...(response.sparseProfiles && { sparseProfiles: mapSparseProfiles(response.sparseProfiles) }),
+      ...(response.sparseProfiles && { sparseProfiles: mapSparseProfiles(response.sparseProfiles, () => new GatewayError("The project checkout profile catalog is invalid.")) }),
       canRefreshRemote: response.canRefreshRemote
     };
   }
@@ -17773,23 +17773,6 @@ function mapWorktreeBranchOperation(value: import("@joko/contracts").WorktreeBra
   return { operationId, pending: value.pending, unknown: value.unknown, updated: value.updated,
     ...(value.errorCode === undefined ? {} : { errorCode: value.errorCode }),
     ...(value.status === undefined ? {} : { status: mapWorktreeBranchStatus(value.status) }) };
-}
-
-function mapSparseProfiles(value: import("@joko/contracts").WorktreeSparseProfiles): WorktreeSparseCatalog {
-  const invalid = () => new GatewayError("The project checkout profile catalog is invalid.");
-  if (value.profiles.length > 64 || value.unavailable && value.profiles.length) throw invalid();
-  const ids = new Set<string>();
-  const profiles = value.profiles.map(item => {
-    if (!item.selection) throw invalid();
-    const selection = { id: item.selection.id, revision: item.selection.revision };
-    if (!validSparseProfile(selection) || ids.has(selection.id) || item.pathCount < 1 || item.pathCount > 512
-      || (item.label?.length ?? 0) > 80 || (item.summary?.length ?? 0) > 300) throw invalid();
-    ids.add(selection.id);
-    return { selection, pathCount: item.pathCount,
-      ...(item.label && { label: item.label }), ...(item.summary && { summary: item.summary }) };
-  });
-  if (value.defaultProfile !== undefined && !ids.has(value.defaultProfile)) throw invalid();
-  return { profiles, unavailable: value.unavailable, ...(value.defaultProfile && { defaultProfile: value.defaultProfile }) };
 }
 
 function mapWorktreeEligibility(value: WorktreeEligibility): TargetWorktreeProbeView["eligibility"] {

@@ -9516,6 +9516,52 @@ describe("native mobile connection and operation ownership", () => {
     expect(saved.pending()).toEqual([]);
   });
 
+  it.each(["removed", "unsupported", "receipt", "owner", "detail", "exact"] as const)(
+    "checks the sparse profile before creating and sending the retained first input (%s)", async stage => {
+      const network = fakeNetwork(), drafts = memoryDraftStores();
+      const sparseProfile = { id: "client", revision: "a".repeat(64) };
+      const worktree = { ...configureNewTaskWorktree(network), sparseProfile };
+      const scoped = create(SessionSchema, { ...snapshot.sessions[0]!, worktree: create(SessionWorktreeSchema, { leaseId: "lease", sparseProfile }) });
+      const other = create(SessionSchema, { ...scoped, worktree: create(SessionWorktreeSchema,
+        { leaseId: "lease", sparseProfile: { ...sparseProfile, revision: "b".repeat(64) } }) });
+      vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: create(SnapshotSchema,
+        { ...automationAuthoringOwnerSnapshot, sessions: [stage === "owner" ? other : scoped] }) });
+      vi.mocked(network.readSession).mockResolvedValue(create(SnapshotSchema, { ...snapshot, sessions: [stage === "detail" ? other : scoped] }));
+      if (stage !== "unsupported") vi.mocked(network.probeTargetWorktree).mockResolvedValue({
+        targetId: "target", eligibility: "eligible", canRefreshRemote: true,
+        sparseProfiles: { unavailable: false, profiles: stage === "removed" ? [] : [{ selection: sparseProfile, pathCount: 1 }] }
+      });
+      vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
+        toBinary(OperationMutationSchema, mutation);
+        return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+          mutation, result: { payload: mutation.payload.case === "createSession"
+            ? { case: "session", value: stage === "receipt" ? snapshot.sessions[0]! : scoped }
+            : { case: "queueItem", value: { queueItemId: "first-message", backendId: "backend", targetId: "target",
+              sessionId: "session", state: QueueItemState.ACCEPTED } } } });
+      });
+      let n = 0;
+      const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => `operation-${++n}`, undefined, drafts);
+      await app.start();
+      const input = plainTextMobileComposerDraft("Keep this input");
+      const creating = app.create("target", "Review", input, undefined, undefined, undefined, worktree);
+      const identity = { profileId: credential.profileId };
+      if (stage === "unsupported" || stage === "removed") {
+        await expect(creating).rejects.toThrow(/checkout profile/);
+        expect(network.submit).not.toHaveBeenCalled();
+        expect(drafts.newTask.readSync(identity)).toMatchObject({ worktree, input });
+      } else {
+        expect((await creating).sent).toBe(stage === "exact");
+        expect(vi.mocked(network.submit).mock.calls[0]?.[2].payload).toMatchObject({ case: "createSession", value: {
+          useWorktree: true, worktreeSourceRef: worktree.sourceRef, worktreeSparseProfile: sparseProfile
+        } });
+        expect(network.submit).toHaveBeenCalledTimes(stage === "exact" ? 2 : 1);
+        if (stage === "receipt") expect(drafts.newTask.readSync(identity)).toMatchObject({ worktree, input });
+        else if (stage !== "exact") expect(drafts.composer.readSync({ ...identity, sessionId: "session" })).toEqual(input);
+      }
+      expect(network.probeTargetWorktree).toHaveBeenCalledWith(credential, "target", expect.any(AbortSignal), true);
+      app.dispose();
+    });
+
   it("keeps a selected Worktree draft without creating when its branch disappears", async () => {
     const network = fakeNetwork(), drafts = memoryDraftStores();
     const worktree = configureNewTaskWorktree(network);

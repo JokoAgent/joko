@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { resolveSparseProfile, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { MobileAutomationWorktreeProof } from "./mobile-automation-authoring";
 import { mobileAutomationWorktreeEligibilityLabel } from "./mobile-automation-presentation";
@@ -18,7 +19,8 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
   readonly locale: MobileSupportedLocale;
 }) {
   const latest = useRef(load); latest.current = load;
-  const [proof, setProof] = useState<MobileAutomationWorktreeProof>();
+  const [loaded, setProof] = useState<{ owner: string; proof: MobileAutomationWorktreeProof }>();
+  const proof = loaded?.owner === ownerKey ? loaded?.proof : undefined;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
@@ -26,13 +28,16 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
     const controller = new AbortController();
     setProof(undefined); setError(""); setLoading(ownerKey !== undefined);
     if (ownerKey) void latest.current(controller.signal).then(result => {
-      if (!controller.signal.aborted) setProof(result);
+      if (!controller.signal.aborted) setProof({ owner: ownerKey, proof: result });
     }).catch(failure => {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [ownerKey, reload]);
   const locked = disabled || !ownerKey || loading;
+  const catalog = proof?.sparseProfiles;
+  const defaultProfile = resolveSparseProfile(catalog, undefined);
+  const missing = !!proof && sparseProfileUnavailable(catalog, value?.sparseProfile);
   const choice = (label: string, checked: boolean | undefined, onPress: () => void, unavailable = false) =>
     <Pressable accessibilityLabel={label} accessibilityRole={checked === undefined ? "button" : "checkbox"}
       accessibilityState={{ ...(checked === undefined ? {} : { checked }), disabled: locked || unavailable }}
@@ -43,7 +48,8 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
     </Pressable>;
   return <View style={styles.section} testID="newTask.worktree">
     {choice(mobileMessage(locale, "automation.editor.worktree"), value !== undefined,
-      () => onChange(value ? undefined : { refreshRemote: false }), !value && proof?.eligibility !== "eligible")}
+      () => onChange(value ? undefined : { refreshRemote: false, ...(defaultProfile && { sparseProfile: defaultProfile }) }),
+      !value && proof?.eligibility !== "eligible")}
     {choice(mobileMessage(locale, loading ? "automation.editor.worktreeLoading" : "automation.editor.worktreeReload"),
       undefined, () => setReload(current => current + 1))}
     {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
@@ -53,12 +59,28 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
       {value.sourceRef !== undefined && proof && !proof.sources.some(source => source.ref === value.sourceRef)
         && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{value.sourceRef} · {mobileMessage(locale, "common.unavailable")}</Text>}
       {choice(mobileMessage(locale, "automation.editor.defaultSource"), value.sourceRef === undefined,
-        () => onChange({ refreshRemote: value.refreshRemote }), proof?.eligibility !== "eligible")}
+        () => onChange({ ...value, sourceRef: undefined }), proof?.eligibility !== "eligible")}
       {proof?.sources.map(source => <View key={source.ref}>
         {choice(source.displayName, value.sourceRef === source.ref, () => onChange({ ...value, sourceRef: source.ref }),
           proof?.eligibility !== "eligible")}</View>)}
       {choice(mobileMessage(locale, "automation.editor.refreshRemote"), value.refreshRemote,
         () => onChange({ ...value, refreshRemote: !value.refreshRemote }), proof?.canRefreshRemote !== true)}
+      {proof?.eligibility === "eligible" && (missing || !!catalog?.profiles.length) && <>
+        <Text style={{ color: colors.muted }}>{mobileMessage(locale, "newTask.checkout.profile")}</Text>
+        {missing && <Text accessibilityRole="alert" style={{ color: colors.negative }}>
+          {mobileMessage(locale, "newTask.checkout.changed")}</Text>}
+        {choice(mobileMessage(locale, "newTask.checkout.full"), !missing && !value.sparseProfile,
+          () => onChange({ ...value, sparseProfile: null }))}
+        {catalog?.profiles.map(item => {
+          const selected = sameSparseProfile(value.sparseProfile, item.selection);
+          const name = item.label && item.label !== item.selection.id ? `${item.label} (${item.selection.id})` : item.selection.id;
+          return <View key={item.selection.id}>
+            {choice(mobileMessage(locale, "newTask.checkout.paths", { name, count: item.pathCount }), selected,
+              () => onChange({ ...value, sparseProfile: item.selection }))}
+            {selected && item.summary && <Text style={{ color: colors.muted }}>{item.summary}</Text>}
+          </View>;
+        })}
+      </>}
     </>}
   </View>;
 }

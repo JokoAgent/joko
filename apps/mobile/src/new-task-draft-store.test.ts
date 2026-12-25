@@ -3,6 +3,7 @@ import { PermissionMode } from "@joko/contracts";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import {
   MobileNewTaskDraftStore,
+  normalizeMobileNewTaskWorktree,
   mobileNewTaskDraftTesting,
   type MobileNewTaskDraftIdentity
 } from "./new-task-draft-store";
@@ -53,6 +54,21 @@ it("restores the original model group revision and the distinct Backend adopted 
   expect((await new MobileNewTaskDraftStore(driver).read(first))?.submission).toMatchObject({
     phase: "sending", taskModelGroup, backendId: authority.backendId, adoptedBackendId: "other-backend", model: { modelId: "group-model" }
   });
+});
+
+it("freezes an exact sparse profile in the retained draft without accepting paths from storage", async () => {
+  const { driver } = memoryDriver(), store = new MobileNewTaskDraftStore(driver);
+  const profile = { id: "src", revision: "c".repeat(64) };
+  const draft = { targetId: "project", name: "Task", input: input("Review"), worktree: { refreshRemote: false, sparseProfile: profile } };
+  store.save(first, draft); await store.flush(first);
+  const pending = await store.beginSubmission(first, draft, authority);
+  profile.revision = "d".repeat(64);
+  const resumed = await new MobileNewTaskDraftStore(driver).read(first);
+  expect(pending.worktree?.sparseProfile?.revision).toBe("c".repeat(64));
+  expect(resumed?.submission?.worktree).toEqual(pending.worktree);
+  expect(() => normalizeMobileNewTaskWorktree({ refreshRemote: false, sparseProfile: { ...profile, paths: ["private"] } })).toThrow(/invalid/);
+  expect(() => normalizeMobileNewTaskWorktree({ refreshRemote: false, sparseProfile: { ...profile, id: "../archive" } })).toThrow(/invalid/);
+  expect(normalizeMobileNewTaskWorktree({ refreshRemote: false, sparseProfile: null })).toEqual({ refreshRemote: false, sparseProfile: null });
 });
 
 it("restores the selected Worktree and freezes its source through an unknown creation and an explicit failure", async () => {

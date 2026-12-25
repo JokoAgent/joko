@@ -7,7 +7,7 @@ import { extensionSettingsProfileKey } from "../extension-settings-operation.js"
 import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
 import type { WorktreeSparseProfileSelection } from "../model.js";
-import { resolveSparseProfile, sparseProfileUnavailable } from "../worktree-sparse-profile.js";
+import { resolveSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
 import { WorktreeProfileField } from "./WorktreeProfileField.js";
 import { WorktreeBranchSync } from "./WorktreeBranchSync.js";
 import {

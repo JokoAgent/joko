@@ -14,7 +14,7 @@ import type {
   PortableSessionTargetOption
 } from "../model.js";
 import type { TargetWorktreeProbeView, WorktreeSparseCatalog, WorktreeSparseProfileSelection } from "../model.js";
-import { resolveSparseProfile, sparseProfileUnavailable } from "../worktree-sparse-profile.js";
+import { resolveSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
 import { WorktreeProfileField } from "./WorktreeProfileField.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Modal, cx, CheckboxControl, SelectControl } from "./ui.js";

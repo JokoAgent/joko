@@ -1,6 +1,6 @@
 import type { JSX } from "react";
 import type { WorktreeSparseCatalog, WorktreeSparseProfileSelection } from "../model.js";
-import { sparseProfileUnavailable } from "../worktree-sparse-profile.js";
+import { sparseProfileUnavailable } from "@joko/contracts";
 import type { Translator } from "./types.js";
 import { SelectControl } from "./ui.js";
 

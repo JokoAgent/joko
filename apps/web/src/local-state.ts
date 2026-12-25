@@ -11,7 +11,7 @@ import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
 import { savedTaskDeletion, type PendingTaskDeletion } from "./task-deletion-receipt.js";
 import { validTaskInput, type PendingTaskInput, type TaskInputRecovery } from "./task-input-admission.js";
 import type { WorktreeSparseProfileSelection } from "./model.js";
-import { sameSparseProfile, validSparseProfile } from "./worktree-sparse-profile.js";
+import { sameSparseProfile, validSparseProfile } from "@joko/contracts";
 import { canCancelQueuedTaskCreation, type QueuedTaskCreation } from "./offline-task-creation.js";
 import { setupGroupIds, type SetupGroupId, type SetupGroupOperation } from "./setup-migration.js";
 import { normalizeBrowserCommentStyleChanges, normalizeBrowserCommentTarget, sanitizeBrowserCommentPageUrl } from "./browser-comment-draft.js";

@@ -1,5 +1,5 @@
 import { EntityKind, OperationMutationSchema, OperationState, SessionState, StateImpact, type Operation, type OperationMutation } from "@joko/contracts";
-import { sameSparseProfile } from "./worktree-sparse-profile.js";
+import { sameSparseProfile } from "@joko/contracts";
 import { toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { LocalState } from "./local-state.js";

@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { encodeModelSpeed } from "@joko/contracts";
+import { encodeModelSpeed, type WorktreeSparseCatalog } from "@joko/contracts";
 import {
   BackendHealth,
   capabilityNames,
@@ -68,6 +68,7 @@ export interface MobileAutomationWorktreeSource {
 }
 
 export interface MobileAutomationWorktreeProof {
+  readonly sparseProfiles?: WorktreeSparseCatalog;
   readonly targetId: string;
   readonly eligibility: "eligible" | "notGitRepository" | "alreadyLinked" | "gitNotFound" | "unsafe" | "unavailable";
   readonly canRefreshRemote: boolean;

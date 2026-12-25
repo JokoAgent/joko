@@ -1,3 +1,4 @@
+import type { WorktreeProfileChoice as WorktreeSparseProfileSelection, WorktreeSparseCatalog } from "@joko/contracts";
 import type { JSONContent } from "@tiptap/core";
 import type { PartnerAvatarView, PartnerAvatarInputView } from "./partner-avatar.js";
 import type { SessionWorkingStatus, VoiceDictionaryPeerApi, VoiceInputSaucSettingsView, VoiceInputRecognitionContextView, PartnerWorkbenchRoutine, BackgroundTaskOutput } from "@joko/contracts";
@@ -1967,21 +1968,7 @@ export interface TimelineMessageUsageView {
   readonly generationReliable?: boolean;
 }
 
-export interface WorktreeSparseProfileSelection {
-  readonly id: string;
-  readonly revision: string;
-}
-
-export interface WorktreeSparseCatalog {
-  readonly profiles: readonly {
-    readonly selection: WorktreeSparseProfileSelection;
-    readonly label?: string;
-    readonly summary?: string;
-    readonly pathCount: number;
-  }[];
-  readonly defaultProfile?: string;
-  readonly unavailable: boolean;
-}
+export type { WorktreeSparseProfileSelection, WorktreeSparseCatalog };
 
 export interface SessionWorktreeView {
   readonly sparseProfile?: WorktreeSparseProfileSelection;

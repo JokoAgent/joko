@@ -1,4 +1,5 @@
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
+import { mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
 import type { ViewedPartnerPrivateThread, ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
@@ -571,7 +572,7 @@ export interface MobileNetwork {
   readSchedule(credential: PairedCredential, scheduleId: string, signal?: AbortSignal): Promise<Schedule>;
   listScheduleHistory(credential: PairedCredential, scheduleId: string, pageToken?: string, signal?: AbortSignal): Promise<ScheduleHistoryPage>;
   readSchedulerRuntime(credential: PairedCredential, signal?: AbortSignal): Promise<SchedulerRuntimeSnapshot>;
-  probeTargetWorktree(credential: PairedCredential, targetId: string, signal?: AbortSignal): Promise<MobileTargetWorktreeProbe>;
+  probeTargetWorktree(credential: PairedCredential, targetId: string, signal?: AbortSignal, includeSparseProfiles?: boolean): Promise<MobileTargetWorktreeProbe>;
   readSessionArchivePreview(credential: PairedCredential, sessionId: string, signal?: AbortSignal): Promise<SessionArchivePreview>;
   listTargetWorktreeSources(credential: PairedCredential, targetId: string, signal?: AbortSignal): Promise<readonly MobileTargetWorktreeSource[]>;
   downloadBlob(credential: PairedCredential, blob: BlobRef, signal?: AbortSignal): Promise<VerifiedBlobDownload>;
@@ -634,6 +635,7 @@ export interface ScheduleHistoryPage {
 }
 
 export interface MobileTargetWorktreeProbe {
+  readonly sparseProfiles?: WorktreeSparseCatalog;
   readonly targetId: string;
   readonly eligibility: "eligible" | "notGitRepository" | "alreadyLinked" | "gitNotFound" | "unsafe" | "unavailable";
   readonly canRefreshRemote: boolean;
@@ -3489,14 +3491,15 @@ export const mobileNetwork: MobileNetwork = {
     if (response.sessionId !== sessionId) throw new Error("The archive preview belongs to another task.");
     return readSessionArchivePreview(response);
   },
-  async probeTargetWorktree(credential, targetId, signal) {
+  async probeTargetWorktree(credential, targetId, signal, includeSparseProfiles = false) {
     if (!validCatalogIdentity(targetId, 512)) throw new Error("A current Target is required for Worktree discovery.");
     const response = await createClient(WorktreeService, credentialTransport(credential))
-      .probeTargetWorktree({ targetId }, options(signal));
+      .probeTargetWorktree({ targetId, includeSparseProfiles }, options(signal));
     if (response.targetId !== targetId) throw new Error("The Joko node returned a Worktree probe for another Target.");
     return {
       targetId,
       eligibility: mobileWorktreeEligibility(response.eligibility),
+      ...(includeSparseProfiles && response.sparseProfiles && { sparseProfiles: mapSparseProfiles(response.sparseProfiles) }),
       canRefreshRemote: response.canRefreshRemote
     };
   },

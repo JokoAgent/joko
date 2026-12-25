@@ -1,5 +1,5 @@
 import { shouldRecordDraftCheckpoint, type DraftCheckpoint } from "@joko/connection-transport";
-import { LocalOnlyDraft } from "@joko/contracts";
+import { LocalOnlyDraft, validSparseProfile, type WorktreeProfileChoice } from "@joko/contracts";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import { mobileTaskModelGroupChoice, type MobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import { normalizeMobileObjectiveInput, type MobileObjectiveInput } from "./mobile-objective";
@@ -40,6 +40,7 @@ function normalizeGroup(value: unknown): MobileNewTaskGroup {
 }
 
 export interface MobileNewTaskWorktree {
+  readonly sparseProfile?: WorktreeProfileChoice | null;
   readonly sourceRef?: string;
   readonly refreshRemote: boolean;
 }
@@ -834,7 +835,7 @@ function normalizeEditableDraft(value: MobileNewTaskEditableDraft): MobileNewTas
 }
 
 export function normalizeMobileNewTaskWorktree(value: unknown): MobileNewTaskWorktree {
-  if (!isRecord(value) || Object.keys(value).some(key => key !== "sourceRef" && key !== "refreshRemote")
+  if (!isRecord(value) || Object.keys(value).some(key => key !== "sourceRef" && key !== "refreshRemote" && key !== "sparseProfile")
     || typeof value["refreshRemote"] !== "boolean") {
     throw new Error("The retained new-task Worktree selection is invalid.");
   }
@@ -843,7 +844,12 @@ export function normalizeMobileNewTaskWorktree(value: unknown): MobileNewTaskWor
     || sourceRef.length > 1024 || /[\u0000-\u001f\u007f]/u.test(sourceRef))) {
     throw new Error("The retained new-task Worktree selection is invalid.");
   }
-  return { refreshRemote: value["refreshRemote"], ...(sourceRef === undefined ? {} : { sourceRef }) };
+  const profile = value["sparseProfile"];
+  if (profile !== undefined && profile !== null && !validSparseProfile(profile)) {
+    throw new Error("The retained checkout profile is invalid.");
+  }
+  return { refreshRemote: value["refreshRemote"], ...(sourceRef === undefined ? {} : { sourceRef }),
+    ...(profile === undefined ? {} : { sparseProfile: profile === null ? null : { id: profile.id, revision: profile.revision } }) };
 }
 
 function normalizeOfflineQueue(value: NonNullable<MobileNewTaskSubmissionBase["offlineQueue"]>): NonNullable<MobileNewTaskSubmissionBase["offlineQueue"]> {

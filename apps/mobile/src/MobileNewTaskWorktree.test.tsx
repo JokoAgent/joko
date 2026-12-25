@@ -51,6 +51,31 @@ it("selects an isolated task and an exact source branch, then retains remote ref
   expect(changed).toHaveBeenLastCalledWith(undefined);
 });
 
+it("keeps a sparse profile across source changes and requires a new selection after a reload", async () => {
+  const code = { id: "code", revision: "a".repeat(64) }, docs = { id: "docs", revision: "b".repeat(64) };
+  let changedRevision = false;
+  await render({ ownerKey: "node-project", load: async () => ({ ...proof("review"), sparseProfiles: {
+    defaultProfile: "code", unavailable: false, profiles: [
+      { selection: code, label: "Code", summary: "Source and tests", pathCount: 2 },
+      { selection: changedRevision ? { ...docs, revision: "c".repeat(64) } : docs, pathCount: 1 }
+    ] } }) });
+  await press("Isolated Worktree");
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: false, sparseProfile: code });
+  expect(host.textContent).toContain("Source and tests");
+  await press("docs · Paths 1");
+  await press("review"); await press("Refresh remote before run");
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: true, sourceRef: "refs/heads/review", sparseProfile: docs });
+  await press("Default source");
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: true, sparseProfile: docs });
+  changedRevision = true;
+  await press("Reload Worktree options");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("profile changed");
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: true, sparseProfile: docs });
+  await press("Full checkout");
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: true, sparseProfile: null });
+});
+
 it("cancels an old owner's lookup and never adopts its branches into the next project", async () => {
   let resolveOld!: (value: MobileAutomationWorktreeProof) => void, oldSignal!: AbortSignal;
   await render({ ownerKey: "old-node-project", load: signal => {
