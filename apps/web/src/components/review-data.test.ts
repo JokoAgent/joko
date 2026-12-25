@@ -107,6 +107,22 @@ describe("Review derived sources", () => {
     expect(merged.diff.files[0]?.patchOmitted).toBeUndefined();
   });
 
+  it("rejects a reload that loses or replaces the original side of a rename under the same fence", () => {
+    const file = {
+      source: "staged" as const, path: "after.txt", oldPath: "before.txt", status: "renamed" as const,
+      binary: false, text: "", hunks: [], patchOmitted: true
+    };
+    const current: WorkspaceDiffView = { source: "staged", repositoryRevision: "same", files: [file], truncated: true };
+    const fetched = { ...file, patchOmitted: false, text: "+changed" };
+    for (const replacement of [
+      { ...fetched, oldPath: "unrelated.txt" },
+      { ...fetched, oldPath: file.path, status: "added" as const }
+    ]) {
+      expect(() => mergeLoadedReviewFileDiff(current, file, { ...current, files: [replacement] })).toThrow(/no longer available/u);
+    }
+    expect(mergeLoadedReviewFileDiff(current, file, { ...current, files: [fetched] }).diff.files).toEqual([fetched]);
+  });
+
   it("rejects stale single-file reloads and marks files that still exceed the single-file safety cap", async () => {
     const omittedFile = {
       path: "pnpm-lock.yaml",

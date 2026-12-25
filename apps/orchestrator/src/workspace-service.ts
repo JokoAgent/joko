@@ -6,7 +6,7 @@ import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "
 import { WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES, reviewImageRasterMimeByExtension, workspaceEntryAbsentRevision, workspaceFileMetadataRevision as metadataFileRevision } from "@joko/contracts";
 import { JokoError, type RemoteWorkspaceBinding } from "@joko/core";
 import { workspaceGitArguments, workspaceGitEnvironment } from "./workspace-git-process.js";
-import { gitTypeChangePath } from "./git-patch-paths.js";
+import { gitTypeChangePath, readReviewPatch } from "./git-patch-paths.js";
 import { isWithin } from "@joko/core/policy";
 import createIgnore from "ignore";
 import { isSensitiveCredentialPath } from "./hosted-agent-credential-paths.js";
@@ -2161,7 +2161,7 @@ export class WorkspaceService {
       }
       const layer = input.source === "staged" ? "index" : "workingTree";
       const ignoreWhitespace = input.target === "hunk" && input.ignoreWhitespace === true;
-      let raw = await this.#readLayerDiff(workspace, layer, uniquePaths(oldPath, path), { ignoreWhitespace, binaryPatch: true });
+      let raw = await this.#readLayerDiff(workspace, layer, uniquePaths(oldPath, path), { ignoreWhitespace, binaryPatch: true, mutation: true });
       if (raw === "" && input.target === "file") {
         await this.#applyUntrackedFileMutation(workspace, input.action, path);
         return (await this.#readGitDiff(workspaceId, [], {})).repositoryRevision;
@@ -2460,24 +2460,11 @@ export class WorkspaceService {
     paths: readonly string[],
     ignoreWhitespace: boolean
   ): Promise<string> {
-    return (await runProcess(
-      this.#gitExecutable,
-      [
-        "diff",
-        ...(ignoreWhitespace ? ["--ignore-all-space"] : []),
-        "--no-ext-diff",
-        "--no-color",
-        "--binary",
-        "--find-renames",
-        baseOid,
-        headOid,
-        "--",
-        ...paths.map(literalGitPathspec)
-      ],
-      workspace.root,
-      30_000,
-      32 * 1024 * 1024
-    )).stdout;
+    return readReviewPatch([
+      "diff", ...(ignoreWhitespace ? ["--ignore-all-space"] : []),
+      "--no-ext-diff", "--no-color", "--binary", "--find-renames", baseOid, headOid
+    ], paths, literalGitPathspec, async args =>
+      (await runProcess(this.#gitExecutable, args, workspace.root, 30_000, 32 * 1024 * 1024)).stdout);
   }
 
   async #readCommitDiff(
@@ -2883,24 +2870,12 @@ export class WorkspaceService {
       if (!/^[0-9a-f]{40,64}$/iu.test(mergeBaseOid)) {
         throw new WorkspaceGitReviewError("The selected refs do not have a valid merge base.", "invalid");
       }
-      const args = [
-        "diff",
-        ...(options.ignoreWhitespace === true ? ["--ignore-all-space"] : []),
-        "--no-ext-diff",
-        "--no-color",
-        "--binary",
-        "--find-renames",
-        mergeBaseOid,
-        headOid,
-        "--",
-        ...canonicalPaths.map(literalGitPathspec)
-      ];
-      const comparison = await runProcess(this.#gitExecutable, args, workspace.root, 30_000, 32 * 1024 * 1024);
+      const comparison = await this.#readComparisonDiff(workspace, mergeBaseOid, headOid, canonicalPaths, options.ignoreWhitespace === true);
       return {
         index: "",
         workingTree: "",
-        comparison: comparison.stdout,
-        repositoryRevision: createHash("sha256").update(`comparison\0${baseOid}\0${headOid}\0${mergeBaseOid}\0${comparison.stdout}`).digest("hex"),
+        comparison,
+        repositoryRevision: createHash("sha256").update(`comparison\0${baseOid}\0${headOid}\0${mergeBaseOid}\0${comparison}`).digest("hex"),
         baseRevision: baseOid,
         headRevision: headOid,
         mergeBaseRevision: mergeBaseOid
@@ -2941,7 +2916,7 @@ export class WorkspaceService {
     workspace: WorkspaceRegistration,
     source: Exclude<WorkspaceGitDiffSource, "comparison">,
     paths: readonly string[],
-    options: { readonly ignoreWhitespace?: boolean; readonly binaryPatch?: boolean } = {}
+    options: { readonly ignoreWhitespace?: boolean; readonly binaryPatch?: boolean; readonly mutation?: boolean } = {}
   ): Promise<string> {
     const args = [
       "diff",
@@ -2950,11 +2925,13 @@ export class WorkspaceService {
       "--no-ext-diff",
       "--no-color",
       options.binaryPatch === true ? "--binary" : "--full-index",
-      "--find-renames",
-      "--",
-      ...paths.map(literalGitPathspec)
+      "--find-renames"
     ];
-    return (await runProcess(this.#gitExecutable, args, workspace.root, 30_000, 32 * 1024 * 1024)).stdout;
+    const run = async (command: string[]) =>
+      (await runProcess(this.#gitExecutable, command, workspace.root, 30_000, 32 * 1024 * 1024)).stdout;
+    return options.mutation === true
+      ? run([...args, "--", ...paths.map(literalGitPathspec)])
+      : readReviewPatch(args, paths, literalGitPathspec, run);
   }
 
   async #readUntrackedDiff(

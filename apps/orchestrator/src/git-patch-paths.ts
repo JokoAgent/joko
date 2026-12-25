@@ -1,5 +1,35 @@
 const DIFF_HEADER = "diff --git ";
 
+// Restricting Git to the destination before rename detection turns a move into
+// an addition. Ask Git for the original side only for possible additions. Keep
+// the same layer/commits and literal pathspec rules on the second patch read.
+export async function readReviewPatch(
+  args: readonly string[],
+  paths: readonly string[],
+  literal: (path: string) => string,
+  run: (args: string[]) => Promise<string>
+): Promise<string> {
+  const patch = await run([...args, "--", ...paths.map(path => literal(path))]);
+  const path = paths[0];
+  if (paths.length !== 1 || !path || args[0] !== "diff" || !patch.includes("\nnew file mode ")) return patch;
+  const names = (await run([
+    "diff", "--name-status", "-z", "--diff-filter=R", ...args.slice(1).filter(arg => arg !== "--binary"), "--"
+  ])).split("\0");
+  for (let index = 0; index + 2 < names.length; index += 3) {
+    const old = names[index + 1];
+    if (!old || !/^R\d+$/u.test(names[index]!)) break;
+    if (names[index + 2] !== path) continue;
+    const paired = await run(["diff", "--diff-filter=R", ...args.slice(1), "--", literal(old), literal(path)]);
+    // A previous file name can now be a directory. Never return descendants
+    // or a different move if the repository changed between the two reads.
+    const header = paired.split("\n", 8);
+    const selected = readGitPatchPaths(header, 0);
+    if (selected?.oldPath === old && selected.path === path && !paired.includes("\ndiff --")) return paired;
+    break;
+  }
+  return patch;
+}
+
 /** Git prints a blob-to-link (or gitlink) conversion as a deletion followed by an addition. */
 export function gitTypeChangePath(lines: readonly string[], deleted: number, added: number): string | undefined {
   const before = /^deleted file mode ([0-7]{6})$/u.exec(lines[deleted + 1] ?? "")?.[1];

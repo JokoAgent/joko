@@ -22,6 +22,7 @@ import type {
 
 import type { RemoteExecutionRouter } from "./remote-execution-router.js";
 import { workspaceGitArguments } from "./workspace-git-process.js";
+import { readReviewPatch } from "./git-patch-paths.js";
 import { RemoteFileVersionCache, type RemoteFileCacheIdentity } from "./remote-file-version-cache.js";
 import {
   WORKSPACE_GIT_COMMIT_MESSAGE_MAXIMUM_BYTES,
@@ -913,9 +914,10 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const processes = transports.processes;
     const revision = await repositoryRevision(registration, transports);
     const pathStyle = registrationPathStyle(registration);
-    const pathArgs = ["--", ...paths.map(path => literalGitPathspec(path, pathStyle))];
+    const readPatch = (args: string[]) => readReviewPatch(args, paths, path => literalGitPathspec(path, pathStyle), async command =>
+      (await runRemote(processes, "git", command, registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout);
     const whitespace = options.ignoreWhitespace === true ? ["--ignore-all-space"] : [];
-    const tracked = (await runRemote(processes, "git", ["diff", "--no-ext-diff", "--find-renames", ...whitespace, ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+    const tracked = await readPatch(["diff", "--no-ext-diff", "--find-renames", ...whitespace]);
     const untracked = await this.#readUntrackedDiff(registration, transports, paths, options.ignoreWhitespace === true);
     let truncated = untracked.truncated;
     let workingTree = tracked;
@@ -924,12 +926,12 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     } else {
       truncated = true;
     }
-    const index = (await runRemote(processes, "git", ["diff", "--cached", "--no-ext-diff", "--find-renames", ...whitespace, ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+    const index = await readPatch(["diff", "--cached", "--no-ext-diff", "--find-renames", ...whitespace]);
     const base = typeof options.baseRevision === "string" && options.baseRevision !== "" ? validateRemoteGitRevision(options.baseRevision, "base") : undefined;
     const head = typeof options.headRevision === "string" && options.headRevision !== "" ? validateRemoteGitRevision(options.headRevision, "head") : undefined;
     const comparison = base === undefined
       ? ""
-      : (await runRemote(processes, "git", ["diff", "--no-ext-diff", "--no-textconv", ...whitespace, "--end-of-options", base, head ?? "HEAD", ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+      : await readPatch(["diff", "--no-ext-diff", "--no-textconv", "--find-renames", ...whitespace, "--end-of-options", base, head ?? "HEAD"]);
     const headRevision = head ?? await gitOptional(processes, registration.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
     if (await repositoryRevision(registration, transports) !== revision) throw new WorkspaceGitReviewError("Remote Review changed while it was read.", "stale");
     return {
@@ -975,7 +977,8 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     if (input.source === "unstaged") return { ...current, index: "", comparison: "" };
     if (input.source === "staged") return { ...current, workingTree: "", comparison: "" };
     const pathStyle = registrationPathStyle(registration);
-    const pathArgs = ["--", ...(input.paths ?? []).map(path => literalGitPathspec(path, pathStyle))];
+    const readPatch = (args: string[]) => readReviewPatch(args, input.paths ?? [], path => literalGitPathspec(path, pathStyle), async command =>
+      (await runRemote(processes, "git", command, registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout);
     if (input.source === "commit") {
       let source: string | undefined;
       if (isImmutable) source = requested;
@@ -995,9 +998,9 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       }
       const patchOptions = ["--no-ext-diff", "--no-textconv", "--find-renames", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : [])];
       const args = base === undefined
-        ? ["diff-tree", "--root", "--no-commit-id", "-r", "-p", ...patchOptions, commit, ...pathArgs]
-        : ["diff", ...patchOptions, base, commit, ...pathArgs];
-      const comparison = (await runRemote(processes, "git", args, registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+        ? ["diff-tree", "--root", "--no-commit-id", "-r", "-p", ...patchOptions, commit]
+        : ["diff", ...patchOptions, base, commit];
+      const comparison = await readPatch(args);
       if (pinHead) await assertPinnedReviewHead(registration, transports, source);
       else if (pinCommitRef) {
         const after = await gitOptional(processes, registration.root, ["rev-parse", "--verify", "--end-of-options", `${requested}^{commit}`]);
@@ -1019,7 +1022,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const head = (await runRemote(processes, "git", ["rev-parse", "--verify", "HEAD^{commit}"], registration.root, 20_000, 1024 * 1024)).stdout.trim();
     if (!immutableRevision(head)) throw new WorkspaceGitReviewError("Remote HEAD is not a full commit ID.", "unsupported");
     const mergeBase = (await runRemote(processes, "git", ["merge-base", head, baseOid], registration.root, 20_000, 1024 * 1024)).stdout.trim();
-    const comparison = (await runRemote(processes, "git", ["diff", "--no-ext-diff", "--no-textconv", "--find-renames", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []), mergeBase, head, ...pathArgs], registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+    const comparison = await readPatch(["diff", "--no-ext-diff", "--no-textconv", "--find-renames", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []), mergeBase, head]);
     if (!isImmutable) {
       const afterHead = await gitOptional(processes, registration.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
       if (afterHead !== head) throw new WorkspaceGitReviewError("Remote HEAD changed during Review.", "stale");

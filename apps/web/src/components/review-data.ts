@@ -139,9 +139,11 @@ export function mergeLoadedReviewFileDiff(
   target: WorkspaceFileDiffView,
   fetched: WorkspaceDiffView
 ): { readonly diff: WorkspaceDiffView; readonly individuallyTooLarge: boolean } {
+  const sameFile = (file: WorkspaceFileDiffView) => file.path === target.path
+    && (file.oldPath ?? file.path) === (target.oldPath ?? target.path)
+    && (file.status === "renamed") === (target.status === "renamed");
   const loaded = fetched.files.find((candidate) =>
-    candidate.path === target.path
-    && (candidate.source === target.source || candidate.source === "unspecified")
+    sameFile(candidate) && (candidate.source === target.source || candidate.source === "unspecified")
   );
   if (loaded === undefined) {
     throw new Error("The requested file diff is no longer available in this Review snapshot.");
@@ -151,7 +153,7 @@ export function mergeLoadedReviewFileDiff(
     : loaded;
   if (normalized.patchOmitted === true) {
     const nextFiles = current.files.map((item) =>
-      item.path === target.path && item.source === target.source
+      sameFile(item) && item.source === target.source
         ? { ...item, patchOmitted: true, ...(normalized.omittedLineCount === undefined ? {} : { omittedLineCount: normalized.omittedLineCount }) }
         : item
     );
@@ -161,7 +163,7 @@ export function mergeLoadedReviewFileDiff(
     };
   }
   const nextFiles = current.files.map((item) =>
-    item.path === target.path && item.source === target.source ? normalized : item
+    sameFile(item) && item.source === target.source ? normalized : item
   );
   const droppedFiles = Math.max(0, (current.totalFileCount ?? current.files.length) - current.files.length);
   const remainingOmittedFiles = nextFiles.filter((item) => item.patchOmitted === true);

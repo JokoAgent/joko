@@ -755,6 +755,56 @@ it.each(["ssh", "device_peer"] as const)("resolves remote %s branch default/name
   } finally { await f.close(); }
 });
 
+it.each(["local", "ssh", "device_peer"] as const)("reloads %s Review renames by destination without merging adjacent patches", { timeout: 60_000 }, async kind => {
+  const f = await fixture({ ssh: kind === "ssh" });
+  const service = kind === "local" ? new WorkspaceService() : f.workspaces;
+  try {
+    if (kind === "local") await service.register({ id: "workspace", root: f.root, displayName: "Project", trusted: true });
+    const old = "旧 [1].txt", path = "diff --git new [1].txt";
+    const seed = "first line\nmore lines to retain similarity\nthird line\nfourth line\n";
+    await writeFile(join(f.root, old), seed);
+    await writeFile(join(f.root, "old.bin"), Buffer.from([0, 1, 2, 3]));
+    await f.git("add", ".");
+    await f.git("commit", "-m", "root");
+    const base = await f.git("rev-parse", "HEAD");
+    await f.git("checkout", "-b", "moves");
+    await f.git("config", "diff.renames", "false");
+    await f.git("config", "status.renames", "false");
+    await f.git("mv", "--", old, path);
+    await f.git("mv", "old.bin", "new.bin");
+    await writeFile(join(f.root, path), seed + "indexed\n");
+    await writeFile(join(f.root, "diff --git new 1.txt"), "sibling\n");
+    await f.git("add", ".");
+    await writeFile(join(f.root, path), seed + "indexed\nlocal\n");
+    const verify = async (source: "staged" | "commit" | "branch", sourceRevision?: string) => {
+      const request = { source, ...(sourceRevision && { sourceRevision }), ignoreWhitespace: true };
+      const all = await service.gitReviewDiff("workspace", request);
+      const single = await service.gitReviewDiff("workspace", {
+        ...request, paths: [path], expectedRepositoryRevision: all.repositoryRevision,
+        ...(all.mergeBaseRevision && { expectedMergeBaseRevision: all.mergeBaseRevision })
+      });
+      const patch = source === "staged" ? single.index : single.comparison;
+      const parsed = parseWorkspaceDiff("workspace", patch);
+      expect(parsed.files.map(file => [file.oldRelativePath, file.relativePath])).toEqual([[old, path]]);
+      expect(patch).toContain("+indexed");
+      expect(patch).not.toContain("sibling");
+      expect(patch).not.toContain("+local");
+    };
+    await verify("staged");
+    const binary = await service.gitReviewDiff("workspace", { source: "staged", paths: ["new.bin"] });
+    expect(parseWorkspaceDiff("workspace", binary.index).files).toMatchObject([{ oldRelativePath: "old.bin", relativePath: "new.bin" }]);
+    const unstaged = await service.gitReviewDiff("workspace", { source: "unstaged", paths: [path] });
+    expect(unstaged.workingTree).toContain("+local");
+    expect(unstaged.workingTree).not.toContain("rename from");
+    await f.git("commit", "-m", "move files");
+    await verify("commit", await f.git("rev-parse", "HEAD"));
+    await verify("branch", base);
+  } finally {
+    if (kind === "local") await service.close();
+    await f.close();
+  }
+});
+
 it.each(["local", "ssh", "device_peer"] as const)("separates %s Review gitlinks and child patches under custom diff configuration", { timeout: 60_000 }, async kind => {
   const f = await fixture({ ssh: kind === "ssh" });
   const service = kind === "local" ? new WorkspaceService() : f.workspaces;
