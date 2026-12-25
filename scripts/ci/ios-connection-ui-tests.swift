@@ -1347,34 +1347,57 @@ final class JokoConnectionUITests: XCTestCase {
         wait(field, "exists == false")
         screenshot("protected-pdf-open")
 
-        tapModelControl(app.buttons["Share \(name)"].firstMatch, "Share for the original encrypted PDF")
+        let shareButton = app.buttons["Share \(name)"].firstMatch
+        tapModelControl(shareButton, "Share for the original encrypted PDF")
         let close = app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@ OR label == %@",
             "Close", "Cancel", "Close share sheet")).firstMatch
         // The compact system sheet can group the filename and PDF size into
         // one accessibility label and offer no Close button. Require both the
         // original file and a visible system activity before checking its lease.
-        let sharedFile = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label MATCHES %@", #"protected-reading(?:\.pdf)?(?:[,\n ]+\s*PDF [\s\S]*)?"#)).firstMatch
+        let sharedFiles = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label MATCHES %@", #"protected-reading(?:\.pdf)?(?:[,\n ]+\s*PDF [\s\S]*)?"#))
         let files = app.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR identifier == %@", "Save to Files", "com.apple.DocumentManagerUICore.SaveToFiles")).firstMatch
-        // During the sheet animation iOS may expose an actionGroupCell with
-        // no activation point. XCTest records a hard failure on isHittable
-        // in that state, even in a polling predicate. Wait for its layout first.
-        func onScreen(_ element: XCUIElement) -> Bool {
+        // The compact sheet can retain a zero-sized Save to Files group even
+        // after its real activity rows have settled. Check actual controls in
+        // both rows under the PDF header, without opening any destination.
+        let activities = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label IN %@ OR identifier == %@", ["Preview", "Save to Files", "Markup", "Print", "Copy"],
+            "com.apple.DocumentManagerUICore.SaveToFiles"))
+        let window = app.windows.firstMatch
+        let bounds = window.frame
+        func screenFrame(_ element: XCUIElement) -> CGRect? {
             guard element.exists, let frame = try? element.snapshot().frame,
-                  !frame.isEmpty, !frame.isInfinite else { return false }
-            return self.app.windows.firstMatch.frame.contains(frame)
+                  !frame.isEmpty, !frame.isInfinite, bounds.contains(frame) else { return nil }
+            return frame
         }
         func actionable(_ element: XCUIElement) -> Bool {
-            guard onScreen(element), let frame = try? element.snapshot().frame else { return false }
+            guard let frame = screenFrame(element) else { return false }
             Thread.sleep(forTimeInterval: 0.15)
-            return onScreen(element) && element.frame == frame && element.isHittable
+            return screenFrame(element) == frame && element.isEnabled && element.isHittable
         }
+        func activityBelow(_ header: CGRect) -> XCUIElement? {
+            guard files.exists else { return nil }
+            return activities.allElementsBoundByIndex.first { activity in
+                guard let frame = screenFrame(activity), frame.minY >= header.maxY else { return false }
+                return actionable(activity)
+            }
+        }
+        var observedHeader: XCUIElement?
+        var observedActivity: XCUIElement?
         let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            onScreen(sharedFile) && (actionable(close) || actionable(files))
+            for file in sharedFiles.allElementsBoundByIndex.reversed() {
+                guard let frame = screenFrame(file) else { continue }
+                let activity = activityBelow(frame)
+                guard activity != nil || actionable(close), screenFrame(file) == frame else { continue }
+                observedHeader = file
+                observedActivity = activity
+                return true
+            }
+            return false
         }, object: nil)
-        guard XCTWaiter.wait(for: [visible], timeout: 25) == .completed else {
-            XCTFail("The system activity sheet must expose the original encrypted PDF and a visible activity or close control.")
+        guard XCTWaiter.wait(for: [visible], timeout: 25) == .completed, let sharedFile = observedHeader else {
+            XCTFail("The encrypted PDF must have a visible activity or Close. Headers \(sharedFiles.count), activities \(activities.count), Files \(files.exists), Close \(close.exists).")
             return
         }
         let shared = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/share", method: "POST"))
@@ -1382,12 +1405,10 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("protected-pdf-system-share")
         if actionable(close) {
             tap(close, atCenter: true)
-        } else {
+        } else if let activity = observedActivity, actionable(activity) {
             // Pull the measured header down. Do not select any share destination.
             let header = sharedFile.frame
-            let window = app.windows.firstMatch
-            let bounds = window.frame
-            guard bounds.contains(header), header.maxY < bounds.maxY - 40 else {
+            guard bounds.contains(header), header.maxY < bounds.maxY - 40, activity.frame.minY >= header.maxY else {
                 XCTFail("The original PDF must be in the system sheet header.")
                 return
             }
@@ -1399,24 +1420,25 @@ final class JokoConnectionUITests: XCTestCase {
             start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
             let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: files)
             if XCTWaiter.wait(for: [dismissed], timeout: 3) == .timedOut,
-               actionable(sharedFile), actionable(files), bounds.contains(sharedFile.frame) {
+               actionable(sharedFile), actionable(activity), bounds.contains(sharedFile.frame) {
                 sharedFile.swipeDown(velocity: .fast)
             }
+        } else {
+            XCTFail("The verified system activity disappeared before dismissal.")
+            return
         }
         // The compact activity sheet can snap back after both drags. Only
         // dismiss via the backdrop above this same file, away from actions.
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: files)
         if XCTWaiter.wait(for: [gone], timeout: 3) == .timedOut,
-           onScreen(sharedFile), actionable(files) {
-            let window = app.windows.firstMatch
-            let bounds = window.frame
-            let header = sharedFile.frame
-            if !header.isEmpty, bounds.contains(header), header.minY > bounds.midY,
-               files.frame.minY > header.maxY, header == sharedFile.frame, actionable(files) {
+           let header = screenFrame(sharedFile), let activity = activityBelow(header) {
+            if header.minY > bounds.midY, activity.frame.minY > header.maxY,
+               header == sharedFile.frame, actionable(activity) {
                 window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap()
             }
         }
         wait(files, "exists == false", timeout: 15)
+        wait(shareButton, "exists == true AND enabled == true AND hittable == true", timeout: 15)
         tapModelControl(app.buttons["Back to Files"].firstMatch, "Back to Files after closing the system sheet")
         tapModelControl(app.buttons["Back to Task"].firstMatch, "Back to the original task after sharing")
         wait(title, "exists == true")
