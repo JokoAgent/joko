@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, unlink, utimes } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { createDefaultManagedProcessSupervisor } from "@joko/adapter-pi";
+import { createDefaultManagedProcessSupervisor } from "@joko/adapter-pi/runtime-process";
 
 export const DEFAULT_CROSS_PROCESS_LOCK_STALE_MS = 10_000;
 export const DEFAULT_CROSS_PROCESS_LOCK_WAIT_MS = 3_000;

@@ -5,7 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./runtime-process": {
+      "types": "./dist/runtime-process.d.ts",
+      "import": "./dist/runtime-process.js"
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
