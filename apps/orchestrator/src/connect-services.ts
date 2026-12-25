@@ -7218,7 +7218,42 @@ export function createConnectServices(application: OrchestratorApplication, proj
     }
   } satisfies ServiceImpl<typeof contract.SkillService>;
 
+  const browserWindow = (context: HandlerContext, documentId: string) => {
+    const connection = authenticate(context);
+    const proof = context.requestHeader.get(DESKTOP_HOST_AUTHORIZATION_HEADER) ?? undefined;
+    const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      dependencies.connections.fence(connection);
+      requireDesktopHostAuthentication(dependencies, connection, proof);
+    };
+    assertCurrent();
+    if (!/^[a-zA-Z0-9._:-]{1,256}$/u.test(documentId)) throw invalidArgument("A Desktop document is required.");
+    if (!application.browserTaskFocus) throw new ConnectError("The browser task window is unavailable.", Code.Unimplemented);
+    return { connectionId: connection.id, assertCurrent, signal, focus: application.browserTaskFocus };
+  };
   const browser = {
+    watchBrowserTaskFocus: async function* ({ documentId }, context) {
+      const { connectionId, assertCurrent, signal, focus } = browserWindow(context, documentId);
+      const queue = new AsyncEventQueue<string>(signal, 1);
+      const stop = focus.watch({ connectionId, documentId, assertCurrent, send: id => queue.push(id) });
+      const revoke = dependencies.connections.onRevoked(connectionId, () => { stop(); queue.close(); });
+      try {
+        yield create(contract.WatchBrowserTaskFocusResponseSchema, { requestId: "" });
+        for (let id = await queue.next(); id !== undefined; id = await queue.next()) {
+          assertCurrent();
+          yield create(contract.WatchBrowserTaskFocusResponseSchema, { requestId: id });
+        }
+      } finally { stop(); revoke(); queue.close(); }
+    },
+    claimBrowserTaskFocus: ({ documentId, requestId }, context) => {
+      const { connectionId, focus } = browserWindow(context, documentId);
+      return { sessionId: focus.claim(connectionId, documentId, requestId) };
+    },
+    completeBrowserTaskFocus: ({ documentId, requestId, opened }, context) => {
+      const { connectionId, focus } = browserWindow(context, documentId);
+      return { resolved: focus.complete(connectionId, documentId, requestId, opened) };
+    },
     listBrowserProviders: async (request, context) => {
       authenticate(context);
       const values = dependencies.browserProvider === undefined ? [] : [await mapBrowserProvider(dependencies.browserProvider, now(), dependencies.browserState, dependencies.browserSettings)];

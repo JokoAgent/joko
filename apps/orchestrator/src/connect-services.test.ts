@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { OrchestratorApplication } from "./application.js";
 import type { ArtifactStore } from "./artifact-store.js";
+import { BrowserTaskFocus } from "./browser-extension/task-focus.js";
 import { createConnectServices, eventWithServiceCursor, registerConnectServices, type ConnectServiceDependencies } from "./connect-services.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
@@ -37,6 +38,58 @@ function stubApplication(overrides: Record<string, unknown> = {}): OrchestratorA
 }
 
 describe("Connect service composition", () => {
+  it("returns an authenticated browser task only to the original live Desktop document", async () => {
+    const store = new OperationalStore(":memory:");
+    const sessionHost = new SessionHost(store, {} as ArtifactStore, []);
+    const abort = new AbortController();
+    try {
+      await sessionHost.initialize();
+      const connections = new ConnectionManager(store);
+      const desktopHostAuthKey = Buffer.alloc(32, 19).toString("base64url");
+      const desktop = connections.issueTrustedDesktopConnection({ desktopInstanceId: "4e56f4d8-c6ee-4a17-9a89-56e059b7e592",
+        desktopDeviceId: "d6a365ef-ef33-4fb7-a0f1-a02eb57fef75", defaultDeviceName: "Desktop", platform: "linux", appVersion: "0.1.0", desktopHostAuthKey });
+      connections.confirmTrustedDesktopConnection(desktop.connection.id, desktop.authKey);
+      const headers = { authorization: `Bearer ${desktop.authKey}` };
+      const options = { headers: { ...headers, [DESKTOP_HOST_AUTHORIZATION_HEADER]: `Bearer ${desktopHostAuthKey}` }, signal: abort.signal };
+      const focus = new BrowserTaskFocus();
+      const app = stubApplication({ store, sessionHost, connections, browserTaskFocus: focus });
+      const client = createClient(contract.BrowserService, createRouterTransport(router => registerConnectServices(router, app)));
+      const documentId = "original";
+      expect(await focus.open("task-one", () => true)).toBe(false);
+      await expect(client.watchBrowserTaskFocus({ documentId }, { headers })[Symbol.asyncIterator]().next())
+        .rejects.toMatchObject({ code: Code.Unauthenticated });
+      const stream = client.watchBrowserTaskFocus({ documentId }, options)[Symbol.asyncIterator]();
+      expect((await stream.next()).value).toMatchObject({ requestId: "" });
+      const pending = focus.open("task-one", () => true);
+      expect(await focus.open("task-two", () => true)).toBe(false);
+      const event = (await stream.next()).value!;
+      expect(event.requestId).toBeTruthy();
+      expect(JSON.stringify(event)).not.toContain("task-one");
+      const request = { documentId, requestId: event.requestId };
+      await expect(client.claimBrowserTaskFocus(request, { headers })).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect((await client.claimBrowserTaskFocus({ ...request, documentId: "wrong" }, options)).sessionId).toBeUndefined();
+      expect((await client.completeBrowserTaskFocus({ ...request, opened: true }, options)).resolved).toBe(false);
+      expect((await client.claimBrowserTaskFocus(request, options)).sessionId).toBe("task-one");
+      expect((await client.claimBrowserTaskFocus(request, options)).sessionId).toBeUndefined();
+      await expect(client.completeBrowserTaskFocus({ ...request, opened: true }, { headers })).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect((await client.completeBrowserTaskFocus({ ...request, opened: true }, options)).resolved).toBe(true);
+      expect(await pending).toBe(true);
+      expect((await client.completeBrowserTaskFocus({ ...request, opened: true }, options)).resolved).toBe(false);
+      let current = true;
+      const retired = focus.open("task-one", () => current);
+      const stale = (await stream.next()).value!;
+      current = false;
+      expect((await client.claimBrowserTaskFocus({ documentId, requestId: stale.requestId }, options)).sessionId).toBeUndefined();
+      expect(await retired).toBe(false);
+      const replaced = focus.open("task-one", () => true);
+      const other = client.watchBrowserTaskFocus({ documentId: "new" }, options)[Symbol.asyncIterator]();
+      expect((await other.next()).value).toMatchObject({ requestId: "" });
+      expect(await replaced).toBe(false);
+      abort.abort();
+      await Promise.allSettled([stream.return?.(), other.return?.()]);
+    } finally { abort.abort(); await sessionHost.dispose(); store.close(); }
+  });
+
   it("requires the Desktop host proof and seals one browser host switch before touching registration", async () => {
     const store = new OperationalStore(":memory:");
     const sessionHost = new SessionHost(store, {} as ArtifactStore, []);

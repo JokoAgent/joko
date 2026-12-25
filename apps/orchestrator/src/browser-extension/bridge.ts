@@ -96,7 +96,7 @@ export interface BrowserExtensionBridgeOptions {
   readonly nativeToken?: string;
   readonly onConnectionChanged?: () => void;
   readonly onLaunchHintChanged?: (hint: BrowserLaunchHint | null) => void;
-  readonly onOpenTask?: (taskId: string) => boolean | Promise<boolean>;
+  readonly onOpenTask?: (taskId: string, current: () => boolean) => boolean | Promise<boolean>;
   readonly ports?: readonly number[];
   readonly pollTimeout?: number;
   readonly connectWait?: number;
@@ -550,6 +550,18 @@ export class BrowserExtensionBridge {
     }
   }
 
+  retireTask(taskId: string): void {
+    for (const [clientId, tasks] of this.#clientTaskIds) {
+      tasks.delete(taskId);
+      if (tasks.size === 0) this.#clientTaskIds.delete(clientId);
+    }
+    for (const job of this.#jobs.values()) {
+      if (job.taskId === taskId && job.action !== "unmark") {
+        this.#finish(job, this.#jobFailure(job, "TASK_CLOSED", "The original browser task was closed."));
+      }
+    }
+  }
+
   #hasClientTaskId(clientId: string, taskId: string): boolean {
     const map = this.#clientTaskIds.get(clientId);
     if (!map) return false;
@@ -830,15 +842,19 @@ export class BrowserExtensionBridge {
       if (!this.#options.onOpenTask) {
         return this.#send(res, failure("UNSUPPORTED", "This Joko host cannot focus a task window."), 501);
       }
+      const original = client, session = original.session, boot = original.boot;
       const body = (await this.#readBody(req, 16_384)).value;
       const taskId = normalizeTaskId(body.taskId);
       if (!taskId) return this.#send(res, failure("INVALID_TASK", "Invalid task id."), 400);
-      if (!this.#hasClientTaskId(clientId, taskId)) {
+      const current = () => !this.#closed && !res.destroyed && this.#clients.get(clientId) === original
+        && session === original.session && boot === original.boot && this.#sessionReady(original) && this.#live(original)
+        && this.#compatible(original.version) && this.#hasClientTaskId(clientId, taskId);
+      if (!current()) {
         return this.#send(res, failure("FORBIDDEN", "This browser has no recent activity for that task."), 403);
       }
       let opened = false;
       try {
-        opened = (await this.#options.onOpenTask(taskId)) === true;
+        opened = (await this.#options.onOpenTask(taskId, current)) === true && current();
       } catch {
         return this.#send(res, failure("WINDOW_UNAVAILABLE", "Joko window is unavailable."), 503);
       }

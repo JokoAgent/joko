@@ -50,6 +50,7 @@ interface Options {
   readonly createBinding?: typeof createBrowserNativeBinding;
   readonly createBridge?: (options: ConstructorParameters<typeof BrowserExtensionBridge>[0]) => BrowserExtensionBridge;
   readonly onChange?: () => void;
+  readonly onOpenTask?: (taskId: string, current: () => boolean) => Promise<boolean>;
 }
 
 async function retire(connection: Connection): Promise<void> {
@@ -224,6 +225,10 @@ export class BrowserPageControlHost {
         ])).digest("hex");
         const bridgeOptions = {
           hostId, installedVersion: candidate.version, extensionIds, nativeToken: binding.token,
+          ...(this.options.onOpenTask && {
+            onOpenTask: (taskId: string, current: () => boolean): Promise<boolean> => this.options.onOpenTask!(
+              taskId, () => this.current()?.bridge === bridge && current())
+          }),
           onLaunchHintChanged: (hint: BrowserLaunchHint | null) => {
             if (!store || this.current()?.bridge !== bridge) return;
             try {

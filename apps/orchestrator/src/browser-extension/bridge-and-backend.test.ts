@@ -565,7 +565,7 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
       body: JSON.stringify({ taskId: "task-123" })
     });
     expect(openOk.status).toBe(200);
-    expect(onOpenTask).toHaveBeenCalledWith("task-123");
+    expect(onOpenTask).toHaveBeenCalledWith("task-123", expect.any(Function));
 
     const openDenied = await fetch(`http://127.0.0.1:${port}/open-task`, {
       method: "POST",
@@ -573,6 +573,14 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
       body: JSON.stringify({ taskId: "unseen-task" })
     });
     expect(openDenied.status).toBe(403);
+    bridge.retireTask("task-123");
+    const retired = await fetch(`http://127.0.0.1:${port}/open-task`, {
+      method: "POST",
+      headers: ext.headers({ "content-type": "application/json" }),
+      body: JSON.stringify({ taskId: "task-123" })
+    });
+    expect(retired.status).toBe(403);
+    expect(onOpenTask).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("registers the inspected plugin only after both grants and retires the bridge on revocation (occupied %s)", { timeout: 30_000 }, async occupied => {
@@ -598,8 +606,9 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     const catalog = new ExtensionCatalogManager({ store, credentials });
     const profile = path.join(root, "private-profile");
     const onChange = vi.fn();
+    const openTask = vi.fn(async (_id: string, current: () => boolean) => current());
     const host = new BrowserPageControlHost({
-      store, onChange, catalog, resources, directory: path.join(root, "staging"), hostId: "isolated-node",
+      store, onChange, onOpenTask: openTask, catalog, resources, directory: path.join(root, "staging"), hostId: "isolated-node",
       createBridge: options => new BrowserExtensionBridge({ ...options, ports: [0] }),
       createBinding: options => createBrowserNativeBinding({ ...options, platform: "linux", arch: "x64", root: registration, profiles: [profile] })
     });
@@ -682,6 +691,17 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
       expect(await backend.call({ action: "status" })).toMatchObject({ data: { plugin: plugin.id, connected: true } });
       await fetch(`http://127.0.0.1:${bridge.listeningPort}/health`, { headers: live.headers() });
       expect(onChange).toHaveBeenCalledTimes(2);
+      const list = bridge.act("tabs", { browser: live.clientId, limit: 1 }, { taskId: "linked" });
+      const endpoint = `http://127.0.0.1:${bridge.listeningPort}`;
+      const headers = live.headers({ "content-type": "application/json" });
+      const poll = await fetch(endpoint + "/poll", { headers });
+      expect(await poll.json()).toMatchObject({ job: { action: "tabs", taskId: "linked" } });
+      const back = () => fetch(endpoint + "/open-task", { method: "POST", headers, body: JSON.stringify({ taskId: "linked" }) });
+      expect((await back()).status).toBe(200);
+      expect(openTask).toHaveBeenCalledExactlyOnceWith("linked", expect.any(Function));
+      await backend.clearSessionMarks("linked");
+      expect(await list).toMatchObject({ ok: false, error: "TASK_CLOSED" });
+      expect((await back()).status).toBe(403);
       const hints = store.listSettingsByKeyPrefix("service", "orchestrator", "browser_launch_hint.v1.");
       expect(hints).toHaveLength(1);
       expect(JSON.stringify(hints[0]!.value)).not.toContain(token);

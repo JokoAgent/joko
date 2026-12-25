@@ -271,6 +271,7 @@ export class UserBrowserBackend {
   }
 
   async clearSessionMarks(sessionId: string): Promise<void> {
+    this.#activeBridge?.retireTask(sessionId);
     const tabs = this.#sessionTabs.get(sessionId);
     this.#sessionTabs.delete(sessionId);
     const control = this.#options.getPageControl();

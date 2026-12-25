@@ -135,6 +135,7 @@ import {
 } from "./browser-automation-node.js";
 import { BrowserPageControlHost } from "./browser-extension/page-control.js";
 import { UserBrowserBackend } from "./browser-extension/user-browser-backend.js";
+import { BrowserTaskFocus } from "./browser-extension/task-focus.js";
 import { createUserBrowserLauncher } from "./browser-extension/user-browser-launcher.js";
 import { BrowserSettingsController, type BrowserBackendHealthState } from "./browser-settings.js";
 import {
@@ -724,6 +725,7 @@ export interface OrchestratorApplication {
   readonly browserSettings?: BrowserSettingsController;
   readonly browserPageControl?: BrowserPageControlHost;
   readonly userBrowserBackend?: UserBrowserBackend;
+  readonly browserTaskFocus?: BrowserTaskFocus;
   readonly refreshUserBrowserHealth?: (review?: { readonly reviewId: string; readonly assertCurrent: () => void }) => Promise<void>;
   readonly browserAutomationNode?: BrowserAutomationNodeExecutor;
   readonly computerAutomation?: ComputerAutomationSettingsController;
@@ -3730,6 +3732,7 @@ export async function createOrchestratorApplication(
   let browserTransfers: BrowserTransferCoordinator | undefined;
   let browserSettings: BrowserSettingsController | undefined;
   let browserPageControl: BrowserPageControlHost | undefined;
+  const browserTaskFocus = new BrowserTaskFocus();
   let refreshUserBrowserHealth: OrchestratorApplication["refreshUserBrowserHealth"];
   let browserAutomationNode: BrowserAutomationNodeExecutor | undefined;
   let unregisterBrowserBridge: (() => void) | undefined;
@@ -4225,6 +4228,12 @@ export async function createOrchestratorApplication(
       const pageControl = new BrowserPageControlHost({
         hostId: serverId, directory: join(config.dataDirectory, "browser-page-control"),
         store, catalog: extensionCatalog, resources: piResources,
+        onOpenTask: (sessionId, current) => browserTaskFocus.open(sessionId, () => {
+          if (!current() || browserSettings?.automationTarget() !== "user-browser") return false;
+          const session = store.findSession(sessionId)?.descriptor;
+          return !!session && !session.archived && !session.hidden && session.deletedAt === undefined
+            && browserSettings.enabled(session.targetId);
+        }),
         onChange: () => {
           if (browserSettings?.automationTarget() === "user-browser") {
             const revision = ++healthRevision;
@@ -4805,6 +4814,7 @@ export async function createOrchestratorApplication(
     ...(browserSettings === undefined ? {} : { browserSettings }),
     ...(browserPageControl === undefined ? {} : { browserPageControl }),
     ...(userBrowserBackend === undefined ? {} : { userBrowserBackend }),
+    browserTaskFocus,
     ...(refreshUserBrowserHealth === undefined ? {} : { refreshUserBrowserHealth }),
     ...(browserAutomationNode === undefined ? {} : { browserAutomationNode }),
     ...(computerAutomation === undefined ? {} : { computerAutomation }),

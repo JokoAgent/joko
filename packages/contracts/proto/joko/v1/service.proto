@@ -538,6 +538,10 @@ service ToolService {
 }
 
 service BrowserService {
+  // Transient navigation on the managed Desktop. The stream carries no task identifier.
+  rpc WatchBrowserTaskFocus(WatchBrowserTaskFocusRequest) returns (stream WatchBrowserTaskFocusResponse);
+  rpc ClaimBrowserTaskFocus(ClaimBrowserTaskFocusRequest) returns (ClaimBrowserTaskFocusResponse);
+  rpc CompleteBrowserTaskFocus(CompleteBrowserTaskFocusRequest) returns (CompleteBrowserTaskFocusResponse);
   rpc ListBrowserProviders(ListBrowserProvidersRequest) returns (ListBrowserProvidersResponse);
   rpc GetBrowserProvider(GetBrowserProviderRequest) returns (GetBrowserProviderResponse);
   rpc ListBrowserPages(ListBrowserPagesRequest) returns (ListBrowserPagesResponse);
@@ -3517,6 +3521,35 @@ message BeginExtensionSetupCredentialUploadRequest {
 
 message BeginExtensionSetupCredentialUploadResponse {
   CredentialUploadTicket ticket = 1;
+}
+
+message WatchBrowserTaskFocusRequest {
+  string document_id = 1;
+}
+
+message WatchBrowserTaskFocusResponse {
+  // Empty only when registering the current main document.
+  string request_id = 1;
+}
+
+message ClaimBrowserTaskFocusRequest {
+  string document_id = 1;
+  string request_id = 2;
+}
+
+message ClaimBrowserTaskFocusResponse {
+  // Absent if the original browser, task, document, or authorization retired.
+  optional string session_id = 1;
+}
+
+message CompleteBrowserTaskFocusRequest {
+  string document_id = 1;
+  string request_id = 2;
+  bool opened = 3;
+}
+
+message CompleteBrowserTaskFocusResponse {
+  bool resolved = 1;
 }
 
 message ListBrowserProvidersRequest {

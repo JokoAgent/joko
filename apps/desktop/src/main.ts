@@ -283,6 +283,7 @@ import { createClient, type Client, type Transport } from "@connectrpc/connect";
 import { fromBinary, toBinary } from "@bufbuild/protobuf";
 import { withManagedDesktopHostAuthority } from "./managed-desktop-host-authority.js";
 import { browserHostReviewDialog, reviewBrowserHost } from "./browser-host-review.js";
+import { watchBrowserTaskFocus } from "./browser-task-focus.js";
 import { DesktopSetupCredentialNotices, watchDesktopSetupCredentialNotices } from "./setup-credential-notices.js";
 import { registerDesktopExtensionForms } from "./extension-form-host.js";
 import { DESKTOP_WALLPAPER_SCHEME, createDesktopWallpaperProtocolHandler } from "./wallpaper-protocol.js";
@@ -1031,7 +1032,7 @@ let macScreenGuardMenu: (() => Electron.MenuItemConstructorOptions) | undefined;
 let desktopAwayGuard: DesktopAwayGuardService | undefined;
 let desktopRemoteDesktopHost: DesktopRemoteDesktopHost | undefined;
 const capturedDesktopRemoteDesktopHosts = new Set<DesktopRemoteDesktopHost>();
-let setupNoticeWatch: { abort: AbortController; current: () => boolean; notices: DesktopSetupCredentialNotices } | undefined;
+let managedDocumentWatch: { abort: AbortController; current: () => boolean; notices: DesktopSetupCredentialNotices } | undefined;
 let desktopRemoteDesktopBroadcastGeneration = 0;
 let desktopRemoteDesktopWindowsSupport: DesktopRemoteDesktopWindowsSupport | undefined;
 let desktopRemoteDesktopWindowsSupportGeneration = 0;
@@ -1415,7 +1416,7 @@ if (!app.requestSingleInstanceLock()) {
           }
         },
         setPrivacyKeepAwake: (enabled: boolean) => {
-          if (enabled) setupNoticeWatch?.notices.hide();
+          if (enabled) managedDocumentWatch?.notices.hide();
           desktopKeepAwakeController?.setPrivacyScreen(enabled);
         }
       });
@@ -7155,7 +7156,7 @@ function captureMainWindowDocument(contents: WebContents, claim: string): string
   }
   const capture = mainWindowDocuments.capture(contents, claim);
   if (capture.created) {
-    reconcileSetupCredentialNotices();
+    reconcileManagedDocumentWatches();
     inspectorGeometry.get(window)?.setWidth(0);
     if (capture.retired !== undefined) {
       desktopSetupAppearance.retire(capture.retired.occurrence);
@@ -7190,7 +7191,7 @@ function retireMainWindowDocument(window: BrowserWindow, contents: WebContents, 
   recordPackagedSmokeNativeCleanup("main_document_viewers_retire_completed");
   recordPackagedSmokeNativeCleanup("main_document_authority_retire_started");
   const retired = mainWindowDocuments.retire(contents);
-  if (retired) retireSetupCredentialNotices();
+  if (retired) retireManagedDocumentWatches();
   if (retired) desktopSetupAppearance.retire(retired.occurrence);
   recordPackagedSmokeNativeCleanup("main_document_authority_retire_completed");
   if (retired !== undefined) {
@@ -8776,7 +8777,7 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
         current: () => isDesktopDevicePeerAgentAuthorityCurrent(connection), readAuthKey: () => readCredential(connection.profileId)
       });
       remoteDesktop = createDesktopRemoteDesktopMainHost({
-        hidePrivateNotices: () => setupNoticeWatch?.notices.hide(),
+        hidePrivateNotices: () => managedDocumentWatch?.notices.hide(),
         ...(desktopAwayGuard === undefined ? {} : { coverPrivacyLockFailure: desktopAwayGuard.coverLockFailure }),
         ...(beforeCaptureClose === undefined ? {} : { beforeCaptureClose }),
         connectionsAllowed: () => !desktopRemoteDesktopWindowsSetupBusy,
@@ -8860,24 +8861,25 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
   reconcileDesktopDevicePeerAgentLifecycle();
 }
 
-function retireSetupCredentialNotices() {
-  setupNoticeWatch?.abort.abort();
-  setupNoticeWatch?.notices.clear();
-  setupNoticeWatch = undefined;
+function retireManagedDocumentWatches() {
+  managedDocumentWatch?.abort.abort();
+  managedDocumentWatch?.notices.clear();
+  managedDocumentWatch = undefined;
 }
 
-function reconcileSetupCredentialNotices() {
-  if (setupNoticeWatch?.current()) return;
-  retireSetupCredentialNotices();
+function reconcileManagedDocumentWatches() {
+  if (managedDocumentWatch?.current()) return;
+  retireManagedDocumentWatches();
   const connection = managedOrchestratorConnection, window = mainWindow, occurrence = currentMainWindowDocumentOccurrence();
   if (!connection || !window || !occurrence || !isDesktopDevicePeerAgentAuthorityCurrent(connection)) return;
   const abort = new AbortController();
   const authority = managedDesktopHostAuthority(connection.profileId, connection.serverId, abort.signal);
   const current = () => !abort.signal.aborted && authority.isAuthorityCurrent(connection)
     && isDesktopDevicePeerAgentAuthorityCurrent(connection) && mainWindow === window && currentMainWindowDocumentOccurrence() === occurrence;
+  const privateScreen = () => desktopKeepAwakeController?.isPrivacyScreenActive() === true
+    || [...capturedDesktopRemoteDesktopHosts].some(host => host.privacyRequested);
   const notices = new DesktopSetupCredentialNotices({
-    current, privateScreen: () => desktopKeepAwakeController?.isPrivacyScreenActive() === true
-      || [...capturedDesktopRemoteDesktopHosts].some(host => host.privacyRequested),
+    current, privateScreen,
     focused: () => window.isFocused() && !window.isMinimized(), chinese: () => applicationMenuLocale === "zh-CN",
     navigate: section => handleDesktopInboundOpenIntent({ kind: "settings", section }),
     prompt: ({ title, body, open, signal }) => {
@@ -8894,12 +8896,16 @@ function reconcileSetupCredentialNotices() {
       alert.show();
     }
   });
-  setupNoticeWatch = { abort, current, notices };
+  managedDocumentWatch = { abort, current, notices };
   void watchDesktopSetupCredentialNotices(authority, notices).catch(() => notices.clear());
+  void watchBrowserTaskFocus(authority, {
+    documentId: occurrence, current, privateScreen,
+    open: sessionId => handleDesktopInboundOpenIntent({ kind: "session", profileId: connection.profileId, sessionId })
+  }).catch(() => undefined);
 }
 
 function reconcileDesktopDevicePeerAgentLifecycle(): void {
-  reconcileSetupCredentialNotices();
+  reconcileManagedDocumentWatches();
   const connection = managedOrchestratorStatus.state === "ready"
     && managedOrchestratorConnection !== undefined
     && sameManagedOrchestratorConnection(
@@ -9092,7 +9098,7 @@ async function stopManagedOrchestratorForUpdateApply(): Promise<void> {
 async function stopManagedOrchestratorForCompleteExit(): Promise<void> {
   globalVoiceExitAdmissionClosed = true;
   globalVoiceSystemAudioOwner = undefined;
-  retireSetupCredentialNotices();
+  retireManagedDocumentWatches();
   // The private node must remain reachable until capture UDP retirement is
   // acknowledged; closing it concurrently could strand an allocated socket.
   const mediaRetirement = settleCompleteExitOperations([
