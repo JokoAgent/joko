@@ -287,7 +287,7 @@ describe("authenticated code-host Provider", () => {
         state: "open", draft: false, merged: false, merged_at: null, title: "Checks", head: { ref: "feature", sha }
       });
       const { query } = JSON.parse(String(init?.body)) as { query: string };
-      expect(query).toContain("workflowRun { workflow { databaseId } }");
+      expect(query).toContain("workflowRun { event runNumber workflow { databaseId } }");
       return jsonResponse({ data: { repository: { pullRequest: {
         headRefOid: sha, mergeable: "MERGEABLE", commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: {
           contexts: { totalCount: 4, pageInfo: { hasNextPage: false }, nodes: [
@@ -301,6 +301,66 @@ describe("authenticated code-host Provider", () => {
       state: "open", draft: false, title: "Checks", headBranch: "feature", hasConflicts: false,
       checks: { total: 3, passed: 1, failed: 1, pending: 0, skipped: 1 }
     });
+  });
+
+  it.each(["complete", "paged", "changed head", "changed total"] as const)("retires only superseded cancelled PR jobs across badges and details (%s)", async mode => {
+    const sha = "b".repeat(40);
+    const run = (id: number, name: string, runNumber: number, conclusion: string, suite = conclusion,
+      event = "pull_request", workflow = 42, app = "github-actions") => ({
+      __typename: "CheckRun", databaseId: id, name, status: "COMPLETED", conclusion,
+      checkSuite: { databaseId: id + 50, app: { slug: app }, conclusion: suite,
+        workflowRun: { event, runNumber, workflow: { databaseId: workflow } } }
+    });
+    const old = [
+      run(20, "removed job", 6, "CANCELLED"),
+      run(21, "same job", 6, "CANCELLED"),
+      run(2, "actual failure", 6, "FAILURE", "CANCELLED"),
+      run(3, "job only", 6, "CANCELLED", "FAILURE"),
+      run(4, "manual", 6, "CANCELLED", "CANCELLED", "workflow_dispatch"),
+      run(5, "other workflow", 6, "CANCELLED", "CANCELLED", "pull_request", 43),
+      run(6, "other app", 6, "CANCELLED", "CANCELLED", "pull_request", 42, "external"),
+      run(7, "invalid", Number.MAX_SAFE_INTEGER + 1, "CANCELLED")
+    ];
+    const latest = [run(8, "same job", 7, "SUCCESS"), run(9, "cancelled latest", 7, "CANCELLED")];
+    const nextPage = vi.fn();
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      if (new URL(String(input)).pathname !== "/graphql") return jsonResponse({
+        state: "open", draft: false, merged: false, merged_at: null, title: "PR checks", head: { ref: "feature", sha }
+      });
+      const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: { after?: string } };
+      const after = variables.after === "second", more = mode !== "complete" && !after;
+      if (after) nextPage(query);
+      const head = after && mode === "changed head" ? "a".repeat(40) : sha;
+      return jsonResponse({ data: { repository: { pullRequest: {
+        headRefOid: head, mergeable: "CONFLICTING", commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: {
+          totalCount: old.length + latest.length + (after && mode === "changed total" ? 1 : 0),
+          pageInfo: { hasNextPage: more, endCursor: more ? "second" : null },
+          checkRunCountsByState: [{ state: "CANCELLED", count: 8 }, { state: "FAILURE", count: 1 }, { state: "SUCCESS", count: 1 }],
+          statusContextCountsByState: [], nodes: mode === "complete" ? [...latest, ...old] : after ? latest : old
+        } } } }] }
+      } } } });
+    });
+    const provider = new AuthenticatedCodeHostProvider({ authorization: authorization(), credentialSource: credentialSource("gho_checks"), fetch });
+    const result = await provider.getPullRequest(reference, { ...requestOptions(), purpose: "follow", scriptObservation: true });
+    expect(result.hasConflicts).toBe(true);
+    const observation = result.scriptObservation!;
+    if (mode === "complete") {
+      expect(result.checks).toEqual({ total: 8, passed: 1, failed: 7, pending: 0, skipped: 0 });
+      expect(result.activity?.checks).toEqual([...Array(6).fill("check:completed:cancelled"), "check:completed:failure", "check:completed:success"]);
+      expect(observation.details.checks?.items.map(row => row.id)).toEqual(["8", "9", "2", "3", "4", "5", "6", "7"]);
+    } else {
+      expect(result.checks).toEqual({ total: 10, passed: 1, failed: 9, pending: 0, skipped: 0 });
+      expect(result.activity?.checks).toBeUndefined();
+      expect(observation.details.checks).toMatchObject({ partial: true });
+      expect(observation.details.checks?.items).toHaveLength(8);
+    }
+    const details = await observation.loadDetails!("checks", new AbortController().signal, true);
+    expect(details?.partial).toBe(mode === "changed head" || mode === "changed total");
+    const ids = details?.items.map(row => row.id).sort();
+    const expected = mode === "changed head" ? old : mode === "changed total" ? [...old, ...latest] : [...old.slice(2), ...latest];
+    expect(ids).toEqual(expected.map(row => String(row.databaseId)).sort());
+    expect(details?.items.every(row => !("checkSuite" in row))).toBe(true);
+    if (mode !== "complete") expect(nextPage).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("workflowRun { event runNumber workflow { databaseId } }"));
   });
 
   it("uses validated GitHub totals beyond the first page without publishing a prefix as all checks", async () => {

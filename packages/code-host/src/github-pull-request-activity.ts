@@ -2,6 +2,8 @@ import type { CodeHostPullRequestActivity, CodeHostPullRequestChecks } from "./t
 import { boundedCodeHostChecks } from "./validation.js";
 
 const CHECK_PAGE_SIZE = 100;
+export const GITHUB_CHECK_RUN_FIELDS = `databaseId name status conclusion
+  checkSuite { databaseId conclusion app { slug } workflowRun { event runNumber workflow { databaseId } } }`;
 const CHECK_BUCKETS = new Map<string, keyof Omit<CodeHostPullRequestChecks, "total">>([
   ["success", "passed"],
   ["neutral", "skipped"], ["skipped", "skipped"],
@@ -124,28 +126,53 @@ function summarizeCounts(total: unknown, entries: readonly unknown[]): CodeHostP
   return boundedCodeHostChecks({ total, ...counts });
 }
 
-function currentCheckRuns(nodes: readonly Readonly<Record<string, unknown>>[]): readonly Readonly<Record<string, unknown>>[] {
-  const identities = new Map<Readonly<Record<string, unknown>>, { key: string; suiteId: number }>();
-  const newest = new Map<string, { id: number; suiteId: number }>();
+type CheckNode = Readonly<Record<string, unknown>>;
+
+// Only compare a complete connection from a single head. A replacement workflow
+// run can drop or rename a job, and an older cancelled job can finish with a higher ID.
+export function currentCheckRuns(nodes: readonly CheckNode[]): readonly CheckNode[] {
+  const latest = new Map<number, number>();
+  const cancelled = new Map<CheckNode, { workflowId: number; run: number }>();
+  const identities = new Map<CheckNode, { key: string; suiteId: number; id: number }>();
   for (const node of nodes) {
     if (node["__typename"] !== "CheckRun") continue;
     const suite = record(node["checkSuite"]);
     const app = record(suite?.["app"])?.["slug"];
     const workflow = record(suite?.["workflowRun"]);
     const workflowId = count(record(workflow?.["workflow"])?.["databaseId"]);
+    const run = count(workflow?.["runNumber"]);
+    if (app === "github-actions" && workflow?.["event"] === "pull_request" && workflowId !== undefined && run !== undefined) {
+      latest.set(workflowId, Math.max(latest.get(workflowId) ?? run, run));
+      if (suite?.["conclusion"] === "CANCELLED" && node["conclusion"] === "CANCELLED") {
+        cancelled.set(node, { workflowId, run });
+      }
+    }
     const suiteId = count(suite?.["databaseId"]);
     const id = count(node["databaseId"]);
     const name = node["name"];
-    if (suiteId === undefined || id === undefined || typeof name !== "string" || typeof app !== "string"
+    if (suiteId === undefined || id === undefined || typeof name !== "string" || !name || typeof app !== "string" || !app
       || ((workflow !== undefined || app === "github-actions") && workflowId === undefined)) continue;
     const key = JSON.stringify([app, workflowId ?? null, name]);
-    const last = newest.get(key);
-    if (last === undefined || id > last.id) newest.set(key, { id, suiteId });
-    identities.set(node, { key, suiteId });
+    identities.set(node, { key, suiteId, id });
   }
-  return nodes.filter(node => {
+  const current = nodes.filter(node => {
+    const prior = cancelled.get(node);
+    return !prior || latest.get(prior.workflowId) === prior.run;
+  });
+  const newest = new Map<string, number>();
+  const suites = new Map<string, Map<number, number>>();
+  for (const node of current) {
     const identity = identities.get(node);
-    return identity === undefined || newest.get(identity.key)?.suiteId === identity.suiteId;
+    if (!identity) continue;
+    const { key, suiteId, id } = identity;
+    const group = suites.get(key) ?? new Map<number, number>();
+    group.set(suiteId, Math.max(group.get(suiteId) ?? id, id));
+    suites.set(key, group);
+    newest.set(key, Math.max(newest.get(key) ?? id, id));
+  }
+  return current.filter(node => {
+    const identity = identities.get(node);
+    return !identity || suites.get(identity.key)?.get(identity.suiteId) === newest.get(identity.key);
   });
 }
 

@@ -15,7 +15,9 @@ import {
 } from "./gh-cli-token-source.js";
 import { isSupportedPublicReference } from "./public-provider.js";
 import { githubScriptObservation, type ScriptPageRequest } from "./github-script-observation.js";
-import { githubGraphQlActivity, githubGraphQlChecks, githubPullRequestActivity, githubRestHasConflicts } from "./github-pull-request-activity.js";
+import {
+  GITHUB_CHECK_RUN_FIELDS, githubGraphQlActivity, githubGraphQlChecks, githubPullRequestActivity, githubRestHasConflicts
+} from "./github-pull-request-activity.js";
 import { boundedCodeHostHeadBranch, boundedCodeHostPullRequestTitle } from "./validation.js";
 
 const API_ORIGIN = "https://api.github.com";
@@ -40,10 +42,7 @@ const PULL_REQUEST_CHECK_FIELDS = (script: boolean) => `
             pageInfo { hasNextPage${script ? " endCursor" : ""} }
             nodes {
               __typename
-              ... on CheckRun {
-                databaseId name status conclusion
-                checkSuite { databaseId app { slug } workflowRun { workflow { databaseId } } }
-              }
+              ... on CheckRun { ${GITHUB_CHECK_RUN_FIELDS} }
               ... on StatusContext { state ${script ? "id context createdAt" : ""} }
             }
           }

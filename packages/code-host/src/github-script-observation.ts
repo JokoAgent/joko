@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { currentCheckRuns, GITHUB_CHECK_RUN_FIELDS } from "./github-pull-request-activity.js";
 import type { CodeHostScriptDetailKind, CodeHostScriptFact, CodeHostScriptFields, CodeHostScriptObservation } from "./types.js";
 import { boundedCodeHostHeadBranch } from "./validation.js";
 
@@ -63,6 +64,15 @@ function page(value: unknown, key = "nodes"): Page | undefined {
   return { items, partial: partial || nodes.length !== items.length };
 }
 
+function currentChecks(page: Page, nodes: unknown, total: unknown): Page {
+  if (page.partial) return page;
+  if (!Array.isArray(nodes) || nodes.length !== total || nodes.length !== page.items.length) return { ...page, partial: true };
+  const rows = nodes.map(record);
+  if (!rows.every(item => item !== undefined)) return { ...page, partial: true };
+  const current = new Set(currentCheckRuns(rows));
+  return { items: page.items.filter((_, index) => current.has(rows[index]!)), partial: false };
+}
+
 function base(raw: unknown) {
   const baseBranch = boundedCodeHostHeadBranch(record(record(raw)?.["base"])?.["ref"]);
   return baseBranch ? { baseBranch } : {};
@@ -74,7 +84,7 @@ const nextPage = (kind: Exclude<CodeHostScriptDetailKind, "rules">, after: strin
   const args = "(first: 50, after: $after)";
   const field = kind === "checks"
     ? `commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts${args} {
-        nodes { ... on CheckRun { databaseId name status conclusion } ... on StatusContext { id context state createdAt } }
+        totalCount nodes { __typename ... on CheckRun { ${GITHUB_CHECK_RUN_FIELDS} } ... on StatusContext { id context state createdAt } }
         ${pagination} } } } } }`
     : kind === "threads"
       ? `reviewThreads${args} { nodes { id isResolved isOutdated path line
@@ -98,13 +108,15 @@ function connection(pull: ObjectRow | undefined, kind: Exclude<CodeHostScriptDet
   if (kind !== "checks") return record(pull[kind === "threads" ? "reviewThreads" : kind]);
   const commit = record(first(pull["commits"])?.["commit"]);
   if (!commit || commit["oid"] !== pull["headRefOid"]) return undefined;
-  return commit["statusCheckRollup"] === null ? { nodes: [], pageInfo: { hasNextPage: false } }
+  return commit["statusCheckRollup"] === null ? { nodes: [], totalCount: 0, pageInfo: { hasNextPage: false } }
     : record(record(commit["statusCheckRollup"])?.["contexts"]);
 }
 
 async function collect(kind: Exclude<CodeHostScriptDetailKind, "rules">, seed: ObjectRow | undefined, head: string,
   transport: Transport, guard: () => void, signal: AbortSignal, panel: boolean): Promise<Page> {
   const output: Page = { items: [], partial: false };
+  const checks: unknown[] = [];
+  let totalChecks: unknown;
   let bytes = 0, requests = panel ? 6 : 100;
   const walk = async (initial: ObjectRow | undefined, thread?: string): Promise<CodeHostScriptFact[]> => {
     const rows: CodeHostScriptFact[] = [];
@@ -122,6 +134,11 @@ async function collect(kind: Exclude<CodeHostScriptDetailKind, "rules">, seed: O
       }
       const nodes = current?.["nodes"], info = record(current?.["pageInfo"]);
       if (!Array.isArray(nodes) || nodes.length > 100) { output.partial = true; break; }
+      if (kind === "checks") {
+        if (after === null) totalChecks = current?.["totalCount"];
+        else if (current?.["totalCount"] !== totalChecks) output.partial = true;
+        checks.push(...nodes);
+      }
       for (const raw of nodes) {
         const parsed = page({ nodes: [raw], pageInfo: { hasNextPage: false } })?.items[0];
         if (!parsed || seen.has(parsed.id)) { output.partial = true; continue; }
@@ -162,7 +179,7 @@ async function collect(kind: Exclude<CodeHostScriptDetailKind, "rules">, seed: O
     return rows;
   };
   output.items = await walk(connection(seed, kind));
-  return output;
+  return kind === "checks" ? currentChecks(output, checks, totalChecks) : output;
 }
 
 async function collectRules(baseBranch: string, transport: Transport, guard: () => void, signal: AbortSignal): Promise<Page> {
@@ -209,12 +226,9 @@ export function githubScriptObservation(
       const rows = page(pull[field]);
       if (rows) details[kind] = rows;
     }
-    const commit = record(first(pull["commits"])?.["commit"]);
-    if (commit && commit["oid"] === pull["headRefOid"]) {
-      const rollup = commit["statusCheckRollup"];
-      const checks = rollup === null ? { items: [], partial: false } : page(record(rollup)?.["contexts"]);
-      if (checks) details.checks = checks;
-    }
+    const contexts = connection(pull, "checks");
+    const checks = page(contexts);
+    if (checks) details.checks = currentChecks(checks, contexts?.["nodes"], contexts?.["totalCount"]);
     const ref = record(pull["baseRef"]);
     if (ref && ref["name"] === base(raw).baseBranch && record(ref["branchProtectionRule"])) {
       const rule = page({ nodes: [ref["branchProtectionRule"]], pageInfo: { hasNextPage: false } });
