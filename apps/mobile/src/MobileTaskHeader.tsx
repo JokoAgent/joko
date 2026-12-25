@@ -11,10 +11,12 @@ import { MobileTaskHeaderIcon } from "./MobileTaskHeaderIcon";
 import { useMobileAdaptiveWindow } from "./MobileAdaptiveWindow";
 import { useMobileNavigationHeader, type MobileNavigationButton } from "./mobile-navigation-header";
 import { mobileTaskHeaderLayout, mobileTaskHeaderTitleWidth } from "./mobile-task-header-layout";
+import { headerTaskShortcuts, rememberTaskShortcut } from "./mobile-task-shortcut-history";
 import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileTaskHeaderAction {
-readonly id: "rename" | "pin" | "archive" | "delete" | "task-sharing" | "search" | "clone" | "side-chat" | "side-chats" | "side-chat-parent" | "branches" | "context" | "collaboration" | "controls" | "remote-desktop" | "copy-link" | "files" | "refresh" | "tags" | "partner-voice" | "partner-glance" | "reply-quotes" | `tag:${string}`;
+readonly id: "rename" | "pin" | "archive" | "delete" | "task-sharing" | "search" | "clone" | "side-chat" | "side-chats" | "side-chat-parent" | "branches" | "context" | "collaboration" | "controls" | "remote-desktop" | "copy-link" | "files" | "refresh" | "tags" | "partner-voice" | "partner-glance" | "reply-quotes" | `tag:${string}` | `shortcut:${string}`;
+  readonly shortcut?: { readonly icon: import("@joko/contracts").ExtensionCardShortcutIcon; readonly key: string };
   readonly label: string;
   readonly disabled: boolean;
   readonly onPress: () => void;
@@ -23,7 +25,7 @@ readonly id: "rename" | "pin" | "archive" | "delete" | "task-sharing" | "search"
 }
 
 export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationRef, quickSwitch, persistentNavigation,
-  onNavigate, actions, titleAccessory, menuHeader, identity, disabled, colors, locale, onMenuVisibilityChange,
+  onNavigate, actions, shortcutScope, titleAccessory, menuHeader, identity, disabled, colors, locale, onMenuVisibilityChange,
   pinned = false, syncing = false, notice, detailsOnly = false, primaryActionsReady = true, drawerMounted = false, selection }: {
   readonly title: string;
   readonly subtitle: string;
@@ -33,6 +35,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
   readonly persistentNavigation?: boolean;
   readonly onNavigate: () => void;
   readonly actions: readonly MobileTaskHeaderAction[];
+  readonly shortcutScope?: string;
   readonly titleAccessory?: ReactNode;
   readonly menuHeader?: ReactNode;
   readonly identity?: { readonly mark: ReactNode; readonly label: string; readonly settingsLabel: string;
@@ -52,23 +55,29 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
 }) {
   const [menuVisible, setMenuVisible] = useState(false);
   const [menuGeneration, setMenuGeneration] = useState(0);
+  const [, updateShortcuts] = useState(0);
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const window = useMobileAdaptiveWindow();
   const layout = mobileTaskHeaderLayout({ platform: Platform.OS, barEdge: window.barEdge, persistent: persistentNavigation === true,
     selection: selection !== undefined, partner: identity !== undefined, drawerMounted });
   const mounted = useRef(true);
-  const current = useRef({ actions, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, quickSwitch, persistentNavigation, identity, selection });
-  current.current = { actions, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, quickSwitch, persistentNavigation, identity, selection };
+  const current = useRef({ actions, shortcutScope, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, quickSwitch, persistentNavigation, identity, selection });
+  current.current = { actions, shortcutScope, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, quickSwitch, persistentNavigation, identity, selection };
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const available = (): boolean => mounted.current && AppState.currentState === "active"
     && current.current.layout !== "selection" && current.current.layout !== "hidden";
   const activate = (id: MobileTaskHeaderAction["id"]): void => {
     const latest = current.current;
-    if (!available() || latest.disabled || ((id === "files" || id === "remote-desktop") && (latest.detailsOnly || !latest.primaryActionsReady))) return;
+    if (!available() || latest.disabled || latest.shortcutScope !== shortcutScope || ((id === "files" || id === "remote-desktop") && (latest.detailsOnly || !latest.primaryActionsReady))) return;
     if (latest.detailsOnly && !["collaboration", "search", "copy-link", "refresh"].includes(id)) return;
     const action = latest.actions.find(item => item.id === id);
-    if (action && !action.disabled) action.onPress();
+    if (!action || action.disabled || (action.shortcut && (!latest.primaryActionsReady || latest.identity || !shortcutScope))) return;
+    if (shortcutScope && (action.shortcut || id === "files" || id === "remote-desktop")) {
+      rememberTaskShortcut(shortcutScope, action, latest.actions);
+      updateShortcuts(version => version + 1);
+    }
+    action.onPress();
   };
   const openMenu = (): void => { if (available() && !current.current.disabled) setMenuVisible(true); };
   const back: MobileNavigationButton = { id: "back", label: navigationLabel, symbol: "chevron.backward", disabled: false,
@@ -79,10 +88,15 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
   const more: MobileNavigationButton = { id: "more", label: mobileMessage(locale, "task.openActions"), symbol: "ellipsis", disabled, expanded: menuVisible, onPress: openMenu };
   const primary = (id: "files" | "remote-desktop", symbol: string, label: string): MobileNavigationButton => ({ id, label, symbol,
     disabled: disabled || !primaryActionsReady || actions.find(action => action.id === id)?.disabled !== false, onPress: () => activate(id) });
-  const trailing = identity || detailsOnly ? [more] : [
-    primary("remote-desktop", "desktopcomputer", mobileRemoteDesktopCopy(locale).title),
-    primary("files", "folder", mobileMessage(locale, "task.files")), more
-  ];
+  const desktop = primary("remote-desktop", "desktopcomputer", mobileRemoteDesktopCopy(locale).title);
+  const files = primary("files", "folder", mobileMessage(locale, "task.files"));
+  const symbols = { gamepad: "gamecontroller", globe: "globe", panel: "rectangle.split.2x1" };
+  const contextual = shortcutScope && primaryActionsReady && !detailsOnly && !identity && actions.some(item => item.shortcut)
+    ? headerTaskShortcuts(shortcutScope, actions).map((action): MobileNavigationButton => action.shortcut
+      ? { id: action.id, label: action.label, symbol: symbols[action.shortcut.icon], disabled: disabled || action.disabled,
+        onPress: () => activate(action.id) }
+      : action.id === "files" ? files : desktop) : undefined;
+  const trailing = identity || detailsOnly ? [more] : [...(contextual ?? [desktop, files]), more];
   const titleWidth = mobileTaskHeaderTitleWidth(Math.max(0, window.width - window.insets.left - window.insets.right), !!list, detailsOnly);
   const leading = <View style={styles.leading}>
     {list && <MobileTaskHeaderButtons buttons={[list]} colors={colors} focusRef={quickSwitch?.ref} />}
@@ -158,6 +172,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
     </View>
     }
     <MobileTaskOptionsSheet key={menuGeneration} visible={menuVisible && !disabled && !selection} items={actions.filter(action =>
+      action.shortcut ? !!shortcutScope && !identity && !detailsOnly && primaryActionsReady :
       detailsOnly ? ["collaboration", "search", "copy-link", "refresh"].includes(action.id) : (action.id !== "files" && action.id !== "remote-desktop") || primaryActionsReady)} colors={colors} locale={locale}
       maximumContentHeight={Math.max(54, height - insets.top - insets.bottom - 100)}
       header={menuHeader}

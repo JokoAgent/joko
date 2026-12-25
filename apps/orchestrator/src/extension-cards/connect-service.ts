@@ -11,8 +11,12 @@ export function createExtensionCardConnectService(manager: ExtensionCardsManager
   review?: (request: contract.ExtensionCardServiceReviewArchiveRequest, current: () => void) => ReturnType<typeof reviewCardArchive>
 ): ServiceImpl<typeof contract.ExtensionCardService> {
   const required = () => { if (!manager) throw new ConnectError("Extension cards are unavailable.", Code.Unavailable); return manager; };
+  const validateSession = (sessionId: string) => {
+    if (!sessionId || sessionId.length > 256) throw new ConnectError("Invalid extension card task.", Code.InvalidArgument);
+  };
   const validate = (sessionId: string, cardId: string) => {
-    if (!sessionId || sessionId.length > 256 || !cardId || cardId.length > 128) throw new ConnectError("Invalid extension card scope.", Code.InvalidArgument);
+    validateSession(sessionId);
+    if (!cardId || cardId.length > 128) throw new ConnectError("Invalid extension card scope.", Code.InvalidArgument);
   };
   const effect = async <T>(work: () => T | Promise<T>): Promise<T> => {
     try { return await work(); } catch (error) {
@@ -21,6 +25,29 @@ export function createExtensionCardConnectService(manager: ExtensionCardsManager
     }
   };
   return {
+    listTaskShortcuts(request, context) {
+      const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+      validateSession(request.sessionId); context.signal.throwIfAborted();
+      return effect(() => {
+        connections.fence(connection);
+        const cards = required();
+        const shortcuts = cards.listTaskShortcuts(request.sessionId, connection.id).map(item => {
+          const state = cards.pending.view(item.cardId);
+          return state?.actionId === item.actionId ? { ...item, actionState: contract.extensionCardPendingToProto(state) } : item;
+        });
+        connections.fence(connection);
+        return create(contract.ExtensionCardServiceListTaskShortcutsResponseSchema, { shortcuts });
+      });
+    },
+    dispatchTaskShortcut(request, context) {
+      const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
+      validate(request.sessionId, request.cardId); context.signal.throwIfAborted();
+      return effect(async () => {
+        const result = await required().dispatchTaskShortcut(request, () => connections.fence(connection), connection.id, context.signal);
+        connections.fence(connection); context.signal.throwIfAborted();
+        return create(contract.ExtensionCardServiceDispatchTaskShortcutResponseSchema, result);
+      });
+    },
     reviewArchive: async (request, context) => {
       const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
       validate(request.sessionId, request.cardId);

@@ -14408,6 +14408,35 @@ export class OperationalStore {
     ) as Row[]).map(eventFromRow);
   }
 
+  /** Rank distinct cards before checking their latest markup. Older versions,
+   * detached branches and entries from other tasks cannot fill the shortlist. */
+  listTaskShortcutCandidates(sessionId: string): Array<{ cardId: string; eventId: string }> {
+    this.assertOpen();
+    const id = nonBlank(sessionId, "Task shortcut Session ID");
+    const visible = this.nativeMessageSearchVisibility({ kind: "session", id }, this.latestEventCursor());
+    const rows = this.database.prepare(`
+      WITH RECURSIVE ${visible.ctes}, latest_cards AS (
+        SELECT MAX(event.global_cursor) AS cursor FROM events AS event
+        LEFT JOIN message_event_tombstones AS tombstone ON tombstone.event_id = event.id
+        WHERE event.session_id = ? AND tombstone.event_id IS NULL
+          AND event.trace_id GLOB 'extension-card:*'
+          AND json_extract(event.payload_json, '$.payload.type') = 'extension_card_changed'
+          ${visible.clause("event")}
+        GROUP BY event.trace_id
+      ), recent_cards AS (
+        SELECT event.id, json_extract(event.payload_json, '$.payload.card.id') AS card_id,
+               json_extract(event.payload_json, '$.payload.card.updatedAt') AS updated_at
+        FROM latest_cards AS latest JOIN events AS event ON event.global_cursor = latest.cursor
+        ORDER BY updated_at DESC, card_id ASC LIMIT 256
+      )
+      SELECT recent.id, recent.card_id FROM recent_cards AS recent
+      JOIN events AS event ON event.id = recent.id
+      WHERE instr(json_extract(event.payload_json, '$.payload.card.html'), 'data-joko-task-shortcut="') > 0
+      ORDER BY recent.updated_at DESC, recent.card_id ASC LIMIT 32
+    `).all(...visible.params, id) as Row[];
+    return rows.map(row => ({ cardId: stringValue(row["card_id"]), eventId: stringValue(row["id"]) }));
+  }
+
   /** Detect original user input admitted after a history effect began, even if
    * that effect has already moved it out of the active native branch. */
   hasSessionUserInputAfter(sessionId: string, afterCursor: bigint): boolean {

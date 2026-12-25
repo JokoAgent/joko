@@ -22,7 +22,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/extension_card.proto.
  */
 export const file_joko_v1_extension_card: GenFile = /*@__PURE__*/
-  fileDesc("Chxqb2tvL3YxL2V4dGVuc2lvbl9jYXJkLnByb3RvEgdqb2tvLnYxItMBCg1FeHRlbnNpb25DYXJkEg8KB2NhcmRfaWQYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCRIUCgxleHRlbnNpb25faWQYAyABKAkSFgoOZXh0ZW5zaW9uX25hbWUYBCABKAkSEwoLdG9vbF91c2VfaWQYBSABKAkSDAoEaHRtbBgGIAEoCRIMCgR0ZXh0GAcgASgJEg4KBmhlaWdodBgIIAEoDRIuCgp1cGRhdGVkX2F0GAkgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJFCh5FeHRlbnNpb25DYXJkU2VydmljZUdldFJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdjYXJkX2lkGAIgASgJIpABChlFeHRlbnNpb25DYXJkUGVuZGluZ1N0YXRlEhAKCGNsaWNrX2lkGAEgASgJEhEKCWFjdGlvbl9pZBgCIAEoCRINCgVsYWJlbBgDIAEoCRIxCgVwaGFzZRgEIAEoDjIiLmpva28udjEuRXh0ZW5zaW9uQ2FyZFBlbmRpbmdQaGFzZRIMCgRub3RlGAUgASgJIuYCCh9FeHRlbnNpb25DYXJkU2VydmljZUdldFJlc3BvbnNlEiQKBGNhcmQYASABKAsyFi5qb2tvLnYxLkV4dGVuc2lvbkNhcmQSFQoNYW5pbWF0ZWRfaHRtbBgCIAEoCRIPCgd3b3JraW5nGAMgASgIEhMKC2ludGVyYWN0aXZlGAQgASgIEhIKCm1lZGlhX3VyaXMYBSADKAkSGgoSaG9zdF9hdXRob3JpemF0aW9uGAYgASgIEkEKE2F1dGhvcml6YXRpb25fcGhhc2UYByABKA4yJC5qb2tvLnYxLkV4dGVuc2lvbkF1dGhvcml6YXRpb25QaGFzZRInCh9hdXRob3JpemF0aW9uX2NsaWVudF9jb25maWd1cmVkGAggASgIEjgKB3BlbmRpbmcYCSABKAsyIi5qb2tvLnYxLkV4dGVuc2lvbkNhcmRQZW5kaW5nU3RhdGVIAIgBAUIKCghfcGVuZGluZyI1ChZFeHRlbnNpb25DYXJkRm9ybVZhbHVlEgwKBG5hbWUYASABKAkSDQoFdmFsdWUYAiABKAkitQIKI0V4dGVuc2lvbkNhcmRTZXJ2aWNlRGlzcGF0Y2hSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSDwoHY2FyZF9pZBgCIAEoCRIRCglhY3Rpb25faWQYAyABKAkSDgoGcHJvbXB0GAQgASgJEjQKC2Zvcm1fdmFsdWVzGAUgAygLMh8uam9rby52MS5FeHRlbnNpb25DYXJkRm9ybVZhbHVlEg4KBmNoYW5nZRgGIAEoCBIRCgl1cGxvYWRfaWQYByABKAkSNgoPbW9kZWxfc2VsZWN0aW9uGAggASgLMh0uam9rby52MS5BcHBEZWZhdWx0TW9kZWxSb3V0ZRI1Cgttb2RlbF9ncm91cBgJIAEoCzIgLmpva28udjEuVGFza01vZGVsR3JvdXBTZWxlY3Rpb24iaQokRXh0ZW5zaW9uQ2FyZFNlcnZpY2VEaXNwYXRjaFJlc3BvbnNlEhAKCGFjY2VwdGVkGAEgASgIEh0KFWF1dGhvcml6YXRpb25fZmxvd19pZBgCIAEoCRIQCghjbGlja19pZBgDIAEoCSJcCihFeHRlbnNpb25DYXJkU2VydmljZUF1dGhvcml6ZUxpbmtSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSDwoHY2FyZF9pZBgCIAEoCRILCgN1cmwYAyABKAkiPwopRXh0ZW5zaW9uQ2FyZFNlcnZpY2VBdXRob3JpemVMaW5rUmVzcG9uc2USEgoKYXV0aG9yaXplZBgBIAEoCCJHChlFeHRlbnNpb25NYWlsUmVhZGVyQ2hvaWNlEhQKDHNlbGVjdGlvbl9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkioQEKJkV4dGVuc2lvbkNhcmRTZXJ2aWNlUHJldmlld01haWxSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSCwoDdXJsGAIgASgJEgwKBHJlYWQYAyABKAgSDgoGb3BlbmVkGAQgASgIEiAKE3JlYWRlcl9zZWxlY3Rpb25faWQYBSABKAlIAIgBAUIWChRfcmVhZGVyX3NlbGVjdGlvbl9pZCKzAQonRXh0ZW5zaW9uQ2FyZFNlcnZpY2VQcmV2aWV3TWFpbFJlc3BvbnNlEhEKCXN1cHBvcnRlZBgBIAEoCBIUCgxtZXNzYWdlX2pzb24YAiABKAkSDQoFZXJyb3IYAyABKAkSFAoMZXh0ZW5zaW9uX2lkGAQgASgJEjoKDnJlYWRlcl9jaG9pY2VzGAUgAygLMiIuam9rby52MS5FeHRlbnNpb25NYWlsUmVhZGVyQ2hvaWNlIq8BCipFeHRlbnNpb25DYXJkU2VydmljZUJlZ2luQXR0YWNobWVudFJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdjYXJkX2lkGAIgASgJEhEKCWZpbGVfbmFtZRgDIAEoCRISCgptZWRpYV90eXBlGAQgASgJEhEKCWJ5dGVfc2l6ZRgFIAEoBBISCgpzaGEyNTZfaGV4GAYgASgJEg4KBmlubGluZRgHIAEoCCJZCitFeHRlbnNpb25DYXJkU2VydmljZUJlZ2luQXR0YWNobWVudFJlc3BvbnNlEioKBnVwbG9hZBgBIAEoCzIaLmpva28udjEuUGVuZGluZ0Jsb2JVcGxvYWQihQEKJEV4dGVuc2lvbkNhcmRTZXJ2aWNlUmVhZE1lZGlhUmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEg8KB2NhcmRfaWQYAiABKAkSFAoMZXh0ZW5zaW9uX2lkGAMgASgJEgsKA3VyaRgEIAEoCRIVCg1tZXRhZGF0YV9vbmx5GAUgASgIIlkKJUV4dGVuc2lvbkNhcmRTZXJ2aWNlUmVhZE1lZGlhUmVzcG9uc2USEAoIZGF0YV91cmwYASABKAkSHgoEYmxvYhgCIAEoCzIQLmpva28udjEuQmxvYlJlZiLeAQooRXh0ZW5zaW9uQ2FyZFNlcnZpY2VSZXZpZXdBcmNoaXZlUmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEg8KB2NhcmRfaWQYAiABKAkSMwoPY2FyZF91cGRhdGVkX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIaChJzZXNzaW9uX2dlbmVyYXRpb24YBCABKAQSIgoVbGFzdF91c2VyX2lucHV0X2F0X21zGAUgASgDSACIAQFCGAoWX2xhc3RfdXNlcl9pbnB1dF9hdF9tcyJ3CilFeHRlbnNpb25DYXJkU2VydmljZVJldmlld0FyY2hpdmVSZXNwb25zZRIzCgZzdGF0dXMYASABKA4yIy5qb2tvLnYxLkV4dGVuc2lvbkNhcmRBcmNoaXZlU3RhdHVzEhUKDXJldmlld19kaWdlc3QYAiABKAkq8wEKGUV4dGVuc2lvbkNhcmRQZW5kaW5nUGhhc2USLAooRVhURU5TSU9OX0NBUkRfUEVORElOR19QSEFTRV9VTlNQRUNJRklFRBAAEigKJEVYVEVOU0lPTl9DQVJEX1BFTkRJTkdfUEhBU0VfUEVORElORxABEiUKIUVYVEVOU0lPTl9DQVJEX1BFTkRJTkdfUEhBU0VfU0xPVxACEiwKKEVYVEVOU0lPTl9DQVJEX1BFTkRJTkdfUEhBU0VfVU5DT05GSVJNRUQQAxIpCiVFWFRFTlNJT05fQ0FSRF9QRU5ESU5HX1BIQVNFX1JFSkVDVEVEEAQq9AEKGkV4dGVuc2lvbkNhcmRBcmNoaXZlU3RhdHVzEi0KKUVYVEVOU0lPTl9DQVJEX0FSQ0hJVkVfU1RBVFVTX1VOU1BFQ0lGSUVEEAASKgomRVhURU5TSU9OX0NBUkRfQVJDSElWRV9TVEFUVVNfRElTQUJMRUQQARIpCiVFWFRFTlNJT05fQ0FSRF9BUkNISVZFX1NUQVRVU19XQUlUSU5HEAISJwojRVhURU5TSU9OX0NBUkRfQVJDSElWRV9TVEFUVVNfUkVBRFkQAxInCiNFWFRFTlNJT05fQ0FSRF9BUkNISVZFX1NUQVRVU19ESVJUWRAEMqUGChRFeHRlbnNpb25DYXJkU2VydmljZRJ2Cg1SZXZpZXdBcmNoaXZlEjEuam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZVJldmlld0FyY2hpdmVSZXF1ZXN0GjIuam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZVJldmlld0FyY2hpdmVSZXNwb25zZRJYCgNHZXQSJy5qb2tvLnYxLkV4dGVuc2lvbkNhcmRTZXJ2aWNlR2V0UmVxdWVzdBooLmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VHZXRSZXNwb25zZRJnCghEaXNwYXRjaBIsLmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VEaXNwYXRjaFJlcXVlc3QaLS5qb2tvLnYxLkV4dGVuc2lvbkNhcmRTZXJ2aWNlRGlzcGF0Y2hSZXNwb25zZRJ2Cg1BdXRob3JpemVMaW5rEjEuam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZUF1dGhvcml6ZUxpbmtSZXF1ZXN0GjIuam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZUF1dGhvcml6ZUxpbmtSZXNwb25zZRJwCgtQcmV2aWV3TWFpbBIvLmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VQcmV2aWV3TWFpbFJlcXVlc3QaMC5qb2tvLnYxLkV4dGVuc2lvbkNhcmRTZXJ2aWNlUHJldmlld01haWxSZXNwb25zZRJ8Cg9CZWdpbkF0dGFjaG1lbnQSMy5qb2tvLnYxLkV4dGVuc2lvbkNhcmRTZXJ2aWNlQmVnaW5BdHRhY2htZW50UmVxdWVzdBo0Lmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VCZWdpbkF0dGFjaG1lbnRSZXNwb25zZRJqCglSZWFkTWVkaWESLS5qb2tvLnYxLkV4dGVuc2lvbkNhcmRTZXJ2aWNlUmVhZE1lZGlhUmVxdWVzdBouLmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VSZWFkTWVkaWFSZXNwb25zZWIGcHJvdG8z", [file_google_protobuf_timestamp, file_joko_v1_workspace, file_joko_v1_common, file_joko_v1_extension_oauth, file_joko_v1_app_default_model, file_joko_v1_provider_group]);
+  fileDesc("Chxqb2tvL3YxL2V4dGVuc2lvbl9jYXJkLnByb3RvEgdqb2tvLnYxItMBCg1FeHRlbnNpb25DYXJkEg8KB2NhcmRfaWQYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCRIUCgxleHRlbnNpb25faWQYAyABKAkSFgoOZXh0ZW5zaW9uX25hbWUYBCABKAkSEwoLdG9vbF91c2VfaWQYBSABKAkSDAoEaHRtbBgGIAEoCRIMCgR0ZXh0GAcgASgJEg4KBmhlaWdodBgIIAEoDRIuCgp1cGRhdGVkX2F0GAkgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJFCh5FeHRlbnNpb25DYXJkU2VydmljZUdldFJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdjYXJkX2lkGAIgASgJIpABChlFeHRlbnNpb25DYXJkUGVuZGluZ1N0YXRlEhAKCGNsaWNrX2lkGAEgASgJEhEKCWFjdGlvbl9pZBgCIAEoCRINCgVsYWJlbBgDIAEoCRIxCgVwaGFzZRgEIAEoDjIiLmpva28udjEuRXh0ZW5zaW9uQ2FyZFBlbmRpbmdQaGFzZRIMCgRub3RlGAUgASgJIuYCCh9FeHRlbnNpb25DYXJkU2VydmljZUdldFJlc3BvbnNlEiQKBGNhcmQYASABKAsyFi5qb2tvLnYxLkV4dGVuc2lvbkNhcmQSFQoNYW5pbWF0ZWRfaHRtbBgCIAEoCRIPCgd3b3JraW5nGAMgASgIEhMKC2ludGVyYWN0aXZlGAQgASgIEhIKCm1lZGlhX3VyaXMYBSADKAkSGgoSaG9zdF9hdXRob3JpemF0aW9uGAYgASgIEkEKE2F1dGhvcml6YXRpb25fcGhhc2UYByABKA4yJC5qb2tvLnYxLkV4dGVuc2lvbkF1dGhvcml6YXRpb25QaGFzZRInCh9hdXRob3JpemF0aW9uX2NsaWVudF9jb25maWd1cmVkGAggASgIEjgKB3BlbmRpbmcYCSABKAsyIi5qb2tvLnYxLkV4dGVuc2lvbkNhcmRQZW5kaW5nU3RhdGVIAIgBAUIKCghfcGVuZGluZyK5AQoZRXh0ZW5zaW9uQ2FyZFRhc2tTaG9ydGN1dBIPCgdjYXJkX2lkGAEgASgJEhEKCWFjdGlvbl9pZBgCIAEoCRINCgVsYWJlbBgDIAEoCRIMCgRpY29uGAQgASgJEhAKCHJldmlzaW9uGAUgASgJEg8KB3BlbmRpbmcYBiABKAgSOAoMYWN0aW9uX3N0YXRlGAcgASgLMiIuam9rby52MS5FeHRlbnNpb25DYXJkUGVuZGluZ1N0YXRlIkIKLEV4dGVuc2lvbkNhcmRTZXJ2aWNlTGlzdFRhc2tTaG9ydGN1dHNSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkiZgotRXh0ZW5zaW9uQ2FyZFNlcnZpY2VMaXN0VGFza1Nob3J0Y3V0c1Jlc3BvbnNlEjUKCXNob3J0Y3V0cxgBIAMoCzIiLmpva28udjEuRXh0ZW5zaW9uQ2FyZFRhc2tTaG9ydGN1dCJ7Ci9FeHRlbnNpb25DYXJkU2VydmljZURpc3BhdGNoVGFza1Nob3J0Y3V0UmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEg8KB2NhcmRfaWQYAiABKAkSEQoJYWN0aW9uX2lkGAMgASgJEhAKCHJldmlzaW9uGAQgASgJIlYKMEV4dGVuc2lvbkNhcmRTZXJ2aWNlRGlzcGF0Y2hUYXNrU2hvcnRjdXRSZXNwb25zZRIQCghhY2NlcHRlZBgBIAEoCBIQCghjbGlja19pZBgCIAEoCSI1ChZFeHRlbnNpb25DYXJkRm9ybVZhbHVlEgwKBG5hbWUYASABKAkSDQoFdmFsdWUYAiABKAkitQIKI0V4dGVuc2lvbkNhcmRTZXJ2aWNlRGlzcGF0Y2hSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSDwoHY2FyZF9pZBgCIAEoCRIRCglhY3Rpb25faWQYAyABKAkSDgoGcHJvbXB0GAQgASgJEjQKC2Zvcm1fdmFsdWVzGAUgAygLMh8uam9rby52MS5FeHRlbnNpb25DYXJkRm9ybVZhbHVlEg4KBmNoYW5nZRgGIAEoCBIRCgl1cGxvYWRfaWQYByABKAkSNgoPbW9kZWxfc2VsZWN0aW9uGAggASgLMh0uam9rby52MS5BcHBEZWZhdWx0TW9kZWxSb3V0ZRI1Cgttb2RlbF9ncm91cBgJIAEoCzIgLmpva28udjEuVGFza01vZGVsR3JvdXBTZWxlY3Rpb24iaQokRXh0ZW5zaW9uQ2FyZFNlcnZpY2VEaXNwYXRjaFJlc3BvbnNlEhAKCGFjY2VwdGVkGAEgASgIEh0KFWF1dGhvcml6YXRpb25fZmxvd19pZBgCIAEoCRIQCghjbGlja19pZBgDIAEoCSJcCihFeHRlbnNpb25DYXJkU2VydmljZUF1dGhvcml6ZUxpbmtSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSDwoHY2FyZF9pZBgCIAEoCRILCgN1cmwYAyABKAkiPwopRXh0ZW5zaW9uQ2FyZFNlcnZpY2VBdXRob3JpemVMaW5rUmVzcG9uc2USEgoKYXV0aG9yaXplZBgBIAEoCCJHChlFeHRlbnNpb25NYWlsUmVhZGVyQ2hvaWNlEhQKDHNlbGVjdGlvbl9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkioQEKJkV4dGVuc2lvbkNhcmRTZXJ2aWNlUHJldmlld01haWxSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSCwoDdXJsGAIgASgJEgwKBHJlYWQYAyABKAgSDgoGb3BlbmVkGAQgASgIEiAKE3JlYWRlcl9zZWxlY3Rpb25faWQYBSABKAlIAIgBAUIWChRfcmVhZGVyX3NlbGVjdGlvbl9pZCKzAQonRXh0ZW5zaW9uQ2FyZFNlcnZpY2VQcmV2aWV3TWFpbFJlc3BvbnNlEhEKCXN1cHBvcnRlZBgBIAEoCBIUCgxtZXNzYWdlX2pzb24YAiABKAkSDQoFZXJyb3IYAyABKAkSFAoMZXh0ZW5zaW9uX2lkGAQgASgJEjoKDnJlYWRlcl9jaG9pY2VzGAUgAygLMiIuam9rby52MS5FeHRlbnNpb25NYWlsUmVhZGVyQ2hvaWNlIq8BCipFeHRlbnNpb25DYXJkU2VydmljZUJlZ2luQXR0YWNobWVudFJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdjYXJkX2lkGAIgASgJEhEKCWZpbGVfbmFtZRgDIAEoCRISCgptZWRpYV90eXBlGAQgASgJEhEKCWJ5dGVfc2l6ZRgFIAEoBBISCgpzaGEyNTZfaGV4GAYgASgJEg4KBmlubGluZRgHIAEoCCJZCitFeHRlbnNpb25DYXJkU2VydmljZUJlZ2luQXR0YWNobWVudFJlc3BvbnNlEioKBnVwbG9hZBgBIAEoCzIaLmpva28udjEuUGVuZGluZ0Jsb2JVcGxvYWQihQEKJEV4dGVuc2lvbkNhcmRTZXJ2aWNlUmVhZE1lZGlhUmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEg8KB2NhcmRfaWQYAiABKAkSFAoMZXh0ZW5zaW9uX2lkGAMgASgJEgsKA3VyaRgEIAEoCRIVCg1tZXRhZGF0YV9vbmx5GAUgASgIIlkKJUV4dGVuc2lvbkNhcmRTZXJ2aWNlUmVhZE1lZGlhUmVzcG9uc2USEAoIZGF0YV91cmwYASABKAkSHgoEYmxvYhgCIAEoCzIQLmpva28udjEuQmxvYlJlZiLeAQooRXh0ZW5zaW9uQ2FyZFNlcnZpY2VSZXZpZXdBcmNoaXZlUmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEg8KB2NhcmRfaWQYAiABKAkSMwoPY2FyZF91cGRhdGVkX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIaChJzZXNzaW9uX2dlbmVyYXRpb24YBCABKAQSIgoVbGFzdF91c2VyX2lucHV0X2F0X21zGAUgASgDSACIAQFCGAoWX2xhc3RfdXNlcl9pbnB1dF9hdF9tcyJ3CilFeHRlbnNpb25DYXJkU2VydmljZVJldmlld0FyY2hpdmVSZXNwb25zZRIzCgZzdGF0dXMYASABKA4yIy5qb2tvLnYxLkV4dGVuc2lvbkNhcmRBcmNoaXZlU3RhdHVzEhUKDXJldmlld19kaWdlc3QYAiABKAkq8wEKGUV4dGVuc2lvbkNhcmRQZW5kaW5nUGhhc2USLAooRVhURU5TSU9OX0NBUkRfUEVORElOR19QSEFTRV9VTlNQRUNJRklFRBAAEigKJEVYVEVOU0lPTl9DQVJEX1BFTkRJTkdfUEhBU0VfUEVORElORxABEiUKIUVYVEVOU0lPTl9DQVJEX1BFTkRJTkdfUEhBU0VfU0xPVxACEiwKKEVYVEVOU0lPTl9DQVJEX1BFTkRJTkdfUEhBU0VfVU5DT05GSVJNRUQQAxIpCiVFWFRFTlNJT05fQ0FSRF9QRU5ESU5HX1BIQVNFX1JFSkVDVEVEEAQq9AEKGkV4dGVuc2lvbkNhcmRBcmNoaXZlU3RhdHVzEi0KKUVYVEVOU0lPTl9DQVJEX0FSQ0hJVkVfU1RBVFVTX1VOU1BFQ0lGSUVEEAASKgomRVhURU5TSU9OX0NBUkRfQVJDSElWRV9TVEFUVVNfRElTQUJMRUQQARIpCiVFWFRFTlNJT05fQ0FSRF9BUkNISVZFX1NUQVRVU19XQUlUSU5HEAISJwojRVhURU5TSU9OX0NBUkRfQVJDSElWRV9TVEFUVVNfUkVBRFkQAxInCiNFWFRFTlNJT05fQ0FSRF9BUkNISVZFX1NUQVRVU19ESVJUWRAEMrgIChRFeHRlbnNpb25DYXJkU2VydmljZRKCAQoRTGlzdFRhc2tTaG9ydGN1dHMSNS5qb2tvLnYxLkV4dGVuc2lvbkNhcmRTZXJ2aWNlTGlzdFRhc2tTaG9ydGN1dHNSZXF1ZXN0GjYuam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZUxpc3RUYXNrU2hvcnRjdXRzUmVzcG9uc2USiwEKFERpc3BhdGNoVGFza1Nob3J0Y3V0Ejguam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZURpc3BhdGNoVGFza1Nob3J0Y3V0UmVxdWVzdBo5Lmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VEaXNwYXRjaFRhc2tTaG9ydGN1dFJlc3BvbnNlEnYKDVJldmlld0FyY2hpdmUSMS5qb2tvLnYxLkV4dGVuc2lvbkNhcmRTZXJ2aWNlUmV2aWV3QXJjaGl2ZVJlcXVlc3QaMi5qb2tvLnYxLkV4dGVuc2lvbkNhcmRTZXJ2aWNlUmV2aWV3QXJjaGl2ZVJlc3BvbnNlElgKA0dldBInLmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VHZXRSZXF1ZXN0Giguam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZUdldFJlc3BvbnNlEmcKCERpc3BhdGNoEiwuam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZURpc3BhdGNoUmVxdWVzdBotLmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VEaXNwYXRjaFJlc3BvbnNlEnYKDUF1dGhvcml6ZUxpbmsSMS5qb2tvLnYxLkV4dGVuc2lvbkNhcmRTZXJ2aWNlQXV0aG9yaXplTGlua1JlcXVlc3QaMi5qb2tvLnYxLkV4dGVuc2lvbkNhcmRTZXJ2aWNlQXV0aG9yaXplTGlua1Jlc3BvbnNlEnAKC1ByZXZpZXdNYWlsEi8uam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZVByZXZpZXdNYWlsUmVxdWVzdBowLmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VQcmV2aWV3TWFpbFJlc3BvbnNlEnwKD0JlZ2luQXR0YWNobWVudBIzLmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VCZWdpbkF0dGFjaG1lbnRSZXF1ZXN0GjQuam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZUJlZ2luQXR0YWNobWVudFJlc3BvbnNlEmoKCVJlYWRNZWRpYRItLmpva28udjEuRXh0ZW5zaW9uQ2FyZFNlcnZpY2VSZWFkTWVkaWFSZXF1ZXN0Gi4uam9rby52MS5FeHRlbnNpb25DYXJkU2VydmljZVJlYWRNZWRpYVJlc3BvbnNlYgZwcm90bzM", [file_google_protobuf_timestamp, file_joko_v1_workspace, file_joko_v1_common, file_joko_v1_extension_oauth, file_joko_v1_app_default_model, file_joko_v1_provider_group]);
 
 /**
  * Static history only. Package authority and transient runtime state are private.
@@ -202,6 +202,149 @@ export const ExtensionCardServiceGetResponseSchema: GenMessage<ExtensionCardServ
   messageDesc(file_joko_v1_extension_card, 3);
 
 /**
+ * The service owns eligibility, ordering and the card occurrence. These are
+ * display hints only. Invoking a shortcut always rechecks its original target.
+ *
+ * @generated from message joko.v1.ExtensionCardTaskShortcut
+ */
+export type ExtensionCardTaskShortcut = Message<"joko.v1.ExtensionCardTaskShortcut"> & {
+  /**
+   * @generated from field: string card_id = 1;
+   */
+  cardId: string;
+
+  /**
+   * @generated from field: string action_id = 2;
+   */
+  actionId: string;
+
+  /**
+   * @generated from field: string label = 3;
+   */
+  label: string;
+
+  /**
+   * @generated from field: string icon = 4;
+   */
+  icon: string;
+
+  /**
+   * @generated from field: string revision = 5;
+   */
+  revision: string;
+
+  /**
+   * @generated from field: bool pending = 6;
+   */
+  pending: boolean;
+
+  /**
+   * Only surface an acknowledgement matching the local click in shortcut UI.
+   *
+   * @generated from field: joko.v1.ExtensionCardPendingState action_state = 7;
+   */
+  actionState?: ExtensionCardPendingState | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ExtensionCardTaskShortcut.
+ * Use `create(ExtensionCardTaskShortcutSchema)` to create a new message.
+ */
+export const ExtensionCardTaskShortcutSchema: GenMessage<ExtensionCardTaskShortcut> = /*@__PURE__*/
+  messageDesc(file_joko_v1_extension_card, 4);
+
+/**
+ * @generated from message joko.v1.ExtensionCardServiceListTaskShortcutsRequest
+ */
+export type ExtensionCardServiceListTaskShortcutsRequest = Message<"joko.v1.ExtensionCardServiceListTaskShortcutsRequest"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+};
+
+/**
+ * Describes the message joko.v1.ExtensionCardServiceListTaskShortcutsRequest.
+ * Use `create(ExtensionCardServiceListTaskShortcutsRequestSchema)` to create a new message.
+ */
+export const ExtensionCardServiceListTaskShortcutsRequestSchema: GenMessage<ExtensionCardServiceListTaskShortcutsRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_extension_card, 5);
+
+/**
+ * @generated from message joko.v1.ExtensionCardServiceListTaskShortcutsResponse
+ */
+export type ExtensionCardServiceListTaskShortcutsResponse = Message<"joko.v1.ExtensionCardServiceListTaskShortcutsResponse"> & {
+  /**
+   * @generated from field: repeated joko.v1.ExtensionCardTaskShortcut shortcuts = 1;
+   */
+  shortcuts: ExtensionCardTaskShortcut[];
+};
+
+/**
+ * Describes the message joko.v1.ExtensionCardServiceListTaskShortcutsResponse.
+ * Use `create(ExtensionCardServiceListTaskShortcutsResponseSchema)` to create a new message.
+ */
+export const ExtensionCardServiceListTaskShortcutsResponseSchema: GenMessage<ExtensionCardServiceListTaskShortcutsResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_extension_card, 6);
+
+/**
+ * Keep this separate from Dispatch. A server unaware of the revision guard
+ * must reject the entire method instead of ignoring an unknown field.
+ *
+ * @generated from message joko.v1.ExtensionCardServiceDispatchTaskShortcutRequest
+ */
+export type ExtensionCardServiceDispatchTaskShortcutRequest = Message<"joko.v1.ExtensionCardServiceDispatchTaskShortcutRequest"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: string card_id = 2;
+   */
+  cardId: string;
+
+  /**
+   * @generated from field: string action_id = 3;
+   */
+  actionId: string;
+
+  /**
+   * @generated from field: string revision = 4;
+   */
+  revision: string;
+};
+
+/**
+ * Describes the message joko.v1.ExtensionCardServiceDispatchTaskShortcutRequest.
+ * Use `create(ExtensionCardServiceDispatchTaskShortcutRequestSchema)` to create a new message.
+ */
+export const ExtensionCardServiceDispatchTaskShortcutRequestSchema: GenMessage<ExtensionCardServiceDispatchTaskShortcutRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_extension_card, 7);
+
+/**
+ * @generated from message joko.v1.ExtensionCardServiceDispatchTaskShortcutResponse
+ */
+export type ExtensionCardServiceDispatchTaskShortcutResponse = Message<"joko.v1.ExtensionCardServiceDispatchTaskShortcutResponse"> & {
+  /**
+   * @generated from field: bool accepted = 1;
+   */
+  accepted: boolean;
+
+  /**
+   * @generated from field: string click_id = 2;
+   */
+  clickId: string;
+};
+
+/**
+ * Describes the message joko.v1.ExtensionCardServiceDispatchTaskShortcutResponse.
+ * Use `create(ExtensionCardServiceDispatchTaskShortcutResponseSchema)` to create a new message.
+ */
+export const ExtensionCardServiceDispatchTaskShortcutResponseSchema: GenMessage<ExtensionCardServiceDispatchTaskShortcutResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_extension_card, 8);
+
+/**
  * @generated from message joko.v1.ExtensionCardFormValue
  */
 export type ExtensionCardFormValue = Message<"joko.v1.ExtensionCardFormValue"> & {
@@ -221,7 +364,7 @@ export type ExtensionCardFormValue = Message<"joko.v1.ExtensionCardFormValue"> &
  * Use `create(ExtensionCardFormValueSchema)` to create a new message.
  */
 export const ExtensionCardFormValueSchema: GenMessage<ExtensionCardFormValue> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 4);
+  messageDesc(file_joko_v1_extension_card, 9);
 
 /**
  * @generated from message joko.v1.ExtensionCardServiceDispatchRequest
@@ -282,7 +425,7 @@ export type ExtensionCardServiceDispatchRequest = Message<"joko.v1.ExtensionCard
  * Use `create(ExtensionCardServiceDispatchRequestSchema)` to create a new message.
  */
 export const ExtensionCardServiceDispatchRequestSchema: GenMessage<ExtensionCardServiceDispatchRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 5);
+  messageDesc(file_joko_v1_extension_card, 10);
 
 /**
  * @generated from message joko.v1.ExtensionCardServiceDispatchResponse
@@ -313,7 +456,7 @@ export type ExtensionCardServiceDispatchResponse = Message<"joko.v1.ExtensionCar
  * Use `create(ExtensionCardServiceDispatchResponseSchema)` to create a new message.
  */
 export const ExtensionCardServiceDispatchResponseSchema: GenMessage<ExtensionCardServiceDispatchResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 6);
+  messageDesc(file_joko_v1_extension_card, 11);
 
 /**
  * @generated from message joko.v1.ExtensionCardServiceAuthorizeLinkRequest
@@ -340,7 +483,7 @@ export type ExtensionCardServiceAuthorizeLinkRequest = Message<"joko.v1.Extensio
  * Use `create(ExtensionCardServiceAuthorizeLinkRequestSchema)` to create a new message.
  */
 export const ExtensionCardServiceAuthorizeLinkRequestSchema: GenMessage<ExtensionCardServiceAuthorizeLinkRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 7);
+  messageDesc(file_joko_v1_extension_card, 12);
 
 /**
  * @generated from message joko.v1.ExtensionCardServiceAuthorizeLinkResponse
@@ -357,7 +500,7 @@ export type ExtensionCardServiceAuthorizeLinkResponse = Message<"joko.v1.Extensi
  * Use `create(ExtensionCardServiceAuthorizeLinkResponseSchema)` to create a new message.
  */
 export const ExtensionCardServiceAuthorizeLinkResponseSchema: GenMessage<ExtensionCardServiceAuthorizeLinkResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 8);
+  messageDesc(file_joko_v1_extension_card, 13);
 
 /**
  * @generated from message joko.v1.ExtensionMailReaderChoice
@@ -381,7 +524,7 @@ export type ExtensionMailReaderChoice = Message<"joko.v1.ExtensionMailReaderChoi
  * Use `create(ExtensionMailReaderChoiceSchema)` to create a new message.
  */
 export const ExtensionMailReaderChoiceSchema: GenMessage<ExtensionMailReaderChoice> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 9);
+  messageDesc(file_joko_v1_extension_card, 14);
 
 /**
  * @generated from message joko.v1.ExtensionCardServicePreviewMailRequest
@@ -418,7 +561,7 @@ export type ExtensionCardServicePreviewMailRequest = Message<"joko.v1.ExtensionC
  * Use `create(ExtensionCardServicePreviewMailRequestSchema)` to create a new message.
  */
 export const ExtensionCardServicePreviewMailRequestSchema: GenMessage<ExtensionCardServicePreviewMailRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 10);
+  messageDesc(file_joko_v1_extension_card, 15);
 
 /**
  * @generated from message joko.v1.ExtensionCardServicePreviewMailResponse
@@ -457,7 +600,7 @@ export type ExtensionCardServicePreviewMailResponse = Message<"joko.v1.Extension
  * Use `create(ExtensionCardServicePreviewMailResponseSchema)` to create a new message.
  */
 export const ExtensionCardServicePreviewMailResponseSchema: GenMessage<ExtensionCardServicePreviewMailResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 11);
+  messageDesc(file_joko_v1_extension_card, 16);
 
 /**
  * @generated from message joko.v1.ExtensionCardServiceBeginAttachmentRequest
@@ -504,7 +647,7 @@ export type ExtensionCardServiceBeginAttachmentRequest = Message<"joko.v1.Extens
  * Use `create(ExtensionCardServiceBeginAttachmentRequestSchema)` to create a new message.
  */
 export const ExtensionCardServiceBeginAttachmentRequestSchema: GenMessage<ExtensionCardServiceBeginAttachmentRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 12);
+  messageDesc(file_joko_v1_extension_card, 17);
 
 /**
  * @generated from message joko.v1.ExtensionCardServiceBeginAttachmentResponse
@@ -521,7 +664,7 @@ export type ExtensionCardServiceBeginAttachmentResponse = Message<"joko.v1.Exten
  * Use `create(ExtensionCardServiceBeginAttachmentResponseSchema)` to create a new message.
  */
 export const ExtensionCardServiceBeginAttachmentResponseSchema: GenMessage<ExtensionCardServiceBeginAttachmentResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 13);
+  messageDesc(file_joko_v1_extension_card, 18);
 
 /**
  * @generated from message joko.v1.ExtensionCardServiceReadMediaRequest
@@ -558,7 +701,7 @@ export type ExtensionCardServiceReadMediaRequest = Message<"joko.v1.ExtensionCar
  * Use `create(ExtensionCardServiceReadMediaRequestSchema)` to create a new message.
  */
 export const ExtensionCardServiceReadMediaRequestSchema: GenMessage<ExtensionCardServiceReadMediaRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 14);
+  messageDesc(file_joko_v1_extension_card, 19);
 
 /**
  * @generated from message joko.v1.ExtensionCardServiceReadMediaResponse
@@ -580,7 +723,7 @@ export type ExtensionCardServiceReadMediaResponse = Message<"joko.v1.ExtensionCa
  * Use `create(ExtensionCardServiceReadMediaResponseSchema)` to create a new message.
  */
 export const ExtensionCardServiceReadMediaResponseSchema: GenMessage<ExtensionCardServiceReadMediaResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 15);
+  messageDesc(file_joko_v1_extension_card, 20);
 
 /**
  * @generated from message joko.v1.ExtensionCardServiceReviewArchiveRequest
@@ -617,7 +760,7 @@ export type ExtensionCardServiceReviewArchiveRequest = Message<"joko.v1.Extensio
  * Use `create(ExtensionCardServiceReviewArchiveRequestSchema)` to create a new message.
  */
 export const ExtensionCardServiceReviewArchiveRequestSchema: GenMessage<ExtensionCardServiceReviewArchiveRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 16);
+  messageDesc(file_joko_v1_extension_card, 21);
 
 /**
  * @generated from message joko.v1.ExtensionCardServiceReviewArchiveResponse
@@ -639,7 +782,7 @@ export type ExtensionCardServiceReviewArchiveResponse = Message<"joko.v1.Extensi
  * Use `create(ExtensionCardServiceReviewArchiveResponseSchema)` to create a new message.
  */
 export const ExtensionCardServiceReviewArchiveResponseSchema: GenMessage<ExtensionCardServiceReviewArchiveResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_extension_card, 17);
+  messageDesc(file_joko_v1_extension_card, 22);
 
 /**
  * @generated from enum joko.v1.ExtensionCardPendingPhase
@@ -720,6 +863,22 @@ export const ExtensionCardArchiveStatusSchema: GenEnum<ExtensionCardArchiveStatu
  * @generated from service joko.v1.ExtensionCardService
  */
 export const ExtensionCardService: GenService<{
+  /**
+   * @generated from rpc joko.v1.ExtensionCardService.ListTaskShortcuts
+   */
+  listTaskShortcuts: {
+    methodKind: "unary";
+    input: typeof ExtensionCardServiceListTaskShortcutsRequestSchema;
+    output: typeof ExtensionCardServiceListTaskShortcutsResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.ExtensionCardService.DispatchTaskShortcut
+   */
+  dispatchTaskShortcut: {
+    methodKind: "unary";
+    input: typeof ExtensionCardServiceDispatchTaskShortcutRequestSchema;
+    output: typeof ExtensionCardServiceDispatchTaskShortcutResponseSchema;
+  },
   /**
    * @generated from rpc joko.v1.ExtensionCardService.ReviewArchive
    */

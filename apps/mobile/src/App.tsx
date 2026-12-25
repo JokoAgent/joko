@@ -14,6 +14,7 @@ import { MobileTaskHeaderButtons } from "./MobileTaskHeaderChrome";
 import { MobileInboxClear } from "./mobile-inbox-clear";
 import { MobileReorderHandle } from "./MobileReorderHandle";
 import { MobileTaskActivityProvider, MobileTaskActivityBanner, useMobileActiveCollaborationLeads, useMobileTaskActivityView } from "./MobileTaskActivity";
+import { useMobileTaskShortcuts } from "./use-mobile-task-shortcuts";
 import { useMobileTaskHeaderRole } from "./use-mobile-task-header-role";
 import { mobileTaskHeaderNotice } from "./mobile-task-header-notice";
 import { taskActionFeedback } from "./mobile-action-feedback";
@@ -6610,6 +6611,12 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     requestId: randomUUID
   });
   useMobileVoicePermissionSettings(voice.error, locale);
+  const taskShortcuts = useMobileTaskShortcuts({
+    client, sessionId: state.selectedId, events: state.window ?? taskTimelineEvents, locale, onError: setLocalError,
+    sourceKey: ordinaryReadingTask && !session?.derivationOrigin?.sideChat && state.taskSource?.kind !== "joined" && state.status === "connected" && !session?.archived
+      && voiceSurfaceActive && !conversationShare.active && !drawerMounted ? headerSourceKey : undefined,
+    disabled: state.busy || voice.busy || attachmentBusy
+  });
   const composerEditOwnerReady = composerOwnerReady && queueEdit === undefined
     && !composerOperationPending && !conversationShare.active
     && !voice.busy && !attachmentBusy;
@@ -8760,6 +8767,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         label: partnerRead.partner.displayName, settingsLabel: mobileMessage(locale, "partnerProfile.open", { name: partnerRead.partner.displayName }),
         disabled: !partnerProfileTransport || state.busy || attachmentBusy || voice.busy,
         onOpen: openRuntimeControls } : undefined}
+      shortcutScope={headerSourceKey}
       titleAccessory={<MobileTaskTagDots tags={session?.taskTags} locale={locale} maximum={7} dark={colors.dark} />}
       subtitle={session ? sessionState(session.state, locale) : mobileMessage(locale, "task.loading")}
       navigationLabel={mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.tasks") })}
@@ -8783,6 +8791,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         modelId={usageModelId} providerName={usageProvider.displayName} loading={taskAccountUsage.loading}
         failed={taskAccountUsage.failed} now={taskAccountUsage.now} colors={colors} locale={locale} />}
       actions={([
+        ...taskShortcuts,
         ...(partnerIdentity.partner && partnerCall ? [{ id: "partner-voice" as const, label: mobilePartnerVoiceCopy(locale).title,
           onPress: () => partnerCall.open(partnerIdentity.partner!.partnerId),
           disabled: state.status !== "connected" || state.busy || attachmentBusy || voice.busy }] : []),

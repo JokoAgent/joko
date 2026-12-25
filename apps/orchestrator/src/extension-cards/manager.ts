@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import type { ExtensionCardProjection } from "@joko/core";
 import { parseExtensionCardFormValues, parseExtensionCardModelSelection, readExtensionCardForm, readExtensionCardModelPickers, readExtensionCardPendingLabel, readMailCard,
@@ -18,6 +18,7 @@ import { EXTENSION_CARD_ACTION_ID_RE, EXTENSION_CARD_ACTION_PROMPT_MAX_LEN, exte
 import type { ExtensionMailPreview, ExtensionMailPreviewRequest } from "./mail-reader.js";
 import { extensionCardMediaUris, type ExtensionCardMedia, type ExtensionMailAttachment, type ExtensionMailUploadMetadata } from "./media.js";
 import type { ExtensionOAuthCards } from "./oauth-cards.js";
+import { readTaskShortcut, type TaskShortcut } from "./task-shortcuts.js";
 import { CardActionPendingTracker, type CardActionPendingTrackerDeps } from "./pending-tracker.js";
 
 export interface ExtensionCardAuthority {
@@ -125,6 +126,40 @@ export class ExtensionCardsManager {
     this.cards.registerCall(callId, scope);
     return callId;
   }
+  listTaskShortcuts(sessionId: string, connectionId: string): TaskShortcut[] {
+    const store = this.options.store, session = store.getSession(sessionId).descriptor;
+    if (this.#closed || !connectionId || session.archived || session.hidden || session.deletedAt !== undefined
+      || session.derivationOrigin?.sideChat || store.findCollaborationWorkerBySession(sessionId)
+      || store.findSessionRuntimePolicy(sessionId)?.policy === "review_read_only"
+      || store.findPendingSessionLifecycleCleanup(sessionId)) return [];
+    const items: TaskShortcut[] = [];
+    for (const { cardId, eventId } of store.listTaskShortcutCandidates(sessionId)) {
+      let saved: SavedCard;
+      try {
+        saved = this.#read(sessionId, cardId);
+        if (!this.assertAuthority(saved.row).runtime.card) continue;
+      } catch { continue; } // A retired package or anchor is no longer actionable.
+      const shortcut = readTaskShortcut(saved.row.html);
+      if (!shortcut) continue;
+      const revision = createHash("sha256").update(JSON.stringify([
+        connectionId, sessionId, session.createdAt, session.backendId, session.targetId, session.binding.generation,
+        saved.anchorEventId, eventId, saved.row.extensionId, cardId, saved.row.updatedAt, saved.row.html
+      ])).digest("hex");
+      items.push({ ...shortcut, cardId, revision, pending: this.pending.isLocked(cardId) });
+      if (items.length >= 16) break;
+    }
+    return items;
+  }
+  async dispatchTaskShortcut(input: { sessionId: string; cardId: string; actionId: string; revision: string },
+    assertCaller: () => void, connectionId: string, signal?: AbortSignal) {
+    assertCaller(); signal?.throwIfAborted();
+    const { sessionId, cardId, actionId, revision } = input;
+    if (!/^[a-f0-9]{64}$/u.test(revision) || !EXTENSION_CARD_ACTION_ID_RE.test(actionId)
+      || !this.listTaskShortcuts(sessionId, connectionId).some(item => item.cardId === cardId
+        && item.actionId === actionId && item.revision === revision && !item.pending)) return { accepted: false };
+    return this.dispatchAction({ sessionId, cardId, actionId, prompt: "", formValues: {}, change: false },
+      assertCaller, connectionId, { revision, signal });
+  }
   archiveCard(sessionId: string, cardId: string): ExtensionCardRow | undefined {
     const row = this.#read(sessionId, cardId).row;
     const source = this.assertAuthority(row);
@@ -217,7 +252,7 @@ export class ExtensionCardsManager {
   }
   async dispatchAction(input: { readonly sessionId: string; readonly cardId: string; readonly actionId: string; readonly prompt: string;
     readonly formValues: Readonly<Record<string, string>>; readonly change: boolean; readonly uploadId?: string; readonly modelSelection?: AppDefaultModelRouteValue;
-    readonly modelGroup?: TaskModelGroupSelection }, assertCaller: () => void, connectionId = ""): Promise<{ readonly accepted: boolean; readonly clickId?: string }> {
+    readonly modelGroup?: TaskModelGroupSelection }, assertCaller: () => void, connectionId = "", shortcut?: { revision: string; signal: AbortSignal | undefined }): Promise<{ readonly accepted: boolean; readonly clickId?: string }> {
     assertCaller();
     if (!EXTENSION_CARD_ACTION_ID_RE.test(input.actionId) || input.prompt.length > EXTENSION_CARD_ACTION_PROMPT_MAX_LEN || input.prompt.includes("\0")) return { accepted: false };
     const saved = this.#read(input.sessionId, input.cardId), scope = saved.row;
@@ -274,6 +309,11 @@ export class ExtensionCardsManager {
       const beforeDelivery = () => {
         assertCurrent();
         const latest = this.#read(input.sessionId, input.cardId).row;
+        shortcut?.signal?.throwIfAborted();
+        if (shortcut && !this.listTaskShortcuts(scope.sessionId, connectionId)
+          .some(item => item.cardId === scope.callId && item.actionId === input.actionId && item.revision === shortcut.revision)) {
+          throw new Error("Extension card shortcut changed before delivery.");
+        }
         if (modelAction) {
           const currentPickers = readExtensionCardModelPickers(latest.html);
           if (JSON.stringify(currentPickers.get(modelAction.actionId)) !== JSON.stringify(modelAction)) {

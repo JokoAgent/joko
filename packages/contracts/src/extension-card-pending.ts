@@ -50,6 +50,16 @@ function plainText(raw: unknown, max: number): string | undefined {
   return chars.length > max ? chars.slice(0, max).join("") : text;
 }
 
+export type ExtensionCardShortcutIcon = "gamepad" | "globe" | "panel";
+
+export function extensionCardShortcutIcon(value: unknown): ExtensionCardShortcutIcon | undefined {
+  return value === "gamepad" || value === "globe" || value === "panel" ? value : undefined;
+}
+
+export function extensionCardShortcutText(value: unknown): string | undefined {
+  return plainText(value, 80);
+}
+
 export function normalizeExtensionCardPendingLabel(raw: unknown): string | undefined {
   return plainText(raw, EXTENSION_CARD_PENDING_LABEL_MAX_LEN);
 }

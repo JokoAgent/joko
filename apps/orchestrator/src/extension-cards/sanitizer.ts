@@ -19,6 +19,7 @@ import {
   readExtensionCardModelClear,
   readExtensionCardModelValue,
 } from '@joko/contracts';
+import { shortcutHint } from './task-shortcuts.js';
 import { cardPullRequestUrl } from './pull-requests.js';
 import {
   EXTENSION_CARD_ACTION_ID_RE,
@@ -242,6 +243,14 @@ function parseAttrs(raw: string): ParsedAttrs {
       else if (m[4] !== undefined) value = m[4];
       else value = m[2];
     }
+    // A title is plain text in the native task header. Collapse numeric
+    // control references once, before unescaping any literal ampersands.
+    if (name === 'data-joko-task-shortcut-title') {
+      value = value.replace(/&#(x[0-9a-f]+|[0-9]+);/gi, (original, code: string) => {
+        const point = Number.parseInt(code.replace(/^x/i, '0x'), 0);
+        return point < 32 || point === 127 ? ' ' : original;
+      });
+    }
     if (!(name in attrs)) attrs[name] = decodeAttrEntities(value);
   }
   return attrs;
@@ -338,6 +347,11 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
     const promptDecl = attrs['data-joko-prompt'];
     if (!modelPicker && typeof promptDecl === 'string' && promptDecl.length <= EXTENSION_CARD_PROMPT_PLACEHOLDER_MAX_LEN) {
       parts.push(` data-joko-prompt="${escapeAttr(promptDecl)}"`);
+    }
+    const shortcut = shortcutHint(tag, attrs);
+    if (shortcut) {
+      parts.push(` data-joko-task-shortcut="${shortcut.icon}"`);
+      if (shortcut.title) parts.push(` data-joko-task-shortcut-title="${escapeAttr(shortcut.title)}"`);
     }
     const pendingLabel = !modelPicker ? normalizeExtensionCardPendingLabel(attrs['data-joko-pending-label']) : undefined;
     if (pendingLabel !== undefined) {

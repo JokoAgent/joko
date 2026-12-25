@@ -100,6 +100,7 @@ import {
   type FailedInputModelRead,
   type UsageLimitRecoveryHint
 } from "../usage-limit-recovery.js";
+import { TaskShortcutMenu } from "./TaskShortcutMenu.js";
 import { SessionHeaderActionsMenu } from "./SessionHeaderActionsMenu.js";
 import { SessionPullRequestAssociations } from "./SessionPullRequestAssociations.js";
 import { PartnerConversationHeader } from "./PartnerConversationHeader.js";
@@ -3010,6 +3011,11 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         <div className="session-header__actions">
           {canStop && running && session.activeRunId !== undefined && <Button className="session-header__abort" tone="danger" disabled={stopInFlight} onClick={stopRun}><CircleStop aria-hidden="true" />{t("controls.abort")}</Button>}
           {!reviewReadOnly && session.state === "error" && session.retryRunId !== undefined && <Button onClick={() => runAction("retry", () => controller.retry(session.retryRunId as string))}><RotateCcw aria-hidden="true" />{t("common.retry")}</Button>}
+          {!guest && !reviewReadOnly && !session.archived && !session.pairedWorkerOrigin && !currentShareSelection && !session.derivationOrigin?.sideChat
+            && controller.state.connectionState === "connected" && <TaskShortcutMenu
+              key={`${timelineResourceOwnerKey}:${controller.state.connectionGeneration}:${session.generation}`}
+              sessionId={session.id} read={controller.extensionCardApi} timeline={timeline}
+              catalogRevision={controller.state.snapshot.extensionCatalogRevision} runAction={runAction} t={t} />}
           {!guest && !session.pairedWorkerOrigin && controller.state.connectionState === "connected" && <IconButton
             buttonRef={collaborationButtonRef}
             label={t("collaboration.open")}

@@ -106,7 +106,7 @@ import { mapPartnerWorkingStatus } from "./partner-working-status.js";
 import { partnerPrivateSentReceipt } from "./partner-private-sent.js";
 import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus } from "@joko/contracts";
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
-import { createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
+import { createTaskShortcutAccess, createExternalSessionImportClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
@@ -7880,6 +7880,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const native = typeof window === "undefined" ? undefined : window.jokoDesktop?.extensionOAuth, profile = this.#profile;
     const assertCurrent = () => { owner.signal.throwIfAborted(); if (this.#transport !== transport || this.#abort !== owner) throw new GatewayError("Extension connection changed."); };
     return {
+      taskShortcuts: sessionId => this.#taskSharing ? undefined : createTaskShortcutAccess(client, sessionId, owner.signal, () => {
+        assertCurrent();
+        if (this.#taskSharing || this.#profile !== profile) throw new GatewayError("Extension shortcut owner changed.");
+      }),
       reviewArchive: async (request, options) => {
         assertCurrent();
         if (this.#taskSharing) throw new GatewayError("Archive is unavailable for shared tasks.");

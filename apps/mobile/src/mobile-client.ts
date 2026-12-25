@@ -1,5 +1,5 @@
 import { allowsUnpinnedEndpoint, EndpointTrustError, isEndpointTrustError, observeEndpointTrustFailure, rememberEndpointTrust,
-  replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind } from "@joko/connection-transport";
+  createTaskShortcutAccess, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind } from "@joko/connection-transport";
 import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./mobile-push-device-store";
 import { projectAutomationDecisionInput, type ProjectAutomationPreview, type ProjectAutomationDecision } from "@joko/contracts";
 import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
@@ -3054,6 +3054,17 @@ export class MobileClient {
       bound.view ??= create(McpAppServiceOperateRequestSchema); bound.view.sessionId = sessionId;
       return source.native(bound, signal);
     } };
+  }
+
+  taskShortcuts(sessionId: string, sourceKey: string) {
+    const credential = this.#credential, owner = this.#abort?.signal;
+    const current = () => this.#foreground && credential === this.#credential && this.#state.selectedId === sessionId
+      && sourceKey === this.taskHeaderSourceKey() && !this.#joinedTask && !this.#selectedSession()?.archived;
+    if (!credential || !owner || !current()) return;
+    const api = this.network.extensionCardApi?.(credential);
+    return api && createTaskShortcutAccess(api, sessionId, owner, () => {
+      if (!current()) throw new Error("Extension shortcut owner changed.");
+    });
   }
 
   extensionCardApi(sessionId: string): import("./mobile-extension-card-api").MobileExtensionCardApi | undefined {

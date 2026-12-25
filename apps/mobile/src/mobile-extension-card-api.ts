@@ -1,6 +1,7 @@
 import type { Client } from "@connectrpc/connect";
 import type { ExtensionCardService } from "@joko/contracts";
-export type MobileExtensionCardApi = Pick<Client<typeof ExtensionCardService>, "get" | "dispatch" | "authorizeLink" | "previewMail" | "beginAttachment" | "readMedia"> & {
+export type MobileExtensionCardApi = Pick<Client<typeof ExtensionCardService>, "get" | "dispatch" | "authorizeLink" | "previewMail" | "beginAttachment" | "readMedia">
+  & Partial<Pick<Client<typeof ExtensionCardService>, "listTaskShortcuts" | "dispatchTaskShortcut">> & {
   modelRoutes?(): readonly import("./mobile-runtime-controls").MobileModelRoute[];
   modelGroups?(): import("./mobile-task-model-groups").MobileTaskModelGroupTransport | undefined;
   formScope(sessionId: string): string;

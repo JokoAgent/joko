@@ -54,6 +54,37 @@ message ExtensionCardServiceGetResponse {
   bool authorization_client_configured = 8;
   optional ExtensionCardPendingState pending = 9;
 }
+// The service owns eligibility, ordering and the card occurrence. These are
+// display hints only. Invoking a shortcut always rechecks its original target.
+message ExtensionCardTaskShortcut {
+  string card_id = 1;
+  string action_id = 2;
+  string label = 3;
+  string icon = 4;
+  string revision = 5;
+  bool pending = 6;
+  // Only surface an acknowledgement matching the local click in shortcut UI.
+  ExtensionCardPendingState action_state = 7;
+}
+message ExtensionCardServiceListTaskShortcutsRequest {
+  string session_id = 1;
+}
+message ExtensionCardServiceListTaskShortcutsResponse {
+  repeated ExtensionCardTaskShortcut shortcuts = 1;
+}
+// Keep this separate from Dispatch. A server unaware of the revision guard
+// must reject the entire method instead of ignoring an unknown field.
+message ExtensionCardServiceDispatchTaskShortcutRequest {
+  string session_id = 1;
+  string card_id = 2;
+  string action_id = 3;
+  string revision = 4;
+}
+message ExtensionCardServiceDispatchTaskShortcutResponse {
+  bool accepted = 1;
+  string click_id = 2;
+}
+
 message ExtensionCardFormValue {
   string name = 1;
   string value = 2;
@@ -156,6 +187,8 @@ message ExtensionCardServiceReviewArchiveResponse {
 }
 
 service ExtensionCardService {
+  rpc ListTaskShortcuts(ExtensionCardServiceListTaskShortcutsRequest) returns (ExtensionCardServiceListTaskShortcutsResponse);
+  rpc DispatchTaskShortcut(ExtensionCardServiceDispatchTaskShortcutRequest) returns (ExtensionCardServiceDispatchTaskShortcutResponse);
   rpc ReviewArchive(ExtensionCardServiceReviewArchiveRequest) returns (ExtensionCardServiceReviewArchiveResponse);
   rpc Get(ExtensionCardServiceGetRequest) returns (ExtensionCardServiceGetResponse);
   rpc Dispatch(ExtensionCardServiceDispatchRequest) returns (ExtensionCardServiceDispatchResponse);

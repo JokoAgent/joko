@@ -2,6 +2,8 @@
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
+import { TaskShortcutMenu } from "./TaskShortcutMenu.js";
+import { ExtensionCardTaskShortcutSchema } from "@joko/contracts";
 import { MergedTaskArchive } from "./MergedTaskArchive.js";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { ExtensionCardArchiveStatus as Archive, ExtensionCardPendingPhase, ExtensionCardPendingStateSchema, ExtensionCardSchema, ExtensionCardServiceGetResponseSchema, ExtensionAuthorizationPhase, extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
@@ -31,6 +33,73 @@ function apiFixture() {
   return { formScope, get: vi.fn(async () => create(ExtensionCardServiceGetResponseSchema, { card: card(), interactive: true })),
     dispatch: vi.fn(async () => ({ accepted: true })), authorizeLink: vi.fn(async () => ({ authorized: true })) } as unknown as ExtensionCardApi & { get: ReturnType<typeof vi.fn>; dispatch: ReturnType<typeof vi.fn> };
 }
+it("opens a single task shortcut directly, presents several by keyboard and drops inactive owners", async () => {
+  vi.useFakeTimers();
+  const f = mount(), api = apiFixture(), owner = new AbortController();
+  const first = create(ExtensionCardTaskShortcutSchema, { cardId: "card", actionId: "open", revision: "a".repeat(64), label: "View map", icon: "globe" });
+  const second = create(ExtensionCardTaskShortcutSchema, { ...first, cardId: "second", actionId: "play", label: "Play", icon: "gamepad" });
+  const list = vi.fn(async () => [first]);
+  const dispatch = vi.fn(async () => ({ accepted: true, clickId: "click-id" }));
+  api.taskShortcuts = sessionId => ({ sessionId, owner: owner.signal, list, dispatch });
+  const failures: string[] = [];
+  const render = (catalogRevision: bigint) => act(async () => f.root.render(<TaskShortcutMenu
+    sessionId="task" read={() => api} timeline={[]} catalogRevision={catalogRevision} t={t}
+    runAction={(_key, work) => { void work().catch(error => { failures.push(String(error)); }); }} />));
+  await render(1n);
+  const target = () => f.element.querySelector<HTMLButtonElement>("button")!;
+  expect(target().getAttribute("aria-label")).toBe("View map");
+  await act(async () => { target().click(); target().click(); });
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ actionId: "open", revision: first.revision }), expect.anything());
+  list.mockResolvedValue([first, second]);
+  await render(2n);
+  await act(async () => vi.advanceTimersByTimeAsync(200).then(() => {}));
+  expect(target().getAttribute("aria-label")).toBe("Plugin shortcuts");
+  const key = (node: Element, value: string) => act(() => {
+    node.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true }));
+  });
+  key(target(), "ArrowDown");
+  expect(document.activeElement?.textContent).toBe("View map");
+  key(document.activeElement!, "End");
+  expect(document.activeElement?.textContent).toBe("Play");
+  key(document.activeElement!, "Escape");
+  expect(document.activeElement).toBe(target());
+  act(() => target().click());
+  dispatch.mockResolvedValueOnce({ accepted: false, clickId: "" });
+  await act(async () => { f.element.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[1]!.click(); });
+  expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ actionId: "play" }), expect.anything());
+  expect(failures[0]).toContain(t("extensionCards.actionRejected"));
+  expect(api.dispatch).not.toHaveBeenCalled();
+  act(() => owner.abort());
+  expect(target()).toBeNull();
+});
+
+it("does not publish shortcuts from a previous task or send after the page is hidden", async () => {
+  const f = mount(), api = apiFixture(), owner = new AbortController();
+  const visible = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const hint = create(ExtensionCardTaskShortcutSchema, { cardId: "card", actionId: "go", revision: "b".repeat(64), label: "Go", icon: "panel" });
+  let release!: () => void;
+  const dispatch = vi.fn(), list = vi.fn().mockImplementationOnce(() => new Promise(resolve => {
+    release = () => resolve([{ ...hint, label: "Old" }]);
+  })).mockResolvedValue([hint]);
+  api.taskShortcuts = sessionId => ({ sessionId, owner: owner.signal, list, dispatch });
+  const render = (id: string) => act(async () => f.root.render(<TaskShortcutMenu
+    sessionId={id} read={() => api} timeline={[]} catalogRevision={0n} t={t} runAction={(_key, work) => void work()} />));
+  try {
+    await render("old"); await render("current");
+    await act(async () => release());
+    const button = f.element.querySelector("button")!;
+    expect(button.getAttribute("aria-label")).toBe("Go");
+    visible.mockReturnValue(true);
+    act(() => { button.click(); document.dispatchEvent(new Event("visibilitychange")); });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(f.element.querySelector("button")).toBeNull();
+    visible.mockReturnValue(false);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(list).toHaveBeenCalledTimes(3);
+  } finally { visible.mockRestore(); }
+});
+
 it("keeps a focused poster action and its document through a published update, and replaces a changed action", async () => {
   const f = mount(), api = apiFixture(), owner = controller(api);
   const render = async (label: string, action: string, task = "task") => {

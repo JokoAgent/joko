@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createClient, createRouterTransport } from "@connectrpc/connect";
+import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import { OperationalStore } from "@joko/store";
 import { AnswerDesktopExtensionFormRequestSchema, ExtensionCardPendingPhase, ExtensionCardService, encodeExtensionFormValues, readMailCard, type WatchDesktopExtensionFormsResponse } from "@joko/contracts";
 import { create } from "@bufbuild/protobuf";
@@ -104,7 +104,7 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
           }
         });
         joko.tools.register('card', async message => {
-          const published = await joko.card.update({ callId: message.callId, html: '<p>Approved source</p><button data-joko-action="verify" data-joko-pending-label="Verifying">Verify</button><button data-joko-action="refresh">Refresh</button><button data-joko-action="pick" data-joko-model-select="" data-joko-model-clear-action="inherit" data-joko-model-clear-label="Follow task">Choose model</button>' });
+          const published = await joko.card.update({ callId: message.callId, html: '<p>Approved source</p><button data-joko-action="verify" data-joko-task-shortcut="panel" data-joko-pending-label="Verifying">Verify</button><button data-joko-action="refresh">Refresh</button><button data-joko-action="pick" data-joko-model-select="" data-joko-model-clear-action="inherit" data-joko-model-clear-label="Follow task">Choose model</button>' });
           return { ok: published.ok, result: { published: published.ok, nodeVisible: typeof process !== 'undefined', agentVisible: !!joko.agent } };
         });
         joko.tools.register('network', async message => {
@@ -366,6 +366,23 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     expect(verification.clickId).toBeTruthy();
     await vi.waitFor(async () => expect((await mail.get({ sessionId: "task", cardId }, owner)).pending)
       .toMatchObject({ clickId: verification.clickId, actionId: "verify", phase: ExtensionCardPendingPhase.REJECTED, note: "Not ready" }));
+    // This in-memory transport calls the service directly without the server's
+    // authentication-error mapper. Verify refusal before discovery.
+    const discovery = vi.spyOn(manager, "listTaskShortcuts");
+    await expect(mail.listTaskShortcuts({ sessionId: "task" })).rejects.toThrow();
+    expect(discovery).not.toHaveBeenCalled();
+    discovery.mockRestore();
+    await expect(mail.listTaskShortcuts({ sessionId: "" }, owner)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const shortcuts = await mail.listTaskShortcuts({ sessionId: "task" }, owner);
+    expect(shortcuts.shortcuts).toMatchObject([{ cardId, icon: "panel", label: "Verify", actionId: "verify", pending: false }]);
+    const shortcut = { sessionId: "task", cardId, actionId: "verify", revision: shortcuts.shortcuts[0]!.revision };
+    expect((await mail.dispatchTaskShortcut(shortcut, otherOwner)).accepted).toBe(false);
+    expect((await mail.dispatchTaskShortcut({ ...shortcut, actionId: "refresh" }, owner)).accepted).toBe(false);
+    const clicked = await mail.dispatchTaskShortcut(shortcut, owner);
+    expect(clicked.accepted).toBe(true);
+    expect(clicked.clickId).not.toBe(verification.clickId);
+    await vi.waitFor(async () => expect((await mail.get({ sessionId: "task", cardId }, owner)).pending)
+      .toMatchObject({ clickId: clicked.clickId, actionId: "verify", phase: ExtensionCardPendingPhase.REJECTED, note: "Not ready" }));
     const selectedModel = { backendId: "pi", providerId: "work", modelId: "review", effort: "high", ultrafastMode: true };
     expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "refresh", modelSelection: selectedModel }, owner)).accepted).toBe(false);
     expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "pick", modelSelection: selectedModel }, owner)).accepted).toBe(true);
@@ -382,6 +399,8 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     await new Promise(resolve => setTimeout(resolve, 1050));
     expect((await mail.dispatch({ sessionId: "task", cardId, actionId: "refresh" }, owner)).accepted).toBe(true);
     await vi.waitFor(() => expect(manager.get("task", cardId).card.html).toContain("Refreshed"));
+    expect((await mail.listTaskShortcuts({ sessionId: "task" }, owner)).shortcuts).toEqual([]);
+    expect((await mail.dispatchTaskShortcut(shortcut, owner)).accepted).toBe(false);
     await vi.waitFor(async () => expect((await provider.callTool("inspect", { taskViews: true }, undefined, context)).structuredContent).toMatchObject({
       taskViewActions: [{ ok: true, sessionId: "other-task", focusRequested: true }, { ok: false, errorCode: "PERMISSION_DENIED" }],
       peek: { ok: true, sessionId: "task" }, malformed: { ok: false, errorCode: "INVALID_REQUEST" }, unsolicitedFocus: { ok: false, errorCode: "PERMISSION_DENIED" }

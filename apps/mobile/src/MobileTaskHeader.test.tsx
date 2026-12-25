@@ -2,6 +2,9 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
+import { EventSchema, ExtensionCardTaskShortcutSchema } from "@joko/contracts";
+import { useMobileTaskShortcuts } from "./use-mobile-task-shortcuts";
 import { MobileTaskHeader, type MobileTaskHeaderAction } from "./MobileTaskHeader";
 beforeAll(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
 afterAll(() => vi.unstubAllGlobals());
@@ -23,7 +26,7 @@ vi.mock("react-native", async () => {
     stopAnimation() { this.generation += 1; }
   }
   return {
-    Platform: { OS: "android" }, ActivityIndicator: primitive("span"),
+    Platform: { OS: "android" }, Keyboard: { dismiss: vi.fn() }, ActivityIndicator: primitive("span"),
     AppState: { ...appState, get currentState() { return appState.currentState; },
       addEventListener: (_event: string, listener: (state: string) => void) => {
         listeners.add(listener); return { remove: () => listeners.delete(listener) };
@@ -53,6 +56,76 @@ vi.mock("./MobileDrawer", () => ({ useReducedMotion: () => false }));
 vi.mock("./MobileAdaptiveWindow", () => ({ useMobileAdaptiveWindow: () => ({ width: 360, height: 640,
   insets: { top: 24, bottom: 16, left: 0, right: 0 }, barEdge: "none" }) }));
 vi.mock("./MobileTaskHeaderIcon", () => ({ MobileTaskHeaderIcon: ({ id }: { id: string }) => createElement("span", { "data-icon": id }) }));
+
+it("keeps two distinct contextual icons, remembers a used file entry and fences deferred presses by task and revision", async () => {
+  const container = document.body.appendChild(document.createElement("div")), root = createRoot(container);
+  const owner = new AbortController();
+  const hint = create(ExtensionCardTaskShortcutSchema, { cardId: "one", actionId: "open", label: "Open board", icon: "panel", revision: "a".repeat(64) });
+  const list = vi.fn(async () => [hint, { ...hint, cardId: "two", label: "Open calendar" },
+    { ...hint, cardId: "three", icon: "gamepad", label: "Play" }]);
+  const dispatch = vi.fn(async () => ({ accepted: true, clickId: "click-id" })), files = vi.fn(), failed = vi.fn();
+  let active = "task", changed = false;
+  vi.useFakeTimers();
+  const client = {
+    taskHeaderSourceKey: () => active,
+    taskShortcuts: (sessionId: string) => ({ sessionId, list, dispatch, owner: owner.signal })
+  };
+  function Host({ source }: { source: string }) {
+    const shortcuts = useMobileTaskShortcuts({ client, sessionId: source, sourceKey: source,
+      events: changed ? [create(EventSchema, { eventId: "replacement", identity: { sessionId: source },
+        payload: { kind: { case: "extensionCardChanged", value: {} } } })] : [],
+      disabled: false, onError: failed, locale: "en" });
+    return createElement(MobileTaskHeader, {
+      key: source, shortcutScope: source, title: source, subtitle: "Ready", navigationLabel: "Back", onNavigate: vi.fn(),
+      actions: [{ id: "remote-desktop", label: "Remote desktop", disabled: false, onPress: vi.fn() },
+        ...shortcuts, { id: "files", label: "Files", disabled: false, onPress: files }],
+      disabled: false, locale: "en", onMenuVisibilityChange: vi.fn(),
+      colors: { background: "#fafafa", surface: "#fff", ink: "#222", muted: "#666", border: "#ddd", negative: "#b00" }
+    });
+  }
+  const render = (source: string) => act(async () => { active = source; root.render(createElement(Host, { source })); });
+  const click = (name: string) => act(() => {
+    const parent = container.querySelector('[data-modal="true"]') ?? container;
+    parent.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!.click();
+  });
+  const labels = () => Array.from(container.querySelectorAll("button"), item => item.getAttribute("aria-label"));
+  const finish = () => act(async () => { for (const complete of animations.splice(0)) complete(); });
+  try {
+    await render("task");
+    expect(labels()).toEqual(["Back", "Open board", "Play", "Task actions"]);
+    click("Task actions");
+    expect(labels()).toContain("Open calendar");
+    click("Files");
+    await finish();
+    expect(files).toHaveBeenCalledOnce();
+    expect(labels()).toEqual(["Back", "Open board", "Files", "Task actions"]);
+    click("Task actions"); click("Play");
+    await render("other"); await finish();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(labels()).toEqual(["Back", "Open board", "Play", "Task actions"]);
+    click("Task actions"); click("Open calendar");
+    await finish();
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ cardId: "two", revision: hint.revision }), expect.anything());
+    expect(labels()).toContain("Open calendar");
+    click("Task actions"); click("Play");
+    changed = true;
+    list.mockResolvedValue([hint, { ...hint, cardId: "three", icon: "gamepad", label: "Replay", revision: "b".repeat(64) }]);
+    await render("other");
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await finish();
+    expect(labels()).toContain("Replay");
+    expect(dispatch).toHaveBeenCalledOnce();
+    click("Task actions"); click("Replay");
+    await act(async () => { appState.currentState = "background"; for (const listener of listeners) listener("background"); });
+    await finish();
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(labels()).not.toContain("Replay");
+    expect(failed).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount()); container.remove(); appState.currentState = "active";
+    animations.splice(0); vi.useRealTimers();
+  }
+});
 
 it("opens the same Partner profile from its identity and settings button", () => {
   const container = document.createElement("div"); const root = createRoot(container); const open = vi.fn();

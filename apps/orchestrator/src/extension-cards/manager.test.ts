@@ -42,6 +42,118 @@ const mail = (): MailCardData => ({ accountId: "account-one", draftId: "draft-on
   fields: ["to", "cc", "bcc", "subject", "body"].map(name => ({ name, label: name, value: name === "body" ? "Hello" : "" })),
   attachments: [], state: "draft", status: "Saved", sendLabel: "Send", fromLabel: "From" });
 
+const shortcutButton = '<button data-joko-task-shortcut="globe" data-joko-action="open" data-joko-pending-label="Opening" data-joko-task-shortcut-title="  Travel&#10;\t  dates ">Show <b>map</b></button>';
+
+it("projects one unambiguous plain shortcut per approved task card and rechecks authorization on use", async () => {
+  const f = await fixture(), id = f.register(), other = f.register("other-task");
+  const duplicate = '<button data-joko-action="ambiguous" data-joko-task-shortcut="gamepad">Play</button><span data-joko-action="ambiguous">Another action</span>';
+  expect(await f.publish(id, duplicate + shortcutButton + '<button data-joko-action="next" data-joko-task-shortcut="panel">Next</button>')).toEqual({ accepted: true });
+  expect(await f.publish(other, shortcutButton)).toEqual({ accepted: true });
+  const list = () => f.manager.listTaskShortcuts("task", "owner");
+  const items = list();
+  expect(items).toEqual([{ actionId: "open", cardId: id, icon: "globe", label: "Show map · Travel dates",
+    revision: expect.stringMatching(/^[a-f0-9]{64}$/u), pending: false }]);
+  const input = { ...items[0]!, sessionId: "task" };
+  const invoke = () => f.manager.dispatchTaskShortcut(input, () => {}, "owner");
+  for (const [request, owner] of [
+    [{ ...input, actionId: "next" }, "owner"], [{ ...input, sessionId: "other-task" }, "owner"],
+    [{ ...input, revision: "0".repeat(64) }, "owner"], [input, "other"],
+  ] as const) expect(await f.manager.dispatchTaskShortcut(request, () => {}, owner)).toEqual({ accepted: false });
+  expect(f.dispatch).not.toHaveBeenCalled();
+  const first = await invoke();
+  expect(first).toMatchObject({ accepted: true, clickId: expect.any(String) });
+  expect(f.dispatch.mock.calls[0]?.[1]).toMatchObject({ callId: id, actionId: "open", clickId: first.clickId, change: false });
+  expect(list()[0]?.pending).toBe(true);
+  expect(await invoke()).toEqual({ accepted: false });
+  expect(f.manager.acknowledgeAction("extension-one", { clickId: first.clickId, status: "done" })).toBe(true);
+  expect(list()[0]?.pending).toBe(false);
+  const original = f.source();
+  f.setSource({ ...original, key: "replacement-installation" });
+  expect(list()).toEqual([]);
+  expect(await invoke()).toEqual({ accepted: false });
+  f.setSource(original);
+  const restored = new ExtensionCardsManager(f.options); cleanups.push(() => restored.dispose());
+  expect(restored.listTaskShortcuts("task", "owner")).toEqual(items);
+  const revoked = new ExtensionCardsManager({ ...f.options, assertProject: () => { throw new Error("Outside approved project."); } });
+  cleanups.push(() => revoked.dispose());
+  expect(revoked.listTaskShortcuts("task", "owner")).toEqual([]);
+  expect(await revoked.dispatchTaskShortcut(input, () => {}, "owner")).toEqual({ accepted: false });
+  expect(f.dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("drops task shortcut hints from composite controls and refuses card-wide forms or conditional PR sections", async () => {
+  const f = await fixture(), id = f.register();
+  const unsafe = ["disabled", 'data-joko-prompt=""', 'data-joko-submit="true"', 'data-joko-link="https://example.test/"',
+    'data-joko-session-link="task"', 'data-joko-toggle="on"', 'data-joko-disclosure="closed"', 'data-joko-model-select=""',
+    'data-joko-pr-merge-ready="joko/project#12"', 'data-joko-pr-open-only="invalid"'];
+  const html = unsafe.map((attribute, index) => `<button data-joko-task-shortcut="globe" data-joko-action="a${index}" ${attribute}>Action</button>`).join("");
+  expect(await f.publish(id, html + '<button data-joko-action="b" data-joko-task-shortcut="code">Invalid</button>'
+    + '<div data-joko-action="c" data-joko-task-shortcut="panel">Not a button</div>')).toEqual({ accepted: true });
+  expect(f.manager.get("task", id).card.html).not.toContain("data-joko-task-shortcut");
+  const authorForm = JSON.stringify([{ name: "message", label: "Message", value: "Hello" }]);
+  for (const marker of [`data-joko-form='${authorForm}'`, 'data-joko-pr-open-only="joko/project#12"']) {
+    const card = f.register();
+    expect(await f.publish(card, `<div ${marker}>${shortcutButton}</div>`)).toEqual({ accepted: true });
+    expect(f.manager.get("task", card).card.html).toContain(marker.split("=")[0]);
+  }
+  expect(f.manager.listTaskShortcuts("task", "owner")).toEqual([]);
+});
+
+it("retires the original shortcut before delivery even after an identical republish and honors caller cancellation", async () => {
+  const f = await fixture(), id = f.register(), abort = new AbortController();
+  expect(await f.publish(id, shortcutButton)).toEqual({ accepted: true });
+  const received = vi.fn();
+  let resolve!: () => void;
+  const manager = new ExtensionCardsManager({ ...f.options,
+    dispatch: async (_scope, action, _current, _owner, beforeDelivery) => {
+      await new Promise<void>(ready => { resolve = ready; });
+      beforeDelivery!();
+      received(action);
+    } });
+  cleanups.push(() => manager.dispose());
+  const get = () => ({ ...manager.listTaskShortcuts("task", "owner")[0]!, sessionId: "task" });
+  const input = get();
+  const pending = manager.dispatchTaskShortcut(input, () => {}, "owner");
+  expect(f.manager.cards.reopenForAction(id, f.manager.cards.callInfoOf(id)!)).toBe(true);
+  expect(await f.publish(id, shortcutButton)).toEqual({ accepted: true });
+  resolve();
+  await expect(pending).rejects.toThrow("shortcut changed");
+  expect(manager.pending.view(id)).toBeNull();
+  expect(get().revision).not.toBe(input.revision);
+  expect(await manager.dispatchTaskShortcut(input, () => {}, "owner")).toEqual({ accepted: false });
+  const cancelled = manager.dispatchTaskShortcut(get(), () => {}, "owner", abort.signal);
+  abort.abort(); resolve();
+  await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+  expect(manager.pending.view(id)).toBeNull();
+  expect(received).not.toHaveBeenCalled();
+});
+
+it("bounds task shortcut discovery after ranking distinct cards and never revives a replaced hint", async () => {
+  const f = await fixture();
+  for (let i = 0; i < 17; i++) expect(await f.publish(f.register(), shortcutButton)).toEqual({ accepted: true });
+  const list = () => f.manager.listTaskShortcuts("task", "owner");
+  const candidates = () => f.store.listTaskShortcutCandidates("task").map(row => row.cardId);
+  expect(list().map(item => item.cardId)).toEqual(candidates().slice(0, 16));
+  expect(list()).toHaveLength(16);
+  const started = Date.now();
+  function append(i: number, hint: boolean, version = 1) {
+    const id = "card-" + i;
+    f.store.appendEvent({ id: "card-event-" + i + "-" + version, sessionId: "task", backendId: "runtime", targetId: "target",
+      generation: 1, traceId: "extension-card:" + id, payload: { type: "extension_card_changed", card: {
+        id, sessionId: "task", extensionId: "old", extensionName: "Retired", toolUseId: "", html: hint ? shortcutButton : "",
+        text: "", height: 100, updatedAt: started + i + version } } });
+  }
+  f.store.transaction(() => { for (let i = 1; i <= 33; i++) append(i, true); });
+  expect(candidates()).toEqual(Array.from({ length: 32 }, (_, i) => "card-" + (33 - i)));
+  expect(list()).toEqual([]);
+  append(33, false, 2);
+  expect(candidates()).not.toContain("card-33");
+  f.store.transaction(() => { for (let i = 34; i <= 287; i++) append(i, false); });
+  expect(candidates()).toEqual(["card-32"]);
+  append(288, false);
+  expect(candidates()).toEqual([]);
+});
+
 it("seals private source authority and commits sanitized history before notifying readers", async () => {
   const f = await fixture(), id = f.register();
   const unsubscribe = f.store.subscribe(event => { if (event.payload.type === "extension_card_changed") expect(f.manager.get("task", id).card.html).toBe(event.payload.card.html); });
