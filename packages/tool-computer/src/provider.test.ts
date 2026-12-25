@@ -2,6 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it, vi } from "vitest";
 import { COMPUTER_TEXT_CORPUS } from "./i18n/input.test-fixture.js";
 
@@ -105,6 +109,113 @@ describe("ComputerToolProvider sessions", () => {
     expect(first).toBe(second);
     expect(harness.inputs).toHaveLength(1);
     expect(connection.connectCount).toBe(1);
+  });
+
+  it("retires an exited SDK transport without end_session and creates a new generation for the original task", async () => {
+    const servers: Server[] = [];
+    const connect = Client.prototype.connect;
+    const handshake = vi.spyOn(Client.prototype, "connect").mockImplementation(async function (this: Client, _stdio, options) {
+      const [local, remote] = InMemoryTransport.createLinkedPair();
+      const server = new Server({ name: "test-driver", version: "1.0.0" }, { capabilities: { tools: {} } });
+      servers.push(server);
+      server.setRequestHandler(ListToolsRequestSchema, async () => ({
+        tools: [{ name: "discovery", inputSchema: { type: "object" as const } }]
+      }));
+      server.setRequestHandler(CallToolRequestSchema, async () => ({ content: [{ type: "text" as const, text: "ready" }] }));
+      await server.connect(remote);
+      return connect.call(this, local, options);
+    });
+    const dispatch = vi.spyOn(Client.prototype, "callTool");
+    const provider = new ComputerToolProvider({ executablePath: "/fixtures/owned-mcp" });
+    try {
+      const original = await provider.openSession("sdk-exit");
+      await expect(provider.listTools(original)).resolves.toMatchObject([{ name: "discovery" }]);
+      await servers[0]!.close();
+      await vi.waitFor(() => expect(provider.activeSessionCount).toBe(0), { timeout: 1_000 });
+      expect(() => provider.listTools(original)).toThrowError(ComputerToolProviderError);
+      const replacement = await provider.openSession("sdk-exit");
+      expect(replacement.generation).toBe(original.generation + 1);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(await provider.callTool(replacement, "discovery", {})).toMatchObject({ content: [{ text: "ready" }] });
+      await provider.closeSession(replacement);
+      expect(dispatch.mock.calls.map(([request]) => request.name)).toEqual(["discovery", "end_session"]);
+      expect(handshake).toHaveBeenCalledTimes(2);
+    } finally {
+      await provider.closeAll();
+      await Promise.all(servers.map(server => server.close()));
+      dispatch.mockRestore();
+      handshake.mockRestore();
+    }
+  });
+
+  it("ignores an old transport close after a read reconnect and limits teardown of an unresponsive driver", async () => {
+    const first = new FakeConnection({ callTool: async () => { throw new Error("connection closed"); } });
+    const second = new FakeConnection({ callTool: async (name, _args, signal) => {
+      if (name !== "end_session") return { structuredContent: { ok: true, windows: [] } };
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("Disposed", "AbortError")), { once: true });
+      });
+    } });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([first, second]).factory });
+    const fence = await provider.openSession("late-close");
+    await provider.callTool(fence, "list_windows", {});
+    first.disconnect.abort();
+    await Promise.resolve();
+    expect(provider.activeSessionCount).toBe(1);
+    expect(await provider.openSession("late-close")).toBe(fence);
+    vi.useFakeTimers();
+    try {
+      const closed = provider.closeSession(fence);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(second.closeCount).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(second.closeCount).toBe(1);
+      expect(second.callRequests.find(request => request.name === "end_session")?.signal?.aborted).toBe(true);
+      await closed;
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("allows an input in flight to report uncertain delivery when its driver exits before the SDK rejects", async () => {
+    const first = new FakeConnection({ callTool: async () => {
+      first.disconnect.abort();
+      await Promise.resolve();
+      throw new Error("Connection closed");
+    } });
+    const next = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true, elements: [] } }) });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([first, next]).factory });
+    const fence = await provider.openSession("lost-click");
+    try {
+      expect(await provider.callTool(fence, "click", { pid: 7, window_id: 3, x: 2, y: 1 }))
+        .toMatchObject({ isError: true, structuredContent: { errorCode: "ACTION_OUTCOME_UNKNOWN",
+          outcome: { status: "unknown" }, postcheck: { ok: true } } });
+      expect(first.callRequests.map(call => call.name)).toEqual(["click"]);
+      expect(next.callRequests.map(call => call.name)).toEqual(["get_window_state"]);
+      expect((await provider.openSession("lost-click")).generation).toBe(fence.generation + 1);
+      expect(first.closeCount).toBe(1);
+    } finally { await provider.closeAll(); }
+  });
+
+  it("never publishes a disconnected handshake or retires a replacement on a delayed notification", async () => {
+    const first = new FakeConnection({ connect: async () => { first.disconnect.abort(); } });
+    const second = new FakeConnection({ callTool: async () => {
+      second.disconnect.abort();
+      throw new Error("Connection closed");
+    } });
+    const third = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true, windows: [] } }) });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([first, second, third]).factory });
+    try {
+      await expect(provider.openSession("read")).rejects.toMatchObject({ code: "connect_failed" });
+      expect(provider.activeSessionCount).toBe(0);
+      const fence = await provider.openSession("read");
+      await provider.callTool(fence, "list_windows", {});
+      expect(await provider.openSession("read")).toBe(fence);
+      expect(second.callRequests.map(call => call.name)).toEqual(["list_windows"]);
+      expect(third.callRequests.map(call => call.name)).toEqual(["list_windows"]);
+      third.disconnect.abort();
+      await provider.closeProductSession("read");
+      expect(provider.activeSessionCount).toBe(0);
+      expect([first, second, third].map(item => item.closeCount)).toEqual([1, 1, 1]);
+    } finally { await provider.closeAll(); }
   });
 
   it("closes a Session, fences the old handle, and increments its generation when reopened", async () => {
@@ -3447,6 +3558,8 @@ interface FakeConnectionOptions {
 }
 
 class FakeConnection implements ComputerMcpConnection {
+  readonly disconnect = new AbortController();
+  readonly disconnected = this.disconnect.signal;
   readonly #options: FakeConnectionOptions;
   connectCount = 0;
   closeCount = 0;

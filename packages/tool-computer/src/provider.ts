@@ -116,6 +116,8 @@ export interface ComputerMcpToolPage {
 }
 
 export interface ComputerMcpConnection {
+  /** Transport lifetime, independent of any single cancelled request. */
+  readonly disconnected?: AbortSignal;
   connect(signal?: AbortSignal): Promise<void>;
   listTools(cursor: string | undefined, signal?: AbortSignal): Promise<ComputerMcpToolPage>;
   callTool(
@@ -247,6 +249,7 @@ const MAXIMUM_TOOL_PAGES = 16;
 const MAXIMUM_TOOLS = 2_048;
 const PUBLIC_POSIX_INSTALL_URL = "https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.sh";
 const PUBLIC_WINDOWS_INSTALL_URL = "https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/scripts/install.ps1";
+const END_SESSION_TIMEOUT_MS = 5_000;
 const LIGHTWEIGHT_REQUEST_TIMEOUT_MS = 10_000;
 const LIGHTWEIGHT_TIMEOUT_RETRY_TOOLS = new Set<ComputerPublicToolName>([
   "get_screen_size",
@@ -393,7 +396,14 @@ export class ComputerToolProvider {
       return this.openSession(sessionId, signal);
     }
     const existing = this.#sessions.get(sessionId);
-    if (existing !== undefined && !existing.closed) return existing.fence;
+    if (existing !== undefined && !existing.closed) {
+      if (!existing.connection.disconnected?.aborted) return existing.fence;
+      await withSignal(existing.tail, signal);
+      if (existing.connection.disconnected?.aborted && this.#sessions.get(sessionId) === existing) {
+        this.#retireSessionEntry(existing);
+      }
+      return this.openSession(sessionId, signal);
+    }
     const opening = this.#openings.get(sessionId);
     if (opening !== undefined) return (await withSignal(opening, signal)).fence;
 
@@ -409,6 +419,7 @@ export class ComputerToolProvider {
       const entry = await create;
       this.#generations.set(sessionId, generation);
       this.#sessions.set(sessionId, entry);
+      this.#watchDriverExit(entry);
       return entry.fence;
     } finally {
       if (this.#openings.get(sessionId) === create) this.#openings.delete(sessionId);
@@ -479,7 +490,7 @@ export class ComputerToolProvider {
   }
 
   async closeSession(fence: ComputerSessionFence): Promise<void> {
-    const entry = this.#requireSession(fence);
+    const entry = this.#requireSession(fence, "close");
     this.#sessionGoals.delete(fence.sessionId);
     this.#sessions.delete(fence.sessionId);
     entry.closed = true;
@@ -560,6 +571,7 @@ export class ComputerToolProvider {
     try {
       await connection.connect(signal);
       signal?.throwIfAborted();
+      if (connection.disconnected?.aborted) throw new Error("Driver disconnected during initialization.");
     } catch (error) {
       await closeQuietly(connection);
       if (isAbortError(error)) throw error;
@@ -598,12 +610,13 @@ export class ComputerToolProvider {
     });
   }
 
-  #requireSession(fence: ComputerSessionFence): SessionEntry {
+  #requireSession(fence: ComputerSessionFence, purpose: "request" | "close" = "request"): SessionEntry {
     validateFence(fence);
     const entry = this.#sessions.get(fence.sessionId);
     if (
       entry === undefined
       || entry.closed
+      || (purpose === "request" && entry.connection.disconnected?.aborted)
       || entry.fence.generation !== fence.generation
       || entry.fence.token !== fence.token
     ) throw new ComputerToolProviderError("stale_session");
@@ -678,12 +691,14 @@ export class ComputerToolProvider {
       await replacement.connect(signal);
       this.#assertCurrent(entry);
       signal.throwIfAborted();
+      if (replacement.disconnected?.aborted) throw new Error("Driver disconnected during initialization.");
     } catch (error) {
       if (replacement !== undefined) await closeQuietly(replacement);
       if (isAbortError(error) || error instanceof ComputerToolProviderError) throw error;
       throw new ComputerToolProviderError("connect_failed", undefined, error);
     }
     entry.connection = replacement;
+    this.#watchDriverExit(entry);
     entry.transportEpoch += 1;
     entry.snapshots.resetTransportReferences();
     entry.desktopCaptures.reset();
@@ -693,7 +708,23 @@ export class ComputerToolProvider {
     return replacement;
   }
 
+  #watchDriverExit(entry: SessionEntry): void {
+    const connection = entry.connection;
+    const exited = () => {
+      // The SDK announces close before it rejects pending requests. Let the
+      // operation record uncertain delivery or replace a read connection first.
+      void entry.tail.then(() => {
+        if (!entry.closed && entry.connection === connection && this.#sessions.get(entry.fence.sessionId) === entry) {
+          this.#retireSessionEntry(entry);
+        }
+      });
+    };
+    if (connection.disconnected?.aborted) exited();
+    else connection.disconnected?.addEventListener("abort", exited, { once: true });
+  }
+
   #retireSessionEntry(entry: SessionEntry): void {
+    if (entry.closed) return;
     if (this.#sessions.get(entry.fence.sessionId) === entry) {
       this.#sessions.delete(entry.fence.sessionId);
     }
@@ -3179,6 +3210,8 @@ class SdkComputerMcpConnection implements ComputerMcpConnection {
   readonly #input: ComputerMcpConnectionFactoryInput;
   readonly #transport: StdioClientTransport;
   readonly #client: Client;
+  readonly #disconnect = new AbortController();
+  readonly disconnected = this.#disconnect.signal;
   #closed = false;
 
   constructor(input: ComputerMcpConnectionFactoryInput) {
@@ -3191,6 +3224,7 @@ class SdkComputerMcpConnection implements ComputerMcpConnection {
     });
     this.#transport.stderr?.on("data", () => undefined);
     this.#client = new Client({ name: "joko-computer-tools", version: "0.1.0" });
+    this.#client.onclose = () => this.#disconnect.abort();
   }
 
   async connect(signal?: AbortSignal): Promise<void> {
@@ -4394,8 +4428,16 @@ function replaceJsonResultPayload(
 }
 
 async function endDriverSessionQuietly(entry: SessionEntry, signal?: AbortSignal): Promise<void> {
-  if (entry.transportEpoch < 1) return;
-  await entry.connection.callTool("end_session", { session: driverSessionId(entry) }, signal).catch(() => undefined);
+  if (entry.transportEpoch < 1 || entry.connection.disconnected?.aborted || signal?.aborted) return;
+  const stop = new AbortController();
+  try {
+    const call = entry.connection.callTool("end_session", { session: driverSessionId(entry) }, anySignal(stop.signal, signal));
+    await controlledPromise(call, END_SESSION_TIMEOUT_MS, signal);
+  } catch {
+    // Cleanup is best effort. Closing the transport below must still run.
+  } finally {
+    stop.abort();
+  }
 }
 
 function releaseRuntimeSession(entry: SessionEntry, runtime: ComputerRuntime): void {
