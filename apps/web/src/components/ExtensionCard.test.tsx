@@ -491,7 +491,7 @@ it.each([
   );
 });
 
-it("continuously updates the mail send countdown label and progress bar against the card deadline", async () => {
+it("updates the mail countdown on second boundaries, pauses it while hidden, and stops at the original deadline", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-15T12:00:00.000Z"));
   const deadline = Date.now() + 10_000;
@@ -519,7 +519,7 @@ it("continuously updates the mail send countdown label and progress bar against 
     `<button data-joko-action="mail:now:${mail.key}" data-joko-pending-label="Sending…"><span data-mail-progress="true"><span style="transform:scaleX(0)"></span></span><span>Send now</span></button>` +
     `</div></div></div>`;
   const snapshot = create(ExtensionCardSchema, { ...card(), html: countdownHtml });
-  api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: snapshot, interactive: true, working: true }));
+  api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: snapshot, interactive: true, working: false }));
   await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={controller(api)}><ExtensionCard card={snapshot} t={t} /></ExtensionCardTimelineProvider>));
 
   const frame = f.element.querySelector("iframe")!, poster = frame.contentDocument!;
@@ -532,15 +532,34 @@ it("continuously updates the mail send countdown label and progress bar against 
 
   expect(statusSpan()?.textContent).toBe("Sending in 10s");
   expect(nowButton()?.getAttribute("aria-label")).toBe("Send now, Sending in 10s");
+  const renamed = vi.spyOn(nowButton()!, "setAttribute");
+  const visibility = vi.spyOn(frame.ownerDocument, "visibilityState", "get").mockReturnValue("visible");
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect(renamed).not.toHaveBeenCalledWith("aria-label", expect.anything());
 
-  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-  expect(statusSpan()?.textContent).toBe("Sending in 6s");
-  expect(fill()?.style.transform).toBe("scaleX(0.4)");
-  expect(nowButton()?.getAttribute("aria-label")).toBe("Send now, Sending in 6s");
+    await act(async () => { await vi.advanceTimersByTimeAsync(3750); });
+    expect(statusSpan()?.textContent).toBe("Sending in 6s");
+    expect(fill()?.style.transform).toBe("scaleX(0.4)");
+    expect(nowButton()?.getAttribute("aria-label")).toBe("Send now, Sending in 6s");
 
-  await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
-  expect(statusSpan()?.textContent).toBe("Sending in 0s");
-  expect(fill()?.style.transform).toBe("scaleX(1)");
+    visibility.mockReturnValue("hidden");
+    frame.ownerDocument.dispatchEvent(new Event("visibilitychange"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3200); });
+    expect(statusSpan()?.textContent).toBe("Sending in 6s");
+    visibility.mockReturnValue("visible");
+    frame.ownerDocument.dispatchEvent(new Event("visibilitychange"));
+    expect(statusSpan()?.textContent).toBe("Sending in 3s");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2800); });
+    expect(statusSpan()?.textContent).toBe("Sending in 0s");
+    expect(fill()?.style.transform).toBe("scaleX(1)");
+    renamed.mockClear();
+    frame.ownerDocument.documentElement.classList.toggle("mail-countdown-test-theme");
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(renamed).not.toHaveBeenCalledWith("aria-label", expect.anything());
+    expect(nowButton()?.getAttribute("aria-label")).toBe("Send now, Sending in 0s");
+  } finally { visibility.mockRestore(); renamed.mockRestore(); }
 });
 
 it("hydrates declarative PR status, open-only, merge-ready, archive, copy-link, and session-link slots", async () => {

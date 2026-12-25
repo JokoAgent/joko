@@ -167,8 +167,10 @@ export function mailCardStatus(mail: MailCardData, now = Date.now()): string {
     : mail.status;
 }
 /** Remaining portion of the host's ten-second send grace period. */
+export const MAIL_SEND_GRACE_MS = 10_000;
+
 export function mailSendRemainingFraction(mail: MailCardData, now = Date.now()): number {
-  return mail.pendingSend ? Math.max(0, Math.min(1, (mail.pendingSend.deadline - now) / 10000)) : 0;
+  return mail.pendingSend ? Math.max(0, Math.min(1, (mail.pendingSend.deadline - now) / MAIL_SEND_GRACE_MS)) : 0;
 }
 function findDivAttrValues(html: string, attrName: string): string[] {
   const doc = parseFragment(html);

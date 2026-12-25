@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { mergeExtensionCardFormValues, omitExtensionCardFormPreview, readExtensionCardForm, readExtensionCardFormChange, extensionCardFormValuesToEntries,
-  mailCardStatus, mailSendRemainingFraction, readMailCard, trackExtensionCardFormDelivery, releaseExtensionCardFormDelivery, type ExtensionCard as Card, type MailCardData } from "@joko/contracts";
+  readMailCard, trackExtensionCardFormDelivery, releaseExtensionCardFormDelivery, type ExtensionCard as Card, type MailCardData } from "@joko/contracts";
 import { ExtensionAuthorizationPhase, EXTENSION_OAUTH_CARD_ACTION, encodeModelSpeed, readExtensionCardModelPickers, selectableTaskModelGroupConfig,
   type AppDefaultModelRouteValue, type ExtensionCardModelPicker, type TaskModelGroupConfig } from "@joko/contracts";
 import {
@@ -26,6 +26,7 @@ import { ExtensionMailLinkContext } from "./ExtensionMailReader.js";
 import { extensionCardHeightKey, observeExtensionCardHeight, readExtensionCardHeight } from "./extension-card-height.js";
 import { ExtensionCardAudioHost } from "./extension-card-audio.js";
 import { applyExtensionCardBusyVisual, updateExtensionCardDocument } from "./extension-card-document.js";
+import { bindMailSendCountdown } from "./extension-card-mail-countdown.js";
 import { extensionCardSessionTarget, hydrateExtensionCardSlots, isExtensionCardCopyLinkAllowed } from "./extension-card-pr-slots.js";
 import { ExtensionCardMediaPreview } from "./ExtensionCardMediaPreview.js";
 import { extensionCardGalleryImages, type ExtensionCardGalleryImage } from "./extension-card-gallery.js";
@@ -462,36 +463,11 @@ function Poster({ html, form, height, heightKey, title, disabled, busyState, mai
       else button.removeAttribute("data-host-disabled");
     });
   }, [document, content, disabled, audioSlots]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const ownerWindow = frame.current?.ownerDocument.defaultView;
     if (!document || !ownerWindow || !mail?.pendingSend || busyState?.actionId === `mail:now:${mail.key}`) return;
-    let animatedFill: HTMLElement | null = null;
-    let animation: Animation | undefined;
-    const update = () => {
-      const status = document.querySelector("body > div:last-child > div:last-child > span");
-      const label = mailCardStatus(mail);
-      if (status) status.textContent = label;
-      const track = document.querySelector("[data-mail-progress]");
-      const fill = track?.firstElementChild as HTMLElement | null;
-      if (!track || !fill) return;
-      const progress = 1 - mailSendRemainingFraction(mail);
-      track.closest("button")?.setAttribute("aria-label", `${mail.pendingSend!.sendNowLabel}, ${label}`);
-      fill.style.transform = `scaleX(${progress})`;
-      const reducedMotion = ownerWindow.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
-      if (reducedMotion || typeof fill.animate !== "function") {
-        animation?.cancel();
-        animatedFill = null;
-      } else if (animatedFill !== fill) {
-        animation?.cancel();
-        animatedFill = fill;
-        animation = fill.animate([{ transform: `scaleX(${progress})` }, { transform: "scaleX(1)" }],
-          { duration: Math.max(0, mail.pendingSend!.deadline - Date.now()), fill: "forwards" });
-      }
-    };
-    update();
-    const timer = ownerWindow.setInterval(update, 250);
-    return () => { ownerWindow.clearInterval(timer); animation?.cancel(); };
-  }, [document, mail, busyState?.actionId]);
+    return bindMailSendCountdown(document, ownerWindow, mail.pendingSend);
+  }, [document, content, mail, busyState?.actionId]);
   useLayoutEffect(() => {
     const element = frame.current;
     const hostRoot = element?.ownerDocument.documentElement;

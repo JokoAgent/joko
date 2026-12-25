@@ -51,7 +51,7 @@ export function renderMailCard(mail: MailCardData): string {
     `<div>${escape(mail.fromLabel)}: ${escape(mail.from)}</div>` +
     (mail.attachments.length && !mail.fields.some(f => f.kind === 'mail-attachments') ? `<div style="margin-top:4px">${mail.attachments.map(escape).join(' · ')}</div>` : '') +
     '<div style="display:flex;align-items:center;gap:12px;justify-content:space-between;margin-top:8px">' +
-    `<span>${escape(mailCardStatus(mail))}</span><div style="display:flex;align-items:flex-end;gap:8px;flex-shrink:0;font-size:14px;color:var(--text)">` +
+    `<span data-mail-status>${escape(mailCardStatus(mail))}</span><div style="display:flex;align-items:flex-end;gap:8px;flex-shrink:0;font-size:14px;color:var(--text)">` +
     (active && mail.deleteLabel ? button('delete', mail.deleteLabel) : '') +
     (active ? button('send', mail.sendLabel, true) : '') +
     (!mail.supersededBy && mail.pendingSend ? button('cancel', mail.pendingSend.cancelLabel) + button('now', mail.pendingSend.sendNowLabel) : '') +

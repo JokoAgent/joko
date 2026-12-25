@@ -145,7 +145,7 @@ it("routes current card links internally, without executing the button or openin
   expect(openSession).toHaveBeenCalledTimes(2);
   expect(api.dispatch).not.toHaveBeenCalled();
 });
-it("updates the mail countdown in the mobile poster and dispatches Undo from the original card", async () => {
+it("pauses the mobile countdown while hidden, stops at zero, and dispatches Undo from the original card", async () => {
   const key = "11111111-1111-4111-8111-111111111111";
   let now = Date.UTC(2026, 11, 15, 12);
   const fields = ["to", "cc", "bcc", "subject", "body"].map(name => ({ name, label: name, value: name === "body" ? "Draft text" : "" }));
@@ -164,12 +164,26 @@ it("updates the mail countdown in the mobile poster and dispatches Undo from the
 
   const { props, id } = poster();
   const document = new DOMParser().parseFromString(props.source.html, "text/html");
-  const interval = vi.fn<(tick: () => void, delay: number) => void>();
-  runInNewContext(props.injectedJavaScript, {
-    document, Date: { now: () => now }, setInterval: interval, window: { ReactNativeWebView: { postMessage: vi.fn() } }
+  const active = new Map<number, () => void>();
+  let nextTimer = 0, visibility = "visible";
+  Object.defineProperty(document, "visibilityState", { get: () => visibility });
+  const later = vi.fn((tick: () => void, _delay: number) => {
+    const timer = ++nextTimer;
+    active.set(timer, tick);
+    return timer;
   });
-  expect(interval).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 250);
-  const tick = interval.mock.calls[0]![0];
+  runInNewContext(props.injectedJavaScript, {
+    document, Date: { now: () => now }, window: {
+      ReactNativeWebView: { postMessage: vi.fn() }, setTimeout: later, clearTimeout: (timer: number) => { active.delete(timer); },
+      addEventListener: vi.fn()
+    }
+  });
+  expect(later).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 1000);
+  const tick = () => {
+    const [timer, callback] = [...active][0]!;
+    active.delete(timer);
+    callback();
+  };
   const sendNow = document.querySelector(`[data-joko-action="mail:now:${key}"]`)!;
   const fill = sendNow.querySelector<HTMLElement>("[data-mail-progress] > span")!;
   expect(sendNow.getAttribute("aria-label")).toBe("Send now, Sending in 10s");
@@ -180,10 +194,20 @@ it("updates the mail countdown in the mobile poster and dispatches Undo from the
   expect(sendNow.getAttribute("aria-label")).toBe("Send now, Sending in 6s");
   await message(props, id, { type: "action", action: cancel });
   expect(api.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "task", cardId: "one", actionId: cancel }), expect.anything());
-  now += 7_000;
+  visibility = "hidden";
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(active.size).toBe(0);
+  now += 3_300;
+  expect(document.body.textContent).toContain("Sending in 6s");
+  visibility = "visible";
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(sendNow.getAttribute("aria-label")).toBe("Send now, Sending in 3s");
+  expect(later).toHaveBeenLastCalledWith(expect.any(Function), 700);
+  now += 2_700;
   tick();
   expect(document.body.textContent).toContain("Sending in 0s");
   expect(fill.style.transform).toBe("scaleX(1)");
+  expect(active.size).toBe(0);
 });
 
 it("fences stale native documents and background actions while preserving the active task's form", async () => {
