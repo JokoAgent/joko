@@ -131,6 +131,8 @@ async function targetFixture(input: {
   readonly initialPageCount?: number;
   readonly targetMode: "sidebar" | "external";
   readonly profileDisplayName?: string;
+  readonly headlessExecutablePath?: string;
+  readonly onLaunch?: (executable?: string) => void;
   readonly temporaryPageFocusError?: Error;
   readonly onActivity?: NonNullable<BrowserProviderOptions["onActivity"]>;
 }): Promise<TargetFixture> {
@@ -146,11 +148,13 @@ async function targetFixture(input: {
       external: join(root, "profiles", "external")
     },
     targetMode: input.targetMode,
+    ...(input.headlessExecutablePath && { headlessExecutablePath: input.headlessExecutablePath }),
     ...(input.profileDisplayName === undefined ? {} : { profileDisplayName: input.profileDisplayName }),
     ...(input.onActivity === undefined ? {} : { onActivity: input.onActivity }),
     downloadDirectory: join(root, "downloads"),
     uploadRoots: [root],
     launchPersistentContext: async (profileDirectory, options) => {
+      input.onLaunch?.(options.executablePath);
       launches.push({ profileDirectory, headless: options.headless ?? false });
       const context = new TargetContext(input.initialPageCount ?? 1, browser);
       contexts.push(context);
@@ -171,6 +175,31 @@ async function targetFixture(input: {
 }
 
 describe("BrowserProvider target modes", () => {
+  it("selects the headless shell per launch and returns to the managed desktop executable", async () => {
+    const onLaunch = vi.fn();
+    const value = await targetFixture({ targetMode: "external", headlessExecutablePath: "headless-only", onLaunch });
+    try {
+      for (const mode of ["external", "sidebar", "external"] as const) {
+        await value.provider.setTargetMode(mode);
+        await value.provider.start();
+        await value.provider.stop();
+      }
+      expect(onLaunch.mock.calls).toEqual([["unused-by-target-test"], ["headless-only"], ["unused-by-target-test"]]);
+      expect(value.launches.map(launch => launch.headless)).toEqual([false, true, false]);
+    } finally { await value.cleanup(); }
+  });
+
+  it("refuses to present a standalone shell as a visible desktop window on a headless-only machine", async () => {
+    const value = await targetFixture({ targetMode: "sidebar", headlessExecutablePath: "unused-by-target-test" });
+    try {
+      await value.provider.start();
+      await value.provider.stop();
+      await value.provider.setTargetMode("external");
+      await expect(value.provider.start()).rejects.toThrow("desktop browser");
+      expect(value.launches).toHaveLength(1);
+    } finally { await value.cleanup(); }
+  });
+
   it("uses an explicit external headed target and focuses the first tab without duplication", async () => {
     const value = await targetFixture({ targetMode: "external" });
     try {

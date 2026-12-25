@@ -1,9 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { posix, resolve, win32 } from "node:path";
 
 export interface BrowserExecutableDiscoveryOptions {
   readonly platform?: NodeJS.Platform;
+  readonly arch?: NodeJS.Architecture;
+  readonly headless?: boolean;
   readonly isExecutableFile?: (path: string) => boolean;
   readonly readSystemQuery?: (program: string, args: readonly string[]) => string | undefined;
   readonly readDesktopEntry?: (path: string) => string | undefined;
@@ -95,6 +98,10 @@ export function discoverBrowserExecutable(
   }
 
   const platform = options.platform ?? process.platform;
+  if (options.headless ?? (environment.JOKO_BROWSER_HEADLESS === "1")) {
+    const shell = discoverMacHeadlessShell(environment, options);
+    if (shell) return shell;
+  }
   const flavor = platform === "win32" ? win32 : posix;
   const query = options.readSystemQuery ?? (platform === process.platform
     ? (program, args) => readSystemQuery(program, args, environment)
@@ -111,6 +118,34 @@ export function discoverBrowserExecutable(
       ? linuxDefaultBrowsers(environment, query, options.readDesktopEntry ?? readSmallFile) : [];
   return firstInstalled(preferred) ?? firstInstalled(browserCandidates(environment, platform)) ?? (platform === "linux"
     ? firstInstalled(playwrightCacheCandidates(environment, options.listCacheEntries ?? directoryNames)) : undefined);
+}
+
+/** On macOS a standalone headless shell keeps unattended launches out of the Dock. */
+export function discoverMacHeadlessShell(
+  environment: NodeJS.ProcessEnv,
+  options: BrowserExecutableDiscoveryOptions = {}
+): string | undefined {
+  if ((options.platform ?? process.platform) !== "darwin" || environment.JOKO_BROWSER_ENABLED === "0"
+    || environment.JOKO_BROWSER_EXECUTABLE !== undefined) return undefined;
+  const configured = environment.PLAYWRIGHT_BROWSERS_PATH?.trim();
+  const roots = new Set(compact([
+    configured && configured !== "0" ? posix.resolve(configured) : undefined,
+    posix.join(environment.HOME || homedir(), "Library", "Caches", "ms-playwright")
+  ]));
+  const architectures = (options.arch ?? process.arch) === "arm64" ? ["-arm64", "-x64", ""] : ["-x64", "-arm64", ""];
+  const list = options.listCacheEntries ?? directoryNames;
+  const executable = options.isExecutableFile ?? executableFile;
+  for (const root of roots) {
+    const builds = list(root).filter(name => /^chromium_headless_shell-\d+$/u.test(name))
+      .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]));
+    for (const build of builds) {
+      for (const arch of architectures) {
+        const path = posix.join(root, build, "chrome-headless-shell-mac" + arch, "chrome-headless-shell");
+        if (executable(path)) return path;
+      }
+    }
+  }
+  return undefined;
 }
 
 export function browserCandidates(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform): readonly string[] {

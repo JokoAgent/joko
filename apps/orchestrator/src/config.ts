@@ -6,7 +6,7 @@ import { isPrivateLanDiscoveryHost } from "@joko/contracts";
 import { CLOUDFLARED_VERSION } from "@jokoagent/linkspan-cloudflare";
 import { validateTurnUrl } from "@jokoagent/linkspan-turn";
 import type { EndpointTransportKind } from "@joko/connection-transport/trust";
-import { discoverBrowserExecutable } from "./browser-executable.js";
+import { discoverBrowserExecutable, discoverMacHeadlessShell } from "./browser-executable.js";
 import { discoverCodexExecutable } from "./codex-executable.js";
 
 export interface OrchestratorConfig {
@@ -41,6 +41,7 @@ export interface OrchestratorConfig {
   readonly webDirectory: string;
   readonly browser?: {
     readonly executablePath: string;
+    readonly headlessExecutablePath?: string;
     readonly headless: boolean;
   };
   readonly pdfRendererHost?: { readonly executablePath: string; readonly appPath?: string };
@@ -132,7 +133,9 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): Orches
   const internalOrigin = `http://127.0.0.1:${internalPort}`;
   const corsOrigins = splitList(environment.JOKO_CORS_ORIGINS ?? "http://127.0.0.1:4319,http://localhost:4319")
     .map((origin) => validateCorsOrigin(origin, allowInsecureLan));
-  const browserExecutable = discoverBrowserExecutable(environment);
+  const headlessExecutablePath = discoverMacHeadlessShell(environment);
+  const browserExecutable = discoverBrowserExecutable(environment, { headless: false })
+    ?? (environment.JOKO_BROWSER_HEADLESS === "1" ? headlessExecutablePath : undefined);
   const pdfHostExecutable = environment.JOKO_DOCUMENT_PDF_ELECTRON_EXECUTABLE;
   const pdfHostApp = environment.JOKO_DOCUMENT_PDF_ELECTRON_APP;
   if (pdfHostExecutable !== undefined && (!isAbsolute(pdfHostExecutable) || !existsSync(pdfHostExecutable)
@@ -198,6 +201,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): Orches
       : {
           browser: {
             executablePath: browserExecutable,
+            ...(headlessExecutablePath && { headlessExecutablePath }),
             // The dedicated headed browser is the product default. Owners may
             // still force the governed sidebar surface for unattended nodes.
             headless: environment.JOKO_BROWSER_HEADLESS === "1"

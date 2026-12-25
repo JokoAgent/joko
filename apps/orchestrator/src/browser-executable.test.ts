@@ -153,6 +153,74 @@ describe("Browser executable discovery", () => {
     } finally { await rm(home, { recursive: true, force: true }); }
   });
 
+  it.each(["arm64", "x64"] as const)("prefers the newest usable macOS headless shell for %s only in sidebar mode", arch => {
+    const cache = "/owner/shared", home = "/Users/owner";
+    const desktop = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    const executable = (build: number, cpu: string) =>
+      `${cache}/chromium_headless_shell-${build}/chrome-headless-shell-mac-${cpu}/chrome-headless-shell`;
+    const listCacheEntries = vi.fn(() => ["chromium-999", "chromium_headless_shell-99", "chromium_headless_shell-110",
+      "chromium_headless_shell-120", "chromium_headless_shell-130.tmp"]);
+    const settings = { platform: "darwin" as const, arch, readSystemQuery: () => undefined, listCacheEntries,
+      isExecutableFile: (value: string) => [desktop, executable(99, arch), executable(110, "arm64"), executable(110, "x64")].includes(value) };
+    const env = { HOME: home, PLAYWRIGHT_BROWSERS_PATH: cache, JOKO_BROWSER_HEADLESS: "1" };
+    expect(discoverBrowserExecutable(env, { ...settings, headless: false })).toBe(desktop);
+    expect(listCacheEntries).not.toHaveBeenCalled();
+    expect(discoverBrowserExecutable(env, settings)).toBe(executable(110, arch));
+    expect(discoverBrowserExecutable({ ...env, PLAYWRIGHT_BROWSERS_PATH: "0" }, settings)).toBe(desktop);
+    expect(listCacheEntries).not.toHaveBeenCalledWith("0");
+    const override = resolve("custom-browser");
+    expect(discoverBrowserExecutable({ ...env, JOKO_BROWSER_EXECUTABLE: override },
+      { ...settings, isExecutableFile: () => true })).toBe(override);
+    expect(discoverBrowserExecutable({ ...env, JOKO_BROWSER_ENABLED: "0" }, settings)).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "darwin" && process.env.JOKO_VERIFY_MAC_SHELL === "1")(
+    "launches the installed macOS headless shell with the product sidebar profile",
+    { timeout: 55_000 },
+    async () => {
+      const { loadConfig } = await import("./config.js");
+      const { BrowserProvider } = await import("@joko/tool-browser");
+      const root = await mkdtemp(join(tmpdir(), "joko-browser-shell-"));
+      let provider: InstanceType<typeof BrowserProvider> | undefined;
+      try {
+        const workspace = join(root, "workspace");
+        await mkdir(workspace);
+        const browser = loadConfig({
+          HOME: process.env.HOME, PATH: process.env.PATH, PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
+          JOKO_DATA_DIR: join(root, "data"), JOKO_WORKSPACE_ROOT: workspace,
+          JOKO_ALLOW_INSECURE_LOOPBACK: "1", JOKO_BROWSER_HEADLESS: "1"
+        }).browser;
+        expect(browser?.headless).toBe(true);
+        expect(browser?.headlessExecutablePath).toMatch(/\/chromium_headless_shell-\d+\/chrome-headless-shell-mac[^/]*\/chrome-headless-shell$/u);
+        if (!browser?.headlessExecutablePath) throw new Error("Missing installed Chromium shell.");
+        provider = new BrowserProvider({
+          executablePath: join(root, "unused-desktop"), headlessExecutablePath: browser.headlessExecutablePath,
+          targetMode: "sidebar", profileDirectories: { sidebar: join(root, "sidebar"), external: join(root, "external") },
+          downloadDirectory: join(root, "downloads"), uploadRoots: [workspace]
+        });
+        await provider.start();
+        const lease = provider.acquireAgentLease("headless-launch");
+        const page = await provider.createPage(lease);
+        expect((await provider.listPages()).map(item => item.id)).toContain(page.id);
+        expect(existsSync(join(root, "external"))).toBe(false);
+        await provider.releaseAgentLease(lease);
+      } finally {
+        await provider?.stop();
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.runIf(process.platform === "darwin")("resolves a macOS headless shell in the owner's default cache without launching an app", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-browser-headless-"));
+    try {
+      const file = join(home, "Library", "Caches", "ms-playwright", "chromium_headless_shell-200",
+        "chrome-headless-shell-mac", "chrome-headless-shell");
+      await writeBrowserLink(file);
+      expect(discoverBrowserExecutable({ HOME: home, JOKO_BROWSER_HEADLESS: "1", PLAYWRIGHT_BROWSERS_PATH: "0" })).toBe(file);
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
   it("uses the newest executable full Chromium build in the existing Linux Playwright cache", () => {
     const root = "/home/owner/.cache/ms-playwright", executable = (build: number) => `${root}/chromium-${build}/chrome-linux64/chrome`;
     const list = vi.fn((path: string) => path === root ? ["chromium-90", "chromium-999", "chromium_headless_shell-1000", "chromium-100"] : []);

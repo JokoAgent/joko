@@ -4193,6 +4193,7 @@ export async function createOrchestratorApplication(
       const configuredBrowser = new BrowserProvider({
         initialGeneration: browserState.lastBrowserGeneration("browser"),
         executablePath: config.browser.executablePath,
+        ...(config.browser.headlessExecutablePath && { headlessExecutablePath: config.browser.headlessExecutablePath }),
         profileDirectories: {
           sidebar: join(config.dataDirectory, "browser", "profiles", "sidebar"),
           external: join(config.dataDirectory, "browser", "profiles", "external")

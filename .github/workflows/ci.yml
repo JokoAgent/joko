@@ -1678,6 +1678,16 @@ jobs:
           fi
           node scripts/ci/prepare-browser.mjs
 
+      - name: Launch the installed macOS headless shell in the managed sidebar
+        if: ${{ matrix.workload == 'product' && !cancelled() && runner.os == 'macOS' && steps.browser.outcome == 'success' }}
+        timeout-minutes: 3
+        shell: bash
+        env:
+          JOKO_VERIFY_MAC_SHELL: "1"
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/browser-executable.test.ts
+          pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/provider-target-mode.test.ts
+
       - name: Configure the installed Chromium sandbox profile on Linux
         id: chromium_sandbox
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.browser.outcome == 'success' }}

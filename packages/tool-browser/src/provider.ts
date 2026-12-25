@@ -226,6 +226,8 @@ export interface BrowserProviderOptions {
   /** Last durably observed generation, used to keep page fences monotonic after host restart. */
   readonly initialGeneration?: number;
   readonly executablePath: string;
+  /** Optional standalone executable used exclusively by the managed sidebar. */
+  readonly headlessExecutablePath?: string;
   /**
    * Distinct persistent profiles keep sidebar and external Browser authority
    * isolated.
@@ -903,7 +905,12 @@ export class BrowserProvider {
     const lifecycleEpoch = this.#lifecycleEpoch;
     const useRealProfile = this.#targetMode === "external" && this.#useRealProfile;
     let profileDirectory = this.activeProfileDirectory();
-    let executablePath = this.#options.executablePath;
+    let executablePath = this.#targetMode === "sidebar"
+      ? this.#options.headlessExecutablePath ?? this.#options.executablePath
+      : this.#options.executablePath;
+    if (!useRealProfile && this.#targetMode === "external" && executablePath === this.#options.headlessExecutablePath) {
+      throw new BrowserTargetModeConflictError("An external window requires an installed desktop browser.");
+    }
     let preparedSnapshot: SnapshotResult | undefined;
     const displayName = typeof this.#options.profileDisplayName === "function"
       ? this.#options.profileDisplayName()
