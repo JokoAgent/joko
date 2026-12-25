@@ -65,23 +65,23 @@ export interface RenderPdfResult {
 }
 
 /** Prepare a closed local HTML snapshot before handing bytes to an isolated renderer. */
-export async function renderPdf(input: unknown, root: string, renderer: PdfRenderer, signal?: AbortSignal, scope?: {
-  readonly authorizePath?: DocumentPathAuthorizer;
-  readonly assertCurrent?: () => void;
-}): Promise<RenderPdfResult> {
-  const parsed = PdfRenderSchema.safeParse(input);
-  if (!parsed.success) throw new PdfRenderError("INVALID_ARGUMENT", "PDF render arguments are invalid.");
-  const request = parsed.data;
-  if (Boolean(request.htmlPath) === Boolean(request.html)) {
-    throw new PdfRenderError("INVALID_ARGUMENT", "Supply exactly one of htmlPath or html.");
-  }
+/** Resolve an HTML source and all of its local resources before entering an isolated renderer. */
+export async function prepareHtmlSnapshot(
+  request: { readonly htmlPath?: string | undefined; readonly html?: string | undefined },
+  root: string, signal?: AbortSignal,
+  scope?: { readonly authorizePath?: DocumentPathAuthorizer; readonly forScreenshot?: boolean },
+): Promise<string> {
+  if (Boolean(request.htmlPath) === Boolean(request.html)) throw new PdfRenderError("INVALID_ARGUMENT", "Supply exactly one HTML source.");
   signal?.throwIfAborted();
   const canonicalRoot = await fs.realpath(root).catch(() => { throw new PdfResourceError("PATH_NOT_ALLOWED", "Task working directory is unavailable."); });
   let sourceHtml: string;
   let sourcePath: string;
   let sourceDirectory: Awaited<ReturnType<typeof captureDirectorySnapshot>> | undefined;
   if (request.htmlPath) {
-    if (extname(request.htmlPath).toLowerCase() !== ".html") throw new PdfRenderError("UNSUPPORTED_FORMAT", "HTML source must be a .html file.");
+    const extensions = scope?.forScreenshot ? [".html", ".htm", ".xhtml"] : [".html"];
+    if (!extensions.includes(extname(request.htmlPath).toLowerCase())) {
+      throw new PdfRenderError("UNSUPPORTED_FORMAT", "HTML source must use " + extensions.join(" or ") + ".");
+    }
     const source = await prepareDocumentInput({ root: canonicalRoot, inPath: request.htmlPath,
       ...(signal ? { signal } : {}), ...(scope?.authorizePath ? { authorizePath: scope.authorizePath } : {}) });
     sourcePath = source.path;
@@ -98,8 +98,20 @@ export async function renderPdf(input: unknown, root: string, renderer: PdfRende
   }
   signal?.throwIfAborted();
   const snapshot = await inlineLocalResources(canonicalRoot, sourcePath, sourceHtml,
-    sourceDirectory, sourceDirectory ? new Map([[dirname(sourcePath), sourceDirectory]]) : undefined, signal, scope?.authorizePath);
+    sourceDirectory, sourceDirectory ? new Map([[dirname(sourcePath), sourceDirectory]]) : undefined, signal, scope?.authorizePath, scope?.forScreenshot);
   signal?.throwIfAborted();
+  if (Buffer.byteLength(snapshot, "utf8") > MAX_SNAPSHOT_BYTES) throw new PdfRenderError("FILE_TOO_LARGE", "HTML snapshot exceeds 64 MiB.");
+  return snapshot;
+}
+
+export async function renderPdf(input: unknown, root: string, renderer: PdfRenderer, signal?: AbortSignal, scope?: {
+  readonly authorizePath?: DocumentPathAuthorizer;
+  readonly assertCurrent?: () => void;
+}): Promise<RenderPdfResult> {
+  const parsed = PdfRenderSchema.safeParse(input);
+  if (!parsed.success) throw new PdfRenderError("INVALID_ARGUMENT", "PDF render arguments are invalid.");
+  const request = parsed.data;
+  const snapshot = await prepareHtmlSnapshot(request, root, signal, scope);
   const wrapped = applyReportTemplate(snapshot, resolveDocsTheme(request.theme), request.template);
   if (Buffer.byteLength(wrapped.html, "utf8") > MAX_SNAPSHOT_BYTES) throw new PdfRenderError("FILE_TOO_LARGE", "HTML snapshot exceeds 64 MiB.");
   const margins: PdfMargins = request.margins ?? (wrapped.applied

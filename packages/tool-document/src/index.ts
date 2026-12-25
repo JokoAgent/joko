@@ -1,5 +1,5 @@
 export { markdownToDocxBuffer, type MarkdownToDocxOptions } from "./markdownToDocx.js";
-export { publishDocumentOutput, DocumentOutputError } from "./output.js";
+export { prepareLocalDocumentOutput, publishDocumentOutput, DocumentOutputError } from "./output.js";
 export { DOCS_THEME_NAMES, type DocsThemeName } from "./themes.js";
 export { readDocumentInput, DocumentInputError } from "./input.js";
 export { DocumentPathError, isDisplayableLocalPath, type DocumentPathAuthorizer } from "./document-path.js";
@@ -22,5 +22,5 @@ export {
 export { inspectPdf, PdfInspectError, type InspectPdfResult } from "./inspectPdf.js";
 export { extractPdfText, PdfTextExtractionError, PDF_TEXT_MAX_BYTES, PDF_TEXT_MAX_PAGES, PDF_TEXT_TIMEOUT_MS, type PdfTextWorkerResult, type PdfTextWorker } from "./extractPdfText.js";
 export { extractPdfPageText, PDF_PAGE_TEXT_MAX_BYTES, PDF_PAGE_TEXT_MAX_PAGES, PDF_PAGE_TEXT_MAX_CHARS } from "./extractPdfText.js";
-export { renderPdf, PdfRenderError, PDF_PAGE_SIZES, RENDER_PDF_MAX_HTML_BYTES, type PdfRenderer, type PdfRenderRequest, type PdfRenderOutput, type RenderPdfResult } from "./renderPdf.js";
+export { prepareHtmlSnapshot, renderPdf, PdfRenderError, PDF_PAGE_SIZES, RENDER_PDF_MAX_HTML_BYTES, type PdfRenderer, type PdfRenderRequest, type PdfRenderOutput, type RenderPdfResult } from "./renderPdf.js";
 export { PdfResourceError } from "./pdfText.js";

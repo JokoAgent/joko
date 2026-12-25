@@ -3,6 +3,10 @@ export const BROWSER_WORKFLOW_RULES = `### Browser workflow
 
 Use Browser automation for JavaScript-rendered pages, interaction, or a login state already established in Joko's isolated Browser. Prefer a normal web fetch/search or an HTTP client for public static pages, feeds, documentation, and JSON APIs. The automated Browser cannot borrow cookies from the user's everyday system browser.
 
+#### Render a local draft
+
+Use \`render\` with exactly one of \`htmlPath\` (task .html, .htm or .xhtml), \`html\` (inline scripts only), or \`url\` (a preview on 127.0.0.1, localhost or [::1]). It uses an isolated page without the current tabs, profile or extension. Local resources are snapshotted. Only a loopback preview can load same-origin scripts. Supply \`viewport:{width,height}\`, \`deviceScaleFactor\`, \`colorScheme\`, \`waitMs\`, \`scrollY\`, \`type\` (png or jpeg), and either \`selector\` (first CSS match) or \`fullPage\` as needed. For up to three views use \`shots\` with optional names and per-shot overrides. Place each optional \`outPath\` inside its shot to save the original PNG or JPEG under the task directory. Existing files require \`overwrite:true\`. Inspect the returned images and check for clipping warnings. Keep render outside batches.
+
 #### Observe, act, observe
 
 1. Call \`status\` before substantial work and use \`doctor\` when the runtime looks unhealthy. Call \`tabs\` before \`open\`; reuse a matching tab and give important tabs stable labels.

@@ -43,6 +43,7 @@ const LOCAL_RESOURCE_MIME_TYPES: Record<string, string> = {
 
 interface ResourceSnapshotContext {
   root: string;
+  forScreenshot: boolean;
   signal?: AbortSignal;
   authorizePath?: DocumentPathAuthorizer;
   totalBytes: number;
@@ -753,7 +754,7 @@ async function snapshotLocalResource(
 ): Promise<string | undefined> {
   context.signal?.throwIfAborted();
   assertNotExplicitFileUrl(reference);
-  assertNotBlockedRemoteUrl(reference);
+  if (!context.forScreenshot) assertNotBlockedRemoteUrl(reference);
   if (!isLocalResourceReference(reference)) return undefined;
   let fragment = '';
   try {
@@ -843,9 +844,20 @@ export async function inlineLocalResources(
   initialDirectorySnapshots?: Map<string, DirectorySnapshot>,
   signal?: AbortSignal,
   authorizePath?: DocumentPathAuthorizer,
+  forScreenshot = false,
 ): Promise<string> {
+  if (forScreenshot) {
+    await replaceHtmlTagsAsync(html, (tag) => /^<script(?=[\t\n\f\r />])/i.test(tag), async (tag) => {
+      if (readHtmlAttribute(tag, 'src') !== undefined || readHtmlAttribute(tag, 'href') !== undefined ||
+          readHtmlAttribute(tag, 'xlink:href') !== undefined) {
+        throw new PdfResourceError('PATH_NOT_ALLOWED', 'External scripts require a loopback preview URL.');
+      }
+      return tag;
+    });
+  }
   const context: ResourceSnapshotContext = {
     root,
+    forScreenshot,
     ...(signal ? { signal } : {}),
     ...(authorizePath ? { authorizePath } : {}),
     totalBytes: 0,
@@ -877,7 +889,7 @@ export async function inlineLocalResources(
   const baseHref = rawBaseHref ? decodeHTMLAttribute(rawBaseHref) : undefined;
   if (baseHref) {
     assertNotExplicitFileUrl(baseHref);
-    assertNotBlockedRemoteUrl(baseHref);
+    if (!forScreenshot) assertNotBlockedRemoteUrl(baseHref);
     try {
       baseUrl = new URL(baseHref, documentUrl);
     } catch {
@@ -894,7 +906,7 @@ export async function inlineLocalResources(
     async (tag) => {
       const href = readHtmlAttribute(tag, 'href');
       if (!href) return tag;
-      assertNotBlockedRemoteUrl(decodeHTMLAttribute(href));
+      if (!forScreenshot) assertNotBlockedRemoteUrl(decodeHTMLAttribute(href));
       const rel = decodeHTMLAttribute(readHtmlAttribute(tag, 'rel') ?? '');
       const isStylesheet = rel
         .split(/\s+/)

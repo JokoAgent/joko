@@ -166,7 +166,8 @@ import {
   type MobilePushProviderPort
 } from "./mobile-push.js";
 import { DiagnosticsBundleService } from "./diagnostics-bundle.js";
-import { DocumentToolBridgeProvider } from "./document-tool-provider.js";
+import { DocumentToolBridgeProvider, localDocumentTaskRoot } from "./document-tool-provider.js";
+import { chromiumPreviewCapture } from "./browser-render-chromium.js";
 import { ChromiumDocumentPdfRenderer } from "./document-pdf-renderer.js";
 import { ElectronDocumentPdfRenderer } from "./document-electron-pdf-renderer.js";
 import { ExtensionCatalogManager } from "./extension-catalog.js";
@@ -4403,6 +4404,10 @@ export async function createOrchestratorApplication(
       const userKnowledge = new BrowserUserKnowledgeStore(store);
       const browserBridge = new BrowserToolBridgeProvider({
         browser: configuredBrowser,
+        renderer: {
+          taskRoot: context => localDocumentTaskRoot(store, context),
+          capture: chromiumPreviewCapture(config.browser.headlessExecutablePath ?? config.browser.executablePath)
+        },
         adapterFetch: createOutboundStreamingFetch({ resolveProxy: dependencies.resolveOutboundProxy,
           environmentProxyForTarget: target => environmentProxyForTarget(target, process.env) }),
         transfers: configuredTransfers,

@@ -399,16 +399,23 @@ export class DocumentToolBridgeProvider implements BridgeToolProvider {
   }
 
   #requireRoot(context: BridgeToolCallContext): string {
-    const session = this.#store.getSession(context.sessionId).descriptor;
-    const target = this.#store.getTarget(context.targetId).descriptor;
-    if (session.targetId !== context.targetId || session.backendId !== target.backendId
-      || session.binding.generation !== context.generation || session.deletedAt !== undefined || session.archived
-      || !target.trusted || target.remoteWorkspace !== undefined || session.remoteWorkspace !== undefined
-      || (session.worktree !== undefined && session.worktree.state !== "active")) {
-      throw new DocumentToolError("STALE_SCOPE", "Document task scope is stale or unavailable.");
-    }
-    return workerWorkspaceTarget(this.#store, session, { ...target, workspaceRoot: session.worktree?.path ?? target.workspaceRoot }).workspaceRoot;
+    return localDocumentTaskRoot(this.#store, context);
   }
+}
+
+export function localDocumentTaskRoot(
+  store: Pick<OperationalStore, "getSession" | "getTarget" | "findSetting" | "findSession">,
+  context: BridgeToolCallContext
+): string {
+  const session = store.getSession(context.sessionId).descriptor;
+  const target = store.getTarget(context.targetId).descriptor;
+  if (session.targetId !== context.targetId || session.backendId !== target.backendId
+    || session.binding.generation !== context.generation || session.deletedAt !== undefined || session.archived
+    || !target.trusted || target.remoteWorkspace !== undefined || session.remoteWorkspace !== undefined
+    || (session.worktree !== undefined && session.worktree.state !== "active")) {
+    throw new DocumentToolError("STALE_SCOPE", "Document task scope is stale or unavailable.");
+  }
+  return workerWorkspaceTarget(store, session, { ...target, workspaceRoot: session.worktree?.path ?? target.workspaceRoot }).workspaceRoot;
 }
 
 class DocumentToolError extends Error {

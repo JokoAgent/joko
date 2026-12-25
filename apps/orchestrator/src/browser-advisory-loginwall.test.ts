@@ -115,6 +115,34 @@ function createMockBridge(options: {
   return { bridge, browser, actions, pages };
 }
 
+describe("isolated browser render admission", () => {
+  it("reports an unavailable renderer in every mode without starting a browser or touching the extension", async () => {
+    for (const mode of ["sidebar", "external", "user-browser"] as const) {
+      const { bridge, browser } = createMockBridge({ activeMode: () => mode });
+      const result = await bridge.callTool("call_tool", { name: "browser", args: { action: "render", html: "<h1>Draft</h1>" } });
+      expect(result.isError).toBe(true);
+      expect(JSON.parse((result.content[0] as { text: string }).text)).toMatchObject({
+        action: "render", errorCode: "BROWSER_RENDER_UNAVAILABLE"
+      });
+      expect(browser.start).not.toHaveBeenCalled();
+      expect(browser.acquireAgentLease).not.toHaveBeenCalled();
+    }
+  });
+
+  it("preflights misplaced render inputs before any step and never routes render to a node", async () => {
+    const { bridge, browser } = createMockBridge();
+    for (const last of [{ action: "render", html: "<main/>" }, { action: "tabs", waitMs: 200 }]) {
+      await expect(bridge.callTool("browser", { action: "batch", steps: [
+        { action: "open", url: "https://example.test/first" }, last
+      ] })).rejects.toThrow(/render/);
+    }
+    const result = await bridge.callTool("browser", { action: "render", target: "node", node: "remote", htmlPath: "draft.html" });
+    expect(result.structuredContent).toMatchObject({ ok: false, errorCode: "BROWSER_RUNTIME_INVALID_REQUEST" });
+    expect(browser.createPage).not.toHaveBeenCalled();
+    expect(browser.acquireAgentLease).not.toHaveBeenCalled();
+  });
+});
+
 afterEach(() => {
   clearSecretPages();
 });

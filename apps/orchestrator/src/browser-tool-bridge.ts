@@ -40,6 +40,7 @@ import { BrowserResultCache, lintBrowserOutput, type BrowserResultSource } from 
 import { EXTRA_PUBLIC_BROWSER_ADAPTER_BY_ID, EXTRA_PUBLIC_BROWSER_ADAPTERS } from "./browser-public-adapters.js";
 import { BrowserExperienceRecorder, BROWSER_EXPERIENCE_ACTIONS, browserExperienceSite, deferredBrowserRecipeIssue, suggestBrowserRecipes,
   type BrowserExperience, type BrowserExperienceAction } from "./browser-experience.js";
+import { renderBrowserPreview, renderFields, rejectRenderFields, type BrowserRenderHost } from "./browser-render.js";
 import { browserInlineImage, BrowserScreenshotError, extensionScreenshotBytes, MAX_EXTENSION_SCREENSHOT_BYTES, screenshotMetadata } from "./browser-inline-image.js";
 import { BUILTIN_BROWSER_RECIPES, BUILTIN_BROWSER_SITE_GUIDES } from "./browser-builtin-catalog.js";
 import { BROWSER_RECIPE_AUTHOR_RULES, BROWSER_WORKFLOW_RULES } from "./browser-rules.js";
@@ -106,7 +107,7 @@ const unifiedActions = [
   "doctor", "status", "setBackend", "start", "stop", "profiles", "tabs", "open", "focus", "close",
   "snapshot", "screenshot", "navigate", "console", "pdf", "upload", "dialog", "act",
   "requests", "responseBody", "extract", "recipe", "siteguide", "saveRecipe", "readResult", "recipeHelp",
-  "batch", "cdp", "read"
+  "batch", "cdp", "read", "render"
 ] as const;
 
 const BATCH_ACTIONS = new Set<string>([
@@ -294,6 +295,7 @@ const unifiedSchema = objectSchema({
   resultId: { type: "string", minLength: 1, maxLength: 128 },
   offset: { type: "integer", minimum: 0, maximum: 2_000_000 },
   action: { type: "string", enum: unifiedActions },
+  ...renderFields,
   backend: { type: "string", enum: ["external", "sidebar", "user-browser"], description: "Only setBackend: save the global Browser presentation mode; modes keep separate profiles and tabs." },
   proxyServer: { type: "string", minLength: 1, maxLength: 2048, description: "Only start in external mode: a proxy URL without credentials." },
   proxyAllowedHostnames: { type: "array", items: { type: "string", minLength: 1, maxLength: 255 }, minItems: 1, maxItems: 32, description: "Only proxied start: public DNS names or *.example.com; omission denies navigation." },
@@ -322,7 +324,7 @@ const unifiedSchema = objectSchema({
   paths: { type: "array", items: { type: "string", minLength: 1, maxLength: 512 }, maxItems: 16 },
   inputRef: { type: "string", minLength: 1, maxLength: 256 },
   query: elementQuerySchema,
-  timeoutMs: { type: "integer", minimum: 1, maximum: MAXIMUM_WAIT_MILLISECONDS },
+  timeoutMs: { type: "integer", minimum: 1, maximum: 60_000, description: "Up to 60 seconds for render, 30 seconds for page actions." },
   dialogId: { type: "string", minLength: 1, maxLength: 256, description: "For a page-dialog barrier returned by act, pass that barrier's exact dialogId with accept." },
   accept: { type: "boolean" },
   promptText: { type: "string", maxLength: MAXIMUM_ACTION_TEXT_LENGTH },
@@ -423,7 +425,7 @@ interface BrowserRecipeTaskState {
 const BROWSER_RUNTIME_TOOLS: readonly McpToolDescriptor[] = [
   tool(
     "browser",
-    "Unified browser automation entry point covering lifecycle, profiles, tabs, snapshots, navigation, interactions, diagnostics, extraction, resources, and reusable recipes.",
+    "Unified browser automation entry point covering lifecycle, profiles, tabs, snapshots, isolated HTML rendering, navigation, interactions, diagnostics, extraction, resources, and reusable recipes.",
     unifiedSchema,
     true
   ),
@@ -551,6 +553,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   readonly policySubject = "browser" as const;
   readonly tools = BROWSER_TOOLS;
   readonly #browser: BrowserProvider;
+  readonly #renderer: BrowserRenderHost | undefined;
   readonly #transfers: BrowserTransferCoordinator;
   readonly #artifacts: ArtifactStore;
   readonly #state: OperationalBrowserState | undefined;
@@ -584,6 +587,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
 
   constructor(input: {
     readonly browser: BrowserProvider;
+    readonly renderer?: BrowserRenderHost;
     readonly transfers: BrowserTransferCoordinator;
     readonly artifacts: ArtifactStore;
     readonly state?: OperationalBrowserState;
@@ -598,6 +602,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     readonly setBackend?: (mode: BrowserAutomationMode, assertCurrent: () => void) => Promise<BrowserAutomationMode>;
   }) {
     this.#browser = input.browser;
+    this.#renderer = input.renderer;
     this.#transfers = input.transfers;
     this.#artifacts = input.artifacts;
     this.#state = input.state;
@@ -1012,6 +1017,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (hasProxy) parseBrowserProxyServer(input["proxyServer"], input["proxyAllowedHostnames"]);
     if (input["target"] === "node" && (action === "setBackend" || hasProxy)) throw new Error("This remote Browser route does not advertise mode switching or proxy startup.");
     const assertCurrent = () => { signal?.throwIfAborted(); this.#assertSessionContext(); };
+    if (action === "render") {
+      const result = await renderBrowserPreview(input, this.#renderer, this.#activeContext, assertCurrent, signal);
+      return result.ok ? this.#mixedResult(action, result.data, result.images) : browserError(action, result.data);
+    }
+    rejectRenderFields(input);
     let primary: BridgeToolCallResult;
     try {
       if (input["target"] === "node") return await this.#executeRemote(action, input, signal);
@@ -1575,6 +1585,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       const rawStep = normalizeUnifiedBrowserArgs(rawStepEntry);
       assertObjectArguments(rawStep, unifiedSchema, `Browser batch step ${index}`);
       const stepAction = requiredEnum(rawStep, "action", unifiedActions);
+      rejectRenderFields(rawStep);
       if (stepAction === "batch") throw new Error("Nested batch actions are not supported.");
       if (!BATCH_ACTIONS.has(stepAction)) {
         throw new Error(`batch step ${index} action "${stepAction}" is not allowed inside batch.`);

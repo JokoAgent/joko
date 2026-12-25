@@ -766,7 +766,8 @@ describe("BrowserToolBridgeProvider", () => {
       }>> } };
     }).data.schema;
     expect(Object.keys(schema.properties)).toEqual([
-      "resultId", "offset", "action", "backend", "proxyServer", "proxyAllowedHostnames", "profile", "target", "node", "url", "targetId", "label", "limit", "maxChars",
+      "resultId", "offset", "action", "html", "htmlPath", "viewport", "deviceScaleFactor", "colorScheme", "scrollY",
+      "waitMs", "outPath", "overwrite", "shots", "backend", "proxyServer", "proxyAllowedHostnames", "profile", "target", "node", "url", "targetId", "label", "limit", "maxChars",
       "mode", "snapshotFormat", "refs", "interactive", "compact", "depth", "selector", "frame", "labels", "urls",
       "fullPage", "ref", "type", "level", "paths", "inputRef", "query", "timeoutMs", "dialogId",
       "accept", "promptText", "filter", "clear", "extract", "recipeId", "inputs", "site", "intent", "deferValidation", "recipeDraft",
@@ -775,8 +776,15 @@ describe("BrowserToolBridgeProvider", () => {
     expect(schema.properties["action"]?.enum).toEqual([
       "doctor", "status", "setBackend", "start", "stop", "profiles", "tabs", "open", "focus", "close",
       "snapshot", "screenshot", "navigate", "console", "pdf", "upload", "dialog", "act",
-      "requests", "responseBody", "extract", "recipe", "siteguide", "saveRecipe", "readResult", "recipeHelp", "batch", "cdp", "read"
+      "requests", "responseBody", "extract", "recipe", "siteguide", "saveRecipe", "readResult", "recipeHelp", "batch", "cdp", "read", "render"
     ]);
+    expect(schema.properties["shots"]).toMatchObject({
+      type: "array", minItems: 1, maxItems: 3, items: {
+        additionalProperties: false,
+        properties: { type: { enum: ["png", "jpeg"] }, deviceScaleFactor: { minimum: 1, maximum: 3 },
+          viewport: { properties: { width: { maximum: 3840 }, height: { maximum: 2400 } } } }
+      }
+    });
     expect(schema.properties["request"]?.properties?.["kind"]?.enum).toEqual([
       "click", "clickCoords", "type", "press", "hover", "drag", "select", "fill", "resize",
       "scroll", "wait", "evaluate", "saveResource", "close"
