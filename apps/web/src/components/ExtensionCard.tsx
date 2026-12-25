@@ -4,12 +4,14 @@ import { mergeExtensionCardFormValues, omitExtensionCardFormPreview, readExtensi
 import { ExtensionAuthorizationPhase, EXTENSION_OAUTH_CARD_ACTION, encodeModelSpeed, readExtensionCardModelPickers, selectableTaskModelGroupConfig,
   type AppDefaultModelRouteValue, type ExtensionCardModelPicker, type TaskModelGroupConfig } from "@joko/contracts";
 import {
+  taskLinkSourceProfileId, type ExtensionCardSessionTarget,
   EXTENSION_CARD_PENDING_LABEL_ATTR, EXTENSION_CARD_PENDING_LEGACY_MS, extensionCardPendingFromProto, extensionCardPendingNotice,
   isExtensionCardPendingLocking, normalizeExtensionCardPendingLabel, resolveExtensionCardBusy, shouldReleaseExtensionCardLocalClick,
   type ExtensionCardBusyState, type ExtensionCardLocalClick, type ExtensionCardPendingView,
   resolveExtensionCardMedia, extensionCardPosterMedia, extensionCardInlineImages, mailPreviewImages,
 } from "@joko/contracts";
 import type { AppController } from "../controller.js";
+import { openSessionWindowFallback } from "../session-window-navigation.js";
 import type { AppSnapshot, CodeHostPullRequestView, ExtensionCardApi, ModelView } from "../model.js";
 import { modelPreferenceOwnerId } from "../model-picker-preferences.js";
 import { isRoutableConversationModel } from "../model-capabilities.js";
@@ -23,13 +25,13 @@ import "./extension-card.css";
 import { ExtensionMailLinkContext } from "./ExtensionMailReader.js";
 import { ExtensionCardAudioHost } from "./extension-card-audio.js";
 import { applyExtensionCardBusyVisual, updateExtensionCardDocument } from "./extension-card-document.js";
-import { extensionCardSessionLinkId, hydrateExtensionCardSlots, isExtensionCardCopyLinkAllowed } from "./extension-card-pr-slots.js";
+import { extensionCardSessionTarget, hydrateExtensionCardSlots, isExtensionCardCopyLinkAllowed } from "./extension-card-pr-slots.js";
 import { ExtensionCardMediaPreview } from "./ExtensionCardMediaPreview.js";
 import { extensionCardGalleryImages, type ExtensionCardGalleryImage } from "./extension-card-gallery.js";
 
 interface Actions { readonly ownerKey: string; readonly readOnly: boolean; readonly bind?: () => ExtensionCardApi | undefined; readonly openLink?: (url: string) => Promise<void>; readonly gallery?: () => readonly ExtensionCardGalleryImage[];
   readonly modelOwnerId?: string; readonly models?: (groupFallback?: boolean) => readonly ModelView[]; readonly taskModels?: () => TaskModelGroupsApi | undefined;
-  readonly archiveSession?: (sessionId: string) => Promise<void>; readonly openSession?: (sessionId: string) => void }
+  readonly archiveSession?: (sessionId: string) => Promise<void>; readonly openSession?: (target: ExtensionCardSessionTarget, separate: boolean, signal: AbortSignal) => Promise<void> }
 interface SessionPrState { readonly pullRequests: readonly CodeHostPullRequestView[]; readonly archivable: boolean }
 const Context = createContext<Actions>({ ownerKey: "", readOnly: true });
 const SessionPrContext = createContext<ReadonlyMap<string, SessionPrState>>(new Map());
@@ -85,9 +87,27 @@ export function ExtensionCardTimelineProvider({ controller, readOnly = false, ca
       if (typeof current.current.archiveSession !== "function") throw new Error("Task archive is unavailable.");
       await current.current.archiveSession(sessionId, true);
     },
-    openSession: sessionId => {
-      if (ownerFor(current.current) !== ownerKey || current.current.state.connectionState !== "connected" || current.current.state.sessionAccess?.role === "guest") return;
-      current.current.navigate?.({ kind: "session", sessionId });
+    openSession: async ({ sessionId, serverId }, separate, signal) => {
+      const isCurrent = () => !signal.aborted && ownerFor(current.current) === ownerKey
+        && current.current.state.connectionState === "connected" && current.current.state.sessionAccess?.role !== "guest";
+      if (!isCurrent()) return;
+      const { state } = current.current;
+      const profileId = serverId === undefined ? state.activeProfile?.id : taskLinkSourceProfileId(
+        (state.profiles ?? []).map(profile => ({ profileId: profile.id, serverId: profile.serverId })),
+        state.activeProfile?.id, undefined, serverId);
+      if (!profileId) throw new Error("The linked task source is unavailable.");
+      if (separate) {
+        const desktop = window.jokoDesktop;
+        if (desktop?.capabilities.includes("session.windows")) {
+          await desktop.sessionWindows.open({ sessionId, profileId });
+        } else {
+          openSessionWindowFallback(window.location, sessionId, profileId);
+        }
+      } else if (serverId !== undefined) {
+        await current.current.openMachineSession(profileId, sessionId, { serverId, isCurrent });
+      } else {
+        current.current.navigate({ kind: "session", sessionId });
+      }
     },
   }), [ownerKey, restricted]);
   return <SessionPrContext.Provider value={sessionPrs}><Context.Provider value={actions}>{children}</Context.Provider></SessionPrContext.Provider>;
@@ -310,16 +330,17 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
       () => { if (!lifetime.current.signal.aborted) setCopyStatus("failed"); },
     );
   };
-  const click = (element: HTMLElement): void => {
+  const click = (element: HTMLElement, separate: boolean): void => {
     const copyUrl = element.getAttribute("data-joko-copy-link");
     if (copyUrl !== null) {
       copyCardLink(copyUrl);
       return;
     }
-    const sessionTarget = extensionCardSessionLinkId(element.getAttribute("data-joko-session-link") ?? "")
-      ?? (!element.hasAttribute("data-joko-action") ? extensionCardSessionLinkId(element.getAttribute("data-joko-link") ?? "") : null);
+    const sessionTarget = extensionCardSessionTarget(element);
     if (sessionTarget) {
-      actions.openSession?.(sessionTarget);
+      void actions.openSession?.(sessionTarget, separate, lifetime.current.signal).catch(() => {
+        if (!lifetime.current.signal.aborted) setFailed(true);
+      });
       return;
     }
     if (element.hasAttribute("data-joko-task-archive")) {
@@ -408,7 +429,7 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
 }
 const posterShell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;min-width:0;background:transparent;color:var(--text);font:var(--text-14,14px)/1.5 var(--app-font-ui,system-ui,sans-serif);overflow-wrap:anywhere}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:36px;padding:6px 12px;border:1px solid var(--line);border-bottom:2px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent-edge);outline-offset:1px}[data-joko-action],[data-joko-link],[data-joko-session-link],button[data-joko-copy-link],button[data-joko-task-archive]{cursor:pointer}div[data-joko-audio]{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0}</style><body></body>`;
 
-function Poster({ html, form, height, title, disabled, busyState, mail, pullRequests, canArchiveTask, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; busyState: ExtensionCardBusyState | null; mail: MailCardData | null; pullRequests: readonly CodeHostPullRequestView[]; canArchiveTask: boolean; onClick(element: HTMLElement): void;
+function Poster({ html, form, height, title, disabled, busyState, mail, pullRequests, canArchiveTask, onClick, api, card, t, onMedia }: { html: string; form: boolean; height: number; title: string; disabled: boolean; busyState: ExtensionCardBusyState | null; mail: MailCardData | null; pullRequests: readonly CodeHostPullRequestView[]; canArchiveTask: boolean; onClick(element: HTMLElement, separate: boolean): void;
   api?: ExtensionCardApi; card: Card; t: Translator; onMedia(uri: string, gallery: string[], imageIndex: number): void }) {
   const frame = useRef<HTMLIFrameElement>(null), current = useRef({ disabled, onClick, onMedia }); current.current = { disabled, onClick, onMedia };
   const [document, setDocument] = useState<Document>();
@@ -429,9 +450,7 @@ function Poster({ html, form, height, title, disabled, busyState, mail, pullRequ
   useLayoutEffect(() => audio?.bind(audioSlots, t), [audio, audioSlots, t]);
   useLayoutEffect(() => {
     document?.querySelectorAll<HTMLButtonElement>("button").forEach(button => {
-      const alwaysAllowed = button.hasAttribute("data-joko-copy-link")
-        || extensionCardSessionLinkId(button.getAttribute("data-joko-session-link") ?? "") !== null
-        || (!button.hasAttribute("data-joko-action") && extensionCardSessionLinkId(button.getAttribute("data-joko-link") ?? "") !== null);
+      const alwaysAllowed = button.hasAttribute("data-joko-copy-link") || extensionCardSessionTarget(button) !== undefined;
       if (disabled && !alwaysAllowed) button.setAttribute("data-host-disabled", "true");
       else button.removeAttribute("data-host-disabled");
     });
@@ -487,14 +506,15 @@ function Poster({ html, form, height, title, disabled, busyState, mail, pullRequ
       );
       if (control) {
         if (control.hasAttribute("disabled") || control.getAttribute("aria-disabled") === "true") return;
-        const passiveControl = control.hasAttribute("data-joko-copy-link")
-          || extensionCardSessionLinkId(control.getAttribute("data-joko-session-link") ?? "") !== null
-          || (!control.hasAttribute("data-joko-action") && extensionCardSessionLinkId(control.getAttribute("data-joko-link") ?? "") !== null);
+        const sessionLink = extensionCardSessionTarget(control);
+        const mouse = event as MouseEvent;
+        if (event.type === "auxclick" && (mouse.button !== 1 || !sessionLink)) return;
+        const passiveControl = control.hasAttribute("data-joko-copy-link") || sessionLink !== undefined;
         if (!passiveControl && current.current.disabled) return;
-        current.current.onClick(control);
+        current.current.onClick(control, Boolean(mouse.button === 1 || mouse.metaKey || mouse.ctrlKey || mouse.shiftKey));
         return;
       }
-      if (current.current.disabled) return;
+      if (event.type === "auxclick" || current.current.disabled) return;
       const image = target?.closest<HTMLImageElement>("img[data-joko-image]");
       const uri = image?.getAttribute("data-joko-model") || image?.getAttribute("data-joko-image");
       if (uri && api) {
@@ -502,9 +522,13 @@ function Poster({ html, form, height, title, disabled, busyState, mail, pullRequ
         element.blur(); current.current.onMedia(uri, uri.endsWith(".glb") ? [uri] : images.map(node => node.getAttribute("data-joko-image")!), images.indexOf(image!));
       }
     };
-    const keydown = (event: KeyboardEvent) => { if ((event.key === "Enter" || event.key === " ") && (event.target as Element | null)?.tagName !== "BUTTON") click(event); };
+    const keydown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if ((event.key === "Enter" || event.key === " ") && target && (target.tagName !== "BUTTON" || extensionCardSessionTarget(target))) click(event);
+    };
     const submit = (event: Event) => event.preventDefault();
     document.addEventListener("click", click);
+    document.addEventListener("auxclick", click);
     document.addEventListener("keydown", keydown);
     document.addEventListener("submit", submit); document.addEventListener("load", fit, true);
     const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit); resize?.observe(document.body);
@@ -514,7 +538,7 @@ function Poster({ html, form, height, title, disabled, busyState, mail, pullRequ
     paint(); fit();
     return () => {
       systemTheme.removeEventListener?.("change", paint);
-      resize?.disconnect(); theme.disconnect(); document.removeEventListener("click", click); document.removeEventListener("keydown", keydown);
+      resize?.disconnect(); theme.disconnect(); document.removeEventListener("click", click); document.removeEventListener("auxclick", click); document.removeEventListener("keydown", keydown);
       document.removeEventListener("submit", submit); document.removeEventListener("load", fit, true);
     };
   }, [document, form, api]);

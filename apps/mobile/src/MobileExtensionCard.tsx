@@ -24,15 +24,21 @@ import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
 import type { MobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import type { MobileNewTaskSourceSelection } from "./mobile-new-task-model-memory";
 import { mobileMessage } from "./mobile-messages";
-import { extensionCardAudioUris } from "@joko/contracts";
+import { extensionCardAudioUris, parseExtensionCardSessionLink, type ExtensionCardSessionTarget } from "@joko/contracts";
 import { mobileRadius } from "./mobile-surface-style";
 
-interface Host { readonly ownerKey: string; readonly bind: (sessionId: string) => MobileExtensionCardApi | undefined; readonly audioOwner?: string; readonly playAudio?: (key: string) => void }
+interface Host {
+  readonly openSession?: (source: string, target: ExtensionCardSessionTarget) => boolean;
+  readonly ownerKey: string; readonly bind: (sessionId: string) => MobileExtensionCardApi | undefined; readonly audioOwner?: string; readonly playAudio?: (key: string) => void }
 const Context = createContext<Host>({ ownerKey: "", bind: () => undefined });
-export function MobileExtensionCardsProvider({ ownerKey, bind, children }: Host & { readonly children: ReactNode }) {
-  const current = useRef(bind); current.current = bind;
+export function MobileExtensionCardsProvider({ ownerKey, bind, openSession, children }: Host & { readonly children: ReactNode }) {
+  const current = useRef({ ownerKey, bind, openSession }); current.current = { ownerKey, bind, openSession };
   const [audioOwner, playAudio] = useState<string>();
-  const host = useMemo(() => ({ ownerKey, bind: (sessionId: string) => current.current(sessionId), audioOwner, playAudio }), [ownerKey, audioOwner]);
+  const host = useMemo<Host>(() => ({
+    ownerKey, bind: sessionId => current.current.ownerKey === ownerKey ? current.current.bind(sessionId) : undefined,
+    openSession: (source, target) => current.current.ownerKey === ownerKey && current.current.openSession?.(source, target) === true,
+    audioOwner, playAudio
+  }), [ownerKey, audioOwner]);
   return <Context.Provider value={host}>{children}</Context.Provider>;
 }
 type Colors = MobileInteractionSheetColors & { readonly dark: boolean };
@@ -210,7 +216,13 @@ function CardBody({ card, colors, locale, enabled, readOnly: restricted, host }:
     {fields.length > 0 && <MobileExtensionCardFields fields={fields} values={model.values} colors={colors} copy={copy} disabled={readOnly || locked} onChange={save} foreground={foreground} images={inlineImages} onAttachment={api?.pickAttachment ? attach : undefined} />}
     {foreground && <Poster html={extensionCardPosterMedia(fields.length ? omitExtensionCardFormPreview(html) : snapshot?.working && snapshot.animatedHtml ? snapshot.animatedHtml : html, media)} colors={colors} height={card.height} disabled={!canAct || locked} busyState={busyState} pendingSend={mail?.pendingSend && busyState?.actionId !== `mail:now:${mail.key}` ? mail.pendingSend : null} audioLabel={mobileMessage(locale, "preview.mediaPlay")}
       onAction={(action, placeholder, pendingLabel) => { if (!canAct || locked) return; if (pickers.has(action)) setPickedAction({ action, html });
-        else if (placeholder !== undefined) setPrompt({ action, placeholder, value: "", ...(pendingLabel ? { pendingLabel } : {}) }); else void act(action, "", undefined, pendingLabel); }} onLink={url => { if (canAct) openLink(url); }}
+        else if (placeholder !== undefined) setPrompt({ action, placeholder, value: "", ...(pendingLabel ? { pendingLabel } : {}) }); else void act(action, "", undefined, pendingLabel); }} onLink={url => {
+        if (!canAct || locked || lifetime.current.signal.aborted || AppState.currentState !== "active") return;
+        const target = parseExtensionCardSessionLink(url);
+        if (target) {
+          if (!host.openSession?.(card.sessionId, target)) setFailed(true);
+        } else if (/^https?:\/\//iu.test(url)) openLink(url);
+      }}
       onMedia={uri => { if (!api || !canAct) return; if (/\.(mp3|wav|m4a)$/u.test(uri)) host.playAudio?.(`${card.cardId}:${uri}`); else void api.previewMedia?.(card.cardId, uri).catch(() => setFailed(true)); }} />}
     {(busyState?.slow || pendingNotice) && (
       <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: pendingNotice?.kind === "rejected" ? colors.ink : colors.muted }]}>
@@ -270,22 +282,30 @@ function Poster({ html, colors, height, disabled, busyState, pendingSend, onActi
   const id = useMemo(() => ++nextDocument, [html, busyKey, colors.ink, colors.muted, colors.border, colors.surface]), settled = useRef(false), [measured, setMeasured] = useState(height);
   const alive = useRef(false); useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const source = useMemo(() => ({ baseUrl: "about:blank", html: `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'none'; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;background:transparent;color:${colors.ink};font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}:root{--text:${colors.ink};--text-soft:${colors.muted};--line:${colors.border};--surface:${colors.surface};--accent:${colors.accent};--accent-ink:${colors.dark ? colors.background : colors.ink}}*{box-sizing:border-box}img{max-width:100%;height:auto}button{font:inherit;min-height:44px!important;padding:8px 12px;border:1px solid var(--line);border-radius:${mobileRadius.control}px;background:var(--surface);color:var(--text)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}</style>${html}` }), [id, colors]);
+  const liveDocument = useRef({ id, disabled });
+  liveDocument.current = { id, disabled };
   const lastSource = useRef(source); if (lastSource.current !== source) { lastSource.current = source; settled.current = false; }
-  const script = `(function(){var id=${JSON.stringify(id)};var busy=${JSON.stringify(busyState ? { actionId: busyState.actionId, label: busyState.label ?? "" } : null)};var pendingSend=${JSON.stringify(pendingSend)};document.querySelectorAll('div[data-joko-audio]').forEach(function(slot){var b=document.createElement('button');b.type='button';b.textContent=${JSON.stringify(audioLabel)};b.setAttribute('data-joko-media',slot.getAttribute('data-joko-audio'));slot.replaceChildren(b)});document.querySelectorAll('[data-joko-action],[data-joko-link],img[data-joko-image]').forEach(function(el){if(el.tagName!=='BUTTON'){el.tabIndex=0;el.setAttribute('role','button')}});if(pendingSend){var tick=function(){var rem=Math.max(0,pendingSend.deadline-Date.now());var sec=String(Math.ceil(rem/1000));var txt=pendingSend.label.replace('{seconds}',sec);var s=document.querySelector('body > div:last-child > div:last-child > span');if(s)s.textContent=txt;var t=document.querySelector('[data-mail-progress]');var f=t&&t.firstElementChild;if(f){var p=1-Math.max(0,Math.min(1,rem/10000));f.style.transform='scaleX('+p+')';var btn=t.closest('button');if(btn)btn.setAttribute('aria-label',pendingSend.sendNowLabel+', '+txt)}};tick();setInterval(tick,250)}if(busy){document.querySelectorAll('[data-joko-action]').forEach(function(el){el.setAttribute('aria-disabled','true');el.style.pointerEvents='none';if(el.getAttribute('data-joko-action')!==busy.actionId){el.style.opacity='0.5';return}el.setAttribute('aria-busy','true');if(busy.label){if(!el.textContent.trim()&&el.hasAttribute('aria-label')){el.setAttribute('aria-label',busy.label)}else{el.textContent=busy.label}}})}function activate(e){e.preventDefault();if(!e.isTrusted)return;var el=e.target.closest('[data-joko-action],[data-joko-link]');if(el){if(el.hasAttribute('disabled')||el.getAttribute('aria-disabled')==='true')return;window.ReactNativeWebView.postMessage(JSON.stringify({type:'action',id:id,action:el.getAttribute('data-joko-action'),prompt:el.getAttribute('data-joko-prompt'),pendingLabel:el.getAttribute('data-joko-pending-label'),link:el.getAttribute('data-joko-link')}));return}el=e.target.closest('[data-joko-media],img[data-joko-image]');if(el)window.ReactNativeWebView.postMessage(JSON.stringify({type:'media',id:id,uri:el.getAttribute('data-joko-media')||el.getAttribute('data-joko-model')||el.getAttribute('data-joko-image')}))}document.addEventListener('click',activate);document.addEventListener('keydown',function(e){if((e.key==='Enter'||e.key===' ')&&e.target.tagName!=='BUTTON')activate(e)});function fit(){window.ReactNativeWebView.postMessage(JSON.stringify({type:'height',id:id,height:Math.max(document.body.scrollHeight,document.documentElement.scrollHeight)}))}if(window.ResizeObserver)new ResizeObserver(fit).observe(document.body);fit()})();true;`;
+  const script = `(function(){var id=${JSON.stringify(id)};var busy=${JSON.stringify(busyState ? { actionId: busyState.actionId, label: busyState.label ?? "" } : null)};var pendingSend=${JSON.stringify(pendingSend)};document.querySelectorAll('div[data-joko-audio]').forEach(function(slot){var b=document.createElement('button');b.type='button';b.textContent=${JSON.stringify(audioLabel)};b.setAttribute('data-joko-media',slot.getAttribute('data-joko-audio'));slot.replaceChildren(b)});document.querySelectorAll('[data-joko-action],[data-joko-link],img[data-joko-image]').forEach(function(el){if(el.tagName!=='BUTTON'){el.tabIndex=0;el.setAttribute('role','button')}});if(pendingSend){var tick=function(){var rem=Math.max(0,pendingSend.deadline-Date.now());var sec=String(Math.ceil(rem/1000));var txt=pendingSend.label.replace('{seconds}',sec);var s=document.querySelector('body > div:last-child > div:last-child > span');if(s)s.textContent=txt;var t=document.querySelector('[data-mail-progress]');var f=t&&t.firstElementChild;if(f){var p=1-Math.max(0,Math.min(1,rem/10000));f.style.transform='scaleX('+p+')';var btn=t.closest('button');if(btn)btn.setAttribute('aria-label',pendingSend.sendNowLabel+', '+txt)}};tick();setInterval(tick,250)}if(busy){document.querySelectorAll('[data-joko-action]').forEach(function(el){el.setAttribute('aria-disabled','true');el.style.pointerEvents='none';if(el.getAttribute('data-joko-action')!==busy.actionId){el.style.opacity='0.5';return}el.setAttribute('aria-busy','true');if(busy.label){if(!el.textContent.trim()&&el.hasAttribute('aria-label')){el.setAttribute('aria-label',busy.label)}else{el.textContent=busy.label}}})}function activate(e){e.preventDefault();if(!e.isTrusted)return;var el=e.target.closest('[data-joko-action],[data-joko-link]');if(el){if(el.hasAttribute('disabled')||el.getAttribute('aria-disabled')==='true')return;window.ReactNativeWebView.postMessage(JSON.stringify({type:'action',id:id,action:el.hasAttribute('data-joko-session-link')?null:el.getAttribute('data-joko-action'),prompt:el.getAttribute('data-joko-prompt'),pendingLabel:el.getAttribute('data-joko-pending-label'),link:el.getAttribute('data-joko-session-link')||el.getAttribute('data-joko-link')}));return}el=e.target.closest('[data-joko-media],img[data-joko-image]');if(el)window.ReactNativeWebView.postMessage(JSON.stringify({type:'media',id:id,uri:el.getAttribute('data-joko-media')||el.getAttribute('data-joko-model')||el.getAttribute('data-joko-image')}))}document.addEventListener('click',activate);document.addEventListener('keydown',function(e){if((e.key==='Enter'||e.key===' ')&&e.target.tagName!=='BUTTON')activate(e)});function fit(){window.ReactNativeWebView.postMessage(JSON.stringify({type:'height',id:id,height:Math.max(document.body.scrollHeight,document.documentElement.scrollHeight)}))}if(window.ResizeObserver)new ResizeObserver(fit).observe(document.body);fit()})();true;`;
   return <WebView key={id} source={source} originWhitelist={["*"]} style={{ height: Math.min(900, Math.max(44, measured)), backgroundColor: colors.surface }}
     javaScriptEnabled injectedJavaScript={script} onShouldStartLoadWithRequest={request => !settled.current && request.url === "about:blank"}
     onLoadEnd={() => { settled.current = true; }} scrollEnabled={measured >= 900} javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
     allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false} mediaCapturePermissionGrantType="deny"
     sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} domStorageEnabled={false} incognito cacheEnabled={false}
     onMessage={event => {
-      if (!alive.current || event.nativeEvent.data.length > 4096) return;
+      if (!alive.current || liveDocument.current.id !== id || event.nativeEvent.data.length > 4096) return;
       try {
         const data = JSON.parse(event.nativeEvent.data);
         if (data.id !== id) return;
         if (data.type === "height" && typeof data.height === "number" && Number.isFinite(data.height)) setMeasured(Math.min(900, Math.max(44, Math.ceil(data.height))));
-        if (disabled || AppState.currentState !== "active") return;
+        if (disabled || liveDocument.current.disabled || AppState.currentState !== "active") return;
         if (data.type === "media" && typeof data.uri === "string" && /^joko-media:\/\/blobs\/[a-f0-9]{64}\.(png|jpg|jpeg|gif|webp|glb|mp3|wav|m4a)$/u.test(data.uri)) { onMedia(data.uri); return; }
         if (data.type !== "action") return;
+        if (typeof data.link === "string" && parseExtensionCardSessionLink(data.link)) {
+          // The sanitizer serializes these bounded identifiers verbatim. Ignore a
+          // bridge message for a link outside the currently displayed card.
+          if (html.includes(` data-joko-session-link="${data.link}"`) || html.includes(` data-joko-link="${data.link}"`)) onLink(data.link);
+          return;
+        }
         if (typeof data.action === "string" && /^[A-Za-z0-9_:-]{1,128}$/u.test(data.action)) {
           onAction(
             data.action,

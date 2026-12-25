@@ -546,6 +546,17 @@ describe('sanitizeExtensionCardHtml · 声明式 PR 槽位、归档、复制与�
     expect(explicitAction).toContain('data-joko-pr-merge-ready="acme/app#42"');
   });
 
+  it("keeps a bounded remote task source and drops ambiguous or privileged destinations", () => {
+    expect(ok('<button data-joko-action="open" data-joko-session-link="joko://session/task?device=other">Task</button>'))
+      .toContain('data-joko-session-link="joko://session/task?device=other"');
+    expect(ok('<a href="joko://session/task?server=one-2">Task</a>'))
+      .toBe('<a data-joko-link="joko://session/task?server=one-2">Task</a>');
+    for (const suffix of ["device=local", "server=local", "server=", "device=other&server=one", "profile=mine",
+      "server=https://host", "server=one#two", "server=" + "a".repeat(129), "device=%61"]) {
+      expect(ok('<a href="joko://session/task?' + suffix + '">Task</a>')).not.toContain("data-joko-link");
+    }
+  });
+
   it('data-joko-session-link 与 joko://session/<id> 链接仅放行 Joko 协议且拒绝非法组合', () => {
     const out = ok(
       '<button data-joko-action="open:worker" data-joko-session-link="joko://session/worker_123">Inspect</button>' +

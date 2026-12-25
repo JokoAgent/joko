@@ -71,6 +71,7 @@ import {
   MobileExternalIntentFence,
   buildMobileMessageDeepLink,
   buildMobileTaskDeepLink,
+  mobileExtensionCardTaskLink,
   executeMobileNativeIntent,
   isMobileIncomingShareUrl,
   installMobileNativeIntentLinking,
@@ -1163,6 +1164,7 @@ export function App() {
       homeTaskSourceKey: current.window === undefined ? client.taskHeaderSourceKey() : undefined } : undefined);
     setHomeReadingPosition(restoreReading && match === undefined ? client.taskReadingPosition() : undefined);
   };
+  const cardSourceKey = page === "task" ? client.taskHeaderSourceKey() : undefined;
   return (
     <SafeAreaProvider>
       <MobileLinkspanHost />
@@ -1204,7 +1206,15 @@ export function App() {
       <MobileExtensionMailReaderProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status, state.selectedId, page, foreground])}
         sessionId={page === "task" && foreground ? state.selectedId : undefined} bind={sessionId => client.extensionCardApi(sessionId)} colors={{ ...colors, dark }} locale={locale.effectiveLocale}>
       <MobileExtensionCardsProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status, state.selectedId,
-        state.detail?.sessions.find(session => session.sessionId === state.selectedId)?.nativeBinding?.runtimeGeneration.toString()])} bind={sessionId => client.extensionCardApi(sessionId)}>
+        cardSourceKey])} bind={sessionId => client.extensionCardApi(sessionId)}
+        openSession={(source, target) => {
+          const latest = client.state;
+          if (!appMountedRef.current || page !== "task" || !foreground || updates.forced || AppState.currentState !== "active"
+            || latest.status !== "connected" || latest.selectedId !== source || latest.taskSource?.kind === "joined"
+            || !cardSourceKey || client.taskHeaderSourceKey() !== cardSourceKey || latest.activeProfileId !== state.activeProfileId) return false;
+          const link = mobileExtensionCardTaskLink(target, latest.activeProfileId, latest.saved);
+          return link !== undefined && offerNativeUrl(link);
+        }}>
       <View style={[styles.root, { backgroundColor: colors.background }]}>
         {activeWallpaper && <MobileWallpaperBackdrop file={activeWallpaper} dynamic={foreground && wallpaper.mode === "dynamic"}
           fill={colors.background} dark={dark} appearance={wallpaper.appearance} />}

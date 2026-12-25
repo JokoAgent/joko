@@ -1,7 +1,9 @@
+import { parseExtensionCardSessionLink } from "@joko/contracts";
 import type { CodeHostPullRequestView } from "../model.js";
 import type { Translator } from "./types.js";
 
-const SESSION_LINK_RE = /^joko:\/\/session\/([A-Za-z0-9_-]{1,128})$/u;
+export { extensionCardSessionLinkId } from "@joko/contracts";
+
 const GITHUB_SHORT_PR_RE = /^([a-z0-9._-]{1,100})\/([a-z0-9._-]{1,100})#([1-9]\d{0,8})$/iu;
 
 const PR_STATUS_SELECTOR = "div[data-joko-pr-status]";
@@ -14,9 +16,10 @@ const SESSION_LINK_SELECTOR = "[data-joko-session-link], [data-joko-link]";
 const slotFallbacks = new WeakMap<HTMLElement, Node[]>();
 const initialDisplays = new WeakMap<HTMLElement, { value: string; priority: string }>();
 
-export function extensionCardSessionLinkId(value: string): string | null {
-  if (typeof value !== "string") return null;
-  return SESSION_LINK_RE.exec(value.trim())?.[1] ?? null;
+export function extensionCardSessionTarget(element: HTMLElement) {
+  const href = element.getAttribute("data-joko-session-link")
+    ?? (!element.hasAttribute("data-joko-action") ? element.getAttribute("data-joko-link") : null);
+  return parseExtensionCardSessionLink(href);
 }
 
 export function isExtensionCardCopyLinkAllowed(value: string): boolean {
@@ -173,8 +176,7 @@ export function hydrateExtensionCardSlots(
   }
 
   for (const el of doc.querySelectorAll<HTMLElement>(SESSION_LINK_SELECTOR)) {
-    const sessionTarget = extensionCardSessionLinkId(el.getAttribute("data-joko-session-link") ?? "")
-      ?? (!el.hasAttribute("data-joko-action") ? extensionCardSessionLinkId(el.getAttribute("data-joko-link") ?? "") : null);
+    const sessionTarget = extensionCardSessionTarget(el);
     if (!sessionTarget) continue;
     el.style.cursor = "pointer";
     el.setAttribute("role", "link");

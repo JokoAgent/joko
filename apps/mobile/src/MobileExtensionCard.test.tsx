@@ -111,6 +111,40 @@ async function render(api: ReturnType<typeof apiFixture>, ownerKey = "owner", va
 }
 function poster() { const props = [...native.documents.values()].filter(props => props.injectedJavaScript?.includes("var id=" )).at(-1)!; return { props, id: Number(/var id=(\d+)/u.exec(props.injectedJavaScript)![1]) }; }
 async function message(props: Record<string, any>, id: number, input: object) { await act(async () => props.onMessage({ nativeEvent: { data: JSON.stringify({ id, ...input }) } })); }
+it("routes current card links internally, without executing the button or opening an external URL", async () => {
+  const value = card("subject", '<button data-joko-action="run" data-joko-session-link="joko://session/same?device=other">Open task</button>'
+    + '<a data-joko-link="joko://session/same">Current</a>');
+  const api = apiFixture(value), openSession = vi.fn(() => true);
+  const show = (ownerKey: string) => act(async () => root.render(
+    <MobileExtensionCardsProvider ownerKey={ownerKey} bind={() => api as unknown as MobileExtensionCardApi} openSession={openSession}>
+      <MobileExtensionCard card={value} colors={colors} locale="en" enabled readOnly={false} />
+    </MobileExtensionCardsProvider>));
+  await show("source");
+  const { props, id } = poster();
+  const document = new DOMParser().parseFromString(props.source.html, "text/html");
+  const intercept = vi.spyOn(document, "addEventListener");
+  const postMessage = vi.fn();
+  runInNewContext(props.injectedJavaScript, { document, window: { ReactNativeWebView: { postMessage } } });
+  const click = intercept.mock.calls.find(([type]) => type === "click")![1] as EventListener;
+  const press = async (selector: string) => {
+    click.call(document, { isTrusted: true, target: document.querySelector(selector), preventDefault() {} } as unknown as Event);
+    const payload = JSON.parse(postMessage.mock.calls.at(-1)![0]);
+    expect(payload.action).toBeNull();
+    await message(props, id, payload);
+  };
+  await press("[data-joko-session-link]");
+  expect(openSession).toHaveBeenLastCalledWith("task", { sessionId: "same", serverId: "other" });
+  await press("a");
+  expect(openSession).toHaveBeenLastCalledWith("task", { sessionId: "same" });
+  await message(props, id, { type: "action", link: "joko://session/undeclared" });
+  native.state = "background";
+  await press("a");
+  native.state = "active";
+  await show("replacement");
+  await press("a");
+  expect(openSession).toHaveBeenCalledTimes(2);
+  expect(api.dispatch).not.toHaveBeenCalled();
+});
 it("updates the mail countdown in the mobile poster and dispatches Undo from the original card", async () => {
   const key = "11111111-1111-4111-8111-111111111111";
   let now = Date.UTC(2026, 11, 15, 12);

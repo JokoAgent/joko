@@ -1,7 +1,7 @@
 import type { MobileState } from "./mobile-client";
 import type { MobileHomeSearchMatch } from "./home-navigation";
 import { timelineRows } from "./timeline";
-import { taskLinkSourceProfileId } from "@joko/contracts";
+import { taskLinkSourceProfileId, type ExtensionCardSessionTarget } from "@joko/contracts";
 
 export const mobileNativeIntentMaximumCharacters = 4_096;
 export const mobileNativeIntentIdentityMaximumCharacters = 256;
@@ -152,6 +152,21 @@ export function parseMobileNativeIntent(value: unknown): MobileNativeIntent | un
 }
 
 /** Build the public task handoff using only its public node identity when known. */
+export function mobileExtensionCardTaskLink(
+  target: ExtensionCardSessionTarget,
+  activeProfileId: string | undefined,
+  saved: readonly { readonly profileId: string; readonly serverId: string }[]
+): string | undefined {
+  if (!activeProfileId) return;
+  const profileId = taskLinkSourceProfileId(saved, activeProfileId, undefined, target.serverId);
+  const serverId = saved.find(source => source.profileId === profileId)?.serverId;
+  if (!profileId || !serverId || !boundedIdentity(profileId) || !boundedIdentity(serverId)) return;
+  const url = buildMobileTaskDeepLink(target.sessionId, serverId) + "&profile=" + encodeURIComponent(profileId);
+  const intent = parseMobileNativeIntent(url);
+  return intent?.kind === "session" && intent.profileId === profileId && intent.serverId === serverId
+    && intent.sessionId === target.sessionId ? url : undefined;
+}
+
 export function buildMobileTaskDeepLink(sessionId: string, serverId?: string): string {
   return buildMobileSessionDeepLink({ sessionId, ...(serverId === undefined ? {} : { serverId }) });
 }

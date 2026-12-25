@@ -33,6 +33,49 @@ function apiFixture() {
   return { formScope, get: vi.fn(async () => create(ExtensionCardServiceGetResponseSchema, { card: card(), interactive: true })),
     dispatch: vi.fn(async () => ({ accepted: true })), authorizeLink: vi.fn(async () => ({ authorized: true })) } as unknown as ExtensionCardApi & { get: ReturnType<typeof vi.fn>; dispatch: ReturnType<typeof vi.fn> };
 }
+it("keeps the task source for keyboard and separate activations, refusing missing or ambiguous sources", async () => {
+  const f = mount(), api = apiFixture(), owner = controller(api);
+  const remote = vi.fn(async () => {}), navigate = vi.fn();
+  const saved = [{ id: "owner", serverId: "one" }, { id: "other", serverId: "two" }];
+  Object.assign(owner.state, { profiles: saved });
+  Object.assign(owner, { openMachineSession: remote, navigate });
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  const value = create(ExtensionCardSchema, { ...card(), html:
+    '<button data-joko-action="run" data-joko-session-link="joko://session/same?server=two">Remote</button>'
+    + '<a data-joko-link="joko://session/same">Local</a>'
+    + '<button data-joko-action="danger">Act</button>' });
+  api.get.mockResolvedValue(create(ExtensionCardServiceGetResponseSchema, { card: value, interactive: true }));
+  try {
+    await act(async () => f.root.render(<ExtensionCardTimelineProvider controller={owner}>
+      <ExtensionCard card={value} t={t} />
+    </ExtensionCardTimelineProvider>));
+    const frame = f.element.querySelector("iframe")!, doc = frame.contentDocument!;
+    doc.open(); doc.write(frame.getAttribute("srcdoc")!); doc.close();
+    const intercept = vi.spyOn(doc, "addEventListener");
+    await act(async () => frame.dispatchEvent(new Event("load")));
+    const activate = (type: string, selector: string, extra: object = {}) => act(async () => {
+      const listener = intercept.mock.calls.find(([name]) => name === type)![1] as EventListener;
+      listener.call(doc, { type, target: doc.querySelector(selector), isTrusted: true, preventDefault() {}, ...extra } as unknown as Event);
+    });
+    await activate("keydown", "button", { key: "Enter" });
+    expect(remote).toHaveBeenCalledWith("other", "same", expect.objectContaining({ serverId: "two" }));
+    await activate("auxclick", "button", { button: 1 });
+    expect(open).toHaveBeenCalledWith(expect.stringContaining("other"), "_blank", "noopener,noreferrer");
+    await activate("click", "a", { ctrlKey: true });
+    expect(open).toHaveBeenLastCalledWith(expect.stringContaining("owner"), "_blank", "noopener,noreferrer");
+    await activate("auxclick", "button:last-child", { button: 1 });
+    saved.push({ id: "duplicate", serverId: "two" });
+    await activate("click", "button");
+    saved.splice(1);
+    await activate("click", "button");
+    expect(remote).toHaveBeenCalledOnce();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(api.dispatch).not.toHaveBeenCalled();
+    expect(owner.openHttpLink).not.toHaveBeenCalled();
+  } finally { open.mockRestore(); }
+});
+
 it("opens a single task shortcut directly, presents several by keyboard and drops inactive owners", async () => {
   vi.useFakeTimers();
   const f = mount(), api = apiFixture(), owner = new AbortController();

@@ -8,6 +8,7 @@ import {
   MobileExternalIntentFence,
   buildMobileMessageDeepLink,
   buildMobileTaskDeepLink,
+  mobileExtensionCardTaskLink,
   executeMobileNativeIntent,
   isMobileIncomingShareUrl,
   installMobileNativeIntentLinking,
@@ -25,6 +26,17 @@ import {
 import { parseMobileNotificationResponseIntent } from "./mobile-notification-intent";
 
 describe("mobile public native intents", () => {
+  it("binds internal card navigation to the saved source even when tasks share an ID", () => {
+    const saved = [{ profileId: "source", serverId: "east" }, { profileId: "other", serverId: "west" }];
+    const link = (serverId?: string, sources = saved) => mobileExtensionCardTaskLink(
+      { sessionId: "same", ...(serverId && { serverId }) }, "source", sources);
+    expect(parseMobileNativeIntent(link())).toEqual({ kind: "session", sessionId: "same", profileId: "source", serverId: "east" });
+    expect(parseMobileNativeIntent(link("west"))).toEqual({ kind: "session", sessionId: "same", profileId: "other", serverId: "west" });
+    expect(link("gone")).toBeUndefined();
+    expect(link("west", [...saved, { profileId: "again", serverId: "west" }])).toBeUndefined();
+    expect(link(undefined, [saved[1]!])).toBeUndefined();
+  });
+
   it("round-trips an exact public source without a local profile, address or credential", () => {
     const task = buildMobileTaskDeepLink("task", "node / 一");
     const message = buildMobileMessageDeepLink("task", "message", "event", "node / 一");
