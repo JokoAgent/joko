@@ -28,7 +28,8 @@
   margin-inline-start: auto;
 }
 
-.extension-host-slot[data-position="sidebar.navigation"] {
+.extension-host-slot[data-position="sidebar.navigation"],
+.extension-host-slot[data-position="sidebar.section"] {
   padding: 4px 8px;
 }
 

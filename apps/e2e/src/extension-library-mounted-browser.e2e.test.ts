@@ -83,7 +83,8 @@ describe("mounted Extension Library main-view bridge", () => {
     await mutate({ case: "completeExtensionSetup", value: { extensionId, expectedRevision: binding.revision, attemptId } });
     binding = await getExtension();
     const currentRequest = { ...request, expectedRevision: binding.revision };
-    expect(binding.hostUi?.contributions.map(item => item.contributionId)).toEqual(["task-inspection", "connected"]);
+    expect(binding.hostUi?.contributions.map(item => item.contributionId))
+      .toEqual(["task-inspection", "connected", "task-menu-page", "settings-page", "sidebar-page"]);
     await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, sessionId: "unknown-task" }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(owner.clients.extension.openExtensionHostUi({
@@ -124,6 +125,27 @@ describe("mounted Extension Library main-view bridge", () => {
     const commandTask = commandView.frameLocator("iframe[title='Task controls']").locator("#original-task");
     await waitFor(() => commandTask.textContent(), text => text === sessionId, "scoped command in the original plugin page");
     await commandView.getByRole("button", { name: "Close", exact: true }).click();
+    const sessionMenu = page.locator("details.session-header-menu");
+    await sessionMenu.getByLabel("Actions for Original plugin task").click();
+    await sessionMenu.getByRole("menuitem", { name: "Inspect this task from its menu", exact: true }).click();
+    const menuView = page.getByRole("dialog", { name: "Inspect this task from its menu", exact: true });
+    const menuTask = menuView.frameLocator("iframe[title='Task controls']").locator("#original-task");
+    await waitFor(() => menuTask.textContent(), text => text === sessionId, "scoped page from the task menu");
+    await menuView.getByRole("button", { name: "Close", exact: true }).click();
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(fixture.baseUrl + "/#/settings/tools");
+    const settingsSlot = page.locator('[data-position="settings.section"]');
+    await settingsSlot.getByRole("button", { name: "Open package settings" }).click();
+    const settingsPage = settingsSlot.frameLocator("iframe[title='Package settings']").locator("#package-settings");
+    await waitFor(() => settingsPage.textContent(), text => text === "Approved package settings", "declared page inside Settings");
+    expect(await settingsPage.evaluate(() => "joko" in window)).toBe(false);
+    await page.goto(fixture.baseUrl + "/#/tasks/" + sessionId);
+    const sidebarSlot = page.locator('[data-position="sidebar.section"]');
+    await sidebarSlot.getByRole("button", { name: "Open package section" }).click();
+    await sidebarSlot.frameLocator("iframe[title='Package settings']").getByText("Approved package settings", { exact: true }).waitFor();
+    await control.click();
+    await waitFor(() => task.textContent(), text => text === sessionId, "original composer control after remount");
     await control.focus();
     await page.keyboard.press("Control+Shift+Y");
     await waitFor(() => commandTask.textContent(), text => text === sessionId, "conflict-free plugin shortcut");
@@ -132,6 +154,7 @@ describe("mounted Extension Library main-view bridge", () => {
     await companion.waitFor({ state: "detached" });
     await task.waitFor({ state: "detached" });
     await commandView.waitFor({ state: "hidden" });
+    await sidebarSlot.waitFor({ state: "detached" });
     expect(page.url()).toContain(`#/tasks/${sessionId}`);
     await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, expectedRevision: (await getExtension()).revision }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });

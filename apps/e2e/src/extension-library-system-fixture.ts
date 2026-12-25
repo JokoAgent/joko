@@ -331,11 +331,15 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
             ...(hostUi && { hostUi: {
               views: [
                 { id: "task-view", title: "Task controls", html: "host/task/index.html", scope: "task" },
-                { id: "pet", title: "Test companion", html: "host/pet/index.html" }
+                { id: "pet", title: "Test companion", html: "host/pet/index.html" },
+                { id: "options", title: "Package settings", html: "host/options/index.html" }
               ],
               contributions: [
                 { id: "task-inspection", title: "Inspect this task", position: "composer.header", view: "task-view", inline: true },
-                { id: "connected", title: "Plugin connected", position: "statusbar.trailing", kind: "status" }
+                { id: "connected", title: "Plugin connected", position: "statusbar.trailing", kind: "status" },
+                { id: "task-menu-page", title: "Inspect this task from its menu", position: "session.menu", view: "task-view" },
+                { id: "settings-page", title: "Open package settings", position: "settings.section", view: "options" },
+                { id: "sidebar-page", title: "Open package section", position: "sidebar.section", view: "options" }
               ],
               commands: [
                 { id: "inspect-current-task", title: "Inspect task from command palette", view: "task-view", shortcut: "Mod+Shift+Y" },
@@ -371,10 +375,12 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
   ]);
   if (hostUi) {
     const task = join(packageDirectory, "host", "task"), pet = join(packageDirectory, "host", "pet");
-    await Promise.all([mkdir(task, { recursive: true }), mkdir(pet, { recursive: true })]);
+    const settings = join(packageDirectory, "host", "options");
+    await Promise.all([mkdir(task, { recursive: true }), mkdir(pet, { recursive: true }), mkdir(settings, { recursive: true })]);
     await Promise.all([
       writeFile(join(task, "index.html"), '<script defer src="main.js"></script><output id="original-task"></output>'),
       writeFile(join(task, "main.js"), 'document.querySelector("output").value = window.joko?.taskContext?.sessionId ?? "missing";'),
+      writeFile(join(settings, "index.html"), '<output id="package-settings">Approved package settings</output>'),
       writeFile(join(pet, "index.html"), '<script defer src="main.js"></script><output id="pet-event">ready</output>'),
       writeFile(join(pet, "main.js"), [
         'window.addEventListener("message", event => {',

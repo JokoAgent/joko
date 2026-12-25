@@ -5,9 +5,12 @@ export const EXTENSION_HOST_UI_POSITIONS = [
   "composer.header",
   "composer.toolbar",
   "session.header",
+  "session.menu",
+  "settings.section",
   "statusbar",
   "statusbar.trailing",
-  "sidebar.navigation"
+  "sidebar.navigation",
+  "sidebar.section"
 ] as const;
 
 export type ExtensionHostUiPosition = typeof EXTENSION_HOST_UI_POSITIONS[number];

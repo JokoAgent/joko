@@ -59,9 +59,9 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
   }, [active, owner, selected]);
   return <HostUiContext.Provider value={{ controller, owner, session, entries, selected: selection, select }}>
     {children}
-    {selection && choice && selectedExtension && !choice.inline && <Modal open showClose title={choice.title} onClose={close}
+    {selection && choice && selectedExtension && !opensInline(choice) && <Modal open showClose title={choice.title} onClose={close}
       closeLabel={t("common.close")} size="large">
-      <HostPage key={selection.contributionId} controller={controller} extension={selectedExtension} sessionId={sessionId}
+      <HostPage key={selection.contributionId} controller={controller} extension={selectedExtension} session={session}
         placement={{ kind: "contribution", id: selection.contributionId }} dismiss={close} t={t} />
     </Modal>}
   </HostUiContext.Provider>;
@@ -72,7 +72,15 @@ function approvedHostUi(entry: ExtensionCatalogEntryView): entry is CatalogItem 
     && (entry.installState === "installed" || entry.installState === "updateAvailable") && entry.setup.state === "ready";
 }
 
-export function ExtensionHostUiSlot({ position, t }: { readonly position: ExtensionHostUiPosition; readonly t: Translator }) {
+function opensInline(item: Contribution): boolean {
+  return item.inline || item.position === "sidebar.section" || item.position === "settings.section";
+}
+
+export function ExtensionHostUiSlot({ position, t, onInvoke }: {
+  readonly position: ExtensionHostUiPosition;
+  readonly t: Translator;
+  readonly onInvoke?: () => void;
+}) {
   const scope = useContext(HostUiContext);
   if (!scope) return null;
   const { controller, entries, owner, session, selected, select } = scope;
@@ -82,35 +90,45 @@ export function ExtensionHostUiSlot({ position, t }: { readonly position: Extens
   if (!controls.length) return null;
   const selectedControl = controls.find(({ extension, item }) => selected?.extensionId === extension.id
     && selected.revision === extension.revision && selected.contributionId === item.contributionId);
+  const activation = (extension: CatalogItem, item: Contribution, open: boolean) => {
+    onInvoke?.();
+    select(open ? undefined : { owner, extensionId: extension.id, revision: extension.revision, contributionId: item.contributionId });
+  };
+  if (position === "session.menu") return <>
+    {controls.map(({ extension, item }) => <button key={`${extension.id}:${item.contributionId}`} type="button" role="menuitem"
+      aria-haspopup="dialog" title={extension.name} onClick={() => activation(extension, item, false)}>{item.title}</button>)}
+  </>;
   return <div className="extension-host-slot" data-position={position}>
     <div className="extension-host-slot__controls">
       {controls.map(({ extension, item }) => {
         const key = `${extension.id}:${item.contributionId}`;
         if (item.status) return <Pill key={key} title={extension.name}>{item.title}</Pill>;
         const open = selectedControl?.extension.id === extension.id && selectedControl.item.contributionId === item.contributionId;
+        const inline = opensInline(item);
         return <Button key={key} tone="ghost" type="button" title={extension.name}
-          aria-expanded={item.inline ? open : undefined} aria-haspopup={item.inline ? undefined : "dialog"}
-          onClick={() => select(open ? undefined : { owner, extensionId: extension.id, revision: extension.revision, contributionId: item.contributionId })}>
+          aria-expanded={inline ? open : undefined} aria-haspopup={inline ? undefined : "dialog"}
+          onClick={() => activation(extension, item, open)}>
           {item.title}
         </Button>;
       })}
     </div>
-    {selectedControl?.item.inline && <HostPage key={`${owner}:${selected?.extensionId}:${selected?.contributionId}`}
-      controller={controller} extension={selectedControl.extension} sessionId={session?.id}
+    {selectedControl && opensInline(selectedControl.item) && <HostPage key={`${owner}:${selected?.extensionId}:${selected?.contributionId}`}
+      controller={controller} extension={selectedControl.extension} session={session}
       placement={{ kind: "contribution", id: selectedControl.item.contributionId }} dismiss={() => select(undefined)} t={t} />}
   </div>;
 }
 
-function HostPage({ controller, extension, sessionId, placement, dismiss, t }: {
+function HostPage({ controller, extension, session, placement, dismiss, t }: {
   readonly controller: AppController;
   readonly extension: CatalogItem;
-  readonly sessionId?: string;
+  readonly session?: SessionView;
   readonly placement: ExtensionHostUiOpenView;
   readonly dismiss: () => void;
   readonly t: Translator;
 }) {
   return <ExtensionMainViewPage controller={controller} extensionId={extension.id} hostRevision={extension.revision} hostUi={placement}
-    taskSessionId={sessionId} t={t} embedded navigationOpen onOpenNavigation={dismiss} onOpenIndependent={dismiss} onDismissHostUi={dismiss} />;
+    taskSessionId={session?.id} hostUiSessionGeneration={session?.generation}
+    t={t} embedded navigationOpen onOpenNavigation={dismiss} onOpenIndependent={dismiss} onDismissHostUi={dismiss} />;
 }
 
 export function ExtensionComposerPet({ t }: { readonly t: Translator }) {
@@ -143,7 +161,8 @@ function ComposerPet({ controller, extension, pet, session, t }: {
   } as CSSProperties;
   return <div className="extension-host-pet" ref={petRoot} style={style}>
     <ExtensionMainViewPage controller={controller} extensionId={extension.id} hostRevision={extension.revision} hostUi={PET_PLACEMENT}
-      taskSessionId={session.id} t={t} embedded navigationOpen onOpenNavigation={() => undefined} onOpenIndependent={() => undefined}
+      taskSessionId={session.id} hostUiSessionGeneration={session.generation}
+      t={t} embedded navigationOpen onOpenNavigation={() => undefined} onOpenIndependent={() => undefined}
       petActivity={activity} petEvent={signal} onPetReady={setReady} />
     {ready && <button className="extension-host-pet__target" type="button" aria-label={pet.title}
       aria-haspopup={pet.menu.length ? "dialog" : undefined} style={{ clipPath: hitArea }}

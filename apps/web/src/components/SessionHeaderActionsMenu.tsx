@@ -31,6 +31,7 @@ import { TipSummary } from "./ui.js";
 import { CodeHostTaskPullRequest, type CodeHostLoginOwner } from "./CodeHostPullRequestLogin.js";
 import { TaskTagDot, taskTagDisplayName } from "./TaskTags.js";
 import { peerWorktreeArchiveBlocker } from "../worktree-removal-preflight.js";
+import { ExtensionHostUiSlot } from "./ExtensionHostUi.js";
 
 export interface SessionHeaderActionsMenuProps {
   readonly guestOnly?: boolean;
@@ -272,6 +273,10 @@ export function SessionHeaderActionsMenu({
           </button>
         </>}
       </> : <>
+        <ExtensionHostUiSlot position="session.menu" t={t} onInvoke={() => {
+          close();
+          detailsRef.current?.querySelector("summary")?.focus({ preventScroll: true });
+        }} />
         {onSharing !== undefined && <button data-task-sharing-manage type="button" role="menuitem" onClick={() => run(onSharing)}><ExternalLink aria-hidden="true" />{t("taskSharing.manage")}</button>}
         {memorySearch && <button type="button" role="menuitem" onClick={() => run(memorySearch.open)}><BookOpen aria-hidden />{memorySearch.label}</button>}
         {!session.archived && <button type="button" role="menuitem" onClick={() => run(onPin)}>

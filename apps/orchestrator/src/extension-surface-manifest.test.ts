@@ -27,6 +27,7 @@ describe("Extension surface manifest", () => {
       { views, contributions: [{ ...contribution, view: "another-plugin" }] },
       { views, contributions: [{ ...contribution, view: "companion" }] },
       { views, contributions: [contribution, contribution] },
+      { views, contributions: [{ id: "settings", position: "settings.section", title: "Settings", view: "review" }] },
       { views, commands: [{ ...command, view: "other-package" }] },
       { views, commands: [{ ...command, shortcut: "Mod+Ctrl+Y" }] },
       { views, commands: [{ ...command, shortcut: "Shift+Y" }] },

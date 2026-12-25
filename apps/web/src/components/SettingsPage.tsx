@@ -1,6 +1,7 @@
 import { modelSelectionAliases } from "../model-selection-alias.js";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
+import { ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
 import { PiReleaseSettings } from "./PiReleaseSettings.js";
 import { LocalBackendRuntimeSetup } from "./LocalBackendRuntimeSetup.js";
 import { SetupMigrationSettings } from "./SetupMigrationSettings.js";
@@ -376,6 +377,9 @@ export function SettingsPage({ controller, snapshot, activeTargetId, returnRoute
             {section === "connections" && <><SettingsHeading title={t("settings.connections")} body={t("settings.connectionsBody")} />{desktopRemoteDesktopApi() !== undefined && <SettingsPageSection id="remoteDesktop"><SettingsSectionHeading title={t("settings.remoteDesktop.title")} body={t("settings.remoteDesktop.body")} /><DesktopRemoteDesktopSettings t={t} /></SettingsPageSection>}<SettingsPageSection id="connections"><ConnectionSettings controller={controller} snapshot={snapshot} locale={locale} t={t} runAction={runAction} showHeading={false} /></SettingsPageSection><SettingsPageSection id="remoteHosts"><RemoteHostsSettings controller={controller} snapshot={snapshot} activeTargetId={activeTargetId} runAction={runAction} t={t} /></SettingsPageSection><div className="settings-page-section"><SshKeySettings controller={controller} t={t} /></div></>}
             {section === "providers" && <SettingsPageSection id="providers"><ProviderSettings key={searchEntry === undefined ? subsection : `${searchEntry.id}:${searchActivation}`} controller={controller} snapshot={snapshot} runAction={runAction} onSuccess={showSuccess} initialView={searchEntry?.providerView ?? (subsection === "credentials" ? "credentials" : undefined)} t={t} /></SettingsPageSection>}
             {section === "tools" && <><SettingsHeading title={t("settings.toolPolicies.nav")} body={t("settings.toolsBody")} /><SettingsPageSection id="tools"><SettingsSectionHeading title={t("settings.toolPolicies.title")} body={t("settings.toolPolicies.body")} /><ToolPolicySettings controller={controller} snapshot={snapshot} activeTargetId={activeTargetId} runAction={runAction} showHeading={false} t={t} /></SettingsPageSection><SettingsPageSection id="mcp"><McpSettings controller={controller} snapshot={snapshot} runAction={runAction} t={t} /></SettingsPageSection></>}
+            {section === "tools" && <ExtensionHostUiScope controller={controller} t={t}>
+              <ExtensionHostUiSlot position="settings.section" t={t} />
+            </ExtensionHostUiScope>}
             {section === "automation" && <SettingsPageSection id="automation"><AutomationSettings controller={controller} snapshot={snapshot} activeTargetId={activeTargetId} runAction={runAction} onSuccess={showSuccess} t={t} /></SettingsPageSection>}
             {section === "import" && <SettingsPageSection id="import">
               <TaskImportSettings controller={controller} snapshot={snapshot} onImportPortable={onImportPortableSession}

@@ -14098,7 +14098,9 @@ function requireExtensionMainViewAuthority(
       throw new ConnectError("The plugin host placement is not authorized.", Code.PermissionDenied);
     }
     const position = hostPlacement.kind === "contribution" ? hostUi?.contributions.find(item => item.id === hostPlacement.id)?.position : undefined;
-    if (taskSessionId === undefined && (hostView.scope === "task" || hostPlacement.kind !== "command" && position !== "sidebar.navigation")) {
+    const globalPlacement = hostPlacement.kind === "command" || position === "sidebar.navigation"
+      || position === "sidebar.section" || position === "settings.section";
+    if (taskSessionId === undefined && (hostView.scope === "task" || !globalPlacement)) {
       throw new ConnectError("The plugin host placement needs its original task.", Code.PermissionDenied);
     }
   }

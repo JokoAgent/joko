@@ -2686,6 +2686,11 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
         {!searchPopupOpen && props.partnerController && <ExtensionHostUiScope controller={props.partnerController} t={t}>
           <ExtensionHostUiSlot position="sidebar.navigation" t={t} />
         </ExtensionHostUiScope>}
+        {!searchPopupOpen && props.partnerController && <ExtensionHostUiScope controller={props.partnerController} t={t}
+          session={route.kind === "session" ? props.partnerController.state.snapshot.sessions.find(session =>
+            session.id === route.sessionId && !session.pairedWorkerOrigin && !session.derivationOrigin?.sideChat) : undefined}>
+          <ExtensionHostUiSlot position="sidebar.section" t={t} />
+        </ExtensionHostUiScope>}
         {!searchPopupOpen && sidebarExtensions.length > 0 && <section className="sidebar-extension-shortcuts" aria-label={t("extensions.sidebar")}>
           <h2>{t("extensions.sidebar")}</h2>
           {sidebarExtensions.map((extension) => <button

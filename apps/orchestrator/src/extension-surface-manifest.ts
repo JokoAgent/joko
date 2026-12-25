@@ -656,7 +656,8 @@ export function parseExtensionHostUi(value: unknown): ExtensionHostUiDescriptor 
       }
     } else if (item.kind !== undefined && item.kind !== "button" || !view
       || item.inline !== undefined && (item.inline !== true || view.scope !== "task"
-        || item.position !== "composer.header" && item.position !== "composer.toolbar")) {
+        || item.position !== "composer.header" && item.position !== "composer.toolbar")
+      || item.position === "settings.section" && view.scope !== "global") {
       throw new Error("Extension contribution must open a declared view. Inline views require a task composer.");
     }
     return { id: item.id, title: requireTitle(item.title), position: item.position, ...(view === undefined ? { kind: "status" as const } : { view: view.id }),
