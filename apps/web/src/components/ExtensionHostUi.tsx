@@ -9,7 +9,13 @@ import "./extension-host-ui.css";
 
 type Contribution = ExtensionHostUiView["contributions"][number];
 type CatalogItem = ExtensionCatalogEntryView & { readonly hostUi: ExtensionHostUiView };
-type Selection = { readonly owner: string; readonly extensionId: string; readonly revision: bigint; readonly contributionId: string };
+type Selection = {
+  readonly owner: string;
+  readonly extensionId: string;
+  readonly revision: bigint;
+  readonly contributionId: string;
+  readonly document: Document;
+};
 const PET_PLACEMENT = { kind: "composerPet" } as const;
 
 const HostUiContext = createContext<{
@@ -60,8 +66,9 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, t, c
   return <HostUiContext.Provider value={{ controller, owner, session, entries, selected: selection, select }}>
     {children}
     {selection && choice && selectedExtension && !opensInline(choice) && <Modal open showClose title={choice.title} onClose={close}
+      ownerDocument={selection.document}
       closeLabel={t("common.close")} size="large">
-      <HostPage key={selection.contributionId} controller={controller} extension={selectedExtension} session={session}
+      <HostPage key={selection.contributionId} controller={controller} extension={selectedExtension} session={session} ownerDocument={selection.document}
         placement={{ kind: "contribution", id: selection.contributionId }} dismiss={close} t={t} />
     </Modal>}
   </HostUiContext.Provider>;
@@ -90,13 +97,14 @@ export function ExtensionHostUiSlot({ position, t, onInvoke }: {
   if (!controls.length) return null;
   const selectedControl = controls.find(({ extension, item }) => selected?.extensionId === extension.id
     && selected.revision === extension.revision && selected.contributionId === item.contributionId);
-  const activation = (extension: CatalogItem, item: Contribution, open: boolean) => {
+  const activation = (extension: CatalogItem, item: Contribution, open: boolean, document: Document) => {
     onInvoke?.();
-    select(open ? undefined : { owner, extensionId: extension.id, revision: extension.revision, contributionId: item.contributionId });
+    select(open ? undefined : { owner, extensionId: extension.id, revision: extension.revision, contributionId: item.contributionId, document });
   };
   if (position === "session.menu") return <>
     {controls.map(({ extension, item }) => <button key={`${extension.id}:${item.contributionId}`} type="button" role="menuitem"
-      aria-haspopup="dialog" title={extension.name} onClick={() => activation(extension, item, false)}>{item.title}</button>)}
+      aria-haspopup="dialog" title={extension.name}
+      onClick={event => activation(extension, item, false, event.currentTarget.ownerDocument)}>{item.title}</button>)}
   </>;
   return <div className="extension-host-slot" data-position={position}>
     <div className="extension-host-slot__controls">
@@ -107,27 +115,28 @@ export function ExtensionHostUiSlot({ position, t, onInvoke }: {
         const inline = opensInline(item);
         return <Button key={key} tone="ghost" type="button" title={extension.name}
           aria-expanded={inline ? open : undefined} aria-haspopup={inline ? undefined : "dialog"}
-          onClick={() => activation(extension, item, open)}>
+          onClick={event => activation(extension, item, open, event.currentTarget.ownerDocument)}>
           {item.title}
         </Button>;
       })}
     </div>
-    {selectedControl && opensInline(selectedControl.item) && <HostPage key={`${owner}:${selected?.extensionId}:${selected?.contributionId}`}
-      controller={controller} extension={selectedControl.extension} session={session}
+    {selected && selectedControl && opensInline(selectedControl.item) && <HostPage key={`${owner}:${selected.extensionId}:${selected.contributionId}`}
+      controller={controller} extension={selectedControl.extension} session={session} ownerDocument={selected.document}
       placement={{ kind: "contribution", id: selectedControl.item.contributionId }} dismiss={() => select(undefined)} t={t} />}
   </div>;
 }
 
-function HostPage({ controller, extension, session, placement, dismiss, t }: {
+function HostPage({ controller, extension, session, ownerDocument, placement, dismiss, t }: {
   readonly controller: AppController;
   readonly extension: CatalogItem;
   readonly session?: SessionView;
+  readonly ownerDocument: Document;
   readonly placement: ExtensionHostUiOpenView;
   readonly dismiss: () => void;
   readonly t: Translator;
 }) {
   return <ExtensionMainViewPage controller={controller} extensionId={extension.id} hostRevision={extension.revision} hostUi={placement}
-    taskSessionId={session?.id} hostUiSessionGeneration={session?.generation}
+    taskSessionId={session?.id} hostUiSessionGeneration={session?.generation} ownerDocument={ownerDocument}
     t={t} embedded navigationOpen onOpenNavigation={dismiss} onOpenIndependent={dismiss} onDismissHostUi={dismiss} />;
 }
 
@@ -151,7 +160,7 @@ function ComposerPet({ controller, extension, pet, session, t }: {
   const [ratio, setRatio] = useState(0.28);
   const [signal, setSignal] = useState<{ kind: "tap" | "menu"; itemId?: string }>();
   const press = useRef<{ pointerId: number; x: number; original: number; moved: boolean } | undefined>(undefined);
-  const petRoot = useRef<HTMLDivElement>(null);
+  const [petRoot, setPetRoot] = useState<HTMLDivElement | null>(null);
   const activity = session.state === "waiting" ? "waiting" : session.state === "error" ? "failed"
     : session.state === "running" || session.state === "retrying" ? "running" : "idle";
   const hitArea = pet.hitArea.length ? `polygon(${pet.hitArea.map(point => `${point.x}px ${point.y}px`).join(",")})` : undefined;
@@ -159,11 +168,11 @@ function ComposerPet({ controller, extension, pet, session, t }: {
     "--pet-width": `${pet.width}px`, "--pet-height": `${pet.height}px`, "--pet-overhang": `${pet.overhang}px`,
     left: `calc(${ratio * 100}% - ${ratio * pet.width}px)`
   } as CSSProperties;
-  return <div className="extension-host-pet" ref={petRoot} style={style}>
-    <ExtensionMainViewPage controller={controller} extensionId={extension.id} hostRevision={extension.revision} hostUi={PET_PLACEMENT}
+  return <div className="extension-host-pet" ref={setPetRoot} style={style}>
+    {petRoot && <ExtensionMainViewPage controller={controller} extensionId={extension.id} hostRevision={extension.revision} hostUi={PET_PLACEMENT}
       taskSessionId={session.id} hostUiSessionGeneration={session.generation}
-      t={t} embedded navigationOpen onOpenNavigation={() => undefined} onOpenIndependent={() => undefined}
-      petActivity={activity} petEvent={signal} onPetReady={setReady} />
+      t={t} ownerDocument={petRoot.ownerDocument} embedded navigationOpen onOpenNavigation={() => undefined} onOpenIndependent={() => undefined}
+      petActivity={activity} petEvent={signal} onPetReady={setReady} />}
     {ready && <button className="extension-host-pet__target" type="button" aria-label={pet.title}
       aria-haspopup={pet.menu.length ? "dialog" : undefined} style={{ clipPath: hitArea }}
       onPointerDown={event => {
@@ -173,11 +182,11 @@ function ComposerPet({ controller, extension, pet, session, t }: {
       }}
       onPointerMove={event => {
         const start = press.current;
-        if (!start || start.pointerId !== event.pointerId || !petRoot.current?.parentElement) return;
+        if (!start || start.pointerId !== event.pointerId || !petRoot?.parentElement) return;
         const shift = event.clientX - start.x;
         if (Math.abs(shift) > 4) start.moved = true;
         if (!start.moved) return;
-        const space = Math.max(1, petRoot.current.parentElement.clientWidth - pet.width);
+        const space = Math.max(1, petRoot.parentElement.clientWidth - pet.width);
         setRatio(Math.min(1, Math.max(0, start.original + shift / space)));
       }}
       onPointerCancel={() => { press.current = undefined; }}
@@ -190,7 +199,8 @@ function ComposerPet({ controller, extension, pet, session, t }: {
       }}
       onContextMenu={event => { if (pet.menu.length) { event.preventDefault(); setMenu(true); } }}
     />}
-    {ready && menu && <Modal open showClose title={pet.title} closeLabel={t("common.close")} onClose={() => setMenu(false)} size="small">
+    {ready && menu && <Modal open showClose title={pet.title} closeLabel={t("common.close")} onClose={() => setMenu(false)}
+      ownerDocument={petRoot?.ownerDocument} size="small">
       <div className="extension-host-slot__controls">
         {pet.menu.map(item => <Button key={item.itemId} type="button" onClick={() => {
           setSignal({ kind: "menu", itemId: item.itemId });

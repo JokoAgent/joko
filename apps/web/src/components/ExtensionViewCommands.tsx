@@ -120,7 +120,8 @@ export function useExtensionViewCommands(controller: AppController, connectionOw
 
   const picked = selected && selected.owner === owner && selectionCurrent(selected, controller) ? selected : undefined;
   const close = () => setSelected(undefined);
-  const modal = picked && <Modal open showClose title={picked.command.title} closeLabel={t("common.close")} onClose={close} size="large">
+  const modal = picked && <Modal open showClose title={picked.command.title} closeLabel={t("common.close")} onClose={close}
+    ownerDocument={document} size="large">
     <ExtensionMainViewPage key={`${picked.entry.id}:${picked.command.commandId}`} controller={controller} t={t}
       extensionId={picked.entry.id} hostRevision={picked.entry.revision} hostUi={{ kind: "command", id: picked.command.commandId }}
       taskSessionId={picked.task?.id} hostUiSessionGeneration={picked.task?.generation}

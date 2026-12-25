@@ -98,11 +98,14 @@ describe("mounted Extension Library main-view bridge", () => {
 
     browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
     const page = await browser.newPage({ locale: "en-US", viewport: { width: 390, height: 768 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(12_000);
     await pairLibraryBrowser(page, fixture, `#/tasks/${encodeURIComponent(sessionId)}`);
     const composer = page.locator(".composer");
     const control = composer.getByRole("button", { name: "Inspect this task" });
     await control.waitFor();
     await closeCompactNavigationDrawer(page);
+    const details = page.locator(".inspector-dock-layout").getByRole("button", { name: "Close details", exact: true }).first();
+    if (await details.isVisible()) await details.click();
     await control.click();
     const task = composer.frameLocator("iframe[title='Task controls']").locator("#original-task");
     await waitFor(() => task.textContent(), text => text === sessionId, "scoped task context in the installed plugin page");
