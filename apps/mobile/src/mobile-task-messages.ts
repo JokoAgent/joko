@@ -1044,7 +1044,7 @@ const mobileTaskMessageRows = [
   ["preview.audio", "Audio", "音频", "音訊", "音声", "오디오"],
   ["preview.videoTitle", "Video preview", "视频预览", "影片預覽", "動画プレビュー", "동영상 미리보기"],
   ["preview.audioTitle", "Audio preview", "音频预览", "音訊預覽", "音声プレビュー", "오디오 미리보기"],
-  ["preview.pdfFailure", "The PDF preview process stopped repeatedly. Close the preview and try again.", "PDF 预览进程多次停止。请关闭预览后重试。", "PDF 預覽程序多次停止。請關閉預覽後重試。", "PDF プレビュー処理が繰り返し停止しました。プレビューを閉じて再試行してください。", "PDF 미리보기 프로세스가 반복해서 중지되었습니다. 미리보기를 닫고 다시 시도하세요."],
+  ["preview.pdfFailure", "The PDF preview stopped repeatedly. Retry to reopen it.", "PDF 预览多次停止，请重试以重新打开。", "PDF 預覽多次停止，請重試以重新開啟。", "PDF プレビューが繰り返し停止しました。再試行して開き直してください。", "PDF 미리보기가 반복해서 중지되었습니다. 다시 시도해서 여세요."],
   ["preview.pdfError", "PDF preview failed", "PDF 预览失败", "PDF 預覽失敗", "PDF プレビューに失敗しました", "PDF 미리보기 실패"],
   ["preview.pdfLabel", "PDF viewer for {title}", "{title} 的 PDF 查看器", "{title} 的 PDF 檢視器", "{title} の PDF ビューアー", "{title}용 PDF 뷰어"],
   ["preview.pdfTitle", "PDF preview", "PDF 预览", "PDF 預覽", "PDF プレビュー", "PDF 미리보기"],

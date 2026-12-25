@@ -97,7 +97,7 @@ export function MobilePdfViewer({
     const handle = webViewRef.current;
     webViewRef.current = null;
     try { handle?.postMessage(buildMobilePdfViewerCommand(instanceId, { command: "dispose" })); } catch {}
-    handle?.stopLoading();
+    try { handle?.stopLoading(); } catch { /* The native process may already be gone. */ }
   }, [instanceId]);
 
   const attachWebView = useCallback((handle: MobilePdfWebViewHandle | null) => {
@@ -118,11 +118,24 @@ export function MobilePdfViewer({
     releaseRenderer: stopViewer,
     reportFailure: handleResourceFailure
   });
-  const source = useMemo(() => resource.rendererMounted ? ({ baseUrl: pdfViewerBaseUrl, html: buildMobilePdfViewerHtml({
-    instanceId, locale, title, background, surface, ink, muted, accent, border,
-    resumeAt: readingPosition.current?.position
-  }, pdfJsRuntime) }) : undefined, [accent, background, border, ink, instanceId, locale, muted, ownerKey,
+  const source = useMemo(() => {
+    if (!resource.rendererMounted) return undefined;
+    try {
+      return { baseUrl: pdfViewerBaseUrl, html: buildMobilePdfViewerHtml({
+        instanceId, locale, title, background, surface, ink, muted, accent, border,
+        resumeAt: readingPosition.current?.position
+      }, pdfJsRuntime) };
+    } catch { return undefined; }
+  }, [accent, background, border, ink, instanceId, locale, muted, ownerKey,
     resource.rendererGeneration, resource.rendererMounted, surface, title]);
+
+  const failRenderer = useCallback(() => {
+    if (resource.finishRenderer(resource.rendererToken)) emitFailure(undefined);
+  }, [emitFailure, resource.finishRenderer, resource.rendererToken]);
+
+  useEffect(() => {
+    if (resource.rendererMounted && !source) failRenderer();
+  }, [failRenderer, resource.rendererMounted, source]);
 
   const startTransfer = useCallback((rendererToken: string) => {
     if (transferRef.current || !resource.ownsRenderer(rendererToken)) return;
@@ -141,11 +154,11 @@ export function MobilePdfViewer({
       }
     });
     transferRef.current = transfer;
-    void transfer.start().catch((error) => {
+    void transfer.start().catch(() => {
       if (transferRef.current !== transfer) return;
-      emitFailure(error);
+      failRenderer();
     });
-  }, [byteSize, emitFailure, fileName, instanceId, readerDriver, resource, sha256Hex, uri]);
+  }, [byteSize, failRenderer, fileName, instanceId, readerDriver, resource, sha256Hex, uri]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -166,21 +179,24 @@ export function MobilePdfViewer({
       return;
     }
     if (message.type === "joko-pdf-viewer/status") {
+      if (message.state === "error") {
+        if (resource.finishRenderer(rendererToken)) publishStatus(message);
+        return;
+      }
       publishStatus(message);
       if (message.state === "ready") {
         resource.onRendererReady(rendererToken);
-        startTransfer(rendererToken);
+        try { startTransfer(rendererToken); } catch { failRenderer(); }
       }
-      else if (message.state === "error") void transferRef.current?.abort().catch(() => undefined);
       return;
     }
     const transfer = transferRef.current;
     if (!transfer) return;
-    void transfer.accept(message).catch((error) => {
+    void transfer.accept(message).catch(() => {
       if (transferRef.current !== transfer) return;
-      emitFailure(error);
+      failRenderer();
     });
-  }, [emitFailure, instanceId, ownerKey, publishStatus, resource, startTransfer]);
+  }, [failRenderer, instanceId, ownerKey, publishStatus, resource, startTransfer]);
 
   useEffect(() => {
     if (resource.phase !== "suspended" && resource.phase !== "recovering") return;
@@ -195,8 +211,14 @@ export function MobilePdfViewer({
 
   const controllable = resource.phase === "active" && (viewerStatus?.pageCount ?? 0) > 0
     && viewerStatus?.state !== "error";
-  const releasedLabel = mobileMessage(locale, resource.phase === "recovering"
-    ? "preview.status.pdfRecovering" : "preview.status.pdfSuspended");
+  const releasedLabel = resource.phase === "failed" ? viewerStatus?.error || mobileMessage(locale, "preview.pdfError")
+    : mobileMessage(locale, resource.phase === "recovering" ? "preview.status.pdfRecovering" : "preview.status.pdfSuspended");
+
+  if (resource.phase === "failed") return <View style={[style, styles.placeholder, { backgroundColor: background }]}>
+    <Text accessibilityRole="alert" style={[styles.placeholderText, { color: ink }]}>{releasedLabel}</Text>
+    {resource.retryRenderer && <MobilePreviewControlButton accessibilityLabel={mobileMessage(locale, "common.retry")} disabled={false}
+      ink={ink} label={mobileMessage(locale, "common.retry")} surface={surface} onPress={resource.retryRenderer} />}
+  </View>;
 
   return <View style={style}>
     <MobilePreviewControlBar accessibilityLabel={mobileMessage(locale, "preview.pdfControls")}
@@ -237,6 +259,7 @@ export function MobilePdfViewer({
       javaScriptEnabled
       mixedContentMode="never"
       onContentProcessDidTerminate={() => resource.onRendererProcessLost(resource.rendererToken)}
+      onError={failRenderer}
       onMessage={handleMessage}
       onRenderProcessGone={() => resource.onRendererProcessLost(resource.rendererToken)}
       onShouldStartLoadWithRequest={(request: { readonly url: string }) => request.url === "about:blank"
@@ -264,6 +287,6 @@ function pdfAccessibilityValue(status: MobilePdfViewerStatus | undefined): Acces
 }
 
 const styles = StyleSheet.create({
-  placeholder: { flex: 1, minHeight: 200, alignItems: "center", justifyContent: "center", padding: 24 },
+  placeholder: { flex: 1, minHeight: 200, alignItems: "center", justifyContent: "center", gap: 12, padding: 24 },
   placeholderText: { fontSize: 14, lineHeight: 20, textAlign: "center" }
 });

@@ -18,6 +18,9 @@ export interface MobilePreviewResourceBinding {
   readonly rendererMounted: boolean;
   readonly rendererToken: string;
   ownsRenderer(token: string): boolean;
+  /** Retire the exact failed document. Only a new owner or explicit retry may reopen it. */
+  finishRenderer(token: string): boolean;
+  readonly retryRenderer?: () => void;
   onRendererReady(token: string): void;
   onRendererProcessLost(token: string): boolean;
 }
@@ -112,6 +115,7 @@ export function useMobilePreviewResourceLifecycle({
     const appStateSubscription = AppState.addEventListener("change", (state) => {
       const foreground = state === "active";
       foregroundRef.current = foreground;
+      if (phaseRef.current === "failed") return;
       if (!foreground) {
         if (state === "inactive" && retainReadyRendererOnInactive && rendererMountedRef.current && rendererReadyRef.current) {
           phaseRef.current = "suspended";
@@ -132,6 +136,7 @@ export function useMobilePreviewResourceLifecycle({
       }
     });
     const pressureSubscription = subscribeMobileResourcePressure(() => {
+      if (phaseRef.current === "failed") return;
       retireRenderer();
       applyRecovery(lifecycleRef.current.onResourcePressure(foregroundRef.current));
     });
@@ -151,6 +156,15 @@ export function useMobilePreviewResourceLifecycle({
     && rendererMountedRef.current && phaseRef.current !== "failed", []);
   const ownsRenderer = useCallback((token: string): boolean => foregroundRef.current && holdsRenderer(token), [holdsRenderer]);
 
+  const finishRenderer = useCallback((token: string): boolean => {
+    if (!holdsRenderer(token)) return false;
+    lifecycleRef.current.onUnavailable();
+    phaseRef.current = "failed";
+    retireRenderer();
+    refresh();
+    return true;
+  }, [holdsRenderer, retireRenderer, refresh]);
+
   const onRendererReady = useCallback((token: string) => {
     if (!ownsRenderer(token)) return;
     lifecycleRef.current.onRendererReady();
@@ -167,12 +181,24 @@ export function useMobilePreviewResourceLifecycle({
     return true;
   }, [applyRecovery, holdsRenderer, retireRenderer]);
 
+  const failedToken = phaseRef.current === "failed" && supported && failureReportedRef.current !== "unavailable"
+    ? tokenRef.current : undefined;
   return {
     phase: phaseRef.current,
     rendererGeneration: generationRef.current,
     rendererMounted: rendererMountedRef.current,
     rendererToken: tokenRef.current,
     ownsRenderer,
+    finishRenderer,
+    ...(failedToken !== undefined && { retryRenderer: () => {
+      if (!aliveRef.current || tokenRef.current !== failedToken || phaseRef.current !== "failed" || !foregroundRef.current) return;
+      lifecycleRef.current.reset(true);
+      generationRef.current += 1;
+      tokenRef.current = rendererToken(ownerRef.current, generationRef.current);
+      failureReportedRef.current = undefined;
+      rendererReadyRef.current = false;
+      applyRecovery("remount");
+    } }),
     onRendererReady,
     onRendererProcessLost
   };

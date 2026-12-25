@@ -30,6 +30,7 @@ const bridge = vi.hoisted(() => ({
     allowUniversalAccessFromFileURLs: boolean;
     textInteractionEnabled: boolean;
     onContentProcessDidTerminate: () => void;
+    onError: () => void;
     onMessage: (event: { nativeEvent: { data: string } }) => void;
     onRenderProcessGone: () => boolean;
     source: { html: string; baseUrl: string };
@@ -92,6 +93,97 @@ afterEach(() => {
 });
 
 describe("MobilePdfViewer", () => {
+  it.each(["native", "document", "read", "ack"] as const)(
+    "retires a failed PDF renderer once and rejects its late callbacks after an explicit retry (%s)", async stage => {
+      const host = document.createElement("div"), close = vi.fn(), onStatusChange = vi.fn();
+      const open = vi.fn(async () => ({ byteSize: 80, read: () => new Uint8Array(80), close }));
+      if (stage === "read") open.mockRejectedValueOnce(new Error("private reader failure"));
+      root = createRoot(host);
+      await act(async () => root!.render(createElement(MobilePdfViewer, {
+        accent: "#3366ff", background: "#ffffff", border: "#dddddd", byteSize: 80,
+        fileName: "preview-pdf-retry.pdf", ink: "#111111", instanceId: "pdf-retry", locale: "en", muted: "#666666",
+        onStatusChange, readerDriver: { open }, sha256Hex: "a".repeat(64), surface: "#f5f5f5", title: "Retry",
+        uri: "file:///cache/joko-pdf-preview/preview-pdf-retry.pdf"
+      })));
+      const original = bridge.props!;
+      const ready = { type: "joko-pdf-viewer/status", instanceId: "pdf-retry", state: "ready",
+        pageCount: 0, currentPage: 0, renderedPages: 0, zoomPercent: 100, error: null };
+      await message(ready);
+      if (stage === "native") act(() => original.onError());
+      if (stage === "document") await message({ ...ready, state: "error", error: "Cannot open document" });
+      if (stage === "ack") await message({ type: "joko-pdf-viewer/ack", instanceId: "pdf-retry", command: "chunk", index: 3 });
+      await vi.waitFor(() => expect(bridge.stopLoading).toHaveBeenCalledOnce());
+      expect(close).toHaveBeenCalledTimes(stage === "read" ? 0 : 1);
+      expect(lastCommand()).toMatchObject({ command: "dispose", instanceId: "pdf-retry" });
+      expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ state: "error" }));
+      expect(host.textContent).not.toContain("private reader failure");
+      const late = () => {
+        original.onError(); original.onContentProcessDidTerminate();
+        original.onMessage({ nativeEvent: { data: JSON.stringify({ ...ready, state: "complete", pageCount: 1, currentPage: 1, renderedPages: 1 }) } });
+      };
+      act(late);
+      act(() => { bridge.onAppStateChange("background"); bridge.onAppStateChange("active"); bridge.onResourcePressure(); });
+      expect(bridge.mounts).toBe(1);
+      expect(onStatusChange).toHaveBeenCalledTimes(2);
+      const retry = Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Retry");
+      expect(retry).toBeDefined();
+      act(() => retry!.click());
+      expect(bridge.mounts).toBe(2);
+      expect(bridge.props).not.toBe(original);
+      await message(ready);
+      act(late);
+      expect(bridge.stopLoading).toHaveBeenCalledOnce();
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(lastCommand()).toMatchObject({ command: "begin", instanceId: "pdf-retry" });
+      expect(onStatusChange).toHaveBeenLastCalledWith(expect.objectContaining({ state: "ready" }));
+    });
+
+  it("offers a retry when the offline PDF runtime is invalid without mounting or reading the file", async () => {
+    const host = document.createElement("div"), onStatusChange = vi.fn(), open = vi.fn();
+    const original = runtime.script;
+    root = createRoot(host);
+    try {
+      runtime.script = "";
+      await act(async () => root!.render(createElement(MobilePdfViewer, {
+        accent: "#3366ff", background: "#ffffff", border: "#dddddd", byteSize: 80, fileName: "preview-pdf-runtime.pdf",
+        ink: "#111111", instanceId: "pdf-runtime", locale: "en", muted: "#666666", onStatusChange, readerDriver: { open },
+        sha256Hex: "a".repeat(64), surface: "#f5f5f5", title: "Runtime", uri: "file:///cache/joko-pdf-preview/preview-pdf-runtime.pdf"
+      })));
+      expect(onStatusChange).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ state: "error" }));
+      expect(open).not.toHaveBeenCalled();
+      expect(bridge.mounts).toBe(0);
+    } finally { runtime.script = original; }
+    const retry = Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Retry")!;
+    act(() => { retry.click(); retry.click(); });
+    expect(bridge.mounts).toBe(1);
+    expect(bridge.props?.source.html).toContain("pdfjsLib");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("releases a late PDF reader exactly once after a failed page is replaced during open", async () => {
+    const host = document.createElement("div"), close = vi.fn(), read = vi.fn(), nextClose = vi.fn();
+    let resolveOpen!: (reader: MobilePdfChunkReader) => void;
+    const open = vi.fn(async (): Promise<MobilePdfChunkReader> => ({ byteSize: 80, read, close: nextClose }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOpen = resolve; }));
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(MobilePdfViewer, {
+      accent: "#3366ff", background: "#ffffff", border: "#dddddd", byteSize: 80, fileName: "preview-pdf-opening.pdf",
+      ink: "#111111", instanceId: "pdf-opening", locale: "en", muted: "#666666", readerDriver: { open },
+      sha256Hex: "a".repeat(64), surface: "#f5f5f5", title: "Open", uri: "file:///cache/joko-pdf-preview/preview-pdf-opening.pdf"
+    })));
+    const ready = { type: "joko-pdf-viewer/status", instanceId: "pdf-opening", state: "ready",
+      pageCount: 0, currentPage: 0, renderedPages: 0, zoomPercent: 100, error: null };
+    await message(ready);
+    act(() => bridge.props!.onError());
+    act(() => Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Retry")!.click());
+    await message(ready);
+    resolveOpen({ byteSize: 80, read, close });
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(nextClose).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(bridge.postMessage.mock.calls.map(([value]) => JSON.parse(value).command)).toEqual(["dispose", "begin"]);
+  });
+
   it("streams only after exact ready/acks, exposes no file authority and bounds process recovery", async () => {
     const bytes = new Uint8Array(80).fill(7);
     const close = vi.fn();
